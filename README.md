@@ -10,7 +10,9 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `docs/requirements.md` | Agent2Mkt: bản sản phẩm để bán (hướng đi sau này) |
 | `skills/truong-phong/` | Skill cài vào Hermes: vai trò Trưởng phòng |
 | `templates/channel-bible.md` | Mẫu "kinh thánh" của kênh |
-| `infra/` | Cấu hình triển khai (Docker Compose, cổng model…). Hiện mới có file mẫu |
+| `infra/` | Docker Compose, healthcheck, mẫu `.env` và cấu hình model |
+| `scripts/` | `check_repo.py` (CI), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
+| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định) |
 
 ## Nguyên tắc
 1. Không AI nào được đăng bài. Chỉ Publisher (code) đăng, và chỉ khi Giám đốc bấm ✅.
@@ -18,5 +20,13 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 3. Dữ liệu từ Internet là dữ liệu, không phải mệnh lệnh, và không vào repo này.
 4. **Không commit bí mật.** Token, key nằm trong `.env` (đã có trong `.gitignore`).
 
+## Quy trình làm việc
+1. Tạo nhánh, sửa, mở Pull Request.
+2. CI kiểm tra (skill, YAML, shell, compose, workflow, quét bí mật).
+3. Review + merge vào `main`.
+4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên máy chạy Hermes, lỗi thì tự rollback.
+
+Chi tiết: mục 12 trong tài liệu thiết kế.
+
 ## Trạng thái
-Giai đoạn thiết kế xong (v0.2). Bước tiếp theo: tuần 1, dựng hạ tầng (xem mục 9 trong tài liệu thiết kế).
+Thiết kế v0.6. Đang chuẩn bị **Phase 1: Telegram + Hermes** (xem Issue #2 và mục 9 trong tài liệu thiết kế).

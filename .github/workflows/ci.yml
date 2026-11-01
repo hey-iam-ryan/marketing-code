@@ -1,0 +1,58 @@
+# CI: chạy trên máy của GitHub cho mọi Pull Request và mỗi lần push lên main.
+# Không cần bí mật nào. Tốn vài phút Actions mỗi lần (repo private: có hạn mức free mỗi tháng).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kiem-tra:
+    name: Kiểm tra repo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Skill, YAML, dấu hiệu bí mật
+        run: |
+          pip install --quiet pyyaml
+          python3 scripts/check_repo.py
+
+      - name: Cú pháp shell script
+        run: |
+          bash -n scripts/*.sh infra/*.sh
+          shellcheck -S warning scripts/*.sh infra/*.sh
+
+      - name: Docker Compose hợp lệ
+        working-directory: infra
+        run: |
+          touch .env
+          HERMES_IMAGE=placeholder/hermes:ci docker compose config -q
+
+      - name: Workflow GitHub Actions hợp lệ (actionlint)
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color
+
+  quet-bi-mat:
+    name: Quét bí mật (toàn bộ lịch sử)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,49 @@
+# CD: triển khai lên máy chạy Hermes qua self-hosted runner (kiểu "kéo về", không mở cổng nào).
+# - Phase 1–2: runner cài trên máy cá nhân. Từ Phase 3: runner trên Oracle/VPS.
+# - Bí mật KHÔNG nằm trên GitHub: deploy.sh đọc $DEPLOY_DIR/shared/.env có sẵn trên máy.
+# - Tắt mặc định. Bật bằng biến repo DEPLOY_ENABLED=true (Settings → Secrets and variables → Actions → Variables).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "skills/**"
+      - "services/**"
+      - "scripts/deploy.sh"
+      - "scripts/notify.sh"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit/tag cần deploy (để trống = main). Dùng để rollback thủ công."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy lên máy chạy Hermes
+    # Chỉ chạy khi đã bật, và chỉ khi chính chủ repo kích hoạt.
+    if: vars.DEPLOY_ENABLED == 'true' && github.actor == github.repository_owner
+    runs-on: [self-hosted, marketing-deploy]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Kiểm tra cú pháp script
+        run: bash -n scripts/deploy.sh scripts/notify.sh infra/healthcheck.sh
+
+      - name: Triển khai
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+        run: |
+          GITHUB_SHA="$(git rev-parse HEAD)" ./scripts/deploy.sh

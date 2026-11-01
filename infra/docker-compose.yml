@@ -1,0 +1,41 @@
+# Docker Compose cho Phòng Marketing AI.
+# Được triển khai bởi scripts/deploy.sh (xem docs/design-phong-marketing-ai.md mục 12).
+#
+# ⚠️ CẦN KIỂM CHỨNG Ở PHASE 1: tên image, lệnh chạy và đường dẫn thư mục home của Hermes
+#    phải lấy theo tài liệu chính thức (https://hermes-agent.nousresearch.com/docs).
+#    Các giá trị dưới đây là chỗ giữ chỗ, điền qua file .env.
+name: marketing
+
+services:
+  hermes:
+    image: ${HERMES_IMAGE:?Đặt HERMES_IMAGE trong .env theo tài liệu chính thức của Hermes}
+    command: ${HERMES_COMMAND:-hermes gateway run}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Dữ liệu Hermes (bộ nhớ, phiên, skill do Hermes tự tạo). Giữ qua các lần deploy.
+      - hermes-home:${HERMES_HOME_IN_CONTAINER:-/root/.hermes}
+      # Skill gốc: CHỈ ĐỌC. Mỗi lần deploy trỏ tới bản mới nhất trong repo.
+      - ../skills/truong-phong:${HERMES_HOME_IN_CONTAINER:-/root/.hermes}/skills/truong-phong:ro
+    # KHÔNG mount /var/run/docker.sock: tương đương quyền root trên máy chủ.
+    # Phase 1–2 tắt công cụ terminal của Hermes (không cần để chat + quản lý Issue).
+    mem_limit: ${HERMES_MEM_LIMIT:-2g}
+    cpus: ${HERMES_CPUS:-1.0}
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Phase 3: service Ops (Dispatcher + Publisher + việc định kỳ). Bỏ comment khi có code trong services/ops.
+  # ops:
+  #   build: ../services/ops
+  #   restart: unless-stopped
+  #   env_file: .env
+  #   volumes:
+  #     - ops-data:/data
+  #   mem_limit: 512m
+
+volumes:
+  hermes-home:
+  # ops-data:

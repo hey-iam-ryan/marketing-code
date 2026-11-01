@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.5 |
+| Phiên bản | 0.6 |
 | Ngày | 01/11/2026 |
+| Thay đổi ở 0.6 | **Mục 12: pipeline triển khai và CI/CD** (GitHub Actions + self-hosted runner kiểu kéo về, release/rollback, healthcheck, thông báo Telegram). Hermes chạy bằng Docker Compose, không mount Docker socket, tắt công cụ terminal ở Phase 1–2 |
 | Thay đổi ở 0.5 | **Quy ước label** làm nguồn sự thật ở Phase 1–3 (mục 4.3), board GitHub Projects chỉ để xem. Phase 1 thêm: tạo board, chọn model cho Hermes, kiểm tra loại token. Phase 2 ghi rõ đội dev chạy thủ công trên máy. Q13 phải chốt trước Phase 2. Ghi rõ hạn chế khi chạy trên máy cá nhân (Q14). Phụ lục A.2/A.5 là cấu hình mở rộng sau Phase 4. Đổi các mốc "tuần" sang phase |
 | Thay đổi ở 0.4 | **Lộ trình 4 phase (mục 9):** 1. Telegram + Hermes · 2. AI xử lý nội dung (bạn đăng tay) · 3. Tích hợp nền tảng (service Ops) · 4. Tự động hóa toàn bộ (hệ thống tự đăng sau khi bạn duyệt), rồi mở rộng theo tín hiệu. Thay cho các "giai đoạn 0/1/2" ở 0.3 |
 | Thay đổi ở 0.3 | **Lộ trình theo giai đoạn (mục 9):** giai đoạn 0 là Hermes + làm tay để ra video ngay tuần 1. Giai đoạn 1 chỉ có 1 service "Ops" (gộp Dispatcher + Publisher), chưa dùng Postiz và LiteLLM. Giai đoạn 2 mở rộng theo tín hiệu. Thêm điểm dừng bắt buộc. **Khóa skill gốc** (Hermes không được tự sửa). 4 POC ở ngày 1–2. Các mục 2–8 trở thành **bản đồ đích** |
@@ -279,7 +280,8 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 ### Phase 1: Telegram + Hermes (2–3 ngày)
 - **Làm:**
-  - Cài Hermes (Docker, terminal backend = docker), trên máy cá nhân hoặc Oracle (Q14).
+  - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên máy cá nhân hoặc Oracle (Q14). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
+  - Bật **CI** (chạy tự động). Tùy chọn: cài **self-hosted runner** để deploy bằng pipeline (mục 12).
   - Tạo key OpenRouter (nạp 10 USD một lần, Q12).
   - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
@@ -393,6 +395,58 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | Q13 | Ai là người vận hành kỹ thuật (xử lý sự cố máy chủ, nâng cấp, token)? Vai trò của cộng tác viên `tranhau2005`? Người này cũng chạy đội dev thủ công ở Phase 2 | Bạn, **trước Phase 2** |
 | Q14 | Phase 1–2 chạy Hermes ở đâu: máy cá nhân (cài nhanh, nhưng **khi máy ngủ thì bot Telegram ngừng trả lời và cron sáng bị bỏ lỡ**) hay Oracle (24/7, đăng ký có thể mất thời gian)? | Bạn, đầu Phase 1 |
 | Q15 | Hermes có hỗ trợ đặt thư mục skill ở chế độ chỉ đọc / tắt quyền sửa một skill cụ thể không? | POC Phase 1 |
+
+---
+
+## 12. Pipeline triển khai và CI/CD (GitHub Actions)
+
+### 12.1 Luồng tổng quát
+```
+ Sửa trên nhánh ──► Pull Request ──► CI (máy GitHub) ──► Bạn review + merge ──► main
+                                     │ check_repo.py: skill, YAML, bí mật           │
+                                     │ shellcheck · compose config · actionlint     │ (đổi infra/, skills/, services/)
+                                     │ gitleaks: quét bí mật toàn bộ lịch sử         ▼
+                                     └────────────────────────────── CD: Deploy (self-hosted runner trên máy chạy Hermes)
+                                                                         │ checkout → deploy.sh
+                                                                         │   release mới → docker compose up → healthcheck
+                                                                         │   ✅ giữ bản này  /  ❌ tự rollback bản trước
+                                                                         ▼
+                                                                Telegram: "✅ Deploy abc1234" hoặc "🔴 lỗi, đã rollback"
+```
+
+**Vì sao chọn self-hosted runner (kiểu "kéo về")?**
+- Runner trên máy của bạn **tự kết nối ra GitHub để nhận việc**. Không cần mở cổng SSH, chạy được cả trên laptop sau router lẫn trên Oracle.
+- **Bí mật không nằm trên GitHub.** `.env` chỉ có trên máy, ở `$DEPLOY_DIR/shared/.env`. GitHub chỉ biết "deploy commit nào".
+- **Không tốn phút Actions** (self-hosted runner miễn phí). CI trên máy GitHub chỉ tốn vài phút mỗi lần.
+
+### 12.2 Thành phần trong repo
+| File | Vai trò |
+|---|---|
+| `.github/workflows/ci.yml` | CI cho mọi PR và push lên `main` |
+| `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
+| `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
+| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up`, healthcheck, giữ 5 bản, tự rollback |
+| `scripts/notify.sh` | Gửi kết quả deploy qua Telegram (bot token đọc từ `.env` trên máy) |
+| `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
+| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`getMe`) |
+
+### 12.3 Skill đi qua pipeline
+Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Hermes đọc bản mới qua mount **chỉ đọc**. Đây chính là cơ chế "Hermes không tự sửa skill, mọi thay đổi qua PR" (D15), được thực thi bằng pipeline.
+
+### 12.4 Theo phase
+| Phase | CI | CD |
+|---|---|---|
+| 1 | Bật ngay | Tùy chọn: cài runner trên máy cá nhân. Có thể deploy tay bằng `./scripts/deploy.sh` |
+| 2 | + test của Video Factory (khi có code trong `services/`) | Runner trên máy cá nhân |
+| 3 | + test service Ops (chống trùng, rollback) | **Chuyển runner sang Oracle/VPS**, bật `DEPLOY_ENABLED` ở đó |
+| 4 | + test end-to-end ở chế độ dry-run | Như Phase 3 |
+
+### 12.5 Bảo mật pipeline
+- **Lưu ý gói GitHub Free:** với repo private, **không có branch protection hay ruleset**, nên không bắt buộc được "phải qua PR + CI mới vào `main`". Người có quyền ghi (ví dụ cộng tác viên) có thể push thẳng hoặc sửa workflow để chạy lệnh trên runner. Chọn một trong hai:
+  - (a) Nâng **GitHub Pro** (khoảng 4 USD/tháng) để bật branch protection + CODEOWNERS.
+  - (b) Giữ gói Free, cấp cộng tác viên quyền **`triage`/`read`** cho tới khi cần, và chỉ deploy khi **chính bạn** push (điều kiện `github.actor == repository_owner` đã có trong `deploy.yml`, nhưng không chặn được người có quyền ghi sửa chính workflow).
+- Runner chạy bằng **user riêng không có sudo**, chỉ thuộc nhóm `docker` (trên Linux). Không cài runner bằng tài khoản root.
+- Hermes chạy trong container **không có Docker socket** và **tắt công cụ terminal** ở Phase 1–2.
 
 ---
 
