@@ -1,0 +1,4 @@
+# Nhãn của self-hosted runner dùng cho deploy (xem docs/design-phong-marketing-ai.md mục 12)
+self-hosted-runner:
+  labels:
+    - marketing-deploy
