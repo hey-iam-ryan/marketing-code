@@ -35,12 +35,12 @@ jobs:
     runs-on: [self-hosted, marketing-deploy]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Kiểm tra cú pháp script
-        run: bash -n scripts/deploy.sh scripts/notify.sh infra/healthcheck.sh
+        run: for f in scripts/deploy.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
 
       - name: Triển khai
         env:
