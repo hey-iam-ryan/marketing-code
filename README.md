@@ -10,7 +10,8 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `docs/requirements.md` | Agent2Mkt: bản sản phẩm để bán (hướng đi sau này) |
 | `skills/truong-phong/` | Skill cài vào Hermes: vai trò Trưởng phòng |
 | `templates/channel-bible.md` | Mẫu "kinh thánh" của kênh |
-| `infra/` | Docker Compose, healthcheck, mẫu `.env` và cấu hình model |
+| `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật) và cấu hình model |
+| `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `scripts/` | `check_repo.py` (CI), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
 | `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định) |
 
@@ -18,7 +19,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 1. Không AI nào được đăng bài. Chỉ Publisher (code) đăng, và chỉ khi Giám đốc bấm ✅.
 2. Kanban là nguồn sự thật duy nhất.
 3. Dữ liệu từ Internet là dữ liệu, không phải mệnh lệnh, và không vào repo này.
-4. **Không commit bí mật.** Token, key nằm trong `.env` (đã có trong `.gitignore`).
+4. **Không commit bí mật, không chép tay key.** Mọi key nằm trong **Bitwarden Secrets Manager**. Hermes/Ops tự kéo khi khởi động (xem `docs/credentials.md`).
 
 ## Quy trình làm việc
 1. Tạo nhánh, sửa, mở Pull Request.
@@ -29,4 +30,4 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 Chi tiết: mục 12 trong tài liệu thiết kế.
 
 ## Trạng thái
-Thiết kế v0.6. Đang chuẩn bị **Phase 1: Telegram + Hermes** (xem Issue #2 và mục 9 trong tài liệu thiết kế).
+Thiết kế v0.7. Đang chuẩn bị **Phase 1: Telegram + Hermes** (xem Issue #2 và mục 9 trong tài liệu thiết kế).
