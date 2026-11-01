@@ -2,8 +2,10 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.2 |
+| Phiên bản | 0.4 |
 | Ngày | 01/11/2026 |
+| Thay đổi ở 0.4 | **Lộ trình 4 phase (mục 9):** 1. Telegram + Hermes · 2. AI xử lý nội dung (bạn đăng tay) · 3. Tích hợp nền tảng (service Ops) · 4. Tự động hóa toàn bộ (hệ thống tự đăng sau khi bạn duyệt), rồi mở rộng theo tín hiệu. Thay cho các "giai đoạn 0/1/2" ở 0.3 |
+| Thay đổi ở 0.3 | **Lộ trình theo giai đoạn (mục 9):** giai đoạn 0 là Hermes + làm tay để ra video ngay tuần 1. Giai đoạn 1 chỉ có 1 service "Ops" (gộp Dispatcher + Publisher), chưa dùng Postiz và LiteLLM. Giai đoạn 2 mở rộng theo tín hiệu. Thêm điểm dừng bắt buộc. **Khóa skill gốc** (Hermes không được tự sửa). 4 POC ở ngày 1–2. Các mục 2–8 trở thành **bản đồ đích** |
 | Thay đổi ở 0.2 | Cấu hình 0 đồng (Phụ lục A). Ước tính request và chia hạn mức free theo vai trò (A.5). Việc định kỳ chuyển sang code. Publisher giữ hàng đợi và lịch, Postiz chỉ "đăng ngay". Tách 2 repo (nội dung / code). Đưa biểu đồ vào video v1. Thêm POC Claude Code qua GitHub và POC tài nguyên Oracle. Sửa các chỗ chưa khớp |
 | Chủ sở hữu | Bạn (Giám đốc) |
 | Liên quan | `requirements.md` (Agent2Mkt, bản sản phẩm để bán, là hướng đi sau này) |
@@ -12,12 +14,14 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 
 ---
 
+> **Cách đọc tài liệu này:** mục 9 là **thứ tự triển khai thực tế** gồm 4 phase: 1. Telegram + Hermes → 2. AI xử lý nội dung → 3. Tích hợp nền tảng → 4. Tự động hóa toàn bộ. Các mục 2–8 mô tả **bản đồ đích**. Mỗi thành phần chỉ được xây khi số liệu cho thấy cần.
+
 ## 1. Các quyết định đã chốt
 
 | # | Chủ đề | Quyết định |
 |---|---|---|
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
-| D2 | Hạ tầng | **Giai đoạn 0 đồng:** Oracle Cloud Always Free (ARM), dự phòng là máy cá nhân. Chuyển sang VPS trả phí khi cần (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
+| D2 | Hạ tầng | **Cấu hình 0 đồng:** Oracle Cloud Always Free (ARM), dự phòng là máy cá nhân. Chuyển sang VPS trả phí khi cần (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
 | D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
@@ -25,10 +29,11 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
 | D8 | Nhân vật dẫn kênh | Chọn sau khi có chủ đề. Dùng mẫu `templates/channel-bible.md` |
 | D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
-| D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A) |
+| D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter** (nạp 10 USD một lần). LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
-| D12 | X | **Giai đoạn 0 đồng:** Web Intent (Hermes gửi link soạn sẵn, bạn bấm đăng). Sau này bật API với **trần 5 USD/tháng**. Luôn **không đặt link trong bài** (link để ở bio) |
-| D13 | Publisher | **Publisher (code của bạn) giữ hàng đợi và lịch.** Đến giờ mới gọi **Postiz tự host** "đăng ngay" một lần |
+| D12 | X | **Cấu hình 0 đồng:** Web Intent (Hermes gửi link soạn sẵn, bạn bấm đăng). Sau này bật API với **trần 5 USD/tháng**. Luôn **không đặt link trong bài** (link để ở bio) |
+| D13 | Publisher | **Phase 2:** bạn tự đăng. **Phase 3–4:** service "Ops" (gộp Dispatcher + Publisher) đăng thẳng qua API lên YouTube, Facebook, Telegram Channel. **Mở rộng sau Phase 4:** Publisher giữ hàng đợi, đến giờ gọi **Postiz tự host** "đăng ngay" một lần |
+| D15 | Hermes | Có mặt **ngay từ Phase 1** làm Trưởng phòng / trợ lý qua Telegram. **Không có công cụ đăng bài.** Skill gốc `truong-phong` là **chỉ đọc** với Hermes, mọi thay đổi đi qua Pull Request |
 | D14 | Thời gian của bạn | Linh hoạt, có 2 chế độ: `autopilot` (chỉ duyệt) và `copilot` (cùng làm) |
 
 ---
@@ -147,7 +152,7 @@ Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệ
 
 - Mọi LLM gọi qua **cổng model** (Phụ lục A.2), theo tên vai trò. Cổng có chuỗi dự phòng và trần chi tiêu.
 - **Ước tính khi chuyển hẳn sang cấu hình trả phí ở bảng trên:** khoảng 20–40 USD/tháng cho API, cộng VPS 5–50 USD, cộng X tối đa 5 USD. **Giai đoạn đầu (Phụ lục A): 0 USD/tháng**, tùy chọn nạp 10 USD một lần vào OpenRouter.
-- **Trần ngân sách ngày:** giai đoạn 0 đồng chỉ chi khi hết free, tối đa **0.5 USD/ngày** (`paid_fallback_usd_per_day`, Phụ lục A.2). Khi chuyển hẳn sang trả phí thì chốt lại (Q1).
+- **Trần ngân sách ngày:** cấu hình 0 đồng chỉ chi khi hết free, tối đa **0.5 USD/ngày** (`paid_fallback_usd_per_day`, Phụ lục A.2). Khi chuyển hẳn sang trả phí thì chốt lại (Q1).
 - Giá model thay đổi thường xuyên, cần kiểm tra trên trang giá chính thức trước khi chốt.
 
 ---
@@ -179,7 +184,7 @@ Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệ
 
 ✅ = tự động sau khi bạn duyệt · ✋ = đăng thủ công · 🔗 = chỉ gửi link
 
-X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền sẵn chữ kèm file media, bạn tự đính kèm rồi bấm đăng. Khi bật X API, cột X chuyển thành ✅.
+X ở cấu hình 0 đồng dùng Web Intent: Hermes gửi link đã điền sẵn chữ kèm file media, bạn tự đính kèm rồi bấm đăng. Khi bật X API, cột X chuyển thành ✅.
 
 ### 6.3 Chống "nội dung không xác thực" (chính sách YouTube 2026)
 - Mỗi video có ít nhất một **giá trị riêng**: phân tích, so sánh, dữ liệu tự tổng hợp, hoặc góc nhìn riêng.
@@ -222,7 +227,7 @@ X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền s�
 | YouTube | Google Cloud project của bạn. **POC: video đăng từ project chưa audit có bị khóa ở chế độ riêng tư không.** Chuyển OAuth sang "In production" |
 | Facebook / Instagram / Threads | Một Meta App ở chế độ Development, đủ cho tài khoản của bạn. Instagram cần tài khoản Business hoặc Creator. Instagram và Threads cần link media công khai |
 | Telegram Channel | Bot Hermes đăng trực tiếp. Dễ nhất |
-| X | **Giai đoạn 0 đồng: Web Intent** (bạn bấm đăng). Khi bật API: pay-per-use khoảng 0.015 USD/bài, **0.200 USD/bài có link**, nên không đặt link trong bài. Trần 5 USD/tháng |
+| X | **Cấu hình 0 đồng: Web Intent** (bạn bấm đăng). Khi bật API: pay-per-use khoảng 0.015 USD/bài, **0.200 USD/bài có link**, nên không đặt link trong bài. Trần 5 USD/tháng |
 
 ---
 
@@ -249,16 +254,85 @@ X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền s�
 
 ---
 
-## 9. Lộ trình
+## 9. Lộ trình: 4 phase
 
-| Giai đoạn | Việc chính | Xong khi |
+Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được → làm ra nội dung → đăng được → tự chạy**. Các mục 2–8 là **bản đồ đích**. Thành phần nào chỉ được xây khi phase tương ứng cần tới.
+
+| Phase | Năng lực | Ước tính |
 |---|---|---|
-| **Tuần 1: Hạ tầng** | Đăng ký Oracle Always Free (dự phòng: máy cá nhân). Tạo key free tier (Gemini, Groq, OpenRouter). Cân nhắc nạp 10 USD vào OpenRouter (A.5). Dựng cổng model + `models.yaml` có chia hạn mức theo vai trò. Cài Hermes (Docker, terminal backend = docker) trỏ vào cổng, **chỉ bật các công cụ GitHub cần thiết**. Nối Telegram (group + Topics + pairing). Tạo 2 repo `marketing-hq`, `marketing-code` và Project board. Cài skill `truong-phong` | Bạn nhắn "tạo thẻ test", Hermes tạo Issue và báo lại. **Đo số request thực tế** của lệnh này để đối chiếu với A.5 |
-| **Tuần 1–2: Epic đầu tiên** | **Epic "Chọn chủ đề kênh"**: Trend Scout tìm 10 chủ đề, Strategist chấm điểm, bạn chọn 1 trong 3. Song song: **POC giọng đọc** (VieNeu vs Kokoro, cùng đọc một kịch bản. Chỉ thử thêm bản trả phí nếu cả hai đều không đạt) | Chốt chủ đề, giọng, nhân vật. Điền Channel Bible |
-| **Tuần 2–3: Đội dev** | **POC Claude Code / Codex qua GitHub** (Q10). Kiro viết spec `video-factory` → Claude Code làm template Remotion → Codex viết TTS, phụ đề, QA. Viết Dispatcher (gồm cả việc định kỳ). **POC tài nguyên Oracle** (Q11): chạy cùng lúc Hermes + Postiz + cổng model, rồi dựng 1 Shorts, đo RAM/CPU. **POC YouTube** (đăng từ project chưa audit) | Dựng được Shorts v1 (có biểu đồ) từ một kịch bản YAML mà máy không quá tải |
-| **Tuần 3–4: Publisher** | Cài Postiz. Viết Publisher (hàng đợi, khóa chống trùng, gọi Postiz "đăng ngay"). Mở đường dẫn media qua Cloudflare Tunnel, khóa trang quản trị. Kết nối YouTube, Facebook, Instagram, Telegram Channel. Chạy dry-run 1 tuần. **Thử tắt máy giữa lúc đang đăng** | Một gói đi trọn từ ✅ đến đã đăng, không trùng, kể cả khi bị tắt máy giữa chừng |
-| **Tháng 2** | Chạy kênh VN đều đặn. Báo cáo tuần. Mở YouTube EN, Instagram EN, Threads, X | Có vòng tự học đầu tiên |
-| **Tháng 3** | Video v2 (biểu đồ, quay màn hình). Bảng điểm nền tảng lần 1 | Quyết định giữ hay bỏ nền tảng nào |
+| **1. Telegram + Hermes** | Có "Trưởng phòng" để giao tiếp | 2–3 ngày |
+| **2. AI xử lý nội dung** | Từ một lệnh ra được một gói nội dung hoàn chỉnh. **Bạn đăng tay** | 3–5 tuần |
+| **3. Tích hợp nền tảng** | Đăng bằng API, không đăng tay nữa | 2–3 tuần |
+| **4. Tự động hóa toàn bộ** | Chat ra lệnh, **hệ thống tự đăng sau khi bạn duyệt** | 3–4 tuần, rồi mở rộng dần |
+
+### Phase 1: Telegram + Hermes (2–3 ngày)
+- **Làm:**
+  - Cài Hermes (Docker, terminal backend = docker), trên máy cá nhân hoặc Oracle (Q14).
+  - Tạo key OpenRouter (nạp 10 USD một lần, Q12).
+  - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
+  - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
+  - Kết nối GitHub (token quyền tối thiểu, **chỉ bật công cụ cần thiết**).
+  - Tạo repo `marketing-hq`.
+- **5 POC:**
+  1. Gateway Telegram có hỗ trợ Topics không.
+  2. Hermes sửa được field GitHub Projects không.
+  3. Khóa được skill gốc không (Q15).
+  4. Video đăng qua API từ project YouTube chưa audit có bị khóa riêng tư không (Q5).
+  5. Claude Code / Codex qua GitHub có tốn thêm tiền không (Q10).
+- **Xong khi:**
+  - Bạn nhắn lệnh trên Telegram, Hermes trả lời, tạo Issue, nhớ được sở thích của bạn.
+  - Người lạ nhắn thì bị từ chối.
+  - Có kết quả 5 POC.
+  - Đã đo số request của một lệnh mẫu để đối chiếu với A.5.
+
+### Phase 2: AI xử lý nội dung (3–5 tuần)
+- **2a. Chữ:**
+  - Epic "Chọn chủ đề kênh".
+  - Điền Channel Bible.
+  - Kịch bản theo cảnh (YAML).
+  - Brand Guard bằng subagent dùng **model khác hãng**.
+  - Caption cho từng nền tảng.
+- **2b. Media:**
+  - POC giọng đọc (VieNeu vs Kokoro, hoặc tự thu âm).
+  - **Video Factory v1:** Remotion + **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. Stock tối đa ~20% thời lượng. Đội dev làm (Kiro viết spec → Claude Code / Codex code).
+- **Bạn đăng tay** mọi output, ngay từ những video đầu tiên (bản dựng tay bằng CapCut/Canva vẫn được, trong lúc chờ Video Factory).
+- **Nhật ký thời gian:** sau mỗi video, Hermes hỏi bạn từng bước mất bao lâu, rồi ghi vào Issue.
+- **Xong khi:**
+  - Một lệnh trên Telegram tạo ra một gói hoàn chỉnh (video + caption + điểm Brand Guard).
+  - **Đã đăng tay ≥ 10 Shorts tiếng Việt**, có số liệu người xem.
+  - Có báo cáo **2 nút thắt lớn nhất**.
+
+### Phase 3: Tích hợp nền tảng (2–3 tuần)
+- **Làm:**
+  - **Service "Ops"** (code, SQLite làm hàng đợi): gộp Dispatcher + Publisher + việc định kỳ (mục 4.4, 7). Có khóa chống trùng, kiểm tra hash hai lần, thử lại có backoff, `/pause`.
+  - Đăng thẳng qua API: **YouTube, Facebook, Telegram Channel**. X qua Web Intent.
+  - **Chưa dùng Postiz.**
+  - Chuyển lên máy chạy 24/7 (Oracle / VPS) nếu Phase 1–2 chạy trên máy cá nhân.
+  - Dry-run 1 tuần.
+- **Xong khi:** một gói đi trọn từ lệnh đăng đến khi đã đăng, không trùng, **kể cả khi bị tắt máy giữa chừng**. Token sắp hết hạn được báo trước.
+
+### Phase 4: Tự động hóa toàn bộ (3–4 tuần, rồi mở rộng dần)
+- **Làm:**
+  - Hermes tự lập kế hoạch tuần, phát hiện trend, giao việc trên Kanban.
+  - Nút **✅ Duyệt** trên Telegram gọi tới Ops để đăng. **AI không có quyền đăng.**
+  - Báo cáo sáng (⚙️ Ops gửi), báo cáo tuần, Analyst, vòng tự học (mục 8).
+- **Xong khi:** bạn chỉ còn nhắn lệnh và bấm duyệt, tốn ≤ 15–30 phút/ngày.
+- **Mở rộng theo tín hiệu** (sau khi Phase 4 chạy ổn):
+
+| Tín hiệu | Thêm gì |
+|---|---|
+| Kênh VN có tỉ lệ giữ chân ổn định | Kênh EN |
+| Đăng nhiều nền tảng tốn công | Postiz + Instagram, Threads, X API |
+| Hạn mức OpenRouter không đủ | LiteLLM + kết hợp nhiều nguồn free (Phụ lục A.2) |
+| Dựng video vẫn là nút thắt | Video Factory v2–v3 |
+| Cần nhân viên chuyên biệt | Tách vai trò theo mục 3, Dispatcher đầy đủ |
+
+### Điểm dừng bắt buộc (áp dụng từ Phase 2, khi bắt đầu đăng)
+| Mốc | Điều kiện | Hành động |
+|---|---|---|
+| Sau 30 video hoặc 60 ngày | Giữ chân trung bình < 30% **và** < 500 lượt xem/video | Đổi sang chủ đề số 2 trong top 3, **không** cố hoàn thiện Phase 3–4 cho chủ đề cũ |
+| Sau 90 ngày | Chưa đạt ~20% ngưỡng YouTube Partner Program | Xem lại toàn bộ chiến lược (cân nhắc affiliate) |
+| Bất kỳ lúc nào | Thời gian của bạn > ngưỡng đặt trước (ví dụ 7 giờ/tuần) trong 2 tuần liền | Giảm nền tảng hoặc tần suất |
 
 ---
 
@@ -275,6 +349,9 @@ X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền s�
 | **Oracle quá tải hoặc thu hồi máy** | Trung bình | Chạy TTS và dựng video lần lượt. Đặt giới hạn RAM cho container. Theo dõi tài nguyên. Cân nhắc nâng tài khoản lên Pay-As-You-Go (vẫn free trong hạn mức, cần kiểm tra). Sẵn sàng chuyển máy (A.3) |
 | **Claude Code / Codex qua GitHub không free hoặc trái điều khoản** | Trung bình | POC Q10. Dự phòng: bạn tự giao thẻ cho Claude Code / Codex trên máy mình |
 | Lộ token hoặc API key | Trung bình | Token quyền tối thiểu, lưu trong `.env` / secret store, **không dán token vào chat** |
+| **Hermes tự sửa skill gốc** (nới lỏng luật phân quyền của chính nó) | Trung bình | Thư mục `skills/truong-phong/` chỉ đọc với Hermes (mount read-only). Thay đổi skill đi qua Pull Request trên `marketing-code`, bạn duyệt. Hermes chỉ được tạo skill mới ở thư mục riêng |
+| **Xây hạ tầng trước khi biết nội dung có người xem** | Cao | Phase 2 (mục 9): đăng tay output ngay, tự động hóa theo nút thắt, có điểm dừng |
+| Gánh nặng vận hành quá lớn với người không chuyên kỹ thuật | Trung bình | Phase 1–4 chỉ có 3 thành phần chính (Hermes, GitHub, service Ops). Xác định người vận hành kỹ thuật (Q13) |
 | Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Tách repo code khỏi repo nội dung** |
 | Nhà cung cấp model free lưu prompt | Trung bình | **Không gửi bí mật cho bất kỳ model free nào.** Prompt chỉ chứa nội dung công khai |
 | Trang quản trị (Postiz, cổng model…) bị lộ ra Internet | Trung bình | Chỉ mở đường dẫn media. Mọi giao diện quản trị phải ở sau Cloudflare Access |
@@ -297,7 +374,10 @@ X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền s�
 | Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Tuần 1 |
 | Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC tuần 2 |
 | Q11 | Oracle 2 OCPU / 12 GB có chạy nổi Hermes + Postiz + cổng model + TTS + dựng video không? | POC tuần 2–3 |
-| Q12 | Có nạp 10 USD một lần vào OpenRouter không? | Bạn, tuần 1 (sau khi đo request thực tế) |
+| Q12 | Có nạp 10 USD một lần vào OpenRouter không? | Bạn, Phase 1 (Phase 1–4 chỉ dùng OpenRouter nên gần như cần thiết) |
+| Q13 | Ai là người vận hành kỹ thuật (xử lý sự cố máy chủ, nâng cấp, token)? Vai trò của cộng tác viên `tranhau2005`? | Bạn, trước Phase 3 |
+| Q14 | Phase 1–2 chạy Hermes ở đâu: máy cá nhân (nhanh, phải bật máy) hay Oracle (24/7, đăng ký có thể mất thời gian)? | Bạn, ngày 1 |
+| Q15 | Hermes có hỗ trợ đặt thư mục skill ở chế độ chỉ đọc / tắt quyền sửa một skill cụ thể không? | POC Phase 1 |
 
 ---
 

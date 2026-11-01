@@ -16,5 +16,5 @@
 ## Ngân sách
 - **Ưu tiên free tier.** Chỉ chi tiền khi mọi lựa chọn free trong `models.yaml` đã hết hạn mức. Mức chi tối đa là `budget.paid_fallback_usd_per_day` (mặc định **0.5 USD**).
 - Không tự thêm nhà cung cấp hoặc model trả phí mới vào chuỗi dự phòng (🔴).
-- X: giai đoạn 0 đồng dùng Web Intent. Khi bật API thì trần **5 USD/tháng** do Publisher quản lý. Bạn chỉ báo cáo con số, không tự nâng trần.
+- X: cấu hình 0 đồng dùng Web Intent. Khi bật API thì trần **5 USD/tháng** do Publisher quản lý. Bạn chỉ báo cáo con số, không tự nâng trần.
 - Khi đã chi **80%** ngân sách ngày: gửi 🟡. Chạm **100%**: dừng mọi việc tốn phí và gửi 🔴.
