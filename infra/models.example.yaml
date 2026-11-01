@@ -1,22 +1,37 @@
-# Mẫu cấu hình cổng model (xem docs/design-phong-marketing-ai.md, Phụ lục A.2 và A.5)
-# Chép thành models.yaml và điền tên model cụ thể sau khi kiểm tra free tier còn hiệu lực.
+# Mẫu cấu hình model (xem docs/design-phong-marketing-ai.md, Phụ lục A.2 và A.5)
+#
+# PHASE 1–4: chỉ dùng OpenRouter. Dùng khối `phase_1_4` bên dưới.
+# GIAI ĐOẠN MỞ RỘNG (sau Phase 4): dùng khối `expansion` (nhiều nguồn free + chia hạn mức).
+# Điền tên model cụ thể sau khi kiểm tra: gọi được công cụ (function calling), ngữ cảnh >= 64K token.
 
-roles:
-  manager:     [gemini/flash:free, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
-  writer-vn:   [openrouter/<model>:free, groq/<model>, openrouter/<model-re-tra-phi>]
-  writer-en:   [groq/<model>, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
-  reviewer:    [<model KHÁC HÃNG với writer>]
-  cheap:       [groq/<model>, gemini/flash-lite:free, openrouter/<model>:free]
+phase_1_4:
+  provider: openrouter
+  roles:
+    manager:   [openrouter/<model-free-co-tool-calling>:free, openrouter/<model-tra-phi-re-du-phong>]
+    writer-vn: [openrouter/<model>:free, openrouter/<model-tra-phi-re>]
+    reviewer:  [openrouter/<model KHÁC HÃNG với writer>:free, openrouter/<model-tra-phi-re-khac-hang>]
+    cheap:     [openrouter/<model>:free]
+  budget:
+    openrouter_credit_usd: 10          # nạp một lần, mở 1.000 request/ngày cho model :free
+    paid_fallback_usd_per_day: 0.50
 
-quota:
-  gemini/flash:free:      { reserve: { manager: 70% }, others_max: 30% }
-  openrouter/*:free:      { reserve: { manager: 30% }, others_max: 70% }
+expansion:
+  roles:
+    manager:     [gemini/flash:free, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+    writer-vn:   [openrouter/<model>:free, groq/<model>, openrouter/<model-re-tra-phi>]
+    writer-en:   [groq/<model>, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+    reviewer:    [<model KHÁC HÃNG với writer>]
+    cheap:       [groq/<model>, gemini/flash-lite:free, openrouter/<model>:free]
 
-priority:
-  urgent:     [manager]
-  normal:     [writer-vn, writer-en, reviewer]
-  background: [cheap]
+  quota:
+    gemini/flash:free:      { reserve: { manager: 70% }, others_max: 30% }
+    openrouter/*:free:      { reserve: { manager: 30% }, others_max: 70% }
 
-budget:
-  paid_fallback_usd_per_day: 0.50
-  on_exhausted: pause_and_alert
+  priority:
+    urgent:     [manager]
+    normal:     [writer-vn, writer-en, reviewer]
+    background: [cheap]
+
+  budget:
+    paid_fallback_usd_per_day: 0.50
+    on_exhausted: pause_and_alert

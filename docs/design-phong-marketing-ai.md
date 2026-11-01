@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.4 |
+| Phiên bản | 0.5 |
 | Ngày | 01/11/2026 |
+| Thay đổi ở 0.5 | **Quy ước label** làm nguồn sự thật ở Phase 1–3 (mục 4.3), board GitHub Projects chỉ để xem. Phase 1 thêm: tạo board, chọn model cho Hermes, kiểm tra loại token. Phase 2 ghi rõ đội dev chạy thủ công trên máy. Q13 phải chốt trước Phase 2. Ghi rõ hạn chế khi chạy trên máy cá nhân (Q14). Phụ lục A.2/A.5 là cấu hình mở rộng sau Phase 4. Đổi các mốc "tuần" sang phase |
 | Thay đổi ở 0.4 | **Lộ trình 4 phase (mục 9):** 1. Telegram + Hermes · 2. AI xử lý nội dung (bạn đăng tay) · 3. Tích hợp nền tảng (service Ops) · 4. Tự động hóa toàn bộ (hệ thống tự đăng sau khi bạn duyệt), rồi mở rộng theo tín hiệu. Thay cho các "giai đoạn 0/1/2" ở 0.3 |
 | Thay đổi ở 0.3 | **Lộ trình theo giai đoạn (mục 9):** giai đoạn 0 là Hermes + làm tay để ra video ngay tuần 1. Giai đoạn 1 chỉ có 1 service "Ops" (gộp Dispatcher + Publisher), chưa dùng Postiz và LiteLLM. Giai đoạn 2 mở rộng theo tín hiệu. Thêm điểm dừng bắt buộc. **Khóa skill gốc** (Hermes không được tự sửa). 4 POC ở ngày 1–2. Các mục 2–8 trở thành **bản đồ đích** |
 | Thay đổi ở 0.2 | Cấu hình 0 đồng (Phụ lục A). Ước tính request và chia hạn mức free theo vai trò (A.5). Việc định kỳ chuyển sang code. Publisher giữ hàng đợi và lịch, Postiz chỉ "đăng ngay". Tách 2 repo (nội dung / code). Đưa biểu đồ vào video v1. Thêm POC Claude Code qua GitHub và POC tài nguyên Oracle. Sửa các chỗ chưa khớp |
@@ -23,7 +24,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
 | D2 | Hạ tầng | **Cấu hình 0 đồng:** Oracle Cloud Always Free (ARM), dự phòng là máy cá nhân. Chuyển sang VPS trả phí khi cần (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
-| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai |
+| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
@@ -33,8 +34,8 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
 | D12 | X | **Cấu hình 0 đồng:** Web Intent (Hermes gửi link soạn sẵn, bạn bấm đăng). Sau này bật API với **trần 5 USD/tháng**. Luôn **không đặt link trong bài** (link để ở bio) |
 | D13 | Publisher | **Phase 2:** bạn tự đăng. **Phase 3–4:** service "Ops" (gộp Dispatcher + Publisher) đăng thẳng qua API lên YouTube, Facebook, Telegram Channel. **Mở rộng sau Phase 4:** Publisher giữ hàng đợi, đến giờ gọi **Postiz tự host** "đăng ngay" một lần |
-| D15 | Hermes | Có mặt **ngay từ Phase 1** làm Trưởng phòng / trợ lý qua Telegram. **Không có công cụ đăng bài.** Skill gốc `truong-phong` là **chỉ đọc** với Hermes, mọi thay đổi đi qua Pull Request |
 | D14 | Thời gian của bạn | Linh hoạt, có 2 chế độ: `autopilot` (chỉ duyệt) và `copilot` (cùng làm) |
+| D15 | Hermes | Có mặt **ngay từ Phase 1** làm Trưởng phòng / trợ lý qua Telegram. **Không có công cụ đăng bài.** Skill gốc `truong-phong` là **chỉ đọc** với Hermes, mọi thay đổi đi qua Pull Request |
 
 ---
 
@@ -65,7 +66,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
                                      YouTube · Facebook · Instagram · Threads · Telegram Channel · X
 ```
 
-**Ba nguyên tắc kiến trúc**
+**Năm nguyên tắc kiến trúc**
 1. **Kanban là nguồn sự thật duy nhất.** Agent phối hợp qua thẻ, không qua Telegram, vì bot Telegram không đọc được tin nhắn của bot khác.
 2. **Không có AI nào trong đường đăng bài.** Chỉ Publisher (code thông thường) được đăng, và chỉ khi có nút ✅ của bạn.
 3. **Mọi nội dung từ bên ngoài là dữ liệu, không phải mệnh lệnh.** Ví dụ trend, bình luận, kết quả của nhân viên khác.
@@ -123,14 +124,25 @@ Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệ
 ### 4.3 Kanban (GitHub Projects)
 - **Cột:** Inbox → Ready → Đang làm → Chờ duyệt → Xong · Bị chặn
 - **Repo:** thẻ nội dung ở `marketing-hq`, thẻ dev ở `marketing-code`. Một Project board hiển thị cả hai.
-- **Field:** `Nhân viên` (single select), `Kênh` (VN/EN/Cả hai), `Epic`, `Hạn`, `Ngân sách (USD)`, `Chi thực tế (USD)`
+- **Phase 1–3: label là nguồn sự thật.** Hermes và Ops chỉ đọc/ghi **label** trên Issue. Board GitHub Projects chỉ để **bạn xem**: một view lọc và nhóm theo label.
+
+  | Nhóm | Label | Ý nghĩa |
+  |---|---|---|
+  | Trạng thái (đúng 1) | `tt:inbox` · `tt:ready` · `tt:dang-lam` · `tt:cho-duyet` · `tt:xong` · `tt:bi-chan` | Cột Kanban |
+  | Nhân viên (đúng 1) | `nv:<mã>`, ví dụ `nv:copywriter-vn`, `nv:claude-code` (mã ở `bang-giao-viec.md`) | Ai làm |
+  | Kênh | `kenh:vn` · `kenh:en` · `kenh:ca-hai` | |
+  | Loại | `epic` · `poc` · `quyet-dinh` · `phase-1`…`phase-4` | |
+
+  Hạn và ngân sách ghi ở **dòng đầu thân Issue** theo mẫu `mau-the-kanban.md`.
+  Lý do: fine-grained token (chỉ cấp cho 2 repo) làm việc tốt với label. Theo hiểu biết hiện tại, loại token này **có thể không** sửa được field của Project thuộc tài khoản cá nhân (cần classic token quyền `project`, rộng hơn nhiều). POC #4 sẽ kiểm chứng.
+- **Phase 4 (nếu POC #4 đạt):** chuyển sang field của Project: `Nhân viên` (single select), `Kênh`, `Epic`, `Hạn`, `Ngân sách (USD)`, `Chi thực tế (USD)`.
 - **Mẫu thẻ:** `skills/truong-phong/mau-the-kanban.md`
 
 ### 4.4 Cách nhân viên nhận việc
 | Nhân viên | Cơ chế |
 |---|---|
-| Claude Code, Codex | Hermes bình luận `@claude ...` hoặc `@codex ...` vào Issue trong `marketing-code`. Agent chạy trên hạ tầng GitHub/OpenAI và mở Pull Request. ⚠️ **POC tuần 2 (Q10):** GitHub Action của Claude Code cần API key hoặc token gắn với gói, tiêu phút GitHub Actions (repo private có hạn mức free), và việc dùng gói cá nhân cho tự động hóa cần xem lại điều khoản. **Dự phòng:** Hermes chuẩn bị thẻ, bạn mở Claude Code / Codex trên máy mình và giao thẻ đó |
-| Kiro, nhân viên nội dung | **Dispatcher** trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
+| Claude Code, Codex | Hermes bình luận `@claude ...` hoặc `@codex ...` vào Issue trong `marketing-code`. Agent chạy trên hạ tầng GitHub/OpenAI và mở Pull Request. ⚠️ **POC Phase 1 (Q10):** GitHub Action của Claude Code cần API key hoặc token gắn với gói, tiêu phút GitHub Actions (repo private có hạn mức free), và việc dùng gói cá nhân cho tự động hóa cần xem lại điều khoản. **Dự phòng:** Hermes chuẩn bị thẻ, bạn mở Claude Code / Codex trên máy mình và giao thẻ đó |
+| Kiro, nhân viên nội dung | **Phase 1–2:** chưa có Dispatcher. Hermes tự đóng các vai nội dung. Kiro / Claude Code / Codex do người vận hành kỹ thuật **tự chạy trên máy** theo thẻ. **Từ Phase 3:** **Dispatcher** (trong service Ops) trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
 | Việc định kỳ | **Dispatcher** (code, không dùng LLM): báo cáo sáng, nhắc thẻ đứng yên, đếm chi phí và hạn mức, nhắc token sắp hết hạn. Gửi Telegram bằng bot token của Hermes |
 
 ---
@@ -271,11 +283,13 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Tạo key OpenRouter (nạp 10 USD một lần, Q12).
   - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
-  - Kết nối GitHub (token quyền tối thiểu, **chỉ bật công cụ cần thiết**).
-  - Tạo repo `marketing-hq`.
+  - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Chọn thêm **1 model trả phí rẻ làm dự phòng**, vì danh sách model free thay đổi thường xuyên.
+  - Kết nối GitHub bằng **fine-grained token** chỉ cấp cho `marketing-hq` và `marketing-code` (Issues: read/write, Contents: read). **Chỉ bật công cụ cần thiết.**
+  - Tạo repo `marketing-hq`, tạo **bộ label** theo mục 4.3.
+  - Tạo **board GitHub Projects** (để xem): view Kanban nhóm theo label `tt:*`. Cần chạy `gh auth refresh -s project,read:project` một lần.
 - **5 POC:**
   1. Gateway Telegram có hỗ trợ Topics không.
-  2. Hermes sửa được field GitHub Projects không.
+  2. Hermes sửa được field GitHub Projects bằng fine-grained token không (nếu không: giữ label đến hết Phase 3).
   3. Khóa được skill gốc không (Q15).
   4. Video đăng qua API từ project YouTube chưa audit có bị khóa riêng tư không (Q5).
   5. Claude Code / Codex qua GitHub có tốn thêm tiền không (Q10).
@@ -284,6 +298,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Người lạ nhắn thì bị từ chối.
   - Có kết quả 5 POC.
   - Đã đo số request của một lệnh mẫu để đối chiếu với A.5.
+  - Đã chọn model chính và model dự phòng cho Hermes.
 
 ### Phase 2: AI xử lý nội dung (3–5 tuần)
 - **2a. Chữ:**
@@ -294,7 +309,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Caption cho từng nền tảng.
 - **2b. Media:**
   - POC giọng đọc (VieNeu vs Kokoro, hoặc tự thu âm).
-  - **Video Factory v1:** Remotion + **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. Stock tối đa ~20% thời lượng. Đội dev làm (Kiro viết spec → Claude Code / Codex code).
+  - **Video Factory v1:** Remotion + **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. Stock tối đa ~20% thời lượng. **Đội dev chạy thủ công:** người vận hành kỹ thuật (Q13, **phải chốt trước Phase 2**) mở Kiro viết spec, rồi Claude Code / Codex code trên máy, theo thẻ do Hermes tạo trong `marketing-code`. Nếu POC #5 đạt thì giao qua `@claude` / `@codex` trên GitHub.
 - **Bạn đăng tay** mọi output, ngay từ những video đầu tiên (bản dựng tay bằng CapCut/Canva vẫn được, trong lúc chờ Video Factory).
 - **Nhật ký thời gian:** sau mỗi video, Hermes hỏi bạn từng bước mất bao lâu, rồi ghi vào Issue.
 - **Xong khi:**
@@ -341,7 +356,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | Rủi ro | Mức | Cách phòng |
 |---|---|---|
 | YouTube tắt kiếm tiền vì nội dung không xác thực | Cao | Mục 6.3. Bạn luôn duyệt. Không chạy theo số lượng |
-| Video đăng qua API bị khóa riêng tư (project chưa audit) | Cao | POC ở tuần 2–3. Phương án dự phòng: đăng hỗ trợ |
+| Video đăng qua API bị khóa riêng tư (project chưa audit) | Cao | POC ở Phase 1. Phương án dự phòng: đăng hỗ trợ |
 | Facebook/Instagram chưa cho kiếm tiền ở VN | Trung bình | Coi là kênh phân phối. Kiểm tra trong Professional Dashboard |
 | Chất lượng model rẻ chưa đạt (nhất là tiếng Việt) | Trung bình | Nâng riêng vai trò yếu nhất lên model mạnh hơn |
 | Chi phí vượt dự tính | Thấp | Trần `paid_fallback_usd_per_day` + trần trên OpenRouter, trần X, báo `/budget` hằng ngày |
@@ -363,20 +378,20 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 | # | Câu hỏi | Ai trả lời / khi nào |
 |---|---|---|
-| Q1 | Trần chi khi hết free mỗi ngày? (đề xuất 0.5 USD, xem A.2) | Bạn, trước tuần 1 |
-| Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", tuần 1–2 |
+| Q1 | Trần chi khi hết free mỗi ngày? (đề xuất 0.5 USD, xem A.2) | Bạn, Phase 1 |
+| Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", đầu Phase 2 |
 | Q3 | Kiểu nhân vật dẫn kênh và tên thương hiệu? | Sau Q2 |
-| Q4 | Giọng đọc nào thắng POC? | Tuần 1–2 |
-| Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC tuần 2–3 |
+| Q4 | Giọng đọc nào thắng POC? | Phase 2 |
+| Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC Phase 1 |
 | Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
-| Q7 | Postiz có hỗ trợ đủ 6 nền tảng và có API phù hợp không? | Tuần 3 |
-| Q8 | Điều khoản giấy phép Remotion áp dụng cho bạn thế nào? | Tuần 2 |
-| Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Tuần 1 |
-| Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC tuần 2 |
-| Q11 | Oracle 2 OCPU / 12 GB có chạy nổi Hermes + Postiz + cổng model + TTS + dựng video không? | POC tuần 2–3 |
+| Q7 | Postiz có hỗ trợ đủ 6 nền tảng và có API phù hợp không? | Khi mở rộng sau Phase 4 |
+| Q8 | Điều khoản giấy phép Remotion áp dụng cho bạn thế nào? | Đầu Phase 2 (trước khi xây Video Factory) |
+| Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Phase 1 nếu chọn Oracle, chậm nhất trước Phase 3 |
+| Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC Phase 1 |
+| Q11 | Oracle 2 OCPU / 12 GB có chạy nổi Hermes + Postiz + cổng model + TTS + dựng video không? | Trước Phase 3 (khi chuyển lên máy 24/7) |
 | Q12 | Có nạp 10 USD một lần vào OpenRouter không? | Bạn, Phase 1 (Phase 1–4 chỉ dùng OpenRouter nên gần như cần thiết) |
-| Q13 | Ai là người vận hành kỹ thuật (xử lý sự cố máy chủ, nâng cấp, token)? Vai trò của cộng tác viên `tranhau2005`? | Bạn, trước Phase 3 |
-| Q14 | Phase 1–2 chạy Hermes ở đâu: máy cá nhân (nhanh, phải bật máy) hay Oracle (24/7, đăng ký có thể mất thời gian)? | Bạn, ngày 1 |
+| Q13 | Ai là người vận hành kỹ thuật (xử lý sự cố máy chủ, nâng cấp, token)? Vai trò của cộng tác viên `tranhau2005`? Người này cũng chạy đội dev thủ công ở Phase 2 | Bạn, **trước Phase 2** |
+| Q14 | Phase 1–2 chạy Hermes ở đâu: máy cá nhân (cài nhanh, nhưng **khi máy ngủ thì bot Telegram ngừng trả lời và cron sáng bị bỏ lỡ**) hay Oracle (24/7, đăng ký có thể mất thời gian)? | Bạn, đầu Phase 1 |
 | Q15 | Hermes có hỗ trợ đặt thư mục skill ở chế độ chỉ đọc / tắt quyền sửa một skill cụ thể không? | POC Phase 1 |
 
 ---
@@ -408,6 +423,8 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 **Quy tắc dữ liệu cho model free:** không bao giờ đưa token, key, mật khẩu, thông tin cá nhân hay số liệu doanh thu chi tiết vào prompt gửi model free. Chỉ gửi nội dung vốn sẽ được đăng công khai.
 
 ### A.2 Cổng model: thay model bằng một dòng
+
+> **Phạm vi:** cấu hình nhiều nguồn free (Gemini, Groq trực tiếp) và chia hạn mức theo vai trò dưới đây dành cho **giai đoạn mở rộng sau Phase 4**. Ở **Phase 1–4 chỉ dùng OpenRouter**: chọn model theo vai trò trong cấu hình Hermes, trần chi đặt trên OpenRouter.
 
 Mọi nhân viên gọi AI qua **một cổng duy nhất**, tương thích chuẩn OpenAI, theo **tên vai trò** chứ không theo tên model:
 
@@ -462,7 +479,9 @@ budget:
 | Giọng TTS free làm giảm tỉ lệ giữ chân người xem | Chuyển kênh đó sang ElevenLabs |
 | Hạn mức free cạn trước 15:00 nhiều ngày liền, kể cả sau khi đã nạp 10 USD vào OpenRouter | Chuyển `manager` sang model trả phí rẻ (Trưởng phòng là vai trò dùng nhiều request nhất) |
 
-### A.5 Ước tính số request mỗi ngày (cần đo lại ở tuần 1)
+### A.5 Ước tính số request mỗi ngày (đo lại ở Phase 1)
+
+> Bảng dưới đây ghi cả nguồn free "đích" sau Phase 4. Ở Phase 1–4, mọi request đi qua OpenRouter (1.000 request/ngày cho model `:free` sau khi nạp 10 USD).
 
 Giả định nhịp vận hành: 1 video/ngày, làm cho 2 kênh, bạn nhắn khoảng 3–5 lệnh mỗi ngày.
 
@@ -482,4 +501,4 @@ Giả định nhịp vận hành: 1 video/ngày, làm cho 2 kênh, bạn nhắn 
 - OpenRouter `:free` khi chưa nạp tiền (50/ngày) cũng không bù đủ.
 - **Sau khi nạp 10 USD** (1.000/ngày) thì dư cho mọi vai trò.
 
-👉 Kết luận: **nạp 10 USD một lần vào OpenRouter** là cách rẻ nhất để chạy ổn định (Q12). Ở tuần 1, đo số request thực tế của lệnh "tạo thẻ test" và một Epic, rồi cập nhật bảng này.
+👉 Kết luận: **nạp 10 USD một lần vào OpenRouter** là cách rẻ nhất để chạy ổn định (Q12). Ở Phase 1, đo số request thực tế của lệnh "tạo thẻ test" và một Epic, rồi cập nhật bảng này.

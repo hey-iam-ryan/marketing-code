@@ -1,5 +1,7 @@
 # Mẫu thẻ Kanban
 
+> **Phase 1–3:** trạng thái và nhân viên ghi bằng **label** (`tt:*`, `nv:*`, `kenh:*`). Dòng "Nhân viên / Kênh" trong thân thẻ chỉ để người đọc dễ xem, **label mới là nguồn sự thật**.
+
 ## Epic
 ```markdown
 # [EPIC] <Tên mục tiêu>

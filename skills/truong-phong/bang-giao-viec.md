@@ -1,6 +1,6 @@
 # Bảng giao việc
 
-Giá trị trong cột "Mã" là giá trị của field `Nhân viên` trên GitHub Projects.
+Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` (Phase 1–3) và field `Nhân viên` trên GitHub Projects (Phase 4).
 
 | Loại việc | Mã nhân viên chính | Dự phòng | Ghi chú |
 |---|---|---|---|
