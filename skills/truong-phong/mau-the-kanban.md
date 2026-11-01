@@ -30,7 +30,7 @@
 
 ## Đầu vào
 - <link tới research pack, brief, file…>
-- Channel Bible: `channel-bible-<vn|en>.md` (phiên bản <x>)
+- Channel Bible: `marketing-hq/channel-bible/<vn|en>.md` (phiên bản <x>)
 
 ## Đầu ra mong muốn
 <định dạng, độ dài, nơi lưu>
