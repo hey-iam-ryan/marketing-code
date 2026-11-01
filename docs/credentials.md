@@ -3,16 +3,34 @@
 > ⛔ File này **chỉ ghi TÊN** của key. Không bao giờ ghi giá trị.
 > CI (`scripts/check_repo.py` + gitleaks) sẽ báo lỗi nếu có chuỗi giống token trong repo.
 
-## Nguyên tắc
-1. **Một nơi duy nhất giữ bí mật: Bitwarden Secrets Manager** (gói Free: 2 người dùng, 3 project, 3 machine account).
-   Sửa hoặc xoay key = sửa trên giao diện web Bitwarden, rồi khởi động lại service. **Không chép tay key vào máy chủ.**
-2. **Mỗi service chỉ đọc đúng project của mình** (machine account riêng, quyền Read). Hermes không đọc được token đăng bài.
-3. **Mỗi máy chỉ giữ một "token khởi động"** (access token của machine account). Token này được nhập **một lần** qua trình thiết lập trong terminal, không qua chat hay Issue.
-4. **Cấu hình không bí mật** (image, giới hạn RAM…) nằm ở `settings.env` trên máy. `deploy.sh` từ chối chạy nếu file này có dạng `…TOKEN=`, `…KEY=`, `…SECRET=`.
-5. **Đăng nhập của đội dev** (Claude Code, Codex, Kiro, `gh`) do từng CLI tự lưu trong keychain của máy dev, không nằm trong Bitwarden Secrets Manager.
-6. Tài khoản quản trị (GitHub, Bitwarden, Oracle, Cloudflare, Google, Meta) dùng **Bitwarden Password Manager** + bật **2FA**.
+## Hai chế độ (chọn bằng `SECRETS_MODE` trong `settings.env`)
 
-## Cấu trúc Bitwarden Secrets Manager (vừa đúng gói Free)
+| | **`file`** (mặc định Phase 1–2) | **`bitwarden`** (tùy chọn, sau này) |
+|---|---|---|
+| Key nằm ở | `~/marketing-deploy/shared/secrets/<service>.env`, **ngoài repo**, quyền 600 | Bitwarden Secrets Manager |
+| Khai báo | **Một lần**: `./scripts/init-secrets.sh hermes` (hỏi từng key, nhập ẩn) | Trên web Bitwarden |
+| Đổi 1 key | `./scripts/init-secrets.sh hermes OPENROUTER_API_KEY`, rồi deploy | Sửa trên web, rồi khởi động lại |
+| Mỗi lần deploy | `deploy.sh` **tự đọc**, kiểm tra đủ key, ép quyền 600, nạp đúng file cho đúng container | Hermes/Ops tự kéo khi khởi động |
+| Hợp với | 1 máy, 1 người, cần nhanh | Nhiều máy / nhiều người / xoay key tập trung |
+
+Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `settings.env`, rồi deploy.
+
+## Nguyên tắc
+1. **Mỗi service chỉ nhận đúng key của mình.** Hermes ← `hermes.env` (không có token đăng bài). Ops ← `ops.env`.
+2. **Key không bao giờ nằm trong repo, chat hay Issue.** `.gitignore` chặn `*.env` (trừ file mẫu `*.env.example`).
+3. `settings.env` chỉ chứa **cấu hình không bí mật**. `deploy.sh` từ chối chạy nếu thấy dạng `…TOKEN=`, `…_KEY=`, `…SECRET…=`.
+4. **Đăng nhập của đội dev** (Claude Code, Codex, Kiro, `gh`) do từng CLI tự lưu trong keychain của máy dev.
+5. Tài khoản quản trị (GitHub, Google, Meta, Oracle, Cloudflare) dùng **trình quản lý mật khẩu** + bật **2FA**.
+6. Chế độ `file`: nên lưu thêm một bản key trong trình quản lý mật khẩu để không mất key khi hỏng máy.
+
+## File key theo service (chế độ `file`)
+
+| File trên máy | Mẫu trong repo | Từ phase | Key bắt buộc (deploy kiểm tra) |
+|---|---|---|---|
+| `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `OPS_DB_ENCRYPTION_KEY` |
+
+## Chế độ `bitwarden`: cấu trúc Bitwarden Secrets Manager (vừa đúng gói Free)
 
 | Project | Machine account (Read) | Ai dùng | Từ phase | Cách nạp |
 |---|---|---|---|---|
@@ -23,6 +41,8 @@
 Tên secret trong Bitwarden = **tên biến môi trường** (Hermes dùng đúng tên này).
 
 ## Bảng kê
+
+Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ `file`: `mkt-hermes` → `hermes.env`, `mkt-ops` → `ops.env`, `mkt-deploy` → dùng chung `hermes.env`.
 
 | Tên secret | Project | Dùng để | Phạm vi quyền tối thiểu | Hết hạn / xoay | Thu hồi ở đâu |
 |---|---|---|---|---|---|
@@ -35,7 +55,7 @@ Tên secret trong Bitwarden = **tên biến môi trường** (Hermes dùng đún
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel | Bot riêng, chỉ là admin channel | Khi nghi lộ | BotFather |
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
-**Token khởi động** (access token của machine account) không nằm trong bảng trên vì nó là "chìa khóa để mở Bitwarden":
+**Token khởi động** (chỉ chế độ `bitwarden`, access token của machine account) không nằm trong bảng trên vì nó là "chìa khóa để mở Bitwarden":
 | Token khởi động | Nằm ở đâu trên máy | Tạo / xoay |
 |---|---|---|
 | `mkt-hermes` | Volume `hermes-home` (`~/.hermes/.env` trong container) | `docker compose run --rm hermes hermes secrets bitwarden setup`; xoay: `hermes secrets bitwarden token` |
@@ -45,12 +65,12 @@ Tên secret trong Bitwarden = **tên biến môi trường** (Hermes dùng đún
 **Refresh token OAuth** (YouTube, Meta) **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
 
 ## Quy trình
-- **Thêm key mới:** tạo trong Bitwarden (đúng project), ghi tên vào bảng kê qua Pull Request, khởi động lại service.
-- **Xoay key:** tạo key mới ở nhà cung cấp, sửa giá trị trong Bitwarden, khởi động lại service, thu hồi key cũ.
-- **Nghi bị lộ:** thu hồi ngay ở nhà cung cấp → tạo mới → sửa trong Bitwarden → khởi động lại. Nếu lộ **token khởi động**: thu hồi trong Bitwarden → Machine accounts.
+- **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden), rồi deploy.
+- **Xoay key:** tạo key mới ở nhà cung cấp → `init-secrets.sh <service> <TÊN_KEY>` (hoặc sửa trong Bitwarden) → deploy → thu hồi key cũ.
+- **Nghi bị lộ:** thu hồi ngay ở nhà cung cấp → tạo mới → cập nhật như trên → deploy. Chế độ `bitwarden`, nếu lộ **token khởi động**: thu hồi trong Bitwarden → Machine accounts.
 - **Hằng tháng:** xem cột "Hết hạn", xóa key không còn dùng.
 
 ## Lưu ý
-- Tài liệu Hermes ghi tích hợp Bitwarden **phù hợp nhất cho nhiều máy / xoay key tập trung**. Ta vẫn chọn vì yêu cầu "không chép tay", và vì từ Phase 3 sẽ có thêm Ops (và có thể máy khác).
+- Tài liệu Hermes ghi tích hợp Bitwarden **phù hợp nhất cho nhiều máy / xoay key tập trung**, nên Phase 1–2 dùng chế độ `file`.
 - Hermes cần kết nối tới Bitwarden khi khởi động. Nếu lỗi mạng, Hermes vẫn chạy với key có sẵn và in cảnh báo. `healthcheck.sh` sẽ phát hiện và deploy sẽ rollback.
 - Giới hạn gói Free có thể thay đổi, cần kiểm tra lại trên trang Bitwarden lúc đăng ký.

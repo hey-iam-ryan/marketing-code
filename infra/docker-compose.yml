@@ -5,12 +5,11 @@
 #    phải lấy theo tài liệu chính thức (https://hermes-agent.nousresearch.com/docs).
 #    Các giá trị dưới đây là chỗ giữ chỗ, điền qua settings.env (KHÔNG chứa bí mật).
 #
-# BÍ MẬT: không có file .env chứa key nào được nạp vào container.
-#  - Hermes tự kéo key từ Bitwarden Secrets Manager khi khởi động (tích hợp sẵn của Hermes),
-#    chỉ đọc được project "mkt-hermes". Token khởi động nằm trong volume hermes-home,
-#    được tạo một lần bằng: docker compose run --rm hermes hermes secrets bitwarden setup
-#  - Ops (Phase 3) dùng `bws run` với machine account riêng, chỉ đọc project "mkt-ops".
-#  Xem docs/credentials.md.
+# BÍ MẬT (chọn bằng SECRETS_MODE trong settings.env, xem docs/credentials.md):
+#  - file (mặc định Phase 1–2): mỗi service đọc ĐÚNG file của mình khi deploy:
+#      Hermes ← secrets/hermes.env   ·   Ops (Phase 3) ← secrets/ops.env
+#    deploy.sh nối các file này từ ~/marketing-deploy/shared/secrets/ (chmod 600, ngoài repo).
+#  - bitwarden: không có file key. Hermes tự kéo từ Bitwarden Secrets Manager (project "mkt-hermes").
 name: marketing
 
 services:
@@ -18,7 +17,10 @@ services:
     image: ${HERMES_IMAGE:?Đặt HERMES_IMAGE trong .env theo tài liệu chính thức của Hermes}
     command: ${HERMES_COMMAND:-hermes gateway run}
     restart: unless-stopped
-    # Không có env_file: Hermes chỉ nhận key từ project Bitwarden "mkt-hermes".
+    # Chỉ file key của Hermes (không có token đăng bài). Ở chế độ bitwarden file này không tồn tại → bỏ qua.
+    env_file:
+      - path: ./secrets/hermes.env
+        required: false
     volumes:
       # Dữ liệu Hermes (bộ nhớ, phiên, skill do Hermes tự tạo, token khởi động Bitwarden). Giữ qua các lần deploy.
       - hermes-home:${HERMES_HOME_IN_CONTAINER:-/root/.hermes}
@@ -38,8 +40,9 @@ services:
   # ops:
   #   build: ../services/ops
   #   restart: unless-stopped
-  #   # Chỉ token khởi động của machine account "mkt-ops". Entrypoint: bws run --project-id <mkt-ops> -- <lệnh Ops>
-  #   env_file: ${OPS_BOOTSTRAP_ENV:-/dev/null}
+  #   env_file:
+  #     - path: ./secrets/ops.env      # chế độ file: key đăng bài CHỈ ở đây
+  #       required: false              # chế độ bitwarden: entrypoint dùng bws run
   #   volumes:
   #     - ops-data:/data
   #   mem_limit: 512m

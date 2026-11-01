@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.7 |
+| Phiên bản | 0.8 |
 | Ngày | 01/11/2026 |
+| Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
 | Thay đổi ở 0.7 | **Mục 13: quản lý credentials bằng Bitwarden Secrets Manager** (không chép tay key, Hermes tự kéo key khi khởi động, mỗi service một project và một machine account). Máy chạy không còn file chứa key, chỉ có `settings.env` không bí mật. Thêm `docs/credentials.md` |
 | Thay đổi ở 0.6 | **Mục 12: pipeline triển khai và CI/CD** (GitHub Actions + self-hosted runner kiểu kéo về, release/rollback, healthcheck, thông báo Telegram). Hermes chạy bằng Docker Compose, không mount Docker socket, tắt công cụ terminal ở Phase 1–2 |
 | Thay đổi ở 0.5 | **Quy ước label** làm nguồn sự thật ở Phase 1–3 (mục 4.3), board GitHub Projects chỉ để xem. Phase 1 thêm: tạo board, chọn model cho Hermes, kiểm tra loại token. Phase 2 ghi rõ đội dev chạy thủ công trên máy. Q13 phải chốt trước Phase 2. Ghi rõ hạn chế khi chạy trên máy cá nhân (Q14). Phụ lục A.2/A.5 là cấu hình mở rộng sau Phase 4. Đổi các mốc "tuần" sang phase |
@@ -38,7 +39,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D13 | Publisher | **Phase 2:** bạn tự đăng. **Phase 3–4:** service "Ops" (gộp Dispatcher + Publisher) đăng thẳng qua API lên YouTube, Facebook, Telegram Channel. **Mở rộng sau Phase 4:** Publisher giữ hàng đợi, đến giờ gọi **Postiz tự host** "đăng ngay" một lần |
 | D14 | Thời gian của bạn | Linh hoạt, có 2 chế độ: `autopilot` (chỉ duyệt) và `copilot` (cùng làm) |
 | D15 | Hermes | Có mặt **ngay từ Phase 1** làm Trưởng phòng / trợ lý qua Telegram. **Không có công cụ đăng bài.** Skill gốc `truong-phong` là **chỉ đọc** với Hermes, mọi thay đổi đi qua Pull Request |
-| D16 | Credentials | **Bitwarden Secrets Manager** là nơi duy nhất giữ bí mật, không chép tay. 3 project: `mkt-hermes`, `mkt-ops`, `mkt-deploy`, mỗi project một machine account chỉ đọc (mục 13) |
+| D16 | Credentials | **Phase 1–2: chế độ `file`**: key khai báo một lần (`scripts/init-secrets.sh`), mỗi lần deploy tự đọc, mỗi service một file ngoài repo (quyền 600). **Sau đó tùy chọn `bitwarden`**: đổi bằng một dòng `SECRETS_MODE` (mục 13) |
 
 ---
 
@@ -284,9 +285,8 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 - **Làm:**
   - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên máy cá nhân hoặc Oracle (Q14). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
   - Bật **CI** (chạy tự động). Tùy chọn: cài **self-hosted runner** để deploy bằng pipeline (mục 12).
-  - Tạo tài khoản **Bitwarden Secrets Manager** (gói Free): project + machine account `mkt-hermes` (và `mkt-deploy` nếu muốn báo deploy qua Telegram). Mọi key bên dưới được **tạo thẳng trong Bitwarden**, không lưu ở đâu khác (mục 13).
-  - Tạo key OpenRouter (nạp 10 USD một lần, Q12), lưu vào Bitwarden với tên `OPENROUTER_API_KEY`.
-  - Kết nối Hermes với Bitwarden: `docker compose run --rm hermes hermes secrets bitwarden setup` (nhập token khởi động **một lần**, trong terminal).
+  - Tạo key OpenRouter (nạp 10 USD một lần, Q12), bot Telegram, GitHub token.
+  - Khai báo key **một lần**: `./scripts/init-secrets.sh hermes` (chế độ `file`, mục 13). Mỗi lần deploy hệ thống tự đọc.
   - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
   - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Chọn thêm **1 model trả phí rẻ làm dự phòng**, vì danh sách model free thay đổi thường xuyên.
@@ -369,7 +369,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | **Hết hạn mức free sớm trong ngày** (nhất là Trưởng phòng) | **Cao** | Việc định kỳ chạy bằng code. Chỉ bật ít công cụ. Chia hạn mức theo vai trò. Nạp 10 USD vào OpenRouter (A.5) |
 | **Oracle quá tải hoặc thu hồi máy** | Trung bình | Chạy TTS và dựng video lần lượt. Đặt giới hạn RAM cho container. Theo dõi tài nguyên. Cân nhắc nâng tài khoản lên Pay-As-You-Go (vẫn free trong hạn mức, cần kiểm tra). Sẵn sàng chuyển máy (A.3) |
 | **Claude Code / Codex qua GitHub không free hoặc trái điều khoản** | Trung bình | POC Q10. Dự phòng: bạn tự giao thẻ cho Claude Code / Codex trên máy mình |
-| Lộ token hoặc API key | Trung bình | Token quyền tối thiểu, lưu trong **Bitwarden Secrets Manager**, mỗi service một machine account (mục 13). **Không dán token vào chat** |
+| Lộ token hoặc API key | Trung bình | Token quyền tối thiểu, mỗi service một file key riêng (hoặc một machine account Bitwarden), quyền 600, ngoài repo (mục 13). **Không dán token vào chat** |
 | **Hermes tự sửa skill gốc** (nới lỏng luật phân quyền của chính nó) | Trung bình | Thư mục `skills/truong-phong/` chỉ đọc với Hermes (mount read-only). Thay đổi skill đi qua Pull Request trên `marketing-code`, bạn duyệt. Hermes chỉ được tạo skill mới ở thư mục riêng |
 | **Xây hạ tầng trước khi biết nội dung có người xem** | Cao | Phase 2 (mục 9): đăng tay output ngay, tự động hóa theo nút thắt, có điểm dừng |
 | Gánh nặng vận hành quá lớn với người không chuyên kỹ thuật | Trung bình | Phase 1–4 chỉ có 3 thành phần chính (Hermes, GitHub, service Ops). Xác định người vận hành kỹ thuật (Q13) |
@@ -420,7 +420,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 **Vì sao chọn self-hosted runner (kiểu "kéo về")?**
 - Runner trên máy của bạn **tự kết nối ra GitHub để nhận việc**. Không cần mở cổng SSH, chạy được cả trên laptop sau router lẫn trên Oracle.
-- **Bí mật không nằm trên GitHub, cũng không nằm trong file trên máy.** Hermes và Ops tự kéo key từ Bitwarden (mục 13). Máy chỉ có `settings.env` (không bí mật) và token khởi động. GitHub chỉ biết "deploy commit nào".
+- **Bí mật không nằm trên GitHub.** Key nằm trên máy chạy (`shared/secrets/*.env`, quyền 600) hoặc trong Bitwarden (mục 13). `deploy.sh` tự đọc mỗi lần deploy. GitHub chỉ biết "deploy commit nào".
 - **Không tốn phút Actions** (self-hosted runner miễn phí). CI trên máy GitHub chỉ tốn vài phút mỗi lần.
 
 ### 12.2 Thành phần trong repo
@@ -430,9 +430,10 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
 | `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
 | `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up`, healthcheck, giữ 5 bản, tự rollback |
-| `scripts/notify.sh` | (Tùy chọn) gửi kết quả deploy qua Telegram, lấy bot token từ project Bitwarden `mkt-deploy` bằng `bws run`. Không có thì GitHub vẫn gửi email khi deploy lỗi |
+| `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`). Không có thì GitHub vẫn gửi email khi deploy lỗi |
+| `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
 | `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
-| `infra/healthcheck.sh` | Mọi container đang chạy + Hermes kéo được key từ Bitwarden (`hermes secrets bitwarden status`) |
+| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`file`) hoặc Hermes kéo được key từ Bitwarden (`bitwarden`) |
 
 ### 12.3 Skill đi qua pipeline
 Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Hermes đọc bản mới qua mount **chỉ đọc**. Đây chính là cơ chế "Hermes không tự sửa skill, mọi thay đổi qua PR" (D15), được thực thi bằng pipeline.
@@ -456,33 +457,33 @@ Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Her
 
 ## 13. Quản lý credentials
 
-**Nguyên tắc: không chép tay key. Một nơi duy nhất giữ bí mật là Bitwarden Secrets Manager, mỗi service chỉ đọc đúng phần của mình.** Chi tiết và bảng kê: `docs/credentials.md`.
+**Nguyên tắc: khai báo key một lần, mỗi lần deploy hệ thống tự đọc. Mỗi service chỉ nhận đúng key của mình.** Chọn nơi giữ key bằng **một dòng** `SECRETS_MODE` trong `settings.env`. Chi tiết và bảng kê: `docs/credentials.md`.
+
+| Chế độ | Khi nào | Key nằm ở đâu | Cách khai báo |
+|---|---|---|---|
+| **`file`** (mặc định) | **Phase 1–2**: nhanh, không phụ thuộc dịch vụ ngoài | `~/marketing-deploy/shared/secrets/hermes.env` (+ `ops.env` từ Phase 3), **ngoài repo**, quyền 600 | `./scripts/init-secrets.sh hermes`: hỏi từng key, nhập ẩn, tự đặt quyền. Đổi 1 key: `./scripts/init-secrets.sh hermes OPENROUTER_API_KEY` |
+| **`bitwarden`** | Khi có thêm máy, thêm người, hoặc muốn xoay key tập trung (dự kiến Phase 3–4) | Bitwarden Secrets Manager: project `mkt-hermes`, `mkt-ops`, `mkt-deploy`, mỗi project một machine account chỉ đọc | Sửa trên web Bitwarden. Hermes tự kéo khi khởi động (tích hợp sẵn) |
 
 ```
-🔐 Bitwarden Secrets Manager (gói Free: 3 project, 3 machine account)
-   ├─ project mkt-hermes ──(machine account đọc)──► Hermes tự kéo khi khởi động (tích hợp sẵn)
-   │     TELEGRAM_BOT_TOKEN · OPENROUTER_API_KEY · GITHUB_TOKEN (chỉ Issues)
-   ├─ project mkt-ops ─────(machine account đọc)──► Ops: bws run -- <lệnh>   (Phase 3)
-   │     client ID/secret YouTube, Meta · bot Telegram Channel · khóa mã hóa DB
-   └─ project mkt-deploy ──(machine account đọc)──► notify.sh báo kết quả deploy (tùy chọn)
-
-🖥️ Máy chạy: KHÔNG có file chứa key. Chỉ có:
-   · token khởi động của từng machine account (nhập 1 lần qua trình thiết lập)
-   · settings.env: cấu hình không bí mật (deploy.sh chặn nếu thấy dạng …TOKEN=/…KEY=)
+deploy.sh (mỗi lần deploy, tự động)
+  1. đọc settings.env → SECRETS_MODE
+  2. file: kiểm tra secrets/hermes.env tồn tại, ép quyền 600, đủ key bắt buộc (KHÔNG in giá trị)
+           thiếu → dừng TRƯỚC khi đụng container đang chạy
+  3. nối secrets/hermes.env vào release → Docker Compose nạp CHỈ cho container hermes
+  4. healthcheck: container chạy + bot Telegram phản hồi (file) / Hermes kéo được key (bitwarden)
+  5. lỗi → tự rollback bản trước
 ```
 
 | Rủi ro | Cách xử lý |
 |---|---|
-| Hermes bị lừa làm lộ token đăng bài | Hermes chỉ đọc project `mkt-hermes`, **không có** token đăng bài |
-| Chép tay sai / quên cập nhật máy | Sửa trên web Bitwarden, khởi động lại service (hoặc deploy lại) là xong |
-| Lỡ commit key | Không có file key nào trong repo. `check_repo.py` + gitleaks chặn trong CI |
-| Lộ một key | Mỗi service một machine account. Thu hồi đúng key hoặc đúng token khởi động đó |
-| Token hết hạn không ai biết | Bảng kê ghi hạn. Từ Phase 3, Ops nhắc trước 7 ngày |
-| Bitwarden không truy cập được lúc khởi động | Hermes vẫn chạy với key đã có và cảnh báo. Healthcheck phát hiện, deploy tự rollback |
+| Hermes bị lừa làm lộ token đăng bài | Hermes chỉ nhận `hermes.env` (không có token đăng bài). Token đăng bài nằm ở `ops.env`, chỉ Ops nhận |
+| Lỡ commit key | File key nằm ngoài repo. `.gitignore` chặn `*.env`. `check_repo.py` + gitleaks quét trong CI. `deploy.sh` chặn nếu `settings.env` có dạng `…TOKEN=`/`…KEY=` |
+| Người khác trên máy đọc được file | `init-secrets.sh` và `deploy.sh` luôn ép quyền 600 (thư mục 700) |
+| Key sai / thiếu / bị thu hồi | `deploy.sh` kiểm tra đủ key trước khi deploy. Healthcheck gọi Telegram `getMe`. Lỗi thì rollback |
+| Mất key khi hỏng máy (chế độ `file`) | Lưu một bản trong trình quản lý mật khẩu (Bitwarden Password Manager free) hoặc chuyển sang chế độ `bitwarden` |
 
-- **Refresh token OAuth** (YouTube, Meta) không nằm trong Bitwarden vì tự đổi khi làm mới: Ops lưu trong database, mã hóa bằng `OPS_DB_ENCRYPTION_KEY` (lấy từ Bitwarden).
-- **Đăng nhập đội dev** (Claude Code, Codex, Kiro, `gh`) nằm trong keychain của máy dev. **Tài khoản quản trị** (GitHub, Bitwarden, Google, Meta, Oracle, Cloudflare) nằm trong Bitwarden Password Manager, bật 2FA.
-- Tài liệu Hermes ghi tích hợp này hợp nhất với nhiều máy / xoay key tập trung. Ta vẫn chọn vì yêu cầu "không chép tay" và vì từ Phase 3 có thêm Ops.
+- **Refresh token OAuth** (YouTube, Meta) không nằm trong file hay Bitwarden vì tự đổi khi làm mới: Ops lưu trong database, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
+- **Đăng nhập đội dev** (Claude Code, Codex, Kiro, `gh`) nằm trong keychain của máy dev. **Tài khoản quản trị** (GitHub, Google, Meta, Oracle, Cloudflare) dùng trình quản lý mật khẩu và bật 2FA.
 
 ---
 
@@ -553,7 +554,7 @@ budget:
 
 ### A.3 Nguyên tắc thay thế
 1. **Docker Compose cho mọi thành phần** (Hermes, Postiz, cổng model, Dispatcher, Video Factory, TTS). Cấu hình nằm trong repo `marketing-code/infra`. **Mỗi container có giới hạn RAM/CPU.** TTS và dựng video chạy qua **một hàng đợi, từng việc một**, không song song, để vừa máy 2 OCPU / 12 GB.
-2. **Bí mật trong Bitwarden Secrets Manager** (mục 13), không có trong repo hay trong file trên máy. Chuyển máy chỉ cần nhập lại token khởi động. Bảng kê ở `docs/credentials.md` (chỉ ghi tên).
+2. **Bí mật ngoài repo** (mục 13): chế độ `file` thì chạy lại `init-secrets.sh` trên máy mới, chế độ `bitwarden` thì chỉ cần nhập lại token khởi động. Bảng kê ở `docs/credentials.md` (chỉ ghi tên).
 3. **Mỗi loại dịch vụ ngoài có một "ổ cắm" chung:** LLM qua cổng model, TTS qua `tts(text, voice) → file`, đăng bài qua Postiz, lưu trữ qua S3-compatible. Muốn đổi nhà cung cấp thì chỉ đổi phần cắm vào.
 4. **Sao lưu tự động hằng ngày** lên R2 / GitHub.
 5. **Diễn tập chuyển máy** một lần sau khi hệ thống chạy ổn: dựng lại toàn bộ trên máy khác từ bản sao lưu. Mục tiêu là xong dưới 1 giờ.

@@ -7,6 +7,9 @@
 *.pem
 *.key
 secrets/
+!infra/secrets/
+infra/secrets/*
+!infra/secrets/*.env.example
 
 # Dữ liệu và media sinh ra
 data/
