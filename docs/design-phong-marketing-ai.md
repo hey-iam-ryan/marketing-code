@@ -31,7 +31,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
-| D8 | Nhân vật dẫn kênh | Chọn sau khi có chủ đề. Dùng mẫu `templates/channel-bible.md` |
+| D8 | Nhân vật dẫn kênh | **Tên kênh VN: Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)). Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `marketing-hq/channel-bible/vn.md` |
 | D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
 | D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter** (nạp 10 USD một lần). LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
@@ -386,7 +386,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 |---|---|---|
 | Q1 | Trần chi khi hết free mỗi ngày? (đề xuất 0.5 USD, xem A.2) | Bạn, Phase 1 |
 | Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", đầu Phase 2 |
-| Q3 | Kiểu nhân vật dẫn kênh và tên thương hiệu? | Sau Q2 |
+| Q3 | Kiểu nhân vật dẫn kênh? (**Tên đã chốt:** kênh VN **Biết Thêm**, [@bietthem.x](https://www.youtube.com/@bietthem.x), 01/11/2026) | Kiểu nhân vật: sau Q2 |
 | Q4 | Giọng đọc nào thắng POC? | Phase 2 |
 | Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC Phase 1 |
 | Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
