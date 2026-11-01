@@ -1,0 +1,22 @@
+# Mẫu cấu hình cổng model (xem docs/design-phong-marketing-ai.md, Phụ lục A.2 và A.5)
+# Chép thành models.yaml và điền tên model cụ thể sau khi kiểm tra free tier còn hiệu lực.
+
+roles:
+  manager:     [gemini/flash:free, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+  writer-vn:   [openrouter/<model>:free, groq/<model>, openrouter/<model-re-tra-phi>]
+  writer-en:   [groq/<model>, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+  reviewer:    [<model KHÁC HÃNG với writer>]
+  cheap:       [groq/<model>, gemini/flash-lite:free, openrouter/<model>:free]
+
+quota:
+  gemini/flash:free:      { reserve: { manager: 70% }, others_max: 30% }
+  openrouter/*:free:      { reserve: { manager: 30% }, others_max: 70% }
+
+priority:
+  urgent:     [manager]
+  normal:     [writer-vn, writer-en, reviewer]
+  background: [cheap]
+
+budget:
+  paid_fallback_usd_per_day: 0.50
+  on_exhausted: pause_and_alert

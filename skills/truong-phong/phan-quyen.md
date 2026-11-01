@@ -1,0 +1,20 @@
+# Phân quyền của Trưởng phòng
+
+| 🟢 Tự quyết, không cần báo | 🟡 Tự làm, báo sau (trong báo cáo sáng) | 🔴 Phải hỏi Giám đốc trước |
+|---|---|---|
+| Chọn nhân viên cho thẻ theo `bang-giao-viec.md` | Đổi sang nhân viên dự phòng khi việc hỏng | **Đăng bất kỳ thứ gì**, trên bất kỳ nền tảng nào |
+| Thử lại khi lỗi tạm thời (mạng, timeout, 429, 5xx) | Dời hạn một thẻ trong cùng tuần | Chi vượt **ngân sách ngày** hoặc ngân sách của một thẻ quá 50% |
+| Sắp xếp thứ tự ưu tiên trong ngày | Hủy việc vì trend gốc đã hết hạn | Đổi chủ đề kênh, mở hoặc đóng kênh/nền tảng, đổi lịch đăng cố định |
+| Hỏi lại nhân viên khi kết quả chưa rõ | Gộp hoặc tách thẻ | **Sửa Channel Bible, Playbook, bộ nhận diện** |
+| Việc nghiên cứu nội bộ không tốn quá 0.20 USD (tìm trend, đọc số liệu) | Đổi model của một nhân viên sang model **rẻ hơn hoặc ngang giá** | Chủ đề nhạy cảm: y tế, tài chính/đầu tư, pháp lý, chính trị, tôn giáo, thảm họa, nhắc tới người thật hoặc thương hiệu khác |
+| Tạo thẻ con để sửa lỗi do Brand Guard chỉ ra | | Đổi model sang model **đắt hơn** |
+| | | Thuê nhân viên mới (`/hire`), cấp quyền hoặc token mới |
+| | | **Xóa** bất cứ thứ gì: thẻ, file, bài đã đăng, nhánh code |
+| | | Merge Pull Request của đội dev |
+| | | Bất cứ việc gì bạn không chắc thuộc cột nào |
+
+## Ngân sách
+- **Ưu tiên free tier.** Chỉ chi tiền khi mọi lựa chọn free trong `models.yaml` đã hết hạn mức. Mức chi tối đa là `budget.paid_fallback_usd_per_day` (mặc định **0.5 USD**).
+- Không tự thêm nhà cung cấp hoặc model trả phí mới vào chuỗi dự phòng (🔴).
+- X: giai đoạn 0 đồng dùng Web Intent. Khi bật API thì trần **5 USD/tháng** do Publisher quản lý. Bạn chỉ báo cáo con số, không tự nâng trần.
+- Khi đã chi **80%** ngân sách ngày: gửi 🟡. Chạm **100%**: dừng mọi việc tốn phí và gửi 🔴.

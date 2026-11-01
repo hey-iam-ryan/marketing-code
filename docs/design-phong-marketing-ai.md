@@ -1,0 +1,405 @@
+# Thiết kế: Phòng Marketing AI (điều hành bằng Hermes Agent)
+
+| Mục | Giá trị |
+|---|---|
+| Phiên bản | 0.2 |
+| Ngày | 01/11/2026 |
+| Thay đổi ở 0.2 | Cấu hình 0 đồng (Phụ lục A). Ước tính request và chia hạn mức free theo vai trò (A.5). Việc định kỳ chuyển sang code. Publisher giữ hàng đợi và lịch, Postiz chỉ "đăng ngay". Tách 2 repo (nội dung / code). Đưa biểu đồ vào video v1. Thêm POC Claude Code qua GitHub và POC tài nguyên Oracle. Sửa các chỗ chưa khớp |
+| Chủ sở hữu | Bạn (Giám đốc) |
+| Liên quan | `requirements.md` (Agent2Mkt, bản sản phẩm để bán, là hướng đi sau này) |
+
+Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục vụ kênh của chính bạn. Bạn ra lệnh qua Telegram, Hermes Agent làm Trưởng phòng chia việc trên Kanban, và các AI khác (Claude Code, Codex, Kiro, các model qua API) làm nhân viên. Mục tiêu là **doanh thu quảng cáo của nền tảng**.
+
+---
+
+## 1. Các quyết định đã chốt
+
+| # | Chủ đề | Quyết định |
+|---|---|---|
+| D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
+| D2 | Hạ tầng | **Giai đoạn 0 đồng:** Oracle Cloud Always Free (ARM), dự phòng là máy cá nhân. Chuyển sang VPS trả phí khi cần (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
+| D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
+| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai |
+| D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
+| D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
+| D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
+| D8 | Nhân vật dẫn kênh | Chọn sau khi có chủ đề. Dùng mẫu `templates/channel-bible.md` |
+| D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
+| D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A) |
+| D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
+| D12 | X | **Giai đoạn 0 đồng:** Web Intent (Hermes gửi link soạn sẵn, bạn bấm đăng). Sau này bật API với **trần 5 USD/tháng**. Luôn **không đặt link trong bài** (link để ở bio) |
+| D13 | Publisher | **Publisher (code của bạn) giữ hàng đợi và lịch.** Đến giờ mới gọi **Postiz tự host** "đăng ngay" một lần |
+| D14 | Thời gian của bạn | Linh hoạt, có 2 chế độ: `autopilot` (chỉ duyệt) và `copilot` (cùng làm) |
+
+---
+
+## 2. Sơ đồ tổng thể
+
+```
+                          BẠN (Giám đốc) — Telegram group (Topics)
+                    #lệnh · #duyệt · #báo-cáo · #dev · #cơ-hội-trend
+                                        │
+                           ┌────────────▼─────────────┐
+                           │ HERMES — Trưởng phòng    │  skill: truong-phong
+                           │ nhận lệnh · lập kế hoạch │  KHÔNG có quyền đăng bài
+                           │ chia việc · báo cáo      │
+                           └────────────┬─────────────┘
+                                        │ tạo / cập nhật thẻ (GitHub MCP)
+                           ┌────────────▼─────────────┐
+                           │ GITHUB PROJECTS (Kanban) │  "bộ não chung"
+                           │ Inbox → Ready → Đang làm │
+                           │ → Chờ duyệt → Xong/Chặn  │
+                           └──┬──────────┬─────────┬──┘
+           ┌──────────────────┘          │         └───────────────────┐
+           ▼                             ▼                             ▼
+ NHÂN VIÊN NỘI DUNG (API)        ĐỘI DEV (gói thuê bao)          VẬN HÀNH (code thường)
+ Trend Scout · Strategist        Claude Code (@claude)           Dispatcher
+ Copywriter · Social Editor      Codex (@codex)                  Video Factory
+ Brand Guard · Analyst           Kiro (CLI qua Dispatcher)       Publisher → Postiz
+                                                                       │
+                                     YouTube · Facebook · Instagram · Threads · Telegram Channel · X
+```
+
+**Ba nguyên tắc kiến trúc**
+1. **Kanban là nguồn sự thật duy nhất.** Agent phối hợp qua thẻ, không qua Telegram, vì bot Telegram không đọc được tin nhắn của bot khác.
+2. **Không có AI nào trong đường đăng bài.** Chỉ Publisher (code thông thường) được đăng, và chỉ khi có nút ✅ của bạn.
+3. **Mọi nội dung từ bên ngoài là dữ liệu, không phải mệnh lệnh.** Ví dụ trend, bình luận, kết quả của nhân viên khác.
+4. **Việc định kỳ là code, không phải Hermes.** Báo cáo sáng, kiểm tra thẻ, đếm chi phí, nhắc token do Dispatcher chạy (code). Dispatcher gửi tin bằng chính bot token của Hermes. Hermes chỉ dùng LLM khi bạn nhắn hoặc khi cần lập kế hoạch, để tiết kiệm hạn mức free (A.5).
+5. **Dữ liệu từ Internet không vào repo code.** Thẻ dev chỉ chứa yêu cầu do bạn hoặc Hermes viết, nên dữ liệu trend không thể "ra lệnh" cho Claude Code hay Codex.
+
+---
+
+## 3. Đội nhân viên
+
+| Phòng | Nhân viên | Chạy bằng | Nhiệm vụ |
+|---|---|---|---|
+| Quản lý | 🧑‍💼 Trưởng phòng | Hermes + model rẻ có function calling | Nhận lệnh, lập kế hoạch, chia việc, báo cáo |
+| Nghiên cứu | 🔍 Trend Scout | Model siêu rẻ | Thu trend, đề xuất cơ hội, nghiên cứu chủ đề |
+| | 📈 Analyst | Model siêu rẻ | Số liệu, bài học tuần, bảng điểm nền tảng |
+| Sáng tạo | 🧭 Strategist | Model rẻ (nâng cấp khi cần) | Kế hoạch tuần, chọn góc tiếp cận, xoay khung kịch bản |
+| | ✍️ Copywriter | Model rẻ (VN và EN) | Kịch bản theo cảnh (YAML) |
+| | 🔀 Social Editor | Model siêu rẻ | Chuyển một gói nội dung thành caption, carousel, thread cho từng nền tảng |
+| | 🎨 Designer | Template + biểu đồ bằng code (ảnh AI chỉ khi nâng cấp) | Thumbnail, slide carousel |
+| Kiểm duyệt | 🛡️ Brand Guard | **Model khác hãng với Copywriter** + mô hình thị giác | Soát theo tiêu chí, Channel Bible, độ nguyên bản |
+| Dev | 📐 Kiro | Gói Kiro | Viết spec cho tính năng lớn |
+| | 💻 Claude Code | Gói Claude | Template video (Remotion), giao diện |
+| | ⚙️ Codex | Gói ChatGPT | Script, tự động hóa, sửa lỗi |
+| Vận hành | 🏭 Video Factory | Code | Dựng video từ kịch bản |
+| | 📤 Publisher | Code + Postiz | Gác cổng và đăng bài |
+
+Bảng giao việc chi tiết nằm ở `skills/truong-phong/bang-giao-viec.md`.
+
+---
+
+## 4. Telegram và Kanban
+
+### 4.1 Group Telegram
+| Topic | Dùng cho |
+|---|---|
+| `#lệnh` | Bạn ra lệnh cho Hermes |
+| `#duyệt` | Gói chờ duyệt, có nút bấm |
+| `#báo-cáo` | Báo cáo sáng, báo cáo tuần |
+| `#cơ-hội-trend` | Trend nóng khớp với chủ đề kênh |
+| `#dev` | Tiến độ của đội dev, Pull Request |
+
+Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệnh được.
+
+### 4.2 Lệnh
+| Lệnh | Tác dụng |
+|---|---|
+| `/status` | Tình hình hiện tại |
+| `/plan` | Kế hoạch tuần |
+| `/mode autopilot` hoặc `/mode copilot` | Chuyển chế độ |
+| `/budget` | Chi tiêu API trong ngày, tháng, theo từng nhà cung cấp |
+| `/pause` hoặc `/resume` | Dừng hoặc chạy lại toàn bộ (`/pause` hủy mọi lịch đăng chưa chạy) |
+| `/hire <công cụ>` | Đề xuất thêm nhân viên (cần duyệt) |
+| Nhắn tự do | Ví dụ "làm video so sánh X và Y" |
+
+### 4.3 Kanban (GitHub Projects)
+- **Cột:** Inbox → Ready → Đang làm → Chờ duyệt → Xong · Bị chặn
+- **Repo:** thẻ nội dung ở `marketing-hq`, thẻ dev ở `marketing-code`. Một Project board hiển thị cả hai.
+- **Field:** `Nhân viên` (single select), `Kênh` (VN/EN/Cả hai), `Epic`, `Hạn`, `Ngân sách (USD)`, `Chi thực tế (USD)`
+- **Mẫu thẻ:** `skills/truong-phong/mau-the-kanban.md`
+
+### 4.4 Cách nhân viên nhận việc
+| Nhân viên | Cơ chế |
+|---|---|
+| Claude Code, Codex | Hermes bình luận `@claude ...` hoặc `@codex ...` vào Issue trong `marketing-code`. Agent chạy trên hạ tầng GitHub/OpenAI và mở Pull Request. ⚠️ **POC tuần 2 (Q10):** GitHub Action của Claude Code cần API key hoặc token gắn với gói, tiêu phút GitHub Actions (repo private có hạn mức free), và việc dùng gói cá nhân cho tự động hóa cần xem lại điều khoản. **Dự phòng:** Hermes chuẩn bị thẻ, bạn mở Claude Code / Codex trên máy mình và giao thẻ đó |
+| Kiro, nhân viên nội dung | **Dispatcher** trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
+| Việc định kỳ | **Dispatcher** (code, không dùng LLM): báo cáo sáng, nhắc thẻ đứng yên, đếm chi phí và hạn mức, nhắc token sắp hết hạn. Gửi Telegram bằng bot token của Hermes |
+
+---
+
+## 5. Mô hình AI và chi phí (gói Tiết kiệm)
+
+> **Giai đoạn đầu chạy cấu hình 0 đồng ở Phụ lục A** (free tier + cổng model có dự phòng). Bảng dưới đây là cấu hình *trả phí rẻ*, dùng làm tầng dự phòng hoặc khi nâng cấp.
+
+| Vai trò | Model mặc định | Nâng cấp khi chất lượng chưa đạt |
+|---|---|---|
+| Hermes (Trưởng phòng) | Gemini Flash (cần function calling, ngữ cảnh ≥ 64K) | Claude Sonnet |
+| Trend Scout, Analyst, Social Editor | Gemini Flash-Lite / DeepSeek / GPT-5 nano | — |
+| Strategist, Copywriter VN | Model rẻ | Claude |
+| Copywriter EN | Model rẻ | GPT-5 |
+| Brand Guard | **Khác hãng với Copywriter** (ví dụ DeepSeek viết thì Gemini soát) | Model mạnh của hãng còn lại |
+| TTS VN (giọng clone) | VieNeu-TTS (mã nguồn mở) | ElevenLabs |
+| TTS EN | OpenAI TTS | ElevenLabs |
+| Tạo ảnh | OpenAI / Gemini image | — |
+
+- Mọi LLM gọi qua **cổng model** (Phụ lục A.2), theo tên vai trò. Cổng có chuỗi dự phòng và trần chi tiêu.
+- **Ước tính khi chuyển hẳn sang cấu hình trả phí ở bảng trên:** khoảng 20–40 USD/tháng cho API, cộng VPS 5–50 USD, cộng X tối đa 5 USD. **Giai đoạn đầu (Phụ lục A): 0 USD/tháng**, tùy chọn nạp 10 USD một lần vào OpenRouter.
+- **Trần ngân sách ngày:** giai đoạn 0 đồng chỉ chi khi hết free, tối đa **0.5 USD/ngày** (`paid_fallback_usd_per_day`, Phụ lục A.2). Khi chuyển hẳn sang trả phí thì chốt lại (Q1).
+- Giá model thay đổi thường xuyên, cần kiểm tra trên trang giá chính thức trước khi chốt.
+
+---
+
+## 6. Dây chuyền nội dung
+
+### 6.1 Video
+```
+① Brief → ② Research pack → ③ Kịch bản theo cảnh → ④ DUYỆT KỊCH BẢN ⭐
+→ ⑤ Giọng đọc → ⑥ Hình từng cảnh → ⑦ Dựng (Remotion) → ⑧ Phụ đề + Thumbnail
+→ ⑨ QA tự động + Brand Guard xem khung hình → ⑩ Bạn duyệt gói → Publisher
+```
+- ① và ② làm **một lần cho cả hai kênh**. Từ ③ đến ⑩ chạy riêng cho từng ngôn ngữ. Bản EN là **bản địa hóa**, không phải dịch máy.
+- **Ưu tiên loại hình ảnh** (từ rẻ và tạo bản sắc tốt nhất): biểu đồ và dữ liệu dựng bằng code → quay màn hình bằng Playwright → thẻ chữ theo bộ nhận diện → ảnh AI → stock → video AI (chỉ dùng cho cảnh "đinh").
+- **Chữ trên hình luôn chèn bằng template**, không để AI vẽ chữ.
+- Mọi tài nguyên đều ghi **nguồn và giấy phép**.
+- **Lộ trình:**
+  - v1: Shorts gồm **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. **Hạn chế stock** (tối đa khoảng 20% thời lượng), vì YouTube xét duyệt kiếm tiền trên **toàn bộ kênh**, kể cả những video đầu tiên.
+  - v2: thêm quay màn hình, thêm nhiều kiểu biểu đồ và hiệu ứng.
+  - v3: video dài 16:9, thumbnail A/B, video AI.
+
+### 6.2 Ma trận tái chế (một Content Brief cho mọi nền tảng)
+| Định dạng | YouTube | Facebook | Instagram | Threads | Telegram Channel | X (EN) |
+|---|---|---|---|---|---|---|
+| Video dài 16:9 | ✅ | ✅ | | | 🔗 | |
+| Shorts/Reels 9:16 | ✅ | ✅ | ✅ | ✅ | ✅ | ✋ |
+| Carousel biểu đồ | ✋ | ✅ | ✅ | ✅ | ✅ | ✋ (≤ 4 ảnh) |
+| Thread / bài chữ | | ✅ | | ✅ | ✅ | ✋ |
+
+✅ = tự động sau khi bạn duyệt · ✋ = đăng thủ công · 🔗 = chỉ gửi link
+
+X ở giai đoạn 0 đồng dùng Web Intent: Hermes gửi link đã điền sẵn chữ kèm file media, bạn tự đính kèm rồi bấm đăng. Khi bật X API, cột X chuyển thành ✅.
+
+### 6.3 Chống "nội dung không xác thực" (chính sách YouTube 2026)
+- Mỗi video có ít nhất một **giá trị riêng**: phân tích, so sánh, dữ liệu tự tổng hợp, hoặc góc nhìn riêng.
+- Có 5–6 **khung kịch bản**, Strategist xoay vòng giữa chúng. Brand Guard chặn nếu 3 video liên tiếp dùng cùng khung.
+- Brand Guard so mỗi video với khoảng 10 video gần nhất (hook, cấu trúc, hình ảnh).
+- Có **mục định kỳ** và **bộ nhận diện cố định** để kênh trông như "một chương trình".
+- Kênh EN ghi rõ trong mô tả: *"Narrated with AI voice, researched & directed by …"*.
+- **Luôn gắn nhãn AI** khi có giọng clone hoặc hình ảnh AI trông như thật (YouTube `containsSyntheticMedia`, nhãn "AI info" của Meta). Việc này cũng đúng với Luật AI Việt Nam.
+
+---
+
+## 7. Publisher (giữ hàng đợi) + Postiz (chỉ "đăng ngay")
+
+```
+✅ của bạn → Hermes gọi approve(content_id, hash) → PUBLISHER: xếp vào hàng đợi của chính nó
+                                                        │ (đến giờ đăng)
+                                                        ▼
+                                  kiểm tra lại hash → gọi Postiz "đăng ngay" MỘT lần → các nền tảng
+```
+**Publisher (code của bạn) chịu trách nhiệm:**
+1. **Giữ hàng đợi và lịch.** Bài chỉ được gửi sang Postiz **đúng lúc đăng**, không gửi trước. Vì vậy `/pause` chỉ cần dừng hàng đợi của Publisher. **Không dùng tính năng lên lịch của Postiz.**
+2. **Kiểm tra hash hai lần:** lúc bạn duyệt, và ngay trước khi gửi sang Postiz. Sai thì chặn và báo 🔴.
+3. **Chống trùng:** mỗi cặp (gói nội dung, tài khoản) có một **khóa chống trùng**. Publisher ghi "đang gửi" **trước** khi gọi Postiz và lưu **ID bài của Postiz** sau khi gọi. Nếu khởi động lại giữa chừng, Publisher hỏi Postiz theo khóa đó trước khi thử lại, **không gọi lại một cách mù quáng**.
+4. **Ngân sách và hạn mức:** dừng X khi chạm 5 USD/tháng (khi đã bật API). Theo dõi hạn mức YouTube và Meta.
+5. **Khoảng cách giữa các bài:** xếp vào khung giờ vàng của từng kênh.
+6. **Lỗi:** lỗi tạm thời thì thử lại với backoff tối đa 5 lần (áp dụng quy tắc 3). Lỗi hẳn thì dừng, giữ nguyên gói, báo 🔴.
+7. **Dry-run** trong tuần đầu. `/pause` hủy mọi lịch chưa chạy.
+8. **Báo trước khi token hết hạn** (Google, Meta, X), qua việc định kỳ của Dispatcher.
+
+**Postiz (tự host):** phụ trách giao tiếp với từng nền tảng. Cần kiểm tra lúc cài: danh sách nền tảng được hỗ trợ, API "đăng ngay", giấy phép AGPL (dùng nội bộ thì không vướng).
+
+**Media công khai cho Instagram và Threads:** Meta tự tải file từ một link công khai. Giải pháp:
+- Mở **chỉ đường dẫn chứa media** ra Internet qua Cloudflare Tunnel, dùng link có thời hạn khi có thể.
+- **Trang quản trị Postiz và mọi dịch vụ khác không được mở ra Internet.** Chỉ truy cập qua tunnel riêng hoặc qua Cloudflare Access (miễn phí).
+- Cách Postiz phục vụ media (thư mục local hay S3/R2) quyết định đường dẫn nào cần mở, nên kiểm tra lúc cài.
+
+**Ghi chú từng nền tảng**
+| Nền tảng | Ghi chú |
+|---|---|
+| YouTube | Google Cloud project của bạn. **POC: video đăng từ project chưa audit có bị khóa ở chế độ riêng tư không.** Chuyển OAuth sang "In production" |
+| Facebook / Instagram / Threads | Một Meta App ở chế độ Development, đủ cho tài khoản của bạn. Instagram cần tài khoản Business hoặc Creator. Instagram và Threads cần link media công khai |
+| Telegram Channel | Bot Hermes đăng trực tiếp. Dễ nhất |
+| X | **Giai đoạn 0 đồng: Web Intent** (bạn bấm đăng). Khi bật API: pay-per-use khoảng 0.015 USD/bài, **0.200 USD/bài có link**, nên không đặt link trong bài. Trần 5 USD/tháng |
+
+---
+
+## 8. Analyst và vòng tự học
+
+- **Thu số liệu** sau 24 giờ, 72 giờ, 7 ngày, 28 ngày:
+  - YouTube Analytics API: thời gian xem, CTR, giữ chân, người đăng ký, doanh thu.
+  - Meta Insights: Facebook, Instagram, Threads.
+  - X: **chỉ đọc một lần sau 7 ngày** vì đọc cũng tính phí.
+  - Bình luận: tìm câu hỏi của khán giả.
+- **Báo cáo tuần (Chủ nhật):**
+  - Top 3 và bottom 3 video.
+  - Giả thuyết về nguyên nhân.
+  - 5 ý tưởng lấy từ bình luận.
+  - Tiến độ tới ngưỡng kiếm tiền YouTube.
+  - Chi phí trên mỗi video.
+  - Video VN nào đáng làm bản EN.
+- **Đề xuất sửa Channel Bible / Playbook:** bạn duyệt từng mục.
+- **Chống học sai:**
+  - Một quy tắc chỉ thành chính thức khi được lặp lại ở ít nhất 3 video.
+  - Mỗi lần chỉ thử một thay đổi.
+  - Thumbnail dùng Test & Compare của YouTube Studio.
+- **Bảng điểm nền tảng (mỗi 4 tuần):** đo công duyệt, chi phí, người theo dõi mới, số người kéo về YouTube (dùng link riêng cho từng nền tảng). Nền tảng nào 2 tháng không kéo được người về YouTube thì đề xuất tạm dừng.
+
+---
+
+## 9. Lộ trình
+
+| Giai đoạn | Việc chính | Xong khi |
+|---|---|---|
+| **Tuần 1: Hạ tầng** | Đăng ký Oracle Always Free (dự phòng: máy cá nhân). Tạo key free tier (Gemini, Groq, OpenRouter). Cân nhắc nạp 10 USD vào OpenRouter (A.5). Dựng cổng model + `models.yaml` có chia hạn mức theo vai trò. Cài Hermes (Docker, terminal backend = docker) trỏ vào cổng, **chỉ bật các công cụ GitHub cần thiết**. Nối Telegram (group + Topics + pairing). Tạo 2 repo `marketing-hq`, `marketing-code` và Project board. Cài skill `truong-phong` | Bạn nhắn "tạo thẻ test", Hermes tạo Issue và báo lại. **Đo số request thực tế** của lệnh này để đối chiếu với A.5 |
+| **Tuần 1–2: Epic đầu tiên** | **Epic "Chọn chủ đề kênh"**: Trend Scout tìm 10 chủ đề, Strategist chấm điểm, bạn chọn 1 trong 3. Song song: **POC giọng đọc** (VieNeu vs Kokoro, cùng đọc một kịch bản. Chỉ thử thêm bản trả phí nếu cả hai đều không đạt) | Chốt chủ đề, giọng, nhân vật. Điền Channel Bible |
+| **Tuần 2–3: Đội dev** | **POC Claude Code / Codex qua GitHub** (Q10). Kiro viết spec `video-factory` → Claude Code làm template Remotion → Codex viết TTS, phụ đề, QA. Viết Dispatcher (gồm cả việc định kỳ). **POC tài nguyên Oracle** (Q11): chạy cùng lúc Hermes + Postiz + cổng model, rồi dựng 1 Shorts, đo RAM/CPU. **POC YouTube** (đăng từ project chưa audit) | Dựng được Shorts v1 (có biểu đồ) từ một kịch bản YAML mà máy không quá tải |
+| **Tuần 3–4: Publisher** | Cài Postiz. Viết Publisher (hàng đợi, khóa chống trùng, gọi Postiz "đăng ngay"). Mở đường dẫn media qua Cloudflare Tunnel, khóa trang quản trị. Kết nối YouTube, Facebook, Instagram, Telegram Channel. Chạy dry-run 1 tuần. **Thử tắt máy giữa lúc đang đăng** | Một gói đi trọn từ ✅ đến đã đăng, không trùng, kể cả khi bị tắt máy giữa chừng |
+| **Tháng 2** | Chạy kênh VN đều đặn. Báo cáo tuần. Mở YouTube EN, Instagram EN, Threads, X | Có vòng tự học đầu tiên |
+| **Tháng 3** | Video v2 (biểu đồ, quay màn hình). Bảng điểm nền tảng lần 1 | Quyết định giữ hay bỏ nền tảng nào |
+
+---
+
+## 10. Rủi ro chính
+
+| Rủi ro | Mức | Cách phòng |
+|---|---|---|
+| YouTube tắt kiếm tiền vì nội dung không xác thực | Cao | Mục 6.3. Bạn luôn duyệt. Không chạy theo số lượng |
+| Video đăng qua API bị khóa riêng tư (project chưa audit) | Cao | POC ở tuần 2–3. Phương án dự phòng: đăng hỗ trợ |
+| Facebook/Instagram chưa cho kiếm tiền ở VN | Trung bình | Coi là kênh phân phối. Kiểm tra trong Professional Dashboard |
+| Chất lượng model rẻ chưa đạt (nhất là tiếng Việt) | Trung bình | Nâng riêng vai trò yếu nhất lên model mạnh hơn |
+| Chi phí vượt dự tính | Thấp | Trần `paid_fallback_usd_per_day` + trần trên OpenRouter, trần X, báo `/budget` hằng ngày |
+| **Hết hạn mức free sớm trong ngày** (nhất là Trưởng phòng) | **Cao** | Việc định kỳ chạy bằng code. Chỉ bật ít công cụ. Chia hạn mức theo vai trò. Nạp 10 USD vào OpenRouter (A.5) |
+| **Oracle quá tải hoặc thu hồi máy** | Trung bình | Chạy TTS và dựng video lần lượt. Đặt giới hạn RAM cho container. Theo dõi tài nguyên. Cân nhắc nâng tài khoản lên Pay-As-You-Go (vẫn free trong hạn mức, cần kiểm tra). Sẵn sàng chuyển máy (A.3) |
+| **Claude Code / Codex qua GitHub không free hoặc trái điều khoản** | Trung bình | POC Q10. Dự phòng: bạn tự giao thẻ cho Claude Code / Codex trên máy mình |
+| Lộ token hoặc API key | Trung bình | Token quyền tối thiểu, lưu trong `.env` / secret store, **không dán token vào chat** |
+| Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Tách repo code khỏi repo nội dung** |
+| Nhà cung cấp model free lưu prompt | Trung bình | **Không gửi bí mật cho bất kỳ model free nào.** Prompt chỉ chứa nội dung công khai |
+| Trang quản trị (Postiz, cổng model…) bị lộ ra Internet | Trung bình | Chỉ mở đường dẫn media. Mọi giao diện quản trị phải ở sau Cloudflare Access |
+| API nền tảng thay đổi | Trung bình | Postiz lo phần adapter. Publisher chỉ gác cổng |
+
+---
+
+## 11. Câu hỏi còn mở
+
+| # | Câu hỏi | Ai trả lời / khi nào |
+|---|---|---|
+| Q1 | Trần chi khi hết free mỗi ngày? (đề xuất 0.5 USD, xem A.2) | Bạn, trước tuần 1 |
+| Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", tuần 1–2 |
+| Q3 | Kiểu nhân vật dẫn kênh và tên thương hiệu? | Sau Q2 |
+| Q4 | Giọng đọc nào thắng POC? | Tuần 1–2 |
+| Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC tuần 2–3 |
+| Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
+| Q7 | Postiz có hỗ trợ đủ 6 nền tảng và có API phù hợp không? | Tuần 3 |
+| Q8 | Điều khoản giấy phép Remotion áp dụng cho bạn thế nào? | Tuần 2 |
+| Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Tuần 1 |
+| Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC tuần 2 |
+| Q11 | Oracle 2 OCPU / 12 GB có chạy nổi Hermes + Postiz + cổng model + TTS + dựng video không? | POC tuần 2–3 |
+| Q12 | Có nạp 10 USD một lần vào OpenRouter không? | Bạn, tuần 1 (sau khi đo request thực tế) |
+
+---
+
+## Phụ lục A: Cấu hình 0 đồng và nguyên tắc "thay được mọi lúc"
+
+> Free tier thay đổi liên tục. Các con số dưới đây lấy từ nguồn thứ cấp (tháng 11/2026), cần kiểm tra lại trên trang chính thức lúc đăng ký.
+
+### A.1 Bảng thành phần: free trước, có phương án thay thế
+
+| Thành phần | Dùng free | Giới hạn cần biết | Thay bằng (khi cần) |
+|---|---|---|---|
+| Máy chủ | **Oracle Cloud Always Free**, ARM Ampere. Theo báo cáo, hạn mức đã giảm còn khoảng **2 OCPU / 12 GB** từ 6/2026 | Đăng ký cần thẻ để xác minh. Vùng phổ biến hay hết máy. Vượt hạn mức sau trial có thể bị tắt máy. Máy rảnh quá lâu có thể bị thu hồi | Máy cá nhân (phải bật), sau đó VPS trả phí (DigitalOcean / Vultr / Hetzner) |
+| HTTPS cho link media | Cloudflare Tunnel (miễn phí) | Cần một tên miền, hoặc dùng địa chỉ do tunnel cấp | Nginx + Let's Encrypt trên VPS |
+| LLM: Trưởng phòng (cần ngữ cảnh dài + function calling) | **Gemini Flash free tier** | Theo báo cáo, từ 4/2026 còn khoảng **5 request/phút, ~100 request/ngày**, chỉ có Flash / Flash-Lite. Google có thể dùng dữ liệu free tier để cải thiện sản phẩm, nên **không gửi bí mật** | OpenRouter `:free` → model trả phí rẻ |
+| LLM: nhân viên (prompt ngắn) | **Groq free** (ví dụ gpt-oss-120b), **OpenRouter `:free`** | Groq: khoảng 30 request/phút, 1K request/ngày, nhưng **chỉ ~8K token/phút**, nên không hợp prompt dài và **không dùng được cho Hermes**. OpenRouter `:free`: 50 request/ngày, **lên 1.000/ngày sau khi nạp tổng cộng 10 USD** (khoản nạp vẫn còn để dùng). Nhiều model `:free` **có thể lưu prompt** | Gemini Flash-Lite / DeepSeek trả phí |
+| Đội dev | Gói Claude, ChatGPT (Codex), Kiro **đã trả** | Giới hạn theo gói | — |
+| Kanban | GitHub Projects | Free | — |
+| TTS VN (giọng clone) | **VieNeu-TTS** (Apache-2.0) chạy trên máy | Chạy CPU thì chậm, chất lượng cần POC | FPT.AI / ElevenLabs |
+| TTS EN | **Kokoro** (mã nguồn mở) chạy trên máy | Như trên | OpenAI TTS |
+| Hình ảnh | **Template + biểu đồ bằng code** (0 đồng). Stock từ Pexels / Pixabay API | Không có ảnh AI ở giai đoạn đầu | API tạo ảnh trả phí theo lượt |
+| Dựng video | Remotion / ffmpeg trên máy chủ | ARM 2 OCPU đủ cho Shorts. Video dài sẽ chậm | Dựng trên máy cá nhân |
+| Đăng bài | **Postiz tự host** + API miễn phí của YouTube, Meta (FB / IG / Threads), Telegram | — | Postiz Cloud hoặc tự viết adapter |
+| X | **Web Intent** (bạn bấm đăng) | Không đính kèm ảnh tự động | X API với trần 5 USD/tháng |
+| Sao lưu | Repo GitHub private (cấu hình) + Cloudflare R2 free tier (dữ liệu, media) | Dung lượng free có hạn. **Quy tắc giữ file:** video đã render được xóa 30 ngày sau khi đăng. Chỉ giữ kịch bản, metadata, hash, link bài và bản cuối của video dài | Bất kỳ S3-compatible storage nào |
+
+**Chi phí dự kiến:** 0 USD/tháng. Tùy chọn nạp **10 USD một lần** vào OpenRouter để mở hạn mức 1.000 request/ngày cho model `:free`. Theo ước tính ở A.5, khoản này **gần như cần thiết** để chạy ổn định.
+
+**Quy tắc dữ liệu cho model free:** không bao giờ đưa token, key, mật khẩu, thông tin cá nhân hay số liệu doanh thu chi tiết vào prompt gửi model free. Chỉ gửi nội dung vốn sẽ được đăng công khai.
+
+### A.2 Cổng model: thay model bằng một dòng
+
+Mọi nhân viên gọi AI qua **một cổng duy nhất**, tương thích chuẩn OpenAI, theo **tên vai trò** chứ không theo tên model:
+
+```yaml
+# models.yaml — file DUY NHẤT phải sửa khi đổi model
+roles:
+  manager:     [gemini/flash:free, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+  writer-vn:   [openrouter/<model>:free, groq/<model>, openrouter/<model-re-tra-phi>]
+  writer-en:   [groq/<model>, openrouter/<model>:free, openrouter/<model-re-tra-phi>]
+  reviewer:    [<model KHÁC HÃNG với writer>, ...]
+  cheap:       [groq/<model>, gemini/flash-lite:free, openrouter/<model>:free]
+
+# Chia hạn mức free theo vai trò, để việc nền không "ăn" mất phần của Trưởng phòng
+quota:
+  gemini/flash:free:      { reserve: { manager: 70% }, others_max: 30% }
+  openrouter/*:free:      { reserve: { manager: 30% }, others_max: 70% }
+priority:                  # khi hạn mức căng: việc gấp chạy trước, việc nền xếp hàng
+  urgent:     [manager]                       # trả lời bạn, lập kế hoạch
+  normal:     [writer-vn, writer-en, reviewer]
+  background: [cheap]                         # caption, tóm tắt, phân loại trend
+
+budget:
+  paid_fallback_usd_per_day: 0.50   # hết free mới dùng tiền, tối đa 0.5 USD/ngày
+  on_exhausted: pause_and_alert      # chạm trần → dừng việc nền + báo 🔴 (Trưởng phòng vẫn trả lời được)
+```
+
+- **Chuỗi dự phòng:** free thứ nhất → free thứ hai → trả phí rẻ (có trần). Hết hạn mức hoặc nhà cung cấp lỗi thì tự chuyển sang mục kế tiếp.
+- **Chia hạn mức:** mỗi vai trò chỉ được dùng tới phần của mình trong một nguồn free. Việc `background` **chờ tới ngày hôm sau** thay vì rơi xuống tầng trả phí. Chỉ `urgent` và `normal` mới được dùng tầng trả phí.
+- **Hermes chỉ bật ít công cụ:** chỉ bật các công cụ GitHub cần thiết (tạo/sửa Issue, bình luận, cập nhật field trên Project), không nạp toàn bộ GitHub MCP. Mỗi request sẽ ngắn hơn và dùng ít token hơn.
+- **Lựa chọn triển khai cổng:**
+  - (1) **LiteLLM proxy** tự host: nhiều nhà cung cấp, có fallback và theo dõi chi phí. Nên kiểm tra tình trạng dự án lúc cài.
+  - (2) Dùng **OpenRouter** làm cổng chung (đơn giản hơn, nhưng chỉ gồm các model có trên OpenRouter).
+  - (3) Một module nhỏ do Codex viết.
+  - Hermes chỉ cần trỏ tới **một endpoint** của cổng.
+- Model được điền tên cụ thể lúc cài, sau khi kiểm tra free tier còn hiệu lực.
+
+### A.3 Nguyên tắc thay thế
+1. **Docker Compose cho mọi thành phần** (Hermes, Postiz, cổng model, Dispatcher, Video Factory, TTS). Cấu hình nằm trong repo `marketing-code/infra`. **Mỗi container có giới hạn RAM/CPU.** TTS và dựng video chạy qua **một hàng đợi, từng việc một**, không song song, để vừa máy 2 OCPU / 12 GB.
+2. **Bí mật trong file `.env`**, không đưa vào repo. Có một **danh sách tài khoản và key** (chỉ ghi tên, không ghi giá trị) để biết phải tạo lại những gì khi chuyển.
+3. **Mỗi loại dịch vụ ngoài có một "ổ cắm" chung:** LLM qua cổng model, TTS qua `tts(text, voice) → file`, đăng bài qua Postiz, lưu trữ qua S3-compatible. Muốn đổi nhà cung cấp thì chỉ đổi phần cắm vào.
+4. **Sao lưu tự động hằng ngày** lên R2 / GitHub.
+5. **Diễn tập chuyển máy** một lần sau khi hệ thống chạy ổn: dựng lại toàn bộ trên máy khác từ bản sao lưu. Mục tiêu là xong dưới 1 giờ.
+6. **Theo dõi free tier:** Analyst đưa vào báo cáo sáng số request đã dùng / hạn mức của từng nhà cung cấp. Khi một free tier liên tục chạm trần, Trưởng phòng đề xuất (🔴) thêm nhà cung cấp free khác hoặc bật trả phí.
+
+### A.4 Khi nào nên bỏ "0 đồng"
+| Tín hiệu | Nâng cấp gì |
+|---|---|
+| Chất lượng tiếng Việt của model free không đạt rubric | Chỉ nâng `writer-vn` lên model trả phí |
+| Trưởng phòng hay lập kế hoạch sai hoặc gọi công cụ lỗi | Nâng `manager` |
+| Oracle thu hồi máy / không đăng ký được / video dựng quá chậm | Chuyển sang VPS trả phí (khoảng 5–20 USD/tháng) |
+| Đăng X thủ công quá mất thời gian | Bật X API, trần 5 USD |
+| Giọng TTS free làm giảm tỉ lệ giữ chân người xem | Chuyển kênh đó sang ElevenLabs |
+| Hạn mức free cạn trước 15:00 nhiều ngày liền, kể cả sau khi đã nạp 10 USD vào OpenRouter | Chuyển `manager` sang model trả phí rẻ (Trưởng phòng là vai trò dùng nhiều request nhất) |
+
+### A.5 Ước tính số request mỗi ngày (cần đo lại ở tuần 1)
+
+Giả định nhịp vận hành: 1 video/ngày, làm cho 2 kênh, bạn nhắn khoảng 3–5 lệnh mỗi ngày.
+
+| Vai trò | Việc | Request/ngày (ước tính) | Nguồn free chính |
+|---|---|---|---|
+| `manager` (Hermes) | 3–5 lệnh × 10–30 request (vòng gọi công cụ) | **50–150** | Gemini Flash → OpenRouter `:free` |
+| `cheap`: Trend Scout | 2 lần quét/ngày | 10–20 | Groq |
+| `writer-vn` + `writer-en` | Kịch bản + 1–2 vòng sửa × 2 kênh | 8–15 | OpenRouter `:free` / Groq |
+| `cheap`: Social Editor | 1 gói × ~6 nền tảng (gộp vào 1–2 request) | 2–6 | Groq |
+| `reviewer` (Brand Guard) | Soát chữ + soát khung hình (gộp nhiều khung vào 1 request) | 6–15 | Model khác hãng với writer |
+| `cheap`: Analyst | Số liệu hằng ngày, báo cáo tuần | 3–10 | Groq |
+| **Việc định kỳ** (Dispatcher) | Báo cáo sáng, nhắc thẻ, đếm chi phí | **0** (code, không gọi LLM) | — |
+| **Tổng** | | **~80–220** | |
+
+**So với hạn mức free:**
+- Gemini Flash free (~100 request/ngày, 5 request/phút) **không đủ cho riêng Trưởng phòng** vào ngày bận.
+- OpenRouter `:free` khi chưa nạp tiền (50/ngày) cũng không bù đủ.
+- **Sau khi nạp 10 USD** (1.000/ngày) thì dư cho mọi vai trò.
+
+👉 Kết luận: **nạp 10 USD một lần vào OpenRouter** là cách rẻ nhất để chạy ổn định (Q12). Ở tuần 1, đo số request thực tế của lệnh "tạo thẻ test" và một Epic, rồi cập nhật bảng này.

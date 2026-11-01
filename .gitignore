@@ -1,0 +1,22 @@
+# Bí mật — KHÔNG BAO GIỜ commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Dữ liệu và media sinh ra
+data/
+media/
+renders/
+*.mp4
+*.wav
+*.mp3
+
+# Hệ điều hành / editor
+.DS_Store
+.vscode/
+.idea/
+node_modules/
+__pycache__/
