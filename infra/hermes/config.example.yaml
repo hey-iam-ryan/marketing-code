@@ -1,6 +1,7 @@
 # https://github.com/NousResearch/hermes-agent/blob/v0.22.5/cli-config.yaml.example
 # Không chọn model ở đây: người vận hành đặt HERMES_INFERENCE_MODEL sau B3.
 model:
+  default: "${HERMES_INFERENCE_MODEL}"
   provider: openrouter
 
 # Chỉ Telegram được bật; không gồm terminal, file, execute_code hay preset mặc định.
