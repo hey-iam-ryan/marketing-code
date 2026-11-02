@@ -1,9 +1,8 @@
 # Docker Compose cho Phòng Marketing AI.
 # Được triển khai bởi scripts/deploy.sh (xem docs/design-phong-marketing-ai.md mục 12).
 #
-# ⚠️ CẦN KIỂM CHỨNG Ở PHASE 1: tên image, lệnh chạy và đường dẫn thư mục home của Hermes
-#    phải lấy theo tài liệu chính thức (https://hermes-agent.nousresearch.com/docs).
-#    Các giá trị dưới đây là chỗ giữ chỗ, điền qua settings.env (KHÔNG chứa bí mật).
+# Image, command và home: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/docker.md
+# Cấu hình toolset/MCP: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/cli-config.yaml.example
 #
 # BÍ MẬT (chọn bằng SECRETS_MODE trong settings.env, xem docs/credentials.md):
 #  - file (mặc định Phase 1–2): mỗi service đọc ĐÚNG file của mình khi deploy:
@@ -14,18 +13,24 @@ name: marketing
 
 services:
   hermes:
-    image: ${HERMES_IMAGE:?Đặt HERMES_IMAGE trong .env theo tài liệu chính thức của Hermes}
-    command: ${HERMES_COMMAND:-hermes gateway run}
+    image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
+    command: ${HERMES_COMMAND:-gateway run}
     restart: unless-stopped
     # Chỉ file key của Hermes (không có token đăng bài). Ở chế độ bitwarden file này không tồn tại → bỏ qua.
     env_file:
       - path: ./secrets/hermes.env
         required: false
+    environment:
+      HERMES_INFERENCE_MODEL: ${HERMES_INFERENCE_MODEL:-}
+      # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
+      HERMES_SKIP_CONFIG_MIGRATION: "1"
     volumes:
+      # Chính sách tool và MCP là file chỉ đọc, cập nhật qua PR.
+      - ./hermes/config.example.yaml:${HERMES_HOME_IN_CONTAINER:-/opt/data}/config.yaml:ro
       # Dữ liệu Hermes (bộ nhớ, phiên, skill do Hermes tự tạo, token khởi động Bitwarden). Giữ qua các lần deploy.
-      - hermes-home:${HERMES_HOME_IN_CONTAINER:-/root/.hermes}
+      - hermes-home:${HERMES_HOME_IN_CONTAINER:-/opt/data}
       # Skill gốc: CHỈ ĐỌC. Mỗi lần deploy trỏ tới bản mới nhất trong repo.
-      - ../skills/truong-phong:${HERMES_HOME_IN_CONTAINER:-/root/.hermes}/skills/truong-phong:ro
+      - ../skills/truong-phong:${HERMES_HOME_IN_CONTAINER:-/opt/data}/skills/truong-phong:ro
     # KHÔNG mount /var/run/docker.sock: tương đương quyền root trên máy chủ.
     # Phase 1–2 tắt công cụ terminal của Hermes (không cần để chat + quản lý Issue).
     mem_limit: ${HERMES_MEM_LIMIT:-2g}

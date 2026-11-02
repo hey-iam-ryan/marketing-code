@@ -27,7 +27,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 
 | File trên máy | Mẫu trong repo | Từ phase | Key bắt buộc (deploy kiểm tra) |
 |---|---|---|---|
-| `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` |
+| `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` |
 | `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `OPS_DB_ENCRYPTION_KEY` |
 
 ## Chế độ `bitwarden`: cấu trúc Bitwarden Secrets Manager (vừa đúng gói Free)
@@ -74,3 +74,15 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 - Tài liệu Hermes ghi tích hợp Bitwarden **phù hợp nhất cho nhiều máy / xoay key tập trung**, nên Phase 1–2 dùng chế độ `file`.
 - Hermes cần kết nối tới Bitwarden khi khởi động. Nếu lỗi mạng, Hermes vẫn chạy với key có sẵn và in cảnh báo. `healthcheck.sh` sẽ phát hiện và deploy sẽ rollback.
 - Giới hạn gói Free có thể thay đổi, cần kiểm tra lại trên trang Bitwarden lúc đăng ký.
+
+## Hermes Phase 1
+
+`TELEGRAM_ALLOWED_USERS` là allowlist chính thức của Hermes; đặt đúng một ID số
+giống `TELEGRAM_OWNER_ID` trong `hermes.env` (hoặc Bitwarden). Không duyệt pairing
+cho tài khoản khác; các tài khoản đã pairing trong volume cũ cần được thu hồi.
+Cấu hình `infra/hermes/config.example.yaml` được mount chỉ đọc và chỉ bật toolset
+Telegram cùng GitHub MCP giới hạn; `GITHUB_TOKEN` được tham chiếu qua biến môi trường.
+Điền `HERMES_INFERENCE_MODEL` trong `settings.env` sau B3. Xác minh hoạt động thực tế
+khi B6, bao gồm skill mount chỉ đọc và quyền GitHub; không coi cấu hình là kết quả POC.
+Nguồn: [Telegram](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/messaging/index.md),
+[MCP](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/reference/mcp-config-reference.md).

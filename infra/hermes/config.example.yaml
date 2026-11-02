@@ -1,0 +1,21 @@
+# https://github.com/NousResearch/hermes-agent/blob/v0.22.5/cli-config.yaml.example
+# Không chọn model ở đây: người vận hành đặt HERMES_INFERENCE_MODEL sau B3.
+model:
+  provider: openrouter
+
+# Chỉ Telegram được bật; không gồm terminal, file, execute_code hay preset mặc định.
+# MCP tạo toolset mcp-github: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
+platform_toolsets:
+  telegram: [skills, todo, mcp-github]
+
+# GitHub remote MCP: https://github.com/github/github-mcp-server#remote-github-mcp-server
+# Chỉ Issue, comment và đọc label; issue_write gán label cho Issue.
+mcp_servers:
+  github:
+    url: https://api.githubcopilot.com/mcp/
+    headers:
+      Authorization: "Bearer ${GITHUB_TOKEN}"
+    tools:
+      include: [issue_read, issue_write, list_issues, add_issue_comment, get_label, list_label]
+      prompts: false
+      resources: false
