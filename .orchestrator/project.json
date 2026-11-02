@@ -1,0 +1,18 @@
+{
+  "defaultBranch": "main",
+  "sessionPrefix": "mkt",
+  "worker": {
+    "agent": "codex",
+    "agentConfig": {
+      "model": "gpt-6.1-terra",
+      "permissions": "default"
+    }
+  },
+  "orchestrator": {
+    "agent": "claude-code",
+    "agentConfig": {
+      "model": "claude-opus-5-5",
+      "permissions": "default"
+    }
+  }
+}
