@@ -105,6 +105,11 @@ printf 'import sys\nsys.exit(1)\n' >scripts/check_repo.py && git add scripts/che
 git commit -q -m "chore(scripts): add failing repo check"
 expect_blocked "check_repo.py lỗi thì chặn push" "check_repo.py" git push origin chore/gate-fail
 
+branch chore/roadmap-fail
+printf 'import sys\nsys.exit(1)\n' >scripts/roadmap.py && git add scripts/roadmap.py
+git commit -q -m "chore(scripts): add failing roadmap check"
+expect_blocked "roadmap.py check lỗi thì chặn push" "roadmap.py" git push origin chore/roadmap-fail
+
 branch chore/merge-case
 commit e "five" "chore: side a"
 git checkout -q main && git checkout -q -b chore/side-b
