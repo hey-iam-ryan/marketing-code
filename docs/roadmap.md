@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 0/25 task xong.
+Tiến độ chung: 1/25 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 0/8
+Tiến độ: 1/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -16,7 +16,7 @@ Tiến độ: 0/8
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
 | T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | dang-lam | — | #12 |
 | T007 | 🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
-| T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | dang-lam | — | — |
+| T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | — |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
