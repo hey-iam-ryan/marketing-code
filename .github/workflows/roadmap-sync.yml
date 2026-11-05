@@ -1,0 +1,33 @@
+# Chiếu trạng thái từ streams/ và tasks/ sang label tt:* của Issue (một chiều: file -> Issue).
+# Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Chạy thử cục bộ:
+#   python3 scripts/roadmap.py sync        (chỉ in kế hoạch; thêm --apply để ghi)
+name: Chiếu roadmap lên Issue
+
+on:
+  push:
+    branches: [main]
+    paths: ["streams/**", "tasks/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: roadmap-sync
+  cancel-in-progress: false
+
+jobs:
+  chieu-label:
+    name: Đổi label tt:* theo file
+    if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Chiếu trạng thái
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/roadmap.py sync --apply
