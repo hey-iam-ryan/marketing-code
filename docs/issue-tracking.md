@@ -17,11 +17,13 @@ Các stream hiện có (theo mục 9 của tài liệu thiết kế):
 | Stream | Epic | Thẻ con đã có |
 |---|---|---|
 | Phase 1: Telegram + Hermes | #2 | #12 (dựng Hermes), #13 (nội dung song song), POC #3 #4 #5 #6 #7 |
-| Phase 2: AI xử lý nội dung | #8 | chưa tách thẻ |
-| Phase 3: tích hợp nền tảng | #9 | chưa tách thẻ |
-| Phase 4: tự động hóa toàn bộ | #10 | chưa tách thẻ |
+| Phase 2: AI xử lý nội dung | #8 | #16 #17 #18 #19 #20 (thẻ nội dung ở `marketing-hq`, chưa tạo) |
+| Phase 3: tích hợp nền tảng | #9 | #21 #22 #23 #24 #25 #26 #27 |
+| Phase 4: tự động hóa toàn bộ | #10 | #28 #29 #30 #31 #32 |
 
-Chỉ tách thẻ con của một phase khi sắp làm phase đó. Xem TODO còn lại của một stream:
+Thẻ con Phase 2–4 được tách từ checklist của epic theo mục 9 của thiết kế; chúng ở `tt:inbox` và chỉ chuyển
+`tt:ready` khi phase trước hoàn thành. Phần "Mở rộng theo tín hiệu" của #10 chưa tách thẻ vì chưa có tín hiệu.
+Thẻ nội dung (chọn chủ đề, Channel Bible, đăng tay, báo cáo) thuộc `marketing-hq` và do Giám đốc làm. Xem TODO còn lại của một stream:
 
 ```sh
 gh issue list --label epic                       # các stream
