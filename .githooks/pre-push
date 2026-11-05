@@ -20,6 +20,7 @@ cd "$ROOT" || exit 1
 
 errors=0
 changed_files=""
+push_tips=()  # đầu các ref sắp push, để gitleaks chỉ quét commit chưa có trên remote
 
 fail() {
   echo "[pre-push] BLOCKED: $*" >&2
@@ -43,6 +44,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     *) continue ;;
   esac
 
+  push_tips+=("$local_sha")
   branch="${remote_ref#refs/heads/}"
   if [ "$branch" != "main" ] && ! [[ "$branch" =~ $BRANCH_RE ]]; then
     fail "tên nhánh '$branch' không khớp <type>/<short-description> (chữ thường ASCII, nối bằng '-'). Đổi tên: git branch -m <tên-đúng>"
@@ -107,8 +109,11 @@ if [ -f scripts/check_repo.py ]; then
 fi
 
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks git --no-banner --redact --log-opts="--not --remotes" >&2 \
-    || fail "gitleaks phát hiện dấu hiệu bí mật trong commit chưa push"
+  # log-opts cần rev dương: "--not --remotes" một mình không chọn commit nào.
+  if [ "${#push_tips[@]}" -gt 0 ]; then
+    gitleaks git --no-banner --redact --log-opts="${push_tips[*]} --not --remotes" >&2 \
+      || fail "gitleaks phát hiện dấu hiệu bí mật trong commit chưa push"
+  fi
 else
   echo "[pre-push] cảnh báo: chưa cài gitleaks, bỏ qua bước này (CI vẫn quét)." >&2
 fi

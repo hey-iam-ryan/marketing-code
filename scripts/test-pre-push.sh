@@ -85,6 +85,17 @@ branch fix/whitespace
 printf 'trailing   \n' >w.txt && git add w.txt && git commit -q -m "fix(infra): add whitespace error"
 expect_blocked "lỗi khoảng trắng bị git diff --check chặn" "diff --check" git push origin fix/whitespace
 
+# gitleaks là tùy chọn trên máy dev: chỉ chạy ca này khi đã cài. Bí mật giả được ghép lúc chạy
+# để chuỗi dạng token không nằm trong repo (CI quét gitleaks toàn bộ lịch sử).
+if command -v gitleaks >/dev/null 2>&1; then
+  branch fix/leaky-secret
+  fake_token="gh""p_""a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+  printf 'token = "%s"\n' "$fake_token" >cfg.txt && git add cfg.txt && git commit -q -m "fix(infra): add config"
+  expect_blocked "bí mật trong commit chưa push bị gitleaks chặn" "gitleaks" git push origin fix/leaky-secret
+else
+  echo "skip - bí mật bị gitleaks chặn (chưa cài gitleaks)"
+fi
+
 branch chore/bad-shell
 printf 'if then\n' >scripts/broken.sh && git add scripts/broken.sh && git commit -q -m "chore(scripts): add broken shell"
 expect_blocked "shell sai cú pháp bị bash -n chặn" "bash -n" git push origin chore/bad-shell
