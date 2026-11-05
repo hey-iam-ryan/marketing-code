@@ -1,0 +1,35 @@
+# Đồng bộ label tt:* của Issue theo vòng đời PR (quy tắc ở scripts/issue_sync.py).
+# Chỉ chạy cho PR từ nhánh trong chính repo này: PR từ fork không có quyền ghi Issue.
+# Không dùng pull_request_target và không nội suy thân PR vào lệnh shell: thân PR đi qua biến môi trường.
+name: Đồng bộ label Issue
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: issue-sync-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  dong-bo-label:
+    name: Đổi label tt:* theo PR
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Áp quy tắc label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/issue_sync.py

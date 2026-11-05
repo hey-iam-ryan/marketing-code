@@ -32,10 +32,15 @@ jobs:
           pip install --quiet pyyaml
           python3 scripts/check_repo.py
 
+      - name: Kiểm thử hook push và đồng bộ label
+        run: |
+          bash scripts/test-pre-push.sh
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Cú pháp shell script
         run: |
-          for f in scripts/*.sh infra/*.sh; do bash -n "$f"; done
-          shellcheck -S warning scripts/*.sh infra/*.sh
+          for f in .githooks/pre-push scripts/*.sh infra/*.sh; do bash -n "$f"; done
+          shellcheck -S warning .githooks/pre-push scripts/*.sh infra/*.sh
 
       - name: Docker Compose hợp lệ
         working-directory: infra
