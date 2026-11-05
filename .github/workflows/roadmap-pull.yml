@@ -1,0 +1,47 @@
+# Issue -> file: khi MỘT Issue bị đóng, mở lại hoặc đổi label, cập nhật `status:` của file tương ứng
+# qua PR (python3 scripts/roadmap.py pull). Chỉ phản ứng theo sự kiện của người dùng thật; bỏ qua
+# sự kiện do bot gây ra (kể cả label do chính roadmap-sync ghi) nên không bao giờ lặp vòng.
+# Tắt mặc định: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true.
+name: Cập nhật roadmap từ Issue
+
+on:
+  issues:
+    types: [closed, reopened, labeled, unlabeled]
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: write
+
+concurrency:
+  group: roadmap-pull-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  cap-nhat-file:
+    name: Đưa trạng thái Issue vào file
+    if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' && github.event.sender.type != 'Bot' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Cập nhật status trong file
+        env:
+          ROADMAP_PR_TITLE_FILE: ${{ runner.temp }}/roadmap-pr-title.txt
+        run: python3 scripts/roadmap.py pull --issue "$ISSUE_NUMBER" --apply
+
+      - name: Mở PR
+        env:
+          ROADMAP_PR_TITLE_FILE: ${{ runner.temp }}/roadmap-pr-title.txt
+        run: |
+          [ -f "$ROADMAP_PR_TITLE_FILE" ] || { echo "Không có thay đổi để mở PR."; exit 0; }
+          scripts/roadmap-pr.sh "chore/roadmap-sync-issue-${ISSUE_NUMBER}" \
+            "$(cat "$ROADMAP_PR_TITLE_FILE")" \
+            "Trạng thái của Issue #${ISSUE_NUMBER} vừa được người dùng đổi; PR này đưa nó vào file. Đóng PR nếu không muốn đổi."

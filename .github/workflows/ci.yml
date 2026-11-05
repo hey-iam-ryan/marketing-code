@@ -38,6 +38,7 @@ jobs:
       - name: Kiểm thử hook push và roadmap
         run: |
           bash scripts/test-pre-push.sh
+          bash scripts/test-roadmap-pr.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Cú pháp shell script
