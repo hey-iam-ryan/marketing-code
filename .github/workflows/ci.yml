@@ -32,7 +32,10 @@ jobs:
           pip install --quiet pyyaml
           python3 scripts/check_repo.py
 
-      - name: Kiểm thử hook push và đồng bộ label
+      - name: Roadmap (streams/, tasks/) hợp lệ và còn mới
+        run: python3 scripts/roadmap.py check
+
+      - name: Kiểm thử hook push và roadmap
         run: |
           bash scripts/test-pre-push.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'

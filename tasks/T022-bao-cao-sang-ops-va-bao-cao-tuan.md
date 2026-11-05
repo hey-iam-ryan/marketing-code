@@ -1,0 +1,18 @@
+---
+id: T022
+title: Báo cáo sáng (Ops) và báo cáo tuần
+stream: S4
+issue: 30
+status: inbox
+wait: [T019]
+---
+## Mục tiêu và đầu ra
+Ops gửi báo cáo sáng; báo cáo tuần tổng hợp kết quả.
+
+## Tiêu chí nghiệm thu
+- [ ] Báo cáo gửi đúng giờ theo cấu hình
+- [ ] Việc định kỳ chạy bằng code, không gọi LLM
+- [ ] Có test hoặc hướng dẫn chạy thử
+- [ ] Không có bí mật trong code
+
+Nguồn: `docs/design-phong-marketing-ai.md` mục 9 (Phase 4).
