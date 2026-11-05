@@ -113,7 +113,7 @@ Bảng giao việc chi tiết nằm ở `skills/truong-phong/bang-giao-viec.md`.
 | `#cơ-hội-trend` | Trend nóng khớp với chủ đề kênh |
 | `#dev` | Tiến độ của đội dev, Pull Request |
 
-Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệnh được.
+Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra lệnh được. Các thành viên trong danh sách ngang quyền, đều đóng vai Giám đốc (xem `docs/credentials.md`).
 
 ### 4.2 Lệnh
 | Lệnh | Tác dụng |
@@ -288,7 +288,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Bật **CI** (chạy tự động). Tùy chọn: cài **self-hosted runner** để deploy bằng pipeline (mục 12).
   - Tạo key OpenRouter (**chưa nạp**, chỉ dùng model `:free`, Q12), bot Telegram, GitHub token.
   - Khai báo key **một lần**: `./scripts/init-secrets.sh hermes` (chế độ `file`, mục 13). Mỗi lần deploy hệ thống tự đọc.
-  - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
+  - Nối Telegram (group, Topics nếu được hỗ trợ, allowlist chỉ gồm tài khoản của các thành viên).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
   - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Chọn thêm **1 model trả phí rẻ làm dự phòng**, vì danh sách model free thay đổi thường xuyên.
   - Kết nối GitHub bằng **fine-grained token** chỉ cấp cho `marketing-hq` và `marketing-code` (Issues: read/write, Contents: read). **Chỉ bật công cụ cần thiết.**
