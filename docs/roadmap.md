@@ -40,7 +40,7 @@ Tiến độ: 0/7
 | T015 | Kết nối đăng Facebook Page | inbox | T013 | #23 |
 | T016 | Kết nối đăng Telegram Channel và X qua Web Intent | inbox | T013 | #24 |
 | T017 | Báo trước khi token hết hạn | inbox | T013 | #25 |
-| T018 | Chuyển Hermes và Ops lên máy chạy 24/7 | inbox | T013 | #26 |
+| T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | inbox | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | inbox | T014, T015, T016, T017 | #27 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
