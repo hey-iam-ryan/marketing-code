@@ -1,6 +1,6 @@
 ---
 id: T019
-title: Chạy dry-run 1 tuần
+title: "Chạy dry-run 1 tuần"
 stream: S3
 issue: 27
 status: inbox

@@ -1,6 +1,6 @@
 ---
 id: S1
-title: Phase 1: Telegram + Hermes
+title: "Phase 1: Telegram + Hermes"
 phase: 1
 issue: 2
 status: dang-lam

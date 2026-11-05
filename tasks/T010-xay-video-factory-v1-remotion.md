@@ -1,6 +1,6 @@
 ---
 id: T010
-title: Xây Video Factory v1 (Remotion)
+title: "Xây Video Factory v1 (Remotion)"
 stream: S2
 issue: 18
 status: inbox

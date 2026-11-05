@@ -1,6 +1,6 @@
 ---
 id: S2
-title: Phase 2: AI xử lý nội dung (đăng tay)
+title: "Phase 2: AI xử lý nội dung (đăng tay)"
 phase: 2
 issue: 8
 status: inbox

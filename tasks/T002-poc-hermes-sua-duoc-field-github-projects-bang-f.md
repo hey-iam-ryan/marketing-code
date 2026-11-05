@@ -1,6 +1,6 @@
 ---
 id: T002
-title: POC: Hermes sửa được field GitHub Projects bằng fine-grained token không
+title: "POC: Hermes sửa được field GitHub Projects bằng fine-grained token không"
 stream: S1
 issue: 4
 status: inbox

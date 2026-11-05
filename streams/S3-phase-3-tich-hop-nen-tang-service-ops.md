@@ -1,6 +1,6 @@
 ---
 id: S3
-title: Phase 3: Tích hợp nền tảng (service Ops)
+title: "Phase 3: Tích hợp nền tảng (service Ops)"
 phase: 3
 issue: 9
 status: inbox

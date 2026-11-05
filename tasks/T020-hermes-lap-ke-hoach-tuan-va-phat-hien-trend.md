@@ -1,6 +1,6 @@
 ---
 id: T020
-title: Hermes lập kế hoạch tuần và phát hiện trend
+title: "Hermes lập kế hoạch tuần và phát hiện trend"
 stream: S4
 issue: 28
 status: inbox

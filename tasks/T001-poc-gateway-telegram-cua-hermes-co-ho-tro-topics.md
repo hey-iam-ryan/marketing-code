@@ -1,6 +1,6 @@
 ---
 id: T001
-title: POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không
+title: "POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không"
 stream: S1
 issue: 3
 status: inbox

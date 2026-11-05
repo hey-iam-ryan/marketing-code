@@ -1,6 +1,6 @@
 ---
 id: T018
-title: Chuyển Hermes và Ops lên máy chạy 24/7
+title: "Chuyển Hermes và Ops lên máy chạy 24/7"
 stream: S3
 issue: 26
 status: inbox

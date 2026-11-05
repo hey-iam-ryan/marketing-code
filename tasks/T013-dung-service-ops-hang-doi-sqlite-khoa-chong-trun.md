@@ -1,6 +1,6 @@
 ---
 id: T013
-title: Dựng service Ops: hàng đợi SQLite, khóa chống trùng, /pause
+title: "Dựng service Ops: hàng đợi SQLite, khóa chống trùng, /pause"
 stream: S3
 issue: 21
 status: inbox

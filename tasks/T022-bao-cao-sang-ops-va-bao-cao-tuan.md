@@ -1,6 +1,6 @@
 ---
 id: T022
-title: Báo cáo sáng (Ops) và báo cáo tuần
+title: "Báo cáo sáng (Ops) và báo cáo tuần"
 stream: S4
 issue: 30
 status: inbox

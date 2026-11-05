@@ -1,6 +1,6 @@
 ---
 id: T021
-title: Nút ✅ Duyệt trên Telegram gọi Ops để đăng
+title: "Nút ✅ Duyệt trên Telegram gọi Ops để đăng"
 stream: S4
 issue: 29
 status: inbox

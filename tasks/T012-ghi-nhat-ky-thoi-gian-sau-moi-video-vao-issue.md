@@ -1,6 +1,6 @@
 ---
 id: T012
-title: Ghi nhật ký thời gian sau mỗi video vào Issue
+title: "Ghi nhật ký thời gian sau mỗi video vào Issue"
 stream: S2
 issue: 20
 status: inbox

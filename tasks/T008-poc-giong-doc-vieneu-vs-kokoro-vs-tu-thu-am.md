@@ -1,6 +1,6 @@
 ---
 id: T008
-title: POC giọng đọc: VieNeu vs Kokoro vs tự thu âm
+title: "POC giọng đọc: VieNeu vs Kokoro vs tự thu âm"
 stream: S2
 issue: 16
 status: inbox

@@ -1,6 +1,6 @@
 ---
 id: T023
-title: Analyst và vòng tự học
+title: "Analyst và vòng tự học"
 stream: S4
 issue: 31
 status: inbox

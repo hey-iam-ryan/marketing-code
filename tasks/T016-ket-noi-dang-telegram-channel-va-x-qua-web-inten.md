@@ -1,6 +1,6 @@
 ---
 id: T016
-title: Kết nối đăng Telegram Channel và X qua Web Intent
+title: "Kết nối đăng Telegram Channel và X qua Web Intent"
 stream: S3
 issue: 24
 status: inbox

@@ -1,6 +1,6 @@
 ---
 id: T009
-title: Viết spec Video Factory v1
+title: "Viết spec Video Factory v1"
 stream: S2
 issue: 17
 status: inbox
