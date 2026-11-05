@@ -290,7 +290,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Khai báo key **một lần**: `./scripts/init-secrets.sh hermes` (chế độ `file`, mục 13). Mỗi lần deploy hệ thống tự đọc.
   - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
-  - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Chọn thêm **1 model trả phí rẻ làm dự phòng**, vì danh sách model free thay đổi thường xuyên.
+  - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Chọn thêm **1 model `:free` dự phòng** và **ghi tên** 1 model trả phí rẻ để sẵn khi nâng trần (chưa cấu hình cho Hermes gọi, vì trần chi 0 USD theo Q1), vì danh sách model free thay đổi thường xuyên.
   - Kết nối GitHub bằng **fine-grained token** chỉ cấp cho `marketing-hq` và `marketing-code` (Issues: read/write, Contents: read). **Chỉ bật công cụ cần thiết.**
   - Tạo repo `marketing-hq`, tạo **bộ label** theo mục 4.3.
   - Tạo **board GitHub Projects** (để xem): view Kanban nhóm theo label `tt:*`. Cần chạy `gh auth refresh -s project,read:project` một lần.
