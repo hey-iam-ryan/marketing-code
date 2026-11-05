@@ -37,5 +37,6 @@ body:
   - type: markdown
     attributes:
       value: |
-        Sau khi tạo: gắn đúng **một** label `nv:*` (người làm) và label `phase-*`. Trạng thái `tt:*` do hệ thống đổi theo PR
-        (`Refs: #N` khi mở PR, `Closes: #N` khi xong). Không dán token/key vào Issue.
+        Sau khi tạo: thêm file `tasks/Txxx-<mô-tả>.md` (điền `issue:` bằng số Issue này), chạy
+        `python3 scripts/roadmap.py render` rồi mở PR. Trạng thái nằm trong file, label `tt:*` chỉ là bản chiếu.
+        Gắn đúng **một** label `nv:*` và label `phase-*`. Không dán token/key vào Issue.

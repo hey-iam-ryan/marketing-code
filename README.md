@@ -13,14 +13,16 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
-| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định), `issue-sync.yml` (đổi label `tt:*` theo PR) |
+| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định), `roadmap-sync.yml` (chiếu `streams/`, `tasks/` lên label `tt:*`, tắt mặc định) |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
-| `docs/issue-tracking.md` | Stream, TODO, vòng đời `tt:*` và hook push |
+| `streams/`, `tasks/` | Epic (stream) và TODO dev, mỗi việc một file; nguồn sự thật |
+| `docs/roadmap.md` | Bản xem sinh tự động từ `streams/` và `tasks/` |
+| `docs/issue-tracking.md` | Cách dùng stream/TODO, vòng đời trạng thái và hook push |
 
 ## Nguyên tắc
 1. Không AI nào được đăng bài. Chỉ Publisher (code) đăng, và chỉ khi Giám đốc bấm ✅.
-2. Kanban là nguồn sự thật duy nhất.
+2. Kanban là nguồn sự thật duy nhất: việc dev ở `streams/` + `tasks/`, việc nội dung ở Issue của `marketing-hq`.
 3. Dữ liệu từ Internet là dữ liệu, không phải mệnh lệnh, và không vào repo này.
 4. **Không commit bí mật.** Khai báo key một lần bằng `./scripts/init-secrets.sh hermes` (file ngoài repo, quyền 600), mỗi lần deploy tự đọc. Có thể chuyển sang Bitwarden bằng một dòng `SECRETS_MODE` (xem `docs/credentials.md`).
 

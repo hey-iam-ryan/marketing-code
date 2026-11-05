@@ -5,6 +5,8 @@
 Refs: #
 <!-- Dùng "Refs: #N" khi việc chưa xong; dùng "Closes: #N" chỉ khi PR giải quyết đủ Issue. -->
 
+- [ ] Nếu PR đổi trạng thái việc: đã sửa `status:` trong `tasks/` và chạy `python3 scripts/roadmap.py render`
+
 ## Kiểm tra thực tế
 
 - [ ] `python3 scripts/check_repo.py`

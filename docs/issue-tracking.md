@@ -1,59 +1,68 @@
-# Issue tracking, stream và hook push
+# Stream, TODO và hook push
 
-GitHub Issue là nguồn sự thật về công việc (xem `AGENTS.md` và mục 4.3 của tài liệu thiết kế).
-Tài liệu này mô tả cách repo dùng Issue làm **stream** và **TODO**, cách trạng thái tự đổi theo
-Pull Request, và các hook chạy khi push. Không có `TODO.md` hay thư mục `tasks/`: thêm chúng sẽ tạo
-nguồn sự thật thứ hai và dễ lệch với Issue.
+Việc dev của repo này được quản lý bằng **file**: `streams/` là các epic (stream), `tasks/` là các TODO.
+Hai thư mục này là **nguồn sự thật**. Label `tt:*` trên GitHub Issue chỉ là **bản chiếu một chiều** từ file,
+và `docs/roadmap.md` là bản xem sinh tự động. Thẻ nội dung (kênh, kịch bản, bài đăng) vẫn dùng label trên
+Issue của `marketing-hq` làm trạng thái chính.
 
-## Stream và TODO
-
-| Khái niệm | Trong repo | Cách tạo |
-|---|---|---|
-| **Stream** | Issue có label `epic` (một epic mỗi phase) | Form "Epic (stream)" |
-| **TODO** của stream | Issue thẻ dev/POC/quyết định nằm trong checklist của epic | Form "Thẻ dev", "POC", "Quyết định cần Giám đốc" |
-
-Các stream hiện có (theo mục 9 của tài liệu thiết kế):
-
-| Stream | Epic | Thẻ con đã có |
-|---|---|---|
-| Phase 1: Telegram + Hermes | #2 | #12 (dựng Hermes), #13 (nội dung song song), POC #3 #4 #5 #6 #7 |
-| Phase 2: AI xử lý nội dung | #8 | #16 #17 #18 #19 #20 (thẻ nội dung ở `marketing-hq`, chưa tạo) |
-| Phase 3: tích hợp nền tảng | #9 | #21 #22 #23 #24 #25 #26 #27 |
-| Phase 4: tự động hóa toàn bộ | #10 | #28 #29 #30 #31 #32 |
-
-Thẻ con Phase 2–4 được tách từ checklist của epic theo mục 9 của thiết kế; chúng ở `tt:inbox` và chỉ chuyển
-`tt:ready` khi phase trước hoàn thành. Phần "Mở rộng theo tín hiệu" của #10 chưa tách thẻ vì chưa có tín hiệu.
-Thẻ nội dung (chọn chủ đề, Channel Bible, đăng tay, báo cáo) thuộc `marketing-hq` và do Giám đốc làm. Xem TODO còn lại của một stream:
-
-```sh
-gh issue list --label epic                       # các stream
-gh issue list --label phase-1 --state open       # TODO đang mở của Phase 1
-gh issue list --label tt:dang-lam                # đang làm
+```mermaid
+flowchart TD
+  F["streams/ và tasks/<br/>(nguồn sự thật)"] --> R["docs/roadmap.md<br/>(bản xem, sinh tự động)"]
+  F --> L["Label tt:* trên Issue<br/>(bản chiếu một chiều)"]
+  I["Issue<br/>thảo luận, checklist chi tiết"] -.liên kết bằng số Issue.- F
 ```
 
-## Trạng thái và quy ước label
+## Cấu trúc file
 
-Mỗi thẻ có đúng một label trạng thái `tt:*`: `tt:inbox` → `tt:ready` → `tt:dang-lam` → `tt:cho-duyet` →
-`tt:xong` (và `tt:bi-chan`). Thẻ dev còn có đúng một `nv:*` (người làm) và một `phase-*`.
+```text
+streams/S1-phase-1-telegram-hermes.md     id, title, phase, issue, status
+tasks/T006-dung-hermes-docker-model.md    id, title, stream, issue, status, wait
+docs/roadmap.md                            sinh bởi: python3 scripts/roadmap.py render
+```
 
-### Tự động đổi trạng thái theo PR
+Mỗi file có frontmatter phẳng (danh sách viết `[T001, T002]`), phần thân là mô tả. Trạng thái hợp lệ:
+`inbox` → `ready` → `dang-lam` → `cho-duyet` → `xong`, và `bi-chan`. Thân file giữ mục tiêu/tiêu chí nghiệm
+thu của việc mới; với việc cũ, thân chỉ trỏ tới Issue chứa checklist chi tiết và thảo luận.
 
-Workflow `.github/workflows/issue-sync.yml` chạy `scripts/issue_sync.py` (xác định, không dùng LLM):
+`python3 scripts/roadmap.py check` kiểm tra: id duy nhất và đúng tên file, trạng thái hợp lệ, stream và
+`wait` tồn tại, không có vòng phụ thuộc, một Issue chỉ gắn một việc, việc `ready`/`dang-lam` không chờ
+việc chưa `xong`, và `docs/roadmap.md` còn mới. CI và hook push đều chạy lệnh này.
 
-| Sự kiện PR | Issue được liên kết |
+## Quy trình
+
+| Việc | Cách làm |
 |---|---|
-| Mở, mở lại, sẵn sàng review | Chuyển sang `tt:dang-lam` (trừ thẻ đã `tt:xong`) |
-| Merge | Chỉ thẻ có `Closes/Fixes/Resolves: #N` sang `tt:xong`; thẻ chỉ `Refs: #N` giữ nguyên |
-| Đóng không merge | Không đổi |
+| Thêm việc mới | Tạo Issue bằng form, thêm `tasks/Txxx-<mô-tả>.md` (điền `issue:`), chạy `render`, mở PR |
+| Bắt đầu / xong việc | Sửa `status:` trong file ngay trong PR của việc đó, chạy `render` |
+| Xem còn gì | Mở `docs/roadmap.md`, hoặc `gh issue list --label tt:dang-lam` |
+| Thêm stream | Form "Epic (stream)" + `streams/Sx-<mô-tả>.md` |
 
-Quy tắc kèm theo:
+Nên đổi trạng thái trong cùng PR với công việc, để lịch sử git ghi lại ai đổi và khi nào.
 
-- Thân PR phải có `Refs: #N` (việc chưa xong) hoặc `Closes: #N` (PR giải quyết đủ Issue). PR không liên kết
-  sẽ có ghi chú trong log của workflow, không bị chặn.
-- Issue có label `epic` không bao giờ bị đổi tự động: trạng thái stream do người quyết.
-- Workflow chỉ chạy cho PR từ nhánh trong chính repo (PR từ fork không có quyền ghi Issue), dùng quyền
-  `issues: write` và không dùng `pull_request_target`. Thân PR là dữ liệu không tin cậy: chỉ lấy số nguyên.
-- Ngoài PR (`tt:inbox` → `tt:ready`, `tt:cho-duyet`, `tt:bi-chan`), người hoặc Hermes đổi label thủ công.
+### Chiếu sang Issue
+
+```sh
+python3 scripts/roadmap.py sync            # chỉ in kế hoạch
+python3 scripts/roadmap.py sync --apply    # ghi label tt:* lên Issue
+```
+
+Workflow `.github/workflows/roadmap-sync.yml` chạy lệnh `--apply` sau mỗi push vào `main` có đổi
+`streams/` hoặc `tasks/`. Nó **tắt mặc định**: chỉ chạy khi đặt biến repo `ROADMAP_SYNC_ENABLED=true`.
+Lệnh chỉ đụng label `tt:*` (mỗi Issue giữ đúng một), không đóng/mở Issue và không đọc ngược từ Issue.
+
+## Stream hiện có
+
+Nhập từ các Issue đã có; xem bảng đầy đủ và tiến độ ở `docs/roadmap.md`.
+
+| Stream | Epic | Task |
+|---|---|---|
+| S1 Phase 1: Telegram + Hermes | #2 | T001–T007 |
+| S2 Phase 2: AI xử lý nội dung | #8 | T008–T012 |
+| S3 Phase 3: tích hợp nền tảng | #9 | T013–T019 |
+| S4 Phase 4: tự động hóa toàn bộ | #10 | T020–T024 |
+
+Thẻ nội dung của Phase 2 (chọn chủ đề, Channel Bible, đăng tay, báo cáo) thuộc `marketing-hq`, không có
+file ở đây. Phần "Mở rộng theo tín hiệu" của #10 chưa có task vì chưa có tín hiệu kích hoạt.
 
 ## Hook khi push
 
@@ -73,22 +82,27 @@ Hook `.githooks/pre-push` chặn sớm những gì CI sẽ chặn, và bảo v�
 | `git diff --check` | Chặn |
 | `bash -n` (và `shellcheck -S warning` nếu có) cho file `.sh` đã đổi | Chặn |
 | `scripts/check_repo.py` | Chặn. Cần `pip install pyyaml` |
+| `scripts/roadmap.py check` | Chặn |
 | `gitleaks` trên commit chưa push | Chặn nếu phát hiện; cảnh báo và bỏ qua nếu chưa cài (CI vẫn quét) |
 
 Không có cờ bỏ qua kiểm tra. Hook lỗi thì sửa nguyên nhân, không dùng `--no-verify`. Hook là lớp kiểm tra cục bộ
-và có thể bị tắt trên máy khác, nên **CI vẫn là cổng bắt buộc**: `ci.yml` chạy lại các kiểm tra tương đương và
-chạy bộ test của hook.
+và có thể bị tắt trên máy khác, nên **CI vẫn là cổng bắt buộc**.
 
 ## Kiểm thử
 
 ```sh
 bash scripts/test-pre-push.sh                              # hook trên repo tạm có remote bare
-python3 -m unittest discover -s scripts -p 'test_*.py'     # quy tắc đồng bộ label
+python3 -m unittest discover -s scripts -p 'test_*.py'     # nạp, kiểm tra, render, kế hoạch đồng bộ roadmap
 ```
 
-## Giới hạn hiện tại
+## Giới hạn và rủi ro đã biết
 
-- Chưa có `docs/roadmap.md` sinh tự động; danh sách stream ở trên cập nhật bằng tay khi thêm epic.
+- **Lệch với thiết kế mục 4.3.** Mục 4.3 coi label trên Issue là nguồn sự thật ở Phase 1–3 và để Hermes ghi
+  label. Với việc dev ở repo này, nguồn sự thật nay là file; nếu Hermes đổi `tt:*` của một thẻ dev trực tiếp
+  trên Issue, lần `sync --apply` kế tiếp sẽ ghi đè. Cần quyết định có sửa mục 4.3 hay để Hermes đổi trạng thái
+  qua PR.
+- Không có đường ngược: đóng Issue hay đổi label bằng tay không cập nhật file.
+- Việc tạo Issue từ file chưa tự động: tạo Issue bằng form rồi điền `issue:` vào file (task không có `issue:` vẫn hợp lệ).
+- `sync` mới được chạy thử (dry-run) trên dữ liệu thật; `--apply` và workflow chưa chạy thật.
 - Hook không thể ép buộc: ai không chạy `install-hooks.sh` thì không có lớp cục bộ. Muốn ép trên remote cần
   branch protection của GitHub, ngoài phạm vi repo này.
-- Workflow `issue-sync` chưa được thử trên PR thật; chỉ đã kiểm thử logic và lint workflow.

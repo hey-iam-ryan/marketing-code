@@ -20,4 +20,4 @@ body:
       required: true
   - type: markdown
     attributes:
-      value: Gắn thêm label `phase-*`. Trạng thái của epic do người cập nhật, hệ thống không tự đổi.
+      value: Gắn thêm label `phase-*`, rồi thêm file `streams/Sx-<mô-tả>.md` (điền `issue:`). Trạng thái nằm trong file, label `tt:*` chỉ là bản chiếu.
