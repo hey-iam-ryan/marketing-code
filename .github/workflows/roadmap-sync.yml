@@ -1,6 +1,8 @@
 # File -> Issue: sau mỗi push vào main có đổi streams/ hoặc tasks/:
 #   1. tạo Issue cho file chưa có `issue:` (python3 scripts/roadmap.py create-issues)
-#   2. chiếu trạng thái sang label tt:* (python3 scripts/roadmap.py sync)
+#   2. chiếu trạng thái sang label tt:*, tiêu đề và khối mô tả (python3 scripts/roadmap.py sync).
+#      Khi push, tiêu đề/mô tả chỉ đẩy cho file đổi trong lần push đó, để sửa tay trên Issue chưa kịp
+#      về file (PR roadmap-pull chưa merge) không bị ghi đè; chạy tay (workflow_dispatch) thì đẩy hết.
 #   3. nếu bước 1 ghi số Issue vào file, mở một PR để ghi lại (không đẩy thẳng lên main)
 # Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Bước 3 cần bật
 # Settings > Actions > "Allow GitHub Actions to create pull requests".
@@ -32,12 +34,21 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Tạo Issue cho file chưa có Issue
         run: python3 scripts/roadmap.py create-issues --apply
 
-      - name: Chiếu trạng thái sang label tt:*
-        run: python3 scripts/roadmap.py sync --apply
+      - name: Chiếu trạng thái, tiêu đề và mô tả lên Issue
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            python3 scripts/roadmap.py sync --apply --changed-since "$BEFORE"
+          else
+            python3 scripts/roadmap.py sync --apply
+          fi
 
       - name: Mở PR ghi số Issue vào file
         if: ${{ !cancelled() }}

@@ -8,8 +8,8 @@ kịch bản, bài đăng) vẫn dùng label trên Issue của `marketing-hq` l�
 ```mermaid
 flowchart TD
   F["streams/ và tasks/<br/>(nguồn sự thật)"] -->|"render"| R["docs/roadmap.md<br/>(bản xem)"]
-  F -->|"create-issues: tạo Issue<br/>sync: chiếu label tt:*"| I["GitHub Issue"]
-  I -->|"pull: MỘT Issue đổi/đóng<br/>qua PR, người duyệt"| F
+  F -->|"create-issues: tạo Issue<br/>sync: label tt:*, tiêu đề, mô tả"| I["GitHub Issue"]
+  I -->|"pull: MỘT Issue đổi/đóng/sửa<br/>qua PR, người duyệt"| F
 ```
 
 ## Cấu trúc file
@@ -48,19 +48,28 @@ Tất cả lệnh mặc định chỉ **in kế hoạch**; thêm `--apply` mới
 
 ```sh
 python3 scripts/roadmap.py create-issues --apply   # tạo Issue cho file chưa có `issue:`, ghi số vào file
-python3 scripts/roadmap.py sync --apply            # chiếu status sang label tt:* (mỗi Issue giữ đúng một)
+python3 scripts/roadmap.py sync --apply            # chiếu status, tiêu đề và mô tả sang Issue
+python3 scripts/roadmap.py sync --apply --changed-since <rev>   # chỉ đẩy tiêu đề/mô tả của file đổi từ <rev>
 ```
 
 - `create-issues` tạo stream trước, rồi task theo thứ tự phụ thuộc, để dòng `Epic`/`Chờ` trong thân Issue
   trỏ đúng số. Nhãn gắn lúc tạo: `epic` (stream), `phase-N`, `tt:<status>`; nhãn khác (`nv:*`, `nguoi:*`) gắn tay.
 - Mỗi Issue do lệnh này tạo có dấu `<!-- roadmap-id: Txxx -->`. Chạy lại không tạo trùng, và nếu lần trước tạo
   Issue xong mà chưa ghi được file thì lần sau **nhận lại** Issue đó thay vì tạo mới.
-- `sync` chỉ đụng label `tt:*`; không đóng/mở Issue.
+- `sync` chiếu ba thứ: label `tt:*` (mỗi Issue giữ đúng một), tiêu đề, và **khối do công cụ quản lý** ở đầu thân
+  Issue. Không đóng/mở Issue.
+- Khối nằm giữa `<!-- roadmap-id: X -->` và `<!-- roadmap:end -->`: tên file nguồn, Epic/Chờ (task) hoặc
+  Phase/tiến độ/danh sách task kèm trạng thái (stream), và mô tả lấy từ thân file (sau `<!-- roadmap:body -->`).
+  Phần **ngoài khối** (checklist, ghi chú tay) giữ nguyên tuyệt đối. Thân file chỉ trỏ về chính Issue
+  ("Chi tiết ... Issue #12") thì không chép vào Issue.
+- `--changed-since` chỉ đẩy tiêu đề/mô tả của file đổi, cộng stream chứa nó (danh sách task) và task chờ nó
+  (số Issue trong dòng Chờ). Label vẫn xét hết vì chỉ ghi khi lệch.
 
 ### Issue → file
 
 ```sh
-python3 scripts/roadmap.py pull --issue 12 --apply   # cập nhật status của file theo Issue #12
+python3 scripts/roadmap.py pull --issue 12 --apply                        # chỉ status (mặc định)
+python3 scripts/roadmap.py pull --issue 12 --fields title,body --apply   # tiêu đề và mô tả
 ```
 
 `pull` chỉ xét **một Issue theo sự kiện**, không bao giờ so cả Issue với file. Lý do: một Issue chưa được
@@ -73,7 +82,12 @@ chiếu có thể cũ hơn file; so toàn bộ sẽ ghi đè nhầm file mới h
 | Mở, có đúng một label `tt:X` | `status: X` |
 | Mở, không có hoặc nhiều hơn một `tt:*` | Cảnh báo, giữ nguyên |
 
-Nếu trạng thái mới làm vi phạm quy tắc của `check` (ví dụ việc `dang-lam` mà việc nó chờ chưa `xong`),
+Với `--fields title,body`: tiêu đề Issue thành `title:` của file; phần mô tả trong khối (giữa
+`<!-- roadmap:body -->` và `<!-- roadmap:end -->`) thành thân file. Sửa **ngoài khối** hoặc xóa khối thì chỉ
+cảnh báo, không về file. Siêu dữ liệu trong khối (Epic, Chờ, tiến độ) do công cụ sinh nên sửa tay sẽ bị ghi đè
+ở lần `sync` sau.
+
+Nếu thay đổi mới làm vi phạm quy tắc của `check` (ví dụ việc `dang-lam` mà việc nó chờ chưa `xong`),
 thay đổi bị hủy và lệnh báo lỗi.
 
 ### Workflow tự động
@@ -83,8 +97,8 @@ Settings → Actions → "Allow GitHub Actions to create pull requests".
 
 | Workflow | Khi nào | Làm gì |
 |---|---|---|
-| `roadmap-sync.yml` | Push vào `main` có đổi `streams/` hoặc `tasks/` | `create-issues`, `sync`, rồi mở PR ghi số Issue vào file |
-| `roadmap-pull.yml` | Một Issue bị đóng, mở lại, gắn/gỡ label | `pull` cho Issue đó, rồi mở PR sửa `status:` |
+| `roadmap-sync.yml` | Push vào `main` có đổi `streams/` hoặc `tasks/` | `create-issues`, `sync --changed-since` (tiêu đề/mô tả chỉ cho file đổi; label hết), rồi mở PR ghi số Issue vào file |
+| `roadmap-pull.yml` | Một Issue bị đóng, mở lại, gắn/gỡ label, **sửa tiêu đề/mô tả** | `pull` đúng trường đã đổi, rồi mở PR sửa file |
 
 Chống lặp vòng: `roadmap-pull` bỏ qua sự kiện do bot gây ra, kể cả label do `roadmap-sync` ghi; sau khi PR được
 merge, `sync` chiếu lại đúng giá trị đã có nên không sinh thay đổi mới. Thay đổi tự động luôn đi qua PR
@@ -147,6 +161,11 @@ python3 -m unittest discover -s scripts -p 'test_*.py'     # nạp, kiểm tra, 
   chưa gọi GitHub thật.
 - **PR do bot tạo không tự chạy CI** (hành vi của `GITHUB_TOKEN`). Đóng rồi mở lại PR, hoặc dùng một token riêng,
   để CI chạy trước khi merge.
+- **Sửa tay trên Issue chưa merge.** Nếu bạn sửa tiêu đề/mô tả trên Issue rồi file cùng việc đó đổi ở `main`
+  trước khi PR do `roadmap-pull` được merge, lần `sync` sau sẽ ghi đè bản sửa trên Issue bằng bản trong file.
+  Merge PR `roadmap-pull` trước khi sửa tiếp. `--changed-since` chỉ giảm chứ không loại bỏ rủi ro này.
+- **Lần `sync` đầu tiên** chèn khối vào đầu thân mọi Issue hiện có (chạy thử không `--apply` để xem trước);
+  chạy tay `workflow_dispatch` hoặc `sync --apply` không `--changed-since` để đồng bộ toàn bộ.
 - **Hai người cùng đổi.** Nếu file (qua PR chưa merge) và Issue (bằng tay) cùng đổi một việc sang giá trị khác nhau,
   công cụ không tự phân xử: hai PR sẽ xung đột và người duyệt quyết.
 - Issue xóa hoặc chuyển repo: `sync`/`pull` báo lỗi cho Issue đó, không tự gỡ `issue:` khỏi file.

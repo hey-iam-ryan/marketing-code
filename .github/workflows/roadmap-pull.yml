@@ -1,12 +1,13 @@
-# Issue -> file: khi MỘT Issue bị đóng, mở lại hoặc đổi label, cập nhật `status:` của file tương ứng
-# qua PR (python3 scripts/roadmap.py pull). Chỉ phản ứng theo sự kiện của người dùng thật; bỏ qua
+# Issue -> file: khi MỘT Issue bị đóng, mở lại hoặc đổi label, cập nhật `status:` của file tương ứng;
+# khi Issue bị sửa tiêu đề/mô tả, cập nhật `title:`/thân file. Đi qua PR (python3 scripts/roadmap.py pull),
+# và chỉ kéo đúng trường sự kiện đã đổi. Chỉ phản ứng theo sự kiện của người dùng thật; bỏ qua
 # sự kiện do bot gây ra (kể cả label do chính roadmap-sync ghi) nên không bao giờ lặp vòng.
 # Tắt mặc định: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true.
 name: Cập nhật roadmap từ Issue
 
 on:
   issues:
-    types: [closed, reopened, labeled, unlabeled]
+    types: [closed, reopened, labeled, unlabeled, edited]
 
 permissions:
   contents: write
@@ -32,10 +33,17 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Cập nhật status trong file
+      - name: Cập nhật file theo Issue
         env:
           ROADMAP_PR_TITLE_FILE: ${{ runner.temp }}/roadmap-pr-title.txt
-        run: python3 scripts/roadmap.py pull --issue "$ISSUE_NUMBER" --apply
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = issues ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" = edited ]; then
+            fields="$(jq -r '[.changes // {} | keys[] | select(. == "title" or . == "body")] | join(",")' "$GITHUB_EVENT_PATH")"
+            [ -n "$fields" ] || { echo "Sự kiện edited không đổi tiêu đề/mô tả."; exit 0; }
+          else
+            fields=status
+          fi
+          python3 scripts/roadmap.py pull --issue "$ISSUE_NUMBER" --fields "$fields" --apply
 
       - name: Mở PR
         env:
@@ -44,4 +52,4 @@ jobs:
           [ -f "$ROADMAP_PR_TITLE_FILE" ] || { echo "Không có thay đổi để mở PR."; exit 0; }
           scripts/roadmap-pr.sh "chore/roadmap-sync-issue-${ISSUE_NUMBER}" \
             "$(cat "$ROADMAP_PR_TITLE_FILE")" \
-            "Trạng thái của Issue #${ISSUE_NUMBER} vừa được người dùng đổi; PR này đưa nó vào file. Đóng PR nếu không muốn đổi."
+            "Issue #${ISSUE_NUMBER} vừa được người dùng đổi (trạng thái, tiêu đề hoặc mô tả); PR này đưa thay đổi vào file. Đóng PR nếu không muốn đổi."
