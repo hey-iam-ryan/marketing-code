@@ -13,7 +13,10 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
-| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định) |
+| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua self-hosted runner, tắt mặc định), `issue-sync.yml` (đổi label `tt:*` theo PR) |
+| `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
+| `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
+| `docs/issue-tracking.md` | Stream, TODO, vòng đời `tt:*` và hook push |
 
 ## Nguyên tắc
 1. Không AI nào được đăng bài. Chỉ Publisher (code) đăng, và chỉ khi Giám đốc bấm ✅.
@@ -22,7 +25,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 4. **Không commit bí mật.** Khai báo key một lần bằng `./scripts/init-secrets.sh hermes` (file ngoài repo, quyền 600), mỗi lần deploy tự đọc. Có thể chuyển sang Bitwarden bằng một dòng `SECRETS_MODE` (xem `docs/credentials.md`).
 
 ## Quy trình làm việc
-1. Tạo nhánh, sửa, mở Pull Request.
+1. Chạy `scripts/install-hooks.sh` một lần sau khi clone. Tạo nhánh, sửa, mở Pull Request có `Refs: #N`.
 2. CI kiểm tra (skill, YAML, shell, compose, workflow, quét bí mật).
 3. Review + merge vào `main`.
 4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên máy chạy Hermes, lỗi thì tự rollback.

@@ -18,8 +18,11 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
 | `docs/credentials.md` | Quản lý credentials; chỉ ghi tên key |
 | `skills/truong-phong/` | Skill vận hành Hermes và phân quyền |
 | `infra/` | Docker Compose, cấu hình mẫu và healthcheck |
-| `scripts/` | Kiểm tra repo, secrets, deploy và thông báo |
-| `.github/workflows/` | CI và CD |
+| `scripts/` | Kiểm tra repo, secrets, deploy, thông báo, đồng bộ label Issue và cài hook |
+| `.githooks/` | Hook git (pre-push); bật bằng `scripts/install-hooks.sh` |
+| `.github/workflows/` | CI, CD và đồng bộ label Issue theo PR |
+| `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
+| `docs/issue-tracking.md` | Stream, TODO, vòng đời `tt:*` và hook push |
 | `templates/` | Mẫu nội dung và Channel Bible |
 
 ## Ràng buộc của sản phẩm
@@ -54,10 +57,14 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
    `<type>/<short-description>`; không để worker tự đặt tên nhánh sai regex. Nếu đang
    thuộc session của agent khác, phối hợp với orchestrator, không tự đổi nhánh của họ.
 6. Kiểm tra thay đổi, commit theo quy ước bên dưới, rồi push nhánh và mở PR khi nhiệm vụ
-   yêu cầu. PR nêu vấn đề, hành vi sau sửa, kiểm tra thực tế và giới hạn còn lại.
+   yêu cầu. PR nêu vấn đề, hành vi sau sửa, kiểm tra thực tế và giới hạn còn lại, và có
+   `Refs: #N` (hoặc `Closes: #N` khi giải quyết đủ Issue) để trạng thái `tt:*` tự đổi.
    Review và CI đạt trước khi merge; chỉ merge, deploy hoặc publish khi đã được cho phép.
 7. Không force-push, rewrite commit đã chia sẻ hoặc hoàn tác thay đổi của người khác
    nếu chưa có chỉ dẫn cho hành động đó.
+8. Sau khi clone, chạy `scripts/install-hooks.sh`. Hook pre-push chặn push lên `main`
+   (trừ khi người push đặt `ALLOW_MAIN_PUSH=1` có chủ đích), tên nhánh và commit sai
+   quy ước, và chạy các kiểm tra cục bộ. Không bỏ qua hook bằng `--no-verify`.
 
 Tên nhánh phải khớp regex (đây là quy ước của repo):
 
@@ -105,6 +112,8 @@ chore(agents): configure the orchestrator and worker models
 - Nếu sửa shell: chạy `bash -n <file>` và `shellcheck -S warning <file>` cho file liên quan.
 - Nếu sửa infra/workflow: chạy kiểm tra Docker Compose/actionlint theo
   `.github/workflows/ci.yml`, dùng cấu hình giả không chứa bí mật.
+- Nếu sửa `.githooks/` hoặc `scripts/issue_sync.py`: chạy `bash scripts/test-pre-push.sh` và
+  `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 - CI còn quét gitleaks trên lịch sử. Không chạy deploy hoặc gửi thông báo thật để
   kiểm tra thay đổi tài liệu. CD bị tắt mặc định qua `DEPLOY_ENABLED`.
 - Báo đúng kiểm tra đã chạy, kết quả và phần chưa chạy do thiếu công cụ/quyền truy cập.
