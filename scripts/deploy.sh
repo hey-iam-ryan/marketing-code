@@ -30,6 +30,9 @@ fi
 if grep -Ev '^SECRETS_MODE=' "$SHARED/settings.env" | grep -Eq '^[A-Z0-9_]*(TOKEN|_KEY|SECRET|PASSWORD)[A-Z0-9_]*=.+'; then
   echo "❌ settings.env có vẻ chứa bí mật. Chuyển key đó vào shared/secrets/*.env hoặc Bitwarden."; exit 1
 fi
+if ! grep -Eq '^HERMES_INFERENCE_MODEL=[^[:space:]#]+' "$SHARED/settings.env"; then
+  echo "❌ Chọn HERMES_INFERENCE_MODEL trong settings.env sau B3."; exit 1
+fi
 SECRETS_MODE="$(grep -E '^SECRETS_MODE=' "$SHARED/settings.env" | cut -d= -f2- || true)"
 SECRETS_MODE="${SECRETS_MODE:-file}"
 export SECRETS_MODE
@@ -46,7 +49,13 @@ check_secret_file() {  # $1 = service, $2.. = key bắt buộc
 }
 if [ "$SECRETS_MODE" = "file" ]; then
   chmod 700 "$SHARED/secrets" 2>/dev/null || true
-  check_secret_file hermes TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID OPENROUTER_API_KEY GITHUB_TOKEN
+  check_secret_file hermes TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_ALLOWED_USERS OPENROUTER_API_KEY GITHUB_TOKEN
+  # Chỉ một ID số, đồng nhất với ID dùng cho thông báo; không in giá trị.
+  owner_id="$(sed -n 's/^TELEGRAM_OWNER_ID=//p' "$SHARED/secrets/hermes.env")"
+  allowed_users="$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$SHARED/secrets/hermes.env")"
+  if ! [[ "$owner_id" =~ ^[0-9]+$ ]] || [ "$allowed_users" != "$owner_id" ]; then
+    echo "❌ TELEGRAM_ALLOWED_USERS phải là ID số duy nhất, trùng TELEGRAM_OWNER_ID."; exit 1
+  fi
   # Phase 3: bỏ comment dòng dưới khi bật service ops
   # check_secret_file ops TELEGRAM_BOT_TOKEN YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET OPS_DB_ENCRYPTION_KEY
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then
