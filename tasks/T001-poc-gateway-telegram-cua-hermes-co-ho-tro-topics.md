@@ -27,6 +27,7 @@ Nguồn: `plugins/platforms/telegram/adapter.py`, `gateway/session.py` và
 **Điều kiện khi dựng group:** bật Topics cho supergroup; tắt Group Privacy trong
 BotFather hoặc cho bot làm admin (rồi gỡ và thêm lại bot); allowlist chỉ gồm thành viên.
 
-**Còn lại cho bạn (cần bot và group thật):** tạo group có Topics, thêm bot, gửi một tin
-vào mỗi topic #lệnh, #duyệt, #báo-cáo và xác nhận bot trả lời đúng topic. Pass thì đổi
-`status: xong`. Fail thì dùng phương án dự phòng: nhiều group riêng hoặc một chat.
+**Kiểm chứng thực tế:** chủ dự án báo bot thử đã dùng được trong group có Topics
+(ngày 2026-11-05). Chưa ghi lại chi tiết từng topic; nếu cần bằng chứng, bổ sung log.
+
+**Còn lại:** khi PR T006 merge, đổi T001 sang `xong`.
