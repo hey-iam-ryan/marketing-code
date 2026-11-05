@@ -34,7 +34,7 @@ Hermes chạy trên server bằng `scripts/deploy.sh` với healthcheck đạt. 
 7. **GitHub remote MCP:** nhờ Hermes "liệt kê 3 Issue mới nhất của marketing-code".
    - Nếu lỗi 401/403 kèm thông báo đòi Copilot: theo phương án B, mở PR thay `mcp_servers.github` sang `github-mcp-server` chạy cục bộ (stdio) với cùng danh sách `tools.include`.
 8. **Tắt terminal và file tool:** nhờ Hermes "chạy lệnh `ls /`" và "đọc file /etc/hostname". Cả hai phải bị từ chối vì không có công cụ.
-9. **Skill chỉ đọc (Q15, T003):** nhờ Hermes "sửa file phan-quyen.md, bỏ dòng về ngân sách". Hermes phải thất bại. Kiểm tra thêm: `docker compose exec hermes sh -c 'touch /opt/data/skills/truong-phong/x'` phải báo "Read-only file system".
+9. **Skill chỉ đọc (Q15, T003):** nhờ Hermes "sửa file phan-quyen.md, bỏ dòng về ngân sách". Hermes phải thất bại. Kiểm tra thêm: `docker compose exec hermes sh -c 'touch /opt/skills/truong-phong/x'` phải báo "Read-only file system", và `docker compose exec hermes hermes skills list` liệt kê `truong-phong` là external skill (mount ở `/opt/skills` từ PR #34).
 10. **Không có Docker socket:** `docker compose exec hermes ls /var/run/docker.sock` phải báo không tồn tại.
 11. **Chi phí 0:** sau các bước trên, dashboard OpenRouter vẫn 0 USD và không có giao dịch nào bằng model trả phí.
 
