@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Hook pre-push của repo: chặn sớm những gì CI sẽ chặn, và bảo vệ quy ước nhánh/commit.
+# Bật bằng: scripts/install-hooks.sh   (đặt core.hooksPath=.githooks)
+#
+# Với mỗi ref được push, hook kiểm tra:
+#   1. Không push/xóa nhánh main (trừ khi đặt ALLOW_MAIN_PUSH=1, quyết định có chủ đích của người push).
+#   2. Tên nhánh khớp quy ước <type>/<short-description> (AGENTS.md).
+#   3. Mỗi commit mới có tiêu đề Conventional Commits, tối đa 72 ký tự, không dấu chấm cuối.
+#   4. git diff --check sạch trên phần thay đổi.
+# Rồi chạy một lần: bash -n (+ shellcheck nếu có) cho shell đổi, check_repo.py, gitleaks (nếu có).
+# Không có cờ bỏ qua kiểm tra: hook lỗi thì sửa nguyên nhân, đừng dùng --no-verify.
+set -uo pipefail
+
+ZERO="0000000000000000000000000000000000000000"
+BRANCH_RE='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)/[a-z0-9]+(-[a-z0-9]+)*$'
+COMMIT_RE='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9]+(-[a-z0-9]+)*\))?!?: .+$'
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT" || exit 1
+
+errors=0
+changed_files=""
+
+fail() {
+  echo "[pre-push] BLOCKED: $*" >&2
+  errors=$((errors + 1))
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # Xóa nhánh/tag: chỉ cần bảo vệ main.
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    if [ "${ALLOW_MAIN_PUSH:-}" != "1" ]; then
+      fail "không push hoặc xóa trực tiếp nhánh main ($local_ref -> $remote_ref). Mở PR; nếu có chủ đích, đặt ALLOW_MAIN_PUSH=1 cho lần push này."
+      continue
+    fi
+    echo "[pre-push] cảnh báo: ALLOW_MAIN_PUSH=1, push trực tiếp lên main." >&2
+  fi
+  [ "$local_sha" = "$ZERO" ] && continue
+
+  # Tag không theo quy ước nhánh.
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+
+  branch="${remote_ref#refs/heads/}"
+  if [ "$branch" != "main" ] && ! [[ "$branch" =~ $BRANCH_RE ]]; then
+    fail "tên nhánh '$branch' không khớp <type>/<short-description> (chữ thường ASCII, nối bằng '-'). Đổi tên: git branch -m <tên-đúng>"
+  fi
+
+  # Phạm vi cần kiểm tra: chỉ commit chưa có trên remote.
+  if [ "$remote_sha" != "$ZERO" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    range=("$remote_sha..$local_sha")
+    base="$remote_sha"
+  else
+    range=("$local_sha" --not --remotes)
+    base="$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null || git hash-object -t tree /dev/null)"
+  fi
+
+  while IFS= read -r line; do
+    sha="${line%% *}"
+    subject="${line#* }"
+    short="${sha:0:9}"
+    if ! [[ "$subject" =~ $COMMIT_RE ]]; then
+      fail "commit $short không theo Conventional Commit: '$subject'"
+    elif [ "${#subject}" -gt 72 ]; then
+      fail "commit $short có tiêu đề ${#subject} ký tự, tối đa 72: '$subject'"
+    elif [ "${subject%.}" != "$subject" ]; then
+      fail "commit $short có dấu chấm cuối tiêu đề: '$subject'"
+    fi
+  done < <(git rev-list --no-merges --format='%H %s' "${range[@]}" 2>/dev/null | grep -v '^commit ')
+
+  if ! diff_out="$(git diff --check "$base" "$local_sha" 2>&1)"; then
+    fail "git diff --check báo lỗi khoảng trắng/xung đột:"
+    echo "$diff_out" >&2
+  fi
+
+  changed_files+="$(git diff --name-only --diff-filter=d "$base" "$local_sha" 2>/dev/null)"$'\n'
+done
+
+if [ "$errors" -gt 0 ]; then
+  echo "[pre-push] $errors lỗi. Sửa rồi push lại; không bỏ qua hook." >&2
+  exit 1
+fi
+
+# --- Kiểm tra nội dung (chạy một lần cho cả lần push) ---
+shell_files="$(printf '%s' "$changed_files" | grep -E '\.sh$' | sort -u || true)"
+if [ -n "$shell_files" ]; then
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    if ! syntax_err="$(bash -n "$f" 2>&1)"; then
+      fail "bash -n lỗi ở $f: $syntax_err"
+    fi
+  done <<<"$shell_files"
+  if command -v shellcheck >/dev/null 2>&1; then
+    # shellcheck disable=SC2086  # danh sách file không chứa khoảng trắng (quy ước repo)
+    shellcheck -S warning $shell_files >&2 || fail "shellcheck báo lỗi ở file shell đã đổi"
+  else
+    echo "[pre-push] cảnh báo: chưa cài shellcheck, bỏ qua bước này (CI vẫn chạy)." >&2
+  fi
+fi
+
+if [ -f scripts/check_repo.py ]; then
+  if ! python3 scripts/check_repo.py >&2; then
+    fail "scripts/check_repo.py không đạt (nếu thiếu module yaml: pip install pyyaml)"
+  fi
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --no-banner --redact --log-opts="--not --remotes" >&2 \
+    || fail "gitleaks phát hiện dấu hiệu bí mật trong commit chưa push"
+else
+  echo "[pre-push] cảnh báo: chưa cài gitleaks, bỏ qua bước này (CI vẫn quét)." >&2
+fi
+
+if [ "$errors" -gt 0 ]; then
+  echo "[pre-push] $errors lỗi. Sửa rồi push lại; không bỏ qua hook." >&2
+  exit 1
+fi
+exit 0
