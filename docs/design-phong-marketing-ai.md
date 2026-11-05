@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.8 |
-| Ngày | 01/11/2026 |
+| Phiên bản | 0.9 |
+| Ngày | 05/11/2026 |
+| Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do 🅱️ `tranhau2005` quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, 🅱️ là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
 | Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
 | Thay đổi ở 0.7 | **Mục 13: quản lý credentials bằng Bitwarden Secrets Manager** (không chép tay key, Hermes tự kéo key khi khởi động, mỗi service một project và một machine account). Máy chạy không còn file chứa key, chỉ có `settings.env` không bí mật. Thêm `docs/credentials.md` |
 | Thay đổi ở 0.6 | **Mục 12: pipeline triển khai và CI/CD** (GitHub Actions + self-hosted runner kiểu kéo về, release/rollback, healthcheck, thông báo Telegram). Hermes chạy bằng Docker Compose, không mount Docker socket, tắt công cụ terminal ở Phase 1–2 |
@@ -25,7 +26,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | # | Chủ đề | Quyết định |
 |---|---|---|
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
-| D2 | Hạ tầng | **Cấu hình 0 đồng:** Oracle Cloud Always Free (ARM), dự phòng là máy cá nhân. Chuyển sang VPS trả phí khi cần (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
+| D2 | Hạ tầng | **Từ Phase 1:** server chạy 24/7 do người vận hành kỹ thuật (🅱️ `tranhau2005`) quản lý (Q14, #1). Oracle Cloud Always Free / VPS trả phí chỉ là phương án dự phòng (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
 | D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
@@ -33,7 +34,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
 | D8 | Nhân vật dẫn kênh | **Tên kênh VN: Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)). Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `marketing-hq/channel-bible/vn.md` |
 | D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
-| D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter** (nạp 10 USD một lần). LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
+| D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter.** Phase 1 **chưa nạp** (model `:free`, 50 request/ngày) và **trần chi 0 USD/ngày**: hết lượt free thì Hermes dừng tới hôm sau (Q1, Q12, #1). Nạp 10 USD khi chạm ngưỡng ở A.4. LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
 | D12 | X | **Cấu hình 0 đồng:** Web Intent (Hermes gửi link soạn sẵn, bạn bấm đăng). Sau này bật API với **trần 5 USD/tháng**. Luôn **không đặt link trong bài** (link để ở bio) |
 | D13 | Publisher | **Phase 2:** bạn tự đăng. **Phase 3–4:** service "Ops" (gộp Dispatcher + Publisher) đăng thẳng qua API lên YouTube, Facebook, Telegram Channel. **Mở rộng sau Phase 4:** Publisher giữ hàng đợi, đến giờ gọi **Postiz tự host** "đăng ngay" một lần |
@@ -167,8 +168,8 @@ Chỉ tài khoản Telegram đã ghép cặp (pairing) với bạn mới ra lệ
 | Tạo ảnh | OpenAI / Gemini image | — |
 
 - Mọi LLM gọi qua **cổng model** (Phụ lục A.2), theo tên vai trò. Cổng có chuỗi dự phòng và trần chi tiêu.
-- **Ước tính khi chuyển hẳn sang cấu hình trả phí ở bảng trên:** khoảng 20–40 USD/tháng cho API, cộng VPS 5–50 USD, cộng X tối đa 5 USD. **Giai đoạn đầu (Phụ lục A): 0 USD/tháng**, tùy chọn nạp 10 USD một lần vào OpenRouter.
-- **Trần ngân sách ngày:** cấu hình 0 đồng chỉ chi khi hết free, tối đa **0.5 USD/ngày** (`paid_fallback_usd_per_day`, Phụ lục A.2). Khi chuyển hẳn sang trả phí thì chốt lại (Q1).
+- **Ước tính khi chuyển hẳn sang cấu hình trả phí ở bảng trên:** khoảng 20–40 USD/tháng cho API, cộng VPS 5–50 USD, cộng X tối đa 5 USD. **Giai đoạn đầu (Phụ lục A): 0 USD/tháng**. Phase 1 chưa nạp OpenRouter; nạp 10 USD một lần khi chạm ngưỡng ở A.4.
+- **Trần ngân sách ngày:** cấu hình 0 đồng chỉ chi khi hết free, đã chốt **0 USD/ngày** (Q1, #1): hết free thì dừng tới hôm sau, không rơi xuống model trả phí (`paid_fallback_usd_per_day: 0`, Phụ lục A.2). Khi chuyển hẳn sang trả phí thì chốt lại.
 - Giá model thay đổi thường xuyên, cần kiểm tra trên trang giá chính thức trước khi chốt.
 
 ---
@@ -283,9 +284,9 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 ### Phase 1: Telegram + Hermes (2–3 ngày)
 - **Làm:**
-  - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên máy cá nhân hoặc Oracle (Q14). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
+  - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên server 24/7 do 🅱️ quản lý (Q14, #1). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
   - Bật **CI** (chạy tự động). Tùy chọn: cài **self-hosted runner** để deploy bằng pipeline (mục 12).
-  - Tạo key OpenRouter (nạp 10 USD một lần, Q12), bot Telegram, GitHub token.
+  - Tạo key OpenRouter (**chưa nạp**, chỉ dùng model `:free`, Q12), bot Telegram, GitHub token.
   - Khai báo key **một lần**: `./scripts/init-secrets.sh hermes` (chế độ `file`, mục 13). Mỗi lần deploy hệ thống tự đọc.
   - Nối Telegram (group, Topics nếu được hỗ trợ, pairing chỉ tài khoản của bạn).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
@@ -328,7 +329,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - **Service "Ops"** (code, SQLite làm hàng đợi): gộp Dispatcher + Publisher + việc định kỳ (mục 4.4, 7). Có khóa chống trùng, kiểm tra hash hai lần, thử lại có backoff, `/pause`.
   - Đăng thẳng qua API: **YouTube, Facebook, Telegram Channel**. X qua Web Intent.
   - **Chưa dùng Postiz.**
-  - Chuyển lên máy chạy 24/7 (Oracle / VPS) nếu Phase 1–2 chạy trên máy cá nhân.
+  - Đưa service Ops lên server 24/7 đang chạy Hermes (Hermes đã chạy 24/7 từ Phase 1, Q14).
   - Dry-run 1 tuần.
 - **Xong khi:** một gói đi trọn từ lệnh đăng đến khi đã đăng, không trùng, **kể cả khi bị tắt máy giữa chừng**. Token sắp hết hạn được báo trước.
 
@@ -366,7 +367,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | Facebook/Instagram chưa cho kiếm tiền ở VN | Trung bình | Coi là kênh phân phối. Kiểm tra trong Professional Dashboard |
 | Chất lượng model rẻ chưa đạt (nhất là tiếng Việt) | Trung bình | Nâng riêng vai trò yếu nhất lên model mạnh hơn |
 | Chi phí vượt dự tính | Thấp | Trần `paid_fallback_usd_per_day` + trần trên OpenRouter, trần X, báo `/budget` hằng ngày |
-| **Hết hạn mức free sớm trong ngày** (nhất là Trưởng phòng) | **Cao** | Việc định kỳ chạy bằng code. Chỉ bật ít công cụ. Chia hạn mức theo vai trò. Nạp 10 USD vào OpenRouter (A.5) |
+| **Hết hạn mức free sớm trong ngày** (nhất là Trưởng phòng) | **Cao** | Việc định kỳ chạy bằng code. Chỉ bật ít công cụ. Chia hạn mức theo vai trò. Phase 1 chưa nạp (Q12); nạp 10 USD vào OpenRouter khi chạm ngưỡng A.4 |
 | **Oracle quá tải hoặc thu hồi máy** | Trung bình | Chạy TTS và dựng video lần lượt. Đặt giới hạn RAM cho container. Theo dõi tài nguyên. Cân nhắc nâng tài khoản lên Pay-As-You-Go (vẫn free trong hạn mức, cần kiểm tra). Sẵn sàng chuyển máy (A.3) |
 | **Claude Code / Codex qua GitHub không free hoặc trái điều khoản** | Trung bình | POC Q10. Dự phòng: bạn tự giao thẻ cho Claude Code / Codex trên máy mình |
 | Lộ token hoặc API key | Trung bình | Token quyền tối thiểu, mỗi service một file key riêng (hoặc một machine account Bitwarden), quyền 600, ngoài repo (mục 13). **Không dán token vào chat** |
@@ -384,7 +385,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 | # | Câu hỏi | Ai trả lời / khi nào |
 |---|---|---|
-| Q1 | Trần chi khi hết free mỗi ngày? (đề xuất 0.5 USD, xem A.2) | Bạn, Phase 1 |
+| Q1 | ✅ **Đã chốt (#1):** trần chi khi hết free = **0 USD/ngày**, hết lượt thì Hermes dừng tới hôm sau | Bạn, Phase 1 |
 | Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", đầu Phase 2 |
 | Q3 | Kiểu nhân vật dẫn kênh? (**Tên đã chốt:** kênh VN **Biết Thêm**, [@bietthem.x](https://www.youtube.com/@bietthem.x), 01/11/2026) | Kiểu nhân vật: sau Q2 |
 | Q4 | Giọng đọc nào thắng POC? | Phase 2 |
@@ -392,12 +393,12 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
 | Q7 | Postiz có hỗ trợ đủ 6 nền tảng và có API phù hợp không? | Khi mở rộng sau Phase 4 |
 | Q8 | Điều khoản giấy phép Remotion áp dụng cho bạn thế nào? | Đầu Phase 2 (trước khi xây Video Factory) |
-| Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Phase 1 nếu chọn Oracle, chậm nhất trước Phase 3 |
+| Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Chỉ khi cần máy dự phòng (Phase 1 đã có server 24/7, Q14) |
 | Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC Phase 1 |
-| Q11 | Oracle 2 OCPU / 12 GB có chạy nổi Hermes + Postiz + cổng model + TTS + dựng video không? | Trước Phase 3 (khi chuyển lên máy 24/7) |
-| Q12 | Có nạp 10 USD một lần vào OpenRouter không? | Bạn, Phase 1 (Phase 1–4 chỉ dùng OpenRouter nên gần như cần thiết) |
-| Q13 | Ai là người vận hành kỹ thuật (xử lý sự cố máy chủ, nâng cấp, token)? Vai trò của cộng tác viên `tranhau2005`? Người này cũng chạy đội dev thủ công ở Phase 2 | Bạn, **trước Phase 2** |
-| Q14 | Phase 1–2 chạy Hermes ở đâu: máy cá nhân (cài nhanh, nhưng **khi máy ngủ thì bot Telegram ngừng trả lời và cron sáng bị bỏ lỡ**) hay Oracle (24/7, đăng ký có thể mất thời gian)? | Bạn, đầu Phase 1 |
+| Q11 | Server 24/7 hiện có (hoặc Oracle 2 OCPU / 12 GB nếu chuyển) có chạy nổi Hermes + Ops + TTS + dựng video không? | Trước Phase 3 |
+| Q12 | ✅ **Đã chốt (#1):** **chưa nạp**, thử model `:free` trước (50 request/ngày). Xem lại khi chạm ngưỡng ở A.4 | Bạn, Phase 1 |
+| Q13 | ✅ **Đã chốt (#1):** `tranhau2005` (🅱️) là người vận hành kỹ thuật (máy chủ, nâng cấp, token) và chạy đội dev thủ công ở Phase 2 | Bạn, trước Phase 2 |
+| Q14 | ✅ **Đã chốt (#1):** Hermes chạy trên **server 24/7 do 🅱️ quản lý** từ Phase 1 | Bạn, đầu Phase 1 |
 | Q15 | Hermes có hỗ trợ đặt thư mục skill ở chế độ chỉ đọc / tắt quyền sửa một skill cụ thể không? | POC Phase 1 |
 
 ---
@@ -441,9 +442,9 @@ Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Her
 ### 12.4 Theo phase
 | Phase | CI | CD |
 |---|---|---|
-| 1 | Bật ngay | Tùy chọn: cài runner trên máy cá nhân. Có thể deploy tay bằng `./scripts/deploy.sh` |
-| 2 | + test của Video Factory (khi có code trong `services/`) | Runner trên máy cá nhân |
-| 3 | + test service Ops (chống trùng, rollback) | **Chuyển runner sang Oracle/VPS**, bật `DEPLOY_ENABLED` ở đó |
+| 1 | Bật ngay | Tùy chọn: cài runner trên server 24/7 của 🅱️. Có thể deploy tay bằng `./scripts/deploy.sh` |
+| 2 | + test của Video Factory (khi có code trong `services/`) | Runner trên server 24/7 |
+| 3 | + test service Ops (chống trùng, rollback) | Runner trên server 24/7, bật `DEPLOY_ENABLED` ở đó |
 | 4 | + test end-to-end ở chế độ dry-run | Như Phase 3 |
 
 ### 12.5 Bảo mật pipeline
@@ -509,7 +510,7 @@ deploy.sh (mỗi lần deploy, tự động)
 | X | **Web Intent** (bạn bấm đăng) | Không đính kèm ảnh tự động | X API với trần 5 USD/tháng |
 | Sao lưu | Repo GitHub private (cấu hình) + Cloudflare R2 free tier (dữ liệu, media) | Dung lượng free có hạn. **Quy tắc giữ file:** video đã render được xóa 30 ngày sau khi đăng. Chỉ giữ kịch bản, metadata, hash, link bài và bản cuối của video dài | Bất kỳ S3-compatible storage nào |
 
-**Chi phí dự kiến:** 0 USD/tháng. Tùy chọn nạp **10 USD một lần** vào OpenRouter để mở hạn mức 1.000 request/ngày cho model `:free`. Theo ước tính ở A.5, khoản này **gần như cần thiết** để chạy ổn định.
+**Chi phí dự kiến:** 0 USD/tháng. Phase 1 **chưa nạp** (Q12, #1). Khi chạm ngưỡng ở A.4 thì nạp **10 USD một lần** vào OpenRouter để mở hạn mức 1.000 request/ngày cho model `:free`. Theo ước tính ở A.5, khoản này **gần như cần thiết** để chạy ổn định.
 
 **Quy tắc dữ liệu cho model free:** không bao giờ đưa token, key, mật khẩu, thông tin cá nhân hay số liệu doanh thu chi tiết vào prompt gửi model free. Chỉ gửi nội dung vốn sẽ được đăng công khai.
 
@@ -538,7 +539,7 @@ priority:                  # khi hạn mức căng: việc gấp chạy trước
   background: [cheap]                         # caption, tóm tắt, phân loại trend
 
 budget:
-  paid_fallback_usd_per_day: 0.50   # hết free mới dùng tiền, tối đa 0.5 USD/ngày
+  paid_fallback_usd_per_day: 0      # Q1 (#1): không chi; hết free thì dừng tới hôm sau
   on_exhausted: pause_and_alert      # chạm trần → dừng việc nền + báo 🔴 (Trưởng phòng vẫn trả lời được)
 ```
 
@@ -568,6 +569,7 @@ budget:
 | Oracle thu hồi máy / không đăng ký được / video dựng quá chậm | Chuyển sang VPS trả phí (khoảng 5–20 USD/tháng) |
 | Đăng X thủ công quá mất thời gian | Bật X API, trần 5 USD |
 | Giọng TTS free làm giảm tỉ lệ giữ chân người xem | Chuyển kênh đó sang ElevenLabs |
+| Chưa nạp OpenRouter và Hermes hết 50 request/ngày **trước 15:00 trong 3 ngày liền** | Giám đốc quyết định nạp 10 USD một lần (mở 1.000 request/ngày cho model `:free`), trần chi vẫn 0 USD |
 | Hạn mức free cạn trước 15:00 nhiều ngày liền, kể cả sau khi đã nạp 10 USD vào OpenRouter | Chuyển `manager` sang model trả phí rẻ (Trưởng phòng là vai trò dùng nhiều request nhất) |
 
 ### A.5 Ước tính số request mỗi ngày (đo lại ở Phase 1)
@@ -592,4 +594,4 @@ Giả định nhịp vận hành: 1 video/ngày, làm cho 2 kênh, bạn nhắn 
 - OpenRouter `:free` khi chưa nạp tiền (50/ngày) cũng không bù đủ.
 - **Sau khi nạp 10 USD** (1.000/ngày) thì dư cho mọi vai trò.
 
-👉 Kết luận: **nạp 10 USD một lần vào OpenRouter** là cách rẻ nhất để chạy ổn định (Q12). Ở Phase 1, đo số request thực tế của lệnh "tạo thẻ test" và một Epic, rồi cập nhật bảng này.
+👉 Kết luận: **nạp 10 USD một lần vào OpenRouter** là cách rẻ nhất để chạy ổn định. Phase 1 đã chọn **chưa nạp** để đo thực tế trước (Q12, #1); ngưỡng nạp ở A.4. Ở Phase 1, đo số request thực tế của lệnh "tạo thẻ test" và một Epic, rồi cập nhật bảng này.
