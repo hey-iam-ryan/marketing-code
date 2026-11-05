@@ -37,6 +37,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Sau khi tạo: thêm file `tasks/Txxx-<mô-tả>.md` (điền `issue:` bằng số Issue này), chạy
-        `python3 scripts/roadmap.py render` rồi mở PR. Trạng thái nằm trong file, label `tt:*` chỉ là bản chiếu.
-        Gắn đúng **một** label `nv:*` và label `phase-*`. Không dán token/key vào Issue.
+        Cách khuyến nghị: không tạo bằng form này mà thêm file `tasks/Txxx-<mô-tả>.md` rồi chạy
+        `python3 scripts/roadmap.py create-issues --apply` để Issue được tạo kèm số vào file.
+        Nếu đã tạo bằng form: thêm file và điền `issue:` bằng số Issue này, chạy `render`, mở PR.
+        Gắn đúng **một** label `nv:*`. Không dán token/key vào Issue.

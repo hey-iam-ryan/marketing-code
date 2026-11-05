@@ -20,4 +20,4 @@ body:
       required: true
   - type: markdown
     attributes:
-      value: Gắn thêm label `phase-*`, rồi thêm file `streams/Sx-<mô-tả>.md` (điền `issue:`). Trạng thái nằm trong file, label `tt:*` chỉ là bản chiếu.
+      value: Cách khuyến nghị là thêm file `streams/Sx-<mô-tả>.md` rồi chạy `python3 scripts/roadmap.py create-issues --apply`. Nếu đã tạo bằng form, điền `issue:` vào file và gắn label `phase-*`.
