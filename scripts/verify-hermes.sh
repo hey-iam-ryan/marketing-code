@@ -208,6 +208,9 @@ else
   toolset="$(printf '%s' "$toolset" | sed 's/#.*//')"
   if [ -z "$toolset" ]; then
     bad "Toolset Telegram không có terminal/file/execute_code" "không thấy platform_toolsets.telegram"
+  elif ! printf '%s' "$toolset" | grep -q '\['; then
+    # Danh sách nhiều dòng (- terminal) không đọc được bằng một dòng; báo lỗi thay vì đạt sai.
+    bad "Toolset Telegram không có terminal/file/execute_code" "telegram: phải là danh sách một dòng [..]"
   else
     banned=""
     for tool in terminal file execute_code; do

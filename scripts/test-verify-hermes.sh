@@ -160,6 +160,13 @@ sed 's/telegram: \[skills, todo, mcp-github\]/telegram: [skills, todo, mcp-githu
 mv "$TMP/edit" "$CASE/current/infra/hermes/config.example.yaml"
 run_case "toolset có terminal bị bắt" 1 "❌ Toolset Telegram" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
+CASE="$TMP/case-toolset-block"
+make_fixture "$CASE"
+awk '/^[[:space:]]*telegram: \[/ { print "  telegram:"; print "    - terminal"; next } { print }' \
+  "$CASE/current/infra/hermes/config.example.yaml" >"$TMP/edit"
+mv "$TMP/edit" "$CASE/current/infra/hermes/config.example.yaml"
+run_case "toolset dạng nhiều dòng không bị đạt sai" 1 "phải là danh sách một dòng" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+
 CASE="$TMP/case-not-running"
 make_fixture "$CASE"
 run_case "container không chạy bị bắt" 1 "❌ Container hermes đang chạy" "$CASE" \
