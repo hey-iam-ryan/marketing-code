@@ -1,0 +1,23 @@
+name: Epic (stream)
+description: Một nhóm thẻ cùng mục tiêu. Epic là stream; các thẻ con là TODO của stream.
+title: "[EPIC] <Tên mục tiêu>"
+labels: ["epic", "tt:inbox"]
+body:
+  - type: textarea
+    id: muc-tieu
+    attributes:
+      label: Mục tiêu
+      description: Xong epic này thì có gì (1–2 câu), nêu rõ ranh giới với phase khác.
+    validations:
+      required: true
+  - type: textarea
+    id: the-con
+    attributes:
+      label: Các thẻ con (TODO của stream)
+      value: |
+        - [ ] #<số> <việc>  (chờ: —)
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Gắn thêm label `phase-*`. Trạng thái của epic do người cập nhật, hệ thống không tự đổi.

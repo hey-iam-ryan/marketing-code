@@ -1,0 +1,18 @@
+name: Quyết định cần Giám đốc
+description: Một lựa chọn chỉ Giám đốc quyết được.
+title: "Quyết định: <vấn đề>"
+labels: ["quyet-dinh", "nguoi:A", "tt:inbox"]
+body:
+  - type: textarea
+    id: boi-canh
+    attributes:
+      label: Bối cảnh
+    validations:
+      required: true
+  - type: textarea
+    id: phuong-an
+    attributes:
+      label: Phương án, đề xuất và khả năng đảo ngược
+      description: Mỗi phương án một dòng; nêu đề xuất và việc đổi ý sau này tốn gì.
+    validations:
+      required: true
