@@ -30,7 +30,9 @@ services:
       # Dữ liệu Hermes (bộ nhớ, phiên, skill do Hermes tự tạo, token khởi động Bitwarden). Giữ qua các lần deploy.
       - hermes-home:${HERMES_HOME_IN_CONTAINER:-/opt/data}
       # Skill gốc: CHỈ ĐỌC. Mỗi lần deploy trỏ tới bản mới nhất trong repo.
-      - ../skills/truong-phong:${HERMES_HOME_IN_CONTAINER:-/opt/data}/skills/truong-phong:ro
+      # Mount ngoài HERMES_HOME (đọc qua skills.external_dirs) để Docker không tạo
+      # $HERMES_HOME/skills thuộc root, khiến Hermes không ghi được skill của nó.
+      - ../skills/truong-phong:/opt/skills/truong-phong:ro
     # KHÔNG mount /var/run/docker.sock: tương đương quyền root trên máy chủ.
     # Phase 1–2 tắt công cụ terminal của Hermes (không cần để chat + quản lý Issue).
     mem_limit: ${HERMES_MEM_LIMIT:-2g}

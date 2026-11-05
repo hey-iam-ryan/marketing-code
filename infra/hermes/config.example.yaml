@@ -1,4 +1,11 @@
 # https://github.com/NousResearch/hermes-agent/blob/v0.22.5/cli-config.yaml.example
+# Schema của image v0.22.5; config mount chỉ đọc nên tăng số này qua PR khi nâng image.
+_config_version: 51
+
+# Skill gốc mount chỉ đọc ở /opt/skills (xem docker-compose.yml).
+skills:
+  external_dirs: [/opt/skills]
+
 # Không chọn model ở đây: người vận hành đặt HERMES_INFERENCE_MODEL sau B3.
 model:
   default: "${HERMES_INFERENCE_MODEL}"
