@@ -1,0 +1,23 @@
+name: POC
+description: Thử nhanh một giả định kỹ thuật để quyết định hướng đi.
+title: "POC: <câu hỏi cần trả lời>"
+labels: ["poc", "tt:inbox"]
+body:
+  - type: textarea
+    id: cau-hoi
+    attributes:
+      label: Câu hỏi cần trả lời
+    validations:
+      required: true
+  - type: textarea
+    id: cach-thu
+    attributes:
+      label: Cách thử và giới hạn thời gian
+    validations:
+      required: true
+  - type: textarea
+    id: ket-qua
+    attributes:
+      label: Kết quả mong đợi (đạt / không đạt thì làm gì)
+    validations:
+      required: true

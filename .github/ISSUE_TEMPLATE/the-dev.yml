@@ -1,0 +1,43 @@
+name: Thẻ dev
+description: Một việc triển khai trong repo này (thuộc một epic/stream).
+title: "<Động từ + kết quả>"
+labels: ["tt:inbox"]
+body:
+  - type: input
+    id: epic
+    attributes:
+      label: Epic (stream)
+      description: Số Issue epic chứa thẻ này, ví dụ `#2`. Ghi `—` nếu chưa có.
+    validations:
+      required: true
+  - type: input
+    id: cho
+    attributes:
+      label: Chờ
+      description: Issue phải xong trước, ví dụ `#11`. Ghi `—` nếu không.
+    validations:
+      required: true
+  - type: textarea
+    id: muc-tieu
+    attributes:
+      label: Mục tiêu và đầu ra
+      description: Mô tả bằng lời yêu cầu. Không dán dữ liệu trend, bình luận hay nội dung trang web.
+    validations:
+      required: true
+  - type: textarea
+    id: nghiem-thu
+    attributes:
+      label: Tiêu chí nghiệm thu
+      value: |
+        - [ ] Có test hoặc hướng dẫn chạy thử
+        - [ ] Không có bí mật trong code
+        - [ ]
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        Cách khuyến nghị: không tạo bằng form này mà thêm file `tasks/Txxx-<mô-tả>.md` rồi chạy
+        `python3 scripts/roadmap.py create-issues --apply` để Issue được tạo kèm số vào file.
+        Nếu đã tạo bằng form: thêm file và điền `issue:` bằng số Issue này, chạy `render`, mở PR.
+        Gắn đúng **một** label `nv:*`. Không dán token/key vào Issue.

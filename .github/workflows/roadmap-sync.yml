@@ -1,0 +1,47 @@
+# File -> Issue: sau mỗi push vào main có đổi streams/ hoặc tasks/:
+#   1. tạo Issue cho file chưa có `issue:` (python3 scripts/roadmap.py create-issues)
+#   2. chiếu trạng thái sang label tt:* (python3 scripts/roadmap.py sync)
+#   3. nếu bước 1 ghi số Issue vào file, mở một PR để ghi lại (không đẩy thẳng lên main)
+# Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Bước 3 cần bật
+# Settings > Actions > "Allow GitHub Actions to create pull requests".
+name: Chiếu roadmap lên Issue
+
+on:
+  push:
+    branches: [main]
+    paths: ["streams/**", "tasks/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: roadmap-sync
+  cancel-in-progress: false
+
+jobs:
+  chieu-roadmap:
+    name: Tạo Issue, chiếu label, mở PR ghi số Issue
+    if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Tạo Issue cho file chưa có Issue
+        run: python3 scripts/roadmap.py create-issues --apply
+
+      - name: Chiếu trạng thái sang label tt:*
+        run: python3 scripts/roadmap.py sync --apply
+
+      - name: Mở PR ghi số Issue vào file
+        if: ${{ !cancelled() }}
+        run: |
+          scripts/roadmap-pr.sh chore/roadmap-record-issues \
+            "chore(roadmap): record issue numbers for new items" \
+            "Số Issue do workflow roadmap-sync vừa tạo. Merge để file khớp với Issue."

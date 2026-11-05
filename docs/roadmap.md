@@ -1,0 +1,56 @@
+<!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
+# Roadmap
+
+Tiến độ chung: 0/24 task xong.
+
+## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
+
+Tiến độ: 0/7
+
+| ID | Việc | Trạng thái | Chờ | Issue |
+|---|---|---|---|---|
+| T001 | POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không | inbox | T006 | #3 |
+| T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | inbox | T006 | #4 |
+| T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | inbox | T006 | #5 |
+| T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
+| T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
+| T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | dang-lam | — | #12 |
+| T007 | 🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
+
+## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
+
+Tiến độ: 0/5
+
+| ID | Việc | Trạng thái | Chờ | Issue |
+|---|---|---|---|---|
+| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
+| T009 | Viết spec Video Factory v1 | inbox | — | #17 |
+| T010 | Xây Video Factory v1 (Remotion) | inbox | T009, T008 | #18 |
+| T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | inbox | — | #19 |
+| T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | inbox | — | #20 |
+
+## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
+
+Tiến độ: 0/7
+
+| ID | Việc | Trạng thái | Chờ | Issue |
+|---|---|---|---|---|
+| T013 | Dựng service Ops: hàng đợi SQLite, khóa chống trùng, /pause | inbox | — | #21 |
+| T014 | Kết nối đăng YouTube qua API | inbox | T013 | #22 |
+| T015 | Kết nối đăng Facebook Page | inbox | T013 | #23 |
+| T016 | Kết nối đăng Telegram Channel và X qua Web Intent | inbox | T013 | #24 |
+| T017 | Báo trước khi token hết hạn | inbox | T013 | #25 |
+| T018 | Chuyển Hermes và Ops lên máy chạy 24/7 | inbox | T013 | #26 |
+| T019 | Chạy dry-run 1 tuần | inbox | T014, T015, T016, T017 | #27 |
+
+## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
+
+Tiến độ: 0/5
+
+| ID | Việc | Trạng thái | Chờ | Issue |
+|---|---|---|---|---|
+| T020 | Hermes lập kế hoạch tuần và phát hiện trend | inbox | T019 | #28 |
+| T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | inbox | T019 | #29 |
+| T022 | Báo cáo sáng (Ops) và báo cáo tuần | inbox | T019 | #30 |
+| T023 | Analyst và vòng tự học | inbox | T022 | #31 |
+| T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
