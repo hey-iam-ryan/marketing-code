@@ -31,10 +31,9 @@ Chi tiết: mục 12 trong tài liệu thiết kế.
 
 ## Coding agent
 
-Repo dùng **Agent Orchestrator** với **Claude Opus 5.5** điều phối và **Codex GPT-6.1 Terra**
-làm worker trong các worktree riêng. Xem [hướng dẫn setup và sử dụng](docs/agent-orchestrator.md).
-Xem trước cấu hình bằng `python3 scripts/setup-orchestrator.py`; sau khi mở AO desktop,
-chạy lại với `--apply` để đăng ký project và lưu cấu hình.
+Claude là master node, giao việc triển khai cho worker `opencode` (model
+`opencode-go/deepseek-v4.1-flash`) qua **Orca**, trong các worktree riêng.
+Xem [hướng dẫn orchestration](docs/orca-orchestration.md) và `AGENTS.md`.
 
 ## Trạng thái
 Thiết kế v0.8. Đang chuẩn bị **Phase 1: Telegram + Hermes** (xem Issue #2 và mục 9 trong tài liệu thiết kế).

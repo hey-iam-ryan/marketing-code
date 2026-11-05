@@ -3,8 +3,8 @@
 ## Bối cảnh và tài liệu
 
 Repo xây dựng Phòng Marketing AI cho các kênh của chủ dự án, điều hành qua Telegram.
-Hermes là Trưởng phòng trong sản phẩm. Agent Orchestrator (AO) điều phối coding agent
-phát triển repo; hai vai trò này có trách nhiệm khác nhau.
+Hermes là Trưởng phòng trong sản phẩm. Claude là master node điều phối coding agent
+phát triển repo qua Orca; hai vai trò này có trách nhiệm khác nhau.
 
 Trước khi sửa, đọc `README.md`, phần liên quan trong `docs/design-phong-marketing-ai.md`
 và hướng dẫn gần file đang sửa nhất. Mục 9 của tài liệu thiết kế quyết định thứ tự
@@ -50,10 +50,9 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
 4. Các type hợp lệ: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`,
    `ci`, `chore`, `revert`. Ví dụ: `feat/telegram-integration`, `fix/hermes-healthcheck`,
    `docs/credential-guide`, `chore/setup-agent-orchestrator`.
-5. Khi tạo session AO, truyền `--branch <type>/<short-description>` rõ ràng cho cả
-   worker và orchestrator. Nhánh tự sinh `ao/...` cần được xử lý theo quy ước này
-   trước khi commit; nếu đang thuộc session được quản lý, phối hợp với orchestrator
-   để chọn nhánh đúng, không tự đổi nhánh của session khác.
+5. Khi giao việc qua Orca, dùng `--worktree current` trên nhánh đã đặt tên đúng quy ước
+   `<type>/<short-description>`; không để worker tự đặt tên nhánh sai regex. Nếu đang
+   thuộc session của agent khác, phối hợp với orchestrator, không tự đổi nhánh của họ.
 6. Kiểm tra thay đổi, commit theo quy ước bên dưới, rồi push nhánh và mở PR khi nhiệm vụ
    yêu cầu. PR nêu vấn đề, hành vi sau sửa, kiểm tra thực tế và giới hạn còn lại.
    Review và CI đạt trước khi merge; chỉ merge, deploy hoặc publish khi đã được cho phép.
@@ -113,11 +112,32 @@ chore(agents): configure the orchestrator and worker models
 
 ## Phối hợp coding agent
 
-AO dùng Claude Opus 5.5 làm orchestrator và Codex GPT-6.1 Terra làm worker. Khi được giao
-vai trò orchestrator, chia task theo phạm vi và tiêu chí hoàn thành; giao rõ file/module
-phụ trách, phụ thuộc và kiểm tra cần chạy. Mỗi worker có worktree/nhánh riêng; bắt đầu
-với tối đa hai worker độc lập. Nhắc worker rằng có người khác đang làm việc, không
-hoàn tác thay đổi của họ. Worker báo thay đổi, kiểm tra, commit/PR và vướng mắc.
+Claude là **master node** (orchestrator). Khi có task cần triển khai thật sự (không phải
+chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết. Worker mặc định là
+agent `opencode`, model `opencode-go/deepseek-v4.1-flash`. `opencode2` KHÔNG hỗ trợ chọn
+model lúc khởi chạy, phải dùng `opencode`. Không tự đổi agent/model khi gặp lỗi quyền
+truy cập hoặc hết quota; báo lỗi cụ thể và chờ quyết định.
+
+```sh
+orca orchestration worker-start --spec "<task cụ thể, có tiêu chí hoàn thành>" \
+  --worktree current \
+  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --task-title "<tên ngắn>"
+```
+
+`--worktree current` là bắt buộc vì chọn model cho `opencode` chỉ hoạt động trên worktree
+đã tồn tại. Theo dõi bằng `orca orchestration worker-show --dispatch <id>`, đọc transcript
+bằng `worker-read --dispatch <id> --source auto`, nhận kết quả bằng
+`orca orchestration check --run <run_id>`. Sau khi giao việc, kết thúc turn; Orca sẽ báo
+khi worker xong.
+
+Chia task theo phạm vi và tiêu chí hoàn thành; ghi rõ file/module phụ trách, phụ thuộc và
+kiểm tra cần chạy. Bắt đầu với tối đa hai worker độc lập, tránh sửa trùng file. Nhắc worker
+rằng có người khác đang làm việc, không hoàn tác thay đổi của họ.
+
+Không tạo worker cho việc nhỏ (sửa 1-2 dòng, chỉnh doc ngắn, câu hỏi đơn giản). Worker báo
+`succeeded` chưa đồng nghĩa đạt yêu cầu: Claude đọc transcript và diff, chạy kiểm tra trước
+khi báo hoàn tất. Quyền giao worker không kèm quyền merge, deploy hoặc đăng nội dung.
 
 Trả lời người dùng bằng tiếng Việt. Nội dung hướng dẫn chung nằm trong file này;
 `CLAUDE.md` tham chiếu và chỉ bổ sung hành vi riêng cho Claude.
