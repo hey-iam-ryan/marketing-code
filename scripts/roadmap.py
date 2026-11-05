@@ -5,12 +5,18 @@ Lệnh:
   check            kiểm tra hợp lệ + docs/roadmap.md còn mới (thoát mã 1 nếu lỗi)
   render           ghi lại docs/roadmap.md từ streams/ và tasks/
   sync [--apply]   chiếu trạng thái sang label tt:* của Issue (mặc định chỉ in kế hoạch)
+  create-issues [--apply]
+                   tạo Issue cho file chưa có `issue:` và ghi số Issue vào file
+  pull --issue N [--apply]
+                   cập nhật `status:` của file theo MỘT Issue vừa bị đóng/mở lại/đổi label
 
 Mỗi file có frontmatter phẳng `khóa: giá trị` (danh sách viết `[T001, T002]`), không cần thư viện ngoài.
-Một chiều duy nhất: file -> Issue. Không bao giờ đọc trạng thái từ Issue để ghi ngược vào file.
+Trạng thái đi file -> Issue (`sync`). Chiều ngược (`pull`) chỉ nhận MỘT Issue theo sự kiện, không bao giờ
+so cả Issue với file: Issue cũ chưa được chiếu sẽ không ghi đè được file mới hơn. Xem docs/issue-tracking.md.
 Thân file là dữ liệu của người viết; Issue giữ phần thảo luận và checklist chi tiết.
 """
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -24,6 +30,7 @@ STATUSES = ["inbox", "ready", "dang-lam", "cho-duyet", "xong", "bi-chan"]
 STREAM_KEYS = {"id", "title", "phase", "issue", "status"}
 TASK_KEYS = {"id", "title", "stream", "issue", "status", "wait"}
 ID_RE = {"stream": re.compile(r"^S\d+$"), "task": re.compile(r"^T\d{3,}$")}
+MARKER_RE = re.compile(r"<!--\s*roadmap-id:\s*([ST]\d+)\s*-->")
 _LINE = re.compile(r"^([a-z_]+):[ \t]*(.*)$")
 
 
@@ -57,6 +64,15 @@ class Roadmap:
     @property
     def items(self) -> list:
         return [*self.streams, *self.tasks]
+
+
+@dataclass
+class Pull:
+    item_id: str
+    issue: int
+    file: str
+    old: str
+    new: str
 
 
 @dataclass
@@ -218,8 +234,8 @@ def plan_sync(rm: Roadmap, labels_by_issue: dict) -> list:
     return changes
 
 
-def run_gh(args: list) -> str:
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+def run_gh(args: list, stdin: Optional[str] = None) -> str:
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False, input=stdin)
     if proc.returncode != 0:
         raise GhError(proc.stderr.strip() or f"gh {' '.join(args[:2])} thất bại")
     return proc.stdout
@@ -258,6 +274,179 @@ def sync(rm: Roadmap, apply: bool, gh: Callable = run_gh) -> int:
     return failures
 
 
+def set_front_field(text: str, key: str, value: str, before: Optional[str] = None) -> str:
+    """Đặt `key: value` trong frontmatter, giữ nguyên mọi byte còn lại (kể cả thân file)."""
+    if not text.startswith("---\n"):
+        raise RoadmapError("thiếu frontmatter '---' ở đầu file")
+    end = text.find("\n---", 3)
+    if end == -1:
+        raise RoadmapError("frontmatter không đóng bằng '---'")
+    lines, tail = text[:end].split("\n"), text[end:]
+    for i in range(1, len(lines)):
+        if re.match(rf"^{re.escape(key)}:", lines[i]):
+            lines[i] = f"{key}: {value}"
+            return "\n".join(lines) + tail
+    at = len(lines)
+    if before:
+        for i in range(1, len(lines)):
+            if re.match(rf"^{re.escape(before)}:", lines[i]):
+                at = i
+                break
+    lines.insert(at, f"{key}: {value}")
+    return "\n".join(lines) + tail
+
+
+def plan_pull(rm: Roadmap, number: int, state: str, state_reason: str, labels: list) -> tuple:
+    """Từ trạng thái hiện tại của MỘT Issue, suy ra trạng thái mới của file. Trả về (Pull|None, cảnh báo)."""
+    item = next((i for i in rm.items if i.issue == number), None)
+    if item is None:
+        return None, [f"Issue #{number} không có trong roadmap"]
+    if state == "CLOSED":
+        if state_reason != "COMPLETED":
+            return None, [f"Issue #{number} ({item.id}) đóng với lý do {state_reason or 'không rõ'}: "
+                          "không đổi trạng thái, cần quyết định thủ công"]
+        new = "xong"
+    else:
+        tt = [n[3:] for n in labels if n.startswith("tt:")]
+        if len(tt) != 1 or tt[0] not in STATUSES:
+            return None, [f"Issue #{number} ({item.id}) có {len(tt)} label tt:* hợp lệ, cần đúng 1: không đổi trạng thái"]
+        new = tt[0]
+    if new == item.status:
+        return None, []
+    return Pull(item.id, number, item.file, item.status, new), []
+
+
+def pull(root: pathlib.Path, doc: pathlib.Path, number: int, apply: bool, gh: Callable = run_gh) -> int:
+    """Cập nhật status của file theo một Issue. Trả về mã thoát (0 đạt, 1 lỗi)."""
+    errors = validate(load(root))
+    if errors:
+        for e in errors:
+            print(f"::error::{e}")
+        return 1
+    try:
+        data = json.loads(gh(["issue", "view", str(number), "--json", "state,stateReason,labels"]))
+        labels = [x["name"] for x in data["labels"]]
+        change, warnings = plan_pull(load(root), number, data["state"], data.get("stateReason", ""), labels)
+    except (GhError, KeyError, json.JSONDecodeError) as exc:
+        print(f"::error::Issue #{number}: {exc}")
+        return 1
+    for w in warnings:
+        print(f"::warning::{w}")
+    if change is None:
+        print("Không có gì để cập nhật.")
+        return 0
+    text = f"{change.item_id}: {change.old} -> {change.new} (Issue #{number})"
+    if not apply:
+        print(f"[chạy thử] {text}")
+        return 0
+    path = root / change.file
+    original = path.read_text(encoding="utf-8")
+    path.write_text(set_front_field(original, "status", change.new), encoding="utf-8")
+    errors = validate(load(root))
+    if errors:
+        path.write_text(original, encoding="utf-8")
+        for e in errors:
+            print(f"::error::Không áp dụng {text}: {e}")
+        return 1
+    doc.write_text(render(load(root)), encoding="utf-8")
+    print(text)
+    title_file = os.environ.get("ROADMAP_PR_TITLE_FILE")
+    if title_file:  # tiêu đề nêu rõ thay đổi để roadmap-pr.sh không bỏ sót cập nhật mới hơn
+        pathlib.Path(title_file).write_text(
+            f"chore(roadmap): {change.item_id} to {change.new} from issue #{number}\n", encoding="utf-8")
+    return 0
+
+
+def _creation_order(rm: Roadmap) -> list:
+    """Stream trước, rồi task theo thứ tự phụ thuộc (việc được chờ đứng trước)."""
+    by_id = {t.id: t for t in rm.tasks}
+    done: set = set()
+    order: list = []
+
+    def visit(t: Item) -> None:
+        if t.id in done:
+            return
+        done.add(t.id)
+        for w in t.wait:
+            if w in by_id:
+                visit(by_id[w])
+        order.append(t)
+
+    for t in sorted(rm.tasks, key=lambda x: x.id):
+        visit(t)
+    return [*sorted(rm.streams, key=lambda x: x.id), *order]
+
+
+def _issue_body(it: Item, numbers: dict) -> str:
+    head = [f"<!-- roadmap-id: {it.id} -->"]
+    if it.kind == "task":
+        ref = lambda i: f"#{numbers[i]}" if numbers.get(i) else i  # noqa: E731
+        head += [f"- **Epic:** {ref(it.stream)}", f"- **Chờ:** {', '.join(ref(w) for w in it.wait) or '—'}", ""]
+    return "\n".join(head) + "\n" + it.body.strip() + "\n"
+
+
+def _issue_labels(it: Item, rm: Roadmap) -> list:
+    if it.kind == "stream":
+        return ["epic", f"phase-{it.phase}", f"tt:{it.status}"]
+    stream = next(s for s in rm.streams if s.id == it.stream)
+    return [f"phase-{stream.phase}", f"tt:{it.status}"]
+
+
+def create_issues(root: pathlib.Path, doc: pathlib.Path, apply: bool, gh: Callable = run_gh) -> int:
+    """Tạo Issue cho mọi file chưa có `issue:` rồi ghi số vào file. Chạy lại không tạo trùng:
+    Issue đã có dấu `roadmap-id` được nhận lại thay vì tạo mới. Trả về số lỗi."""
+    rm = load(root)
+    errors = validate(rm)
+    if errors:
+        for e in errors:
+            print(f"::error::{e}")
+        return 1
+    try:
+        listing = json.loads(gh(["issue", "list", "--state", "all", "--limit", "1000", "--json", "number,body"]))
+    except (GhError, json.JSONDecodeError) as exc:
+        print(f"::error::Không liệt kê được Issue: {exc}")
+        return 1
+    known: dict = {}
+    for entry in listing:
+        m = MARKER_RE.search(entry.get("body") or "")
+        if m:
+            known.setdefault(m.group(1), entry["number"])
+    numbers = {it.id: it.issue for it in rm.items if it.issue}
+    failures = 0
+    changed = False
+    for it in _creation_order(rm):
+        if it.issue:
+            continue
+        number = known.get(it.id)
+        verb = "nhận lại"
+        if number is None:
+            verb = "tạo"
+            if not apply:
+                print(f"[chạy thử] tạo Issue cho {it.id}: {it.title}")
+                continue
+            args = ["issue", "create", "--title", it.title, "--body-file", "-"]
+            for label in _issue_labels(it, rm):
+                args += ["--label", label]
+            try:
+                number = int(gh(args, _issue_body(it, numbers)).strip().rsplit("/", 1)[1])
+            except (GhError, ValueError, IndexError) as exc:
+                failures += 1
+                print(f"::error::Không tạo được Issue cho {it.id}: {exc}")
+                continue
+        elif not apply:
+            print(f"[chạy thử] nhận lại Issue #{number} cho {it.id}")
+            continue
+        path = root / it.file
+        path.write_text(set_front_field(path.read_text(encoding="utf-8"), "issue", str(number), before="status"),
+                        encoding="utf-8")
+        numbers[it.id] = number
+        changed = True
+        print(f"{it.id}: {verb} Issue #{number}")
+    if changed:
+        doc.write_text(render(load(root)), encoding="utf-8")
+    return 1 if failures else 0
+
+
 def main(argv: list) -> int:
     cmd = argv[0] if argv else ""
     if cmd == "check":
@@ -285,6 +474,13 @@ def main(argv: list) -> int:
                 print(f"::error::{e}")
             return 1
         return 1 if sync(rm, apply="--apply" in argv) else 0
+    if cmd == "create-issues":
+        return create_issues(ROOT, DOC, "--apply" in argv)
+    if cmd == "pull":
+        if "--issue" not in argv or not argv[argv.index("--issue") + 1:] or not argv[argv.index("--issue") + 1].isdigit():
+            print("Thiếu hoặc sai --issue <số>")
+            return 2
+        return pull(ROOT, DOC, int(argv[argv.index("--issue") + 1]), "--apply" in argv)
     print(__doc__)
     return 2
 
