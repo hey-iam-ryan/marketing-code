@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 0/24 task xong.
+Tiến độ chung: 1/24 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 0/7
+Tiến độ: 1/7
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -14,7 +14,7 @@ Tiến độ: 0/7
 | T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | inbox | T006 | #5 |
 | T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
-| T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | dang-lam | — | #12 |
+| T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | 🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
