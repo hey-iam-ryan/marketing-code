@@ -1,0 +1,65 @@
+# Mẫu kịch bản theo cảnh. Mọi nội dung và số liệu dưới đây là GIẢ LẬP để minh họa cấu trúc,
+# không dùng để đăng. Giải thích từng trường: docs/scene-script.md
+# Kiểm tra: python3 scripts/scene_script.py check templates/scene-script.example.yaml
+version: 1
+video:
+  id: vn-0001
+  title: "Con số của tuần: ghi chú mười phút mỗi tối (ví dụ minh họa)"
+  channel: vn            # vn | en
+  format: short          # short | long
+  frame: con-so-cua-tuan # so-sanh | top-list | giai-thich | su-that-hay-lam-tuong | con-so-cua-tuan
+  hook: "Chỉ mười phút mỗi tối, nhưng sau hai tuần bạn sẽ thấy khác."
+  unique_value: "Tự tổng hợp số liệu mẫu thành biểu đồ so sánh trước và sau hai tuần"
+  ai_disclosure:
+    synthetic_voice: true
+    synthetic_images: false
+    label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+
+scenes:
+  - id: s1
+    duration_s: 4
+    narration: "Chỉ mười phút mỗi tối, nhưng sau hai tuần bạn sẽ thấy khác."
+    visual:
+      type: text_card
+      description: "Thẻ chữ nền màu thương hiệu, tiêu đề chạy vào từ trái"
+      on_screen_text: "10 phút mỗi tối"
+      text_render: template   # chữ trên hình luôn chèn bằng template, không để AI vẽ chữ
+
+  - id: s2
+    duration_s: 12
+    narration: "Trong dữ liệu mẫu này, số dòng ghi chú tăng từ mười hai lên mười chín sau hai tuần."
+    visual:
+      type: chart_code
+      description: "Biểu đồ cột hai cột, trước và sau, dựng bằng code từ số liệu trong claims"
+    claims:
+      - text: "Số dòng ghi chú trước: 12; sau hai tuần: 19 (số liệu giả lập)"
+        source: "https://example.org/du-lieu-mau"
+
+  - id: s3
+    duration_s: 5
+    narration: "Điều quan trọng là bạn bắt đầu từ việc nhỏ."
+    visual:
+      type: stock
+      description: "Cảnh bàn làm việc, cây bút trên cuốn sổ"
+      asset:
+        source: "<tên thư viện stock và liên kết>"
+        license: "<tên giấy phép>"
+
+  - id: s4
+    duration_s: 10
+    narration: "Nếu giữ đều, mỗi tuần bạn có thêm khoảng bảy dòng ghi chú mới."
+    visual:
+      type: chart_code
+      description: "Biểu đồ đường tăng dần theo tuần, điểm cuối được làm nổi bật"
+    claims:
+      - text: "Mức tăng khoảng 7 dòng mỗi tuần (tính từ số liệu giả lập ở s2)"
+        source: "https://example.org/du-lieu-mau"
+
+  - id: s5
+    duration_s: 5
+    narration: "Còn bạn thì sao? Bạn sẽ ghi lại điều gì đầu tiên?"
+    visual:
+      type: text_card
+      description: "Thẻ kết với câu hỏi cho người xem"
+      on_screen_text: "Bạn sẽ ghi điều gì?"
+      text_render: template

@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Kiểm tra kịch bản theo cảnh (YAML) và các điều kiện Brand Guard xác định được.
+
+Chạy:
+    python3 scripts/scene_script.py check <kich-ban.yaml> [--history lich-su.yaml] [--json]
+
+Thoát mã 1 nếu có lỗi. Chỉ phần xác định được (cấu trúc, quy tắc cứng) nằm ở đây;
+chấm giọng văn và độ nguyên bản là việc của Brand Guard (LLM khác hãng). Xem docs/scene-script.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+import unicodedata
+from typing import Any, NamedTuple
+
+import yaml
+
+FRAMES = {"so-sanh", "top-list", "giai-thich", "su-that-hay-lam-tuong", "con-so-cua-tuan"}
+CHANNELS = {"vn", "en"}
+FORMATS = {"short", "long"}
+VISUAL_TYPES = {"chart_code", "text_card", "screen_capture", "ai_image", "stock", "ai_video"}
+ASSET_TYPES = {"screen_capture", "ai_image", "stock", "ai_video"}  # cần nguồn và giấy phép
+AI_VISUALS = {"ai_image", "ai_video"}
+MAX_STOCK_RATIO = 0.20  # design mục 6.1: stock tối đa ~20% thời lượng
+HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
+
+
+class Finding(NamedTuple):
+    level: str  # "error" | "warning"
+    code: str  # SCHEMA hoặc BG-*
+    path: str
+    message: str
+
+
+def _s(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _req_str(obj: dict, key: str, path: str, out: list[Finding]) -> str | None:
+    value = obj.get(key)
+    if not _s(value):
+        out.append(Finding("error", "SCHEMA", f"{path}.{key}", "bắt buộc, là chuỗi không rỗng"))
+        return None
+    return value.strip()
+
+
+def _req_enum(obj: dict, key: str, allowed: set[str], path: str, out: list[Finding]) -> str | None:
+    value = _req_str(obj, key, path, out)
+    if value is not None and value not in allowed:
+        out.append(Finding("error", "SCHEMA", f"{path}.{key}",
+                           f"'{value}' không hợp lệ; chọn một trong: {', '.join(sorted(allowed))}"))
+        return None
+    return value
+
+
+def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> tuple[float, str | None]:
+    """Trả về (thời lượng hợp lệ hoặc 0, loại hình ảnh)."""
+    path = f"$.scenes[{i}]"
+    if not isinstance(scene, dict):
+        out.append(Finding("error", "SCHEMA", path, "mỗi cảnh phải là mapping"))
+        return 0.0, None
+    sid = _req_str(scene, "id", path, out)
+    if sid is not None:
+        if sid in seen_ids:
+            out.append(Finding("error", "SCHEMA", f"{path}.id", f"id '{sid}' bị trùng"))
+        seen_ids.add(sid)
+    duration = scene.get("duration_s")
+    if not _num(duration) or duration <= 0:
+        out.append(Finding("error", "SCHEMA", f"{path}.duration_s", "bắt buộc, là số giây > 0"))
+        duration = 0.0
+    _req_str(scene, "narration", path, out)
+
+    visual = scene.get("visual")
+    if not isinstance(visual, dict):
+        out.append(Finding("error", "SCHEMA", f"{path}.visual", "bắt buộc, là mapping"))
+        return float(duration), None
+    vpath = f"{path}.visual"
+    vtype = _req_enum(visual, "type", VISUAL_TYPES, vpath, out)
+    _req_str(visual, "description", vpath, out)
+
+    if "on_screen_text" in visual:
+        if not _s(visual["on_screen_text"]):
+            out.append(Finding("error", "SCHEMA", f"{vpath}.on_screen_text", "nếu có thì phải là chuỗi không rỗng"))
+        elif visual.get("text_render") != "template":
+            out.append(Finding("error", "BG-TEXT-TEMPLATE", f"{vpath}.text_render",
+                               "chữ trên hình phải chèn bằng template: đặt text_render: template"))
+
+    if vtype in ASSET_TYPES:
+        asset = visual.get("asset")
+        if not isinstance(asset, dict):
+            out.append(Finding("error", "BG-ASSET", f"{vpath}.asset", f"loại '{vtype}' cần asset có source và license"))
+        else:
+            for key in ("source", "license"):
+                if not _s(asset.get(key)):
+                    out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.{key}", "bắt buộc ghi nguồn và giấy phép"))
+
+    claims = scene.get("claims")
+    if claims is not None:
+        if not isinstance(claims, list):
+            out.append(Finding("error", "SCHEMA", f"{path}.claims", "phải là danh sách"))
+        else:
+            for j, claim in enumerate(claims):
+                cpath = f"{path}.claims[{j}]"
+                if not isinstance(claim, dict) or not _s(claim.get("text")):
+                    out.append(Finding("error", "SCHEMA", cpath, "mỗi số liệu cần text"))
+                elif not _s(claim.get("source")):
+                    out.append(Finding("error", "BG-SOURCE", f"{cpath}.source", "mọi số liệu phải có nguồn"))
+    return float(duration), vtype
+
+
+def validate(doc: Any) -> list[Finding]:
+    """Kiểm tra cấu trúc và các quy tắc cứng của Brand Guard trên một kịch bản."""
+    out: list[Finding] = []
+    if not isinstance(doc, dict):
+        return [Finding("error", "SCHEMA", "$", "gốc của kịch bản phải là mapping YAML")]
+    if doc.get("version") != 1:
+        out.append(Finding("error", "SCHEMA", "$.version", "phải bằng 1"))
+
+    video = doc.get("video")
+    if not isinstance(video, dict):
+        out.append(Finding("error", "SCHEMA", "$.video", "bắt buộc, là mapping"))
+        video = {}
+    for key in ("id", "title", "hook"):
+        _req_str(video, key, "$.video", out)
+    if not _s(video.get("unique_value")):
+        out.append(Finding("error", "BG-UNIQUE", "$.video.unique_value", "mỗi video cần một giá trị riêng"))
+    _req_enum(video, "channel", CHANNELS, "$.video", out)
+    _req_enum(video, "format", FORMATS, "$.video", out)
+    _req_enum(video, "frame", FRAMES, "$.video", out)
+
+    disclosure = video.get("ai_disclosure")
+    synthetic_voice = synthetic_images = False
+    if not isinstance(disclosure, dict):
+        out.append(Finding("error", "SCHEMA", "$.video.ai_disclosure", "bắt buộc, là mapping"))
+        disclosure = {}
+    else:
+        for key in ("synthetic_voice", "synthetic_images"):
+            if not isinstance(disclosure.get(key), bool):
+                out.append(Finding("error", "SCHEMA", f"$.video.ai_disclosure.{key}", "bắt buộc, là true hoặc false"))
+        synthetic_voice = disclosure.get("synthetic_voice") is True
+        synthetic_images = disclosure.get("synthetic_images") is True
+
+    scenes = doc.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        out.append(Finding("error", "SCHEMA", "$.scenes", "bắt buộc, là danh sách có ít nhất một cảnh"))
+        scenes = []
+
+    seen_ids: set[str] = set()
+    total = stock = 0.0
+    has_ai_visual = False
+    for i, scene in enumerate(scenes):
+        duration, vtype = _check_scene(i, scene, seen_ids, out)
+        total += duration
+        if vtype == "stock":
+            stock += duration
+        if vtype in AI_VISUALS:
+            has_ai_visual = True
+
+    if total > 0 and stock > MAX_STOCK_RATIO * total + 1e-9:
+        out.append(Finding("error", "BG-STOCK", "$.scenes",
+                           f"stock chiếm {stock / total:.0%} thời lượng, tối đa {MAX_STOCK_RATIO:.0%}"))
+    if has_ai_visual and not synthetic_images:
+        out.append(Finding("error", "BG-AI-FLAG", "$.video.ai_disclosure.synthetic_images",
+                           "có cảnh ai_image/ai_video nên phải đặt synthetic_images: true"))
+    if (synthetic_voice or synthetic_images) and not _s(disclosure.get("label")):
+        out.append(Finding("error", "BG-AI-LABEL", "$.video.ai_disclosure.label",
+                           "có giọng hoặc hình AI thì phải có nhãn AI"))
+    return out
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"\W+", " ", unicodedata.normalize("NFC", text).casefold()).strip()
+
+
+def check_history(doc: Any, history: Any) -> list[Finding]:
+    """So kịch bản với lịch sử video đã đăng. history: danh sách {frame, hook}, cũ nhất ở đầu."""
+    out: list[Finding] = []
+    if not isinstance(history, list):
+        return [Finding("error", "SCHEMA", "$history", "lịch sử phải là danh sách")]
+    video = doc.get("video") if isinstance(doc, dict) else None
+    video = video if isinstance(video, dict) else {}
+    entries = [h for h in history if isinstance(h, dict)]
+
+    frames = [h.get("frame") for h in entries]
+    if len(frames) >= 2 and _s(video.get("frame")) and frames[-1] == frames[-2] == video["frame"]:
+        out.append(Finding("error", "BG-FRAME", "$.video.frame",
+                           f"khung '{video['frame']}' đã dùng 2 video liền trước; không lặp 3 lần liên tiếp"))
+    if _s(video.get("hook")):
+        hook = _normalize(video["hook"])
+        for h in entries[-HISTORY_WINDOW:]:
+            if _s(h.get("hook")) and _normalize(h["hook"]) == hook:
+                out.append(Finding("error", "BG-HOOK-DUP", "$.video.hook",
+                                   f"hook trùng với một trong {HISTORY_WINDOW} video gần nhất"))
+                break
+    return out
+
+
+def build_report(findings: list[Finding]) -> dict:
+    errors = [f._asdict() for f in findings if f.level == "error"]
+    warnings = [f._asdict() for f in findings if f.level == "warning"]
+    return {
+        "passed": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "score": None,
+        "note": ("Điểm 1–5 về giọng văn, Channel Bible và độ nguyên bản do Brand Guard (LLM khác hãng) chấm; "
+                 "script này chỉ kiểm tra phần xác định được."),
+    }
+
+
+def _load_yaml(path: pathlib.Path) -> Any:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("check", help="kiểm tra một kịch bản")
+    check.add_argument("script", type=pathlib.Path)
+    check.add_argument("--history", type=pathlib.Path, help="YAML danh sách {frame, hook}, cũ nhất ở đầu")
+    check.add_argument("--json", action="store_true", help="in báo cáo JSON")
+    args = parser.parse_args(argv)
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        doc = _load_yaml(args.script)
+        history = _load_yaml(args.history) if args.history else None
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"❌ Không đọc được file: {exc}")
+        return 1
+
+    findings = validate(doc)
+    if args.history:
+        findings += check_history(doc, history)
+    else:
+        findings.append(Finding("warning", "BG-HISTORY", "$history",
+                                "chưa có --history nên chưa kiểm tra lặp khung và hook trùng"))
+
+    report = build_report(findings)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        for f in findings:
+            print(f"{'LỖI' if f.level == 'error' else 'CẢNH BÁO'} [{f.code}] {f.path}: {f.message}")
+        print("✅ Đạt phần kiểm tra xác định được" if report["passed"] else f"❌ {len(report['errors'])} lỗi")
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
