@@ -37,8 +37,11 @@ việc chưa `xong`, và `docs/roadmap.md` còn mới. CI và hook push đều c
 | Đóng/mở lại Issue hoặc đổi `tt:*` bằng tay | Workflow mở PR sửa `status:` trong file; duyệt PR để chấp nhận |
 | Xem còn gì | Mở `docs/roadmap.md`, hoặc `gh issue list --label tt:dang-lam` |
 | Thêm stream | Thêm `streams/Sx-<mô-tả>.md` (`phase:` là số 1–4), cùng cách như task |
+| Xung đột ở `docs/roadmap.md` khi gộp `main` | Không chọn một bên và không sửa tay. Gộp `main` bằng `git merge origin/main` (không rebase rồi force-push), chạy `python3 scripts/roadmap.py render` để ghi đè file, `python3 scripts/roadmap.py check` phải in OK, rồi `git add docs/roadmap.md` và commit |
 
 Nên đổi trạng thái trong cùng PR với công việc, để lịch sử git ghi lại ai đổi và khi nào.
+
+`docs/roadmap.md` là file sinh ra nhưng được commit, và `check` bắt buộc nó phải mới. Vì vậy mỗi lần một PR đổi số task `xong`, các PR khác đang mở và đổi trạng thái có thể xung đột ở các dòng tiến độ đầu file. Cả hai bên của xung đột đều có thể sai (ví dụ `1/25` và `2/24` trong khi đúng là `3/25`), nên luôn `render` lại từ `streams/` và `tasks/`. Con số phụ thuộc trạng thái trong `tasks/`: đổi trạng thái nào thì `render` lại.
 
 ## Đồng bộ với Issue
 
