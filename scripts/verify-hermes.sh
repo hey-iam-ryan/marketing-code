@@ -78,8 +78,8 @@ except Exception:
 if not isinstance(mounts, list):
     print("error")
     sys.exit(0)
-socket = "/var/run/docker.sock"
-found = [m for m in mounts if isinstance(m, dict) and socket in (m.get("Source"), m.get("Destination"))]
+sockets = ("/var/run/docker.sock", "/run/docker.sock")
+found = [m for m in mounts if isinstance(m, dict) and (m.get("Source") in sockets or m.get("Destination") in sockets)]
 print("bad" if found else "ok")
 '
 }
@@ -137,7 +137,7 @@ else
   status="$(printf '%s' "$MOUNTS" | sock_check)" || status="error"
   case "$status" in
     ok) ok "Không mount Docker socket" ;;
-    bad) bad "Không mount Docker socket" "/var/run/docker.sock xuất hiện trong mount" ;;
+    bad) bad "Không mount Docker socket" "docker.sock xuất hiện trong mount" ;;
     *) bad "Không mount Docker socket" "JSON mount không hợp lệ" ;;
   esac
 fi
@@ -165,16 +165,18 @@ else
   fi
 fi
 
-# 6. Allowlist Telegram: một ID số duy nhất, trùng TELEGRAM_OWNER_ID. Không in giá trị.
+# 6. Allowlist Telegram: các ID số cách nhau bằng dấu phẩy, có TELEGRAM_OWNER_ID, không '*'
+# (cùng quy tắc với deploy.sh). Không in giá trị.
 if [ "$secret_mode" = "bitwarden" ]; then
   skip "allowlist Telegram (SECRETS_MODE=bitwarden)"
 else
   owner_id="$(sed -n 's/^TELEGRAM_OWNER_ID=//p' "$HERMES_ENV" 2>/dev/null || true)"
-  allowed_users="$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$HERMES_ENV" 2>/dev/null || true)"
-  if [[ "$owner_id" =~ ^[0-9]+$ ]] && [ "$allowed_users" = "$owner_id" ]; then
-    ok "Allowlist Telegram chỉ một ID trùng chủ bot"
+  allowed_users="$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$HERMES_ENV" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ "$owner_id" =~ ^[0-9]+$ ]] && [[ "$allowed_users" =~ ^[0-9]+(,[0-9]+)*$ ]] \
+     && [[ ",$allowed_users," == *",$owner_id,"* ]]; then
+    ok "Allowlist Telegram gồm các ID số và có chủ bot"
   else
-    bad "Allowlist Telegram chỉ một ID trùng chủ bot" "TELEGRAM_ALLOWED_USERS phải là ID số duy nhất, trùng TELEGRAM_OWNER_ID (không in giá trị)"
+    bad "Allowlist Telegram gồm các ID số và có chủ bot" "TELEGRAM_ALLOWED_USERS phải là các ID số cách nhau bằng dấu phẩy và có TELEGRAM_OWNER_ID (không in giá trị)"
   fi
 fi
 
