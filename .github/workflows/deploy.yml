@@ -32,7 +32,7 @@ jobs:
     name: Deploy lên máy chạy Hermes
     # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt).
     if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: [self-hosted, marketing-deploy]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
