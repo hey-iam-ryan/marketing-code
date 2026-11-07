@@ -3,7 +3,7 @@ id: T011
 title: "Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard"
 stream: S2
 issue: 19
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
