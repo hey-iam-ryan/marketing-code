@@ -16,7 +16,7 @@ Tiến độ: 3/8
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
 | T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | 🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
-| T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | — |
+| T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
