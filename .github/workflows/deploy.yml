@@ -1,11 +1,13 @@
-# CD: triển khai lên máy chạy Hermes qua self-hosted runner (kiểu "kéo về", không mở cổng nào).
-# - Phase 1–2: runner cài trên máy cá nhân. Từ Phase 3: runner trên Oracle/VPS.
+# CD: deploy lên server qua SSH bằng mật khẩu, chạy trên runner của GitHub (không cần runner trên server).
 # - Trước khi deploy, chạy lại TOÀN BỘ guard của ci.yml (gọi qua workflow_call) trên đúng commit cần deploy.
-# - Key của Hermes lấy từ GitHub Secrets (cùng tên với infra/secrets/hermes.env.example), ghi thành
-#   $DEPLOY_DIR/shared/secrets/hermes.env (quyền 600) rồi deploy.sh đọc như chế độ file.
-#   GitHub cấm tên secret bắt đầu bằng GITHUB_, nên GITHUB_TOKEN của Hermes nhập là HERMES_GITHUB_TOKEN.
-#   Chưa nhập secret nào: giữ nguyên file hermes.env đang có trên máy (nếu có).
-# - Tắt mặc định. Bật bằng biến repo DEPLOY_ENABLED=true (Settings → Secrets and variables → Actions → Variables).
+# - scripts/deploy-ssh.sh: rsync mã nguồn lên $DEPLOY_DIR/src trên server rồi chạy scripts/deploy.sh tại đó
+#   (release theo SHA, healthcheck, tự rollback). Server cần: docker compose, rsync, shared/settings.env.
+# - Secrets (Settings → Secrets and variables → Actions → Secrets):
+#     SSH_HOST, SSH_USER, SSH_PASSWORD, SSH_KNOWN_HOSTS (= `ssh-keyscan -p <port> <host>`)
+#     Key của Hermes cùng tên infra/secrets/hermes.env.example; riêng GITHUB_TOKEN nhập là
+#     HERMES_GITHUB_TOKEN (GitHub cấm tên secret bắt đầu bằng GITHUB_). Chưa nhập: giữ hermes.env trên server.
+# - Variables: DEPLOY_ENABLED=true để bật (tắt mặc định), SSH_PORT (mặc định 22),
+#   DEPLOY_DIR (đường dẫn tuyệt đối trên server, mặc định ~/marketing-deploy của SSH_USER).
 name: Deploy
 
 on:
@@ -16,6 +18,8 @@ on:
       - "skills/**"
       - "services/**"
       - "scripts/deploy.sh"
+      - "scripts/deploy-ssh.sh"
+      - "scripts/write-hermes-env.sh"
       - "scripts/notify.sh"
   workflow_dispatch:
     inputs:
@@ -43,7 +47,7 @@ jobs:
       ref: ${{ inputs.ref || github.sha }}
 
   deploy:
-    name: Deploy lên máy chạy Hermes
+    name: Deploy lên server qua SSH
     # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt) và mọi guard đạt.
     needs: guards
     if: vars.DEPLOY_ENABLED == 'true'
@@ -55,20 +59,22 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Kiểm tra cú pháp script
-        run: for f in scripts/deploy.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
+        run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/write-hermes-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
 
-      - name: Ghi key Hermes từ GitHub Secrets
+      - name: Cài sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
+
+      - name: Deploy qua SSH
         env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ vars.SSH_PORT }}
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           TELEGRAM_ALLOWED_USERS: ${{ secrets.TELEGRAM_ALLOWED_USERS }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HERMES_GITHUB_TOKEN: ${{ secrets.HERMES_GITHUB_TOKEN }}
-        run: ./scripts/write-hermes-env.sh
-
-      - name: Triển khai
-        env:
-          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
-        run: |
-          GITHUB_SHA="$(git rev-parse HEAD)" ./scripts/deploy.sh
+        run: DEPLOY_SHA="$(git rev-parse HEAD)" ./scripts/deploy-ssh.sh
