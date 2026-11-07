@@ -39,7 +39,7 @@ Tiến độ: 2/7
 | T013 | Dựng service Ops: hàng đợi SQLite, khóa chống trùng, /pause | xong | — | #21 |
 | T014 | Kết nối đăng YouTube qua API | inbox | T013 | #22 |
 | T015 | Kết nối đăng Facebook Page | inbox | T013 | #23 |
-| T016 | Kết nối đăng Telegram Channel và X qua Web Intent | inbox | T013 | #24 |
+| T016 | Kết nối đăng Telegram Channel và X qua Web Intent | cho-duyet | T013 | #24 |
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | inbox | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | inbox | T014, T015, T016, T017 | #27 |

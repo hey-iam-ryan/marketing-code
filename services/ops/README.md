@@ -6,7 +6,8 @@ nền tảng, phục hồi khi tắt máy giữa chừng, backoff tối đa 5 l�
 
 Chỉ dùng thư viện chuẩn (`sqlite3`, `dataclasses`, `enum`, `threading`, `time`).
 Không có mạng, không đọc biến môi trường, không có bí mật, không gọi LLM.
-Client nền tảng thật (YouTube, Facebook, Telegram, X) thuộc T014–T016.
+Client nền tảng thật (YouTube, Facebook, Telegram, X) thuộc T014–T016; T016 đã có
+Telegram Channel và bộ dựng link X Web Intent bên dưới.
 
 ## Chạy test
 
@@ -149,3 +150,71 @@ Hành vi:
 - Hạn mới **ngắn hơn** hạn đã thấy không được coi là gia hạn; chỉ hạn xa hơn mới xóa
   trạng thái. Khi `send` lỗi, `AlertState.expiry` vẫn có thể đã được cập nhật an toàn;
   chỉ phần "đã báo" là không đổi.
+
+
+## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)
+
+Phần đăng bài của T016. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
+trường, không gọi mạng khi test. Bot token và chat_id do nơi gọi truyền vào (Phase 3 lấy
+từ `ops.env` ngoài repo, quyền 600). Token không xuất hiện trong `repr`, `str` hay thông
+điệp lỗi: mọi chỗ bị thay bằng `<bot-token>`.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+35 test của T016 phủ: gửi đúng nội dung đã duyệt, đọc nội dung theo `content_id`, chặn
+nội dung rỗng/quá dài trước khi gọi mạng, phân loại 429/5xx/mạng là lỗi tạm thời và
+4xx/`ok=false` là lỗi hẳn, không lộ token trong lỗi, `find_by_key` mặc định `None` (có
+thể truyền `lookup`), dựng link X giữ nguyên Unicode và ký tự đặc biệt, chặn quá 280
+ký tự/rỗng/có link, và chạy trọn một job qua `OpsQueue`.
+
+### Dùng thử
+
+```python
+import time
+from ops_queue import OpsQueue
+from telegram_channel import TelegramChannel
+from x_intent import build_intent
+
+queue = OpsQueue("ops.db")
+queue.approve("content-1", "telegram-main", approved_hash, run_at=time.time())
+
+channel = TelegramChannel(
+    bot_token=ops_env["TELEGRAM_BOT_TOKEN"],
+    chat_id="@kenh_thu_nghiem",
+    load_text=lambda content_id: store.read(content_id)["text"],
+)
+queue.publish_due(time.time(), channel, store.current_hash)
+
+link = build_intent("content-1", "Bản EN đã duyệt")
+print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media rồi bấm đăng
+```
+
+### Hành vi
+
+- **Telegram**: gọi `sendMessage` bằng JSON, gửi **chữ thuần** (không `parse_mode` nên
+  nội dung không bị hiểu là HTML/Markdown), tắt xem trước link, tối đa 4096 ký tự.
+  `message_id` trả về được lưu làm `remote_id`.
+- **Phân loại lỗi**: 429, 5xx và lỗi mạng/`timeout` ⇒ `TransientError` (hàng đợi thử
+  lại có backoff); 4xx còn lại, phản hồi `ok=false`, thiếu `message_id`, nội dung rỗng
+  hoặc quá dài ⇒ `PermanentError` (dừng, giữ gói). Khi 429, thông điệp ghi `retry_after`
+  nếu Telegram trả về.
+- **X Web Intent**: dựng `https://x.com/intent/post?text=<đã mã hóa>` từ đúng nội dung
+  đã duyệt. Giới hạn 280 code point (X thật cân theo trọng số riêng; đây là kiểm tra
+  sớm). Nội dung có `http://`, `https://` hoặc `www.` bị chặn theo D12 (bài X không đặt
+  link, link để ở bio). Không tự đính kèm media: người duyệt tự đính tệp rồi bấm đăng.
+
+### Giới hạn còn lại
+
+- **Chưa đăng thử lên channel thật** và chưa bấm thử link X thật trong repo này; cần bot
+  token + channel thử nghiệm và một lượt duyệt của Giám đốc (tiêu chí T016 còn mở).
+- Telegram Bot API **không có tra cứu theo khóa chống trùng**, nên `find_by_key` mặc định
+  trả `None`. Tiến trình chết đúng lúc đang gửi có thể đăng lặp một bài; muốn chắc chắn
+  thì truyền `lookup` đọc từ một chỉ mục do nơi gọi duy trì.
+- Chỉ đăng **một tin chữ**; media, album và chủ đề (topic) chưa hỗ trợ. Tin dài hơn 4096
+  ký tự bị chặn, không tự cắt.
+- X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
+  thật vượt giới hạn.
