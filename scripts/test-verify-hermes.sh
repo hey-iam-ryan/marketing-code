@@ -108,6 +108,11 @@ MOUNTS_SOCK='[
   {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true},
   {"Type":"bind","Source":"/var/run/docker.sock","Destination":"/var/run/docker.sock","RW":true}
 ]'
+MOUNTS_SOCK_RUN='[
+  {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
+  {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"/run/docker.sock","Destination":"/var/run/docker.sock","RW":true}
+]'
 
 CASE="$TMP/case-ok"
 make_fixture "$CASE"
@@ -125,6 +130,10 @@ CASE="$TMP/case-sock"
 make_fixture "$CASE"
 run_case "mount Docker socket bị bắt" 1 "❌ Không mount Docker socket" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_SOCK"
 
+CASE="$TMP/case-sock-run"
+make_fixture "$CASE"
+run_case "mount /run/docker.sock bị bắt" 1 "❌ Không mount Docker socket" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_SOCK_RUN"
+
 CASE="$TMP/case-mode"
 make_fixture "$CASE"
 chmod 644 "$CASE/shared/secrets/hermes.env"
@@ -141,6 +150,20 @@ sed 's/^TELEGRAM_ALLOWED_USERS=.*/TELEGRAM_ALLOWED_USERS=54321/' "$CASE/shared/s
 mv "$TMP/edit" "$CASE/shared/secrets/hermes.env"
 chmod 600 "$CASE/shared/secrets/hermes.env"
 run_case "allowlist khác owner bị bắt" 1 "❌ Allowlist Telegram" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+
+CASE="$TMP/case-allow-multi"
+make_fixture "$CASE"
+sed 's/^TELEGRAM_ALLOWED_USERS=.*/TELEGRAM_ALLOWED_USERS=54321, 12345,99/' "$CASE/shared/secrets/hermes.env" >"$TMP/edit"
+mv "$TMP/edit" "$CASE/shared/secrets/hermes.env"
+chmod 600 "$CASE/shared/secrets/hermes.env"
+run_case "allowlist nhiều ID có owner thì đạt" 0 "Kết quả: 8 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+
+CASE="$TMP/case-allow-star"
+make_fixture "$CASE"
+sed 's/^TELEGRAM_ALLOWED_USERS=.*/TELEGRAM_ALLOWED_USERS=12345,*/' "$CASE/shared/secrets/hermes.env" >"$TMP/edit"
+mv "$TMP/edit" "$CASE/shared/secrets/hermes.env"
+chmod 600 "$CASE/shared/secrets/hermes.env"
+run_case "allowlist có dấu * bị bắt" 1 "❌ Allowlist Telegram" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-model"
 make_fixture "$CASE"
