@@ -125,3 +125,4 @@ Không có giờ yên lặng. **Mỗi tin nhắn phải kết thúc bằng một
 - `mau-the-kanban.md`: mẫu Epic và thẻ
 - `xu-ly-su-co.md`: thang leo thang khi việc hỏng
 - `mau-tin-nhan.md`: mẫu tin nhắn Telegram
+- `nhat-ky-thoi-gian.md`: hỏi và ghi thời gian từng bước sau mỗi video (Phase 2)
