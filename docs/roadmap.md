@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 5/25 task xong.
+Tiến độ chung: 6/25 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -32,7 +32,7 @@ Tiến độ: 1/5
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 1/7
+Tiến độ: 2/7
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -40,7 +40,7 @@ Tiến độ: 1/7
 | T014 | Kết nối đăng YouTube qua API | inbox | T013 | #22 |
 | T015 | Kết nối đăng Facebook Page | inbox | T013 | #23 |
 | T016 | Kết nối đăng Telegram Channel và X qua Web Intent | inbox | T013 | #24 |
-| T017 | Báo trước khi token hết hạn | inbox | T013 | #25 |
+| T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | inbox | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | inbox | T014, T015, T016, T017 | #27 |
 
