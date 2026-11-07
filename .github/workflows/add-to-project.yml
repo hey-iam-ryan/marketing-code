@@ -1,0 +1,45 @@
+# Issue mới (hoặc mở lại) tự vào GitHub Project "Phòng Marketing AI".
+# Cần secret PROJECT_TOKEN: PAT có quyền Projects (classic: scope `project`; fine-grained: user
+# permission Projects = Read and write). GITHUB_TOKEN không truy cập được Project của tài khoản
+# cá nhân nên không dùng được. Tắt mặc định: chỉ chạy khi biến repo ADD_TO_PROJECT_ENABLED=true.
+# workflow_dispatch: đưa toàn bộ Issue hiện có vào Project (bỏ qua Issue đã có).
+name: Thêm Issue vào Project
+
+on:
+  issues:
+    types: [opened, reopened, transferred]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_URL: https://github.com/users/hey-iam-ryan/projects/1
+
+jobs:
+  add:
+    name: Thêm Issue mới vào Project
+    if: ${{ vars.ADD_TO_PROJECT_ENABLED == 'true' && github.event_name == 'issues' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/add-to-project@v1.0.2
+        with:
+          project-url: ${{ env.PROJECT_URL }}
+          github-token: ${{ secrets.PROJECT_TOKEN }}
+
+  backfill:
+    name: Đưa Issue hiện có vào Project
+    if: ${{ vars.ADD_TO_PROJECT_ENABLED == 'true' && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Thêm từng Issue (item-add bỏ qua Issue đã có)
+        run: |
+          gh issue list --repo "$REPO" --state all --limit 1000 --json url --jq '.[].url' |
+          while read -r url; do
+            gh project item-add 1 --owner "${REPO%%/*}" --url "$url" >/dev/null && echo "ok $url"
+          done

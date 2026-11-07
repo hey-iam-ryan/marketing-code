@@ -199,7 +199,20 @@ class FakeGh:
                 raise roadmap.GhError(f"issue {n} not found")
             i = self.issues[n]
             return json.dumps({"state": i.get("state", "OPEN"), "stateReason": i.get("stateReason", ""),
-                               "labels": [{"name": x} for x in i.get("labels", [])]})
+                               "labels": [{"name": x} for x in i.get("labels", [])],
+                               "title": i.get("title", ""), "body": i.get("body", "")})
+        if args[:2] == ["issue", "edit"]:
+            i = self.issues[int(args[2])]
+            if "--title" in args:
+                i["title"] = args[args.index("--title") + 1]
+            if "--body-file" in args:
+                i["body"] = stdin
+            if "--add-label" in args:
+                i["labels"] = [*i.get("labels", []), args[args.index("--add-label") + 1]]
+            if "--remove-label" in args:
+                drop = args[args.index("--remove-label") + 1].split(",")
+                i["labels"] = [x for x in i["labels"] if x not in drop]
+            return ""
         if args[:2] == ["issue", "list"]:
             return json.dumps([{"number": n, "body": i.get("body", "")} for n, i in self.issues.items()])
         if args[:2] == ["issue", "create"]:
@@ -364,6 +377,126 @@ class CreateIssues(unittest.TestCase):
         before = len(gh.issues)
         roadmap.create_issues(self.repo.root, self.doc, True, gh)
         self.assertEqual(len(gh.issues), before)
+
+
+class IssueBlock(unittest.TestCase):
+    def build(self, body="Chi tiết."):
+        repo = Repo(self)
+        repo.stream("S1-phase-1.md", stream_md())
+        repo.task("T001-a.md", task_md(issue=3, status="xong").replace("Chi tiết.", body))
+        repo.task("T002-b.md", task_md("T002", "B", issue=4, wait="[T001]"))
+        return repo.load()
+
+    def test_task_block_has_metadata_and_body(self):
+        rm = self.build()
+        block = roadmap.issue_block(rm.tasks[1], rm)
+        self.assertTrue(block.startswith("<!-- roadmap-id: T002 -->"))
+        self.assertTrue(block.endswith(roadmap.BLOCK_END))
+        self.assertIn("**Epic:** #2", block)
+        self.assertIn("**Chờ:** #3", block)
+        self.assertIn(roadmap.BODY_SEP + "\nChi tiết.", block)
+
+    def test_stream_block_lists_tasks_with_status(self):
+        rm = self.build()
+        block = roadmap.issue_block(rm.streams[0], rm)
+        self.assertIn("1/2 task xong", block)
+        self.assertIn("- T001 — Việc A — `xong` — #3", block)
+
+    def test_body_pointing_back_to_own_issue_is_not_copied(self):
+        rm = self.build("Chi tiết, checklist và thảo luận: Issue #3.")
+        self.assertNotIn(roadmap.BODY_SEP, roadmap.issue_block(rm.tasks[0], rm))
+
+    def test_merge_prepends_block_and_keeps_existing_text(self):
+        out = roadmap.merge_issue_body("- [ ] checklist tay\r\n", "<!-- roadmap-id: T001 -->\nX\n" + roadmap.BLOCK_END)
+        self.assertTrue(out.startswith("<!-- roadmap-id: T001 -->"))
+        self.assertTrue(out.endswith("- [ ] checklist tay\n"))
+
+    def test_merge_replaces_only_the_block(self):
+        old = "Trước\n<!-- roadmap-id: T001 -->\ncũ\n" + roadmap.BLOCK_END + "\n\nSau"
+        out = roadmap.merge_issue_body(old, "<!-- roadmap-id: T001 -->\nmới\n" + roadmap.BLOCK_END)
+        self.assertEqual(out, "Trước\n<!-- roadmap-id: T001 -->\nmới\n" + roadmap.BLOCK_END + "\n\nSau\n")
+
+    def test_block_body_round_trip(self):
+        rm = self.build("Dòng 1\n\nDòng 2")
+        body = roadmap.merge_issue_body("ghi chú", roadmap.issue_block(rm.tasks[0], rm))
+        self.assertEqual(roadmap.block_body(body), "Dòng 1\n\nDòng 2")
+        self.assertIsNone(roadmap.block_body("không có khối"))
+
+
+class SyncContent(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.repo.stream("S1-phase-1.md", stream_md())
+        self.repo.task("T001-a.md", task_md(issue=3, status="dang-lam"))
+        self.gh = FakeGh({2: {"title": "Phase 1", "labels": ["tt:dang-lam"]},
+                          3: {"title": "Tên cũ", "body": "- [ ] việc tay", "labels": ["tt:dang-lam"]}})
+
+    def test_apply_updates_title_and_block_then_is_idempotent(self):
+        self.assertEqual(roadmap.sync(self.repo.load(), True, self.gh), 0)
+        issue = self.gh.issues[3]
+        self.assertEqual(issue["title"], "Việc A")
+        self.assertIn("Chi tiết.", issue["body"])
+        self.assertTrue(issue["body"].rstrip().endswith("- [ ] việc tay"))
+        edits = len([c for c in self.gh.calls if c[:2] == ["issue", "edit"]])
+        roadmap.sync(self.repo.load(), True, self.gh)
+        self.assertEqual(len([c for c in self.gh.calls if c[:2] == ["issue", "edit"]]), edits)
+
+    def test_dry_run_edits_nothing(self):
+        roadmap.sync(self.repo.load(), False, self.gh)
+        self.assertEqual([c for c in self.gh.calls if c[:2] == ["issue", "edit"]], [])
+
+    def test_only_limits_content_but_not_labels(self):
+        self.gh.issues[3]["labels"] = ["tt:inbox"]
+        roadmap.sync(self.repo.load(), True, self.gh, only={"S1"})
+        self.assertEqual(self.gh.issues[3]["title"], "Tên cũ")
+        self.assertEqual(self.gh.issues[3]["labels"], ["tt:dang-lam"])
+
+    def test_changed_scope_adds_parent_stream_and_dependents(self):
+        self.repo.task("T002-b.md", task_md("T002", "B", issue=4, wait="[T001]"))
+        rm = self.repo.load()
+        self.assertEqual(roadmap.changed_scope(rm, ["tasks/T001-a.md"]), {"T001", "S1", "T002"})
+        self.assertIsNone(roadmap.changed_scope(rm, ["tasks/T999-da-xoa.md"]))
+
+
+class PullContent(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo(self)
+        self.repo.stream("S1-phase-1.md", stream_md())
+        self.repo.task("T001-a.md", task_md(issue=3, status="dang-lam"))
+        self.doc = self.repo.root / "roadmap.md"
+        self.doc.write_text(roadmap.render(self.repo.load()), encoding="utf-8")
+        rm = self.repo.load()
+        block = roadmap.issue_block(rm.tasks[0], rm).replace("Chi tiết.", "Mô tả sửa trên Issue")
+        self.gh = FakeGh({3: {"title": 'Việc "A" mới', "body": block + "\n\nngoài khối", "labels": ["tt:xong"]}})
+
+    def read(self):
+        return (self.repo.root / "tasks" / "T001-a.md").read_text(encoding="utf-8")
+
+    def test_title_and_body_are_pulled_but_status_is_not(self):
+        code = roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("title", "body"))
+        self.assertEqual(code, 0)
+        item = self.repo.load().tasks[0]
+        self.assertEqual((item.title, item.body, item.status), ('Việc "A" mới', "Mô tả sửa trên Issue\n", "dang-lam"))
+        self.assertEqual(roadmap.check(self.repo.root, self.doc), [])
+
+    def test_only_requested_fields_are_pulled(self):
+        roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("title",))
+        self.assertIn("Chi tiết.", self.read())
+
+    def test_issue_without_body_section_keeps_file_body(self):
+        self.gh.issues[3]["body"] = "đã xóa khối"
+        self.assertEqual(roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("body",)), 0)
+        self.assertIn("Chi tiết.", self.read())
+
+    def test_pr_title_has_digest_for_content(self):
+        import os
+        title_file = self.repo.root / "pr-title.txt"
+        os.environ["ROADMAP_PR_TITLE_FILE"] = str(title_file)
+        self.addCleanup(os.environ.pop, "ROADMAP_PR_TITLE_FILE", None)
+        roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("title", "body"))
+        title = title_file.read_text(encoding="utf-8").strip()
+        self.assertRegex(title, r"^chore\(roadmap\): sync T001 body\+title from issue #3 \([0-9a-f]{7}\)$")
+        self.assertLessEqual(len(title), 72)
 
 
 if __name__ == "__main__":

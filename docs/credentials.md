@@ -77,9 +77,19 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 
 ## Hermes Phase 1
 
-`TELEGRAM_ALLOWED_USERS` là allowlist chính thức của Hermes; đặt đúng một ID số
-giống `TELEGRAM_OWNER_ID` trong `hermes.env` (hoặc Bitwarden). Không duyệt pairing
-cho tài khoản khác; các tài khoản đã pairing trong volume cũ cần được thu hồi.
+`TELEGRAM_ALLOWED_USERS` là allowlist chính thức của Hermes: ID số của mọi thành viên
+được ra lệnh, cách nhau bằng dấu phẩy (ví dụ `111,222,333,444`). Các thành viên ngang quyền,
+đều là "Giám đốc" với Hermes. `TELEGRAM_OWNER_ID` là **một** ID trong danh sách đó, nhận
+thông báo deploy; `deploy.sh` từ chối danh sách thiếu ID này, có `*` hoặc giá trị không phải số.
+Không duyệt pairing cho tài khoản ngoài danh sách; pairing cũ trong volume cần được thu hồi.
+Mọi thành viên dùng chung `GITHUB_TOKEN` và quota OpenRouter của Hermes.
+
+Thêm hoặc bớt thành viên:
+1. Mỗi người mở Telegram, nhắn bất kỳ tin nào cho `@userinfobot`; bot trả lời dòng `Id: <số>`.
+   Người đó gửi số này cho người vận hành (ID không phải bí mật, nhưng đừng đăng công khai).
+2. Mỗi người mở bot Hermes và bấm **Start** để bot được phép nhắn lại.
+3. Người vận hành chạy `./scripts/init-secrets.sh hermes TELEGRAM_ALLOWED_USERS` trong terminal
+   thật, nhập cả danh sách mới, rồi deploy lại. Bớt người: nhập danh sách không còn ID đó.
 Cấu hình `infra/hermes/config.example.yaml` được mount chỉ đọc và chỉ bật toolset
 Telegram cùng GitHub MCP giới hạn; `GITHUB_TOKEN` được tham chiếu qua biến môi trường.
 Điền `HERMES_INFERENCE_MODEL` trong `settings.env` sau B3. Xác minh hoạt động thực tế

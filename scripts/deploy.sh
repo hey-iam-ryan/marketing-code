@@ -50,11 +50,13 @@ check_secret_file() {  # $1 = service, $2.. = key bắt buộc
 if [ "$SECRETS_MODE" = "file" ]; then
   chmod 700 "$SHARED/secrets" 2>/dev/null || true
   check_secret_file hermes TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_ALLOWED_USERS OPENROUTER_API_KEY GITHUB_TOKEN
-  # Chỉ một ID số, đồng nhất với ID dùng cho thông báo; không in giá trị.
+  # OWNER_ID: một ID số nhận thông báo deploy. ALLOWED_USERS: các ID số cách nhau bằng dấu
+  # phẩy (thành viên ngang quyền), bắt buộc gồm OWNER_ID; không cho '*'. Không in giá trị.
   owner_id="$(sed -n 's/^TELEGRAM_OWNER_ID=//p' "$SHARED/secrets/hermes.env")"
-  allowed_users="$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$SHARED/secrets/hermes.env")"
-  if ! [[ "$owner_id" =~ ^[0-9]+$ ]] || [ "$allowed_users" != "$owner_id" ]; then
-    echo "❌ TELEGRAM_ALLOWED_USERS phải là ID số duy nhất, trùng TELEGRAM_OWNER_ID."; exit 1
+  allowed_users="$(sed -n 's/^TELEGRAM_ALLOWED_USERS=//p' "$SHARED/secrets/hermes.env" | tr -d '[:space:]')"
+  if ! [[ "$owner_id" =~ ^[0-9]+$ ]] || ! [[ "$allowed_users" =~ ^[0-9]+(,[0-9]+)*$ ]] \
+     || [[ ",$allowed_users," != *",$owner_id,"* ]]; then
+    echo "❌ TELEGRAM_OWNER_ID phải là một ID số; TELEGRAM_ALLOWED_USERS là các ID số cách nhau bằng dấu phẩy và phải có TELEGRAM_OWNER_ID."; exit 1
   fi
   # Phase 3: bỏ comment dòng dưới khi bật service ops
   # check_secret_file ops TELEGRAM_BOT_TOKEN YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET OPS_DB_ENCRYPTION_KEY

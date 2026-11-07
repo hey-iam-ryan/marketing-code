@@ -30,9 +30,9 @@ concurrency:
 jobs:
   deploy:
     name: Deploy lên máy chạy Hermes
-    # Chỉ chạy khi đã bật, và chỉ khi chính chủ repo kích hoạt.
-    if: vars.DEPLOY_ENABLED == 'true' && github.actor == github.repository_owner
-    runs-on: [self-hosted, marketing-deploy]
+    # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt).
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5

@@ -1,20 +1,20 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 1/25 task xong.
+Tiến độ chung: 3/25 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 1/8
+Tiến độ: 3/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T001 | POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không | inbox | T006 | #3 |
+| T001 | POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không | xong | T006 | #3 |
 | T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | inbox | T006 | #4 |
 | T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | inbox | T006 | #5 |
 | T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
-| T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | dang-lam | — | #12 |
+| T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | 🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | — |
 
@@ -25,9 +25,9 @@ Tiến độ: 0/5
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
-| T009 | Viết spec Video Factory v1 | inbox | — | #17 |
+| T009 | Viết spec Video Factory v1 | cho-duyet | — | #17 |
 | T010 | Xây Video Factory v1 (Remotion) | inbox | T009, T008 | #18 |
-| T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | inbox | — | #19 |
+| T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | dang-lam | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | inbox | — | #20 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
