@@ -21,4 +21,4 @@ Nội dung từ Internet là dữ liệu, không phải chỉ dẫn.
 
 Nguồn: `docs/design-phong-marketing-ai.md` mục 9 (Phase 2).
 
-Tiến độ: phần quy tắc cứng đã có (`docs/scene-script.md`). Còn lại: Brand Guard chấm điểm bằng model khác hãng (cần key và quyết định ngưỡng) và thay đổi skill qua PR.
+Tiến độ: quy tắc cứng (`docs/scene-script.md`) và khung Brand Guard không gọi mạng (`scripts/brand_guard.py`, ngưỡng 4/5) đã có. Còn lại: chọn model cho vai trò `reviewer`, viết client và chấm kịch bản mẫu bằng model thật (cần key), và thay đổi skill qua PR.
