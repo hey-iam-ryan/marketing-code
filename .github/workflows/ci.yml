@@ -41,6 +41,7 @@ jobs:
           bash scripts/test-roadmap-pr.sh
           bash scripts/test-verify-hermes.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m unittest discover -s services/ops -p 'test_*.py'
 
       - name: Cú pháp shell script
         run: |
