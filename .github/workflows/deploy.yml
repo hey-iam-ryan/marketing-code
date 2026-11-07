@@ -1,6 +1,10 @@
 # CD: triển khai lên máy chạy Hermes qua self-hosted runner (kiểu "kéo về", không mở cổng nào).
 # - Phase 1–2: runner cài trên máy cá nhân. Từ Phase 3: runner trên Oracle/VPS.
-# - Bí mật KHÔNG nằm trên GitHub: deploy.sh đọc $DEPLOY_DIR/shared/.env có sẵn trên máy.
+# - Trước khi deploy, chạy lại TOÀN BỘ guard của ci.yml (gọi qua workflow_call) trên đúng commit cần deploy.
+# - Key của Hermes lấy từ GitHub Secrets (cùng tên với infra/secrets/hermes.env.example), ghi thành
+#   $DEPLOY_DIR/shared/secrets/hermes.env (quyền 600) rồi deploy.sh đọc như chế độ file.
+#   GitHub cấm tên secret bắt đầu bằng GITHUB_, nên GITHUB_TOKEN của Hermes nhập là HERMES_GITHUB_TOKEN.
+#   Chưa nhập secret nào: giữ nguyên file hermes.env đang có trên máy (nếu có).
 # - Tắt mặc định. Bật bằng biến repo DEPLOY_ENABLED=true (Settings → Secrets and variables → Actions → Variables).
 name: Deploy
 
@@ -28,9 +32,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guards:
+    name: Chạy lại guard trước khi deploy
+    if: vars.DEPLOY_ENABLED == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+
   deploy:
     name: Deploy lên máy chạy Hermes
-    # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt).
+    # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt) và mọi guard đạt.
+    needs: guards
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -41,6 +56,16 @@ jobs:
 
       - name: Kiểm tra cú pháp script
         run: for f in scripts/deploy.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
+
+      - name: Ghi key Hermes từ GitHub Secrets
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          TELEGRAM_ALLOWED_USERS: ${{ secrets.TELEGRAM_ALLOWED_USERS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HERMES_GITHUB_TOKEN: ${{ secrets.HERMES_GITHUB_TOKEN }}
+        run: ./scripts/write-hermes-env.sh
 
       - name: Triển khai
         env:
