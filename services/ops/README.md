@@ -85,3 +85,67 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
 - Chưa mã hóa token OAuth trong DB (mục 486 thiết kế); lớp này không giữ token.
 - Payload gửi nền tảng chỉ có `content_id`, `account`, `approved_hash`; client thật
   tự đọc nội dung theo `content_id`.
+
+## Cảnh báo hạn token (`token_expiry.py`)
+
+Việc định kỳ của Dispatcher (mục 7.8 thiết kế): kiểm tra hạn token Google/Meta/X và
+báo Giám đốc qua Telegram. Chỉ dùng thư viện chuẩn; **không đọc tệp key, không giữ
+hoặc in giá trị token**, không gọi mạng, không dùng LLM. Nơi gọi truyền vào danh sách
+`TokenInfo(name, expires_at)` (chỉ tên + hạn epoch giây) và một hàm `send(text)`;
+client Telegram thật (bot token của Hermes) do nơi gọi cài đặt.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+31 test của `token_expiry` phủ: ngưỡng 7 ngày/1 ngày và đúng biên, đã hết hạn, không
+rõ hạn, sắp xếp theo độ gấp, không báo lặp, nhắc lại khi hết hạn sau 24 giờ, gia hạn
+xóa trạng thái, `send` lỗi không mất cảnh báo, tin nhắn không lộ mốc hạn, đầu vào sai,
+lưu/đọc JSON.
+
+### Dùng thử
+
+```python
+import time
+from token_expiry import AlertState, TokenInfo, run_check
+
+state = AlertState()                                # lần đầu
+# các lần sau: state = AlertState.load("token_state.json")
+
+try:
+    outcome = run_check(
+        [TokenInfo("google-oauth", expires_at_epoch), TokenInfo("meta", None)],
+        now=time.time(),
+        state=state,
+        send=telegram_send,                         # send(text) -> None
+    )
+finally:
+    state.save("token_state.json")                  # luôn lưu; khi send lỗi chỉ mất phần "đã báo"
+```
+
+Hành vi:
+
+- `warn_before_seconds` mặc định `(7*86400, 1*86400)`; mỗi lượt mỗi token chỉ sinh một
+  cảnh báo `warn` ở ngưỡng chặt nhất đã vượt, nên tên token không lặp trong tin nhắn.
+  Khi token còn ít thời gian hơn, ngưỡng chặt hơn lại báo (khóa chống lặp theo ngưỡng).
+- `expired`: báo một lần, sau đó nhắc lại khi đã qua `repeat_after_seconds` (mặc định 24 giờ).
+- `unknown` (`expires_at is None`): báo một lần.
+- Hạn mới xa hơn hạn đã thấy của cùng token ⇒ xóa trạng thái cũ của token đó (gia hạn).
+- `send` ném lỗi ⇒ `AlertSendError`; trạng thái **không** đánh dấu đã báo, lần sau báo lại.
+- `format_message` chỉ nêu tên token, thời gian còn lại và việc cần làm (gia hạn/ủy quyền
+  lại); không in giá trị token hay mốc hạn thô.
+
+### Giới hạn
+
+- Chưa có lịch chạy định kỳ và chưa có client Telegram thật (bot token của Hermes):
+  nơi gọi tự đặt lịch và truyền `send`; phần này **chưa xác minh** trong repo.
+- Tin nhắn không được cắt theo giới hạn độ dài của Telegram (**chưa xác minh** trong repo).
+- Trạng thái lưu tên token + mốc thời gian dạng JSON, không mã hóa nhưng cũng không chứa
+  giá trị token. `AlertState.save` ghi nguyên tử (tệp tạm cùng thư mục + `os.replace`) nên tiến trình
+  chết giữa chừng không làm hỏng tệp cũ; nơi gọi nên ghi vào đường dẫn riêng của tiến trình. Token biến mất khỏi đầu vào thì mục trạng thái
+  cũ được giữ lại, không tự dọn.
+- Hạn mới **ngắn hơn** hạn đã thấy không được coi là gia hạn; chỉ hạn xa hơn mới xóa
+  trạng thái. Khi `send` lỗi, `AlertState.expiry` vẫn có thể đã được cập nhật an toàn;
+  chỉ phần "đã báo" là không đổi.
