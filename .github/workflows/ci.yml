@@ -1,18 +1,26 @@
 # CI: chạy trên máy của GitHub cho mọi Pull Request và mỗi lần push lên main.
 # Không cần bí mật nào. Tốn vài phút Actions mỗi lần (repo private: có hạn mức free mỗi tháng).
+# deploy.yml gọi lại workflow này (workflow_call) để chạy toàn bộ guard một lần nữa trước khi deploy.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit/tag cần kiểm tra (để trống = commit kích hoạt)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +30,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       - uses: actions/setup-python@v6
         with:
@@ -40,6 +50,8 @@ jobs:
           bash scripts/test-pre-push.sh
           bash scripts/test-roadmap-pr.sh
           bash scripts/test-verify-hermes.sh
+          bash scripts/test-write-hermes-env.sh
+          bash scripts/test-deploy-ssh.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m unittest discover -s services/ops -p 'test_*.py'
 
@@ -64,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
         env:

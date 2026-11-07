@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Triển khai một commit lên máy hiện tại (server 24/7 do người vận hành kỹ thuật quản lý, Q14).
-# Được gọi bởi .github/workflows/deploy.yml trên self-hosted runner, hoặc chạy tay.
+# Chạy trên server: scripts/deploy-ssh.sh gọi qua SSH (từ .github/workflows/deploy.yml), hoặc chạy tay.
 #
 # Cấu trúc trên máy:
 #   $DEPLOY_DIR/shared/settings.env          cấu hình KHÔNG bí mật (image, giới hạn RAM, SECRETS_MODE)

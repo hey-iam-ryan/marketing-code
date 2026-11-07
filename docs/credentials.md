@@ -30,6 +30,40 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` |
 | `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `OPS_DB_ENCRYPTION_KEY` |
 
+## Deploy qua SSH bằng mật khẩu
+
+`deploy.yml` chạy trên runner của GitHub, gọi `scripts/deploy-ssh.sh`: SSH vào server bằng `sshpass`,
+rsync mã nguồn vào `$DEPLOY_DIR/src` rồi chạy `scripts/deploy.sh` trên server.
+
+| Tên | Loại | Ghi chú |
+|---|---|---|
+| `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD` | Secret | Tài khoản SSH; user cần quyền chạy `docker` (nhóm `docker`) |
+| `SSH_KNOWN_HOSTS` | Secret | Dán kết quả `ssh-keyscan -p <port> <host>` (đối chiếu fingerprint trên server). Bắt buộc, chống gửi mật khẩu cho server giả |
+| `SSH_PORT` | Variable | Mặc định `22` |
+| `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối trên server, mặc định `~/marketing-deploy` của `SSH_USER` |
+| `DEPLOY_ENABLED` | Variable | `true` để bật CD |
+
+Server cần sẵn: Docker Compose, `rsync`, và `$DEPLOY_DIR/shared/settings.env` (chép từ `infra/settings.env.example`, không chứa bí mật).
+
+## Nạp `hermes.env` từ GitHub Secrets khi deploy (chế độ `file`)
+
+`deploy-ssh.sh` gọi `scripts/write-hermes-env.sh` trên runner: đọc các GitHub Secret cùng tên với
+`infra/secrets/hermes.env.example`, dựng file rồi đẩy lên `shared/secrets/hermes.env` trên server qua stdin
+của SSH (quyền 600, không in giá trị).
+
+| Key trong `hermes.env` | Tên GitHub Secret (Settings → Secrets and variables → Actions) |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN` |
+| `TELEGRAM_OWNER_ID` | `TELEGRAM_OWNER_ID` |
+| `TELEGRAM_ALLOWED_USERS` | `TELEGRAM_ALLOWED_USERS` |
+| `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` |
+| `GITHUB_TOKEN` | `HERMES_GITHUB_TOKEN` (GitHub cấm tên secret bắt đầu bằng `GITHUB_`) |
+
+- Chưa nhập secret nào: giữ nguyên `hermes.env` đang có trên máy.
+- Nhập thiếu một phần: deploy dừng, báo tên secret còn thiếu, không ghi đè file cũ.
+- Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Ghi key Hermes" của `deploy.yml`,
+  nếu không deploy sẽ dừng vì thiếu biến.
+
 ## Chế độ `bitwarden`: cấu trúc Bitwarden Secrets Manager (vừa đúng gói Free)
 
 | Project | Machine account (Read) | Ai dùng | Từ phase | Cách nạp |
