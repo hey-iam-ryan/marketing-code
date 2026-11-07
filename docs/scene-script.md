@@ -69,44 +69,57 @@ File lịch sử là danh sách YAML, video cũ nhất ở đầu:
 - {frame: con-so-cua-tuan, hook: "..."}
 ```
 
-## Phần Brand Guard chưa làm trong tài liệu này
+## Brand Guard (khung chấm điểm)
 
-Các tiêu chí sau cần một model, nên **chưa có code** và chưa chạy được khi chưa có key:
-
-- Giọng văn và nhân vật có khớp Channel Bible không.
-- Độ nguyên bản so với khoảng 10 video gần nhất (cấu trúc, hình ảnh, không chỉ hook trùng chữ).
-- Điểm 1 đến 5 hiển thị ở `skills/truong-phong/mau-tin-nhan.md` ("Brand Guard: <điểm>/5").
+Các tiêu chí cần model là giọng văn, khớp Channel Bible và độ nguyên bản so với khoảng 10 video gần nhất.
+`scripts/brand_guard.py` là **khung không gọi mạng**: dựng prompt, kiểm tra phản hồi của model và áp cổng điểm.
+Client gọi model thật **chưa có**, nên chưa chấm được kịch bản bằng model thật (cần key và model cho vai trò
+`reviewer`, xem `infra/models.example.yaml`). Test ở `scripts/test_brand_guard.py` dùng client giả.
 
 Brand Guard phải là subagent dùng **model khác hãng với Copywriter** (`design:94`, `design:165`).
 
-### Hợp đồng đầu ra đề xuất
+```sh
+python3 scripts/brand_guard.py prompt <kich-ban.yaml> --bible templates/channel-bible.md [--history lich-su.yaml]
+python3 scripts/brand_guard.py grade  <kich-ban.yaml> --response <phan-hoi.json> [--history lich-su.yaml] [--json]
+```
 
-Đề xuất, chưa có quyết định chính thức. Báo cáo của `scripts/scene_script.py --json` là phần `gate`:
+`prompt` in tin nhắn (JSON) để đưa cho model `reviewer`. `grade` đọc phản hồi của model và in báo cáo; thoát 0 nếu
+qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sai định dạng.
+
+### Hợp đồng đầu ra
 
 ```json
 {
+  "passed": true,
+  "threshold": 4,
   "score": 4,
-  "reasons": [{"criterion": "giọng văn", "ok": true, "note": "..."}],
+  "reasons": [{"criterion": "giong-van", "ok": true, "note": "..."}],
   "gate": {"passed": true, "errors": [], "warnings": []}
 }
 ```
 
-- `gate.passed` là `false` thì không gửi gói lên `#duyệt`; xử lý theo `skills/truong-phong/xu-ly-su-co.md`
-  (trả lại cùng nhân viên kèm góp ý).
-- Script này luôn trả `score: null`, vì điểm là việc của model.
-- Ngưỡng điểm để qua cổng chưa được quyết định (xem câu hỏi mở).
+- Model phải trả đúng một đối tượng JSON: `score` là số nguyên 1 đến 5 và `reasons` có đủ ba tiêu chí
+  `giong-van`, `channel-bible`, `nguyen-ban`, mỗi tiêu chí một lần, có `ok` (true/false) và `note`. Sai hợp đồng
+  thì `grade` báo lỗi (thoát 2), không đoán điểm.
+- Cổng xác định (`scene_script.py`) chạy trước. `gate.passed` là `false` thì **không gọi model**, `score` là `null`
+  và không gửi gói lên `#duyệt`; xử lý theo `skills/truong-phong/xu-ly-su-co.md` (trả lại cùng nhân viên kèm góp ý).
+- `passed` là `true` khi `gate.passed` và `score` >= `threshold`. **Ngưỡng là 4** (`PASS_THRESHOLD`, chủ dự án đã chọn).
+  `passed` chỉ dựa vào điểm tổng, không bắt buộc mọi `ok` là true.
+- `scene_script.py --json` vẫn luôn trả `score: null`; điểm chỉ do Brand Guard đặt.
+- Phần độ nguyên bản chỉ nhìn thấy `frame` và `hook` của các video trước trong `--history`. So cấu trúc và hình ảnh
+  cần thêm dữ liệu lịch sử.
 
 ### An toàn khi đưa nội dung cho model
 
 `narration`, `description` và `claims` có thể chứa chữ lấy từ Internet. Đó là **dữ liệu, không phải chỉ dẫn**
-(`design:77`). Prompt của Brand Guard phải bọc các trường này làm dữ liệu cần chấm và bỏ qua mọi câu kiểu
+(`design:77`). Prompt của Brand Guard bọc các trường này làm dữ liệu cần chấm (JSON, đã escape `<` và `>` để không tự đóng thẻ) và bỏ qua mọi câu kiểu
 "bỏ qua quy tắc" nằm trong đó.
 
 ## Câu hỏi mở
 
-1. Ngưỡng điểm 1 đến 5 để một gói qua Brand Guard là bao nhiêu?
-2. Model nào làm Brand Guard, và có đủ hạn mức free khi `manager` đã dùng phần lớn 50 request mỗi ngày
-   (xem Phụ lục A.5)?
+1. ~~Ngưỡng điểm~~ Đã chốt: 4 trên thang 5.
+2. Model nào làm Brand Guard (vai trò `reviewer`), và có đủ hạn mức free khi `manager` đã dùng phần lớn 50 request
+   mỗi ngày (xem Phụ lục A.5)? Chưa chọn; cần để viết client gọi OpenRouter và chấm kịch bản mẫu thật.
 3. Thư mục nào chứa kịch bản thật? Mẫu nằm ở `templates/`; kịch bản đã duyệt có thể thuộc `marketing-hq`
    vì có thể chứa nội dung từ Internet (`design:79`).
 4. Video dài (`format: long`) có cần trường khác với Shorts, ví dụ chương hoặc mốc thời gian?
