@@ -1,0 +1,168 @@
+"""Client đăng Telegram Channel cho Publisher (T016).
+
+Chỉ dùng thư viện chuẩn. Mô-đun này **không** đọc tệp key hay biến môi trường: nơi gọi
+truyền bot token và chat_id vào (Phase 3 lấy từ ``ops.env`` ngoài repo, quyền 600).
+Token không được giữ trong ``repr``/``str`` và được thay bằng ``<bot-token>`` trong mọi
+thông điệp lỗi để không lộ ra log.
+
+Telegram **không** có API tra cứu bài theo khóa chống trùng. Vì vậy ``find_by_key`` trả
+``None`` trừ khi nơi gọi truyền một hàm tra cứu riêng; xem mục giới hạn trong README.
+Chỉ đăng chữ ở v1; media chưa hỗ trợ.
+
+Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 7 (Telegram Channel: bot Hermes
+đăng trực tiếp) và mục 9 Phase 3.
+
+Ví dụ::
+
+    channel = TelegramChannel(
+        bot_token=token,
+        chat_id="@kenh_thu_nghiem",
+        load_text=lambda content_id: store.read(content_id)["text"],
+    )
+    queue.publish_due(time.time(), channel, current_hash_of)
+"""
+from __future__ import annotations
+
+import json
+import socket
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping
+
+from ops_queue import PermanentError, TransientError
+
+DEFAULT_API_BASE = "https://api.telegram.org"
+DEFAULT_TIMEOUT_SECONDS = 15.0
+MAX_TEXT_LENGTH = 4096
+
+# transport(url, data, timeout) -> (http_status, body). Cho phép test không gọi mạng.
+Transport = Callable[[str, bytes, float], tuple[int, bytes]]
+
+
+def _urllib_transport(url: str, data: bytes, timeout: float) -> tuple[int, bytes]:
+    """Gửi POST JSON bằng urllib; trả cả mã lỗi HTTP thay vì ném để phân loại."""
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.status), response.read()
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return int(exc.code), exc.read()
+
+
+class TelegramChannel:
+    """Cài đặt ``Platform`` của ``ops_queue`` bằng Telegram Bot API ``sendMessage``."""
+
+    def __init__(
+        self,
+        bot_token: str,
+        chat_id: str,
+        load_text: Callable[[str], str],
+        *,
+        api_base: str = DEFAULT_API_BASE,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        transport: Transport | None = None,
+        lookup: Callable[[str], str | None] | None = None,
+    ) -> None:
+        if not isinstance(bot_token, str) or not bot_token.strip():
+            raise ValueError("bot_token không được rỗng")
+        if not isinstance(chat_id, str) or not chat_id.strip():
+            raise ValueError("chat_id không được rỗng")
+        if not callable(load_text):
+            raise ValueError("load_text phải là hàm gọi được")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds phải > 0")
+
+        self._token = bot_token
+        self._chat_id = chat_id
+        self._load_text = load_text
+        self._api_base = api_base.rstrip("/")
+        self._timeout = float(timeout_seconds)
+        self._transport = transport or _urllib_transport
+        self._lookup = lookup
+
+    def __repr__(self) -> str:
+        return f"TelegramChannel(chat_id={self._chat_id!r}, api_base={self._api_base!r})"
+
+    def find_by_key(self, key: str) -> str | None:
+        """Tra ``remote_id`` nếu nơi gọi cài đặt ``lookup``; mặc định ``None``.
+
+        Bot API không có tra cứu theo khóa, nên mặc định không thể biết bài đã đăng
+        hay chưa. Hệ quả: tiến trình chết đúng lúc đang gửi có thể đăng lặp; xem README.
+        """
+        if self._lookup is None:
+            return None
+        remote_id = self._lookup(key)
+        return None if remote_id is None else str(remote_id)
+
+    def publish(self, key: str, payload: Mapping[str, str]) -> str:
+        """Đăng chữ lên channel và trả ``message_id`` dạng chuỗi."""
+        content_id = payload.get("content_id", "")
+        if not isinstance(content_id, str) or not content_id.strip():
+            raise PermanentError("payload thiếu content_id")
+
+        text = self._load_text(content_id)
+        if not isinstance(text, str):
+            raise PermanentError(f"nội dung {content_id} không phải chuỗi")
+        if not text.strip():
+            raise PermanentError(f"nội dung {content_id} rỗng")
+        if len(text) > MAX_TEXT_LENGTH:
+            raise PermanentError(
+                f"nội dung {content_id} dài {len(text)} ký tự, vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
+            )
+
+        data = self._post(
+            "sendMessage",
+            {
+                "chat_id": self._chat_id,
+                "text": text,
+                "disable_web_page_preview": True,
+            },
+        )
+        result = data.get("result")
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if message_id is None:
+            raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
+        return str(message_id)
+
+    def _post(self, method: str, params: Mapping[str, object]) -> dict:
+        url = f"{self._api_base}/bot{self._token}/{method}"
+        body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+
+        try:
+            status, raw = self._transport(url, body, self._timeout)
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+            raise TransientError(
+                self._safe(f"{method}: lỗi mạng ({type(exc).__name__})")
+            ) from exc
+
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            data = None
+        description = data.get("description") if isinstance(data, dict) else None
+        detail = f" - {description}" if isinstance(description, str) and description else ""
+
+        if status == 429:
+            retry_after = None
+            if isinstance(data, dict):
+                parameters = data.get("parameters")
+                if isinstance(parameters, dict):
+                    retry_after = parameters.get("retry_after")
+            wait = f", thử lại sau {retry_after}s" if isinstance(retry_after, int) else ""
+            raise TransientError(self._safe(f"{method}: HTTP 429{wait}{detail}"))
+        if 500 <= status < 600:
+            raise TransientError(self._safe(f"{method}: HTTP {status}{detail}"))
+        if not 200 <= status < 300:
+            raise PermanentError(self._safe(f"{method}: HTTP {status}{detail}"))
+        if not isinstance(data, dict) or not data.get("ok"):
+            raise PermanentError(self._safe(f"{method}: phản hồi không ok{detail}"))
+        return data
+
+    def _safe(self, message: str) -> str:
+        return message.replace(self._token, "<bot-token>")
