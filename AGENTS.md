@@ -131,23 +131,39 @@ chore(agents): configure the orchestrator and worker models
 ## Phối hợp coding agent
 
 Claude là **master node** (orchestrator). Khi có task cần triển khai thật sự (không phải
-chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết. Worker mặc định là
-agent `opencode`, model `opencode-go/deepseek-v4.1-flash`. `opencode2` KHÔNG hỗ trợ chọn
-model lúc khởi chạy, phải dùng `opencode`. Không tự đổi agent/model khi gặp lỗi quyền
-truy cập hoặc hết quota; báo lỗi cụ thể và chờ quyết định.
+chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
+
+| Vai trò | Agent | Model / chế độ |
+|---|---|---|
+| Orchestrator | Claude (`claude`) | `claude-opus-5-5` |
+| Worker | Codex (`codex`) | `gpt-6.1-terra`, effort `xhigh` |
+| Reviewer | `kiro-cli` (terminal Orca) | `--model auto` |
+
+Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh). Claude và Codex bật auto mode
+trong Settings > Agents của Orca desktop; `kiro-cli` dùng `--trust-all-tools`. Repo không
+commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
+quota; báo lỗi cụ thể và chờ quyết định.
 
 ```sh
 orca orchestration worker-start --spec "<task cụ thể, có tiêu chí hoàn thành>" \
   --worktree current \
-  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --agent codex --model gpt-6.1-terra --effort xhigh \
   --task-title "<tên ngắn>"
 ```
 
-`--worktree current` là bắt buộc vì chọn model cho `opencode` chỉ hoạt động trên worktree
-đã tồn tại. Theo dõi bằng `orca orchestration worker-show --dispatch <id>`, đọc transcript
-bằng `worker-read --dispatch <id> --source auto`, nhận kết quả bằng
+Dùng `--worktree current` trên nhánh đã đặt tên đúng quy ước. Theo dõi bằng
+`orca orchestration worker-show --dispatch <id>`, đọc transcript bằng
+`worker-read --dispatch <id> --source auto`, nhận kết quả bằng
 `orca orchestration check --run <run_id>`. Sau khi giao việc, kết thúc turn; Orca sẽ báo
 khi worker xong.
+
+Khi worker xong, chạy reviewer trên cùng worktree trước khi Claude review lần cuối:
+
+```sh
+orca terminal create --worktree current --title "kiro-review" \
+  --command "kiro-cli chat --trust-all-tools --model auto --no-interactive \
+  'Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings only; do not edit files.'"
+```
 
 Chia task theo phạm vi và tiêu chí hoàn thành; ghi rõ file/module phụ trách, phụ thuộc và
 kiểm tra cần chạy. Bắt đầu với tối đa hai worker độc lập, tránh sửa trùng file. Nhắc worker
@@ -155,7 +171,7 @@ rằng có người khác đang làm việc, không hoàn tác thay đổi của
 
 Không tạo worker cho việc nhỏ (sửa 1-2 dòng, chỉnh doc ngắn, câu hỏi đơn giản). Worker báo
 `succeeded` chưa đồng nghĩa đạt yêu cầu: Claude đọc transcript và diff, chạy kiểm tra trước
-khi báo hoàn tất. Quyền giao worker không kèm quyền merge, deploy hoặc đăng nội dung.
+khi báo hoàn tất. Auto mode và quyền giao worker không kèm quyền merge, deploy hoặc đăng nội dung.
 
 Trả lời người dùng bằng tiếng Việt. Nội dung hướng dẫn chung nằm trong file này;
 `CLAUDE.md` tham chiếu và chỉ bổ sung hành vi riêng cho Claude.

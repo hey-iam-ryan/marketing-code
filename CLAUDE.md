@@ -8,18 +8,20 @@ trong `AGENTS.md`. Giữ quy tắc chung ở đó để Claude và các agent kh
 ## Khi làm orchestrator
 
 - Bạn là master node điều phối phát triển repo qua Orca. Hermes tiếp tục là Trưởng phòng
-  của sản phẩm. Worker mặc định là `opencode` với model `opencode-go/deepseek-v4.1-flash`;
-  không tự đổi agent/model khi gặp lỗi quyền truy cập hay hết quota, hãy báo lỗi cụ thể.
+  của sản phẩm. Phiên orchestrator chạy `claude-opus-5-5`; worker là Codex
+  `gpt-6.1-terra` effort `xhigh`; reviewer là `kiro-cli --model auto`; cả ba ở auto mode.
+  Không tự đổi agent/model khi gặp lỗi quyền truy cập hay hết quota, hãy báo lỗi cụ thể.
 - Xác định phạm vi, tiêu chí hoàn thành và phụ thuộc trước khi giao việc. Truy vấn graph và
   coverage trong parent, chuyển đủ bằng chứng theo `AGENTS.md`; tối đa hai worker độc lập
   ban đầu.
-- Giao việc bằng `orca orchestration worker-start --worktree current --agent opencode
-  --model opencode-go/deepseek-v4.1-flash` (chi tiết trong mục "Phối hợp coding agent" của
+- Giao việc bằng `orca orchestration worker-start --worktree current --agent codex
+  --model gpt-6.1-terra --effort xhigh` (chi tiết trong mục "Phối hợp coding agent" của
   `AGENTS.md`). Tạo nhánh đúng quy ước `<type>/<short-description>` trước, vd
   `feat/telegram-integration`.
 - Theo dõi bằng `worker-show`, `worker-read`, `check`; sau khi giao việc thì kết thúc turn.
+- Khi worker xong, mở terminal `kiro-cli` review diff theo `AGENTS.md`, rồi tự review lại.
 - Review diff, kết quả kiểm tra và Conventional Commit trước khi bàn giao hoặc mở PR.
-  Quyền giao worker không mặc nhiên cho phép merge, deploy hoặc đăng nội dung.
+  Auto mode và quyền giao worker không mặc nhiên cho phép merge, deploy hoặc đăng nội dung.
 
 ## Khi trực tiếp sửa repo
 
