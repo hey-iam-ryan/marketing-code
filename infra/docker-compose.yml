@@ -43,17 +43,27 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Phase 3: service Ops (Dispatcher + Publisher + việc định kỳ). Bỏ comment khi có code trong services/ops.
-  # ops:
-  #   build: ../services/ops
-  #   restart: unless-stopped
-  #   env_file:
-  #     - path: ./secrets/ops.env      # chế độ file: key đăng bài CHỈ ở đây
-  #       required: false              # chế độ bitwarden: entrypoint dùng bws run
-  #   volumes:
-  #     - ops-data:/data
-  #   mem_limit: 512m
+  ops:
+    build: ../services/ops
+    restart: unless-stopped
+    env_file:
+      - path: ./secrets/ops.env
+        required: false
+    volumes:
+      - ops-data:/data
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; age=time.time()-os.stat('/tmp/ops-heartbeat').st_mtime; assert 0 <= age < 45"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
 volumes:
   hermes-home:
-  # ops-data:
+  ops-data:

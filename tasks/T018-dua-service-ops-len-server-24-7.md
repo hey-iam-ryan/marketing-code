@@ -3,7 +3,7 @@ id: T018
 title: "Đưa service Ops lên server 24/7 đang chạy Hermes"
 stream: S3
 issue: 26
-status: inbox
+status: cho-duyet
 wait: [T013]
 ---
 ## Mục tiêu và đầu ra
