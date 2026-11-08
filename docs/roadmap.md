@@ -1,17 +1,17 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 8/25 task xong.
+Tiến độ chung: 10/25 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 3/8
+Tiến độ: 5/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T001 | POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không | xong | T006 | #3 |
-| T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | inbox | T006 | #4 |
-| T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | inbox | T006 | #5 |
+| T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | xong | T006 | #4 |
+| T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | xong | T006 | #5 |
 | T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
 | T006 | 🅱️ Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
