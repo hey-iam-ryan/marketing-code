@@ -37,8 +37,8 @@ Chi tiết: mục 12 trong tài liệu thiết kế.
 ## Coding agent
 
 Claude (`claude-opus-5-5`) là master node, giao việc triển khai cho worker Codex
-(`gpt-6.1-terra`, effort `xhigh`) qua **Orca**, trong các worktree riêng; `kiro-cli`
-review diff trước khi bàn giao. Cả ba chạy ở auto mode.
+(`gpt-6.1-terra`, effort `xhigh`) qua **Orca**, trong các worktree riêng; một worker
+Codex khác review diff trước khi bàn giao. Cả ba chạy ở auto mode.
 Xem [hướng dẫn orchestration](docs/orca-orchestration.md) và `AGENTS.md`.
 
 ## Trạng thái

@@ -137,11 +137,10 @@ chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
 |---|---|---|
 | Orchestrator | Claude (`claude`) | `claude-opus-5-5` |
 | Worker | Codex (`codex`) | `gpt-6.1-terra`, effort `xhigh` |
-| Reviewer | `kiro-cli` (terminal Orca) | `--model auto` |
+| Reviewer | Codex (`codex`) | `gpt-6.1-terra`, effort `xhigh` |
 
-Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh). Claude và Codex bật auto mode
-trong Settings > Agents của Orca desktop; `kiro-cli` dùng `--trust-all-tools`. Repo không
-commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
+Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
+của Orca desktop. Repo không commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
 quota; báo lỗi cụ thể và chờ quyết định.
 
 ```sh
@@ -157,13 +156,33 @@ Dùng `--worktree current` trên nhánh đã đặt tên đúng quy ước. Theo
 `orca orchestration check --run <run_id>`. Sau khi giao việc, kết thúc turn; Orca sẽ báo
 khi worker xong.
 
-Khi worker xong, chạy reviewer trên cùng worktree trước khi Claude review lần cuối:
+Khi worker xong, giao một worker Codex khác review trên cùng worktree (dùng `current`
+hoặc `path:` của worktree đó), rồi Claude đọc kết quả và review lần cuối:
 
 ```sh
-orca terminal create --worktree current --title "kiro-review" \
-  --command "kiro-cli chat --trust-all-tools --model auto --no-interactive \
-  'Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings only; do not edit files.'"
+orca orchestration worker-start --worktree current \
+  --agent codex --model gpt-6.1-terra --effort xhigh \
+  --task-title "review <tên ngắn>" \
+  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files."
 ```
+
+Giao việc sang repo khác đã đăng ký trong Orca (`orca repo list`): tạo worktree với nhánh
+đúng quy ước, rồi giao worker vào đúng path đó. Không dùng `--worktree new-top-level` vì
+Orca tự đặt tên nhánh không theo quy ước.
+
+```sh
+orca worktree create --repo name:dmp-api --name feat-driver-search \
+  --branch feat/driver-search --base-branch origin/main --json
+orca orchestration worker-start \
+  --worktree path:/home/haukun/orca/workspaces/dmp-api/feat-driver-search \
+  --agent codex --model gpt-6.1-terra --effort xhigh \
+  --task-title "driver search API" \
+  --spec "<task, file phụ trách, tiêu chí hoàn thành, kiểm tra cần chạy>"
+```
+
+Worker ở repo khác đọc `AGENTS.md` của repo đó. Việc chạm nhiều repo thì chia mỗi repo một
+worker, nêu hợp đồng chung (API, event, schema) trong spec và dùng `--deps '["<task_id>"]'`
+khi worker sau cần kết quả của worker trước.
 
 Chia task theo phạm vi và tiêu chí hoàn thành; ghi rõ file/module phụ trách, phụ thuộc và
 kiểm tra cần chạy. Bắt đầu với tối đa hai worker độc lập, tránh sửa trùng file. Nhắc worker
