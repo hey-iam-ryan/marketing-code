@@ -58,8 +58,8 @@ if [ "$SECRETS_MODE" = "file" ]; then
      || [[ ",$allowed_users," != *",$owner_id,"* ]]; then
     echo "❌ TELEGRAM_OWNER_ID phải là một ID số; TELEGRAM_ALLOWED_USERS là các ID số cách nhau bằng dấu phẩy và phải có TELEGRAM_OWNER_ID."; exit 1
   fi
-  # Phase 3: bỏ comment dòng dưới khi bật service ops
-  # check_secret_file ops TELEGRAM_BOT_TOKEN YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET OPS_DB_ENCRYPTION_KEY
+  # Ops chưa cần key để chạy; nếu có file, bảo vệ quyền mà không bắt buộc key nền tảng.
+  if [ -f "$SHARED/secrets/ops.env" ]; then check_secret_file ops; fi
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then
   echo "❌ SECRETS_MODE phải là 'file' hoặc 'bitwarden' (đang là '$SECRETS_MODE')"; exit 1
 fi

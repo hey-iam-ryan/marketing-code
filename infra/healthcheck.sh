@@ -5,17 +5,22 @@ set -euo pipefail
 cd "$(dirname "$0")"
 MODE="${SECRETS_MODE:-file}"
 
-expected=$(docker compose config --services | wc -l | tr -d ' ')
-running=0
+# Chờ cả hai service chạy và heartbeat của Ops được Docker xác nhận.
+healthy=false
 for _ in $(seq 1 12); do
-  running=$(docker compose ps --status running --services | wc -l | tr -d ' ')
-  [ "$running" -ge "$expected" ] && break
+  running="$(docker compose ps --status running --services)"
+  ops_id="$(docker compose ps -q ops)"
+  if grep -qx hermes <<<"$running" && grep -qx ops <<<"$running" && [ -n "$ops_id" ] \
+     && [ "$(docker inspect --format '{{.State.Health.Status}}' "$ops_id")" = healthy ]; then
+    healthy=true
+    break
+  fi
   sleep 5
 done
-if [ "$running" -lt "$expected" ]; then
-  echo "❌ Chỉ $running/$expected container đang chạy"; docker compose ps; exit 1
+if [ "$healthy" != true ]; then
+  echo "❌ Hermes hoặc Ops chưa chạy, hoặc Ops chưa healthy"; docker compose ps; exit 1
 fi
-echo "✅ $running/$expected container đang chạy"
+echo "✅ Hermes và Ops đang chạy; Ops healthy"
 
 if [ "$MODE" = "bitwarden" ]; then
   if docker compose exec -T hermes hermes secrets bitwarden status >/dev/null 2>&1; then

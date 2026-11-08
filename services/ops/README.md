@@ -1,11 +1,11 @@
 # Service Ops — lõi hàng đợi đăng bài
 
-Lõi của service Ops (Phase 3, mục 7 thiết kế): hàng đợi SQLite, khóa chống trùng
+Service Ops (Phase 3, mục 7 thiết kế) gồm tiến trình chạy nền và lõi hàng đợi: hàng đợi SQLite, khóa chống trùng
 theo cặp (nội dung, tài khoản), kiểm tra hash hai lần, ghi `sending` trước khi gọi
 nền tảng, phục hồi khi tắt máy giữa chừng, backoff tối đa 5 lần, `/pause` `/resume`.
 
 Chỉ dùng thư viện chuẩn (`sqlite3`, `dataclasses`, `enum`, `threading`, `time`).
-Không có mạng, không đọc biến môi trường, không có bí mật, không gọi LLM.
+Lõi không có mạng, không đọc biến môi trường, không có bí mật, không gọi LLM.
 Client nền tảng thật (YouTube, Facebook, Telegram, X) thuộc T014–T016; T016 đã có
 Telegram Channel và bộ dựng link X Web Intent bên dưới.
 
@@ -79,8 +79,10 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
   trình/máy.
 - Vẫn còn khe rất nhỏ giữa lúc kiểm tra hash và lúc gọi nền tảng; nội dung của một
   `content_id` phải bất biến sau khi duyệt.
-- Chưa có vòng lặp định kỳ gọi `publish_due` (T018) và chưa có client nền tảng
-  thật (T014–T016). `run_at`/`next_attempt_at` do nơi gọi truyền vào.
+- Vòng lặp hiện không cấu hình nền tảng vì chưa có nguồn nội dung và hash thật.
+  Nó chỉ ghi heartbeat; không đăng bài dù có key hoặc job. `run_at`/
+  `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: khi
+  tích hợp phải dùng hàng đợi riêng cho từng nền tảng hoặc bổ sung lọc an toàn.
 - `pause()` không hủy job đang `sending` (bài đang gửi dở sẽ hoàn tất) — đúng với
   "hủy lịch chưa chạy".
 - Chưa mã hóa token OAuth trong DB (mục 486 thiết kế); lớp này không giữ token.
@@ -218,3 +220,36 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
   ký tự bị chặn, không tự cắt.
 - X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
   thật vượt giới hạn.
+
+
+## Vận hành service Ops
+
+Compose chạy `runner.py` bằng user không phải root, không mở port và không mount
+Docker socket. Vòng lặp cập nhật `/tmp/ops-heartbeat` mỗi 10 giây; Docker đánh dấu
+unhealthy khi heartbeat từ 45 giây trở lên. Deploy chỉ thành công khi Hermes và Ops
+đều chạy và Ops healthy. Volume `ops-data` được dành cho dữ liệu bền vững về sau.
+Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
+cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
+heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp
+nên chưa lên lịch cảnh báo hạn token. Trạng thái healthy chỉ chứng minh tiến trình
+đang chạy, không chứng minh khả năng đăng hoặc cảnh báo token.
+
+### Chạy thử và xác minh sau deploy
+
+Chạy test ở trên. Sau khi merge và CD hoàn tất, trên máy chủ tại thư mục
+`~/marketing-deploy/current/infra`, dùng `docker compose ps` để xác nhận Hermes
+đang chạy và Ops `healthy`; xem log Ops bằng `docker compose logs --tail=50 ops`.
+Chỉ kiểm tra server sau khi deploy được cho phép. Khi chưa có nguồn nội dung thật,
+không có bài nào được đăng trong lần thử này.
+
+### Rollback và dừng Ops
+
+- Nếu deploy mới không khởi động được hoặc healthcheck thất bại, `scripts/deploy.sh`
+  tự trỏ `current` về release trước và khởi chạy lại release đó. Nếu không có release
+  trước, cần người vận hành xử lý; bước khởi chạy rollback cũng có thể thất bại.
+- Rollback thủ công: mở GitHub Actions → Deploy → Run workflow, nhập SHA hoặc tag của
+  release tốt trước đó vào `ref`. Workflow chạy lại CI trước khi deploy release đó.
+- Để dừng riêng Ops trên máy chủ, trong `~/marketing-deploy/current/infra` chạy
+  `docker compose stop ops`; Hermes tiếp tục chạy, volume vẫn được giữ. Lệnh
+  `docker compose up -d ops` khởi động lại Ops; deploy kế tiếp cũng có thể khởi động
+  lại service. Trong khi Ops dừng, healthcheck của release này sẽ thất bại.
