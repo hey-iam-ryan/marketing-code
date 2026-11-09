@@ -10,10 +10,10 @@ dependencies: [5, 6]
 # Phase 07: Đóng Phase 1 và bàn giao sang Phase 2
 
 ## Mục tiêu
-Trạng thái trong repo khớp thực tế. Tài liệu thiết kế phản ánh kết quả POC và số request đo được. S1 được đóng khi 🅰️ đã duyệt.
+Trạng thái trong repo khớp thực tế. Tài liệu thiết kế phản ánh kết quả POC và số request đo được. S1 được đóng khi Ryan đã duyệt.
 
 ## File sửa (một PR, nhánh `docs/close-phase-1`)
-- Modify: `tasks/T001-*.md` … `tasks/T007-*.md`: đặt `status:` theo thực tế. T007 thuộc #13, chỉ đóng nếu 🅰️ xác nhận.
+- Modify: `tasks/T001-*.md` … `tasks/T007-*.md`: đặt `status:` theo thực tế. T007 thuộc #13, chỉ đóng nếu Ryan xác nhận.
 - Modify: `streams/S1-phase-1-telegram-hermes.md`: đặt `status: xong` khi T001–T006 đều xong.
 - Modify: `docs/roadmap.md`: sinh lại bằng `python3 scripts/roadmap.py render`, không sửa tay.
 - Modify: `docs/design-phong-marketing-ai.md`:
@@ -26,7 +26,7 @@ Trạng thái trong repo khớp thực tế. Tài liệu thiết kế phản án
 1. Tạo nhánh từ `main` mới nhất.
 2. Sửa các file trên, rồi chạy `python3 scripts/roadmap.py render`.
 3. Chạy kiểm tra, commit `docs(roadmap): close Phase 1 with POC results`, có `Refs: #2`.
-4. Mở PR, chờ CI xanh, 🅰️ duyệt rồi merge. Workflow `roadmap-sync` sẽ chiếu trạng thái lên Issue.
+4. Mở PR, chờ CI xanh, Ryan duyệt rồi merge. Workflow `roadmap-sync` sẽ chiếu trạng thái lên Issue.
 5. Sau khi merge: đóng Issue #2 bằng comment tổng kết (link PR, bảng POC, số request).
 6. Chuẩn bị Phase 2: kiểm tra T008–T012 có `wait:` đúng chưa. Ghi các rủi ro mang sang Phase 2 vào #8, nhất là hạn mức free và Q8 về giấy phép Remotion.
 

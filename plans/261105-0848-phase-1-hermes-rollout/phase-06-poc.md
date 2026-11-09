@@ -17,21 +17,21 @@ Mỗi POC có kết luận **đạt / không đạt / đạt có điều kiện*
 - **Sau phase 04:** T001 (Topics, #3) và T002 (field Projects, #4).
 
 ## T004: YouTube API từ project chưa audit (#6, Q5)
-1. Dùng Google Cloud project đã tạo cùng 🅰️ (A6), bật YouTube Data API v3, tạo OAuth client loại Desktop.
+1. Dùng Google Cloud project đã tạo cùng Ryan (A6), bật YouTube Data API v3, tạo OAuth client loại Desktop.
 2. Đăng 1 video test dài 5 giây ở chế độ `unlisted`, rồi 1 video ở chế độ `public`.
 3. Sau 1 giờ, kiểm tra trạng thái trong YouTube Studio: có bị chuyển sang private hoặc bị khóa không.
 4. Xóa cả hai video sau khi ghi kết quả. Không lưu file OAuth trong repo.
 - **Kết luận cần ghi:** có bị khóa private không. Nếu có: Phase 3 cần nộp audit, hoặc Phase 2–3 đăng tay.
 
 ## T005: Claude Code / Codex qua GitHub (#7, Q10)
-1. Chờ 🅰️ làm A6b: cài GitHub App vào `marketing-code` (cần quyền admin).
+1. Chờ Ryan làm A6b: cài GitHub App vào `marketing-code` (cần quyền admin).
 2. Tạo Issue test nhỏ, ví dụ "sửa lỗi chính tả trong README". Comment `@claude` một lần, `@codex` một lần.
 3. Ghi lại:
    - cần API key hay token gắn với gói;
    - số phút Actions đã dùng (tab Actions → usage);
    - điều khoản dùng gói cá nhân cho tự động hóa (dẫn link).
 4. Đóng PR test mà không merge.
-- **Kết luận cần ghi:** tốn gì mỗi tháng nếu dùng ở Phase 2. Nếu không hợp lệ hoặc tốn tiền: giữ cách dự phòng là 🅰️ tự giao thẻ trên máy.
+- **Kết luận cần ghi:** tốn gì mỗi tháng nếu dùng ở Phase 2. Nếu không hợp lệ hoặc tốn tiền: giữ cách dự phòng là Ryan tự giao thẻ trên máy.
 
 ## T001: Telegram Topics (#3)
 1. Group đã bật Topics (A3). Tạo 3 topic `#lệnh`, `#duyệt`, `#báo-cáo`.
@@ -41,7 +41,7 @@ Mỗi POC có kết luận **đạt / không đạt / đạt có điều kiện*
 ## T002: Field GitHub Projects bằng fine-grained token (#4)
 1. Board đang thuộc tài khoản cá nhân. Thêm field thử `Nhân viên` (single select).
 2. Nhờ Hermes đặt field cho thẻ test.
-   - Nếu MCP hiện tại không có tool Projects: kiểm tra trực tiếp bằng token đó qua GraphQL `updateProjectV2ItemFieldValue` trên máy 🅱️, không thêm tool vào Hermes.
+   - Nếu MCP hiện tại không có tool Projects: kiểm tra trực tiếp bằng token đó qua GraphQL `updateProjectV2ItemFieldValue` trên máy Hậu, không thêm tool vào Hermes.
 - **Kết luận cần ghi:** được hay không. Nếu không: giữ label làm nguồn sự thật đến hết Phase 3, **không** cấp classic token quyền rộng.
 
 ## Kiểm tra

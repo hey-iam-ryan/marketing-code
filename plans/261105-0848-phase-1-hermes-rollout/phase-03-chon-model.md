@@ -19,7 +19,7 @@ Có thể làm ngay trên bất kỳ máy nào có key OpenRouter (A4 đã xong)
 |---|---|---|
 | Function calling | Bắt buộc | Model trả về `tool_calls` đúng schema trong lệnh thử |
 | Ngữ cảnh | Từ 64K token | Trường `context_length` ở `GET https://openrouter.ai/api/v1/models` |
-| Tiếng Việt | Hiểu lệnh, trả lời tự nhiên | 3 lệnh mẫu tiếng Việt, 🅰️ chấm đạt hoặc không đạt |
+| Tiếng Việt | Hiểu lệnh, trả lời tự nhiên | 3 lệnh mẫu tiếng Việt, Ryan chấm đạt hoặc không đạt |
 | Ổn định | Không lỗi 429/5xx trong 5 lần gọi, mỗi lần cách 10 giây | Đếm mã lỗi |
 | Lưu prompt | Ghi chú nếu nhà cung cấp lưu prompt | Trang của model trên OpenRouter |
 

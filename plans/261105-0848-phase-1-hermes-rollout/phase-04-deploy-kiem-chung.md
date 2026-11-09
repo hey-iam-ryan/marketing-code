@@ -15,12 +15,12 @@ Hermes chạy trên server bằng `scripts/deploy.sh` với healthcheck đạt. 
 ## Điều kiện vào
 - Phase 01 đã merge. Server đã `git pull` lên `main` mới nhất.
 - Phase 02 xong và `settings.env` đã có `HERMES_INFERENCE_MODEL` (phase 03).
-- 🅰️ có sẵn key A3–A5 trong trình quản lý mật khẩu.
+- Ryan có sẵn key A3–A5 trong trình quản lý mật khẩu.
 
 ## Các bước
 
-### B5: khai báo key (🅰️ tự gõ, 🅱️ hỗ trợ)
-1. Trên server: `./scripts/init-secrets.sh hermes`. 🅰️ nhập 5 giá trị theo thứ tự trong `infra/secrets/hermes.env.example`. Giá trị được nhập ẩn, không hiện trên màn hình.
+### B5: khai báo key (Ryan tự gõ, Hậu hỗ trợ)
+1. Trên server: `./scripts/init-secrets.sh hermes`. Ryan nhập 5 giá trị theo thứ tự trong `infra/secrets/hermes.env.example`. Giá trị được nhập ẩn, không hiện trên màn hình.
 2. `TELEGRAM_ALLOWED_USERS` phải đúng **một** ID số, trùng với `TELEGRAM_OWNER_ID`.
 3. Kiểm tra quyền file mà không in nội dung: `stat -c '%a' ~/marketing-deploy/shared/secrets/hermes.env` phải in `600`.
 

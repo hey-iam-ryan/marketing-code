@@ -28,7 +28,7 @@ Sửa các chỗ còn ghi trần 0.5 USD, "máy cá nhân" hoặc "nạp 10 USD"
 1. `git switch main && git pull --ff-only && git switch -c fix/phase-1-budget-drift`.
 2. Sửa 4 file như trên. Ngoài comment, không đổi hành vi code.
 3. Chạy các kiểm tra bên dưới. Commit `fix(skills): align Hermes budget rule with zero daily cap`, body nêu Q1 và có `Refs: #1`.
-4. Push, mở PR theo `.github/pull_request_template.md`, chờ CI xanh. Skill thay đổi phải qua PR và được 🅰️ duyệt merge.
+4. Push, mở PR theo `.github/pull_request_template.md`, chờ CI xanh. Skill thay đổi phải qua PR và được Ryan duyệt merge.
 
 ## Kiểm tra
 - `python3 scripts/check_repo.py` in `✅ OK`.
