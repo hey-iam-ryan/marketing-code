@@ -473,6 +473,40 @@ YouTube Studio với chế độ **Riêng tư**.
 - Chưa hỗ trợ **thumbnail, phụ đề, playlist, `containsSyntheticMedia`** (nhãn AI, mục 6.3
   thiết kế) và chưa đăng Shorts riêng — mọi video đi qua cùng một luồng `videos.insert`.
 
+## Đăng thử một bài bằng một lệnh (`scripts/ops-publish-trial.py`)
+
+Lệnh cho Giám đốc chạy thử T014 (một video riêng tư) hoặc T015 (một bài chữ) **qua đúng
+hàng đợi**. Mặc định là **dry-run**: kiểm tra đầu vào, in kế hoạch và hash nội dung,
+**không gọi mạng, không tạo DB**.
+
+```sh
+python3 scripts/ops-publish-trial.py --platform youtube \
+  --token-file ~/ops/youtube-token --video ~/ops/video-thu.mp4 --title "Video thử riêng tư"
+
+python3 scripts/ops-publish-trial.py --platform facebook \
+  --token-file ~/ops/fb-page-token --page-id 1234567890 --text "Bài thử trên Page thử nghiệm"
+```
+
+- Token đọc từ tệp **ngoài repo**, quyền không rộng hơn `600`; tệp nằm trong repo hoặc
+  quyền rộng hơn bị từ chối. Script không đọc biến môi trường, không ghi token ở đâu và
+  che token trong mọi thông điệp lỗi.
+- `--db` mặc định ở thư mục tạm (`$TMPDIR/ops-publish-trial.db`) và bị từ chối nếu trỏ
+  vào repo.
+- DB phải **dành riêng cho đăng thử**: ở đường đăng thật (`--yes` + hash khớp), nếu DB
+  còn job của nội dung khác chưa xong (`queued`/`sending`) thì script từ chối (mã thoát
+  `2`, liệt kê `content_id` của các job đó) trước khi in kế hoạch, ghi DB hoặc gọi mạng —
+  vì `publish_due` xử lý mọi job đến hạn còn loader trong script bỏ qua `content_id`.
+  Không trỏ `--db` vào hàng đợi dịch vụ đang chạy.
+- **Đăng thật** chỉ khi dán lại đúng hash mà dry-run in ra, kèm `--yes`:
+  `… --yes --approved-hash <hash>`. Đây là bước duyệt của Giám đốc; hash lệch thì script
+  dừng trước khi `approve`.
+- Đường đăng dùng `OpsQueue.approve` rồi `publish_due`, nên vẫn giữ khóa chống trùng,
+  kiểm tra hash hai lần và trạng thái job; kết quả in `state` và `remote_id`.
+- YouTube **luôn riêng tư** (script không có cờ công khai); Facebook chỉ đăng chữ.
+- Test: `python3 -m unittest discover -s scripts -p 'test_*.py'` — 21 test với transport
+  giả, không gọi mạng. Lần chạy với token thật vẫn là việc của Giám đốc (tiêu chí
+  T014/T015 còn mở).
+
 ## Vận hành service Ops
 
 Compose chạy `runner.py` bằng user không phải root, không mở port và không mount
