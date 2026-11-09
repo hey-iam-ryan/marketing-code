@@ -9,7 +9,9 @@ thông điệp lỗi. Chỉ đăng **chữ** ở v1; media chưa hỗ trợ.
 
 Chống trùng: Graph API **không** có khóa idempotency cho ``/{page-id}/feed``. Mặc định
 ``find_by_key`` đọc feed gần nhất của Page rồi so **đúng** chuỗi chữ; nơi gọi có thể truyền
-``lookup`` từ chỉ mục riêng. Giới hạn nằm ở mục cuối README của service.
+``lookup`` từ chỉ mục riêng. Khi ``find_by_key`` ném ``TransientError``, hàng đợi giữ job
+``queued`` và hỏi lại ở mỗi lượt (không đăng trùng nhưng gọi feed mỗi chu kỳ); nơi gọi nên
+đặt ``interval``/``lookup`` phù hợp rate limit. Giới hạn nằm ở mục cuối README của service.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 7 (Publisher) và mục 9 Phase 3.
 
@@ -29,7 +31,7 @@ import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from ops_queue import PermanentError, TransientError
 
@@ -39,6 +41,11 @@ DEFAULT_API_VERSION = "v24.0"
 DEFAULT_TIMEOUT_SECONDS = 15.0
 MAX_TEXT_LENGTH = 63206
 DEFAULT_LOOKUP_LIMIT = 25  # số bài gần nhất đọc để chống trùng; Graph API cho tối đa 100
+
+# Chỉ test cục bộ có transport giả mới được dùng http; máy chủ thật trùng tên này rất khó
+# và vẫn cần transport giả, nên không mở đường cho token đi qua kết nối không mã hóa.
+_HTTP_TEST_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
 
 # transport(method, url, headers, data, timeout) -> (http_status, body). Cho phép test
 # không gọi mạng; nhờ vậy test cũng kiểm chứng được token chỉ nằm trong header.
@@ -92,6 +99,24 @@ class FacebookPage:
             raise ValueError("load_text phải là hàm gọi được")
         if not isinstance(api_version, str) or not api_version.strip():
             raise ValueError("api_version không được rỗng")
+        if not isinstance(api_base, str) or not api_base.strip():
+            raise ValueError("api_base không được rỗng")
+        base = api_base.rstrip("/")
+        parsed_base = urlsplit(base)
+        if not parsed_base.netloc:
+            raise ValueError("api_base phải có host, ví dụ https://graph.facebook.com")
+        if parsed_base.scheme.lower() != "https":
+            # Token Page đi trong header, nên production bắt buộc https. Chỉ nới cho test
+            # cục bộ: http + localhost/127.0.0.1 + transport giả (không gọi mạng thật).
+            if not (
+                parsed_base.scheme.lower() == "http"
+                and (parsed_base.hostname or "") in _HTTP_TEST_HOSTS
+                and transport is not None
+            ):
+                raise ValueError(
+                    "api_base phải là https; http chỉ được dùng cho localhost/127.0.0.1"
+                    " khi truyền transport giả"
+                )
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds phải > 0")
         if lookup_limit < 1 or lookup_limit > 100:
@@ -100,7 +125,7 @@ class FacebookPage:
         self._token = page_token
         self._page_id = page_id
         self._load_text = load_text
-        self._api_base = api_base.rstrip("/")
+        self._api_base = base
         self._api_version = api_version.strip().strip("/")
         self._timeout = float(timeout_seconds)
         self._transport = transport or _urllib_transport
@@ -121,6 +146,9 @@ class FacebookPage:
         Ưu tiên ``lookup`` do nơi gọi truyền vào (chỉ mục riêng, đáng tin nhất). Nếu không
         có, đọc ``lookup_limit`` bài gần nhất của Page và so **đúng** chuỗi chữ đã duyệt.
         Graph API không có khóa idempotency nên đây chỉ là cách xấp xỉ; xem README.
+
+        Không xác minh được (lỗi tạm thời, feed sai hình dạng) thì ném ``TransientError``
+        để hàng đợi giữ job ``queued`` và hỏi lại ở lượt sau, thay vì fail-open về ``None``.
         """
         if self._lookup is not None:
             remote_id = self._lookup(key)
@@ -130,9 +158,9 @@ class FacebookPage:
         if content_id is None:
             return None
         try:
-            text = self._load_text(content_id)
+            text = self._load_content(content_id)
         except LookupError:
-            # Không đọc được nội dung thì cũng không xác minh được; để publish báo lỗi.
+            # Nội dung chưa có trong kho thì cũng không xác minh được; để publish báo lỗi.
             return None
         if not isinstance(text, str) or not text.strip():
             return None
@@ -144,7 +172,14 @@ class FacebookPage:
         )
         posts = data.get("data")
         if not isinstance(posts, list):
-            return None
+            # Phản hồi lạ KHÔNG được fail-open về None: hàng đợi sẽ coi là "chưa có bài"
+            # và đăng lại, trong khi bài có thể đã lên Page. Giữ job queued để hỏi lại.
+            raise TransientError(
+                self._safe(
+                    f"GET {self._page_id}/feed: phản hồi feed thiếu danh sách data;"
+                    " chưa xác minh được bài đã đăng"
+                )
+            )
         for post in posts:
             if not isinstance(post, dict) or post.get("message") != text:
                 continue
@@ -161,7 +196,10 @@ class FacebookPage:
         if not isinstance(content_id, str) or not content_id.strip():
             raise PermanentError("payload thiếu content_id")
 
-        text = self._read_text(content_id)
+        try:
+            text = self._load_content(content_id)
+        except LookupError as exc:
+            raise PermanentError(_load_error_message(content_id, exc)) from None
         if not isinstance(text, str):
             raise PermanentError(f"nội dung {content_id} không phải chuỗi")
         if not text.strip():
@@ -175,16 +213,29 @@ class FacebookPage:
         data = self._call("POST", f"{self._page_id}/feed", params={"message": text})
         post_id = data.get("id")
         if not isinstance(post_id, str) or not post_id.strip():
-            raise PermanentError("Facebook trả về phản hồi thiếu id bài viết")
+            # 2xx mà thiếu/hỏng id: bài CÓ THỂ đã đăng (Graph API không có idempotency).
+            # Lỗi tạm thời để lượt sau hỏi find_by_key trước khi gửi lại, không đánh mất bài.
+            raise TransientError(
+                self._safe(
+                    f"POST {self._page_id}/feed: phản hồi thiếu id bài viết;"
+                    f" chưa rõ bài của {content_id} đã đăng hay chưa"
+                )
+            )
         return post_id
 
-    def _read_text(self, content_id: str) -> object:
+    def _load_content(self, content_id: str) -> object:
+        """Đọc nội dung; ``LookupError`` giữ nguyên, mọi lỗi lạ thành ``PermanentError``.
+
+        Thông điệp chỉ nêu **tên kiểu** của exception gốc: thông điệp gốc có thể chứa
+        đường dẫn kho, nội dung hoặc bí mật. ``from None`` để traceback/``__cause__``
+        không mang theo thông điệp đó.
+        """
         try:
             return self._load_text(content_id)
-        except LookupError as exc:
-            raise PermanentError(
-                f"không đọc được nội dung {content_id} ({type(exc).__name__})"
-            ) from exc
+        except LookupError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - mọi lỗi đọc nội dung đều là lỗi hẳn
+            raise PermanentError(_load_error_message(content_id, exc)) from None
 
     # ------------------------------------------------------------------ HTTP
 
@@ -207,9 +258,10 @@ class FacebookPage:
         try:
             status, raw = self._transport(method, url, headers, body, self._timeout)
         except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+            # ``from None``: traceback gốc có thể mang token trong thông điệp lỗi mạng.
             raise TransientError(
                 self._safe(f"{method} {path}: lỗi mạng ({type(exc).__name__})")
-            ) from exc
+            ) from None
 
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -218,10 +270,18 @@ class FacebookPage:
 
         error = data.get("error") if isinstance(data, dict) else None
         code = _error_code(error)
+        if 500 <= status < 600:
+            # Mọi HTTP 5xx là lỗi tạm thời, bất kể mã Graph trong body: phản hồi từ
+            # hạ tầng/proxy không chứng minh Meta đã từ chối bài.
+            detail = f", Graph API lỗi {code}{_subcode(error)}" if code is not None else ""
+            raise TransientError(
+                self._safe(f"{method} {path}: HTTP {status}{detail}{self._detail(error)}")
+            )
         if code is not None:
-            # Phân loại theo mã Graph, kể cả khi HTTP là 400 hay 500.
+            # Phân loại theo mã Graph khi HTTP không phải 5xx (Meta có thể trả 400 cho
+            # lỗi tạm thời).
             message = self._safe(
-                f"{method} {path}: Graph API lỗi {code}{_subcode(error)}{_detail(error)}"
+                f"{method} {path}: Graph API lỗi {code}{_subcode(error)}{self._detail(error)}"
             )
             if _is_transient_code(code):
                 raise TransientError(message)
@@ -229,17 +289,36 @@ class FacebookPage:
 
         if status == 429:
             raise TransientError(self._safe(f"{method} {path}: HTTP 429 (rate limit)"))
-        if 500 <= status < 600:
-            raise TransientError(self._safe(f"{method} {path}: HTTP {status}"))
         if not 200 <= status < 300:
             raise PermanentError(self._safe(f"{method} {path}: HTTP {status}"))
         if not isinstance(data, dict):
-            raise PermanentError(self._safe(f"{method} {path}: phản hồi không phải JSON"))
+            # 2xx mà body không đọc được: chưa biết nền tảng đã nhận hay chưa, nên thử
+            # lại và xác minh bằng find_by_key thay vì kết luận lỗi hẳn.
+            raise TransientError(
+                self._safe(f"{method} {path}: phản hồi 2xx không phải JSON")
+            )
         return data
 
     def _safe(self, message: str) -> str:
         """Không để token xuất hiện trong log/thông điệp lỗi."""
         return message.replace(self._token, "<page-token>")
+
+    def _detail(self, error: object) -> str:
+        """Chỉ lấy ``error.message``, không in nguyên body (body có thể chứa token)."""
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str) or not message.strip():
+            return ""
+        # Che token TRƯỚC khi cắt 300 ký tự: nếu cắt trước, một token vắt qua mốc cắt
+        # sẽ chỉ còn tiền tố và không khớp chuỗi cần thay -> lộ tiền tố token.
+        text = self._safe(" ".join(message.split()))
+        if len(text) > 300:
+            text = f"{text[:300]}…"
+        return f": {text}"
+
+
+def _load_error_message(content_id: str, exc: BaseException) -> str:
+    """Thông điệp lỗi đọc nội dung: chỉ nêu tên kiểu, không lộ thông điệp gốc."""
+    return f"không đọc được nội dung {content_id} ({type(exc).__name__})"
 
 
 def _content_id_from_key(key: str) -> str | None:
@@ -270,17 +349,6 @@ def _subcode(error: object) -> str:
     if isinstance(subcode, int) and not isinstance(subcode, bool):
         return f", subcode {subcode}"
     return ""
-
-
-def _detail(error: object) -> str:
-    """Chỉ lấy ``error.message``, không in nguyên body (body có thể chứa token)."""
-    message = error.get("message") if isinstance(error, dict) else None
-    if not isinstance(message, str) or not message.strip():
-        return ""
-    text = " ".join(message.split())
-    if len(text) > 300:
-        text = f"{text[:300]}…"
-    return f": {text}"
 
 
 def _is_transient_code(code: int) -> bool:

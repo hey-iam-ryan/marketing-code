@@ -6,6 +6,7 @@ Mọi thứ chạy cục bộ với transport giả; không có mạng và khôn
 import json
 import pathlib
 import sys
+import traceback
 import unittest
 import urllib.error
 
@@ -161,6 +162,56 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(remote_id, "111222333_42")
 
 
+class ContentLoadErrorTest(unittest.TestCase):
+    """M4: lỗi đọc nội dung lạ thành PermanentError, chỉ nêu tên kiểu."""
+
+    def _page_with_failure(self, failure):
+        transport = FakeTransport()
+
+        def load_text(content_id):
+            raise failure
+
+        return FacebookPage(TOKEN, PAGE_ID, load_text, transport=transport), transport
+
+    def test_publish_wraps_unexpected_load_error_as_permanent(self):
+        page, transport = self._page_with_failure(RuntimeError(f"store chết, token {TOKEN}"))
+
+        with self.assertRaises(PermanentError) as ctx:
+            page.publish("k", {"content_id": "content-7"})
+
+        message = str(ctx.exception)
+        self.assertIn("RuntimeError", message)
+        self.assertIn("content-7", message)
+        # Không lộ thông điệp gốc, token hay tiền tố token.
+        self.assertNotIn("store chết", message)
+        self.assertNotIn(TOKEN, message)
+        self.assertEqual(transport.calls, [])
+
+    def test_find_by_key_wraps_unexpected_load_error_as_permanent(self):
+        page, transport = self._page_with_failure(AttributeError("store hỏng"))
+
+        with self.assertRaises(PermanentError) as ctx:
+            page.find_by_key(f"{ACCOUNT}::content-7")
+
+        self.assertIn("AttributeError", str(ctx.exception))
+        self.assertNotIn("store hỏng", str(ctx.exception))
+        self.assertEqual(transport.calls, [])
+
+    def test_load_error_traceback_has_no_underlying_message_or_token(self):
+        page, _ = self._page_with_failure(RuntimeError(f"SUPERSECRET {TOKEN}"))
+
+        with self.assertRaises(PermanentError) as ctx:
+            page.publish("k", {"content_id": "content-7"})
+
+        exc = ctx.exception
+        # `from None`: không chuỗi nguyên nhân/ngữ cảnh nào bị in kèm.
+        self.assertIsNone(exc.__cause__)
+        self.assertTrue(exc.__suppress_context__)
+        rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(TOKEN, rendered)
+        self.assertNotIn("SUPERSECRET", rendered)
+
+
 class ErrorClassificationTest(unittest.TestCase):
     def test_graph_rate_limit_code_is_transient(self):
         transport = FakeTransport(
@@ -181,13 +232,36 @@ class ErrorClassificationTest(unittest.TestCase):
             make_page(transport).publish("k", {"content_id": "c"})
 
     def test_api_unknown_codes_are_transient(self):
+        # HTTP 400 để kiểm chứng phân loại theo mã Graph, không bị nhánh 5xx che mất.
         for code in (1, 2, 17, 341, 613, 80004):
             with self.subTest(code=code):
                 transport = FakeTransport(
-                    response=(500, {"error": {"message": "temporary", "code": code}})
+                    response=(400, {"error": {"message": "temporary", "code": code}})
                 )
                 with self.assertRaises(TransientError):
                     make_page(transport).publish("k", {"content_id": "c"})
+
+    def test_http_5xx_is_transient_even_with_permanent_graph_code(self):
+        # M1: lỗi hạ tầng 5xx không chứng minh Meta từ chối bài, dù body có mã graph.
+        for status in (500, 502, 503):
+            for code in (190, 100, 200):
+                with self.subTest(status=status, code=code):
+                    transport = FakeTransport(
+                        response=(status, {"error": {"message": "boom", "code": code}})
+                    )
+                    with self.assertRaises(TransientError) as ctx:
+                        make_page(transport).publish("k", {"content_id": "c"})
+                    self.assertIn(str(status), str(ctx.exception))
+                    self.assertIn(str(code), str(ctx.exception))
+
+    def test_http_4xx_with_permanent_graph_code_stays_permanent(self):
+        # M1 không được nới 4xx thành lỗi tạm thời.
+        transport = FakeTransport(
+            response=(403, {"error": {"message": "Permissions error", "code": 200}})
+        )
+
+        with self.assertRaises(PermanentError):
+            make_page(transport).publish("k", {"content_id": "c"})
 
     def test_http_429_without_error_object_is_transient(self):
         transport = FakeTransport(response=(429, b""))
@@ -260,16 +334,24 @@ class ErrorClassificationTest(unittest.TestCase):
         with self.assertRaises(TransientError):
             make_page(transport).publish("k", {"content_id": "c"})
 
-    def test_success_without_post_id_is_permanent(self):
+    def test_success_without_post_id_is_transient(self):
+        # M2: bài có thể đã đăng; thử lại sẽ tra find_by_key trước khi gửi.
         transport = FakeTransport(response=(200, {"ok": True}))
 
-        with self.assertRaises(PermanentError):
+        with self.assertRaises(TransientError):
             make_page(transport).publish("k", {"content_id": "c"})
 
-    def test_empty_post_id_is_permanent(self):
+    def test_empty_post_id_is_transient(self):
         transport = FakeTransport(response=(200, {"id": "   "}))
 
-        with self.assertRaises(PermanentError):
+        with self.assertRaises(TransientError):
+            make_page(transport).publish("k", {"content_id": "c"})
+
+    def test_success_with_non_json_body_is_transient(self):
+        # 2xx nhưng body không đọc được: chưa biết bài đã đăng hay chưa.
+        transport = FakeTransport(response=(200, b"<html>ok</html>"))
+
+        with self.assertRaises(TransientError):
             make_page(transport).publish("k", {"content_id": "c"})
 
     def test_200_with_error_code_is_classified_by_code(self):
@@ -319,6 +401,39 @@ class SecretHygieneTest(unittest.TestCase):
 
         self.assertNotIn(TOKEN, str(ctx.exception))
 
+    def test_long_graph_message_is_sanitised_before_truncation(self):
+        # L1: token nằm vắt qua mốc cắt 300 ký tự. Nếu cắt trước khi che, chỉ còn tiền tố
+        # token trong thông điệp và chuỗi cần thay không còn khớp.
+        prefix = "x" * 290
+        transport = FakeTransport(
+            response=(
+                400,
+                {"error": {"message": f"{prefix}{TOKEN} phần sau khi cắt", "code": 190}},
+            )
+        )
+
+        with self.assertRaises(PermanentError) as ctx:
+            make_page(transport).publish("k", {"content_id": "c"})
+
+        message = str(ctx.exception)
+        self.assertNotIn(TOKEN[:8], message)
+        self.assertIn("<page-to", message)
+        self.assertNotIn("phần sau khi cắt", message)
+
+    def test_network_error_traceback_does_not_contain_token(self):
+        # L2: `from None` để traceback và __cause__ không mang lỗi mạng gốc (có token).
+        transport = FakeTransport(error=urllib.error.URLError(f"boom {TOKEN}"))
+
+        with self.assertRaises(TransientError) as ctx:
+            make_page(transport).publish("k", {"content_id": "c"})
+
+        exc = ctx.exception
+        self.assertIsNone(exc.__cause__)
+        self.assertTrue(exc.__suppress_context__)
+        rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(TOKEN, rendered)
+        self.assertNotIn("boom", str(exc))
+
 
 class FindByKeyTest(unittest.TestCase):
     def test_uses_injected_lookup_first(self):
@@ -354,10 +469,14 @@ class FindByKeyTest(unittest.TestCase):
 
         self.assertIsNone(make_page(transport).find_by_key(f"{ACCOUNT}::content-1"))
 
-    def test_returns_none_when_feed_has_no_data(self):
-        transport = FakeTransport(response=(200, {}))
+    def test_feed_without_data_list_is_transient(self):
+        # M3: không được fail-open về None (hàng đợi sẽ đăng lại bài có thể đã đăng).
+        for payload in ({}, {"data": None}, {"data": {"id": "1"}}, []):
+            with self.subTest(payload=payload):
+                transport = FakeTransport(response=(200, payload))
 
-        self.assertIsNone(make_page(transport).find_by_key(f"{ACCOUNT}::content-1"))
+                with self.assertRaises(TransientError):
+                    make_page(transport).find_by_key(f"{ACCOUNT}::content-1")
 
     def test_returns_none_for_unparsable_key_without_network(self):
         transport = FakeTransport()
@@ -406,10 +525,55 @@ class ConfigurationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     FacebookPage(TOKEN, PAGE_ID, lambda content_id: "x", lookup_limit=limit)
 
+    def test_rejects_api_base_that_is_not_https(self):
+        # L3: token đi trong header nên base phải là https; http chỉ dành cho test cục bộ.
+        for base in (
+            "http://graph.facebook.com",
+            "http://example.test/api",
+            "ftp://graph.facebook.com",
+            "file:///tmp/graph",
+            "https://",
+            "",
+            "   ",
+        ):
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):
+                    FacebookPage(
+                        TOKEN,
+                        PAGE_ID,
+                        lambda content_id: "x",
+                        api_base=base,
+                        transport=FakeTransport(),
+                    )
+
+    def test_allows_http_localhost_only_together_with_fake_transport(self):
+        for base in ("http://localhost:8080", "http://127.0.0.1:8080"):
+            with self.subTest(base=base):
+                transport = FakeTransport()
+                page = FacebookPage(
+                    TOKEN, PAGE_ID, lambda content_id: "x", api_base=base, transport=transport
+                )
+
+                page.publish("k", {"content_id": "content-1"})
+
+                self.assertTrue(transport.calls[0]["url"].startswith(f"{base}/v24.0/"))
+
+    def test_rejects_http_localhost_without_fake_transport(self):
+        # Không có transport giả thì cấu hình http vẫn là cấu hình thật -> từ chối.
+        for base in ("http://localhost:8080", "http://127.0.0.1:8080"):
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):
+                    FacebookPage(TOKEN, PAGE_ID, lambda content_id: "x", api_base=base)
+
 
 class QueueIntegrationTest(unittest.TestCase):
-    def test_publish_due_records_facebook_post_id(self):
+    def _queue(self):
         queue = OpsQueue(":memory:", backoff_base_seconds=0)
+        self.addCleanup(queue.close)  # L4: đóng DB sau mỗi test
+        return queue
+
+    def test_publish_due_records_facebook_post_id(self):
+        queue = self._queue()
         queue.approve("content-1", ACCOUNT, "hash-1", run_at=0)
         transport = FakeTransport()
         page = make_page(transport, text="Bài đã duyệt")
@@ -422,7 +586,7 @@ class QueueIntegrationTest(unittest.TestCase):
         self.assertEqual(queue.get("content-1", ACCOUNT).state, State.SENT)
 
     def test_retry_finds_existing_post_and_does_not_publish_again(self):
-        queue = OpsQueue(":memory:", backoff_base_seconds=0)
+        queue = self._queue()
         queue.approve("content-1", ACCOUNT, "hash-1", run_at=0)
 
         failing = FakeTransport(response=(503, b""))
@@ -439,8 +603,48 @@ class QueueIntegrationTest(unittest.TestCase):
         self.assertEqual(len(feed.calls), 1)
         self.assertEqual(feed.calls[0]["method"], "GET")
 
+    def test_missing_post_id_then_retry_marks_sent_without_republishing(self):
+        # M2: 2xx thiếu id -> lỗi tạm thời; lượt sau tra feed thấy bài và không POST lại.
+        queue = self._queue()
+        queue.approve("content-1", ACCOUNT, "hash-1", run_at=0)
+
+        ambiguous = FakeTransport(response=(200, {"ok": True}))
+        queue.publish_due(1_000.0, make_page(ambiguous), lambda content_id: "hash-1")
+        after_first = queue.get("content-1", ACCOUNT)
+        self.assertEqual(after_first.state, State.QUEUED)
+        self.assertEqual(after_first.attempts, 1)
+        self.assertEqual([call["method"] for call in ambiguous.calls], ["POST"])
+
+        feed = FakeTransport(
+            response=(200, {"data": [{"id": "111222333_9", "message": TEXT}]})
+        )
+        jobs = queue.publish_due(2_000.0, make_page(feed), lambda content_id: "hash-1")
+
+        self.assertEqual(jobs[0].state, State.SENT)
+        self.assertEqual(jobs[0].remote_id, "111222333_9")
+        self.assertEqual([call["method"] for call in feed.calls], ["GET"])
+
+    def test_unverifiable_feed_keeps_job_queued(self):
+        # M3: feed sai hình dạng -> TransientError; hàng đợi giữ queued, không failed.
+        queue = self._queue()
+        queue.approve("content-1", ACCOUNT, "hash-1", run_at=0)
+
+        first = FakeTransport(response=(503, b""))
+        queue.publish_due(1_000.0, make_page(first), lambda content_id: "hash-1")
+        self.assertEqual(queue.get("content-1", ACCOUNT).attempts, 1)
+
+        weird = FakeTransport(response=(200, {"unexpected": True}))
+        processed = queue.publish_due(2_000.0, make_page(weird), lambda content_id: "hash-1")
+
+        self.assertEqual([job.state for job in processed], [State.QUEUED])
+        job = queue.get("content-1", ACCOUNT)
+        self.assertEqual(job.state, State.QUEUED)
+        self.assertEqual(job.attempts, 1)  # không tăng attempts khi chỉ kiểm tra
+        self.assertEqual(job.last_error, "POST 111222333/feed: HTTP 503")
+        self.assertEqual([call["method"] for call in weird.calls], ["GET"])
+
     def test_hash_mismatch_blocks_send(self):
-        queue = OpsQueue(":memory:", backoff_base_seconds=0)
+        queue = self._queue()
         queue.approve("content-1", ACCOUNT, "hash-1", run_at=0)
         transport = FakeTransport()
         page = make_page(transport)
