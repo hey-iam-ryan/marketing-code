@@ -85,15 +85,15 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
   tích hợp phải dùng hàng đợi riêng cho từng nền tảng hoặc bổ sung lọc an toàn.
 - `pause()` không hủy job đang `sending` (bài đang gửi dở sẽ hoàn tất) — đúng với
   "hủy lịch chưa chạy".
-- Chưa mã hóa token OAuth trong DB (mục 486 thiết kế); lớp này không giữ token.
+- Chưa mã hóa token OAuth trong DB (mục 13 thiết kế); lớp này không giữ token.
 - Payload gửi nền tảng chỉ có `content_id`, `account`, `approved_hash`; client thật
   tự đọc nội dung theo `content_id`.
 
 ## Cảnh báo hạn token (`token_expiry.py`)
 
-Việc định kỳ của Dispatcher (mục 7.8 thiết kế): kiểm tra hạn token Google/Meta/X và
-báo Giám đốc qua Telegram. Chỉ dùng thư viện chuẩn; **không đọc tệp key, không giữ
-hoặc in giá trị token**, không gọi mạng, không dùng LLM. Nơi gọi truyền vào danh sách
+Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token
+Google/Meta/X và báo Giám đốc qua Telegram. Chỉ dùng thư viện chuẩn; **không đọc tệp key,
+không giữ hoặc in giá trị token**, không gọi mạng, không dùng LLM. Nơi gọi truyền vào danh sách
 `TokenInfo(name, expires_at)` (chỉ tên + hạn epoch giây) và một hàm `send(text)`;
 client Telegram thật (bot token của Hermes) do nơi gọi cài đặt.
 
@@ -242,20 +242,26 @@ python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
 Test của T014 chạy với transport giả, không gọi mạng và không cần token thật; phủ: tải
-video riêng tư thành công (metadata, `privacyStatus`, dấu khóa, `video_id`), đọc nội dung
-theo `content_id`, `find_by_key` tìm đúng bài đã đăng và bỏ qua kết quả tìm mờ, chặn
-`public`, chặn nội dung không hợp lệ trước khi gọi mạng (thiếu tiêu đề, tiêu đề/mô tả/tag
-quá dài, tệp rỗng/không đọc được/quá lớn, payload thiếu `content_id`), phân loại lỗi
-tạm thời (429, 5xx, **403 `quotaExceeded`/`RESOURCE_EXHAUSTED`**, 308, lỗi mạng/timeout)
-và lỗi hẳn (400, 401, 403 sai quyền, thiếu `Location`, thiếu `video id`, JSON hỏng), token
-không lộ trong `repr`/lỗi, và chạy trọn một job qua `OpsQueue` — kể cả trường hợp lỗi tạm
-thời rồi `find_by_key` thấy bài đã đăng nên **không tải lên lần hai**.
+video riêng tư thành công (metadata, `privacyStatus`, `notifySubscribers`, dấu khóa,
+`video_id`), token bị cắt khoảng trắng khi lưu, đọc nội dung theo `content_id`,
+`find_by_key` tìm đúng bài đã đăng và bỏ qua **mọi** kết quả tìm mờ trong top-N (kể cả khi
+dấu khóa nằm ở kết quả thứ N), khóa chống trùng chỉ nhận ký tự an toàn và không trùng tiền
+tố `ops-key:`, chặn `public`, chặn nội dung không hợp lệ trước khi gọi mạng (thiếu tiêu đề,
+tiêu đề/mô tả/tag quá dài kể cả **dấu phẩy nối tag**, tệp rỗng/không đọc được/quá lớn,
+payload thiếu `content_id`), phân loại lỗi tạm thời (408, 429, 5xx, **403
+`quotaExceeded`/`RESOURCE_EXHAUSTED`**, 308, `PUT` **404/410**, lỗi mạng/timeout) và lỗi
+hẳn (400, 401, 403 sai quyền, 404 khi tra cứu, thiếu `Location`, thiếu `video id`, JSON
+hỏng), ngoại lệ lạ từ `load_video`/đọc tệp thành `PermanentError`, token không lộ trong
+`repr`/lỗi/**traceback và `__cause__`/`__context__`**, và chạy trọn một job qua `OpsQueue`
+— kể cả trường hợp lỗi tạm thời rồi `find_by_key` thấy bài đã đăng nên **không tải lên lần
+hai**, và trường hợp `load_video` ném lỗi lạ thì job `failed` chứ tiến trình không sập.
 
 ### Dùng thử (đăng một video riêng tư)
 
 Chuẩn bị ngoài repo (không commit): access token OAuth của kênh, một tệp video ngắn, và
 `content_id` đã duyệt. Google Cloud project phải bật YouTube Data API v3 và OAuth ở chế độ
-"In production" (mục 7.6 thiết kế).
+"In production" (mục 7 thiết kế, ghi chú YouTube). Scope OAuth cần là **`youtube.upload`**
+(khai báo và cấp quyền theo `docs/credentials.md`).
 
 ```python
 import time
@@ -278,25 +284,38 @@ channel = YoutubeChannel(
 queue.publish_due(time.time(), channel, current_hash_of)
 ```
 
-Muốn mở phiên tải lên bằng tay (không qua hàng đợi) thì gọi
-`channel.publish("youtube-main::content-1", {"content_id": "content-1"})`; giá trị trả về
-là `video_id`. Video sẽ hiện trong YouTube Studio với chế độ **Riêng tư**.
+Muốn đăng thì **chỉ chạy qua hàng đợi**: sau khi Giám đốc duyệt, gọi
+`OpsQueue.approve("content-1", "youtube-main", approved_hash, run_at=…)` rồi để
+`publish_due` gọi client. **Không** gọi thẳng `channel.publish(...)`: cách đó bỏ qua kiểm
+tra hash hai lần, khóa chống trùng và trạng thái job của hàng đợi. Video sẽ hiện trong
+YouTube Studio với chế độ **Riêng tư**.
 
 ### Hành vi
 
 - **Hai bước resumable upload**: `POST /upload/youtube/v3/videos?uploadType=resumable`
   với metadata (`snippet.title/description/tags/categoryId`, `status.privacyStatus`,
   `selfDeclaredMadeForKids`), nhận `Location`, rồi `PUT` toàn bộ tệp lên `Location` đó và
-  trả `id`. Tham số `notifySubscribers=false` để video thử không đánh thức người đăng ký.
+  trả `id`. Tham số `notifySubscribers` mặc định `false` (video thử không đánh thức người
+  đăng ký); nơi gọi bật bằng `notify_subscribers=True`.
 - **Chống đăng trùng**: khóa `job_key(content_id, account)` được ghi vào cuối description
   dưới dạng `[ops-key: <khóa>]`. `find_by_key` gọi `search.list` với `forMine=true`, rồi
   `videos.list` để xác minh **đúng dấu khóa** trong description; kết quả tìm mờ không bị
   coi là trùng. Nhờ vậy job `sending` bị tắt máy giữa chừng hoặc job lỗi tạm thời được
   nhận ra là đã đăng thay vì tải lên lần hai.
-- **Phân loại lỗi**: 429, 5xx, 403 với lý do hết hạn mức/tạm thời (`quotaExceeded`,
-  `rateLimitExceeded`, `RESOURCE_EXHAUSTED`, `backendError`, …), `HTTP 308` và lỗi
-  mạng/timeout ⇒ `TransientError` (hàng đợi thử lại có backoff). 400/401/403 sai quyền,
-  thiếu `Location`, thiếu `video id`, phản hồi không phải JSON ⇒ `PermanentError`.
+- **Khóa chống trùng chỉ nhận ký tự an toàn** (chữ, số, `:`, `_`, `-`, `.`) và không
+  được bắt đầu bằng `ops-key:` (trùng tiền tố dấu khóa); khóa khác bị `PermanentError`
+  trước khi gọi mạng.
+- **Phân loại lỗi**: 408, 429, 5xx, 403 với lý do hết hạn mức/tạm thời (`quotaExceeded`,
+  `rateLimitExceeded`, `RESOURCE_EXHAUSTED`, `backendError`, …), `HTTP 308`, `PUT` trả
+  **404/410** (phiên resumable upload đã mất) và lỗi mạng/timeout ⇒ `TransientError`
+  (hàng đợi thử lại có backoff). 400/401/403 sai quyền, thiếu `Location`, thiếu
+  `video id`, phản hồi không phải JSON ⇒ `PermanentError`. Ngoại lệ lạ từ `load_video`
+  hoặc từ việc đọc tệp cũng thành `PermanentError` chỉ nêu **tên kiểu** (không nêu nội
+  dung, không kèm ngoại lệ gốc) để thông điệp lỗi không mang token.
+- **401 và hạn token**: access token OAuth của Google sống khoảng **1 giờ**. Client không
+  tự làm mới; nơi gọi phải làm mới token rồi **tạo lại** `YoutubeChannel` với token mới
+  (client giữ token lúc khởi tạo). 401 vẫn là `PermanentError` nên job chuyển `failed`;
+  muốn đăng lại phải **duyệt lại** bằng `OpsQueue.approve`, không sửa trạng thái tay.
 - **Payload** từ hàng đợi chỉ có `content_id`, `account`, `approved_hash`; client tự gọi
   `load_video(content_id)` để lấy `Video` (tệp + tiêu đề + mô tả + tag). Chỉ Publisher
   (code) gọi client này, và chỉ sau khi Giám đốc duyệt.
@@ -318,9 +337,18 @@ là `video_id`. Video sẽ hiện trong YouTube Studio với chế độ **Riên
   đăng), nên ngay sau khi tải lên thành công mà job chưa kịp ghi `sent` thì lần thử lại
   vẫn có thể đăng lặp. Chưa có chỉ mục cục bộ để bịt khe này. Mỗi lần tra tốn **100 đơn vị
   hạn mức** cho `search.list` (cộng 1 cho `videos.list`), nên chỉ tra khi cần chống trùng.
+- **Giới hạn của tìm kiếm chống trùng**: `search.list` **token hóa** từ khóa (client gửi
+  phần sau `::` của khóa, YouTube tách từ và có thể khớp một phần) và chỉ trả **top-N**
+  kết quả mới nhất — N là `search_max_results`, mặc định 10, tối đa 50. Client chỉ xác
+  minh dấu khóa trong N kết quả đó, nên bài đã đăng nằm ngoài top-N sẽ **không được tìm
+  thấy** và có thể bị đăng lặp; tăng N làm tăng hạn mức phải trả. Xác minh dấu khóa chỉ
+  chống **dương tính giả** (kết quả tìm mờ), không bù được **âm tính giả** này.
+- Tổng độ dài tag được tính **cả dấu phẩy nối** (`len(",".join(tags))`), đúng như giới hạn
+  500 ký tự của YouTube; tag bị cắt khoảng trắng và tag rỗng bị bỏ.
+- Access token được **cắt khoảng trắng đầu/cuối** khi lưu; nơi gọi vẫn phải truyền token
+  sạch và làm mới sau khoảng 1 giờ (xem mục Hành vi ở trên).
 - Chưa hỗ trợ **thumbnail, phụ đề, playlist, `containsSyntheticMedia`** (nhãn AI, mục 6.3
   thiết kế) và chưa đăng Shorts riêng — mọi video đi qua cùng một luồng `videos.insert`.
-- Token do nơi gọi làm mới; client không tự refresh và không kiểm tra hạn token.
 
 ## Vận hành service Ops
 

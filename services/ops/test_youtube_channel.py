@@ -7,8 +7,10 @@ import json
 import pathlib
 import sys
 import tempfile
+import traceback
 import unittest
 import urllib.error
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -17,6 +19,7 @@ from youtube_channel import (  # noqa: E402
     KEY_MARKER_CLOSE,
     MAX_DESCRIPTION_LENGTH,
     MAX_TAG_LENGTH,
+    MAX_TAGS_TOTAL_LENGTH,
     Video,
     YoutubeChannel,
     key_marker,
@@ -87,6 +90,11 @@ def api_error(status, message, reason, *, google_status=None):
     if google_status is not None:
         error["status"] = google_status
     return {"error": error}
+
+
+def traceback_text(exc):
+    """Toàn bộ traceback (kể cả ngoại lệ bị nối) dưới dạng chuỗi."""
+    return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
 
 
 class YoutubeChannelTestCase(unittest.TestCase):
@@ -195,6 +203,32 @@ class PublishTest(YoutubeChannelTestCase):
             metadata["snippet"]["description"], key_marker("youtube-main::content-1")
         )
 
+    def test_notify_subscribers_is_off_by_default(self):
+        api = FakeApi()
+
+        self.channel(api).publish("k", {"content_id": "c"})
+
+        self.assertIn("notifySubscribers=false", api.calls[0]["url"])
+
+    def test_notify_subscribers_can_be_enabled(self):
+        api = FakeApi()
+        channel = self.channel(api, notify_subscribers=True)
+
+        channel.publish("k", {"content_id": "c"})
+
+        self.assertIn("notifySubscribers=true", api.calls[0]["url"])
+
+    def test_token_surrounding_whitespace_is_stripped(self):
+        api = FakeApi()
+        channel = YoutubeChannel(
+            "  " + TOKEN + "\n", lambda content_id: self.video(), transport=api
+        )
+
+        channel.publish("k", {"content_id": "c"})
+
+        self.assertEqual(api.calls[0]["headers"]["Authorization"], "Bearer " + TOKEN)
+        self.assertNotIn(TOKEN, repr(channel))
+
 
 class ContentValidationTest(YoutubeChannelTestCase):
     def assert_blocked_before_network(self, channel, payload=None):
@@ -276,6 +310,28 @@ class ContentValidationTest(YoutubeChannelTestCase):
         self.assert_blocked_before_network(self.channel(api, video=self.video(tags=tags)))
         self.assertEqual(api.calls, [])
 
+    def test_total_tag_length_counts_the_joining_commas(self):
+        # Tổng độ dài từng tag dưới giới hạn, nhưng cộng dấu phẩy nối thì vượt.
+        tags = tuple("x" * 83 for _ in range(5)) + ("x" * 81,)
+        self.assertLess(sum(len(tag) for tag in tags), MAX_TAGS_TOTAL_LENGTH)
+        self.assertGreater(len(",".join(tags)), MAX_TAGS_TOTAL_LENGTH)
+
+        api = FakeApi()
+        self.assert_blocked_before_network(self.channel(api, video=self.video(tags=tags)))
+        self.assertEqual(api.calls, [])
+
+    def test_total_tag_length_exactly_at_limit_is_allowed(self):
+        tags = tuple("x" * 83 for _ in range(5)) + ("x" * 80,)
+        self.assertEqual(len(",".join(tags)), MAX_TAGS_TOTAL_LENGTH)
+
+        api = FakeApi()
+        channel = self.channel(api, video=self.video(tags=tags))
+
+        channel.publish("k", {"content_id": "c"})
+
+        metadata = json.loads(api.calls[0]["body"].decode("utf-8"))
+        self.assertEqual(len(",".join(metadata["snippet"]["tags"])), MAX_TAGS_TOTAL_LENGTH)
+
     def test_blank_tags_are_dropped(self):
         api = FakeApi()
         channel = self.channel(api, video=self.video(tags=("  ", "giu-lai")))
@@ -284,6 +340,82 @@ class ContentValidationTest(YoutubeChannelTestCase):
 
         metadata = json.loads(api.calls[0]["body"].decode("utf-8"))
         self.assertEqual(metadata["snippet"]["tags"], ["giu-lai"])
+
+
+class LoadFailureTest(YoutubeChannelTestCase):
+    """Ngoại lệ lạ từ load_video / đọc tệp: lỗi hẳn, chỉ nêu tên kiểu."""
+
+    def test_unexpected_load_video_error_is_permanent_and_hides_detail(self):
+        def load_video(content_id):
+            raise RuntimeError("bi mat " + TOKEN)
+
+        api = FakeApi()
+        channel = YoutubeChannel(TOKEN, load_video, transport=api)
+
+        with self.assertRaises(PermanentError) as ctx:
+            channel.publish("k", {"content_id": "c"})
+
+        message = str(ctx.exception)
+        self.assertIn("RuntimeError", message)
+        self.assertNotIn("bi mat", message)
+        self.assertNotIn(TOKEN, message)
+        self.assertNotIn(TOKEN, traceback_text(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertEqual(api.calls, [])
+
+    def test_queue_transient_error_from_loader_is_sanitised(self):
+        def load_video(content_id):
+            raise TransientError("mang loi " + TOKEN)
+
+        channel = YoutubeChannel(TOKEN, load_video, transport=FakeApi())
+
+        with self.assertRaises(TransientError) as ctx:
+            channel.publish("k", {"content_id": "c"})
+
+        self.assertIn("mang loi", str(ctx.exception))
+        self.assertNotIn(TOKEN, str(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_queue_permanent_error_from_loader_keeps_type(self):
+        def load_video(content_id):
+            raise PermanentError("nội dung chưa duyệt")
+
+        channel = YoutubeChannel(TOKEN, load_video, transport=FakeApi())
+
+        with self.assertRaises(PermanentError) as ctx:
+            channel.publish("k", {"content_id": "c"})
+
+        self.assertIn("nội dung chưa duyệt", str(ctx.exception))
+
+    def test_unexpected_file_read_error_is_permanent_and_hides_detail(self):
+        channel = self.channel(FakeApi())
+
+        with mock.patch("builtins.open", side_effect=RuntimeError("doc loi " + TOKEN)):
+            with self.assertRaises(PermanentError) as ctx:
+                channel.publish("k", {"content_id": "c"})
+
+        self.assertIn("RuntimeError", str(ctx.exception))
+        self.assertNotIn("doc loi", str(ctx.exception))
+        self.assertNotIn(TOKEN, traceback_text(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertIsNone(ctx.exception.__context__)
+
+    def test_load_video_failure_fails_the_job_instead_of_crashing(self):
+        def load_video(content_id):
+            raise ValueError("noi dung hong " + TOKEN)
+
+        queue = OpsQueue(":memory:", backoff_base_seconds=0)
+        queue.approve("content-1", "youtube-main", "hash-1", run_at=0)
+        api = FakeApi()
+        channel = YoutubeChannel(TOKEN, load_video, transport=api)
+
+        jobs = queue.publish_due(1_000.0, channel, lambda content_id: "hash-1")
+
+        self.assertEqual(jobs[0].state, State.FAILED)
+        self.assertIn("ValueError", jobs[0].last_error or "")
+        self.assertNotIn(TOKEN, jobs[0].last_error or "")
+        self.assertEqual(api.calls, [])
 
 
 class TransientErrorTest(YoutubeChannelTestCase):
@@ -336,6 +468,27 @@ class TransientErrorTest(YoutubeChannelTestCase):
 
         with self.assertRaises(TransientError):
             self.channel(api).publish("k", {"content_id": "c"})
+
+    def test_request_timeout_408_is_transient(self):
+        api = FakeApi(error_handler(408, api_error(408, "Request Timeout", "timeout")))
+
+        with self.assertRaises(TransientError):
+            self.channel(api).publish("k", {"content_id": "c"})
+
+    def test_lost_upload_session_404_and_410_are_transient(self):
+        for status in (404, 410):
+            with self.subTest(status=status):
+                def handler(method, url, headers, body, status=status):
+                    if method == "POST":
+                        return 200, {"Location": UPLOAD_LOCATION}, b""
+                    return status, {}, b""
+
+                api = FakeApi(handler)
+
+                with self.assertRaises(TransientError):
+                    self.channel(api).publish("k", {"content_id": "c"})
+
+                self.assertEqual(len(api.calls), 2)
 
     def test_network_error_is_transient(self):
         def handler(method, url, headers, body):
@@ -449,6 +602,50 @@ class FindByKeyTest(YoutubeChannelTestCase):
 
         self.assertIsNone(self.channel(api).find_by_key("youtube-main::content-1"))
 
+    def test_many_search_hits_without_marker_return_none(self):
+        api = self.search_and_detail(
+            search_items=[
+                {"id": {"videoId": "vid-a"}},
+                {"id": {"videoId": "vid-b"}},
+                {"id": {"videoId": "vid-c"}},
+            ],
+            detail_items=[
+                {"id": "vid-a", "snippet": {"description": "bài khác một"}},
+                {"id": "vid-b", "snippet": {"description": "bài khác hai"}},
+                {"id": "vid-c", "snippet": {"description": "bài khác ba"}},
+            ],
+        )
+
+        self.assertIsNone(self.channel(api).find_by_key("youtube-main::content-1"))
+
+        # Chỉ top-N kết quả tìm kiếm được xét, nhưng phải xét hết cả N kết quả đó.
+        detail_url = api.calls[1]["url"]
+        for video_id in ("vid-a", "vid-b", "vid-c"):
+            self.assertIn(video_id, detail_url)
+
+    def test_marker_on_a_later_search_hit_is_found(self):
+        key = "youtube-main::content-1"
+        api = self.search_and_detail(
+            search_items=[
+                {"id": {"videoId": "vid-a"}},
+                {"id": {"videoId": "vid-b"}},
+                {"id": {"videoId": "vid-c"}},
+            ],
+            detail_items=[
+                {"id": "vid-a", "snippet": {"description": "bài khác một"}},
+                {"id": "vid-b", "snippet": {"description": "bài khác hai"}},
+                {"id": "vid-c", "snippet": {"description": "đã đăng\n\n" + key_marker(key)}},
+            ],
+        )
+
+        self.assertEqual(self.channel(api).find_by_key(key), "vid-c")
+
+    def test_missing_video_404_during_lookup_stays_permanent(self):
+        api = FakeApi(error_handler(404, api_error(404, "Video not found", "videoNotFound")))
+
+        with self.assertRaises(PermanentError):
+            self.channel(api).find_by_key("youtube-main::content-1")
+
     def test_returns_none_without_search_results(self):
         api = FakeApi(
             lambda method, url, headers, body: (200, {}, json.dumps({"items": []}).encode("utf-8"))
@@ -472,6 +669,50 @@ class FindByKeyTest(YoutubeChannelTestCase):
             with self.subTest(key=key):
                 with self.assertRaises(PermanentError):
                     channel.find_by_key(key)
+
+    def test_rejects_key_with_unsafe_characters(self):
+        channel = self.channel(FakeApi())
+        unsafe = (
+            "has space",
+            "open[bracket",
+            "slash/key",
+            "hash#tag",
+            "percent%20",
+            " padded ",
+            "tab\tkey",
+        )
+        for key in unsafe:
+            with self.subTest(key=key):
+                with self.assertRaises(PermanentError):
+                    channel.find_by_key(key)
+
+    def test_rejects_key_with_marker_prefix(self):
+        channel = self.channel(FakeApi())
+        for key in ("ops-key:content-1", "OPS-KEY:content-1"):
+            with self.subTest(key=key):
+                with self.assertRaises(PermanentError):
+                    channel.find_by_key(key)
+
+    def test_accepts_key_with_safe_characters(self):
+        key = "youtube-main_1::content.alpha-2"
+        api = self.search_and_detail(
+            search_items=[{"id": {"videoId": "vid-old"}}],
+            detail_items=[
+                {"id": "vid-old", "snippet": {"description": key_marker(key)}}
+            ],
+        )
+
+        self.assertEqual(self.channel(api).find_by_key(key), "vid-old")
+
+    def test_unsafe_key_fails_the_job_before_any_network_call(self):
+        queue = OpsQueue(":memory:", backoff_base_seconds=0)
+        queue.approve("content 1", "youtube-main", "hash-1", run_at=0)
+        api = FakeApi()
+
+        jobs = queue.publish_due(1_000.0, self.channel(api), lambda content_id: "hash-1")
+
+        self.assertEqual(jobs[0].state, State.FAILED)
+        self.assertEqual(api.calls, [])
 
     def test_unwritable_key_fails_the_job_instead_of_crashing(self):
         queue = OpsQueue(":memory:", backoff_base_seconds=0)
@@ -504,6 +745,21 @@ class SecretHygieneTest(YoutubeChannelTestCase):
             channel.publish("k", {"content_id": "c"})
 
         self.assertNotIn(TOKEN, str(ctx.exception))
+
+    def test_network_error_traceback_has_no_token_and_no_cause(self):
+        def handler(method, url, headers, body):
+            raise urllib.error.URLError("boom " + TOKEN)
+
+        channel = self.channel(FakeApi(handler))
+
+        with self.assertRaises(TransientError) as ctx:
+            channel.publish("k", {"content_id": "c"})
+
+        exc = ctx.exception
+        self.assertNotIn(TOKEN, traceback_text(exc))
+        self.assertIsNone(exc.__cause__)
+        # Không nối ngoại lệ gốc, nên token trong thông điệp gốc không đi theo.
+        self.assertIsNone(exc.__context__)
 
     def test_api_message_cannot_leak_token(self):
         api = FakeApi(error_handler(400, api_error(400, "bad " + TOKEN, "invalidVideo")))

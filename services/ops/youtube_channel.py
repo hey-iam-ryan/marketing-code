@@ -2,8 +2,10 @@
 
 Chỉ dùng thư viện chuẩn. Mô-đun này **không** đọc tệp key hay biến môi trường: nơi gọi
 truyền access token OAuth vào (refresh token đọc ngoài repo, quyền 600); việc làm mới
-token cũng do nơi gọi. Token không được giữ trong ``repr``/``str`` và bị thay bằng
-``<oauth-token>`` trong mọi thông điệp lỗi để không lộ ra log.
+token cũng do nơi gọi. Token được cắt khoảng trắng đầu/cuối khi lưu, không được giữ trong
+``repr``/``str`` và bị thay bằng ``<oauth-token>`` trong mọi thông điệp lỗi để không lộ ra
+log. Ngoại lệ lạ từ ``load_video`` hoặc từ việc đọc tệp được đổi thành ``PermanentError``
+chỉ nêu tên kiểu; lỗi mạng không nối ngoại lệ gốc vào ``__cause__``/``__context__``.
 
 Luồng đăng: khởi tạo phiên **resumable upload** (``videos.insert`` với
 ``uploadType=resumable``, nhận ``Location``) rồi ``PUT`` toàn bộ tệp lên ``Location`` đó.
@@ -58,6 +60,16 @@ _ALLOWED_PRIVACY = (PRIVACY_PRIVATE, PRIVACY_UNLISTED, PRIVACY_PUBLIC)
 
 KEY_MARKER_OPEN = "[ops-key: "
 KEY_MARKER_CLOSE = "]"
+
+# Khóa chống trùng đi vào description rồi được tra lại từ kết quả tìm kiếm, nên chỉ
+# cho phép ký tự an toàn; ký tự lạ (khoảng trắng, ngoặc, xuống dòng) bị từ chối.
+_SAFE_KEY_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789:_.-"
+)
+# Khóa bắt đầu bằng tiền tố của dấu khóa sẽ tạo dấu khóa nhập nhằng khi tra lại.
+_KEY_MARKER_PREFIX = "ops-key:"
 
 # Lý do 403 được coi là tạm thời: hết hạn mức hoặc lỗi phía Google, thử lại có ý nghĩa.
 _TRANSIENT_HTTP_REASONS = frozenset(
@@ -136,6 +148,7 @@ class YoutubeChannel:
         category_id: str = DEFAULT_CATEGORY_ID,
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
         search_max_results: int = DEFAULT_SEARCH_MAX_RESULTS,
+        notify_subscribers: bool = False,
     ) -> None:
         if not isinstance(access_token, str) or not access_token.strip():
             raise ValueError("access_token không được rỗng")
@@ -159,7 +172,7 @@ class YoutubeChannel:
         if not isinstance(category_id, str) or not category_id.strip():
             raise ValueError("category_id không được rỗng")
 
-        self._token = access_token
+        self._token = access_token.strip()
         self._load_video = load_video
         self._api_base = api_base.rstrip("/")
         self._timeout = float(timeout_seconds)
@@ -168,6 +181,7 @@ class YoutubeChannel:
         self._category_id = category_id
         self._max_upload_bytes = int(max_upload_bytes)
         self._search_max_results = int(search_max_results)
+        self._notify_subscribers = bool(notify_subscribers)
 
     def __repr__(self) -> str:
         return (
@@ -227,13 +241,38 @@ class YoutubeChannel:
         if not isinstance(content_id, str) or not content_id.strip():
             raise PermanentError("payload thiếu content_id")
 
-        video = self._load_video(content_id)
+        video = self._load_video_safely(content_id)
         if not isinstance(video, Video):
             raise PermanentError(f"nội dung {content_id} không phải Video")
         metadata, mime_type, body = self._prepare(content_id, key, video)
 
         location = self._start_session(metadata, mime_type, len(body))
         return self._upload(location, body, mime_type)
+
+    def _load_video_safely(self, content_id: str) -> object:
+        """Gọi ``load_video`` và biến mọi ngoại lệ lạ thành lỗi hẳn.
+
+        Thông điệp chỉ nêu **tên kiểu** ngoại lệ (không nêu nội dung): lỗi của hàm
+        đọc nội dung không được làm sập ``publish_due`` và không được mang token ra log.
+        Ngoại lệ đã là ``TransientError``/``PermanentError`` của hàng đợi thì giữ nguyên
+        loại, chỉ làm sạch thông điệp.
+        """
+        error: Exception
+        try:
+            return self._load_video(content_id)
+        except TransientError as exc:
+            error = TransientError(self._safe(str(exc)))
+        except PermanentError as exc:
+            error = PermanentError(self._safe(str(exc)))
+        except Exception as exc:
+            error = PermanentError(
+                self._safe(
+                    f"không đọc được nội dung {content_id} ({type(exc).__name__})"
+                )
+            )
+        # Ném ngoài khối except: ngoại lệ gốc không đi theo __context__, nên token
+        # trong thông điệp gốc không xuất hiện trong traceback.
+        raise error from None
 
     def _prepare(
         self, content_id: str, key: str, video: Video
@@ -282,13 +321,16 @@ class YoutubeChannel:
     def _read_file(self, content_id: str, file_path: object) -> bytes:
         if not isinstance(file_path, str) or not file_path.strip():
             raise PermanentError(f"video {content_id} thiếu đường dẫn tệp")
+        failure = ""
         try:
             with open(file_path, "rb") as handle:
                 body = handle.read(self._max_upload_bytes + 1)
-        except OSError as exc:
-            raise PermanentError(
-                f"không đọc được tệp video của {content_id} ({type(exc).__name__})"
-            ) from exc
+        except Exception as exc:
+            # Chỉ tên kiểu: thông điệp của ngoại lệ gốc có thể chứa đường dẫn/token.
+            failure = f"không đọc được tệp video của {content_id} ({type(exc).__name__})"
+        if failure:
+            # Ném ngoài khối except để không nối ngoại lệ gốc vào traceback.
+            raise PermanentError(failure) from None
         if not body:
             raise PermanentError(f"tệp video của {content_id} rỗng")
         if len(body) > self._max_upload_bytes:
@@ -307,7 +349,7 @@ class YoutubeChannel:
                 "uploadType": "resumable",
                 "part": "snippet,status",
                 # Video thử riêng tư không nên đánh thức người đăng ký.
-                "notifySubscribers": "false",
+                "notifySubscribers": "true" if self._notify_subscribers else "false",
             }
         )
         headers = {
@@ -345,6 +387,13 @@ class YoutubeChannel:
             raise TransientError(
                 self._safe("tải video lên: chưa hoàn tất (HTTP 308), sẽ thử lại")
             )
+        if status in (404, 410):
+            # Phiên resumable upload đã mất/hết hạn; lần thử lại mở phiên mới.
+            raise TransientError(
+                self._safe(
+                    f"tải video lên: phiên tải lên không còn (HTTP {status}), sẽ thử lại"
+                )
+            )
         data = self._check("tải video lên", status, response_headers, raw)
         video_id = data.get("id")
         if not isinstance(video_id, str) or not video_id.strip():
@@ -370,6 +419,7 @@ class YoutubeChannel:
         absolute: bool = False,
     ) -> tuple[int, Mapping[str, str], bytes]:
         url = url_or_path if absolute else f"{self._api_base}{url_or_path}"
+        message = ""
         try:
             return self._transport(method, url, headers, body, self._timeout)
         except (
@@ -379,9 +429,11 @@ class YoutubeChannel:
             ConnectionError,
             OSError,
         ) as exc:
-            raise TransientError(
-                self._safe(f"{stage}: lỗi mạng ({type(exc).__name__})")
-            ) from exc
+            # Chỉ tên kiểu: thông điệp của ngoại lệ mạng có thể chứa URL/token.
+            message = self._safe(f"{stage}: lỗi mạng ({type(exc).__name__})")
+        # Ném ngoài khối except để không nối ngoại lệ gốc vào __context__/__cause__:
+        # token trong thông điệp gốc không đi theo traceback.
+        raise TransientError(message) from None
 
     def _check(
         self,
@@ -408,6 +460,9 @@ class YoutubeChannel:
                 )
             return data
 
+        if status == 408:
+            # Yêu cầu bị hết thời gian phía Google: thử lại có ý nghĩa.
+            raise TransientError(self._safe(f"{stage}: HTTP 408, thử lại sau{detail}"))
         if status == 429:
             raise TransientError(self._safe(f"{stage}: HTTP 429, thử lại sau{detail}"))
         if status >= 500:
@@ -422,9 +477,16 @@ class YoutubeChannel:
         """Khóa do hàng đợi truyền vào: khóa hỏng là lỗi của một job, không phải của tiến trình."""
         if not isinstance(key, str) or not key.strip():
             raise PermanentError("khóa chống trùng rỗng")
-        if KEY_MARKER_CLOSE in key or "\n" in key or "\r" in key:
+        if key != key.strip():
+            raise PermanentError("khóa chống trùng có khoảng trắng ở đầu/cuối")
+        if any(char not in _SAFE_KEY_CHARS for char in key):
             raise PermanentError(
-                "khóa chống trùng chứa ký tự không ghi được vào mô tả"
+                "khóa chống trùng chứa ký tự không an toàn"
+                " (chỉ cho phép chữ, số, :, _, -, .)"
+            )
+        if key.lower().startswith(_KEY_MARKER_PREFIX):
+            raise PermanentError(
+                f"khóa chống trùng trùng tiền tố dấu khóa '{_KEY_MARKER_PREFIX}'"
             )
 
     def _safe(self, message: str) -> str:
@@ -464,7 +526,8 @@ def _clean_tags(content_id: str, tags: object) -> tuple[str, ...]:
                 f" vượt giới hạn YouTube {MAX_TAG_LENGTH}"
             )
         cleaned.append(value)
-    total = sum(len(tag) for tag in cleaned)
+    # YouTube tính tổng độ dài cả dấu phẩy nối giữa các tag.
+    total = len(",".join(cleaned))
     if total > MAX_TAGS_TOTAL_LENGTH:
         raise PermanentError(
             f"tổng độ dài tag của video {content_id} là {total} ký tự,"
