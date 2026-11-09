@@ -7,7 +7,7 @@ nền tảng, phục hồi khi tắt máy giữa chừng, backoff tối đa 5 l�
 Chỉ dùng thư viện chuẩn (`sqlite3`, `dataclasses`, `enum`, `threading`, `time`).
 Lõi không có mạng, không đọc biến môi trường, không có bí mật, không gọi LLM.
 Client nền tảng thật (YouTube, Facebook, Telegram, X) thuộc T014–T016; T016 đã có
-Telegram Channel và bộ dựng link X Web Intent bên dưới.
+Telegram Channel và bộ dựng link X Web Intent, T015 có client Facebook Page bên dưới.
 
 ## Chạy test
 
@@ -221,6 +221,94 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
 - X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
   thật vượt giới hạn.
 
+## Facebook Page (`facebook_page.py`)
+
+Phần đăng bài của T015. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
+trường, không gọi mạng khi test. Page access token và `page_id` do nơi gọi truyền vào
+(Phase 3 lấy từ `ops.env` ngoài repo, quyền 600); Meta App ở chế độ Development với Page
+thử nghiệm là đủ. Token chỉ đi trong header `Authorization: Bearer …`, không nằm trong
+URL hay body, không xuất hiện trong `repr`, `str` hay thông điệp lỗi: mọi chỗ bị thay
+bằng `<page-token>`. Chỉ đăng **chữ** ở v1.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+41 test của T015 phủ: đăng đúng nội dung đã duyệt qua `POST /{page-id}/feed`, token chỉ
+nằm trong header, giữ nguyên Unicode, đọc nội dung theo `content_id`, chặn payload thiếu
+`content_id`/nội dung rỗng/quá dài trước khi gọi mạng, phân loại mã lỗi Graph (4/32/1/2/
+17/341/613/80000–80006 ⇒ lỗi tạm thời; 190/200/100 và mã lạ ⇒ lỗi hẳn), HTTP 429/5xx/lỗi
+mạng ⇒ lỗi tạm thời, phản hồi thiếu `id` ⇒ lỗi hẳn, không lộ token trong lỗi của cả
+`publish` và `find_by_key`, `find_by_key` dùng `lookup` hoặc đọc feed và so đúng chữ,
+và chạy trọn một job (kể cả nhánh trùng khóa sau lỗi tạm thời) qua `OpsQueue`.
+
+### Dùng thử
+
+```python
+import time
+from ops_queue import OpsQueue
+from facebook_page import FacebookPage
+
+queue = OpsQueue("ops.db")
+queue.approve("content-1", "facebook-main", approved_hash, run_at=time.time())
+
+page = FacebookPage(
+    page_token=ops_env["FB_PAGE_TOKEN"],
+    page_id=ops_env["FB_PAGE_ID"],
+    load_text=lambda content_id: store.read(content_id)["text"],
+)
+queue.publish_due(time.time(), page, store.current_hash)
+```
+
+### Hành vi
+
+- Gọi `POST /{page-id}/feed` với JSON `{"message": <chữ đã duyệt>}`; `id` trả về
+  (`{page-id}_{post-id}`) được lưu làm `remote_id`. Tối đa 63 206 ký tự, không tự cắt.
+- **Phân loại lỗi**: đọc `error.code` của Graph API trước, vì Meta có thể trả HTTP 400
+  cho lỗi tạm thời. Mã `1`, `2` (sự cố tạm), `4`, `17`, `32`, `341`, `613` và
+  `80000`–`80006` (giới hạn tần suất) ⇒ `TransientError`; các mã còn lại (`190` token
+  hết hạn/sai, `200` thiếu quyền, `100` tham số/nội dung bị từ chối, `368` bị chặn) ⇒
+  `PermanentError`. Không có `error.code` thì 429/5xx/lỗi mạng ⇒ tạm thời, 4xx còn lại ⇒
+  hẳn. Chỉ `error.message` (đã che token, cắt 300 ký tự) được đưa vào thông điệp, không
+  in nguyên body.
+- **Chống trùng**: Graph API không có khóa idempotency cho `/feed`. `find_by_key` dùng
+  `lookup` nếu nơi gọi truyền vào; nếu không, đọc 25 bài gần nhất của Page
+  (`fields=id,message`) và trả `id` của bài có **chữ giống hệt**. Khóa `job_key`
+  (`account::content_id`) được tách để biết `content_id` cần đọc nội dung.
+- Phiên bản Graph API mặc định `v24.0`; truyền `api_version` khi Meta ngừng phiên bản đó.
+
+### Chạy thử trên Page thử nghiệm
+
+1. Trong Meta for Developers, tạo **App ở chế độ Development**, gắn Page thử nghiệm và
+   cấp quyền `pages_manage_posts` (thêm `pages_read_engagement` nếu muốn `find_by_key`
+   đọc feed). Lấy **Page access token** trong Graph API Explorer.
+2. Lưu token **ngoài repo**, ví dụ `infra/ops.env` với `chmod 600` chứa `FB_PAGE_ID` và
+   `FB_PAGE_TOKEN`; không commit, không dán vào Issue/chat/log.
+3. Chạy một job thật bằng đoạn mã ở mục "Dùng thử" trong tiến trình của bạn, với
+   `load_text`/`current_hash_of` trỏ vào kho nội dung thật. **Không** chạy qua
+   `runner.py`: vòng lặp hiện chưa cấu hình nền tảng (xem giới hạn của service Ops).
+   Mỗi lần chạy chỉ đăng khi hash khớp hash đã duyệt.
+4. Kiểm tra bài trên Page thử nghiệm, rồi xóa bài thử sau khi xác minh. Lần chạy thử này
+   vẫn cần một lượt duyệt của Giám đốc; AI không tự đăng.
+
+### Giới hạn còn lại
+
+- **Chưa đăng thử lên Page thật trong repo này** và chưa gọi Graph API thật: cần Page
+  thử nghiệm + token + một lượt duyệt của Giám đốc (tiêu chí T015 còn mở).
+- Graph API **không có khóa idempotency**. Cách so đúng chuỗi chữ có hai điểm yếu: hai
+  gói nội dung khác nhau mà chữ giống nhau sẽ bị coi là một, và bài cũ hơn cửa sổ 25 bài
+  (hoặc khác chữ do Page tự sửa) không thấy. Muốn chắc chắn, truyền `lookup` đọc từ chỉ
+  mục của nơi gọi (ví dụ chính các job đã `sent` trong `ops.db`).
+- Đọc feed cần `pages_read_engagement`. Thiếu quyền đó, `find_by_key` ném
+  `PermanentError`; hàng đợi đánh job đang phục hồi là `failed` thay vì đăng lặp — an
+  toàn nhưng phải xử lý tay.
+- Chỉ **một bài chữ**; media, album, link preview tùy biến và bài dài hơn 63 206 ký tự
+  chưa hỗ trợ. Bài có URL vẫn được Graph API tự tạo preview.
+- Token Page hết hạn hoặc sai quyền là lỗi hẳn: job `failed`, giữ gói, báo Giám đốc;
+  lớp này không tự gia hạn token. Token lấy nhanh trong Graph API Explorer thường ngắn
+  hạn, nên đổi sang token dài hạn (ngoài repo) trước khi chạy thật.
 
 ## Vận hành service Ops
 
