@@ -7,7 +7,8 @@ nền tảng, phục hồi khi tắt máy giữa chừng, backoff tối đa 5 l�
 Chỉ dùng thư viện chuẩn (`sqlite3`, `dataclasses`, `enum`, `threading`, `time`).
 Lõi không có mạng, không đọc biến môi trường, không có bí mật, không gọi LLM.
 Client nền tảng thật (YouTube, Facebook, Telegram, X) thuộc T014–T016; T016 đã có
-Telegram Channel và bộ dựng link X Web Intent, T014 đã có client YouTube ở dưới.
+Telegram Channel và bộ dựng link X Web Intent, T014 có client YouTube và T015 có client
+Facebook Page ở dưới.
 
 ## Chạy test
 
@@ -65,7 +66,10 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
 - **Không đăng trùng sau khi tắt máy**: job `sending` khi chạy lại được hỏi
   `find_by_key` trước; đã có `remote_id` thì chỉ đánh dấu `sent`. Job từng lỗi tạm
   thời cũng được hỏi khóa trước khi thử lại (phòng trường hợp nền tảng đã nhận bài
-  nhưng phản hồi bị mất).
+  nhưng phản hồi bị mất). Nếu `find_by_key` ném `TransientError` (chưa xác minh được),
+  job giữ nguyên `queued` và lần chạy sau hỏi lại — với client Facebook, mỗi chu kỳ như
+  vậy là một lần gọi feed, nên đặt `interval`/`lookup` phù hợp rate limit (xem mục
+  Facebook Page).
 - **Backoff**: lỗi tạm thời tăng `attempts`, hẹn `now + base × factor^(attempts-1)`
   (mặc định 30s × 2ⁿ); sau `max_retries` (mặc định 5) lần thử lại, tức tối đa 6 lần gọi, thì `failed`. Lỗi hẳn thì
   `failed` ngay, giữ nguyên job/gói.
@@ -221,6 +225,125 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
 - X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
   thật vượt giới hạn.
 
+## Facebook Page (`facebook_page.py`)
+
+Phần đăng bài của T015. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
+trường, không gọi mạng khi test. Page access token và `page_id` do nơi gọi truyền vào
+(Phase 3 lấy từ `ops.env` ngoài repo, quyền 600); Meta App ở chế độ Development với Page
+thử nghiệm là đủ. Token chỉ đi trong header `Authorization: Bearer …`, không nằm trong
+URL hay body, không xuất hiện trong `repr`, `str` hay thông điệp lỗi: mọi chỗ bị thay
+bằng `<page-token>`. Chỉ đăng **chữ** ở v1.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+54 test của T015 phủ: đăng đúng nội dung đã duyệt qua `POST /{page-id}/feed`, token chỉ
+nằm trong header, giữ nguyên Unicode, đọc nội dung theo `content_id`, chặn payload thiếu
+`content_id`/nội dung rỗng/quá dài trước khi gọi mạng, phân loại mã lỗi Graph (4/32/1/2/
+17/341/613/80000–80006 ⇒ lỗi tạm thời; 190/200/100 và mã lạ ⇒ lỗi hẳn), HTTP 429/5xx (luôn
+tạm thời, kể cả khi body có mã Graph như `190`) và lỗi mạng ⇒ lỗi tạm thời, phản hồi 2xx
+thiếu/hỏng `id` ⇒ lỗi tạm thời và lượt sau chỉ tra `find_by_key`, feed sai hình dạng ⇒ lỗi
+tạm thời (hàng đợi giữ job `queued`), lỗi đọc nội dung lạ ⇒ lỗi hẳn chỉ nêu tên kiểu,
+`api_base` bắt buộc https (http chỉ cho localhost/`127.0.0.1` với transport giả), không lộ
+token (kể cả tiền tố token khi thông điệp bị cắt 300 ký tự, và traceback/`__cause__` của
+lỗi mạng), `find_by_key` dùng `lookup` hoặc đọc feed và so đúng chữ, và chạy trọn một job
+(kể cả nhánh trùng khóa sau lỗi tạm thời) qua `OpsQueue`.
+
+### Dùng thử
+
+```python
+import time
+from ops_queue import OpsQueue
+from facebook_page import FacebookPage
+
+queue = OpsQueue("ops.db")
+queue.approve("content-1", "facebook-main", approved_hash, run_at=time.time())
+
+page = FacebookPage(
+    page_token=ops_env["FB_PAGE_TOKEN"],
+    page_id=ops_env["FB_PAGE_ID"],
+    load_text=lambda content_id: store.read(content_id)["text"],
+)
+queue.publish_due(time.time(), page, store.current_hash)
+```
+
+### Hành vi
+
+- Gọi `POST /{page-id}/feed` với JSON `{"message": <chữ đã duyệt>}`; `id` trả về
+  (`{page-id}_{post-id}`) được lưu làm `remote_id`. Tối đa 63 206 ký tự, không tự cắt.
+- **Phân loại lỗi**: mọi HTTP 5xx ⇒ `TransientError`, **bất kể** mã Graph trong body (lỗi
+  hạ tầng/proxy không chứng minh Meta đã từ chối bài). Với HTTP không phải 5xx, đọc
+  `error.code` của Graph API trước, vì Meta có thể trả HTTP 400 cho lỗi tạm thời. Mã `1`,
+  `2` (sự cố tạm), `4`, `17`, `32`, `341`, `613` và `80000`–`80006` (giới hạn tần suất) ⇒
+  `TransientError`; các mã còn lại (`190` token hết hạn/sai, `200` thiếu quyền, `100`
+  tham số/nội dung bị từ chối, `368` bị chặn) ⇒ `PermanentError`. Không có `error.code`
+  thì 429/5xx/lỗi mạng ⇒ tạm thời, 4xx còn lại ⇒ hẳn. Chỉ `error.message` (đã che token
+  **trước khi** cắt 300 ký tự, nên không lộ tiền tố token ở mốc cắt) được đưa vào thông
+  điệp, không in nguyên body. Lỗi mạng dùng `raise … from None`: traceback/`__cause__`
+  không mang thông điệp gốc (có thể chứa token).
+- **Phản hồi 2xx thiếu/hỏng `id`** ⇒ `TransientError`, không phải `PermanentError`: Graph
+  API không có idempotency nên bài **có thể** đã đăng; lỗi tạm thời giữ job `queued` để
+  lượt sau hỏi `find_by_key` trước khi gửi lại. 2xx mà body không đọc được cũng xử lý
+  như vậy.
+- **Lỗi đọc nội dung**: `load_text` ném bất kỳ exception nào (không chỉ `LookupError`) ⇒
+  `PermanentError`, thông điệp chỉ nêu **tên kiểu** (`RuntimeError`, `KeyError`, …), không
+  chứa thông điệp gốc. `find_by_key` vẫn trả `None` khi `LookupError` (nội dung chưa có
+  thì không xác minh được; `publish` sẽ báo lỗi hẳn).
+- **`api_base` phải là `https`** vì token Page đi trong header. Chỉ test cục bộ được dùng
+  `http` với `localhost`/`127.0.0.1` **và** truyền `transport` giả; mọi trường hợp khác
+  ném `ValueError` ngay khi khởi tạo.
+- **Chống trùng**: Graph API không có khóa idempotency cho `/feed`. `find_by_key` dùng
+  `lookup` nếu nơi gọi truyền vào; nếu không, đọc 25 bài gần nhất của Page
+  (`fields=id,message`) và trả `id` của bài có **chữ giống hệt**. Khóa `job_key`
+  (`account::content_id`) được tách để biết `content_id` cần đọc nội dung.
+- **Không xác minh được thì không fail-open**: feed trả hình dạng bất ngờ (thiếu/không có
+  list `data`), 2xx không đọc được, lỗi mạng hay 5xx ⇒ `find_by_key` ném
+  `TransientError` thay vì trả `None`. `TransientError` từ `find_by_key` khiến hàng đợi
+  **giữ nguyên job `queued` và hỏi lại `find_by_key` ở mỗi lượt**: không đăng trùng, nhưng
+  mỗi chu kỳ `publish_due` lại gọi feed. Nơi gọi nên đặt `interval` của vòng lặp và/hoặc
+  truyền `lookup` (chỉ mục nội bộ, không gọi Graph) phù hợp rate limit; lõi hàng đợi cố ý
+  không đổi hành vi này (chấp nhận cho v1).
+- Phiên bản Graph API mặc định `v24.0`; truyền `api_version` khi Meta ngừng phiên bản đó.
+
+### Chạy thử trên Page thử nghiệm
+
+1. Trong Meta for Developers, tạo **App ở chế độ Development**, gắn Page thử nghiệm và
+   cấp quyền `pages_manage_posts` (thêm `pages_read_engagement` nếu muốn `find_by_key`
+   đọc feed). Lấy **Page access token** trong Graph API Explorer.
+2. Lưu token **ngoài repo**, ví dụ `infra/ops.env` với `chmod 600` chứa `FB_PAGE_ID` và
+   `FB_PAGE_TOKEN` (hai tên key này có trong `infra/secrets/ops.env.example` và
+   `docs/credentials.md`); không commit, không dán vào Issue/chat/log.
+3. Chạy một job thật bằng đoạn mã ở mục "Dùng thử" trong tiến trình của bạn, với
+   `load_text`/`current_hash_of` trỏ vào kho nội dung thật. **Không** chạy qua
+   `runner.py`: vòng lặp hiện chưa cấu hình nền tảng (xem giới hạn của service Ops).
+   Mỗi lần chạy chỉ đăng khi hash khớp hash đã duyệt.
+4. Kiểm tra bài trên Page thử nghiệm, rồi xóa bài thử sau khi xác minh. Lần chạy thử này
+   vẫn cần một lượt duyệt của Giám đốc; AI không tự đăng.
+
+### Giới hạn còn lại
+
+- **Chưa đăng thử lên Page thật trong repo này** và chưa gọi Graph API thật: cần Page
+  thử nghiệm + token + một lượt duyệt của Giám đốc (tiêu chí T015 còn mở).
+- Graph API **không có khóa idempotency**. Cách so đúng chuỗi chữ có hai điểm yếu: hai
+  gói nội dung khác nhau mà chữ giống nhau sẽ bị coi là một, và bài cũ hơn cửa sổ 25 bài
+  (hoặc khác chữ do Page tự sửa) không thấy. Muốn chắc chắn, truyền `lookup` đọc từ chỉ
+  mục của nơi gọi (ví dụ chính các job đã `sent` trong `ops.db`).
+- Đọc feed cần `pages_read_engagement`. Thiếu quyền đó, `find_by_key` ném
+  `PermanentError`; hàng đợi đánh job đang phục hồi là `failed` thay vì đăng lặp — an
+  toàn nhưng phải xử lý tay.
+- Khi feed không xác minh được (mạng, 5xx, hình dạng lạ), `find_by_key` ném
+  `TransientError` và job nằm `queued` cho tới khi tra được: không đăng trùng, nhưng
+  **gọi feed mỗi lượt** của vòng lặp. Đây là lựa chọn cho v1 (an toàn hơn fail-open);
+  muốn giảm số lần gọi, tăng `interval` của vòng lặp hoặc truyền `lookup` đọc chỉ mục
+  nội bộ thay vì gọi Graph. Lõi hàng đợi không đổi.
+- Chỉ **một bài chữ**; media, album, link preview tùy biến và bài dài hơn 63 206 ký tự
+  chưa hỗ trợ. Bài có URL vẫn được Graph API tự tạo preview.
+- Token Page hết hạn hoặc sai quyền là lỗi hẳn: job `failed`, giữ gói, báo Giám đốc;
+  lớp này không tự gia hạn token. Token lấy nhanh trong Graph API Explorer thường ngắn
+  hạn, nên đổi sang token dài hạn (ngoài repo) trước khi chạy thật.
 
 ## YouTube (`youtube_channel.py`)
 
