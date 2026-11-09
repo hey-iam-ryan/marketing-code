@@ -21,6 +21,10 @@ Ràng buộc: token đọc từ tệp **ngoài repo**, quyền không rộng hơ
 YouTube **luôn riêng tư** (không có cờ công khai). Đăng đi qua `OpsQueue.approve` rồi
 `publish_due`, nên vẫn có khóa chống trùng, kiểm tra hash hai lần và trạng thái job.
 
+`publish_due` xử lý **mọi** job đến hạn và loader nền tảng ở đây bỏ qua `content_id`, nên
+`--db` phải là tệp **dành riêng cho đăng thử**: script từ chối đăng thật khi DB còn job
+của nội dung khác chưa xong (tránh đánh `failed` job lạ hoặc đăng nhầm nội dung).
+
 Script chỉ import `services/ops`, không sửa lõi hàng đợi hay client nền tảng.
 """
 from __future__ import annotations
@@ -29,6 +33,7 @@ import argparse
 import hashlib
 import pathlib
 import re
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -57,6 +62,11 @@ MAX_TOKEN_FILE_MODE = 0o600
 _MODE_BITS = 0o777
 _PAGE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _HASH_CHUNK = 1024 * 1024
+# Job của nội dung khác mà chưa xong: `queued` sẽ bị lượt `publish_due` này xử lý,
+# `sending` là job mà `recover_inflight` sẽ đụng tới. Cả hai đều chứng tỏ DB dùng chung.
+_BLOCKING_STATES = (State.QUEUED, State.SENDING)
+# Số content_id in ra khi từ chối; phần còn lại rút gọn bằng "…".
+_BLOCKING_IDS_SHOWN = 3
 
 # transport của hai client có chữ ký khác nhau; script chỉ chuyển tiếp nguyên vẹn.
 Transport = Callable[..., object]
@@ -329,6 +339,54 @@ def redact(message: str, token: str) -> str:
     return message
 
 
+def _unfinished_foreign_ids(plan: Plan) -> list[str]:
+    """Trả content_id của job khác chưa xong trong DB; DB chưa có tệp thì coi như sạch.
+
+    Chỉ đọc qua API công khai của hàng đợi (``OpsQueue`` + ``list_jobs``), không ghi.
+    """
+    if not plan.db_path.exists():
+        return []
+    try:
+        queue = OpsQueue(str(plan.db_path))
+        try:
+            jobs = queue.list_jobs()
+        finally:
+            queue.close()
+    except (OSError, sqlite3.Error) as exc:
+        raise TrialError(
+            f"không đọc được DB hàng đợi ({type(exc).__name__}): {plan.db_path};"
+            " chỉ dùng tệp DB đăng thử riêng"
+        ) from None
+
+    return sorted(
+        {
+            job.content_id
+            for job in jobs
+            if job.content_id != plan.content_id and job.state in _BLOCKING_STATES
+        }
+    )
+
+
+def check_dedicated_db(plan: Plan) -> None:
+    """Từ chối khi DB còn job của nội dung khác chưa xong.
+
+    ``publish_due`` xử lý **mọi** job đến hạn, còn loader nền tảng ở đây bỏ qua
+    ``content_id``; trên DB dùng chung, job lạ sẽ bị đánh ``failed`` (hash lệch) và job
+    nào có ``approved_hash`` trùng nội dung này sẽ bị đăng dưới khóa của nó. Chỉ gọi ở
+    đường đăng thật, sau khi hash đã khớp và trước khi in kế hoạch + ghi DB.
+    """
+    other_ids = _unfinished_foreign_ids(plan)
+    if not other_ids:
+        return
+    listed = ", ".join(other_ids[:_BLOCKING_IDS_SHOWN])
+    if len(other_ids) > _BLOCKING_IDS_SHOWN:
+        listed = f"{listed}, …"
+    raise TrialError(
+        f"DB hàng đợi đang có job khác chưa xong ({listed}): script chỉ đăng trên DB"
+        " đăng thử riêng — dùng --db trỏ tới tệp riêng hoặc xử lý các job đó trước"
+    )
+
+
 def publish(plan: Plan, creds: Credentials, *, transport: Transport | None, out) -> int:
     """Duyệt rồi để OpsQueue đăng; trả 0 chỉ khi job ở trạng thái ``sent``."""
     queue = OpsQueue(str(plan.db_path))
@@ -384,7 +442,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--db",
         type=pathlib.Path,
         default=None,
-        help=f"tệp SQLite của hàng đợi ngoài repo (mặc định {_default_db_path()})",
+        help=(
+            "tệp SQLite của hàng đợi ngoài repo, phải là tệp dành riêng cho đăng thử"
+            " (không trỏ vào hàng đợi dịch vụ đang chạy)"
+            f"; mặc định {_default_db_path()}"
+        ),
     )
     parser.add_argument("--yes", action="store_true", help="thực sự đăng (cần --approved-hash)")
     parser.add_argument(
@@ -438,6 +500,12 @@ def main(
             " Chạy lại dry-run để lấy hash mới (nội dung có thể đã đổi).",
             file=err,
         )
+        return 2
+
+    try:
+        check_dedicated_db(plan)
+    except TrialError as exc:
+        print(f"❌ {exc}", file=err)
         return 2
 
     print_plan(plan, real=True, out=out)

@@ -10,6 +10,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -90,6 +91,26 @@ def youtube_auth_error_handler(method, url, headers, body):
         }
     }
     return 401, {}, json.dumps(payload).encode("utf-8")
+
+
+class DyingPlatform:
+    """Nền tảng giả "chết" giữa chừng: job ở lại ``sending`` như khi tiến trình bị tắt."""
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        raise RuntimeError("mô phỏng tiến trình bị tắt khi đang gửi")
+
+
+class OkPlatform:
+    """Nền tảng giả đăng thành công, dùng để đưa job khác về trạng thái cuối."""
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        return "remote-da-gui"
 
 
 class PublishTrialTestCase(unittest.TestCase):
@@ -369,6 +390,96 @@ class PublishTrialTestCase(unittest.TestCase):
         )
         raw = self.db.read_bytes()
         self.assertNotIn(FB_TOKEN.encode("utf-8"), raw)
+
+    # ------------------------------------------------------------------ DB dùng chung
+
+    def our_youtube_content_id(self):
+        return f"trial-youtube-{self.expected_youtube_hash()[:16]}"
+
+    def test_another_queued_job_blocks_publish(self):
+        queue = publish_trial.OpsQueue(str(self.db))
+        queue.approve("noi-dung-khac", "youtube-main", "a" * 64, run_at=time.time())
+        queue.close()
+
+        forbidden = ForbiddenTransport()
+        code, out, err = self.run_cli(
+            self.youtube_argv("--yes", "--approved-hash", self.expected_youtube_hash()),
+            transport=forbidden,
+        )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(forbidden.calls, 0, "từ chối trước khi gọi mạng")
+        self.assertIn("noi-dung-khac", err)
+        self.assertIn("DB đăng thử riêng", err)
+        self.assertNotIn("ĐANG ĐĂNG THẬT", out, "từ chối trước khi in kế hoạch đăng thật")
+
+        queue = publish_trial.OpsQueue(str(self.db))
+        self.addCleanup(queue.close)
+        other = queue.get("noi-dung-khac", "youtube-main")
+        self.assertIsNotNone(other)
+        self.assertEqual(other.state, publish_trial.State.QUEUED, "job lạ không bị đụng")
+        self.assertIsNone(
+            queue.get(self.our_youtube_content_id(), "youtube-main"),
+            "lượt chạy bị từ chối không được ghi job của mình",
+        )
+
+    def test_another_sending_job_blocks_publish(self):
+        foreign_hash = "b" * 64
+        queue = publish_trial.OpsQueue(str(self.db))
+        queue.approve("noi-dung-dang-gui", "youtube-main", foreign_hash, run_at=0.0)
+        # Tiến trình "chết" giữa lúc gửi: job ở lại 'sending' như job mồ côi thật.
+        with self.assertRaises(RuntimeError):
+            queue.publish_due(time.time(), DyingPlatform(), lambda _cid: foreign_hash)
+        queue.close()
+
+        forbidden = ForbiddenTransport()
+        code, _, err = self.run_cli(
+            self.youtube_argv("--yes", "--approved-hash", self.expected_youtube_hash()),
+            transport=forbidden,
+        )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(forbidden.calls, 0)
+        self.assertIn("noi-dung-dang-gui", err)
+
+        queue = publish_trial.OpsQueue(str(self.db))
+        self.addCleanup(queue.close)
+        job = queue.get("noi-dung-dang-gui", "youtube-main")
+        self.assertIsNotNone(job)
+        self.assertEqual(job.state, publish_trial.State.SENDING)
+
+    def test_other_jobs_in_terminal_states_allow_publish(self):
+        sent_hash = "c" * 64
+        failed_hash = "d" * 64
+        queue = publish_trial.OpsQueue(str(self.db))
+        queue.approve("noi-dung-da-gui", "youtube-main", sent_hash, run_at=0.0)
+        queue.publish_due(time.time(), OkPlatform(), lambda _cid: sent_hash)
+        queue.approve("noi-dung-loi", "youtube-main", failed_hash, run_at=0.0)
+        queue.publish_due(time.time(), OkPlatform(), lambda _cid: None)
+        queue.close()
+
+        api = FakeApi(youtube_handler)
+        code, out, err = self.run_cli(
+            self.youtube_argv("--yes", "--approved-hash", self.expected_youtube_hash()),
+            transport=api,
+        )
+
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("state=sent", out)
+        self.assertEqual([call["method"] for call in api.calls], ["POST", "PUT"])
+
+        queue = publish_trial.OpsQueue(str(self.db))
+        self.addCleanup(queue.close)
+        sent_job = queue.get("noi-dung-da-gui", "youtube-main")
+        self.assertIsNotNone(sent_job)
+        self.assertEqual(sent_job.state, publish_trial.State.SENT)
+        self.assertEqual(sent_job.remote_id, "remote-da-gui")
+        failed_job = queue.get("noi-dung-loi", "youtube-main")
+        self.assertIsNotNone(failed_job)
+        self.assertEqual(failed_job.state, publish_trial.State.FAILED)
+        ours = queue.get(self.our_youtube_content_id(), "youtube-main")
+        self.assertIsNotNone(ours)
+        self.assertEqual(ours.state, publish_trial.State.SENT)
 
 
 if __name__ == "__main__":

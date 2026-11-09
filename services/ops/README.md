@@ -492,13 +492,18 @@ python3 scripts/ops-publish-trial.py --platform facebook \
   che token trong mọi thông điệp lỗi.
 - `--db` mặc định ở thư mục tạm (`$TMPDIR/ops-publish-trial.db`) và bị từ chối nếu trỏ
   vào repo.
+- DB phải **dành riêng cho đăng thử**: ở đường đăng thật (`--yes` + hash khớp), nếu DB
+  còn job của nội dung khác chưa xong (`queued`/`sending`) thì script từ chối (mã thoát
+  `2`, liệt kê `content_id` của các job đó) trước khi in kế hoạch, ghi DB hoặc gọi mạng —
+  vì `publish_due` xử lý mọi job đến hạn còn loader trong script bỏ qua `content_id`.
+  Không trỏ `--db` vào hàng đợi dịch vụ đang chạy.
 - **Đăng thật** chỉ khi dán lại đúng hash mà dry-run in ra, kèm `--yes`:
   `… --yes --approved-hash <hash>`. Đây là bước duyệt của Giám đốc; hash lệch thì script
   dừng trước khi `approve`.
 - Đường đăng dùng `OpsQueue.approve` rồi `publish_due`, nên vẫn giữ khóa chống trùng,
   kiểm tra hash hai lần và trạng thái job; kết quả in `state` và `remote_id`.
 - YouTube **luôn riêng tư** (script không có cờ công khai); Facebook chỉ đăng chữ.
-- Test: `python3 -m unittest discover -s scripts -p 'test_*.py'` — 18 test với transport
+- Test: `python3 -m unittest discover -s scripts -p 'test_*.py'` — 21 test với transport
   giả, không gọi mạng. Lần chạy với token thật vẫn là việc của Giám đốc (tiêu chí
   T014/T015 còn mở).
 
