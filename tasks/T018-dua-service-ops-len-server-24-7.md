@@ -7,7 +7,7 @@ status: cho-duyet
 wait: [T013]
 ---
 ## Mục tiêu và đầu ra
-Hermes đã chạy trên server 24/7 do 🅱️ quản lý từ Phase 1 (Q14, #1). Deploy service Ops lên cùng server, kiểm tra tài nguyên đủ cho Hermes + Ops (Q11).
+Hermes đã chạy trên server 24/7 do Hậu quản lý từ Phase 1 (Q14, #1). Deploy service Ops lên cùng server, kiểm tra tài nguyên đủ cho Hermes + Ops (Q11).
 
 ## Tiêu chí nghiệm thu
 - [ ] Healthcheck của Hermes và Ops đạt trên server 24/7

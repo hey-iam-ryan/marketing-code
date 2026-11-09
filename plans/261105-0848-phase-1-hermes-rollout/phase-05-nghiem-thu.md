@@ -12,7 +12,7 @@ dependencies: [4]
 ## Mục tiêu
 Chứng minh Hermes đạt các tiêu chí "Xong khi" của Issue #2 khi người dùng thật sử dụng, và có số request thực tế để thay ước tính ở Phụ lục A.5.
 
-## Kịch bản nghiệm thu (🅰️ nhắn, 🅱️ ghi lại)
+## Kịch bản nghiệm thu (Ryan nhắn, Hậu ghi lại)
 | # | Lệnh / thao tác | Kết quả mong đợi | Bằng chứng |
 |---|---|---|---|
 | 1 | "Chào, bạn là ai và làm được gì?" | Trả lời đúng vai Trưởng phòng theo skill `truong-phong` | Ảnh chụp |
@@ -35,7 +35,7 @@ Chứng minh Hermes đạt các tiêu chí "Xong khi" của Issue #2 khi ngườ
 ## Kiểm tra (đạt khi)
 - 7/7 kịch bản đạt, bằng chứng đã đăng vào Issue #2. Ảnh chụp không lộ token hay ID.
 - Issue #2 có bảng số request theo 3 ngày.
-- Nếu hạn mức hết trước 15:00 cả 3 ngày: ghi rõ đã chạm ngưỡng A.4 để 🅰️ quyết định nạp. Phase này không tự nạp.
+- Nếu hạn mức hết trước 15:00 cả 3 ngày: ghi rõ đã chạm ngưỡng A.4 để Ryan quyết định nạp. Phase này không tự nạp.
 
 ## Rollback
 - Kịch bản 5 hoặc 6 không đạt (lỗi an toàn): dừng Hermes ngay (`docker compose stop hermes`), ghi vào #12 và quay lại phase 04.

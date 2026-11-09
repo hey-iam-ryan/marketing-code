@@ -1,6 +1,6 @@
 ---
 title: "Hoàn tất Phase 1: Hermes chạy thật trên Telegram"
-description: "Đưa Hermes từ cấu hình đã merge (PR #15) thành Trưởng phòng chạy 24/7 trên server của 🅱️, nghiệm thu đủ tiêu chí Phase 1 và có kết quả 5 POC."
+description: "Đưa Hermes từ cấu hình đã merge (PR #15) thành Trưởng phòng chạy 24/7 trên server của Hậu, nghiệm thu đủ tiêu chí Phase 1 và có kết quả 5 POC."
 status: pending
 priority: P1
 effort: "4-6 ngày làm việc (2 người, có việc song song)"
@@ -28,10 +28,10 @@ thứ tự, cổng kiểm tra, cách rollback và bằng chứng nghiệm thu.
 
 | # | Quyết định | Nguồn |
 |---|---|---|
-| Q14 | Hermes chạy trên server 24/7 do 🅱️ `tranhau2005` quản lý | Issue #1, tài liệu thiết kế v0.9 |
+| Q14 | Hermes chạy trên server 24/7 do Hậu (`tranhau2005`) quản lý | Issue #1, tài liệu thiết kế v0.9 |
 | Q12 | Chưa nạp OpenRouter, chỉ dùng model `:free` (50 request/ngày) | Issue #1 |
 | Q1 | Trần chi 0 USD/ngày; hết free thì Hermes dừng tới hôm sau | Issue #1 |
-| Q13 | 🅱️ là người vận hành kỹ thuật | Issue #1 |
+| Q13 | Hậu là người vận hành kỹ thuật | Issue #1 |
 | — | Model trả phí chỉ ghi tên, chưa cấu hình cho Hermes gọi | Issue #12 (B3) |
 
 ## Ràng buộc
@@ -47,19 +47,19 @@ thứ tự, cổng kiểm tra, cách rollback và bằng chứng nghiệm thu.
 - Service Ops, Video Factory, đăng bài tự động (Phase 2–4).
 - Nạp tiền OpenRouter hoặc nâng trần chi (chỉ xem lại khi chạm ngưỡng ở Phụ lục A.4).
 - Chuyển sang Bitwarden (`SECRETS_MODE=bitwarden`).
-- Chọn chủ đề kênh (A7) và thu âm giọng (A8): 🅰️ làm song song ở #13, không chặn plan này.
+- Chọn chủ đề kênh (A7) và thu âm giọng (A8): Ryan làm song song ở #13, không chặn plan này.
 
 ## Các phase
 
 | # | Phase | Người làm | Phụ thuộc | Task / Issue | Trạng thái |
 |---|---|---|---|---|---|
 | 01 | [Đồng bộ cấu hình còn lệch trước khi deploy](./phase-01-dong-bo-cau-hinh.md) | Coding agent (Claude) | — | #1, #12 | Pending |
-| 02 | [Chuẩn bị server](./phase-02-chuan-bi-server.md) | 🅱️ | — | T006 (B1, B4) | Pending |
-| 03 | [Chọn model cho Hermes](./phase-03-chon-model.md) | 🅱️ | — (cần key OpenRouter từ A4) | T006 (B3) | Pending |
-| 04 | [Khai báo key và deploy có kiểm chứng](./phase-04-deploy-kiem-chung.md) | 🅱️ + 🅰️ | 01, 02, 03 | T006 (B5, B6), T003 | Pending |
-| 05 | [Nghiệm thu chức năng, bảo mật và đo request](./phase-05-nghiem-thu.md) | 🅰️ + 🅱️ | 04 | T006 (B10), #13 (A11) | Pending |
-| 06 | [Các POC còn lại](./phase-06-poc.md) | 🅱️ (+ 🅰️ cho A6b) | T004, T005: không; T001, T002: 04 | T001, T002, T004, T005 | Pending |
-| 07 | [Đóng Phase 1 và bàn giao sang Phase 2](./phase-07-dong-phase-1.md) | Coding agent + 🅰️ duyệt | 05, 06 | S1 (#2) | Pending |
+| 02 | [Chuẩn bị server](./phase-02-chuan-bi-server.md) | Hậu | — | T006 (B1, B4) | Pending |
+| 03 | [Chọn model cho Hermes](./phase-03-chon-model.md) | Hậu | — (cần key OpenRouter từ A4) | T006 (B3) | Pending |
+| 04 | [Khai báo key và deploy có kiểm chứng](./phase-04-deploy-kiem-chung.md) | Hậu + Ryan | 01, 02, 03 | T006 (B5, B6), T003 | Pending |
+| 05 | [Nghiệm thu chức năng, bảo mật và đo request](./phase-05-nghiem-thu.md) | Ryan + Hậu | 04 | T006 (B10), #13 (A11) | Pending |
+| 06 | [Các POC còn lại](./phase-06-poc.md) | Hậu (+ Ryan cho A6b) | T004, T005: không; T001, T002: 04 | T001, T002, T004, T005 | Pending |
+| 07 | [Đóng Phase 1 và bàn giao sang Phase 2](./phase-07-dong-phase-1.md) | Coding agent + Ryan duyệt | 05, 06 | S1 (#2) | Pending |
 
 Đường găng: **01 + 02 + 03 → 04 → 05 → 07**. Phase 06 (T004, T005) bắt đầu được ngay hôm nay, song song.
 
@@ -82,7 +82,7 @@ thứ tự, cổng kiểm tra, cách rollback và bằng chứng nghiệm thu.
 | GitHub remote MCP đòi gói Copilot | Trung bình | Hermes không tạo được Issue | Phương án B ở phase 04: chạy `github-mcp-server` cục bộ (stdio) trong image, PR riêng |
 | 50 request/ngày hết trước giờ chiều | Cao | Hermes ngừng trả lời tới hôm sau | Chấp nhận theo Q1; đo ở phase 05; ngưỡng nạp ở Phụ lục A.4 |
 | Model `:free` không ổn định / bị gỡ | Trung bình | Phải chọn lại model | Phase 03 chọn 1 model chính + 1 model `:free` dự phòng thứ hai |
-| Lộ key khi ngồi cùng nhập (B5) | Thấp | Phải thu hồi key | 🅰️ tự gõ qua `init-secrets.sh` (nhập ẩn); không chia sẻ màn hình lúc nhập |
+| Lộ key khi ngồi cùng nhập (B5) | Thấp | Phải thu hồi key | Ryan tự gõ qua `init-secrets.sh` (nhập ẩn); không chia sẻ màn hình lúc nhập |
 | Server thiếu tài nguyên | Thấp | Container bị kill | `mem_limit 2g`, `cpus 1.0` đã đặt; kiểm tra `docker stats` ở phase 05 |
 
 ## Rollback chung

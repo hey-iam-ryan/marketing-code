@@ -1,6 +1,6 @@
 ---
 id: T007
-title: "🅰️ Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut)"
+title: "[Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut)"
 stream: S1
 issue: 13
 status: inbox

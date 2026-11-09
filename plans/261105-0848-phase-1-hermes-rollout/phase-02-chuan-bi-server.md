@@ -10,7 +10,7 @@ dependencies: []
 # Phase 02: Chuẩn bị server
 
 ## Mục tiêu
-Server 24/7 của 🅱️ có Docker, bản clone `marketing-code`, thư mục deploy và file `settings.env` không chứa bí mật. Phase này hoàn tất B1 và phần còn lại của B4 trong Issue #12.
+Server 24/7 của Hậu có Docker, bản clone `marketing-code`, thư mục deploy và file `settings.env` không chứa bí mật. Phase này hoàn tất B1 và phần còn lại của B4 trong Issue #12.
 
 ## Vị trí trên server (ngoài repo)
 - Create: `~/marketing-deploy/shared/settings.env`, chép từ `infra/settings.env.example`.

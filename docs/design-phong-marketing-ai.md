@@ -4,7 +4,7 @@
 |---|---|
 | Phiên bản | 0.9 |
 | Ngày | 05/11/2026 |
-| Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do 🅱️ `tranhau2005` quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, 🅱️ là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
+| Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do Hậu (`tranhau2005`) quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, Hậu là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
 | Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
 | Thay đổi ở 0.7 | **Mục 13: quản lý credentials bằng Bitwarden Secrets Manager** (không chép tay key, Hermes tự kéo key khi khởi động, mỗi service một project và một machine account). Máy chạy không còn file chứa key, chỉ có `settings.env` không bí mật. Thêm `docs/credentials.md` |
 | Thay đổi ở 0.6 | **Mục 12: pipeline triển khai và CI/CD** (GitHub Actions + self-hosted runner kiểu kéo về, release/rollback, healthcheck, thông báo Telegram). Hermes chạy bằng Docker Compose, không mount Docker socket, tắt công cụ terminal ở Phase 1–2 |
@@ -26,7 +26,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | # | Chủ đề | Quyết định |
 |---|---|---|
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
-| D2 | Hạ tầng | **Từ Phase 1:** server chạy 24/7 do người vận hành kỹ thuật (🅱️ `tranhau2005`) quản lý (Q14, #1). Oracle Cloud Always Free / VPS trả phí chỉ là phương án dự phòng (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
+| D2 | Hạ tầng | **Từ Phase 1:** server chạy 24/7 do người vận hành kỹ thuật (Hậu (`tranhau2005`)) quản lý (Q14, #1). Oracle Cloud Always Free / VPS trả phí chỉ là phương án dự phòng (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
 | D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
@@ -284,7 +284,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 
 ### Phase 1: Telegram + Hermes (2–3 ngày)
 - **Làm:**
-  - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên server 24/7 do 🅱️ quản lý (Q14, #1). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
+  - Cài Hermes bằng **Docker Compose** (`infra/docker-compose.yml`, mục 12), trên server 24/7 do Hậu quản lý (Q14, #1). **Tắt công cụ terminal** của Hermes, không mount Docker socket. Điền `HERMES_IMAGE` / lệnh chạy theo tài liệu chính thức.
   - Bật **CI** (chạy tự động). Tùy chọn: cài **self-hosted runner** để deploy bằng pipeline (mục 12).
   - Tạo key OpenRouter (**chưa nạp**, chỉ dùng model `:free`, Q12), bot Telegram, GitHub token.
   - Khai báo key **một lần**: `./scripts/init-secrets.sh hermes` (chế độ `file`, mục 13). Mỗi lần deploy hệ thống tự đọc.
@@ -397,8 +397,8 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC Phase 1 |
 | Q11 | Server 24/7 hiện có (hoặc Oracle 2 OCPU / 12 GB nếu chuyển) có chạy nổi Hermes + Ops + TTS + dựng video không? | Trước Phase 3 |
 | Q12 | ✅ **Đã chốt (#1):** **chưa nạp**, thử model `:free` trước (50 request/ngày). Xem lại khi chạm ngưỡng ở A.4 | Bạn, Phase 1 |
-| Q13 | ✅ **Đã chốt (#1):** `tranhau2005` (🅱️) là người vận hành kỹ thuật (máy chủ, nâng cấp, token) và chạy đội dev thủ công ở Phase 2 | Bạn, trước Phase 2 |
-| Q14 | ✅ **Đã chốt (#1):** Hermes chạy trên **server 24/7 do 🅱️ quản lý** từ Phase 1 | Bạn, đầu Phase 1 |
+| Q13 | ✅ **Đã chốt (#1):** `tranhau2005` (Hậu) là người vận hành kỹ thuật (máy chủ, nâng cấp, token) và chạy đội dev thủ công ở Phase 2 | Bạn, trước Phase 2 |
+| Q14 | ✅ **Đã chốt (#1):** Hermes chạy trên **server 24/7 do Hậu quản lý** từ Phase 1 | Bạn, đầu Phase 1 |
 | Q15 | Hermes có hỗ trợ đặt thư mục skill ở chế độ chỉ đọc / tắt quyền sửa một skill cụ thể không? | POC Phase 1 |
 
 ---
@@ -442,7 +442,7 @@ Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Her
 ### 12.4 Theo phase
 | Phase | CI | CD |
 |---|---|---|
-| 1 | Bật ngay | Tùy chọn: cài runner trên server 24/7 của 🅱️. Có thể deploy tay bằng `./scripts/deploy.sh` |
+| 1 | Bật ngay | Tùy chọn: cài runner trên server 24/7 của Hậu. Có thể deploy tay bằng `./scripts/deploy.sh` |
 | 2 | + test của Video Factory (khi có code trong `services/`) | Runner trên server 24/7 |
 | 3 | + test service Ops (chống trùng, rollback) | Runner trên server 24/7, bật `DEPLOY_ENABLED` ở đó |
 | 4 | + test end-to-end ở chế độ dry-run | Như Phase 3 |
