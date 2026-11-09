@@ -19,12 +19,18 @@ cat >"$TMP/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$GH_LOG"
 if [ "$1 $2" = "pr list" ]; then cat "$GH_OPEN_TITLES" 2>/dev/null || true; fi
+if [ "$1 $2" = "pr create" ] && [ -s "${GH_CREATE_FAIL:-/dev/null}" ]; then
+  cat "$GH_CREATE_FAIL" >&2
+  exit 1
+fi
 exit 0
 GH
 chmod +x "$TMP/bin/gh"
-export PATH="$TMP/bin:$PATH" GH_LOG="$TMP/gh.log" GH_OPEN_TITLES="$TMP/open-titles"
+export PATH="$TMP/bin:$PATH" GH_LOG="$TMP/gh.log" GH_OPEN_TITLES="$TMP/open-titles" \
+  GH_CREATE_FAIL="$TMP/create-fail"
 : >"$GH_LOG"
 : >"$GH_OPEN_TITLES"
+: >"$GH_CREATE_FAIL"
 
 git init -q --bare "$TMP/remote.git"
 git clone -q "$TMP/remote.git" "$TMP/work" 2>/dev/null
@@ -65,6 +71,31 @@ printf 'c\n' >>tasks/T001-a.md
 echo "chore(roadmap): t3" >"$GH_OPEN_TITLES"
 GITHUB_RUN_ID=456 bash "$SCRIPT" chore/roadmap-x "chore(roadmap): t3" "body" >/dev/null 2>&1 || true
 if [ "$(remote_branches)" = "chore/roadmap-x-123 main " ]; then ok "bỏ qua khi đã có PR mở cùng tiêu đề"; else bad "bỏ qua khi đã có PR mở cùng tiêu đề (nhận: $(remote_branches))"; fi
+
+# 4. Repo chưa bật "Allow GitHub Actions to create pull requests": chỉ đường khắc phục,
+#    xóa nhánh vừa đẩy, thoát mã 3.
+git checkout -q main
+git reset -q --hard origin/main
+printf 'd\n' >>tasks/T001-a.md
+: >"$GH_OPEN_TITLES"
+printf 'pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)\n' >"$GH_CREATE_FAIL"
+rc=0
+GITHUB_RUN_ID=789 bash "$SCRIPT" chore/roadmap-x "chore(roadmap): t4" "body" >"$TMP/out4" 2>&1 || rc=$?
+if [ "$rc" -eq 3 ]; then ok "bị chặn quyền thì thoát mã 3"; else bad "bị chặn quyền thì thoát mã 3 (nhận: $rc)"; fi
+if [ "$(remote_branches)" = "chore/roadmap-x-123 main " ]; then ok "bị chặn quyền thì xóa nhánh vừa đẩy"; else bad "bị chặn quyền thì xóa nhánh vừa đẩy (nhận: $(remote_branches))"; fi
+if grep -q "Allow GitHub Actions to create and approve pull requests" "$TMP/out4"; then ok "bị chặn quyền thì in cách khắc phục"; else bad "bị chặn quyền thì in cách khắc phục"; fi
+
+# 5. Lỗi khác khi mở PR: giữ nhánh, in lệnh chạy tay, thoát mã 1.
+git checkout -q main
+git reset -q --hard origin/main
+printf 'e\n' >>tasks/T001-a.md
+: >"$GH_OPEN_TITLES"
+printf 'HTTP 422: Validation Failed\n' >"$GH_CREATE_FAIL"
+rc=0
+GITHUB_RUN_ID=999 bash "$SCRIPT" chore/roadmap-x "chore(roadmap): t5" "body" >"$TMP/out5" 2>&1 || rc=$?
+if [ "$rc" -eq 1 ]; then ok "lỗi khác thì thoát mã 1"; else bad "lỗi khác thì thoát mã 1 (nhận: $rc)"; fi
+if [ "$(remote_branches)" = "chore/roadmap-x-123 chore/roadmap-x-999 main " ]; then ok "lỗi khác thì giữ nhánh để chạy tay"; else bad "lỗi khác thì giữ nhánh để chạy tay (nhận: $(remote_branches))"; fi
+if grep -q -- "--head \"chore/roadmap-x-999\"" "$TMP/out5"; then ok "lỗi khác thì in lệnh gh pr create chạy tay"; else bad "lỗi khác thì in lệnh gh pr create chạy tay"; fi
 
 echo
 echo "Kết quả: $PASS đạt, $FAIL lỗi"

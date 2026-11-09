@@ -96,7 +96,10 @@ thay đổi bị hủy và lệnh báo lỗi.
 ### Workflow tự động
 
 Cả hai workflow **tắt mặc định**: chỉ chạy khi đặt biến repo `ROADMAP_SYNC_ENABLED=true`, và việc mở PR cần bật
-Settings → Actions → "Allow GitHub Actions to create pull requests".
+Settings → Actions → **"Allow GitHub Actions to create and approve pull requests"** (chỉ owner repo bật được; quyền
+`pull-requests: write` trong workflow không thay thế được ô này). Chưa bật thì `scripts/roadmap-pr.sh` in cách khắc
+phục, xóa nhánh vừa đẩy để không để lại nhánh mồ côi và thoát mã 3; lỗi khác thì giữ nhánh và in lệnh `gh pr create`
+chạy tay. Workflow vẫn báo đỏ: việc ghi số Issue về file chưa xong, không nên coi là đã xong.
 
 | Workflow | Khi nào | Làm gì |
 |---|---|---|
@@ -164,6 +167,11 @@ python3 -m unittest discover -s scripts -p 'test_*.py'     # nạp, kiểm tra, 
   chưa gọi GitHub thật.
 - **PR do bot tạo không tự chạy CI** (hành vi của `GITHUB_TOKEN`). Đóng rồi mở lại PR, hoặc dùng một token riêng,
   để CI chạy trước khi merge.
+- **Repo chưa bật quyền cho `GITHUB_TOKEN` mở PR.** Từ 2026-11-07 đến 2026-11-09, `roadmap-sync` chạy thất bại sau
+  mỗi lần merge vào `tasks/`: nhánh `chore/roadmap-record-issues-<run id>` đã được đẩy nhưng `gh pr create` bị GitHub
+  từ chối (mười nhánh mồ côi). Việc ghi số Issue vào file vì vậy phải làm tay — PR #63 ghi `issue: 51` cho T025 là
+  một lần như vậy. Cách xử lý dứt điểm: owner bật ô ở mục "Workflow tự động", hoặc đưa một PAT (có scope `repo`) vào
+  `GH_TOKEN` của bước mở PR — cách sau còn làm CI chạy được trên PR của bot.
 - **Sửa tay trên Issue chưa merge.** Nếu bạn sửa tiêu đề/mô tả trên Issue rồi file cùng việc đó đổi ở `main`
   trước khi PR do `roadmap-pull` được merge, lần `sync` sau sẽ ghi đè bản sửa trên Issue bằng bản trong file.
   Merge PR `roadmap-pull` trước khi sửa tiếp. `--changed-since` chỉ giảm chứ không loại bỏ rủi ro này.
