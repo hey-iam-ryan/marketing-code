@@ -2,7 +2,7 @@
 id: T025
 title: "Script kiểm chứng ràng buộc an toàn của Hermes sau deploy"
 stream: S1
-issue:
+issue: 51
 status: xong
 wait: []
 ---
