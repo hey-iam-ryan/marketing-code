@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 11/25 task xong.
+Tiến độ chung: 12/25 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -32,12 +32,12 @@ Tiến độ: 3/5
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 3/7
+Tiến độ: 4/7
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T013 | Dựng service Ops: hàng đợi SQLite, khóa chống trùng, /pause | xong | — | #21 |
-| T014 | Kết nối đăng YouTube qua API | cho-duyet | T013 | #22 |
+| T014 | Kết nối đăng YouTube qua API | xong | T013 | #22 |
 | T015 | Kết nối đăng Facebook Page | cho-duyet | T013 | #23 |
 | T016 | Kết nối đăng Telegram Channel và X qua Web Intent | cho-duyet | T013 | #24 |
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
