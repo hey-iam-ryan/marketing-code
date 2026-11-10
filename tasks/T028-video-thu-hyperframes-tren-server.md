@@ -2,7 +2,7 @@
 id: T028
 title: "Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng"
 stream: S2
-issue:
+issue: 80
 status: inbox
 wait: []
 ---

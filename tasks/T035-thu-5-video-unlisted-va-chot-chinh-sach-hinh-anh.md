@@ -2,7 +2,7 @@
 id: T035
 title: "Thử 5 video unlisted và chốt chính sách hình ảnh"
 stream: S2
-issue:
+issue: 89
 status: inbox
 wait: [T030, T010, T032]
 ---

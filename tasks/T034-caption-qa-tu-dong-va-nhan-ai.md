@@ -2,7 +2,7 @@
 id: T034
 title: "Caption từng nền tảng, QA tự động và nhãn AI"
 stream: S2
-issue:
+issue: 88
 status: inbox
 wait: [T031, T010]
 ---
