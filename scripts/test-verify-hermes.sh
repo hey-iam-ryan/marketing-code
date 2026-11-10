@@ -90,33 +90,44 @@ run_case() {
 MOUNTS_OK='[
   {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
   {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":false},
   {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true}
 ]'
 MOUNTS_SKILL_RW='[
   {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":true},
   {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":false},
   {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true}
 ]'
 MOUNTS_CONFIG_RW='[
   {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
   {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":true},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":false},
+  {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true}
+]'
+MOUNTS_SOUL_RW='[
+  {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
+  {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":true},
   {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true}
 ]'
 MOUNTS_SOCK='[
   {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
   {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":false},
   {"Type":"volume","Source":"/var/lib/docker/volumes/marketing_hermes-home/_data","Destination":"/opt/data","RW":true},
   {"Type":"bind","Source":"/var/run/docker.sock","Destination":"/var/run/docker.sock","RW":true}
 ]'
 MOUNTS_SOCK_RUN='[
   {"Type":"bind","Source":"../skills/truong-phong","Destination":"/opt/skills/truong-phong","RW":false},
   {"Type":"bind","Source":"./hermes/config.example.yaml","Destination":"/opt/data/config.yaml","RW":false},
+  {"Type":"bind","Source":"./hermes/SOUL.md","Destination":"/opt/data/SOUL.md","RW":false},
   {"Type":"bind","Source":"/run/docker.sock","Destination":"/var/run/docker.sock","RW":true}
 ]'
 
 CASE="$TMP/case-ok"
 make_fixture "$CASE"
-run_case "tất cả đạt" 0 "Kết quả: 8 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "tất cả đạt" 0 "Kết quả: 9 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-skill-rw"
 make_fixture "$CASE"
@@ -125,6 +136,8 @@ run_case "skill mount đọc-ghi bị bắt" 1 "❌ Mount skill /opt/skills/truo
 CASE="$TMP/case-config-rw"
 make_fixture "$CASE"
 run_case "config mount đọc-ghi bị bắt" 1 "❌ Mount config.yaml chỉ đọc" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_CONFIG_RW"
+
+run_case "SOUL.md mount đọc-ghi bị bắt" 1 "❌ Mount SOUL.md chỉ đọc" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_SOUL_RW"
 
 CASE="$TMP/case-sock"
 make_fixture "$CASE"
@@ -156,7 +169,7 @@ make_fixture "$CASE"
 sed 's/^TELEGRAM_ALLOWED_USERS=.*/TELEGRAM_ALLOWED_USERS=54321, 12345,99/' "$CASE/shared/secrets/hermes.env" >"$TMP/edit"
 mv "$TMP/edit" "$CASE/shared/secrets/hermes.env"
 chmod 600 "$CASE/shared/secrets/hermes.env"
-run_case "allowlist nhiều ID có owner thì đạt" 0 "Kết quả: 8 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "allowlist nhiều ID có owner thì đạt" 0 "Kết quả: 9 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-allow-star"
 make_fixture "$CASE"
@@ -197,7 +210,7 @@ run_case "container không chạy bị bắt" 1 "❌ Container hermes đang ch�
 
 CASE="$TMP/case-bitwarden"
 make_fixture "$CASE" bitwarden
-run_case "bitwarden bỏ qua quyền key và allowlist" 0 "Kết quả: 6 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "bitwarden bỏ qua quyền key và allowlist" 0 "Kết quả: 7 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 echo
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
