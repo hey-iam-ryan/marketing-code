@@ -42,7 +42,7 @@ Tiến độ: 5/7
 | T016 | Kết nối đăng Telegram Channel và X qua Web Intent | xong | T013 | #24 |
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
-| T019 | Chạy dry-run 1 tuần | inbox | T014, T015, T016, T017 | #27 |
+| T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
