@@ -2,7 +2,7 @@
 id: T029
 title: "Schema kịch bản và Brand Guard cho thể loại kể chuyện"
 stream: S2
-issue:
+issue: 83
 status: inbox
 wait: [T026, T027]
 ---

@@ -2,7 +2,7 @@
 id: T036
 title: "Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng"
 stream: S4
-issue:
+issue: 90
 status: inbox
 wait: [T032, T033, T034, T035]
 ---

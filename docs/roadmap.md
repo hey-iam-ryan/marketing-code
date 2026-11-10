@@ -29,14 +29,14 @@ Tiến độ: 3/13
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
-| T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | inbox | — | — |
-| T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | — |
-| T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | inbox | — | — |
-| T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | inbox | T026, T027 | — |
-| T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | inbox | T029 | — |
-| T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | inbox | T027, T029, T031 | — |
-| T034 | Caption từng nền tảng, QA tự động và nhãn AI | inbox | T031, T010 | — |
-| T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | — |
+| T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | inbox | — | #81 |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | #82 |
+| T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | inbox | — | #80 |
+| T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | inbox | T026, T027 | #83 |
+| T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | inbox | T029 | #85 |
+| T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | inbox | T027, T029, T031 | #86 |
+| T034 | Caption từng nền tảng, QA tự động và nhãn AI | inbox | T031, T010 | #88 |
+| T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -63,6 +63,6 @@ Tiến độ: 0/8
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | inbox | T019 | #30 |
 | T023 | Analyst và vòng tự học | inbox | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
-| T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | inbox | — | — |
-| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | inbox | T031, T021 | — |
-| T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | — |
+| T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | inbox | — | #84 |
+| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | inbox | T031, T021 | #87 |
+| T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |

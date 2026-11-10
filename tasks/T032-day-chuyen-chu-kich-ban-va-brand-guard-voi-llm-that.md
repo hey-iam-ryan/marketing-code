@@ -2,7 +2,7 @@
 id: T032
 title: "Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật"
 stream: S2
-issue:
+issue: 86
 status: inbox
 wait: [T027, T029, T031]
 ---

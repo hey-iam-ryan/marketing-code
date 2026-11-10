@@ -2,7 +2,7 @@
 id: T026
 title: "Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế"
 stream: S2
-issue:
+issue: 81
 status: inbox
 wait: []
 ---

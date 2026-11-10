@@ -2,7 +2,7 @@
 id: T033
 title: "Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng"
 stream: S4
-issue:
+issue: 87
 status: inbox
 wait: [T031, T021]
 ---
