@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 13/25 task xong.
+Tiến độ chung: 13/36 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -20,15 +20,23 @@ Tiến độ: 5/8
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 3/5
+Tiến độ: 3/13
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
 | T009 | Viết spec Video Factory v1 | xong | — | #17 |
-| T010 | Xây Video Factory v1 (Remotion) | inbox | T009, T008 | #18 |
+| T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
+| T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | inbox | — | — |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | — |
+| T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | inbox | — | — |
+| T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | inbox | T026, T027 | — |
+| T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | inbox | T029 | — |
+| T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | inbox | T027, T029, T031 | — |
+| T034 | Caption từng nền tảng, QA tự động và nhãn AI | inbox | T031, T010 | — |
+| T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -46,7 +54,7 @@ Tiến độ: 5/7
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 0/5
+Tiến độ: 0/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -55,3 +63,6 @@ Tiến độ: 0/5
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | inbox | T019 | #30 |
 | T023 | Analyst và vòng tự học | inbox | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
+| T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | inbox | — | — |
+| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | inbox | T031, T021 | — |
+| T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | — |
