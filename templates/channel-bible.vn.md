@@ -1,0 +1,79 @@
+# Channel Bible: Biết Thêm — VN
+
+> Mọi nhân viên AI đọc tài liệu này trước khi làm việc. Copywriter viết theo nó, Brand Guard chấm theo nó.
+> Chỉ Giám đốc được duyệt thay đổi. Trưởng phòng đề xuất thay đổi qua `#duyệt`.
+>
+> **Trạng thái: bản nháp để Giám đốc sửa.** Nội dung lấy từ đề xuất trong
+> `plans/261110-2211-storytelling-channel-direction/phase-00-decisions-and-bible.md`.
+> Các mục đánh dấu *(đề xuất)* chưa được Giám đốc chốt. Mẫu gốc cho kênh khác: `templates/channel-bible.md`.
+
+| Mục | Giá trị |
+|---|---|
+| Phiên bản | 0.1 (nháp) |
+| Cập nhật | 2026-11-11 |
+| Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
+
+## 1. Định vị
+Mỗi ngày một chuyện có thật nghe như bịa, kể trong 60 giây cho người thích biết thêm điều lạ mà không phải đọc dài.
+
+## 2. Nhân vật dẫn kênh
+- **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm *(đề xuất; D8: kiểu nhân vật chọn sau khi có chủ đề)*. Không phải người thật có tiểu sử; không có linh vật ở v1.
+- **Giọng đọc:** VN: giọng clone của Giám đốc (D9). Luôn gắn nhãn AI khi đăng (thiết kế 6.3).
+- **Xưng hô:** "mình – các bạn"
+- **Tính cách (3 tính từ):** tò mò, hóm hỉnh, tỉnh táo
+- **Không bao giờ:**
+  - Bịa hoặc thêm tình tiết không có trong nguồn.
+  - Chế giễu nạn nhân; khai thác trẻ em.
+  - Nêu tên người thường.
+  - Giật tít sai nội dung.
+  - Dùng video của kênh khác làm nguồn, hoặc bắt chước tên, nhân vật, cách trình bày riêng của kênh khác.
+- **Minh bạch AI:** Mô tả video ghi rõ giọng đọc do AI tạo từ giọng của chủ kênh; bật cờ `containsSyntheticMedia` khi có hình hoặc giọng tổng hợp trông như thật.
+
+## 3. Giọng văn
+- Độ dài câu: ngắn, tối đa 15 từ.
+- Mức hài hước: nhẹ, 1–2 câu đùa mỗi video; kết bằng một câu chốt bất ngờ.
+- Từ nên dùng: "hóa ra", "nghe có vẻ bịa nhưng", "chuyện là thế này", từ đời thường dễ hiểu.
+- Từ cấm: lời tục, từ miệt thị; "sốc", "kinh hoàng", "bạn sẽ không tin" khi nội dung không đúng như vậy; mọi thông tin không có trong nguồn đã kiểm chứng.
+
+## 4. Câu cửa miệng *(đề xuất)*
+- Mở đầu: "Chuyện này nghe như bịa, nhưng là thật."
+- Chuyển đoạn: "Và đây mới là đoạn hay."
+- Kết: "Biết thêm một chuyện rồi nhé."
+
+## 5. Trụ cột nội dung (3–4 mảng)
+1. Lừa đảo và tội phạm ngớ ngẩn
+2. Chuyện mạng xã hội
+3. Đổi đời và chuyện cảm động
+4. Chính trị và lịch sử kỳ lạ
+
+## 6. Khung kịch bản (xoay vòng, không lặp 3 lần liên tiếp)
+| Khung | Mô tả |
+|---|---|
+| `chuyen-la` | Hook → bối cảnh → diễn biến → twist → chốt |
+| `cu-lua` | Một vụ lừa hoặc trò gian: ai làm gì, vì sao lộ, kết cục |
+| `doi-doi` | Một người, một biến cố đổi cuộc đời; trước và sau |
+| `cai-ket-bat-ngo` | Dẫn như chuyện bình thường, kết ngược kỳ vọng |
+| `su-that-dang-sau` | Một chuyện ai cũng biết, nhưng sự thật có nguồn khác hẳn |
+
+Mỗi khung phải có giá trị riêng (góc nhìn, bối cảnh, đối chiếu nguồn), không chỉ kể lại tin. Mỗi tình tiết cần ít nhất 2 nguồn độc lập.
+
+## 7. Mục định kỳ
+- "Tội phạm ngớ ngẩn nhất tuần": thứ 6 hằng tuần *(đề xuất)*.
+
+## 8. Nhận diện hình ảnh *(đề xuất toàn mục)*
+- Màu: chính `#0F172A` (xanh đen), phụ `#F59E0B` (hổ phách), nền thẻ chữ `#F8FAFC`.
+- Font: Be Vietnam Pro (hỗ trợ đủ dấu tiếng Việt, giấy phép OFL); không dùng font không có đủ dấu.
+- Thumbnail: tối đa 4 từ, chữ lớn trên ảnh có giấy phép đã biến đổi, không dùng khuôn mặt người thường.
+- Nhạc hiệu: 2 giây, tự tạo hoặc từ nguồn có giấy phép (ghi nguồn và giấy phép).
+- Cảnh tin tức (ảnh/clip bên thứ ba): luôn có khung viền và thẻ chữ cố định của kênh; tuân thủ chính sách hình ảnh ở mục 6.1 của thiết kế (≤ 50% thời lượng, mỗi clip ≤ 5 giây).
+
+## 9. Nền tảng và lịch đăng
+Chưa điền (ngoài phạm vi T027). Phạm vi hiện tại: YouTube, Telegram Channel, X Web Intent; Facebook hoãn (T015). Khung giờ và tần suất do Giám đốc chốt sau dry-run (T019).
+
+## 10. Ví dụ
+Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các kịch bản thử (T029, T032).
+
+## 11. Lịch sử thay đổi
+| Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
+|---|---|---|---|
+| 0.1 | 2026-11-11 | Bản nháp đầu theo hướng kể chuyện lạ có thật (Q2) | — |
