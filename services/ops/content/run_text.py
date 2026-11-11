@@ -163,6 +163,17 @@ def _resolve_input(path: Path | None, repo_root: Path) -> Path | None:
     return candidate if candidate.exists() else path
 
 
+def _out_root(out: Path | None, environ: Mapping[str, str]) -> Path:
+    """Kho gói: --out, rồi PACKAGES_ROOT của mapping được truyền, cuối cùng mặc định.
+
+    Khi test truyền ``environ``, không đọc ``os.environ`` thật để kết quả tất định.
+    """
+    if out is not None:
+        return out
+    configured = (environ.get(package.PACKAGES_ROOT_ENV) or "").strip()
+    return Path(configured) if configured else package.DEFAULT_PACKAGES_ROOT
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -182,12 +193,7 @@ def main(
     card_path = _resolve_input(args.card, repo_root)
     bible_path = _resolve_input(args.bible, repo_root) or (repo_root / DEFAULT_BIBLE)
     history_path = _resolve_input(args.history, repo_root)
-    configured_root = (environment.get(package.PACKAGES_ROOT_ENV) or "").strip() or None
-    out_root = (
-        args.out
-        if args.out is not None
-        else package.packages_root(configured_root)
-    )
+    out_root = _out_root(args.out, environment)
 
     active = clients
     tools = None

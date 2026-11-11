@@ -141,6 +141,30 @@ class LoadBriefTest(unittest.TestCase):
         with self.assertRaises(BriefError):
             load_brief(self.write("bad.json", json.dumps(data)))
 
+    def test_long_story_url_is_rejected(self):
+        story = json.loads(json.dumps(STORY_RUN["stories"][0]))
+        story["url"] = "https://news.example/" + "a" * 3000
+        with self.assertRaises(BriefError) as ctx:
+            load_brief(
+                self.write("story.json", json.dumps(story)), content_id="vn-0003"
+            )
+        self.assertIn("url", str(ctx.exception))
+
+    def test_long_story_publisher_is_rejected(self):
+        story = json.loads(json.dumps(STORY_RUN["stories"][0]))
+        story["publisher"] = "p" * 500
+        with self.assertRaises(BriefError) as ctx:
+            load_brief(
+                self.write("story.json", json.dumps(story)), content_id="vn-0003"
+            )
+        self.assertIn("publisher", str(ctx.exception))
+
+    def test_long_suggested_frame_is_rejected(self):
+        data = dict(CARD, suggested_frame="f" * 200)
+        with self.assertRaises(BriefError) as ctx:
+            load_brief(self.write("bad.json", json.dumps(data)))
+        self.assertIn("suggested_frame", str(ctx.exception))
+
     def test_invalid_yaml_is_rejected_without_dumping_content(self):
         path = self.write("bad.yaml", "title: [không đóng")
         with self.assertRaises(BriefError) as ctx:

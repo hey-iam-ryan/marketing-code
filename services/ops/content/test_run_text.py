@@ -1,11 +1,13 @@
 """Test CLI ``python3 -m content.run_text`` với client giả: mã thoát, gói và thông báo."""
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -16,6 +18,7 @@ from content.run_text import (  # noqa: E402
     EXIT_OK,
     EXIT_QUOTA,
     EXIT_SCRIPT,
+    _out_root,
     main,
 )
 from content.test_text_pipeline import (  # noqa: E402
@@ -169,6 +172,14 @@ class RunTextCliTest(unittest.TestCase):
         )
         self.assertEqual(code, EXIT_OK)
         self.assertTrue((env_root / CONTENT_ID / "manifest.json").is_file())
+
+    def test_out_root_uses_only_injected_environ(self):
+        with mock.patch.dict(os.environ, {"PACKAGES_ROOT": "/real-env-root"}):
+            self.assertEqual(_out_root(None, {}), package.DEFAULT_PACKAGES_ROOT)
+            self.assertEqual(
+                _out_root(None, {"PACKAGES_ROOT": "/injected-root"}),
+                pathlib.Path("/injected-root"),
+            )
 
     def test_repo_root_default_points_at_scripts(self):
         self.assertTrue((REPO_ROOT / "scripts" / "scene_script.py").is_file())

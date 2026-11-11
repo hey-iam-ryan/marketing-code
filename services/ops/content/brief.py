@@ -30,6 +30,9 @@ MAX_CLAIM_CHARS = 1000
 MAX_SOURCE_CHARS = 500
 MAX_SOURCES_PER_CLAIM = 8
 MAX_CLAIMS = 20
+MAX_FRAME_CHARS = 50
+MAX_URL_CHARS = 2000
+MAX_PUBLISHER_CHARS = 200
 DEFAULT_FRAME = "chuyen-la"
 DEFAULT_TARGETS = ("youtube-main", "telegram-channel")
 
@@ -162,15 +165,16 @@ def _brief_from_story(
     )
     claims = _parse_claims(story.get("facts", story.get("claims")), "facts")
     source = {"kind": "story"}
-    for key in ("url", "publisher"):
+    for key, limit in (("url", MAX_URL_CHARS), ("publisher", MAX_PUBLISHER_CHARS)):
         value = story.get(key)
         if isinstance(value, str) and value.strip():
-            source[key] = clean_text(value)
+            source[key] = _require_text(value, key, limit=limit)
+    suggested = frame or data.get("suggested_frame") or DEFAULT_FRAME
     return Brief(
         content_id=content_id,
         title=title,
         description=description,
-        frame=(frame or str(data.get("suggested_frame") or DEFAULT_FRAME)),
+        frame=_require_text(suggested, "suggested_frame", limit=MAX_FRAME_CHARS),
         claims=claims,
         targets=_parse_targets(data.get("targets")),
         source=source,
@@ -196,7 +200,7 @@ def _brief_from_card(
         content_id=content_id,
         title=title,
         description=description,
-        frame=clean_text(suggested),
+        frame=_require_text(suggested, "suggested_frame", limit=MAX_FRAME_CHARS),
         claims=_parse_claims(data.get("claims"), "claims"),
         targets=_parse_targets(data.get("targets")),
         source={"kind": "card"},

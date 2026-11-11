@@ -1,10 +1,13 @@
 """Test dây chuyền chữ với client giả: schema, Brand Guard, injection và hạn mức."""
+import datetime
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
 from dataclasses import replace
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -15,7 +18,9 @@ from content.llm import ModelConfigError, QuotaExhausted  # noqa: E402
 from content.text_pipeline import (  # noqa: E402
     STATUS_NEEDS_DIRECTOR,
     STATUS_OK,
+    BrandGuardGateError,
     ScriptValidationError,
+    _grade,
     bible_info,
     load_repo_tools,
     parse_script_yaml,
@@ -392,6 +397,104 @@ class PipelineTest(unittest.TestCase):
             self.run_pipeline(writer, reviewer)
         self.assertEqual(writer.requests_used, 0)
         self.assertEqual(reviewer.requests_used, 0)
+
+    def test_writer_cannot_switch_frame_from_brief(self):
+        wrong = script_text(frame="chuyen-la")
+        writer = FakeRole(WRITER_MODEL, [wrong], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+        with self.assertRaises(ScriptValidationError) as ctx:
+            self.run_pipeline(writer, reviewer)
+
+        self.assertEqual(ctx.exception.attempts, 3)
+        self.assertEqual(writer.requests_used, 3)
+        self.assertTrue(any("$.video.frame" in line for line in ctx.exception.findings))
+        self.assertEqual(reviewer.requests_used, 0)
+        self.assertFalse((self.root / CONTENT_ID).exists())
+
+    def test_brand_guard_gate_failure_has_distinct_message_and_real_attempts(self):
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+        with self.assertRaises(BrandGuardGateError) as ctx:
+            _grade(
+                self.tools,
+                reviewer,
+                script_doc(unique=False),
+                self.bible_text,
+                None,
+                4,
+                attempts=1,
+            )
+
+        self.assertIn("cổng xác định", str(ctx.exception))
+        self.assertEqual(ctx.exception.attempts, 1)
+        self.assertEqual(reviewer.requests_used, 0)
+
+    def test_yaml_only_values_are_rejected_as_validation_findings(self):
+        for extra in ("extra_date: 2024-01-01", "extra_binary: !!binary aGVsbG8="):
+            with self.subTest(extra=extra):
+                text = script_text().replace(
+                    "  unique_value:", f"  {extra}\n  unique_value:"
+                )
+                writer = FakeRole(WRITER_MODEL, [text], "writer-vn")
+                reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+                with self.assertRaises(ScriptValidationError) as ctx:
+                    self.run_pipeline(writer, reviewer)
+                self.assertTrue(
+                    any("JSON thuần" in line for line in ctx.exception.findings)
+                )
+                self.assertEqual(reviewer.requests_used, 0)
+
+    def test_brand_guard_type_error_never_escapes_as_traceback(self):
+        doc = script_doc()
+        doc["video"]["extra_date"] = datetime.date(2024, 1, 1)
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+        with self.assertRaises(BrandGuardGateError) as ctx:
+            _grade(
+                self.tools, reviewer, doc, self.bible_text, None, 4, attempts=1
+            )
+        self.assertTrue(
+            any("không JSON thuần" in line for line in ctx.exception.findings)
+        )
+        self.assertEqual(reviewer.requests_used, 0)
+
+    def test_symlinked_package_dir_is_refused(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        outside = pathlib.Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        os.symlink(outside, self.root / CONTENT_ID)
+        writer, reviewer = self.success_clients()
+        with self.assertRaises(package.UnsafePathError):
+            self.run_pipeline(writer, reviewer)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_symlinked_target_file_is_refused(self):
+        directory = self.root / CONTENT_ID
+        directory.mkdir(parents=True)
+        outside = pathlib.Path(self.tmp.name) / "outside-brief.json"
+        outside.write_text("OLD\n", encoding="utf-8")
+        os.symlink(outside, directory / "brief.json")
+        writer, reviewer = self.success_clients()
+        with self.assertRaises(package.UnsafePathError):
+            self.run_pipeline(writer, reviewer)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "OLD\n")
+
+    def test_manifest_failure_restores_previous_files(self):
+        directory = self.write_existing_package()
+        before = {
+            name: (directory / name).read_bytes()
+            for name in ("brief.json", "script.yaml", "report.json", "manifest.json")
+        }
+        writer, reviewer = self.success_clients()
+        with mock.patch.object(
+            package, "write_manifest", side_effect=package.ManifestError("boom")
+        ):
+            with self.assertRaises(package.PackageError) as ctx:
+                self.run_pipeline(writer, reviewer)
+        self.assertIn("manifest", str(ctx.exception))
+        after = {
+            name: (directory / name).read_bytes()
+            for name in ("brief.json", "script.yaml", "report.json", "manifest.json")
+        }
+        self.assertEqual(after, before)
 
     def test_parse_script_accepts_one_yaml_fence(self):
         fenced = "```yaml\n" + script_text() + "\n```"

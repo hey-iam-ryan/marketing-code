@@ -73,6 +73,19 @@ class ScriptValidationError(TextPipelineError):
         )
 
 
+class BrandGuardGateError(ScriptValidationError):
+    """Cổng xác định của Brand Guard không đạt; khác lỗi schema sau nhiều lần viết."""
+
+    def __init__(self, findings: Sequence[str], *, attempts: int) -> None:
+        self.findings = tuple(findings)
+        self.attempts = attempts
+        TextPipelineError.__init__(
+            self,
+            "cổng xác định của Brand Guard không đạt sau "
+            f"{attempts} lần viết; dừng, không ghi gói",
+        )
+
+
 @dataclass(frozen=True)
 class RepoTools:
     """Hai script chuẩn của repo, nạp động để không chép lại logic."""
@@ -263,10 +276,27 @@ def _finding_line(tools: RepoTools, finding: Any) -> str:
     return f"[{finding.code}] {finding.path}: {finding.message}"
 
 
+def _json_serializable_error(doc: Mapping[str, Any]) -> str | None:
+    """YAML có thể sinh ngày, ``!!binary``, set...; Brand Guard cần JSON thuần."""
+    try:
+        json.dumps(doc, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        return (
+            "kịch bản chứa giá trị không phải JSON thuần (ngày, binary, set...); "
+            f"đổi thành chuỗi/số/bool/null/object/list ({type(exc).__name__})"
+        )
+    return None
+
+
 def validate_document(
-    tools: RepoTools, doc: Mapping[str, Any], *, content_id: str, history: Sequence[object] | None
+    tools: RepoTools,
+    doc: Mapping[str, Any],
+    *,
+    content_id: str,
+    frame: str,
+    history: Sequence[object] | None,
 ) -> tuple[list[Any], list[Any]]:
-    """Chạy cổng xác định của repo + kiểm tra id/kênh khớp ``content_id``."""
+    """Chạy cổng xác định của repo + kiểm tra id/kênh/khung khớp brief."""
     findings = list(tools.scene_script.validate(doc))
     if history is not None:
         findings += list(tools.scene_script.check_history(doc, history))
@@ -284,6 +314,17 @@ def validate_document(
             tools.scene_script.Finding(
                 "error", "SCHEMA", "$.video.channel", f"phải bằng kênh '{channel}'"
             )
+        )
+    if video.get("frame") != frame:
+        findings.append(
+            tools.scene_script.Finding(
+                "error", "SCHEMA", "$.video.frame", f"phải bằng khung brief '{frame}'"
+            )
+        )
+    json_error = _json_serializable_error(doc)
+    if json_error is not None:
+        findings.append(
+            tools.scene_script.Finding("error", "SCHEMA", "$", json_error)
         )
     errors = [finding for finding in findings if finding.level == "error"]
     return findings, errors
@@ -308,12 +349,17 @@ def _write_script(
             findings = (str(exc),)
             continue
         _, errors = validate_document(
-            tools, doc, content_id=brief.content_id, history=history
+            tools,
+            doc,
+            content_id=brief.content_id,
+            frame=brief.frame,
+            history=history,
         )
         if not errors:
             return doc, text, attempt
         findings = tuple(_finding_line(tools, finding) for finding in errors)
-        prior = doc
+        # Không nhét lại mapping có kiểu YAML-only (ngày, binary) vào prompt JSON.
+        prior = doc if _json_serializable_error(doc) is None else raw
     raise ScriptValidationError(findings, attempts=WRITER_MAX_ATTEMPTS)
 
 
@@ -324,33 +370,88 @@ def _grade(
     bible: str,
     history: Sequence[object] | None,
     threshold: int,
+    *,
+    attempts: int,
 ) -> dict[str, Any]:
     def client(messages: list[dict]) -> str:
         return reviewer.reply(messages, max_tokens=REVIEW_OUTPUT_MAX_TOKENS)
 
-    report = tools.brand_guard.evaluate(doc, bible, history, client, threshold=threshold)
+    try:
+        report = tools.brand_guard.evaluate(
+            doc, bible, history, client, threshold=threshold
+        )
+    except TypeError as exc:
+        # YAML có thể sinh kiểu không JSON-serializable; không để traceback sau khi đã tốn request.
+        raise BrandGuardGateError(
+            [f"kịch bản chứa giá trị không JSON thuần: {type(exc).__name__}"],
+            attempts=attempts,
+        ) from None
     if not report["gate"]["passed"]:
         lines = [
             f"[{item['code']}] {item['path']}: {item['message']}"
             for item in report["gate"]["errors"]
         ]
-        raise ScriptValidationError(lines, attempts=WRITER_MAX_ATTEMPTS)
+        raise BrandGuardGateError(lines, attempts=attempts)
     return report
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Ghi file cùng thư mục rồi ``os.replace``; tiến trình chết không để file dở."""
+def _stage_bytes(path: Path, data: bytes) -> Path:
+    """Ghi dữ liệu vào file tạm cùng thư mục; trả đường dẫn tạm chưa thay file đích."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
         tmp.chmod(0o644)
+        return tmp
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = _stage_bytes(path, data)
+    try:
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _checked_package_dir(out_root: str | Path, content_id: str) -> Path:
+    """Từ chối thư mục gói là symlink hoặc trỏ ra ngoài kho gói."""
+    root = package.packages_root(out_root).resolve()
+    directory = root / content_id
+    if directory.is_symlink():
+        raise package.UnsafePathError(
+            f"thư mục gói là symlink, từ chối ghi: {directory}"
+        )
+    if directory.exists():
+        if not directory.is_dir():
+            raise package.UnsafePathError(
+                f"đường dẫn gói không phải thư mục: {directory}"
+            )
+        resolved = directory.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise package.UnsafePathError(
+                f"thư mục gói thoát khỏi kho gói: {directory}"
+            )
+    return directory
+
+
+def _checked_target(directory: Path, name: str) -> Path:
+    """Từ chối file đích là symlink hoặc trỏ ra ngoài thư mục gói."""
+    path = directory / name
+    if path.is_symlink():
+        raise package.UnsafePathError(f"file gói là symlink, từ chối ghi: {name}")
+    if path.exists() and not path.is_file():
+        raise package.UnsafePathError(f"đường dẫn file gói không phải file: {name}")
+    base = directory.resolve()
+    resolved = path.resolve()
+    if resolved != base and base not in resolved.parents:
+        raise package.UnsafePathError(f"file gói thoát khỏi thư mục gói: {name}")
+    return path
 
 
 def _existing_state(root: str | Path, content_id: str) -> str | None:
@@ -378,16 +479,20 @@ def write_package(
             "tạo content_id khác hoặc xử lý gói cũ trước"
         )
 
-    package_dir = package.packages_root(out_root) / brief.content_id
+    package_dir = _checked_package_dir(out_root, brief.content_id)
     script_body = script_text if script_text.endswith("\n") else script_text + "\n"
-    _atomic_write_text(package_dir / "brief.json", brief_json(brief))
-    _atomic_write_text(package_dir / "script.yaml", script_body)
-    report_text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-    _atomic_write_text(package_dir / "report.json", report_text)
-
-    files = package.collect_file_hashes(
-        out_root, brief.content_id, ["brief.json", "script.yaml", "report.json"]
-    )
+    contents = {
+        "brief.json": brief_json(brief),
+        "script.yaml": script_body,
+        "report.json": json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+    }
+    target_paths = {
+        name: _checked_target(package_dir, name) for name in contents
+    }
+    files = {
+        name: "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+        for name, data in contents.items()
+    }
     video = report["video"]
     manifest = {
         "version": package.MANIFEST_VERSION,
@@ -415,7 +520,46 @@ def write_package(
         },
         "generated_at": report["generated_at"],
     }
-    package.write_manifest(out_root, brief.content_id, manifest)
+    # Validate toàn bộ manifest trước khi thay bất kỳ file nào trên đĩa.
+    manifest["package_hash"] = package.compute_package_hash(files)
+    package.validate_manifest(manifest)
+
+    previous = {
+        name: (path.read_bytes() if path.exists() else None)
+        for name, path in target_paths.items()
+    }
+    staged: dict[str, Path] = {}
+    try:
+        package_dir.mkdir(parents=True, exist_ok=True)
+        for name, data in contents.items():
+            staged[name] = _stage_bytes(target_paths[name], data.encode("utf-8"))
+        for name in contents:
+            os.replace(staged.pop(name), target_paths[name])
+        try:
+            package.write_manifest(out_root, brief.content_id, manifest)
+        except Exception as exc:
+            raise package.PackageError(
+                f"không ghi được manifest cho gói {brief.content_id}; "
+                f"đã khôi phục file cũ ({type(exc).__name__}: {exc})"
+            ) from None
+    except BaseException as exc:
+        failed: list[str] = []
+        for name, data in previous.items():
+            try:
+                if data is None:
+                    target_paths[name].unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(target_paths[name], data)
+            except OSError:
+                failed.append(name)
+        for temp in staged.values():
+            temp.unlink(missing_ok=True)
+        if failed:
+            raise package.PackageError(
+                f"lỗi ghi gói ({type(exc).__name__}); không khôi phục được: "
+                + ", ".join(failed)
+            ) from None
+        raise
     return package_dir, package.read_manifest(out_root, brief.content_id)
 
 
@@ -453,7 +597,9 @@ def run_text_pipeline(
     doc, script_text, writer_attempts = _write_script(
         tools, writer, brief, bible_text, history
     )
-    report = _grade(tools, reviewer, doc, bible_text, history, threshold)
+    report = _grade(
+        tools, reviewer, doc, bible_text, history, threshold, attempts=writer_attempts
+    )
     revision = False
 
     if not report["passed"]:
@@ -468,7 +614,11 @@ def run_text_pipeline(
         try:
             revised_doc, revised_text = parse_script_yaml(raw)
             _, errors = validate_document(
-                tools, revised_doc, content_id=brief.content_id, history=history
+                tools,
+                revised_doc,
+                content_id=brief.content_id,
+                frame=brief.frame,
+                history=history,
             )
         except ScriptParseError as exc:
             errors = [exc]
@@ -481,7 +631,15 @@ def run_text_pipeline(
             )
         else:
             doc, script_text = revised_doc, revised_text
-            report = _grade(tools, reviewer, doc, bible_text, history, threshold)
+            report = _grade(
+                tools,
+                reviewer,
+                doc,
+                bible_text,
+                history,
+                threshold,
+                attempts=writer_attempts + 1,
+            )
 
     status = STATUS_OK if report["passed"] else STATUS_NEEDS_DIRECTOR
     video = doc["video"]
