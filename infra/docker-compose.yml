@@ -55,6 +55,15 @@ services:
       # Kho gói nội dung dùng chung với Video Factory (T031); đường dẫn lấy từ settings.env.
       PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
       PACKAGE_RETENTION_DAYS: ${PACKAGE_RETENTION_DAYS:-14}
+      # Báo cáo sáng/tuần (T022); để trống giờ = tắt. Token bot nằm trong ops.env.
+      REPORT_MORNING_TIME: ${REPORT_MORNING_TIME:-}
+      REPORT_WEEKLY_DAY: ${REPORT_WEEKLY_DAY:-}
+      REPORT_WEEKLY_TIME: ${REPORT_WEEKLY_TIME:-}
+      REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
+      REPORT_TELEGRAM_CHAT_ID: ${REPORT_TELEGRAM_CHAT_ID:-}
+      REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
+      REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
+      OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
     volumes:
       - ops-data:/data
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.

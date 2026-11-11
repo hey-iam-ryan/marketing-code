@@ -25,7 +25,14 @@ class State(str, Enum):
 
 
 class TransientError(Exception):
-    """Lỗi tạm thời (mạng, 5xx, rate limit): được thử lại theo backoff."""
+    """Lỗi tạm thời (mạng, 5xx, rate limit): được thử lại theo backoff.
+
+    ``retry_after`` là số giây nền tảng yêu cầu chờ (thường gặp ở HTTP 429), nếu có.
+    """
+
+    def __init__(self, *args: object, retry_after: float | None = None) -> None:
+        super().__init__(*args)
+        self.retry_after = retry_after
 
 
 class PermanentError(Exception):
@@ -62,6 +69,8 @@ class Job:
     next_attempt_at: float
     run_at: float
     last_error: str | None
+    # Mốc chuyển trạng thái gần nhất; báo cáo định kỳ dùng để lọc theo cửa sổ thời gian.
+    updated_at: float = 0.0
 
 
 _SCHEMA = """
@@ -482,6 +491,7 @@ class OpsQueue:
             next_attempt_at=float(row["next_attempt_at"]),
             run_at=float(row["run_at"]),
             last_error=row["last_error"],
+            updated_at=float(row["updated_at"]),
         )
 
     @staticmethod

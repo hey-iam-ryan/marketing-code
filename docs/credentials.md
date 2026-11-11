@@ -87,7 +87,7 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | `mkt-ops` | OAuth YouTube | Scope `youtube.upload` (+ `youtube.readonly` cho Analyst) | Khi nghi lộ | Google Cloud Console → Credentials |
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
-| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel | Bot riêng, chỉ là admin channel | Khi nghi lộ | BotFather |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel và gửi báo cáo định kỳ (T022) | Bot riêng, chỉ là admin channel + group báo cáo | Khi nghi lộ | BotFather |
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
 **Token khởi động** (chỉ chế độ `bitwarden`, access token của machine account) không nằm trong bảng trên vì nó là "chìa khóa để mở Bitwarden":
@@ -96,6 +96,11 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `mkt-hermes` | Volume `hermes-home` (`~/.hermes/.env` trong container) | `docker compose run --rm hermes hermes secrets bitwarden setup`; xoay: `hermes secrets bitwarden token` |
 | `mkt-ops` | File bootstrap của Ops (Phase 3), chmod 600 | Bitwarden web → Machine accounts → Access tokens |
 | `mkt-deploy` | `~/marketing-deploy/shared/deploy-bootstrap.env`, chmod 600 | Như trên |
+
+`REPORT_TELEGRAM_CHAT_ID` và `REPORT_TELEGRAM_THREAD_ID` (chat/topic `#báo-cáo`) là
+**cấu hình không bí mật**, nằm trong `settings.env`, không nằm trong file key; cả hai bắt buộc
+khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo cáo dùng chung
+`TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
 **Refresh token OAuth** (YouTube, Meta) **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
 

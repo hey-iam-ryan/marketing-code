@@ -55,6 +55,68 @@ def _urllib_transport(url: str, data: bytes, timeout: float) -> tuple[int, bytes
             return int(exc.code), exc.read()
 
 
+def _redact(message: str, bot_token: str) -> str:
+    """Thay token bằng nhãn cố định trong mọi thông điệp lỗi."""
+    return message.replace(bot_token, "<bot-token>")
+
+
+def utf16_length(text: str) -> int:
+    """Độ dài theo đơn vị mã UTF-16 — đơn vị Telegram dùng cho giới hạn 4096."""
+    if not isinstance(text, str):
+        raise TypeError("text phải là chuỗi")
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _post_bot_api(
+    api_base: str,
+    bot_token: str,
+    method: str,
+    params: Mapping[str, object],
+    timeout: float,
+    transport: Transport,
+) -> dict:
+    """Gọi một phương thức Bot API; phân loại lỗi và không để lộ token."""
+    url = f"{api_base.rstrip('/')}/bot{bot_token}/{method}"
+    body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+
+    try:
+        status, raw = transport(url, body, timeout)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+        raise TransientError(
+            _redact(f"{method}: lỗi mạng ({type(exc).__name__})", bot_token)
+        ) from exc
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        data = None
+    description = data.get("description") if isinstance(data, dict) else None
+    detail = f" - {description}" if isinstance(description, str) and description else ""
+
+    if status == 429:
+        retry_after = None
+        if isinstance(data, dict):
+            parameters = data.get("parameters")
+            if isinstance(parameters, dict):
+                retry_after = parameters.get("retry_after")
+        wait = ""
+        wait_value: float | None = None
+        if isinstance(retry_after, int) and not isinstance(retry_after, bool):
+            wait_value = float(retry_after)
+            wait = f", thử lại sau {retry_after}s"
+        raise TransientError(
+            _redact(f"{method}: HTTP 429{wait}{detail}", bot_token),
+            retry_after=wait_value,
+        )
+    if 500 <= status < 600:
+        raise TransientError(_redact(f"{method}: HTTP {status}{detail}", bot_token))
+    if not 200 <= status < 300:
+        raise PermanentError(_redact(f"{method}: HTTP {status}{detail}", bot_token))
+    if not isinstance(data, dict) or not data.get("ok"):
+        raise PermanentError(_redact(f"{method}: phản hồi không ok{detail}", bot_token))
+    return data
+
+
 class TelegramChannel:
     """Cài đặt ``Platform`` của ``ops_queue`` bằng Telegram Bot API ``sendMessage``."""
 
@@ -111,9 +173,10 @@ class TelegramChannel:
             raise PermanentError(f"nội dung {content_id} không phải chuỗi")
         if not text.strip():
             raise PermanentError(f"nội dung {content_id} rỗng")
-        if len(text) > MAX_TEXT_LENGTH:
+        if utf16_length(text) > MAX_TEXT_LENGTH:
             raise PermanentError(
-                f"nội dung {content_id} dài {len(text)} ký tự, vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
+                f"nội dung {content_id} dài {utf16_length(text)} đơn vị UTF-16,"
+                f" vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
             )
 
         data = self._post(
@@ -131,38 +194,84 @@ class TelegramChannel:
         return str(message_id)
 
     def _post(self, method: str, params: Mapping[str, object]) -> dict:
-        url = f"{self._api_base}/bot{self._token}/{method}"
-        body = json.dumps(params, ensure_ascii=False).encode("utf-8")
-
-        try:
-            status, raw = self._transport(url, body, self._timeout)
-        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
-            raise TransientError(
-                self._safe(f"{method}: lỗi mạng ({type(exc).__name__})")
-            ) from exc
-
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            data = None
-        description = data.get("description") if isinstance(data, dict) else None
-        detail = f" - {description}" if isinstance(description, str) and description else ""
-
-        if status == 429:
-            retry_after = None
-            if isinstance(data, dict):
-                parameters = data.get("parameters")
-                if isinstance(parameters, dict):
-                    retry_after = parameters.get("retry_after")
-            wait = f", thử lại sau {retry_after}s" if isinstance(retry_after, int) else ""
-            raise TransientError(self._safe(f"{method}: HTTP 429{wait}{detail}"))
-        if 500 <= status < 600:
-            raise TransientError(self._safe(f"{method}: HTTP {status}{detail}"))
-        if not 200 <= status < 300:
-            raise PermanentError(self._safe(f"{method}: HTTP {status}{detail}"))
-        if not isinstance(data, dict) or not data.get("ok"):
-            raise PermanentError(self._safe(f"{method}: phản hồi không ok{detail}"))
-        return data
+        return _post_bot_api(
+            self._api_base, self._token, method, params, self._timeout, self._transport
+        )
 
     def _safe(self, message: str) -> str:
-        return message.replace(self._token, "<bot-token>")
+        return _redact(message, self._token)
+
+
+class TelegramSender:
+    """Gửi một tin nhắn chữ tới chat hoặc topic (dùng cho báo cáo định kỳ).
+
+    Cùng quy ước với ``TelegramChannel``: token do nơi gọi truyền vào, không xuất hiện
+    trong ``repr``/``str`` hay thông điệp lỗi, và transport có thể thay bằng hàm giả
+    trong test. ``message_thread_id`` là id topic của group dạng forum (topic
+    ``#báo-cáo``); bỏ trống khi gửi vào chat thường.
+    """
+
+    def __init__(
+        self,
+        bot_token: str,
+        chat_id: str,
+        *,
+        message_thread_id: int | None = None,
+        api_base: str = DEFAULT_API_BASE,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        transport: Transport | None = None,
+    ) -> None:
+        if not isinstance(bot_token, str) or not bot_token.strip():
+            raise ValueError("bot_token không được rỗng")
+        if not isinstance(chat_id, str) or not chat_id.strip():
+            raise ValueError("chat_id không được rỗng")
+        if message_thread_id is not None and (
+            isinstance(message_thread_id, bool)
+            or not isinstance(message_thread_id, int)
+            or message_thread_id <= 0
+        ):
+            raise ValueError("message_thread_id phải là số nguyên > 0 hoặc None")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds phải > 0")
+
+        self._token = bot_token
+        self._chat_id = chat_id
+        self._thread_id = message_thread_id
+        self._api_base = api_base
+        self._timeout = float(timeout_seconds)
+        self._transport = transport or _urllib_transport
+
+    def __repr__(self) -> str:
+        return (
+            f"TelegramSender(chat_id={self._chat_id!r},"
+            f" message_thread_id={self._thread_id!r})"
+        )
+
+    def send(self, text: str) -> str:
+        """Gửi ``text`` và trả ``message_id`` dạng chuỗi."""
+        if not isinstance(text, str):
+            raise ValueError("text phải là chuỗi")
+        if not text.strip():
+            raise ValueError("text không được rỗng")
+        if utf16_length(text) > MAX_TEXT_LENGTH:
+            raise ValueError(
+                f"text dài {utf16_length(text)} đơn vị UTF-16,"
+                f" vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
+            )
+
+        params: dict[str, object] = {
+            "chat_id": self._chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if self._thread_id is not None:
+            params["message_thread_id"] = self._thread_id
+
+        data = _post_bot_api(
+            self._api_base, self._token, "sendMessage", params, self._timeout, self._transport
+        )
+        result = data.get("result")
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if message_id is None:
+            raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
+        return str(message_id)
