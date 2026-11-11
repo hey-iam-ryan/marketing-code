@@ -122,6 +122,17 @@ class PublishTest(unittest.TestCase):
 
         self.assertEqual(channel.publish("k", {"content_id": "c"}), "42")
 
+    def test_limit_counts_utf16_code_units_for_emoji(self):
+        transport = FakeTransport()
+        allowed = "🚀" * (MAX_TEXT_LENGTH // 2)
+        channel = make_channel(transport, text=allowed)
+
+        self.assertEqual(channel.publish("k", {"content_id": "c"}), "42")
+
+        blocked = make_channel(transport, text=allowed + "🚀")
+        with self.assertRaises(PermanentError):
+            blocked.publish("k", {"content_id": "c"})
+
 
 class ErrorClassificationTest(unittest.TestCase):
     def test_429_is_transient_and_reports_retry_after(self):
@@ -134,6 +145,7 @@ class ErrorClassificationTest(unittest.TestCase):
             channel.publish("k", {"content_id": "c"})
 
         self.assertIn("7s", str(ctx.exception))
+        self.assertEqual(ctx.exception.retry_after, 7.0)
 
     def test_server_error_is_transient(self):
         transport = FakeTransport(response=(502, {"ok": False, "description": "Bad Gateway"}))
@@ -234,6 +246,14 @@ class SenderTest(unittest.TestCase):
         sender.send("Báo cáo")
 
         self.assertEqual(transport.calls[0]["body"]["message_thread_id"], 17)
+
+    def test_limit_counts_utf16_code_units(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport)
+
+        self.assertEqual(sender.send("🚀" * (MAX_TEXT_LENGTH // 2)), "42")
+        with self.assertRaises(ValueError):
+            sender.send("🚀" * (MAX_TEXT_LENGTH // 2 + 1))
 
     def test_rejects_empty_text_and_text_over_the_limit(self):
         transport = FakeTransport()

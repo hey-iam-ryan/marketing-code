@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from ops_queue import Job, State  # noqa: E402
+from ops_queue import Job, PermanentError, State, TransientError  # noqa: E402
 from reports import (  # noqa: E402
     MAX_MESSAGE_LENGTH,
     MORNING_WINDOW_SECONDS,
@@ -224,6 +224,19 @@ class FormatMessageTest(unittest.TestCase):
         self.assertIn("Báo cáo tuần Ops (7 ngày)", message)
         self.assertIn("Chưa có nền tảng nào được cấu hình.", message)
 
+    def test_message_limit_counts_utf16_code_units(self):
+        platforms = {
+            f"platform-{index:03d}-🚀": [
+                job(state=State.SENT, updated_at=NOW - 60)
+            ]
+            for index in range(400)
+        }
+        message = format_message(build_report(ReportKind.WEEKLY, platforms, NOW))
+
+        self.assertLessEqual(
+            len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH
+        )
+
     def test_message_is_capped_to_telegram_limit(self):
         platforms = {
             f"platform-{index:03d}": [
@@ -297,6 +310,7 @@ class SettingsFromEnvTest(unittest.TestCase):
         env = {
             "REPORT_MORNING_TIME": "07:30",
             "REPORT_TELEGRAM_CHAT_ID": "-1001234567890",
+            "REPORT_TELEGRAM_THREAD_ID": "17",
         }
         env.update(overrides)
         return env
@@ -314,7 +328,7 @@ class SettingsFromEnvTest(unittest.TestCase):
         self.assertEqual(settings.schedule.morning_time, dt.time(7, 30))
         self.assertEqual(settings.schedule.kinds(), (ReportKind.MORNING,))
         self.assertEqual(settings.chat_id, "-1001234567890")
-        self.assertIsNone(settings.message_thread_id)
+        self.assertEqual(settings.message_thread_id, 17)
         self.assertEqual(settings.state_db, "/data/ops-reports.db")
         self.assertEqual(settings.queues, {"ops": "/data/ops.db"})
 
@@ -355,6 +369,7 @@ class SettingsFromEnvTest(unittest.TestCase):
         for overrides in (
             {"REPORT_MORNING_TIME": "25:00"},
             {"REPORT_WEEKLY_DAY": "mon"},  # thiếu giờ
+            {"REPORT_TELEGRAM_THREAD_ID": ""},
             {"REPORT_TELEGRAM_THREAD_ID": "0"},
             {"REPORT_TELEGRAM_THREAD_ID": "abc"},
             {"OPS_REPORT_QUEUES": "no-separator"},
@@ -396,6 +411,19 @@ class StateStoreTest(unittest.TestCase):
             ReportStateStore("")
 
 
+class FailingMarkState(ReportStateStore):
+    """ReportStateStore giả: lần ghi mốc đầu tiên lỗi để thử nhánh giữ mốc trong bộ nhớ."""
+
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.fail = True
+
+    def mark_sent(self, kind, slot, sent_at):
+        if self.fail:
+            raise RuntimeError("disk I/O error")
+        return super().mark_sent(kind, slot, sent_at)
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -413,13 +441,14 @@ class RunnerTest(unittest.TestCase):
             queues={"telegram": ":memory:"},
         )
 
-    def runner(self, send=None, source=None, settings=None):
-        state = ReportStateStore(self.path)
+    def runner(self, send=None, source=None, settings=None, state=None, **options):
+        state = state or ReportStateStore(self.path)
         runner = ReportRunner(
             settings or self.settings(morning_time=dt.time(7, 30)),
             state,
             send=send or self.sent,
             source=source or (lambda: {"telegram": [job(state=State.SENT, updated_at=NOW - 60)]}),
+            **options,
         )
         self.addCleanup(runner.close)
         return runner
@@ -477,7 +506,7 @@ class RunnerTest(unittest.TestCase):
 
         runner = self.runner(send=flaky)
 
-        with self.assertLogs('reports', level="ERROR") as logs:
+        with self.assertLogs('reports', level="WARNING") as logs:
             self.assertEqual(runner.tick(at(2026, 11, 11, 7, 30)), [])
         self.assertNotIn("network down", str(logs.output))
         self.assertEqual(runner.tick(at(2026, 11, 11, 7, 31)), [ReportKind.MORNING])
@@ -494,6 +523,88 @@ class RunnerTest(unittest.TestCase):
 
         self.assertEqual(sent, [ReportKind.MORNING, ReportKind.WEEKLY])
         self.assertEqual(len(self.messages), 2)
+
+
+    def test_permanent_error_stops_retrying_until_restart(self):
+        attempts = []
+
+        def rejected(_text):
+            attempts.append(True)
+            raise PermanentError("403 chat not found")
+
+        runner = self.runner(send=rejected)
+        start = at(2026, 11, 11, 7, 30)
+        with self.assertLogs("reports", level="ERROR") as logs:
+            self.assertEqual(runner.tick(start), [])
+            self.assertEqual(runner.tick(start + 10), [])
+            self.assertEqual(runner.tick(start + 3_600), [])
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(sum("lỗi hẳn" in line for line in logs.output), 1)
+
+        restarted = self.runner(send=rejected)
+        self.assertEqual(restarted.tick(start + 7_200), [])
+        self.assertEqual(len(attempts), 2)
+
+    def test_transient_error_uses_exponential_backoff_with_cap(self):
+        attempts = []
+
+        def unavailable(_text):
+            attempts.append(True)
+            raise TransientError("503")
+
+        runner = self.runner(
+            send=unavailable, backoff_base_seconds=10, backoff_max_seconds=15
+        )
+        start = at(2026, 11, 11, 7, 30)
+        with self.assertLogs("reports", level="WARNING"):
+            self.assertEqual(runner.tick(start), [])
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(runner.tick(start + 9), [])
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(runner.tick(start + 10), [])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(runner.tick(start + 24), [])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(runner.tick(start + 25), [])
+        self.assertEqual(len(attempts), 3)
+
+    def test_retry_after_is_honoured_beyond_the_cap(self):
+        attempts = []
+
+        def limited(_text):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise TransientError("429", retry_after=120)
+
+        runner = self.runner(
+            send=limited, backoff_base_seconds=10, backoff_max_seconds=15
+        )
+        start = at(2026, 11, 11, 7, 30)
+        with self.assertLogs("reports", level="WARNING"):
+            self.assertEqual(runner.tick(start), [])
+        self.assertEqual(runner.tick(start + 30), [])
+        self.assertEqual(runner.tick(start + 119), [])
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(runner.tick(start + 120), [ReportKind.MORNING])
+        self.assertEqual(len(attempts), 2)
+
+    def test_mark_sent_failure_keeps_memory_marker_and_logs_once(self):
+        state = FailingMarkState(self.path)
+        runner = self.runner(state=state)
+        start = at(2026, 11, 11, 7, 30)
+
+        with self.assertLogs("reports", level="ERROR") as logs:
+            self.assertEqual(runner.tick(start), [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 1)
+        for offset in (30, 60, 120):
+            self.assertEqual(runner.tick(start + offset), [])
+        self.assertEqual(len(self.messages), 1)
+        self.assertEqual(sum("mốc báo cáo" in line for line in logs.output), 1)
+
+        state.fail = False
+        self.assertEqual(runner.tick(start + 180), [])
+        self.assertEqual(state.last_slot("morning"), start)
+        self.assertEqual(len(self.messages), 1)
 
     def test_source_is_only_called_when_a_report_is_due(self):
         calls = []

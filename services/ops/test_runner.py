@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from ops_queue import OpsQueue, State
 from reports import ReportKind
-from runner import build_reports, run_loop
+from runner import REPORT_SEND_TIMEOUT_SECONDS, build_reports, run_loop
 
 TZ = ZoneInfo('Asia/Saigon')
 
@@ -147,7 +147,9 @@ class FakeTransport:
         self.calls = []
 
     def __call__(self, url, data, timeout):
-        self.calls.append({'url': url, 'body': json.loads(data.decode('utf-8'))})
+        self.calls.append(
+            {'url': url, 'body': json.loads(data.decode('utf-8')), 'timeout': timeout}
+        )
         return 200, b'{"ok": true, "result": {"message_id": 9}}'
 
 
@@ -178,6 +180,17 @@ class BuildReportsTest(unittest.TestCase):
                 build_reports(self.env(TELEGRAM_CHANNEL_BOT_TOKEN=''))
             )
 
+    def test_disabled_without_topic_thread_id_and_logs_one_line(self):
+        transport = FakeTransport()
+        with self.assertLogs(level=logging.ERROR) as logs:
+            self.assertIsNone(
+                build_reports(
+                    self.env(REPORT_TELEGRAM_THREAD_ID=''), transport=transport
+                )
+            )
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(len(logs.records), 1)
+
     def test_invalid_config_disables_reports_without_raising(self):
         with self.assertLogs(level=logging.ERROR):
             self.assertIsNone(
@@ -195,6 +208,8 @@ class BuildReportsTest(unittest.TestCase):
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 30)), [ReportKind.MORNING])
         self.assertEqual(len(transport.calls), 1)
         self.assertEqual(transport.calls[0]['body']['message_thread_id'], 17)
+        self.assertEqual(transport.calls[0]['timeout'], REPORT_SEND_TIMEOUT_SECONDS)
+        self.assertEqual(REPORT_SEND_TIMEOUT_SECONDS, 5.0)
         self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)

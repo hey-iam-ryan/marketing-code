@@ -21,6 +21,8 @@ from telegram_channel import TelegramSender, Transport
 
 HEARTBEAT = Path('/tmp/ops-heartbeat')
 INTERVAL_SECONDS = 10
+# Gửi báo cáo không được giữ vòng lặp/heartbeat quá lâu khi mạng chậm.
+REPORT_SEND_TIMEOUT_SECONDS = 5.0
 
 
 class StopCondition(Protocol):
@@ -134,6 +136,7 @@ def build_reports(
             token.strip(),
             settings.chat_id,
             message_thread_id=settings.message_thread_id,
+            timeout_seconds=REPORT_SEND_TIMEOUT_SECONDS,
             transport=transport,
         )
         state = ReportStateStore(settings.state_db)

@@ -98,8 +98,9 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `mkt-deploy` | `~/marketing-deploy/shared/deploy-bootstrap.env`, chmod 600 | Như trên |
 
 `REPORT_TELEGRAM_CHAT_ID` và `REPORT_TELEGRAM_THREAD_ID` (chat/topic `#báo-cáo`) là
-**cấu hình không bí mật**, nằm trong `settings.env`, không nằm trong file key. Bot gửi báo cáo
-dùng chung `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
+**cấu hình không bí mật**, nằm trong `settings.env`, không nằm trong file key; cả hai bắt buộc
+khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo cáo dùng chung
+`TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
 **Refresh token OAuth** (YouTube, Meta) **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
 

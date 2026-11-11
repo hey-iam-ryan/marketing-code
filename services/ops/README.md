@@ -298,14 +298,16 @@ mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và
 | `REPORT_WEEKLY_TIME` | trống = tắt | Giờ gửi báo cáo tuần, `HH:MM`; phải đi cùng `REPORT_WEEKLY_DAY` |
 | `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ IANA dùng để tính lịch |
 | `REPORT_TELEGRAM_CHAT_ID` | — | Chat/group nhận báo cáo; bắt buộc khi bật |
-| `REPORT_TELEGRAM_THREAD_ID` | trống | ID topic `#báo-cáo` (group dạng forum); bỏ trống khi gửi chat thường |
+| `REPORT_TELEGRAM_THREAD_ID` | — | ID topic `#báo-cáo` (group dạng forum); **bắt buộc** khi bật |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | SQLite nhỏ trên volume `ops-data`, lưu mốc đã gửi |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops (dùng chung với đăng Channel); bắt buộc khi bật |
 
 Không đặt giờ nào thì báo cáo **tắt** và vòng lặp giữ nguyên hành vi cũ. Đặt giờ nhưng
-thiếu token/chat id, hoặc cấu hình sai, thì service ghi log (không có bí mật) và tắt báo
-cáo; phần đăng bài không bị ảnh hưởng. Token và nội dung tin nhắn không được ghi log.
+thiếu `TELEGRAM_CHANNEL_BOT_TOKEN`, `REPORT_TELEGRAM_CHAT_ID` hoặc
+`REPORT_TELEGRAM_THREAD_ID`, hoặc cấu hình sai, thì service ghi **một dòng log** (không
+có bí mật) và tắt báo cáo (fail closed); phần đăng bài không bị ảnh hưởng. Token và nội
+dung tin nhắn không được ghi log, kể cả khi lỗi.
 
 ### Hành vi lịch
 
@@ -317,8 +319,14 @@ cáo; phần đăng bài không bị ảnh hưởng. Token và nội dung tin nh
 - Lần chạy đầu tiên (chưa có mốc) chỉ gửi báo cáo của mốc **trong ngày hiện tại**; không
   gửi bù báo cáo ngày hôm trước. Nếu service khởi động muộn trong ngày, báo cáo của ngày
   đó vẫn được gửi bù một lần.
-- Gửi lỗi thì không ghi mốc và lượt sau thử lại. Chỉ mốc gần nhất được xét, không gửi dồn
-  nhiều ngày/tuần.
+- Chỉ mốc gần nhất được xét, không gửi dồn nhiều ngày/tuần.
+- Lỗi tạm thời (mạng, 5xx, 429): không ghi mốc; thử lại theo backoff mũ (30 giây × 2,
+  trần 15 phút). `retry_after` của Telegram được tôn trọng và có thể vượt trần.
+- Lỗi hẳn (4xx như sai quyền/chat không tồn tại): dừng gửi loại báo cáo đó đến khi tiến
+  trình khởi động lại hoặc đổi cấu hình; chỉ log một lần.
+- Gửi thành công nhưng `mark_sent` lỗi: giữ mốc trong bộ nhớ để **không gửi lặp mỗi lượt**,
+  log một lần và thử ghi lại ở các lượt sau.
+- Mỗi lần gửi có timeout 5 giây để vòng lặp đăng bài và heartbeat không bị giữ lâu.
 - Đổi `REPORT_TIMEZONE` hoặc giờ hẹn làm mốc tính lại; có thể gửi thêm một lần trong ngày
   đổi cấu hình.
 
@@ -361,11 +369,14 @@ thì tăng `version`.
 - `window.from`/`window.to`: epoch giây; `from = to - seconds`.
 - `sent`, `failed`, `cancelled`: số job có **lần chuyển trạng thái gần nhất**
   (`Job.updated_at`) trong cửa sổ. Đây là số theo sự kiện, không phải tổng lũy kế.
-- `waiting` (`queued`) và `in_flight` (`sending`): ảnh chụp hiện tại, không phụ thuộc cửa sổ.
+- `waiting` (`queued`): job **đã được duyệt và đang chờ Publisher đăng** — không phải thẻ
+  nội dung đang chờ Giám đốc duyệt. `in_flight` (`sending`): ảnh chụp hiện tại, không phụ
+  thuộc cửa sổ.
 - `platforms` và `accounts` sắp xếp theo tên để kết quả ổn định; nền tảng có trong cấu hình
   nhưng chưa có job vẫn xuất hiện với số 0.
 - Số liệu lấy từ hàng đợi Ops (đã đăng, lỗi, đang chờ) và **không** gọi API nền tảng, nên
-  không có số người xem/lượt xem; T023 muốn số nền tảng thì tự bổ sung nguồn.
+  chưa có số người xem/lượt xem. Số liệu nền tảng sẽ do T023 (Analyst) bổ sung sau; T022
+  chỉ cung cấp số hàng đợi.
 
 ### Chạy test và dùng thử
 
@@ -375,7 +386,9 @@ python3 -m unittest discover -s services/ops -p 'test_*.py'
 
 Test của `reports.py` dùng đồng hồ giả, hàm gửi giả và SQLite tạm: tổng hợp đúng cho 24 giờ
 và 7 ngày (kể cả biên), lịch theo `Asia/Saigon`, mỗi mốc gửi đúng một lần, không gửi lại
-sau khởi động lại, thử lại khi gửi lỗi, tắt khi thiếu biến môi trường.
+sau khởi động lại, backoff khi lỗi tạm thời (tôn trọng `retry_after`), dừng hẳn khi lỗi
+4xx, giữ mốc trong bộ nhớ khi ghi mốc lỗi, tắt khi thiếu biến môi trường (kể cả thiếu
+`REPORT_TELEGRAM_THREAD_ID`).
 
 ```python
 import os
@@ -404,7 +417,7 @@ runner.close()
 - Nguồn số liệu đọc toàn bộ bảng job mỗi lượt báo cáo; phù hợp quy mô Phase 3–4, chưa tối
   ưu cho hàng chục nghìn job.
 - Tin nhắn chỉ có số tổng và theo nền tảng (chi tiết tài khoản ở dict số liệu); dòng chi
-  tiết bị cắt nếu vượt 4096 ký tự Telegram.
+  tiết bị cắt nếu vượt 4096 **đơn vị UTF-16** (giới hạn Telegram, emoji tính 2 đơn vị).
 - Múi giờ có DST có thể lệch một giờ quanh lúc đổi giờ; mặc định `Asia/Saigon` không có DST.
 
 ## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)
@@ -767,7 +780,7 @@ Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quy
 cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
 heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp
 nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào vòng lặp nhưng chỉ
-gửi khi `settings.env` đặt giờ và `ops.env` có bot token + chat id; chưa xác minh với
+gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có bot token; chưa xác minh với
 topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy chỉ chứng minh tiến trình
 đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo.
 

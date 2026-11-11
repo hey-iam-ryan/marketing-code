@@ -33,7 +33,7 @@ from enum import Enum
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ops_queue import Job, State
+from ops_queue import Job, PermanentError, State, TransientError
 
 REPORT_FORMAT_VERSION = 1
 MORNING_WINDOW_SECONDS = 24 * 3_600
@@ -42,6 +42,8 @@ DEFAULT_TIMEZONE = "Asia/Saigon"
 DEFAULT_STATE_DB = "/data/ops-reports.db"
 DEFAULT_QUEUES = "ops=/data/ops.db"
 MAX_MESSAGE_LENGTH = 4_096
+DEFAULT_BACKOFF_BASE_SECONDS = 30.0
+DEFAULT_BACKOFF_MAX_SECONDS = 900.0
 
 _COUNTER_KEYS = ("sent", "failed", "waiting", "in_flight", "cancelled")
 
@@ -345,11 +347,14 @@ def report_settings_from_env(
         )
 
     thread_raw = _env_text(env, "REPORT_TELEGRAM_THREAD_ID")
-    message_thread_id = None
-    if thread_raw:
-        if not thread_raw.isdigit() or int(thread_raw) <= 0:
-            raise ValueError("REPORT_TELEGRAM_THREAD_ID phải là số nguyên > 0")
-        message_thread_id = int(thread_raw)
+    if not thread_raw:
+        raise ValueError(
+            "REPORT_TELEGRAM_THREAD_ID phải được đặt khi bật báo cáo định kỳ"
+            " (topic #báo-cáo); báo cáo tắt nếu thiếu"
+        )
+    if not thread_raw.isdigit() or int(thread_raw) <= 0:
+        raise ValueError("REPORT_TELEGRAM_THREAD_ID phải là số nguyên > 0")
+    message_thread_id = int(thread_raw)
 
     state_db = _env_text(env, "REPORT_STATE_DB") or DEFAULT_STATE_DB
     queues_raw = _env_text(env, "OPS_REPORT_QUEUES") or DEFAULT_QUEUES
@@ -487,7 +492,13 @@ class ReportStateStore:
 
 
 class ReportRunner:
-    """Gửi báo cáo đến hạn, mỗi mốc đúng một lần, dựa trên trạng thái đã lưu."""
+    """Gửi báo cáo đến hạn, mỗi mốc đúng một lần, dựa trên trạng thái đã lưu.
+
+    Lỗi tạm thời/429 được thử lại theo backoff mũ (tôn trọng ``retry_after`` của
+    Telegram). Lỗi hẳn (``PermanentError``) dừng loại báo cáo đó đến khi khởi động lại
+    hoặc đổi cấu hình. Nếu gửi thành công nhưng không ghi được mốc, mốc được giữ trong
+    bộ nhớ để không gửi lặp mỗi lượt và sẽ thử ghi lại sau.
+    """
 
     def __init__(
         self,
@@ -497,6 +508,8 @@ class ReportRunner:
         source: Callable[[], Mapping[str, Iterable[Job]]],
         *,
         clock: Callable[[], float] = time.time,
+        backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
+        backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
     ) -> None:
         if not isinstance(settings, ReportSettings):
             raise TypeError("settings phải là ReportSettings")
@@ -508,32 +521,49 @@ class ReportRunner:
             raise TypeError("source phải là hàm gọi được")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
+        base = _require_positive("backoff_base_seconds", backoff_base_seconds)
+        cap = _require_positive("backoff_max_seconds", backoff_max_seconds)
+        if cap < base:
+            raise ValueError("backoff_max_seconds phải >= backoff_base_seconds")
+
         self._settings = settings
         self._state = state
         self._send = send
         self._source = source
         self._clock = clock
+        self._backoff_base = base
+        self._backoff_max = cap
+        # Trạng thái chỉ trong bộ nhớ, mất khi khởi động lại (đúng ý "đến khi restart").
+        self._failures: dict[ReportKind, int] = {}
+        self._retry_at: dict[ReportKind, float] = {}
+        self._permanent_failed: set[ReportKind] = set()
+        self._memory_sent: dict[ReportKind, float] = {}
+        self._pending_persist: dict[ReportKind, tuple[float, float]] = {}
+        self._persist_logged: set[ReportKind] = set()
 
     def tick(self, now: float | None = None) -> list[ReportKind]:
         """Gửi các báo cáo đã đến mốc mới; trả danh sách loại đã gửi thành công.
 
-        Gửi lỗi thì **không** ghi mốc, nên lượt sau thử lại. Ghi mốc sau khi gửi nên
-        tiến trình chết đúng giữa hai bước có thể gửi lặp một lần (at-least-once).
+        Ghi mốc sau khi gửi nên tiến trình chết đúng giữa hai bước có thể gửi lặp một
+        lần (at-least-once). Gửi lỗi tạm thời thì không ghi mốc và bị hoãn theo backoff;
+        gửi lỗi hẳn thì loại đó không được thử lại trong tiến trình này.
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
         jobs_by_platform: Mapping[str, Iterable[Job]] | None = None
         sent: list[ReportKind] = []
 
         for kind in self._settings.schedule.kinds():
+            if kind in self._permanent_failed:
+                continue
+            self._retry_persist(kind)
             slot = self._settings.schedule.latest_slot(kind, now_value)
             if slot is None:
                 continue
-            last = self._state.last_slot(kind.value)
-            if last is None:
-                # Chưa gửi lần nào: bỏ qua mốc trước ngày hiện tại để không gửi bù
-                # báo cáo cũ ngay khi bật service.
-                last = self._settings.schedule.day_start_slot(now_value)
+            last = self._last_slot(kind, now_value)
             if slot <= last:
+                continue
+            retry_at = self._retry_at.get(kind)
+            if retry_at is not None and now_value < retry_at:
                 continue
             if jobs_by_platform is None:
                 jobs_by_platform = self._source()
@@ -546,15 +576,80 @@ class ReportRunner:
             message = format_message(report)
             try:
                 self._send(message)
-            except Exception:
-                # Không ghi log nội dung tin nhắn hay token; chỉ tên loại báo cáo.
+            except PermanentError:
+                self._permanent_failed.add(kind)
                 logging.getLogger(__name__).error(
-                    "Gửi báo cáo %s thất bại; sẽ thử lại ở lượt sau", kind.value
+                    "Ngừng gửi báo cáo %s do lỗi hẳn; cần khởi động lại hoặc đổi cấu hình",
+                    kind.value,
                 )
                 continue
-            self._state.mark_sent(kind.value, slot, now_value)
+            except Exception as exc:
+                self._defer(kind, now_value, exc)
+                continue
+
+            self._failures.pop(kind, None)
+            self._retry_at.pop(kind, None)
+            self._memory_sent[kind] = max(slot, self._memory_sent.get(kind, slot))
+            try:
+                self._state.mark_sent(kind.value, slot, now_value)
+            except Exception:
+                # Gửi đã thành công: giữ mốc trong bộ nhớ để không gửi lặp mỗi lượt và
+                # thử ghi lại ở các lượt sau. Chỉ ghi log một lần cho mỗi loại.
+                self._pending_persist[kind] = (slot, now_value)
+                if kind not in self._persist_logged:
+                    self._persist_logged.add(kind)
+                    logging.getLogger(__name__).error(
+                        "Không ghi được mốc báo cáo %s; giữ mốc trong bộ nhớ", kind.value
+                    )
             sent.append(kind)
         return sent
+
+    def _last_slot(self, kind: ReportKind, now: float) -> float:
+        stored = self._state.last_slot(kind.value)
+        remembered = self._memory_sent.get(kind)
+        if remembered is not None and (stored is None or remembered > stored):
+            stored = remembered
+        if stored is None:
+            # Chưa gửi lần nào: bỏ qua mốc trước ngày hiện tại để không gửi bù báo cáo
+            # cũ ngay khi bật service.
+            return self._settings.schedule.day_start_slot(now)
+        return stored
+
+    def _defer(self, kind: ReportKind, now: float, exc: Exception) -> None:
+        """Hoãn loại báo cáo theo backoff mũ; 429/retry_after được tôn trọng."""
+        failures = self._failures.get(kind, 0) + 1
+        self._failures[kind] = failures
+        delay = min(self._backoff_base * (2 ** (failures - 1)), self._backoff_max)
+        retry_after = getattr(exc, "retry_after", None)
+        if (
+            retry_after is not None
+            and not isinstance(retry_after, bool)
+            and isinstance(retry_after, (int, float))
+            and math.isfinite(float(retry_after))
+            and float(retry_after) >= 0
+        ):
+            delay = max(delay, float(retry_after))
+        self._retry_at[kind] = now + delay
+        logging.getLogger(__name__).warning(
+            "Gửi báo cáo %s thất bại; thử lại sau %.0f giây", kind.value, delay
+        )
+
+    def _retry_persist(self, kind: ReportKind) -> None:
+        """Thử ghi lại mốc còn kẹt trong bộ nhớ; không gửi lại báo cáo."""
+        pending = self._pending_persist.get(kind)
+        if pending is None:
+            return
+        try:
+            self._state.mark_sent(kind.value, pending[0], pending[1])
+        except Exception:
+            if kind not in self._persist_logged:
+                self._persist_logged.add(kind)
+                logging.getLogger(__name__).error(
+                    "Không ghi được mốc báo cáo %s; giữ mốc trong bộ nhớ", kind.value
+                )
+            return
+        self._pending_persist.pop(kind, None)
+        self._persist_logged.discard(kind)
 
     def close(self) -> None:
         self._state.close()
@@ -590,12 +685,19 @@ def _format_local(epoch: float, tz: ZoneInfo) -> str:
     )
 
 
+def _utf16_units(text: str) -> int:
+    """Độ dài theo đơn vị mã UTF-16 — đơn vị Telegram dùng cho giới hạn 4096."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _fit_message(lines: list[str]) -> str:
-    """Cắt bớt dòng chi tiết nếu tin nhắn vượt giới hạn Telegram."""
-    while len("\n".join(lines)) > MAX_MESSAGE_LENGTH and len(lines) > 1:
+    """Cắt bớt dòng chi tiết nếu tin nhắn vượt giới hạn Telegram (UTF-16)."""
+    while _utf16_units("\n".join(lines)) > MAX_MESSAGE_LENGTH and len(lines) > 1:
         lines.pop()
     text = "\n".join(lines)
-    return text[:MAX_MESSAGE_LENGTH]
+    while _utf16_units(text) > MAX_MESSAGE_LENGTH:
+        text = text[:-1]
+    return text
 
 
 def _require_timezone(value: str) -> ZoneInfo:

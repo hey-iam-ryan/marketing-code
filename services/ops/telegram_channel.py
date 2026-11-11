@@ -60,6 +60,13 @@ def _redact(message: str, bot_token: str) -> str:
     return message.replace(bot_token, "<bot-token>")
 
 
+def utf16_length(text: str) -> int:
+    """Độ dài theo đơn vị mã UTF-16 — đơn vị Telegram dùng cho giới hạn 4096."""
+    if not isinstance(text, str):
+        raise TypeError("text phải là chuỗi")
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _post_bot_api(
     api_base: str,
     bot_token: str,
@@ -92,8 +99,15 @@ def _post_bot_api(
             parameters = data.get("parameters")
             if isinstance(parameters, dict):
                 retry_after = parameters.get("retry_after")
-        wait = f", thử lại sau {retry_after}s" if isinstance(retry_after, int) else ""
-        raise TransientError(_redact(f"{method}: HTTP 429{wait}{detail}", bot_token))
+        wait = ""
+        wait_value: float | None = None
+        if isinstance(retry_after, int) and not isinstance(retry_after, bool):
+            wait_value = float(retry_after)
+            wait = f", thử lại sau {retry_after}s"
+        raise TransientError(
+            _redact(f"{method}: HTTP 429{wait}{detail}", bot_token),
+            retry_after=wait_value,
+        )
     if 500 <= status < 600:
         raise TransientError(_redact(f"{method}: HTTP {status}{detail}", bot_token))
     if not 200 <= status < 300:
@@ -159,9 +173,10 @@ class TelegramChannel:
             raise PermanentError(f"nội dung {content_id} không phải chuỗi")
         if not text.strip():
             raise PermanentError(f"nội dung {content_id} rỗng")
-        if len(text) > MAX_TEXT_LENGTH:
+        if utf16_length(text) > MAX_TEXT_LENGTH:
             raise PermanentError(
-                f"nội dung {content_id} dài {len(text)} ký tự, vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
+                f"nội dung {content_id} dài {utf16_length(text)} đơn vị UTF-16,"
+                f" vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
             )
 
         data = self._post(
@@ -238,9 +253,10 @@ class TelegramSender:
             raise ValueError("text phải là chuỗi")
         if not text.strip():
             raise ValueError("text không được rỗng")
-        if len(text) > MAX_TEXT_LENGTH:
+        if utf16_length(text) > MAX_TEXT_LENGTH:
             raise ValueError(
-                f"text dài {len(text)} ký tự, vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
+                f"text dài {utf16_length(text)} đơn vị UTF-16,"
+                f" vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
             )
 
         params: dict[str, object] = {
