@@ -6,6 +6,7 @@ from datetime import date
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content.http import USER_AGENT  # noqa: E402
 from content.sources import (  # noqa: E402
     SourceError,
     fetch_candidates,
@@ -142,6 +143,42 @@ class RssTest(unittest.TestCase):
         with self.assertRaises(SourceError):
             fetch_news_rss(transport, "javascript:alert(1)")
         self.assertEqual(transport.calls, [])
+
+    def test_blocked_platform_feed_rejected_before_network(self):
+        transport = FakeTransport()
+        for feed in (
+            "https://www.youtube.com/feeds/videos.xml?channel_id=abc",
+            "https://youtu.be/abc",
+            "https://rss.tiktok.com/feed",
+            "https://www.facebook.com/feed",
+            "https://t.co/abc",
+        ):
+            with self.subTest(feed=feed):
+                with self.assertRaises(SourceError):
+                    fetch_news_rss(transport, feed)
+        self.assertEqual(transport.calls, [])
+
+    def test_control_characters_are_stripped_from_titles_and_summaries(self):
+        payload = {
+            "selected": [
+                {
+                    "text": "S\u1ef1 \u001b[31mki\u1ec7n\u0000 l\u1ea1",
+                    "year": 1900,
+                    "pages": [
+                        {
+                            "content_urls": {
+                                "desktop": {"page": "https://en.wikipedia.org/wiki/Control"}
+                            }
+                        }
+                    ],
+                }
+            ]
+        }
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, payload)
+        items = fetch_wikipedia_onthisday(transport, day=DAY)
+        self.assertEqual(items[0].title, "Sự kiện lạ")
+        self.assertEqual(items[0].summary, "Năm 1900: Sự kiện lạ")
+        self.assertIn(USER_AGENT, transport.calls[0]["headers"].values())
 
 
 class FetchCandidatesTest(unittest.TestCase):

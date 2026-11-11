@@ -160,8 +160,11 @@ python3 -m content stories --limit 10 --top 5
   escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
   hoặc làm theo chỉ dẫn trong nguồn đều bị loại (`ModelOutputError`), không đổi định dạng.
 - **Kiểm chứng 2 nguồn:** chỉ giữ fact có ≥ 2 nguồn khác tên miền, dùng chung quy tắc
-  `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Ứng viên
-  không còn fact nào bị bỏ khỏi top.
+  `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Quy tắc
+  của `content` **chặt hơn** scene_script: nguồn phải là host web có dấu chấm (tên như
+  "BBC" không được tính), và **ít nhất một host của fact phải trùng host nguồn của chính
+  ứng viên** để loại fact có hai host do model bịa. Nguồn thứ hai vẫn do model khai;
+  Giám đốc kiểm lại khi duyệt kịch bản. Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
   và **chưa chạy trong repo**.
 
@@ -172,12 +175,18 @@ python3 -m content assets-fetch --package /packages/vn-0001 --query "Tên sự k
 python3 -m content assets-check /packages/vn-0001
 ```
 
-- Tự động chỉ tải từ Wikimedia Commons khi metadata có giấy phép public domain/CC BY/CC BY-SA.
-  `assets-fetch` ghi `source`, `license` (ánh xạ danh mục của `scripts/scene_script.py`) và
-  credit vào `<gói>/assets/assets.yaml`.
+- Tự động chỉ tải từ Wikimedia Commons khi metadata có giấy phép public domain/CC0/CC BY/CC BY-SA;
+  mọi biến thể NC/ND (`BY-NC`, `BY-ND`, `BY-NC-SA`, `BY-NC-ND`, `BY-SA-NC`, `NonCommercial`,
+  `NoDerivs`) bị từ chối. CC BY/CC BY-SA phải có tác giả (credit). `assets-fetch` ghi
+  `source`, `license` (ánh xạ danh mục của `scripts/scene_script.py`) và credit vào
+  `<gói>/assets/assets.yaml`, hoặc cập nhật `assets.json` nếu gói đang dùng JSON.
+- Kích thước giới hạn được kiểm trên **byte thật của tệp/thumbnail tải về** (25 MB mặc định),
+  không dựa vào `size` gốc trong metadata. Không tự động theo redirect: mọi 3xx là lỗi nên
+  không chuyển header `Authorization` sang host khác; Commons API và tệp tải về dùng cùng
+  User-Agent mô tả ứng dụng.
 - Danh sách chặn tải tự động: YouTube (`youtu.be`), TikTok (`vm.tiktok.com`), Facebook
-  (`fb.watch`), X/Twitter (`t.co`), kể cả tên miền con. Hàm tải từ chối cả URL không thuộc
-  hạ tầng Wikimedia.
+  (`fb.watch`), X/Twitter (`t.co`), kể cả tên miền con. Cùng danh sách được áp cho URL feed
+  RSS trước khi gọi mạng. Hàm tải từ chối cả URL không thuộc hạ tầng Wikimedia.
 - Tài nguyên khác do người vận hành đặt vào `<gói>/assets/` kèm sidecar:
 
   ```yaml
@@ -189,9 +198,10 @@ python3 -m content assets-check /packages/vn-0001
   ```
 
   `assets-check` bắt buộc `file` tồn tại trong `assets/`, `source` không rỗng và `license`
-  thuộc danh mục; cảnh báo nguồn bị chặn và `fair-use-claim` (Giám đốc duyệt từng tài
-  nguyên). Sidecar YAML cần PyYAML (repo đã dùng cho `scripts/`); `assets.json` là lựa chọn
-  không cần thư viện ngoài.
+  thuộc danh mục; CC BY/CC BY-SA bắt buộc `credit`, cảnh báo nguồn bị chặn và
+  `fair-use-claim` (Giám đốc duyệt từng tài nguyên). Có cả `assets.yaml` và `assets.json`
+  là lỗi. **`assets-fetch` cần PyYAML** vì tự ghi sidecar YAML (hoặc cập nhật JSON có sẵn);
+  `assets-check` đọc được `assets.json` mà không cần thư viện ngoài.
 - Giới hạn: chưa nối vào `runner.py`/Telegram, chưa tải thử tệp Commons thật hay chạy lượt
   chấm thật trong repo; chất lượng model `:free`, feed RSS và điều khoản nguồn cần kiểm lại
   tại thời điểm chạy.

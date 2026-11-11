@@ -41,6 +41,16 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"phải là số, nhận {value!r}") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError("phải > 0")
+    return number
+
+
 def _iso_date(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -76,7 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
     stories.add_argument("--no-wikipedia", action="store_true", help="chỉ dùng RSS")
     stories.add_argument("--max-requests", type=_positive_int, default=None,
                          help=f"trần request LLM của lượt chạy (mặc định đọc {ENV_MAX_REQUESTS})")
-    stories.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    stories.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)
     stories.add_argument("--json", action="store_true", help="in JSON cho máy đọc")
 
     check = sub.add_parser("assets-check", help="kiểm tra sidecar tài nguyên thủ công của một gói")
@@ -88,7 +98,7 @@ def _build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--query", required=True, help="từ khóa tìm trên Commons")
     fetch.add_argument("--limit", type=_positive_int, default=5)
     fetch.add_argument("--max-bytes", type=_positive_int, default=assets.DEFAULT_MAX_BYTES)
-    fetch.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    fetch.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)
     fetch.add_argument("--json", action="store_true")
     return parser
 
@@ -136,7 +146,7 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
             language=args.language,
             timeout=args.timeout,
         )
-    except ScoringError as exc:
+    except (ScoringError, OSError, ValueError) as exc:
         print(f"❌ {exc}", file=err)
         return 1
 
@@ -149,7 +159,11 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
 
 
 def _run_assets_check(args, *, out, err) -> int:
-    report = assets.validate_assets(args.package)
+    try:
+        report = assets.validate_assets(args.package)
+    except (assets.AssetError, OSError, ValueError) as exc:
+        print(f"❌ {exc}", file=err)
+        return 1
     if args.json:
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2), file=out)
     else:
@@ -173,7 +187,7 @@ def _run_assets_fetch(args, *, transport: Transport, out, err) -> int:
             timeout=args.timeout,
         )
         sidecar = assets.record_auto_asset(args.package, asset)
-    except assets.AssetError as exc:
+    except (assets.AssetError, OSError, ValueError) as exc:
         print(f"❌ {exc}", file=err)
         return 1
     payload = asset.record() | {"sidecar": str(sidecar)}

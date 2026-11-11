@@ -6,7 +6,13 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from content.http import HttpError, fetch_bytes, fetch_json, fetch_text  # noqa: E402
+from content.http import (  # noqa: E402
+    HttpError,
+    NoRedirectHandler,
+    fetch_bytes,
+    fetch_json,
+    fetch_text,
+)
 from content.test_support import FakeTransport  # noqa: E402
 
 
@@ -50,6 +56,37 @@ class HttpTest(unittest.TestCase):
     def test_rejects_empty_url(self):
         with self.assertRaises(ValueError):
             fetch_bytes(FakeTransport(), "GET", "")
+
+    def test_redirect_is_not_followed(self):
+        transport = FakeTransport().add("https://example.org/a", 302, b"")
+        with self.assertRaises(HttpError) as ctx:
+            fetch_bytes(
+                transport,
+                "GET",
+                "https://example.org/a",
+                headers={"Authorization": "Bearer secret"},
+            )
+        self.assertIn("302", str(ctx.exception))
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_no_redirect_handler_returns_none(self):
+        handler = NoRedirectHandler()
+        self.assertIsNone(
+            handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/")
+        )
+
+    def test_max_bytes_is_passed_to_transport(self):
+        transport = FakeTransport().add("https://example.org/a", 200, b"ok")
+        fetch_bytes(transport, "GET", "https://example.org/a", max_bytes=12345)
+        self.assertEqual(transport.calls[0]["max_bytes"], 12345)
+        fetch_bytes(transport, "GET", "https://example.org/a")
+        self.assertEqual(transport.calls[1]["max_bytes"], 2 * 1024 * 1024)
+
+    def test_invalid_max_bytes_rejected(self):
+        for value in (0, -1, True, "10"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    fetch_bytes(FakeTransport(), "GET", "https://example.org/a", max_bytes=value)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,31 @@ class FactCheckTest(unittest.TestCase):
         fact = Fact("Theo lời kể", ("BBC", "nguồn khác"))
         self.assertFalse(is_verified(fact))
 
+    def test_candidate_host_must_match_one_declared_source(self):
+        invented = Fact(
+            "Hai host bịa",
+            ("https://invented-one.example/x", "https://invented-two.example/y"),
+        )
+        self.assertFalse(
+            is_verified(invented, candidate_url="https://en.wikipedia.org/wiki/A")
+        )
+        mixed = Fact(
+            "Một nguồn thật",
+            ("https://en.wikipedia.org/wiki/A", "https://invented-two.example/y"),
+        )
+        self.assertTrue(
+            is_verified(mixed, candidate_url="https://en.wikipedia.org/wiki/A")
+        )
+
+    def test_candidate_host_matching_normalizes_www_and_port(self):
+        fact = Fact(
+            "Nguồn thật",
+            ("https://www.example.org:8443/a", "https://other.example/b"),
+        )
+        self.assertTrue(
+            is_verified(fact, candidate_url="https://example.org/article")
+        )
+
     def test_check_facts_preserves_order_and_summary(self):
         first = Fact("A", ("https://a.example/x", "https://b.example/y"))
         second = Fact("B", ("https://a.example/z",))

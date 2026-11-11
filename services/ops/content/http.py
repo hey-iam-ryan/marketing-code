@@ -1,9 +1,15 @@
 """Một hàm HTTP nhỏ, injectable, dùng chung cho mọi lời gọi mạng của gói ``content``.
 
 Chỉ dùng thư viện chuẩn. Test truyền transport giả nên **không có lời gọi mạng nào**
-trong bộ test. Chữ ký giống client Facebook/YouTube của service Ops::
+trong bộ test. Chữ ký::
 
-    transport(method, url, headers, data, timeout) -> (status, body_bytes)
+    transport(method, url, headers, data, timeout, max_bytes) -> (status, body_bytes)
+
+``max_bytes`` được truyền xuống transport để giới hạn thân phản hồi tại nguồn: API văn bản
+mặc định 2 MB, còn ``assets-fetch`` truyền 25 MB. **Không tự động theo redirect**: transport
+thật dùng ``NoRedirectHandler`` nên mọi 3xx được trả về và ``fetch_bytes`` coi là lỗi; nhờ
+vậy không có chuyện chuyển ``Authorization`` sang host khác. OpenRouter cũng không được
+theo redirect (client kiểm tra đúng HTTP 200).
 
 Không hàm nào ở đây ghi log, in hay đưa header vào thông điệp lỗi: key OpenRouter chỉ
 nằm trong header ``Authorization`` và không bao giờ xuất hiện trong ``HttpError``.
@@ -17,19 +23,29 @@ from collections.abc import Mapping
 from typing import Any, Callable, Optional, Tuple
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
-# Giới hạn thân phản hồi để một feed/API lạ không làm ngốn bộ nhớ. Ảnh Commons lớn hơn
-# mức này bị từ chối; nơi gọi tự đặt giới hạn riêng khi tải tài nguyên.
+# Giới hạn thân phản hồi để một feed/API lạ không làm ngốn bộ nhớ.
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# User-Agent mô tả ứng dụng, không có thông tin cá nhân; Wikimedia yêu cầu header này.
+USER_AGENT = "marketing-code-content/1.0 (story sourcing)"
 
-# transport(method, url, headers, data, timeout) -> (http_status, body). Cho phép test
-# không gọi mạng và kiểm chứng được key chỉ nằm trong header.
+# transport(method, url, headers, data, timeout, max_bytes) -> (http_status, body).
 Transport = Callable[
-    [str, str, Mapping[str, str], Optional[bytes], float], Tuple[int, bytes]
+    [str, str, Mapping[str, str], Optional[bytes], float, int], Tuple[int, bytes]
 ]
 
 
 class HttpError(Exception):
     """Lời gọi HTTP thất bại (mạng, mã lỗi, thân quá lớn hoặc không đọc được)."""
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Không theo redirect: trả None để urllib ném ``HTTPError`` mang mã 3xx."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+_OPENER = urllib.request.build_opener(NoRedirectHandler)
 
 
 def _display_url(url: str) -> str:
@@ -43,20 +59,21 @@ def _urllib_transport(
     headers: Mapping[str, str],
     data: bytes | None,
     timeout: float,
+    max_bytes: int,
 ) -> tuple[int, bytes]:
     """Gửi request bằng urllib; trả cả mã lỗi HTTP thay vì ném để nơi gọi phân loại."""
     request = urllib.request.Request(url, data=data, headers=dict(headers), method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(body) > MAX_RESPONSE_BYTES:
+        with _OPENER.open(request, timeout=timeout) as response:
+            body = response.read(max_bytes + 1)
+            if len(body) > max_bytes:
                 raise HttpError(
-                    f"{method} {_display_url(url)} trả thân lớn hơn {MAX_RESPONSE_BYTES} byte"
+                    f"{method} {_display_url(url)} trả thân lớn hơn {max_bytes} byte"
                 )
             return int(response.status), body
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), exc.read(MAX_RESPONSE_BYTES + 1)
+            return int(exc.code), exc.read(max_bytes + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # Không kèm ngoại lệ gốc: thông điệp của nó có thể chứa URL/header của request.
         reason = getattr(exc, "reason", None)
@@ -79,7 +96,11 @@ def fetch_bytes(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int | None = MAX_RESPONSE_BYTES,
 ) -> bytes:
-    """Gọi transport và trả thân phản hồi khi HTTP 2xx; ném ``HttpError`` cho mã khác."""
+    """Gọi transport và trả thân phản hồi khi HTTP 2xx; ném ``HttpError`` cho mã khác.
+
+    ``max_bytes`` được chuyển tiếp xuống transport; ``None`` dùng mức mặc định 2 MB.
+    Không theo redirect: 3xx bị coi là lỗi.
+    """
     if not callable(transport):
         raise ValueError("transport phải là hàm gọi được")
     if not isinstance(method, str) or not method.strip():
@@ -88,10 +109,21 @@ def fetch_bytes(
         raise ValueError("url không được rỗng")
     if timeout <= 0:
         raise ValueError("timeout phải > 0")
+    if max_bytes is None:
+        effective_max = MAX_RESPONSE_BYTES
+    elif isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and max_bytes > 0:
+        effective_max = max_bytes
+    else:
+        raise ValueError("max_bytes phải là số nguyên > 0")
 
     try:
         status, body = transport(
-            method.strip().upper(), url, dict(headers or {}), data, float(timeout)
+            method.strip().upper(),
+            url,
+            dict(headers or {}),
+            data,
+            float(timeout),
+            effective_max,
         )
     except HttpError:
         raise
@@ -107,9 +139,9 @@ def fetch_bytes(
     if not isinstance(body, (bytes, bytearray)):
         raise HttpError(f"transport trả thân không phải bytes cho {_display_url(url)}")
     body = bytes(body)
-    if max_bytes is not None and len(body) > max_bytes:
+    if len(body) > effective_max:
         raise HttpError(
-            f"{_display_url(url)} trả {len(body)} byte, vượt giới hạn {max_bytes} byte"
+            f"{_display_url(url)} trả {len(body)} byte, vượt giới hạn {effective_max} byte"
         )
     return body
 

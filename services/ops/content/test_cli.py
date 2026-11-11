@@ -1,13 +1,16 @@
 """Test CLI ``python -m content``: in top chuyện, JSON, lỗi cấu hình và lệnh tài nguyên."""
+import contextlib
 import io
 import json
 import pathlib
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content import assets  # noqa: E402
 from content.__main__ import main  # noqa: E402
 from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
 
@@ -42,7 +45,7 @@ SCORES = {
             "facts": [
                 {
                     "text": "Tình tiết một",
-                    "sources": ["https://a.example/x", "https://b.example/y"],
+                    "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
                 }
             ],
         },
@@ -53,7 +56,7 @@ SCORES = {
             "facts": [
                 {
                     "text": "Tình tiết hai",
-                    "sources": ["https://c.example/x", "https://d.example/y"],
+                    "sources": ["https://news.example.org/b", "https://d.example/y"],
                 }
             ],
         },
@@ -99,7 +102,7 @@ class StoriesCliTest(unittest.TestCase):
         self.assertIn("Top 2", out)
         self.assertIn("Chuyện một", out)
         self.assertIn("Tình tiết một", out)
-        self.assertIn("https://a.example/x", out)
+        self.assertIn("https://en.wikipedia.org/wiki/A", out)
         self.assertNotIn(KEY, out)
         self.assertNotIn(KEY, err)
 
@@ -124,7 +127,7 @@ class StoriesCliTest(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(set(payload), {"candidates_seen", "warnings", "stories"})
         self.assertEqual(payload["stories"][0]["rank"], 1)
-        self.assertEqual(payload["stories"][0]["facts"][0]["sources"][0], "https://a.example/x")
+        self.assertEqual(payload["stories"][0]["facts"][0]["sources"][0], "https://en.wikipedia.org/wiki/A")
 
     def test_missing_env_returns_2_without_network(self):
         transport = FakeTransport()
@@ -137,6 +140,38 @@ class StoriesCliTest(unittest.TestCase):
         self.assertIn("OPENROUTER_API_KEY", err)
         self.assertEqual(transport.calls, [])
 
+    def test_invalid_timeout_and_max_bytes_are_clean(self):
+        cases = (
+            ["stories", "--timeout", "0", "--limit", "1", "--no-wikipedia"],
+            ["stories", "--timeout", "abc", "--limit", "1", "--no-wikipedia"],
+            ["assets-fetch", "--package", "pkg", "--query", "x", "--max-bytes", "0"],
+            ["assets-fetch", "--package", "pkg", "--query", "x", "--timeout", "-1"],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+                    main(argv, transport=FakeTransport(), environ=env())
+                self.assertNotEqual(ctx.exception.code, 0)
+                self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_assets_fetch_oserror_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = pathlib.Path(tmp) / "vn-0001"
+            out, err = io.StringIO(), io.StringIO()
+            with unittest.mock.patch.object(
+                assets, "fetch_commons_asset", side_effect=OSError("disk full")
+            ):
+                code = main(
+                    ["assets-fetch", "--package", str(package), "--query", "x"],
+                    transport=FakeTransport(),
+                    out=out,
+                    err=err,
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("disk full", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
     def test_without_verified_stories_returns_1(self):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
@@ -148,7 +183,7 @@ class StoriesCliTest(unittest.TestCase):
                     "score": 5,
                     "reason": "hay",
                     "facts": [
-                        {"text": "chỉ một nguồn", "sources": ["https://a.example/x"]}
+                        {"text": "chỉ một nguồn", "sources": ["https://en.wikipedia.org/wiki/A"]}
                     ],
                 }
             ]
@@ -173,7 +208,8 @@ class AssetsCliTest(unittest.TestCase):
                 "assets:\n"
                 "  - file: photo.jpg\n"
                 "    source: https://example.org/a\n"
-                "    license: cc-by\n",
+                "    license: cc-by\n"
+                "    credit: Tác giả\n",
                 encoding="utf-8",
             )
             out, err = io.StringIO(), io.StringIO()

@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content.http import MAX_RESPONSE_BYTES  # noqa: E402
 from content.scoring import (  # noqa: E402
     ENV_API_KEY,
     ENV_MAX_REQUESTS,
@@ -103,6 +104,15 @@ class SchemaTest(unittest.TestCase):
         with self.assertRaises(ModelOutputError):
             parse_scores(payload, ["c1"])
 
+    def test_control_characters_are_stripped_from_reason_and_facts(self):
+        payload = json.loads(json.dumps(VALID))
+        payload["candidates"][0]["reason"] = "hay \u001b[31m"
+        payload["candidates"][0]["facts"][0]["text"] = "\u0000Tình tiết\u001b"
+        scores = parse_scores(payload, ["c1"])
+        _, _, reason, facts = scores[0]
+        self.assertEqual(reason, "hay")
+        self.assertEqual(facts[0].text, "Tình tiết")
+
 
 class PromptInjectionTest(unittest.TestCase):
     def test_source_text_is_quoted_data_and_cannot_close_block(self):
@@ -179,6 +189,20 @@ class ClientTest(unittest.TestCase):
         client = make_client(transport, content="```\nnot json\n```")
         with self.assertRaises(ModelOutputError):
             client.score([ITEM])
+
+    def test_redirect_is_not_followed(self):
+        transport = FakeTransport().add(API_URL, 302, b"")
+        client = make_client(transport)
+        with self.assertRaises(Exception) as ctx:
+            client.score([ITEM])
+        self.assertIn("302", str(ctx.exception))
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_response_size_cap_is_passed_to_transport(self):
+        transport = FakeTransport()
+        client = make_client(transport, content=json.dumps(VALID))
+        client.score([ITEM])
+        self.assertEqual(transport.calls[0]["max_bytes"], MAX_RESPONSE_BYTES)
 
     def test_score_candidates_retries_only_output_errors(self):
         transport = FakeTransport()

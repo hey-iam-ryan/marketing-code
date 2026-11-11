@@ -117,7 +117,7 @@ def source_stories(
         if identifier not in by_id:
             continue
         score, reason, facts = by_id[identifier]
-        checked = verified_facts(facts)
+        checked = verified_facts(facts, candidate_url=candidate.url)
         if not checked:
             dropped_no_fact += 1
             continue
@@ -133,7 +133,7 @@ def source_stories(
 
     if dropped_no_fact:
         warnings.append(
-            f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 nguồn khác tên miền"
+            f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 host và có host trùng nguồn ứng viên"
         )
     scored.sort(key=lambda story: (-story.score, int(story.id[1:])))
     return StoryRun(

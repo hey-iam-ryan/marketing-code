@@ -16,7 +16,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from content.factcheck import Fact
-from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
+from content.http import (
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_RESPONSE_BYTES,
+    Transport,
+    default_transport,
+)
+from content.textutil import clean_text
 
 ENV_API_KEY = "OPENROUTER_API_KEY"
 ENV_MODEL = "MODEL_CHEAP"
@@ -96,10 +102,10 @@ def build_prompt(items: Sequence[Mapping[str, object]]) -> tuple[str, str]:
         data.append(
             {
                 "id": identifier,
-                "title": str(item.get("title", "")),
-                "summary": str(item.get("summary", "")),
-                "url": str(item.get("url", "")),
-                "publisher": str(item.get("publisher", "")),
+                "title": clean_text(str(item.get("title", ""))),
+                "summary": clean_text(str(item.get("summary", ""))),
+                "url": clean_text(str(item.get("url", ""))),
+                "publisher": clean_text(str(item.get("publisher", ""))),
             }
         )
     user = (
@@ -196,13 +202,20 @@ def parse_scores(
                     and 0 < len(source.strip()) <= 500,
                     f"{fwhere}.sources[{source_index}] phải là chuỗi không rỗng",
                 )
-            parsed_facts.append(
-                Fact(
-                    text=text_value.strip(),
-                    sources=tuple(source.strip() for source in sources),
-                )
+            cleaned_text = clean_text(text_value)
+            _require(
+                bool(cleaned_text),
+                f"{fwhere}.text không được chỉ gồm ký tự điều khiển",
             )
-        result.append((identifier, score, reason.strip(), tuple(parsed_facts)))
+            cleaned_sources = tuple(clean_text(source) for source in sources)
+            _require(
+                all(cleaned_sources),
+                f"{fwhere}.sources không được rỗng sau khi bỏ ký tự điều khiển",
+            )
+            parsed_facts.append(
+                Fact(text=cleaned_text, sources=cleaned_sources)
+            )
+        result.append((identifier, score, clean_text(reason), tuple(parsed_facts)))
     return tuple(result)
 
 
@@ -313,7 +326,12 @@ class OpenRouterClient:
         }
         try:
             status, raw = self._transport(
-                "POST", self._api_url, headers, body, self._timeout
+                "POST",
+                self._api_url,
+                headers,
+                body,
+                self._timeout,
+                MAX_RESPONSE_BYTES,
             )
         except Exception as exc:
             # Không kèm ngoại lệ gốc: transport có thể giữ header (chứa key) trong thông điệp.

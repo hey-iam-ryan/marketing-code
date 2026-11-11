@@ -22,11 +22,14 @@ from html.parser import HTMLParser
 
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
+    USER_AGENT,
     HttpError,
     Transport,
     fetch_json,
     fetch_text,
 )
+from content.policy import is_blocked_domain
+from content.textutil import clean_text
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
 WIKIPEDIA_REST_BASE = "https://{language}.wikipedia.org/api/rest_v1"
@@ -98,7 +101,7 @@ def strip_html(value: object) -> str:
         text = "".join(parser.parts)
     except Exception:  # HTML hỏng không đáng làm sập cả lượt chạy
         text = re.sub(r"<[^>]*>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    return clean_text(html.unescape(text))
 
 
 def _clean(value: object, limit: int) -> str:
@@ -263,8 +266,8 @@ def fetch_wikipedia_random(
 
 
 def _headers() -> dict[str, str]:
-    # Wikimedia yêu cầu User-Agent mô tả ứng dụng; không chứa bí mật.
-    return {"User-Agent": "marketing-code-story-sourcing/1.0 (channel research; contact: owner)"}
+    # Wikimedia yêu cầu User-Agent mô tả ứng dụng; không chứa bí mật hay thông tin cá nhân.
+    return {"User-Agent": USER_AGENT}
 
 
 def _local_name(tag: object) -> str:
@@ -345,6 +348,11 @@ def fetch_news_rss(
     safe_feed = _safe_url(feed_url)
     if not safe_feed:
         raise SourceError("feed URL phải là http/https tuyệt đối")
+    if is_blocked_domain(safe_feed):
+        raise SourceError(
+            "feed thuộc tên miền bị chặn (YouTube/TikTok/Facebook/X): "
+            f"{_display_feed(safe_feed)}"
+        )
     try:
         text = fetch_text(transport, safe_feed, headers=_headers(), timeout=timeout)
     except HttpError as exc:

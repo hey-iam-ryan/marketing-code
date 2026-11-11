@@ -49,14 +49,14 @@ class PipelineTest(unittest.TestCase):
         client = make_client(
             transport,
             scores(
-                row("c1", 5, [{"text": "chỉ một nguồn", "sources": ["https://a.example/x"]}]),
+                row("c1", 5, [{"text": "chỉ một nguồn", "sources": ["https://en.wikipedia.org/wiki/A"]}]),
                 row(
                     "c2",
                     4,
                     [
                         {
                             "text": "hai đường dẫn cùng tên miền",
-                            "sources": ["https://a.example/x", "https://a.example/y"],
+                            "sources": ["https://en.wikipedia.org/wiki/A", "https://en.wikipedia.org/wiki/B"],
                         }
                     ],
                 ),
@@ -66,7 +66,7 @@ class PipelineTest(unittest.TestCase):
                     [
                         {
                             "text": "hai nguồn khác tên miền",
-                            "sources": ["https://a.example/x", "https://b.example/y"],
+                            "sources": ["https://en.wikipedia.org/wiki/C", "https://b.example/y"],
                         }
                     ],
                 ),
@@ -77,14 +77,38 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(run.candidates_seen, 3)
         self.assertEqual([story.id for story in run.stories], ["c3"])
-        self.assertEqual(run.stories[0].facts[0].sources[0], "https://a.example/x")
+        self.assertEqual(run.stories[0].facts[0].sources[0], "https://en.wikipedia.org/wiki/C")
         self.assertTrue(any("bỏ 2 ứng viên" in warning for warning in run.warnings))
+
+    def test_fact_with_two_invented_hosts_is_dropped(self):
+        transport = self.fake_fetch()
+        client = make_client(
+            transport,
+            scores(
+                row(
+                    "c1",
+                    5,
+                    [
+                        {
+                            "text": "hai host model tự nghĩ",
+                            "sources": [
+                                "https://invented-one.example/x",
+                                "https://invented-two.example/y",
+                            ],
+                        }
+                    ],
+                )
+            ),
+        )
+        run = source_stories(transport, client, limit=1, top=1, rss_feeds=[], day=DAY)
+        self.assertEqual(run.stories, ())
+        self.assertTrue(any("bỏ 1 ứng viên" in warning for warning in run.warnings))
 
     def test_orders_by_score_and_limits_top(self):
         transport = self.fake_fetch()
         valid_fact = {
             "text": "tình tiết",
-            "sources": ["https://a.example/x", "https://b.example/y"],
+            "sources": ["https://en.wikipedia.org/wiki/C", "https://b.example/y"],
         }
         client = make_client(
             transport,
@@ -115,7 +139,7 @@ class PipelineTest(unittest.TestCase):
         transport.add(ONTHISDAY_URL, 200, evil)
         valid_fact = {
             "text": "tình tiết",
-            "sources": ["https://a.example/x", "https://b.example/y"],
+            "sources": ["https://en.wikipedia.org/wiki/C", "https://b.example/y"],
         }
         client = make_client(transport, scores(row("c1", 4, [valid_fact])))
         run = source_stories(transport, client, limit=1, top=1, rss_feeds=[], day=DAY)

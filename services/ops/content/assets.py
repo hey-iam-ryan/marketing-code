@@ -3,14 +3,17 @@
 Chính sách (design mục 6.1, plan 261110-2211 phase 02 mục 4–5):
 
 - **Tự động** chỉ tải từ Wikimedia Commons khi metadata có giấy phép thuộc nhóm cho phép
-  (public domain, CC BY, CC BY-SA) và ghi lại ``source`` + ``license``.
+  (public domain/CC0, CC BY, CC BY-SA), từ chối mọi biến thể NC/ND, và ghi lại ``source`` +
+  ``license``. CC BY/CC BY-SA bắt buộc có tác giả (credit).
 - **Không bao giờ** tự động tải từ YouTube, TikTok, Facebook, X/Twitter — kể cả tên miền
   con và link rút gọn (``youtu.be``, ``t.co``, ``fb.watch``, ``vm.tiktok.com``).
 - Tài nguyên khác do người vận hành đặt vào ``<gói>/assets/`` kèm sidecar ``assets.yaml``
   (hoặc ``assets.json``); ``validate_assets`` kiểm tra nguồn, giấy phép và sự tồn tại của file.
 
 Chỉ thư viện chuẩn. PyYAML chỉ được import khi đọc/ghi sidecar YAML (repo đã dùng PyYAML
-cho ``scripts/``; ``assets.json`` là lựa chọn không cần thư viện ngoài).
+cho ``scripts/``; ``assets.json`` là lựa chọn không cần thư viện ngoài, nhưng
+``assets-fetch`` luôn cần PyYAML khi tạo sidecar mới). Không theo redirect; kích thước
+kiểm trên byte thật của thumbnail tải về.
 """
 from __future__ import annotations
 
@@ -28,11 +31,14 @@ from typing import Any
 
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
+    USER_AGENT,
     HttpError,
     Transport,
     fetch_bytes,
     fetch_json,
 )
+from content.policy import BLOCKED_DOMAINS, hostname, is_blocked_domain
+from content.textutil import clean_text
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 WIKIMEDIA_DOWNLOAD_HOSTS = frozenset({"upload.wikimedia.org", "commons.wikimedia.org"})
@@ -40,23 +46,6 @@ DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 DEFAULT_QUERY_LIMIT = 5
 MAX_SOURCE_CHARS = 2000
 MAX_CREDIT_CHARS = 500
-
-# Tên miền bị cấm tải tự động (design mục 6.1). So khớp cả tên miền con.
-BLOCKED_DOMAINS = frozenset(
-    {
-        "youtube.com",
-        "youtube-nocookie.com",
-        "youtu.be",
-        "tiktok.com",
-        "vm.tiktok.com",
-        "facebook.com",
-        "fb.com",
-        "fb.watch",
-        "x.com",
-        "twitter.com",
-        "t.co",
-    }
-)
 
 # Danh mục giấy phép giống ``scripts/scene_script.py`` (LICENSES + LICENSE_ALIASES).
 LICENSES = frozenset(
@@ -102,36 +91,6 @@ class LicenseError(AssetError):
     """Không có giấy phép thuộc nhóm được tự động tải."""
 
 
-def hostname(value: str) -> str:
-    """Host chuẩn hóa (bỏ cổng, ``www.`` chỉ khi so khớp); hỗ trợ URL thiếu scheme."""
-    if not isinstance(value, str):
-        return ""
-    raw = value.strip()
-    if not raw:
-        return ""
-    parsed = urllib.parse.urlparse(raw)
-    if not parsed.netloc:
-        parsed = urllib.parse.urlparse("//" + raw.lstrip("/"))
-    try:
-        host = (parsed.hostname or "").rstrip(".").casefold()
-    except ValueError:
-        return ""
-    if not host:
-        return ""
-    try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError:
-        return host
-
-
-def is_blocked_domain(value: str) -> bool:
-    """True nếu host trùng hoặc là tên miền con của một tên miền bị cấm."""
-    host = hostname(value)
-    if not host:
-        return False
-    return any(host == blocked or host.endswith("." + blocked) for blocked in BLOCKED_DOMAINS)
-
-
 def require_downloadable(url: str) -> str:
     """Trả host nếu được phép tải tự động; ném ``BlockedSourceError`` nếu bị chặn."""
     if not isinstance(url, str) or not url.strip():
@@ -150,7 +109,7 @@ def normalize_license(value: str) -> str:
     """Ánh xạ giá trị giấy phép thực tế về danh mục, giữ nguyên giá trị lạ."""
     if not isinstance(value, str):
         raise AssetError("giấy phép phải là chuỗi")
-    text = value.strip()
+    text = clean_text(value)
     folded = text.casefold()
     if folded in LICENSE_ALIASES:
         return LICENSE_ALIASES[folded]
@@ -160,20 +119,35 @@ def normalize_license(value: str) -> str:
 
 
 def map_commons_license(value: str) -> str | None:
-    """Ánh xạ ``LicenseShortName`` của Commons về danh mục; ``None`` nếu không tự động được."""
-    text = (value or "").strip().casefold()
+    """Ánh xạ ``LicenseShortName`` của Commons về danh mục; ``None`` nếu không tự động được.
+
+    Chỉ chấp nhận public domain/CC0, CC BY và CC BY-SA. Mọi biến thể **NC** (NonCommercial)
+    hoặc **ND** (NoDerivs) — kể cả ``BY-NC``, ``BY-ND``, ``BY-NC-SA``, ``BY-NC-ND``,
+    ``BY-SA-NC`` — đều bị từ chối, không bao giờ tải tự động.
+    """
+    text = clean_text(value).casefold()
     if not text:
         return None
+    normalized = re.sub(r"[^a-z0-9]+", " ", text).strip()
+    tokens = normalized.split()
     if (
-        "public domain" in text
-        or text in {"pd", "cc0", "cc-zero", "no restrictions"}
-        or text.startswith("pd-")
-        or text.startswith("pd ")
+        "noncommercial" in normalized
+        or "non commercial" in normalized
+        or re.search(r"\bno\s*deriv", normalized)
+        or "nc" in tokens
+        or "nd" in tokens
+    ):
+        return None
+    if (
+        "public domain" in normalized
+        or normalized in {"pd", "cc0", "cc zero", "no restrictions"}
+        or normalized.startswith("pd ")
+        or "cc0" in tokens
     ):
         return "public-domain"
-    if "cc by-sa" in text or "cc-by-sa" in text:
+    if "by" in tokens and "sa" in tokens:
         return "cc-by-sa"
-    if "cc by" in text or "cc-by" in text:
+    if "by" in tokens:
         return "cc-by"
     return None
 
@@ -188,7 +162,7 @@ def _extmetadata_value(info: Mapping[str, Any], key: str) -> str:
     value = entry.get("value")
     if not isinstance(value, str):
         return ""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", value))).strip()
+    return clean_text(html.unescape(re.sub(r"<[^>]*>", " ", value)))
 
 
 def _safe_relpath(value: object) -> str:
@@ -240,6 +214,11 @@ def _pages(payload: Any) -> list[Mapping[str, Any]]:
         return []
     found.sort(key=lambda page: page.get("index", 0) if isinstance(page.get("index"), int) else 0)
     return found
+
+
+def _headers() -> dict[str, str]:
+    """Cùng User-Agent mô tả ứng dụng cho Commons API và tệp tải về."""
+    return {"User-Agent": USER_AGENT}
 
 
 def _file_page(title: str) -> str:
@@ -336,11 +315,18 @@ def fetch_commons_asset(
         }
     )
     try:
-        payload = fetch_json(transport, f"{COMMONS_API_URL}?{params}", timeout=timeout)
+        payload = fetch_json(
+            transport,
+            f"{COMMONS_API_URL}?{params}",
+            headers=_headers(),
+            timeout=timeout,
+        )
     except HttpError as exc:
         raise AssetError(f"Commons API: {exc}") from None
 
-    chosen: tuple[Mapping[str, Any], str, str, str, str] | None = None
+    license_candidates = 0
+    download_errors: list[str] = []
+    chosen: tuple[CommonsAsset, bytes] | None = None
     for page in _pages(payload):
         imageinfo = page.get("imageinfo")
         if not isinstance(imageinfo, list) or not imageinfo or not isinstance(imageinfo[0], Mapping):
@@ -353,8 +339,9 @@ def fetch_commons_asset(
         license_key = map_commons_license(license_name)
         if license_key not in AUTO_LICENSES:
             continue
-        size = info.get("size")
-        if isinstance(size, int) and size > max_bytes:
+        author = _extmetadata_value(info, "Artist")
+        if license_key in {"cc-by", "cc-by-sa"} and not author:
+            # CC BY/CC BY-SA bắt buộc ghi công; không có tác giả thì bỏ ứng viên.
             continue
         download_url = _download_url(info, mime)
         if not download_url:
@@ -365,36 +352,56 @@ def fetch_commons_asset(
             continue
         if host not in WIKIMEDIA_DOWNLOAD_HOSTS:
             continue
+        license_candidates += 1
         title = str(page.get("title", ""))
         source = str(info.get("descriptionurl", "")).strip() or _file_page(title)
-        chosen = (info, mime, license_key, source, download_url)
+        # Kích thước kiểm trên byte thật của tệp/thumbnail sẽ tải, không dùng "size" gốc.
+        try:
+            data = fetch_bytes(
+                transport,
+                "GET",
+                download_url,
+                headers=_headers(),
+                timeout=timeout,
+                max_bytes=max_bytes,
+            )
+        except HttpError as exc:
+            download_errors.append(str(exc))
+            continue
+        chosen = (
+            CommonsAsset(
+                file=_safe_file_name(download_url, mime),
+                source=source,
+                license=license_key,
+                license_name=license_name,
+                author=author,
+                download_url=download_url,
+            ),
+            data,
+        )
         break
 
     if chosen is None:
+        if license_candidates:
+            detail = download_errors[-1] if download_errors else "không tải được tệp"
+            raise AssetError(f"không tải được tệp Commons phù hợp: {detail}")
         raise LicenseError(
             "không tìm thấy tệp Commons phù hợp với giấy phép tự động "
             f"(chỉ nhận: {', '.join(sorted(AUTO_LICENSES))})"
         )
 
-    info, mime, license_key, source, download_url = chosen
-    try:
-        data = fetch_bytes(
-            transport, "GET", download_url, timeout=timeout, max_bytes=max_bytes
-        )
-    except HttpError as exc:
-        raise AssetError(f"tải tệp Commons: {exc}") from None
-
+    asset, data = chosen
     directory = Path(destination)
     directory.mkdir(parents=True, exist_ok=True)
-    file_name = _unique_destination(directory, _safe_file_name(download_url, mime)).name
+    file_name = _unique_destination(directory, asset.file).name
     _write_atomic(directory, directory / file_name, data)
     return CommonsAsset(
         file=file_name,
-        source=source,
-        license=license_key,
-        license_name=_extmetadata_value(info, "LicenseShortName"),
-        author=_extmetadata_value(info, "Artist"),
-        download_url=download_url,
+        source=asset.source,
+        license=asset.license,
+        license_name=asset.license_name,
+        author=asset.author,
+        download_url=asset.download_url,
     )
 
 
@@ -409,12 +416,25 @@ def _yaml_module():
     return yaml
 
 
-def _sidecar_path(package_dir: Path) -> Path | None:
+def _all_sidecars(package_dir: Path) -> list[Path]:
+    """Mọi sidecar tồn tại, theo thứ tự ưu tiên YAML rồi JSON."""
+    found: list[Path] = []
+    seen: set[Path] = set()
     for name in _SIDECAR_NAMES:
         for candidate in (package_dir / "assets" / name, package_dir / name):
-            if candidate.is_file():
-                return candidate
-    return None
+            if candidate.is_file() and candidate not in seen:
+                seen.add(candidate)
+                found.append(candidate)
+    return found
+
+
+def _sidecar_path(package_dir: Path) -> Path | None:
+    found = _all_sidecars(package_dir)
+    if len(found) > 1:
+        raise AssetError(
+            "có cả assets.yaml và assets.json trong gói; chỉ giữ một sidecar"
+        )
+    return found[0] if found else None
 
 
 def _load_sidecar(path: Path) -> list[Any]:
@@ -438,25 +458,15 @@ def _load_sidecar(path: Path) -> list[Any]:
     raise AssetError(f"sidecar {path.name} phải có danh sách 'assets'")
 
 
-def record_auto_asset(
-    package_dir: str | os.PathLike[str],
-    asset: CommonsAsset,
-    *,
-    sidecar_name: str = "assets.yaml",
-) -> Path:
-    """Ghi/cập nhật sidecar của tài nguyên tự động (không ghi đè mục thủ công khác)."""
-    directory = Path(package_dir) / "assets"
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / sidecar_name
-    entries = _load_sidecar(path) if path.is_file() else []
-    record = asset.record()
-    if any(isinstance(entry, Mapping) and entry.get("file") == record["file"] for entry in entries):
-        return path
-    entries = [*entries, record]
-    yaml = _yaml_module()
-    payload = yaml.safe_dump(
-        {"assets": entries}, sort_keys=False, allow_unicode=True, default_flow_style=False
-    )
+def _write_sidecar(path: Path, entries: list[Any]) -> None:
+    if path.suffix.casefold() == ".json":
+        payload = json.dumps({"assets": entries}, ensure_ascii=False, indent=2) + "\n"
+    else:
+        yaml = _yaml_module()
+        payload = yaml.safe_dump(
+            {"assets": entries}, sort_keys=False, allow_unicode=True, default_flow_style=False
+        )
+    directory = path.parent
     fd, tmp_name = tempfile.mkstemp(prefix=".assets.", suffix=".tmp", dir=directory)
     tmp = Path(tmp_name)
     try:
@@ -467,6 +477,32 @@ def record_auto_asset(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def record_auto_asset(
+    package_dir: str | os.PathLike[str],
+    asset: CommonsAsset,
+    *,
+    sidecar_name: str = "assets.yaml",
+) -> Path:
+    """Ghi/cập nhật sidecar của tài nguyên tự động, giữ đúng định dạng đang có.
+
+    Nếu gói đã có ``assets.json`` thì cập nhật JSON; nếu có ``assets.yaml`` thì cập nhật
+    YAML; nếu chưa có thì tạo ``assets.yaml`` (cần PyYAML). Có cả hai là lỗi để người vận
+    hành chọn một định dạng.
+    """
+    directory = Path(package_dir) / "assets"
+    directory.mkdir(parents=True, exist_ok=True)
+    existing = _all_sidecars(Path(package_dir))
+    if len(existing) > 1:
+        raise AssetError("có cả assets.yaml và assets.json trong gói; chỉ giữ một sidecar")
+    path = existing[0] if existing else directory / sidecar_name
+    entries = _load_sidecar(path) if path.is_file() else []
+    record = asset.record()
+    if any(isinstance(entry, Mapping) and entry.get("file") == record["file"] for entry in entries):
+        return path
+    entries = [*entries, record]
+    _write_sidecar(path, entries)
     return path
 
 
@@ -501,7 +537,10 @@ def validate_assets(package_dir: str | os.PathLike[str]) -> AssetReport:
     assets_dir = package / "assets"
     if not package.is_dir():
         return AssetReport(str(package), errors=(f"không thấy thư mục gói: {package}",))
-    path = _sidecar_path(package)
+    try:
+        path = _sidecar_path(package)
+    except AssetError as exc:
+        return AssetReport(str(assets_dir), errors=(str(exc),))
     if path is None:
         return AssetReport(
             str(assets_dir),
@@ -550,16 +589,21 @@ def validate_assets(package_dir: str | os.PathLike[str]) -> AssetReport:
             continue
 
         source = entry.get("source")
-        if not isinstance(source, str) or not source.strip() or len(source) > MAX_SOURCE_CHARS:
+        if isinstance(source, str):
+            source = clean_text(source)
+        if not isinstance(source, str) or not source or len(source) > MAX_SOURCE_CHARS:
             errors.append(f"{where}.source phải là chuỗi 1–{MAX_SOURCE_CHARS} ký tự")
         elif is_blocked_domain(source):
             warnings.append(
                 f"{where}: nguồn thuộc tên miền bị chặn tải tự động ({hostname(source)}); "
                 "chỉ chấp nhận khi người vận hành tự đặt file và Giám đốc duyệt"
             )
+        if isinstance(source, str):
+            entry = {**entry, "source": source}
 
         license_raw = entry.get("license")
-        if not isinstance(license_raw, str) or not license_raw.strip():
+        license_key: str | None = None
+        if not isinstance(license_raw, str) or not clean_text(license_raw):
             errors.append(f"{where}.license phải là chuỗi không rỗng")
         else:
             license_key = normalize_license(license_raw)
@@ -575,10 +619,19 @@ def validate_assets(package_dir: str | os.PathLike[str]) -> AssetReport:
             entry = {**entry, "license": license_key}
 
         credit = entry.get("credit")
+        if isinstance(credit, str):
+            credit = clean_text(credit)
+            entry = {**entry, "credit": credit}
         if credit is not None and (
             not isinstance(credit, str) or len(credit) > MAX_CREDIT_CHARS
         ):
             errors.append(f"{where}.credit phải là chuỗi tối đa {MAX_CREDIT_CHARS} ký tự")
+        elif license_key in {"cc-by", "cc-by-sa"} and (
+            not isinstance(credit, str) or not credit.strip()
+        ):
+            errors.append(
+                f"{where}.credit bắt buộc với {license_key}: phải ghi công tác giả"
+            )
         validated.append(dict(entry))
 
     return AssetReport(

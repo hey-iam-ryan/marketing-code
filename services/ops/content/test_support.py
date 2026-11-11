@@ -39,13 +39,14 @@ class FakeTransport:
         self._callables.append((prefix, wrapped))
         return self
 
-    def __call__(self, method, url, headers, data, timeout):  # noqa: ANN001
+    def __call__(self, method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
         call = {
             "method": method,
             "url": url,
             "headers": dict(headers),
             "body": data,
             "timeout": timeout,
+            "max_bytes": max_bytes,
         }
         self.calls.append(call)
         for prefix, responder in getattr(self, "_callables", []):

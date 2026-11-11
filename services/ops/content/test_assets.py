@@ -1,5 +1,6 @@
 """Test tài nguyên: chặn tên miền, tải Commons có giấy phép, sidecar thủ công."""
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from content import assets  # noqa: E402
+from content.http import USER_AGENT  # noqa: E402
 from content.test_support import FakeTransport  # noqa: E402
 
 try:
@@ -45,10 +47,17 @@ COMMONS_OK = {
 }
 
 
-def commons_json(license_name: str, *, url: str = UPLOAD_URL, size: int = 11):
+def commons_json(
+    license_name: str,
+    *,
+    url: str = UPLOAD_URL,
+    size: int = 11,
+    artist: str = "Tác giả A",
+):
     payload = json.loads(json.dumps(COMMONS_OK))
     info = payload["query"]["pages"][0]["imageinfo"][0]
     info["extmetadata"]["LicenseShortName"]["value"] = license_name
+    info["extmetadata"]["Artist"]["value"] = artist
     info["url"] = url
     info["size"] = size
     return payload
@@ -129,13 +138,43 @@ class CommonsTest(unittest.TestCase):
         with self.assertRaises(assets.LicenseError):
             assets.fetch_commons_asset(transport, self.destination, "Example")
 
-    def test_refuses_oversized_file(self):
+    def test_size_check_uses_actual_download_not_original_size(self):
         transport = FakeTransport()
-        transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0", size=9999))
-        with self.assertRaises(assets.LicenseError):
+        transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0", size=999999))
+        transport.add(UPLOAD_URL, 200, b"small-thumb")
+        asset = assets.fetch_commons_asset(
+            transport, self.destination, "Example", max_bytes=100
+        )
+        self.assertTrue((self.destination / asset.file).is_file())
+
+    def test_refuses_oversized_downloaded_bytes(self):
+        transport = FakeTransport()
+        transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0"))
+        transport.add(UPLOAD_URL, 200, b"x" * 101)
+        with self.assertRaises(assets.AssetError):
             assets.fetch_commons_asset(
                 transport, self.destination, "Example", max_bytes=100
             )
+        self.assertFalse(self.destination.exists())
+
+    def test_cc_by_without_author_is_skipped(self):
+        transport = FakeTransport()
+        transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0", artist=""))
+        with self.assertRaises(assets.LicenseError):
+            assets.fetch_commons_asset(transport, self.destination, "Example")
+        self.assertFalse(
+            any(call["url"] == UPLOAD_URL for call in transport.calls)
+        )
+
+    def test_same_user_agent_for_api_and_download(self):
+        transport = FakeTransport()
+        transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0"))
+        transport.add(UPLOAD_URL, 200, b"image-bytes")
+        assets.fetch_commons_asset(transport, self.destination, "Example")
+        api_call = next(call for call in transport.calls if call["url"].startswith(COMMONS_QUERY))
+        file_call = next(call for call in transport.calls if call["url"] == UPLOAD_URL)
+        self.assertEqual(api_call["headers"].get("User-Agent"), USER_AGENT)
+        self.assertEqual(file_call["headers"].get("User-Agent"), USER_AGENT)
 
     def test_license_mapping(self):
         cases = {
@@ -143,6 +182,16 @@ class CommonsTest(unittest.TestCase):
             "CC0": "public-domain",
             "CC BY 4.0": "cc-by",
             "CC BY-SA 4.0": "cc-by-sa",
+            "CC BY-NC 4.0": None,
+            "CC BY-ND 4.0": None,
+            "CC BY-NC-SA 4.0": None,
+            "CC BY-NC-ND 4.0": None,
+            "BY-SA-NC": None,
+            "NonCommercial": None,
+            "NoDerivs": None,
+            "non commercial": None,
+            "cc by nc": None,
+            "cc-by-nd": None,
             "All rights reserved": None,
             "": None,
         }
@@ -207,6 +256,40 @@ class SidecarTest(unittest.TestCase):
         report = assets.validate_assets(self.package)
         self.assertFalse(report.ok)
 
+    def test_symlink_escape_is_error(self):
+        outside = pathlib.Path(self.tmp.name) / "outside.jpg"
+        outside.write_bytes(b"outside")
+        link = self.assets_dir / "link.jpg"
+        os.symlink(outside, link)
+        self.write_sidecar({"assets": [self.valid_entry(file="link.jpg")]})
+        report = assets.validate_assets(self.package)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("thoát khỏi" in error for error in report.errors))
+
+    def test_cc_by_requires_credit(self):
+        self.write_sidecar(
+            {"assets": [self.valid_entry(license="cc-by", credit="")]}
+        )
+        report = assets.validate_assets(self.package)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("credit bắt buộc" in error for error in report.errors))
+
+    def test_public_domain_does_not_require_credit(self):
+        self.write_sidecar(
+            {"assets": [self.valid_entry(license="public-domain", credit="")]}
+        )
+        report = assets.validate_assets(self.package)
+        self.assertTrue(report.ok, report.errors)
+
+    def test_both_sidecars_is_error(self):
+        self.write_sidecar({"assets": [self.valid_entry()]})
+        (self.assets_dir / "assets.json").write_text(
+            json.dumps({"assets": [self.valid_entry()]}), encoding="utf-8"
+        )
+        report = assets.validate_assets(self.package)
+        self.assertFalse(report.ok)
+        self.assertTrue(any("cả assets.yaml và assets.json" in error for error in report.errors))
+
     def test_duplicate_file_is_error(self):
         self.write_sidecar({"assets": [self.valid_entry(), self.valid_entry()]})
         report = assets.validate_assets(self.package)
@@ -238,6 +321,43 @@ class SidecarTest(unittest.TestCase):
         report = assets.validate_assets(self.package)
         self.assertTrue(report.ok, report.errors)
         self.assertTrue(report.sidecar.endswith("assets.json"))
+
+    def test_record_auto_asset_updates_json_only(self):
+        (self.assets_dir / "existing.jpg").write_bytes(b"existing")
+        existing = self.valid_entry(file="existing.jpg")
+        (self.assets_dir / "assets.json").write_text(
+            json.dumps({"assets": [existing]}), encoding="utf-8"
+        )
+        asset = assets.CommonsAsset(
+            file="photo.jpg",
+            source=FILE_PAGE,
+            license="cc-by-sa",
+            license_name="CC BY-SA 4.0",
+            author="Tác giả A",
+            download_url=UPLOAD_URL,
+        )
+        sidecar = assets.record_auto_asset(self.package, asset)
+        self.assertEqual(sidecar.name, "assets.json")
+        self.assertFalse((self.assets_dir / "assets.yaml").exists())
+        report = assets.validate_assets(self.package)
+        self.assertTrue(report.ok, report.errors)
+        self.assertEqual(len(report.assets), 2)
+
+    def test_record_auto_asset_refuses_both_sidecars(self):
+        self.write_sidecar({"assets": [self.valid_entry()]})
+        (self.assets_dir / "assets.json").write_text(
+            json.dumps({"assets": [self.valid_entry()]}), encoding="utf-8"
+        )
+        asset = assets.CommonsAsset(
+            file="photo.jpg",
+            source=FILE_PAGE,
+            license="cc-by-sa",
+            license_name="CC BY-SA 4.0",
+            author="Tác giả A",
+            download_url=UPLOAD_URL,
+        )
+        with self.assertRaises(assets.AssetError):
+            assets.record_auto_asset(self.package, asset)
 
     def test_record_auto_asset_round_trip(self):
         asset = assets.CommonsAsset(
