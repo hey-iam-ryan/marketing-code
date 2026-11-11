@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 13/36 task xong.
+Tiến độ chung: 14/36 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -20,7 +20,7 @@ Tiến độ: 5/8
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 3/13
+Tiến độ: 4/13
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -29,7 +29,7 @@ Tiến độ: 3/13
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
-| T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | inbox | — | #81 |
+| T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
 | T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | inbox | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | inbox | T026, T027 | #83 |
