@@ -3,7 +3,7 @@ id: T034
 title: "Caption từng nền tảng, QA tự động và nhãn AI"
 stream: S2
 issue: 88
-status: inbox
+status: cho-duyet
 wait: [T031, T010]
 ---
 ## Mục tiêu và đầu ra

@@ -35,7 +35,7 @@ Tiến độ: 4/13
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | cho-duyet | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | cho-duyet | T027, T029, T031 | #86 |
-| T034 | Caption từng nền tảng, QA tự động và nhãn AI | inbox | T031, T010 | #88 |
+| T034 | Caption từng nền tảng, QA tự động và nhãn AI | cho-duyet | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox

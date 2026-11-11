@@ -149,6 +149,7 @@ class YoutubeChannel:
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
         search_max_results: int = DEFAULT_SEARCH_MAX_RESULTS,
         notify_subscribers: bool = False,
+        contains_synthetic_media: bool = False,
     ) -> None:
         if not isinstance(access_token, str) or not access_token.strip():
             raise ValueError("access_token không được rỗng")
@@ -171,6 +172,8 @@ class YoutubeChannel:
             )
         if not isinstance(category_id, str) or not category_id.strip():
             raise ValueError("category_id không được rỗng")
+        if not isinstance(contains_synthetic_media, bool):
+            raise ValueError("contains_synthetic_media phải là true/false")
 
         self._token = access_token.strip()
         self._load_video = load_video
@@ -182,6 +185,7 @@ class YoutubeChannel:
         self._max_upload_bytes = int(max_upload_bytes)
         self._search_max_results = int(search_max_results)
         self._notify_subscribers = bool(notify_subscribers)
+        self._contains_synthetic_media = contains_synthetic_media
 
     def __repr__(self) -> str:
         return (
@@ -316,6 +320,10 @@ class YoutubeChannel:
                 "selfDeclaredMadeForKids": bool(video.made_for_kids),
             },
         }
+        if self._contains_synthetic_media:
+            status = metadata["status"]
+            if isinstance(status, dict):
+                status["containsSyntheticMedia"] = True
         return metadata, mime_type, body
 
     def _read_file(self, content_id: str, file_path: object) -> bytes:

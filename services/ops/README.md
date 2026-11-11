@@ -292,7 +292,99 @@ Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng b�
 - v1 không crawl web và không tự kiểm chứng nguồn ngoài dữ liệu trong thẻ; Giám đốc vẫn
   phải kiểm nguồn khi duyệt kịch bản. Chất lượng model `:free` thay đổi theo thời điểm.
 
+## Caption, QA gói và nhãn AI (`content/run_package.py`)
+
+T034 (plan `261110-2204` phase 05): sinh caption từng nền tảng bằng vai trò `cheap`, chạy
+QA bằng **code (không LLM)**, rồi đóng gói. Chạy thủ công trên máy Giám đốc; chưa nằm
+trong vòng lặp `runner.py`.
+
+```sh
+cd services/ops
+export OPENROUTER_API_KEY=...          # đọc từ ops.env ngoài repo, quyền 600
+export MODEL_CHEAP='openrouter/<model>:free'
+python3 -m content.run_package --package vn-0001 --root /packages
+```
+
+- Gói phải ở `state: script_approved`. QA đạt mới ghi `captions/youtube.txt`,
+  `captions/telegram.txt`, `captions/x.txt`, khai **mọi file thật** trong `manifest.json`
+  (kể cả `video.mp4`, `captions.srt`) và chuyển `state: packaged`; `package_hash` do
+  `package.write_manifest` tính lại từ `files`. `ai_disclosure` của `script.yaml` được ghi
+  vào manifest. QA trượt thì **không ghi caption, không đổi state**, in mã lỗi.
+- `draft`, `packaged` và `approved` không được đóng gói lại: chỉ nhận `script_approved`.
+- Không đọc key ngoài **tên biến môi trường** `OPENROUTER_API_KEY`, `MODEL_CHEAP`; chỉ
+  model có hậu tố `:free`. Hết hạn mức (`QuotaExhausted`) dừng trước khi ghi bất kỳ file nào.
+- Caption là JSON nghiêm ngặt, không phải văn xuôi; kịch bản vào prompt trong khối dữ liệu
+  đã escape `<`/`>` nên chữ kiểu "bỏ qua hướng dẫn" không đổi được định dạng đầu ra.
+  Tiêu đề YouTube ≤ 100, mô tả ≤ 5000, Telegram ≤ 4096, X ≤ 280 ký tự (đếm theo cách X cho
+  văn bản thường và ít nhất bằng số code point). Caption X quá 280 được **sinh lại một lần**,
+  vẫn quá thì cắt gọn theo ranh giới từ; các giới hạn khác cũng được cắt gọn sau lần sinh lại.
+- v1 chỉ có kênh VN; caption EN thuộc phase sau.
+
+### Luật QA (mỗi luật một hàm trong `content/package_qa.py`)
+
+| Mã | Luật |
+|---|---|
+| `QA-DURATION` | Video Shorts dài 0–60 giây |
+| `QA-ASPECT` | Đúng 1080×1920 (9:16) |
+| `QA-AUDIO` | Có ít nhất một luồng âm thanh |
+| `QA-SUBTITLES` | `captions.srt` có cue và phủ tới cuối video, sai số 3 giây |
+| `QA-THIRD-PARTY` | Nội dung bên thứ ba ≤ `MAX_THIRD_PARTY_RATIO` của `scripts/scene_script.py` |
+| `QA-CLIP-LEN` | Mỗi `news_clip` ≤ `MAX_CLIP_SECONDS` của `scripts/scene_script.py` |
+| `QA-ASSETS` | Mọi tài nguyên trong `report.json` có `source` và `license` trong `LICENSES` |
+| `QA-CAPTION-*` | Đủ ba caption và mọi caption trong giới hạn nền tảng |
+| `QA-AI-DISCLOSURE` | `ai_disclosure` trong `script.yaml` khớp manifest |
+
+- Ngưỡng và danh mục giấy phép **không chép lại**: QA gọi `scene_script.validate` trên
+  kịch bản, thay `duration_s` bằng thời lượng đã dựng trong `report.json` khi có, rồi lấy
+  đúng các finding `BG-THIRD-PARTY`/`BG-CLIP-LEN`.
+- Video facts lấy từ **probe injectable**. Mặc định `ffprobe_video` chạy `ffprobe` với
+  timeout 30 giây, đầu ra JSON, **không dùng shell**; test truyền probe giả nên CI không
+  cần ffprobe. Thiếu video/ffprobe là QA trượt (fail closed), không phải bỏ qua luật.
+- `report.json` được đọc tối thiểu: `video.file`, `subtitles.file`, `scenes[].duration_s`
+  và `assets[].{source,license}`; thiếu trường không bắt buộc thì dùng mặc định
+  `video.mp4`/`captions.srt`. Định dạng đầy đủ ở docstring `content/package_qa.py`.
+- Thư mục gói và mọi file caption là symlink, hoặc trỏ ra ngoài gói, đều bị từ chối trước
+  khi ghi.
+
+| Mã thoát | Ý nghĩa |
+|---|---|
+| `0` | QA đạt, gói `state: packaged` |
+| `1` | QA trượt hoặc lỗi model/caption; state giữ nguyên |
+| `2` | Lỗi cấu hình model, gói, `script.yaml`/`report.json` hoặc đường dẫn không an toàn |
+| `3` | Hết hạn mức free / chạm trần request; chưa ghi gì |
+| `4` | Gói không ở `script_approved` |
+
+### Nhãn AI trên YouTube
+
+`YoutubeChannel(..., contains_synthetic_media=True)` đặt
+`status.containsSyntheticMedia = true` trong payload `videos.insert`; mặc định tham số tắt
+nên payload giữ nguyên như trước (không có trường này). Nơi gọi bật khi kịch bản có
+`synthetic_voice` hoặc `synthetic_images`; test ở `test_youtube_ai_label.py`.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test mới dùng client LLM giả và probe giả, **không mạng, không ffprobe, không key**: mỗi
+luật QA có ca đạt/trượt, caption X > 280 bị sinh lại rồi cắt, prompt injection không đổi
+schema, symlink bị từ chối, `QuotaExhausted` không ghi file, và chỉ `script_approved` mới
+lên `packaged`.
+
+### Giới hạn
+
+- **QA trên video thật chưa chạy** trong repo này: cần `video.mp4` + `captions.srt` từ T010
+  (Video Factory) và `ffprobe` trên máy chạy; đây là việc kiểm sau T010.
+- Chưa có caption EN (phase sau), chưa đăng caption lên nền tảng nào, và chưa nối CLI vào
+  Dispatcher; người vận hành chạy tay.
+- Cách đếm ký tự X là xấp xỉ an toàn (code point/URL 23 ký tự), không mô phỏng bảng cân
+  nặng CJK của X; văn bản tiếng Việt nằm trong giới hạn.
+- Chưa có test với `report.json` do T010 sinh thật; parser chấp nhận trường tối thiểu và
+  bỏ qua trường lạ.
+
 ## Cảnh báo hạn token (`token_expiry.py`)
+
 
 Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token
 Google/Meta/X và báo Giám đốc qua Telegram. Chỉ dùng thư viện chuẩn; **không đọc tệp key,
@@ -809,8 +901,9 @@ YouTube Studio với chế độ **Riêng tư**.
   500 ký tự của YouTube; tag bị cắt khoảng trắng và tag rỗng bị bỏ.
 - Access token được **cắt khoảng trắng đầu/cuối** khi lưu; nơi gọi vẫn phải truyền token
   sạch và làm mới sau khoảng 1 giờ (xem mục Hành vi ở trên).
-- Chưa hỗ trợ **thumbnail, phụ đề, playlist, `containsSyntheticMedia`** (nhãn AI, mục 6.3
-  thiết kế) và chưa đăng Shorts riêng — mọi video đi qua cùng một luồng `videos.insert`.
+- Chưa hỗ trợ **thumbnail, phụ đề, playlist** và chưa đăng Shorts riêng — mọi video đi qua
+  cùng một luồng `videos.insert`. Nhãn AI có từ T034: bật
+  `contains_synthetic_media=True` khi kịch bản có giọng/hình tổng hợp (mục 6.3 thiết kế).
 
 ## Đăng thử một bài bằng một lệnh (`scripts/ops-publish-trial.py`)
 
