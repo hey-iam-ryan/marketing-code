@@ -1,0 +1,206 @@
+"""Test client LLM dùng chung: model :free, trần request, hạn mức và khác hãng."""
+import json
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from content.http import MAX_RESPONSE_BYTES  # noqa: E402
+from content.llm import (  # noqa: E402
+    DEFAULT_ROLE_MAX_REQUESTS,
+    ENV_API_KEY,
+    ENV_TEXT_MAX_REQUESTS,
+    ROLE_MODEL_ENVS,
+    BudgetExceeded,
+    ChatClient,
+    ModelConfigError,
+    ModelError,
+    QuotaExhausted,
+    build_text_clients,
+    ensure_distinct_vendors,
+    model_vendor,
+    role_client_from_env,
+)
+from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
+
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+API_KEY = "test-key-not-real"
+WRITER = "meta-llama/llama-test:free"
+REVIEWER = "qwen/qwen-test:free"
+
+
+def make_client(transport, *, model=WRITER, max_requests=2):
+    return ChatClient(
+        transport, api_key=API_KEY, model=model, max_requests=max_requests, role="test"
+    )
+
+
+class VendorTest(unittest.TestCase):
+    def test_vendor_is_first_path_segment_without_free_suffix(self):
+        self.assertEqual(model_vendor("meta-llama/llama-3.3-70b-instruct:free"), "meta-llama")
+        self.assertEqual(model_vendor("Qwen/Qwen-Test:free"), "qwen")
+        self.assertEqual(model_vendor("openrouter/foo:free"), "openrouter")
+        self.assertEqual(model_vendor("no-slash:free"), "")
+
+    def test_same_vendor_is_refused(self):
+        with self.assertRaises(ModelConfigError) as ctx:
+            ensure_distinct_vendors("acme/writer:free", "acme/reviewer:free")
+        self.assertIn("khác hãng", str(ctx.exception))
+
+    def test_different_vendors_pass(self):
+        ensure_distinct_vendors(WRITER, REVIEWER)
+
+    def test_missing_vendor_is_refused(self):
+        with self.assertRaises(ModelConfigError):
+            ensure_distinct_vendors("writer:free", REVIEWER)
+
+
+class QuotaTest(unittest.TestCase):
+    def test_429_raises_quota_and_calls_once(self):
+        transport = FakeTransport().add(API_URL, 429, b'{"error": "rate limited"}')
+        client = make_client(transport)
+        with self.assertRaises(QuotaExhausted):
+            client.complete("system", "user")
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(client.requests_used, 1)
+
+    def test_402_is_quota(self):
+        transport = FakeTransport().add(API_URL, 402, b'{"error": "payment required"}')
+        with self.assertRaises(QuotaExhausted):
+            make_client(transport).complete("system", "user")
+
+    def test_free_quota_error_in_envelope_is_quota(self):
+        payload = {"error": {"code": 429, "message": "free-models-per-day limit"}}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        with self.assertRaises(QuotaExhausted):
+            make_client(transport).complete("system", "user")
+
+    def test_http_403_with_quota_body_is_quota(self):
+        payload = {"error": {"message": "free quota exhausted for today"}}
+        transport = FakeTransport().add(API_URL, 403, payload)
+        with self.assertRaises(QuotaExhausted):
+            make_client(transport).complete("system", "user")
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_other_envelope_error_is_model_error(self):
+        transport = FakeTransport().add(API_URL, 200, {"error": {"code": 400}})
+        with self.assertRaises(ModelError):
+            make_client(transport).complete("system", "user")
+
+    def test_request_cap_is_quota_and_never_calls_again(self):
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+        client = make_client(transport, max_requests=1)
+        self.assertEqual(client.complete("system", "user"), "ok")
+        with self.assertRaises(BudgetExceeded) as ctx:
+            client.complete("system", "user")
+        self.assertIsInstance(ctx.exception, QuotaExhausted)
+        self.assertEqual(len(transport.calls), 1)
+
+
+class KeyTest(unittest.TestCase):
+    def test_key_only_in_authorization_header_and_never_in_errors(self):
+        transport = FakeTransport().add(API_URL, 401, b'{"error": "bad key"}')
+        client = make_client(transport)
+        with self.assertRaises(ModelError) as ctx:
+            client.complete("system", "user")
+        self.assertNotIn(API_KEY, str(ctx.exception))
+        self.assertNotIn(API_KEY, repr(client))
+        call = transport.calls[0]
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {API_KEY}")
+        self.assertNotIn(API_KEY, call["body"].decode("utf-8"))
+        self.assertNotIn(API_KEY, call["url"])
+        self.assertEqual(call["max_bytes"], MAX_RESPONSE_BYTES)
+
+    def test_prompt_messages_are_sent_unchanged_and_response_returned(self):
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope("nội dung"))
+        client = make_client(transport)
+        self.assertEqual(client.complete("hệ thống", "người dùng"), "nội dung")
+        body = json.loads(transport.calls[0]["body"])
+        self.assertEqual(body["messages"][0]["content"], "hệ thống")
+        self.assertEqual(body["messages"][1]["content"], "người dùng")
+        self.assertTrue(body["model"].endswith(":free"))
+
+
+class RoleConfigTest(unittest.TestCase):
+    def test_role_env_names(self):
+        self.assertEqual(ROLE_MODEL_ENVS["writer-vn"], "MODEL_WRITER_VN")
+        self.assertEqual(ROLE_MODEL_ENVS["reviewer"], "MODEL_REVIEWER")
+        self.assertEqual(ROLE_MODEL_ENVS["cheap"], "MODEL_CHEAP")
+
+    def test_builds_roles_from_named_env_only(self):
+        env = {
+            ENV_API_KEY: API_KEY,
+            "MODEL_WRITER_VN": WRITER,
+            "MODEL_REVIEWER": REVIEWER,
+            ENV_TEXT_MAX_REQUESTS: "2",
+            "UNRELATED": "ignored",
+        }
+        clients = build_text_clients(
+            FakeTransport().add(API_URL, 200, openrouter_envelope("ok")), environ=env
+        )
+        self.assertEqual(set(clients), {"writer-vn", "reviewer"})
+        self.assertEqual(clients["writer-vn"].model, WRITER)
+        self.assertEqual(clients["reviewer"].model, REVIEWER)
+        self.assertEqual(clients["writer-vn"].remaining_requests, 2)
+        self.assertEqual(clients["reviewer"].remaining_requests, 2)
+        self.assertNotIn(API_KEY, repr(clients["writer-vn"]))
+
+    def test_default_caps_allow_writer_retries(self):
+        env = {
+            ENV_API_KEY: API_KEY,
+            "MODEL_WRITER_VN": WRITER,
+            "MODEL_REVIEWER": REVIEWER,
+        }
+        clients = build_text_clients(FakeTransport(), environ=env)
+        self.assertEqual(
+            clients["writer-vn"].remaining_requests,
+            DEFAULT_ROLE_MAX_REQUESTS["writer-vn"],
+        )
+        self.assertGreaterEqual(clients["writer-vn"].remaining_requests, 4)
+
+    def test_missing_key_names_variable_only(self):
+        with self.assertRaises(ModelConfigError) as ctx:
+            role_client_from_env("writer-vn", FakeTransport(), environ={})
+        self.assertIn(ENV_API_KEY, str(ctx.exception))
+        self.assertNotIn(API_KEY, str(ctx.exception))
+
+    def test_missing_model_names_variable(self):
+        with self.assertRaises(ModelConfigError) as ctx:
+            role_client_from_env(
+                "reviewer", FakeTransport(), environ={ENV_API_KEY: API_KEY}
+            )
+        self.assertIn("MODEL_REVIEWER", str(ctx.exception))
+
+    def test_paid_model_is_refused(self):
+        env = {
+            ENV_API_KEY: API_KEY,
+            "MODEL_WRITER_VN": "acme/writer",
+            "MODEL_REVIEWER": REVIEWER,
+        }
+        with self.assertRaises(ModelConfigError):
+            build_text_clients(FakeTransport(), environ=env)
+
+    def test_same_vendor_env_is_refused(self):
+        env = {
+            ENV_API_KEY: API_KEY,
+            "MODEL_WRITER_VN": "acme/writer:free",
+            "MODEL_REVIEWER": "acme/reviewer:free",
+        }
+        with self.assertRaises(ModelConfigError) as ctx:
+            build_text_clients(FakeTransport(), environ=env)
+        self.assertIn("acme", str(ctx.exception))
+
+    def test_bad_request_cap_is_refused(self):
+        env = {
+            ENV_API_KEY: API_KEY,
+            "MODEL_WRITER_VN": WRITER,
+            "MODEL_REVIEWER": REVIEWER,
+            ENV_TEXT_MAX_REQUESTS: "99",
+        }
+        with self.assertRaises(ModelConfigError):
+            build_text_clients(FakeTransport(), environ=env)
+
+
+if __name__ == "__main__":
+    unittest.main()

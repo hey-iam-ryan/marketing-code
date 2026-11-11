@@ -216,6 +216,82 @@ Test dùng transport giả, không có mạng: parse Wikipedia/RSS/Atom, chống
 liệu, schema nghiêm, model `:free` + trần request + không lộ key, fact 1 nguồn/cùng tên
 miền bị loại, danh sách chặn tên miền, tải Commons, sidecar và CLI.
 
+## Dây chuyền chữ: brief → kịch bản → Brand Guard (`content/run_text.py`)
+
+T032 (plan `261110-2204` phase 02 mục 1–6): nhận thẻ brief, gọi vai trò `writer-vn` viết
+kịch bản theo cảnh, kiểm bằng `scripts/scene_script.py`, chấm bằng `scripts/brand_guard.py`
+qua vai trò `reviewer`, rồi ghi gói `state: draft` bằng `package.py`. Gói này chạy **thủ
+công trên máy Giám đốc**, không nằm trong vòng lặp `runner.py` và chưa nối vào Dispatcher
+(T033).
+
+### Chạy thật trên server
+
+```sh
+cd services/ops
+export OPENROUTER_API_KEY=...          # đọc từ ops.env ngoài repo, quyền 600
+export MODEL_WRITER_VN='meta-llama/llama-3.3-70b-instruct:free'
+export MODEL_REVIEWER='qwen/qwen-2.5-72b-instruct:free'   # phải khác hãng writer
+python3 -m content.run_text \
+  --card ../../templates/brief.example.yaml \
+  --out /packages
+```
+
+- **Model id** là slug OpenRouter dạng `<hãng>/<model>:free` (phần trước dấu `/` là hãng).
+  Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
+  `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
+- **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản nháp 0.1 của T027,
+  chưa chốt). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
+  để so sánh các lượt chạy sau khi T027 hoàn tất.
+- **Brief:** `--card` nhận thẻ JSON/YAML (`title`, `description`, `suggested_frame`,
+  `claims` với `sources`) hoặc đầu ra `python3 -m content stories --json` (lấy ứng viên
+  hạng 1). `--content-id`/`--frame` ghi đè; `--history` bật kiểm lặp khung/hook. v1
+  **không crawl web**: research chỉ là các claim trong thẻ.
+- **Request cap:** `TEXT_LLM_MAX_REQUESTS` (1–10, mặc định 4 cho mỗi vai trò) chặn số
+  request của lượt chạy. HTTP 402/429, lỗi quota của OpenRouter hoặc chạm trần đều thành
+  `QuotaExhausted`: job dừng, in số request đã dùng, **không ghi gói** và không gọi tầng
+  trả phí (mã thoát `3`).
+- **Writer:** prompt bọc Channel Bible, brief và research trong khối dữ liệu đã escape
+  `<`/`>`; có chỉ dẫn rõ dữ liệu không phải chỉ dẫn. Lỗi `scene_script` được gửi lại writer
+  tối đa 2 lần (3 lần viết); vẫn sai thì dừng, không ghi gói (mã thoát `4`).
+- **Brand Guard:** `brand_guard.build_prompt` + vai trò `reviewer`, ngưỡng `4`. Dưới ngưỡng:
+  writer sửa một lần theo nhận xét rồi chấm lại; vẫn dưới ngưỡng thì gói vẫn `state: draft`
+  kèm điểm/nhận xét và CLI trả "cần Giám đốc" (mã thoát `5`).
+- **Gói:** `brief.json`, `script.yaml`, `report.json`, `manifest.json` trong
+  `<out>/<content_id>/`; `manifest.state = draft`, `brand_guard` có điểm/ngưỡng/lý do, hash
+  tính từ file thật. Ghi file nguyên tử và chỉ ghi sau khi mọi lời gọi model xong; gói đã
+  rời `draft` (script_approved/packaged/approved) không bị ghi đè.
+- **Không log** key, prompt hay toàn bộ đầu ra model; CLI chỉ in số request theo vai trò,
+  điểm Brand Guard và trạng thái.
+
+| Mã thoát | Ý nghĩa |
+|---|---|
+| `0` | Gói draft đã ghi, Brand Guard đạt ngưỡng |
+| `1` | Lỗi model/đọc-ghi khác |
+| `2` | Lỗi cấu hình model, brief, Bible, tooling hoặc gói |
+| `3` | Hết hạn mức free / chạm trần request |
+| `4` | Kịch bản vẫn sai sau 3 lần viết |
+| `5` | Gói draft đã ghi nhưng cần Giám đốc duyệt (điểm dưới ngưỡng) |
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test mới dùng client giả, không có mạng: brief thẻ và đầu ra pipeline, retry lỗi schema
+(kể cả `--history`), Brand Guard dưới ngưỡng/sửa một lần, prompt injection không bỏ qua
+Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng bị từ chối, và CLI tạo
+`script.yaml` hợp lệ.
+
+### Giới hạn
+
+- Bible vẫn là **bản nháp 0.1** (T027 chưa chốt); mọi điểm số hiện tại chỉ so sánh được
+  giữa các lượt dùng cùng phiên bản.
+- **Chưa chạy thật với OpenRouter trên server** trong repo này; cần key và hai model
+  `:free` khác hãng, rồi ghi điểm/số request thật vào Issue #86.
+- v1 không crawl web và không tự kiểm chứng nguồn ngoài dữ liệu trong thẻ; Giám đốc vẫn
+  phải kiểm nguồn khi duyệt kịch bản. Chất lượng model `:free` thay đổi theo thời điểm.
+
 ## Cảnh báo hạn token (`token_expiry.py`)
 
 Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token

@@ -1,0 +1,22 @@
+# Thẻ brief mẫu cho dây chuyền chữ (T032).
+# Nhân vật là người nổi tiếng, sự kiện đã được báo chí công khai; mỗi tình tiết có >= 2
+# nguồn khác tên miền. KHÔNG chứa người thường, nạn nhân hay dữ liệu cá nhân.
+# Chạy:
+#   cd services/ops
+#   python3 -m content.run_text --card ../../templates/brief.example.yaml --out /packages
+content_id: vn-9001
+title: "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối"
+description: >-
+  Một chuyện ai cũng biết nhưng giải thưởng lớn nhất lại dành cho công trình ít được
+  nhắc tới. Kể bằng nguồn công khai, không thêm tình tiết ngoài nguồn.
+suggested_frame: su-that-dang-sau
+targets: [youtube-main, telegram-channel]
+claims:
+  - text: "Albert Einstein sinh ngày 14 tháng 3 năm 1879 tại Ulm, Đế quốc Đức."
+    sources:
+      - "https://en.wikipedia.org/wiki/Albert_Einstein"
+      - "https://www.britannica.com/biography/Albert-Einstein"
+  - text: "Ông được trao giải Nobel Vật lý năm 1921 cho định luật quang điện, không phải thuyết tương đối."
+    sources:
+      - "https://www.nobelprize.org/prizes/physics/1921/einstein/facts/"
+      - "https://www.britannica.com/biography/Albert-Einstein"
