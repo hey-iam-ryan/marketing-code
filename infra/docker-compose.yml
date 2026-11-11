@@ -49,8 +49,14 @@ services:
     env_file:
       - path: ./secrets/ops.env
         required: false
+    environment:
+      # Kho gói nội dung dùng chung với Video Factory (T031); đường dẫn lấy từ settings.env.
+      PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
+      PACKAGE_RETENTION_DAYS: ${PACKAGE_RETENTION_DAYS:-14}
     volumes:
       - ops-data:/data
+      # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
+      - content-data:${PACKAGES_ROOT:-/packages}
     mem_limit: 512m
     security_opt:
       - no-new-privileges:true
@@ -67,3 +73,4 @@ services:
 volumes:
   hermes-home:
   ops-data:
+  content-data:

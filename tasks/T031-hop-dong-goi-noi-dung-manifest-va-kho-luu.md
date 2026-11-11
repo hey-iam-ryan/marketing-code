@@ -3,7 +3,7 @@ id: T031
 title: "Hợp đồng gói nội dung manifest.json, kho lưu và hash"
 stream: S4
 issue: 84
-status: inbox
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra

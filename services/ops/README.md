@@ -93,6 +93,47 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
 - Payload gửi nền tảng chỉ có `content_id`, `account`, `approved_hash`; client thật
   tự đọc nội dung theo `content_id`.
 
+## Gói nội dung (`package.py`)
+
+Hợp đồng gói dùng chung cho dây chuyền video → Ops (T031, plan `261110-2204` phase 01).
+Mỗi gói là một thư mục `<content_id>/` trong kho `/packages` (volume `content-data`), có
+`manifest.json` version 1 và `content_id` dạng `<channel>-<số>` (ví dụ `vn-0001`, `en-0001`;
+thêm kênh mới không phải sửa code). Chỉ thư viện chuẩn, không mạng, không đọc bí mật.
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'   # gồm test_package.py
+```
+
+```python
+import time
+
+import package
+from ops_queue import OpsQueue
+
+root = package.packages_root()                    # PACKAGES_ROOT, mặc định /packages
+queue = OpsQueue("/data/ops.db")                  # hàng đợi thật của service
+manifest = package.read_manifest(root, "vn-0001")
+queue.approve("vn-0001", "youtube-main", manifest["package_hash"], run_at=time.time())
+queue.publish_due(time.time(), platform, package.current_hash_of)
+```
+
+- `package_hash` = sha256 trên `files` đã sắp xếp (`{relpath: "sha256:..."}`), **không gồm**
+  `state`. `write_manifest` tự tính lại hash; `read_manifest` từ chối nếu hash khai không khớp
+  `files`.
+- `current_hash_of(content_id, root=None)` trả hash tính lại từ file thật trên đĩa, hoặc `None` khi thiếu gói/file,
+  manifest sai hay `content_id` sai. `publish_due` coi `None` là lệch hash nên đánh job `failed`
+  và không gọi nền tảng (dùng lại kiểm tra hash lần hai của hàng đợi). Truyền thẳng
+  `package.current_hash_of` làm callback khi dùng kho mặc định `PACKAGES_ROOT`.
+- Lỗi rõ ràng, đều là con của `PackageError`: `ManifestError`, `MissingFileError`,
+  `InvalidContentIdError` (sai dạng id), `UnsafePathError` (khóa `files` tuyệt đối, có `..`
+  hoặc thoát khỏi gói, kể cả symlink).
+- `list_packages(root)` liệt kê `content_id` đã có manifest. `plan_retention(...)` là hàm thuần:
+  gói đã gửi quá `PACKAGE_RETENTION_DAYS` (mặc định 14; đọc bằng `retention_days_from_env()`)
+  thì trả kế hoạch xóa media, giữ `manifest.json` và `report.json`; **chưa nối** vào vòng lặp
+  `runner.py`.
+- Giới hạn: chưa có khóa giữa nhiều tiến trình ghi manifest; kế hoạch hạn giữ chỉ xét các file
+  được khai trong `files`, không quét file lạ trên đĩa.
+
 ## Cảnh báo hạn token (`token_expiry.py`)
 
 Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token
