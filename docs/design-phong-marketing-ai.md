@@ -179,15 +179,23 @@ Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra 
 ### 6.1 Video
 ```
 ① Brief → ② Research pack → ③ Kịch bản theo cảnh → ④ DUYỆT KỊCH BẢN ⭐
-→ ⑤ Giọng đọc → ⑥ Hình từng cảnh → ⑦ Dựng (Remotion) → ⑧ Phụ đề + Thumbnail
+→ ⑤ Giọng đọc → ⑥ Hình từng cảnh → ⑦ Dựng (HyperFrames, trên server) → ⑧ Phụ đề + Thumbnail
 → ⑨ QA tự động + Brand Guard xem khung hình → ⑩ Bạn duyệt gói → Publisher
 ```
 - ① và ② làm **một lần cho cả hai kênh**. Từ ③ đến ⑩ chạy riêng cho từng ngôn ngữ. Bản EN là **bản địa hóa**, không phải dịch máy.
-- **Ưu tiên loại hình ảnh** (từ rẻ và tạo bản sắc tốt nhất): biểu đồ và dữ liệu dựng bằng code → quay màn hình bằng Playwright → thẻ chữ theo bộ nhận diện → ảnh AI → stock → video AI (chỉ dùng cho cảnh "đinh").
+- **Chính sách hình ảnh tin tức** (thay cho "ưu tiên loại hình ảnh" cũ, quyết định Q2 ngày 2026-11-10; xem `plans/261110-2211-storytelling-channel-direction`). Thứ tự ưu tiên nguồn:
+  1. Public domain hoặc nguồn chính phủ.
+  2. Creative Commons (ví dụ Wikimedia Commons), ghi đúng ghi công.
+  3. Ảnh báo chí, press kit có giấy phép.
+  4. Ảnh/clip tin tức theo lập luận sử dụng hợp lý: **Giám đốc duyệt từng cái**.
+  - Lớp chữ, bản đồ, timeline và biểu đồ vẫn **dựng bằng code**; ảnh AI và video AI chỉ dùng cho cảnh "đinh" và phải gắn nhãn AI.
+  - **Không tải tự động** từ YouTube, TikTok, Facebook, X; clip chỉ lấy từ nguồn cho phép hoặc do Giám đốc cung cấp.
+  - Mỗi cảnh bên thứ ba phải **được biến đổi** (crop/zoom, chữ template, khung nhận diện) và luôn có lời kể đè lên.
 - **Chữ trên hình luôn chèn bằng template**, không để AI vẽ chữ.
 - Mọi tài nguyên đều ghi **nguồn và giấy phép**.
 - **Lộ trình:**
-  - v1: Shorts gồm **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. **Hạn chế stock** (tối đa khoảng 20% thời lượng), vì YouTube xét duyệt kiếm tiền trên **toàn bộ kênh**, kể cả những video đầu tiên.
+  - v1: Shorts kể chuyện, hình ảnh tin tức có giấy phép + lớp đồ họa dựng bằng code + thẻ chữ + TTS + phụ đề. Hiệu ứng động do LLM thiết kế (HTML + HyperFrames), có kiểm tra tĩnh, sửa tối đa 2 lần, có preset dự phòng, dựng trong container không mạng. **Remotion không dùng ở v1.**
+  - **Quy tắc cũ bị thay:** "stock tối đa ~20% thời lượng". **Lý do:** hướng kênh đổi sang kể chuyện lạ có thật, cần ảnh/clip tin tức thật nên ngưỡng 20% không còn khả thi. **Ngưỡng mới (đề xuất, Giám đốc ký trong PR):** nội dung bên thứ ba (ảnh + clip tin tức + stock) tối đa **50%** thời lượng, mỗi clip tối đa **5 giây**. Vẫn nhằm tránh bị xếp "nội dung tái sử dụng", vì YouTube xét duyệt kiếm tiền trên **toàn bộ kênh**, kể cả những video đầu tiên. Thử 5 video unlisted rồi mới chốt giữ hay đổi ngưỡng (T035).
   - v2: thêm quay màn hình, thêm nhiều kiểu biểu đồ và hiệu ứng.
   - v3: video dài 16:9, thumbnail A/B, video AI.
 
@@ -207,6 +215,8 @@ X ở cấu hình 0 đồng dùng Web Intent: Hermes gửi link đã điền s�
 - Mỗi video có ít nhất một **giá trị riêng**: phân tích, so sánh, dữ liệu tự tổng hợp, hoặc góc nhìn riêng.
 - Có 5–6 **khung kịch bản**, Strategist xoay vòng giữa chúng. Brand Guard chặn nếu 3 video liên tiếp dùng cùng khung.
 - Brand Guard so mỗi video với khoảng 10 video gần nhất (hook, cấu trúc, hình ảnh).
+- **Kể lại từ nguồn gốc**, không dùng video của kênh khác làm nguồn. Mỗi tình tiết cần ít nhất 2 nguồn độc lập.
+- Không nêu tên người thường, không khai thác nạn nhân hay trẻ em.
 - Có **mục định kỳ** và **bộ nhận diện cố định** để kênh trông như "một chương trình".
 - Kênh EN ghi rõ trong mô tả: *"Narrated with AI voice, researched & directed by …"*.
 - **Luôn gắn nhãn AI** khi có giọng clone hoặc hình ảnh AI trông như thật (YouTube `containsSyntheticMedia`, nhãn "AI info" của Meta). Việc này cũng đúng với Luật AI Việt Nam.
@@ -316,7 +326,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Caption cho từng nền tảng.
 - **2b. Media:**
   - POC giọng đọc (VieNeu vs Kokoro, hoặc tự thu âm).
-  - **Video Factory v1:** Remotion + **biểu đồ dựng bằng code** + thẻ chữ + TTS + phụ đề. Stock tối đa ~20% thời lượng. **Đội dev chạy thủ công:** người vận hành kỹ thuật (Q13, **phải chốt trước Phase 2**) mở Kiro viết spec, rồi Claude Code / Codex code trên máy, theo thẻ do Hermes tạo trong `marketing-code`. Nếu POC #5 đạt thì giao qua `@claude` / `@codex` trên GitHub.
+  - **Video Factory v1:** HyperFrames + hình ảnh tin tức có giấy phép + đồ họa dựng bằng code + thẻ chữ + TTS + phụ đề. Nội dung bên thứ ba tối đa ~50% thời lượng, mỗi clip ≤ 5 giây (mục 6.1). **Đội dev chạy thủ công:** người vận hành kỹ thuật (Q13, **phải chốt trước Phase 2**) mở Kiro viết spec, rồi Claude Code / Codex code trên máy, theo thẻ do Hermes tạo trong `marketing-code`. Nếu POC #5 đạt thì giao qua `@claude` / `@codex` trên GitHub.
 - **Bạn đăng tay** mọi output, ngay từ những video đầu tiên (bản dựng tay bằng CapCut/Canva vẫn được, trong lúc chờ Video Factory).
 - **Nhật ký thời gian:** sau mỗi video, Hermes hỏi bạn từng bước mất bao lâu, rồi ghi vào Issue.
 - **Xong khi:**
@@ -386,13 +396,13 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | # | Câu hỏi | Ai trả lời / khi nào |
 |---|---|---|
 | Q1 | ✅ **Đã chốt (#1):** trần chi khi hết free = **0 USD/ngày**, hết lượt thì Hermes dừng tới hôm sau | Bạn, Phase 1 |
-| Q2 | Chủ đề kênh? | Epic "Chọn chủ đề", đầu Phase 2 |
+| Q2 | ✅ **Đã chốt (2026-11-10):** kể chuyện lạ có thật, hình ảnh tin tức thật (chính sách ở 6.1, plan `261110-2211-storytelling-channel-direction`). Channel Bible VN còn phải điền (T027) | Bạn, đầu Phase 2 |
 | Q3 | Kiểu nhân vật dẫn kênh? (**Tên đã chốt:** kênh VN **Biết Thêm**, [@bietthem.x](https://www.youtube.com/@bietthem.x), 01/11/2026) | Kiểu nhân vật: sau Q2 |
 | Q4 | Giọng đọc nào thắng POC? | Phase 2 |
 | Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC Phase 1 |
 | Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
 | Q7 | Postiz có hỗ trợ đủ 6 nền tảng và có API phù hợp không? | Khi mở rộng sau Phase 4 |
-| Q8 | Điều khoản giấy phép Remotion áp dụng cho bạn thế nào? | Đầu Phase 2 (trước khi xây Video Factory) |
+| Q8 | ✅ **Không dùng Remotion ở v1** (dựng bằng HyperFrames). Chỉ xem lại giấy phép nếu quay lại Remotion | Đã chốt 2026-11-10 |
 | Q9 | Đăng ký Oracle Always Free có thành công không (thẻ, vùng còn máy)? | Chỉ khi cần máy dự phòng (Phase 1 đã có server 24/7, Q14) |
 | Q10 | Claude Code / Codex chạy qua GitHub tốn gì (API key, phút Actions) và có hợp điều khoản gói cá nhân không? | POC Phase 1 |
 | Q11 | Server 24/7 hiện có (hoặc Oracle 2 OCPU / 12 GB nếu chuyển) có chạy nổi Hermes + Ops + TTS + dựng video không? | Trước Phase 3 |
