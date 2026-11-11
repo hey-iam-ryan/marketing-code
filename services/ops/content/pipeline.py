@@ -1,0 +1,143 @@
+"""Pipeline T030: lấy N ứng viên → chấm bằng vai trò ``cheap`` → lọc fact ≥ 2 nguồn → top K."""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from content.factcheck import Fact, verified_facts
+from content.scoring import OpenRouterClient, score_candidates
+from content.sources import Candidate, fetch_candidates
+
+DEFAULT_CANDIDATES = 10
+DEFAULT_TOP = 5
+
+
+@dataclass(frozen=True)
+class Story:
+    """Một chuyện đã qua chấm điểm và kiểm chứng fact."""
+
+    id: str
+    candidate: Candidate
+    score: int
+    reason: str
+    facts: tuple[Fact, ...]
+
+    def as_dict(self, rank: int) -> dict[str, object]:
+        return {
+            "rank": rank,
+            "id": self.id,
+            "title": self.candidate.title,
+            "summary": self.candidate.summary,
+            "url": self.candidate.url,
+            "publisher": self.candidate.publisher,
+            "score": self.score,
+            "reason": self.reason,
+            "facts": [
+                {"text": fact.text, "sources": list(fact.sources)} for fact in self.facts
+            ],
+        }
+
+
+@dataclass(frozen=True)
+class StoryRun:
+    """Kết quả một lượt tìm chuyện; ``warnings`` không làm hỏng lượt chạy."""
+
+    candidates_seen: int
+    stories: tuple[Story, ...]
+    warnings: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "candidates_seen": self.candidates_seen,
+            "warnings": list(self.warnings),
+            "stories": [story.as_dict(index + 1) for index, story in enumerate(self.stories)],
+        }
+
+
+def _items(candidates: Sequence[Candidate]) -> list[dict[str, str]]:
+    return [
+        {
+            "id": f"c{index + 1}",
+            "title": candidate.title,
+            "summary": candidate.summary,
+            "url": candidate.url,
+            "publisher": candidate.publisher,
+        }
+        for index, candidate in enumerate(candidates)
+    ]
+
+
+def source_stories(
+    transport,
+    client: OpenRouterClient,
+    *,
+    limit: int = DEFAULT_CANDIDATES,
+    top: int = DEFAULT_TOP,
+    rss_feeds: Sequence[str] | None = None,
+    include_wikipedia: bool = True,
+    day: date | None = None,
+    language: str = "en",
+    timeout: float = 20.0,
+    attempts: int = 2,
+) -> StoryRun:
+    """Chạy trọn một lượt; chỉ trả ``Story`` đã qua schema và fact check."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("limit phải là số nguyên >= 1")
+    if not isinstance(top, int) or isinstance(top, bool) or top < 1:
+        raise ValueError("top phải là số nguyên >= 1")
+
+    fetched = fetch_candidates(
+        transport,
+        limit=limit,
+        rss_feeds=rss_feeds,
+        include_wikipedia=include_wikipedia,
+        day=day,
+        language=language,
+        timeout=timeout,
+    )
+    candidates = list(fetched.candidates)
+    warnings = list(fetched.warnings)
+    if not candidates:
+        return StoryRun(candidates_seen=0, stories=(), warnings=tuple(warnings))
+
+    items = _items(candidates)
+    scores = score_candidates(client, items, attempts=attempts)
+    by_id: Mapping[str, tuple[int, str, tuple[Fact, ...]]] = {
+        identifier: (score, reason, facts) for identifier, score, reason, facts in scores
+    }
+    missing = len(candidates) - len(by_id)
+    if missing > 0:
+        warnings.append(f"model không chấm {missing} ứng viên; các ứng viên đó bị bỏ qua")
+
+    scored: list[Story] = []
+    dropped_no_fact = 0
+    for index, candidate in enumerate(candidates):
+        identifier = items[index]["id"]
+        if identifier not in by_id:
+            continue
+        score, reason, facts = by_id[identifier]
+        checked = verified_facts(facts)
+        if not checked:
+            dropped_no_fact += 1
+            continue
+        scored.append(
+            Story(
+                id=identifier,
+                candidate=candidate,
+                score=score,
+                reason=reason,
+                facts=checked,
+            )
+        )
+
+    if dropped_no_fact:
+        warnings.append(
+            f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 nguồn khác tên miền"
+        )
+    scored.sort(key=lambda story: (-story.score, int(story.id[1:])))
+    return StoryRun(
+        candidates_seen=len(candidates),
+        stories=tuple(scored[:top]),
+        warnings=tuple(warnings),
+    )

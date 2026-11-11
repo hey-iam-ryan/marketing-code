@@ -1,0 +1,63 @@
+"""Test kiểm chứng 2 nguồn: loại fact một nguồn và hai đường dẫn cùng tên miền."""
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from content.factcheck import (  # noqa: E402
+    Fact,
+    check_facts,
+    is_verified,
+    source_summary,
+    verified_facts,
+)
+
+
+class FactCheckTest(unittest.TestCase):
+    def test_single_source_is_dropped(self):
+        fact = Fact("Một tình tiết", ("https://a.example/x",))
+        self.assertFalse(is_verified(fact))
+        self.assertEqual(verified_facts([fact]), ())
+
+    def test_two_paths_on_one_domain_are_dropped(self):
+        fact = Fact(
+            "Một tình tiết",
+            ("https://a.example/x", "https://a.example/y"),
+        )
+        self.assertFalse(is_verified(fact))
+
+    def test_two_domains_are_kept(self):
+        fact = Fact(
+            "Một tình tiết",
+            ("https://a.example/x", "https://b.example/y"),
+        )
+        self.assertTrue(is_verified(fact))
+        self.assertEqual(verified_facts([fact]), (fact,))
+
+    def test_www_port_and_scheme_are_normalized(self):
+        same_domain = Fact(
+            "Cùng tên miền",
+            ("a.example:8443/x", "https://www.a.example/y"),
+        )
+        self.assertFalse(is_verified(same_domain))
+        different = Fact(
+            "Khác tên miền",
+            ("a.example/x", "https://b.example:8443/y"),
+        )
+        self.assertTrue(is_verified(different))
+
+    def test_non_web_sources_do_not_count(self):
+        fact = Fact("Theo lời kể", ("BBC", "nguồn khác"))
+        self.assertFalse(is_verified(fact))
+
+    def test_check_facts_preserves_order_and_summary(self):
+        first = Fact("A", ("https://a.example/x", "https://b.example/y"))
+        second = Fact("B", ("https://a.example/z",))
+        third = Fact("C", ("https://c.example/x", "https://d.example/y"))
+        self.assertEqual(check_facts([first, second, third]), (first, third))
+        self.assertEqual(source_summary(first), "a.example, b.example")
+
+
+if __name__ == "__main__":
+    unittest.main()

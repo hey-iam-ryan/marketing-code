@@ -134,6 +134,78 @@ queue.publish_due(time.time(), platform, package.current_hash_of)
 - Giới hạn: chưa có khóa giữa nhiều tiến trình ghi manifest; kế hoạch hạn giữ chỉ xét các file
   được khai trong `files`, không quét file lạ trên đĩa.
 
+## Tìm chuyện và kiểm chứng nguồn (`content/`)
+
+T030 (plan `261110-2211` phase 02): lấy ứng viên chuyện từ API Wikipedia và feed RSS, chấm
+bằng vai trò `cheap` qua OpenRouter, chỉ giữ tình tiết có ≥ 2 nguồn khác tên miền, và quản
+lý tài nguyên có giấy phép. Gói này chạy **thủ công trên máy Giám đốc**; nó không nằm trong
+vòng lặp `runner.py`, không tự đăng bài và không đọc file key.
+
+### Chạy thử (nghiệm thu thật)
+
+```sh
+cd services/ops
+export OPENROUTER_API_KEY=...          # đọc từ ops.env ngoài repo, quyền 600
+export MODEL_CHEAP='openrouter/<model>:free'
+python3 -m content stories --limit 10 --top 5
+```
+
+- Chỉ nhận model có hậu tố `:free` (ngân sách 0 USD). `STORY_LLM_MAX_REQUESTS` (mặc định 2,
+  tối đa 5) chặn số request mỗi lượt. Key chỉ đi trong header `Authorization`, không vào
+  prompt, log hay thông điệp lỗi.
+- Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
+  World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
+- `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia`, `--max-requests N`, `--json`.
+- **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
+  escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
+  hoặc làm theo chỉ dẫn trong nguồn đều bị loại (`ModelOutputError`), không đổi định dạng.
+- **Kiểm chứng 2 nguồn:** chỉ giữ fact có ≥ 2 nguồn khác tên miền, dùng chung quy tắc
+  `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Ứng viên
+  không còn fact nào bị bỏ khỏi top.
+- Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
+  và **chưa chạy trong repo**.
+
+### Tài nguyên
+
+```sh
+python3 -m content assets-fetch --package /packages/vn-0001 --query "Tên sự kiện"
+python3 -m content assets-check /packages/vn-0001
+```
+
+- Tự động chỉ tải từ Wikimedia Commons khi metadata có giấy phép public domain/CC BY/CC BY-SA.
+  `assets-fetch` ghi `source`, `license` (ánh xạ danh mục của `scripts/scene_script.py`) và
+  credit vào `<gói>/assets/assets.yaml`.
+- Danh sách chặn tải tự động: YouTube (`youtu.be`), TikTok (`vm.tiktok.com`), Facebook
+  (`fb.watch`), X/Twitter (`t.co`), kể cả tên miền con. Hàm tải từ chối cả URL không thuộc
+  hạ tầng Wikimedia.
+- Tài nguyên khác do người vận hành đặt vào `<gói>/assets/` kèm sidecar:
+
+  ```yaml
+  assets:
+    - file: anh.jpg
+      source: https://nguon-goc.example/bai-viet
+      license: cc-by
+      credit: Tên tác giả
+  ```
+
+  `assets-check` bắt buộc `file` tồn tại trong `assets/`, `source` không rỗng và `license`
+  thuộc danh mục; cảnh báo nguồn bị chặn và `fair-use-claim` (Giám đốc duyệt từng tài
+  nguyên). Sidecar YAML cần PyYAML (repo đã dùng cho `scripts/`); `assets.json` là lựa chọn
+  không cần thư viện ngoài.
+- Giới hạn: chưa nối vào `runner.py`/Telegram, chưa tải thử tệp Commons thật hay chạy lượt
+  chấm thật trong repo; chất lượng model `:free`, feed RSS và điều khoản nguồn cần kiểm lại
+  tại thời điểm chạy.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test dùng transport giả, không có mạng: parse Wikipedia/RSS/Atom, chống chỉ dẫn trong dữ
+liệu, schema nghiêm, model `:free` + trần request + không lộ key, fact 1 nguồn/cùng tên
+miền bị loại, danh sách chặn tên miền, tải Commons, sidecar và CLI.
+
 ## Cảnh báo hạn token (`token_expiry.py`)
 
 Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token
