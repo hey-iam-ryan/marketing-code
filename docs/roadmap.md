@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 14/36 task xong.
+Tiến độ chung: 15/36 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -54,7 +54,7 @@ Tiến độ: 5/7
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 0/8
+Tiến độ: 1/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -63,6 +63,6 @@ Tiến độ: 0/8
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | inbox | T019 | #30 |
 | T023 | Analyst và vòng tự học | inbox | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
-| T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | inbox | — | #84 |
+| T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | inbox | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
