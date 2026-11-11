@@ -2,44 +2,30 @@
 
 ## Kết quả
 
-Đã xác định nhánh xử lý trực tiếp của triệu chứng, nhưng chưa đủ bằng chứng xác định vì sao model hoặc provider trả về như vậy. Chưa có bản sửa cấu hình được chứng minh; đổi sang model `:free` khác là cách khoanh vùng và khôi phục có điều kiện, cần người vận hành thử trên server. Không thay đổi server, cấu hình runtime, credentials hay gửi tin Telegram trong lần điều tra này.
+Nguyên nhân trực tiếp đã được khoanh vùng ở phản hồi từ model/provider OpenRouter: model trả `content` rỗng và reasoning không có ý nghĩa; Hermes hết các lượt phục hồi nhưng không có model dự phòng để chuyển sang. Cấu hình trong repo nay cho phép người vận hành chọn model dự phòng OpenRouter qua `HERMES_FALLBACK_MODEL`, không cố định tên model trong cấu hình. Đây là cơ chế giảm gián đoạn, không sửa lỗi của model hoặc bảo đảm model dự phòng luôn hoạt động.
 
-## Chuỗi nguyên nhân đã xác nhận
+## Bằng chứng ngày 11/11/2026
 
-- Trong Hermes v0.22.5, nhánh kết thúc không có tool call đưa phản hồi vào phục hồi khi nội dung sau khi loại khối thinking không còn chữ hiển thị. Một số tuyến có thể đưa reasoning thành câu trả lời trước bước này, với điều kiện riêng; log đã cho thấy lần lỗi này đi vào phục hồi. Xem [turn_final_response.py:88–105,125–138](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_final_response.py#L88-L138).
-- Khi có `reasoning`, `reasoning_content`, `reasoning_details` hoặc thẻ thinking nội tuyến, Hermes prefill tối đa hai lần; sau đó phản hồi không có chữ được thử lại theo ngân sách, rồi mới thử fallback nếu có. [turn_empty_response.py:224–255,270–294](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_empty_response.py#L224-L294) và [46–80](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_empty_response.py#L46-L80).
-- Thông báo cuối được phát khi `_extract_reasoning` trên **phản hồi cuối** trả về giá trị khác rỗng; Hermes giữ reasoning ngoài câu trả lời và trả sentinel `(empty)`. Điều này không cho biết `finish_reason`, số token hay nội dung từng lần thử. [turn_empty_response.py:97–137](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_empty_response.py#L97-L137).
-- Ngày 11/11/2026, [OpenRouter models API](https://openrouter.ai/api/v1/models) liệt kê `nvidia/nemotron-3-ultra-550b-a55b:free` với `tools`, `tool_choice`, `reasoning`, `include_reasoning`, `reasoning_effort`, `max_tokens`; context 1.000.000 và `top_provider.max_completion_tokens` 65.536, giá prompt/completion bằng 0. Metadata là khả năng được quảng bá, không đảm bảo provider hoặc lượt gọi cụ thể hoạt động.
+Các kết quả thử trực tiếp và log server dưới đây do điều phối viên cung cấp; phiên thay đổi cấu hình này không truy cập server hay credentials:
 
-## Giả thuyết theo mức ưu tiên
+- Model `nvidia/nemotron-3-ultra-550b-a55b:free` qua provider Nvidia trả `finish_reason=stop`, `content` rỗng và reasoning nhiễu trong cả hội thoại thường và yêu cầu gọi công cụ; hai lượt có lần lượt 46 và 10 token reasoning. Log container lúc 22:25 cho thấy Hermes thử prefill thinking-only hai lần và thử lại phản hồi rỗng ba lần, cuối cùng trả rỗng; không có dòng chuyển sang fallback vì chưa cấu hình.
+- `google/gemma-4-31b-it:free` lúc 22:17 trả nội dung và gọi công cụ đúng; lúc 22:31 log Hermes ghi nhận `RateLimitError` HTTP 429 do Google AI Studio giới hạn upstream sau ba lần thử.
+- Lúc 22:33, một yêu cầu gọi công cụ cho mỗi model cho kết quả: `nvidia/nemotron-3.5-super-vl:free` gọi `list_issues` đúng với reasoning mạch lạc; `baidu/ernie-5.5-flash-preview:free` trả 429 upstream; `thinkingmachines/inkling-2-small:free` trả 403 do giới hạn agentic harness. Đây chỉ là kết quả tại thời điểm thử, không bảo đảm tính sẵn có sau này.
+- Theo thông tin điều phối viên cung cấp, model chính trên server hiện là `nvidia/nemotron-3.5-super-vl:free` và dự kiến dùng `google/gemma-4-31b-it:free` dự phòng. Không thay đổi server trong nhiệm vụ này.
 
-| Giả thuyết | Bằng chứng ủng hộ / giới hạn |
-|---|---|
-| Model/provider hoặc adapter gửi reasoning nhưng không có phần trả lời hiển thị | Phù hợp chính xác với nhánh cuối. Không có response API đã khử nhạy cảm để phân biệt model thật sự không sinh chữ với adapter hoặc streaming làm mất chữ. |
-| Parser reasoning/tool-call phân loại sai hoặc mất nội dung | Mã upstream nêu trường hợp parser Nemotron phân loại câu trả lời thành reasoning ở context rất lớn; không có độ dài prompt, provider hay response của lượt lỗi để áp dụng kết luận đó. Tool-call sai cũng chưa được chứng minh. |
-| Reasoning dùng hết giới hạn output | Có thể xảy ra, nhưng log không cho `finish_reason=length`, usage hoặc giới hạn thực tế của request. Giới hạn 65.536 trong catalog không chứng minh lượt lỗi chạm giới hạn. |
+## Cơ chế Hermes v0.22.5
 
-## Lựa chọn và đánh đổi
-
-1. **Thử model `:free` khác**: nhỏ nhất để kiểm tra xem lỗi phụ thuộc model/tuyến hay không. Giả định model thay thế thực sự hoạt động với Hermes và công cụ; điều kiện thất bại đầu tiên là model hết sẵn có, không trả lời hoặc không gọi được công cụ. Ứng viên `google/gemma-4-31b-it:free` được catalog cùng ngày quảng bá có `tools`, context 262.144, completion tối đa 32.768 và giá 0, nhưng chưa được thử thực tế; cần thêm một model dự phòng `:free` đã kiểm tra theo B3.
-2. **Giảm `agent.reasoning_effort`**: [cấu hình mẫu upstream](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/cli-config.yaml.example#L1327-L1335) có key này. Giả định lỗi do reasoning quá dài và provider thực thi mức yêu cầu; thất bại nếu parser làm mất chữ hoặc provider bỏ qua tham số. Chưa có usage/finish reason nên không đổi mặc định cho tất cả model.
-3. **Cấu hình `fallback_model` tự động**: [schema upstream](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config.py#L1091-L1102) nhận dict hoặc danh sách; nhánh empty có thể kích hoạt fallback sau retry. Giả định đã có model dự phòng free hoạt động; thất bại nếu cả hai model lỗi hoặc hết quota. Chưa cấu hình vì chưa kiểm chứng model dự phòng và retry vẫn tiêu tốn lượt free.
-
-Không có bằng chứng chọn tăng `max_tokens`: không biết request có bị cắt vì giới hạn hay không, và metadata không xác nhận một key YAML phù hợp cho gateway. Phương án 1 được đề xuất như **thử nghiệm khôi phục**, không tuyên bố sửa tận gốc.
+- [config.py:1539–1565,1583–1590](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config.py#L1539-L1590) mở rộng đệ quy `${VAR}` trong giá trị YAML. [config_effective.py:36–39](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config_effective.py#L36-L39) và [run_config_loaders.py:519–555](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/gateway/run_config_loaders.py#L519-L555) cho thấy gateway đọc cấu hình đã mở rộng trước khi lấy chuỗi fallback.
+- Compose luôn truyền `HERMES_FALLBACK_MODEL`, kể cả chuỗi rỗng. Khi rỗng, [fallback_config.py:104–115](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/fallback_config.py#L104-L115) bỏ mục thiếu model; [config.py:989–995,1091–1102](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config.py#L989-L995) chỉ ghi cảnh báo. Nếu chạy cấu hình ngoài Compose mà không đặt biến, upstream giữ nguyên placeholder chưa mở rộng; do đó phải truyền biến rỗng nếu muốn tắt.
+- [turn_empty_response.py:224–255,270–294](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_empty_response.py#L224-L294) thử phục hồi reasoning-only/rỗng rồi kích hoạt fallback nếu còn trong chuỗi.
+- [error_classifier.py:1025–1028,1096–1110](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/error_classifier.py#L1096-L1110) nhận diện `RateLimitError` và 429 từ upstream OpenRouter; [turn_recovery.py:1910–1947](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/agent/turn_recovery.py#L1910-L1947) kích hoạt fallback khi đủ điều kiện. Ngoại lệ gồm lỗi 429 bọc lỗi giới hạn output, giới hạn gói và trường hợp credential pool có thể phục hồi.
 
 ## Thay đổi và kiểm tra
 
-Chỉ bổ sung báo cáo này; không đổi cấu hình mẫu vì chưa chứng minh được nguyên nhân gốc hoặc model dự phòng hoạt động. Đã đọc đúng tag upstream và catalog không cần key. `python3 scripts/check_repo.py` và `git diff --check` đạt; không cần kiểm tra Compose vì không đổi infra. Không chạy test model trực tiếp vì không truy cập credentials hay Docker socket của server.
+`infra/hermes/config.example.yaml` đặt `fallback_model` với provider OpenRouter và model từ biến môi trường; Compose truyền biến này và `infra/settings.env.example` giải thích điều kiện `:free`, gọi công cụ, ngữ cảnh ≥ 64K và cách tắt. Tài liệu thiết kế chỉ rõ cách chọn hai model. Người vận hành phải tự kiểm tra cả hai model còn miễn phí và dùng được; fallback có thể thất bại nếu model dự phòng cũng lỗi hoặc hết hạn mức.
 
-## Các bước cho người vận hành server
+Dùng mã Python tải từ tag v0.22.5 và cấu hình repo với giá trị giả, kiểm tra trước thay đổi cho thấy không có fallback; sau thay đổi, hàm nạp cấu hình gateway tạo đúng chuỗi dự phòng, còn biến rỗng tạo chuỗi rỗng và không có lỗi cấu hình nghiêm trọng. `python3 scripts/check_repo.py`, `git diff --check` và `docker compose config -q` với biến giả đều đạt; Compose cũng truyền biến rỗng khi chưa cấu hình. Chưa thử chuyển model thực tế qua API hay khởi động gateway; không deploy hoặc gửi Telegram.
 
-1. Kiểm tra lại [catalog](https://openrouter.ai/api/v1/models) xem ứng viên còn `:free`, giá 0, có `tools` và context ≥ 64K; xác định hạn mức free còn dùng được. Tránh đưa thông tin nhạy cảm vào prompt.
-2. Trước khi đổi, ghi riêng giá trị hiện tại của `HERMES_INFERENCE_MODEL` để rollback. Mở `~/marketing-deploy/shared/settings.env`, chỉ sửa dòng đó thành `HERMES_INFERENCE_MODEL=google/gemma-4-31b-it:free`; giữ nguyên các dòng khác và không chỉnh file secrets.
-3. Tại `~/marketing-deploy/current/infra`, chạy `docker compose up -d --no-deps --force-recreate hermes` để Compose đọc lại biến và tạo lại riêng container Hermes. `infra/.env` của release được deploy tạo liên kết đến settings dùng chung; không in `docker compose config` vì có thể lộ dữ liệu nhạy cảm. Nếu shell đã export `HERMES_INFERENCE_MODEL`, bỏ biến shell đó trước để Compose dùng file.
-4. Bắt đầu phiên Telegram mới, thử một câu hỏi ngắn rồi một yêu cầu an toàn có gọi công cụ chỉ đọc, ví dụ liệt kê Issue. Kiểm tra câu trả lời thực sự và tool call; ghi model, kết quả, số request, `finish_reason`/usage nếu có nguồn quan sát an toàn. Không thử hành động ghi khi chưa cần. Nếu đang có `/model` override theo phiên, xác nhận model thực tế của phiên.
-5. Nếu không đạt, khôi phục dòng `HERMES_INFERENCE_MODEL` đã ghi và chạy lại lệnh ở bước 3. Nếu đạt, chọn và kiểm tra thêm một model `:free` dự phòng trước khi cân nhắc fallback tự động. Dừng khi hết hạn mức; không chuyển sang model trả phí.
+## Vận hành
 
-## Câu hỏi chưa giải quyết
-
-- Provider thực tế, `finish_reason`, output/reasoning token và giới hạn request của từng lần thử là gì? Cần kiểm tra bằng nguồn log hoặc trace đã loại bỏ nội dung nhạy cảm.
-- Model cũ và ứng viên có tái hiện lỗi trên phiên mới, trong cả hội thoại đơn giản lẫn gọi công cụ không? Có session override hoặc đặc điểm prompt/context nào ảnh hưởng không?
+Trong `settings.env` ngoài repo, chọn `HERMES_INFERENCE_MODEL` và `HERMES_FALLBACK_MODEL` là hai model OpenRouter `:free` khác nhau, đã thử gọi công cụ với ngữ cảnh ≥ 64K. Sau khi cấu hình mới được triển khai theo quy trình được phép, tạo lại container Hermes để nhận biến và kiểm tra phiên mới cùng một yêu cầu chỉ đọc; nếu đã có override model theo phiên, xác nhận model đang dùng. Giữ trần 0 USD; khi cả hai model hoặc hạn mức chung đều lỗi thì dừng và chờ hoặc chọn model `:free` khác.
