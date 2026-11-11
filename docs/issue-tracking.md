@@ -103,12 +103,17 @@ chạy tay. Workflow vẫn báo đỏ: việc ghi số Issue về file chưa xon
 
 | Workflow | Khi nào | Làm gì |
 |---|---|---|
-| `roadmap-sync.yml` | Push vào `main` có đổi `streams/` hoặc `tasks/` | `create-issues`, `sync --changed-since` (tiêu đề/mô tả chỉ cho file đổi; label hết), rồi mở PR ghi số Issue vào file |
+| `roadmap-sync.yml` | Push vào `main` có đổi `streams/` hoặc `tasks/` | `create-issues`, `sync --changed-since` (tiêu đề/mô tả chỉ cho file đổi; label hết), đưa mọi Issue trong file vào GitHub Project (`scripts/roadmap-add-to-project.sh`, khi `ADD_TO_PROJECT_ENABLED=true`), rồi mở PR ghi số Issue vào file |
 | `roadmap-pull.yml` | Một Issue bị đóng, mở lại, gắn/gỡ label, **sửa tiêu đề/mô tả** | `pull` đúng trường đã đổi, rồi mở PR sửa file |
 
 Chống lặp vòng: `roadmap-pull` bỏ qua sự kiện do bot gây ra, kể cả label do `roadmap-sync` ghi; sau khi PR được
 merge, `sync` chiếu lại đúng giá trị đã có nên không sinh thay đổi mới. Thay đổi tự động luôn đi qua PR
 (`scripts/roadmap-pr.sh`), không đẩy thẳng vào `main`, và nhánh có hậu tố run id nên không cần force-push.
+
+Issue do workflow tạo bằng `GITHUB_TOKEN` **không** kích hoạt `add-to-project.yml` (GitHub không cho sự kiện của
+`GITHUB_TOKEN` chạy workflow khác), nên `roadmap-sync` tự đưa Issue vào Project. Script đọc node id của Issue bằng
+`GITHUB_TOKEN` và chỉ dùng `PROJECT_TOKEN` cho Project (`addProjectV2ItemById`), nên `PROJECT_TOKEN` không cần quyền
+đọc repo. Thêm lại Issue đã có không tạo bản trùng.
 
 ## Stream hiện có
 
@@ -153,6 +158,7 @@ và có thể bị tắt trên máy khác, nên **CI vẫn là cổng bắt bu�
 ```sh
 bash scripts/test-pre-push.sh                              # hook trên repo tạm có remote bare
 bash scripts/test-roadmap-pr.sh                            # script mở PR với gh giả
+bash scripts/test-roadmap-add-to-project.sh                # đưa Issue vào Project với gh giả
 python3 -m unittest discover -s scripts -p 'test_*.py'     # nạp, kiểm tra, render, kế hoạch đồng bộ roadmap
 ```
 
