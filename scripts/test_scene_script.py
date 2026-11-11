@@ -17,6 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import scene_script  # noqa: E402
 
 EXAMPLE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "scene-script.example.yaml"
+LEGACY = pathlib.Path(__file__).resolve().parent / "fixtures" / "scene-script.legacy.yaml"
 
 
 def load_example() -> dict:
@@ -83,22 +84,44 @@ class ValidateTest(unittest.TestCase):
         del doc["scenes"][1]["claims"][0]["source"]
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-SOURCE"])
 
-    def test_stock_ratio_limit(self):
+    def test_third_party_ratio_limit(self):
         doc = load_example()
         for scene in doc["scenes"]:
-            scene["duration_s"] = 2  # 5 cảnh x 2 giây = 10 giây; cảnh stock là s3
-        self.assertEqual(scene_script.validate(doc), [])  # đúng 20% vẫn đạt
-        doc["scenes"][2]["duration_s"] = 2.1  # 2,1 / 10,1 ≈ 20,8%
-        self.assertEqual(codes(scene_script.validate(doc)), ["BG-STOCK"])
-        doc["scenes"][2]["duration_s"] = 3  # 3 / 11 ≈ 27%
-        self.assertEqual(codes(scene_script.validate(doc)), ["BG-STOCK"])
+            scene["duration_s"] = 2  # 6 cảnh x 2 giây = 12 giây; cảnh bên thứ ba là s2, s3
+        self.assertEqual(scene_script.validate(doc), [])  # 4/12 ≈ 33% vẫn đạt
+        doc["scenes"][1]["duration_s"] = 6  # 8/16 = đúng 50%
+        self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][2]["visual"] = {
+            "type": "stock",
+            "description": "Cảnh stock thay cho clip",
+            "asset": {"source": "<nguồn>", "license": "licensed"},
+        }
+        self.assertEqual(scene_script.validate(doc), [])  # stock cũng tính, vẫn đúng 50%
+        doc["scenes"][1]["duration_s"] = 6.1  # 8,1/16,1 ≈ 50,3%
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-THIRD-PARTY"])
+
+    def test_old_data_script_still_passes(self):
+        doc = load_example()
+        doc["video"]["frame"] = "con-so-cua-tuan"
+        del doc["video"]["facts"]
+        doc["scenes"][1]["visual"] = {"type": "chart_code", "description": "Biểu đồ cột dựng bằng code"}
+        doc["scenes"][2]["visual"] = {
+            "type": "stock",
+            "description": "Cảnh stock minh họa",
+            "asset": {"source": "https://example.org/stock", "license": "licensed"},
+        }
+        self.assertEqual(scene_script.validate(doc), [])
+
+    def test_legacy_example_with_catalogue_license_passes(self):
+        legacy = yaml.safe_load(LEGACY.read_text(encoding="utf-8"))
+        self.assertEqual(scene_script.validate(legacy), [])
 
     def test_ai_visual_requires_flag_and_label(self):
         doc = load_example()
         doc["scenes"][2]["visual"] = {
             "type": "ai_image",
             "description": "Ảnh minh họa do AI tạo",
-            "asset": {"source": "<tên công cụ>", "license": "<điều khoản>"},
+            "asset": {"source": "<tên công cụ>", "license": "licensed"},
         }
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-AI-FLAG"])
         doc["video"]["ai_disclosure"]["synthetic_images"] = True
@@ -112,22 +135,120 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(scene_script.validate(doc), [])
 
 
+class StorytellingTest(unittest.TestCase):
+    def test_all_frames_accepted(self):
+        for frame in sorted(scene_script.FRAMES):
+            doc = load_example()
+            doc["video"]["frame"] = frame
+            with self.subTest(frame=frame):
+                self.assertEqual(scene_script.validate(doc), [])
+
+    def test_news_visuals_require_asset(self):
+        for index in (1, 2):
+            doc = load_example()
+            with self.subTest(index=index):
+                self.assertEqual(scene_script.validate(doc), [])
+                del doc["scenes"][index]["visual"]["asset"]
+                self.assertEqual(codes(scene_script.validate(doc)), ["BG-ASSET"])
+
+    def test_code_visuals_need_no_asset(self):
+        for vtype in ("map_code", "timeline_code"):
+            doc = load_example()
+            doc["scenes"][1]["visual"] = {"type": vtype, "description": "Đồ họa dựng bằng code"}
+            with self.subTest(vtype=vtype):
+                self.assertEqual(scene_script.validate(doc), [])
+
+    def test_license_catalogue(self):
+        doc = load_example()
+        for license_name in sorted(scene_script.LICENSES - {"fair-use-claim"}):
+            doc["scenes"][1]["visual"]["asset"]["license"] = license_name
+            with self.subTest(license=license_name):
+                self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][1]["visual"]["asset"]["license"] = "all-rights-reserved"
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-LICENSE"])
+
+    def test_license_aliases(self):
+        doc = load_example()
+        for alias in ("CC BY 4.0", "cc0", "Pexels License", "Pixabay License"):
+            doc["scenes"][1]["visual"]["asset"]["license"] = alias
+            with self.subTest(alias=alias):
+                self.assertEqual(scene_script.validate(doc), [])
+
+    def test_fair_use_license_warns_but_passes(self):
+        doc = load_example()
+        doc["scenes"][1]["visual"]["asset"]["license"] = "fair-use-claim"
+        found = scene_script.validate(doc)
+        self.assertEqual(codes(found), [])
+        self.assertIn("BG-FAIR-USE", codes(found, "warning"))
+        self.assertTrue(scene_script.build_report(found)["passed"])
+
+    def test_news_clip_max_length(self):
+        doc = load_example()
+        doc["scenes"][2]["duration_s"] = 5  # đúng 5 giây vẫn đạt
+        self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][2]["duration_s"] = 5.1
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-CLIP-LEN"])
+
+    def test_third_party_scene_requires_narration(self):
+        doc = load_example()
+        del doc["scenes"][1]["narration"]
+        found = scene_script.validate(doc)
+        self.assertIn("BG-NARRATED", codes(found))
+        self.assertIn("SCHEMA", codes(found))
+
+    def test_story_frame_requires_facts(self):
+        doc = load_example()
+        del doc["video"]["facts"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+        doc["video"]["facts"] = []
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+
+    def test_fact_needs_two_distinct_domains(self):
+        doc = load_example()
+        doc["video"]["facts"][0]["sources"] = ["https://example.org/bai-bao-a"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+        doc["video"]["facts"][0]["sources"] = ["https://example.org/a", "https://www.example.org/b"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+        doc["video"]["facts"][0]["sources"] = ["https://example.org/a", "https://example.net/b"]
+        self.assertEqual(scene_script.validate(doc), [])
+
+    def test_fact_rejects_same_site_without_scheme(self):
+        doc = load_example()
+        doc["video"]["facts"][0]["sources"] = ["example.org/a", "example.org/b"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+        doc["video"]["facts"][0]["sources"] = ["www.example.org/a", "example.org:8080/b"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+
+    def test_fact_requires_text_and_source_list(self):
+        doc = load_example()
+        doc["video"]["facts"][0]["text"] = ""
+        doc["video"]["facts"][1]["sources"] = "https://example.org/a"
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC", "BG-FACT-2SRC"])
+
+    def test_non_story_frame_needs_no_facts(self):
+        doc = load_example()
+        doc["video"]["frame"] = "con-so-cua-tuan"
+        del doc["video"]["facts"]
+        self.assertEqual(scene_script.validate(doc), [])
+
+
 class HistoryTest(unittest.TestCase):
     def test_third_consecutive_frame_is_blocked(self):
         doc = load_example()
-        history = [{"frame": "so-sanh", "hook": "a"}, {"frame": "con-so-cua-tuan", "hook": "b"},
-                   {"frame": "con-so-cua-tuan", "hook": "c"}]
+        history = [{"frame": "so-sanh", "hook": "a"}, {"frame": "chuyen-la", "hook": "b"},
+                   {"frame": "chuyen-la", "hook": "c"}]
         self.assertEqual(codes(scene_script.check_history(doc, history)), ["BG-FRAME"])
 
     def test_two_in_a_row_is_allowed(self):
         doc = load_example()
-        history = [{"frame": "so-sanh", "hook": "a"}, {"frame": "so-sanh", "hook": "b"},
-                   {"frame": "con-so-cua-tuan", "hook": "c"}]
+        history = [{"frame": "chuyen-la", "hook": "a"}, {"frame": "chuyen-la", "hook": "b"},
+                   {"frame": "so-sanh", "hook": "c"}]
         self.assertEqual(scene_script.check_history(doc, history), [])
 
     def test_duplicate_hook_ignores_case_and_punctuation(self):
         doc = load_example()
-        history = [{"frame": "so-sanh", "hook": "CHỈ MƯỜI PHÚT mỗi tối - nhưng sau hai tuần bạn sẽ thấy khác"}]
+        history = [{"frame": "chuyen-la",
+                    "hook": "HÓA RA thành phố này từng bán một cầu thang công cộng cho một người lạ"}]
         self.assertEqual(codes(scene_script.check_history(doc, history)), ["BG-HOOK-DUP"])
 
     def test_old_hook_outside_window_is_ignored(self):

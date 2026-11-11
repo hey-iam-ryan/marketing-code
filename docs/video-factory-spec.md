@@ -10,7 +10,7 @@ Quy ước: **[TL]** là yêu cầu có trong `docs/design-phong-marketing-ai.md
 ## 1. Phạm vi v1
 
 **Làm [TL `design:190`, `design:319`]:** Shorts gồm biểu đồ dựng bằng code, thẻ chữ, TTS, phụ đề. Cảnh stock
-chiếm tối đa ~20% thời lượng.
+cùng nội dung bên thứ ba khác (ảnh/clip tin tức) chiếm tối đa 50% thời lượng, mỗi `news_clip` tối đa 5 giây.
 
 **Không làm ở v1 [TL `design:190-192`, `design:349`]:** quay màn hình bằng Playwright, nhiều kiểu biểu đồ và hiệu
 ứng (v2); video dài 16:9, thumbnail A/B, video AI (v3); đăng bài (việc của Publisher, Phase 3). Cảnh có
@@ -59,7 +59,7 @@ sự thật về nội dung.
 |---|---|---|
 | `chart_code` | Component Remotion dựng biểu đồ từ số liệu trong `claims` | Ưu tiên cao nhất **[TL `design:186`]** |
 | `text_card` | Thẻ chữ theo bộ nhận diện | Chữ chèn bằng template, không để AI vẽ chữ **[TL `design:187`]** |
-| `stock` | Phát file stock đã có sẵn, cắt theo `duration_s` | Tối đa ~20% tổng thời lượng **[TL `design:190`]** |
+| `stock` | Phát file stock đã có sẵn, cắt theo `duration_s` | Cùng ảnh/clip tin tức, tối đa 50% tổng thời lượng; mỗi `news_clip` ≤ 5 giây **[TL `design:190`]** |
 
 Thời lượng một cảnh là `duration_s` trong kịch bản; nếu lời đọc dài hơn thì kéo dài cảnh theo độ dài file âm thanh
 **[ĐX]** và ghi vào `report.json` để người duyệt thấy chỗ lệch.
@@ -107,7 +107,7 @@ Phase 2 chạy **thủ công trên máy người vận hành** theo thẻ của 
 ## 9. Tiêu chí nghiệm thu của T010 (từ Issue #18)
 
 - Một kịch bản mẫu ra video hoàn chỉnh có phụ đề.
-- Stock không quá ~20% thời lượng.
+- Nội dung bên thứ ba (stock + ảnh/clip tin tức) không quá 50% thời lượng; mỗi `news_clip` không quá 5 giây.
 - Không commit media sinh ra.
 - Có test hoặc hướng dẫn chạy thử.
 - Không có bí mật trong code.

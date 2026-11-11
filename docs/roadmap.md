@@ -32,7 +32,7 @@ Tiến độ: 4/13
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
 | T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | inbox | — | #80 |
-| T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | inbox | T026, T027 | #83 |
+| T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | cho-duyet | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | inbox | T029 | #85 |
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | inbox | T027, T029, T031 | #86 |
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | inbox | T031, T010 | #88 |

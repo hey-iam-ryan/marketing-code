@@ -1,8 +1,8 @@
 # Kịch bản theo cảnh (YAML) và kiểm tra Brand Guard
 
-Tài liệu cho task T011 (Issue #19). Schema này là **đầu vào của Video Factory** (T009, T010) và là thứ
-Brand Guard chấm. Mẫu hợp lệ: `templates/scene-script.example.yaml`. Kiểm tra bằng
-`scripts/scene_script.py`; test ở `scripts/test_scene_script.py`.
+Tài liệu cho task T011 (Issue #19) và T029 (Issue #83). Schema này là **đầu vào của Video Factory**
+(T009, T010) và là thứ Brand Guard chấm. Mẫu hợp lệ: `templates/scene-script.example.yaml`.
+Kiểm tra bằng `scripts/scene_script.py`; test ở `scripts/test_scene_script.py`.
 
 ## Chạy thử
 
@@ -22,27 +22,47 @@ video:                      # thông tin cả video
   channel: vn | en
   format: short | long
   frame: so-sanh | top-list | giai-thich | su-that-hay-lam-tuong | con-so-cua-tuan
+       | chuyen-la | cu-lua | doi-doi | cai-ket-bat-ngo | su-that-dang-sau
   unique_value              # giá trị riêng của video (phân tích, so sánh, dữ liệu tự tổng hợp, góc nhìn)
   ai_disclosure:
     synthetic_voice: bool
     synthetic_images: bool
     label                   # nhãn AI, bắt buộc nếu một trong hai cờ trên là true
+  facts:                    # bắt buộc với khung kể chuyện: mỗi tình tiết >= 2 nguồn khác tên miền
+    - text
+      sources: [url, url]
 scenes:                     # danh sách cảnh, ít nhất một
   - id                      # duy nhất trong video
-    duration_s              # số giây > 0
-    narration               # lời đọc
+    duration_s              # số giây > 0; news_clip tối đa 5 giây
+    narration               # lời đọc; cảnh bên thứ ba bắt buộc có lời kể đè lên
     visual:
       type: chart_code | text_card | screen_capture | ai_image | stock | ai_video
+          | news_image | news_clip | map_code | timeline_code
       description
       on_screen_text        # tùy chọn; nếu có thì text_render: template
       text_render: template
-      asset: {source, license}   # bắt buộc với screen_capture, ai_image, stock, ai_video
+      asset: {source, license}   # bắt buộc với screen_capture, ai_image, stock, ai_video,
+                                 # news_image, news_clip
     claims:                 # tùy chọn: số liệu dùng trong cảnh
       - {text, source}
 ```
 
-Năm giá trị `frame` là năm khung trong `templates/channel-bible.md` mục 6 (So sánh, Top list có phân tích,
-Giải thích hiện tượng, Sự thật hay lầm tưởng, Con số của tuần).
+Mười giá trị `frame` gồm năm khung số liệu cũ và năm khung kể chuyện lấy từ
+`templates/channel-bible.vn.md` mục 6 (`chuyen-la`, `cu-lua`, `doi-doi`, `cai-ket-bat-ngo`,
+`su-that-dang-sau`). Khung số liệu được giữ để kịch bản cũ không bị phá.
+
+Loại hình ảnh `news_image` và `news_clip` dùng ảnh/clip tin tức thật, bắt buộc có `asset`.
+`map_code` và `timeline_code` dựng bằng code nên không cần `asset`.
+
+### Danh mục giấy phép
+
+`asset.license` phải là một trong: `public-domain`, `cc-by`, `cc-by-sa`, `licensed`,
+`press-kit`, `fair-use-claim`. Các giá trị thực tế hay gặp trong kịch bản cũ là `CC BY 4.0`, `CC0`,
+`Pexels License`, `Pixabay License` được ánh xạ về danh mục trên. Giá trị tự do khác không còn được
+chấp nhận: đây là thay đổi có chủ đích so với mẫu trước T029, nên kịch bản cũ phải đổi sang một giá trị
+trong danh mục. `asset.source` ghi URL gốc của tài nguyên. `fair-use-claim`
+(dùng lập luận sử dụng hợp lý) chỉ sinh **cảnh báo** `BG-FAIR-USE` để hiện ở bước duyệt kịch bản;
+kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đốc phải duyệt từng tài nguyên.
 
 ## Quy tắc cứng (phần Brand Guard xác định được)
 
@@ -52,13 +72,22 @@ Giải thích hiện tượng, Sự thật hay lầm tưởng, Con số của tu
 | `BG-UNIQUE` | Mỗi video có `unique_value` | `design:207` |
 | `BG-TEXT-TEMPLATE` | Chữ trên hình luôn chèn bằng template | `design:187` |
 | `BG-ASSET` | Tài nguyên ghi nguồn và giấy phép | `design:188` |
+| `BG-LICENSE` | `asset.license` nằm trong danh mục giấy phép | `design:188`, mục 6.1 |
+| `BG-FAIR-USE` (cảnh báo) | `fair-use-claim` cần Giám đốc duyệt từng tài nguyên | `design` mục 6.1 (thứ tự ưu tiên nguồn) |
 | `BG-SOURCE` | Mọi số liệu trong `claims` có nguồn | `skills/truong-phong/mau-the-kanban.md` ("Mọi số liệu có nguồn") |
-| `BG-STOCK` | Cảnh `stock` chiếm tối đa 20% tổng thời lượng | `design:190` |
+| `BG-THIRD-PARTY` | Tổng `stock + news_image + news_clip` ≤ 50% tổng thời lượng | `design` mục 6.1; `templates/channel-bible.vn.md` mục 8 |
+| `BG-CLIP-LEN` | Mỗi `news_clip` ≤ 5 giây | `design` mục 6.1; `templates/channel-bible.vn.md` mục 8 |
+| `BG-NARRATED` | Cảnh bên thứ ba (`stock`, `news_image`, `news_clip`) phải có `narration` | `design` mục 6.1 |
+| `BG-FACT-2SRC` | Khung kể chuyện cần `video.facts`; mỗi tình tiết ≥ 2 nguồn khác tên miền | `design` mục 6.3 |
 | `BG-AI-FLAG` | Có `ai_image` hoặc `ai_video` thì `synthetic_images: true` | nhất quán với `design:212` |
 | `BG-AI-LABEL` | Có giọng hoặc hình AI thì có nhãn AI | `design:212` |
 | `BG-FRAME` | Không dùng cùng một khung 3 video liên tiếp (cần `--history`) | `design:208` |
 | `BG-HOOK-DUP` | Hook không trùng (không phân biệt hoa thường, dấu câu) với 10 video gần nhất (cần `--history`) | `design:209` |
 | `BG-HISTORY` (cảnh báo) | Không có `--history` nên chưa kiểm hai quy tắc trên | |
+
+Ngưỡng nội dung bên thứ ba (50%) và độ dài clip (5 giây) là hằng số một chỗ trong
+`scripts/scene_script.py` (`MAX_THIRD_PARTY_RATIO`, `MAX_CLIP_SECONDS`). Giá trị lấy từ bản nháp
+Channel Bible VN mục 8 (đề xuất của phase 00); Giám đốc chốt lại sau khi thử video unlisted (T035).
 
 Số dòng `design:` trỏ tới `docs/design-phong-marketing-ai.md` tại thời điểm viết.
 
@@ -71,7 +100,9 @@ File lịch sử là danh sách YAML, video cũ nhất ở đầu:
 
 ## Brand Guard (khung chấm điểm)
 
-Các tiêu chí cần model là giọng văn, khớp Channel Bible và độ nguyên bản so với khoảng 10 video gần nhất.
+Các tiêu chí cần model là giọng văn, khớp Channel Bible, độ nguyên bản so với khoảng 10 video gần nhất,
+**độ biến đổi** (lời kể/góc nhìn riêng chiếm phần chính, không chỉ đọc lại tin) và **an toàn người thật**
+(không bôi nhọ, không nêu tên người thường, không khai thác nạn nhân).
 `scripts/brand_guard.py` là **khung không gọi mạng**: dựng prompt, kiểm tra phản hồi của model và áp cổng điểm.
 Client gọi model thật **chưa có**, nên chưa chấm được kịch bản bằng model thật (cần key và model cho vai trò
 `reviewer`, xem `infra/models.example.yaml`). Test ở `scripts/test_brand_guard.py` dùng client giả.
@@ -98,9 +129,9 @@ qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sa
 }
 ```
 
-- Model phải trả đúng một đối tượng JSON: `score` là số nguyên 1 đến 5 và `reasons` có đủ ba tiêu chí
-  `giong-van`, `channel-bible`, `nguyen-ban`, mỗi tiêu chí một lần, có `ok` (true/false) và `note`. Sai hợp đồng
-  thì `grade` báo lỗi (thoát 2), không đoán điểm.
+- Model phải trả đúng một đối tượng JSON: `score` là số nguyên 1 đến 5 và `reasons` có đủ năm tiêu chí
+  `giong-van`, `channel-bible`, `nguyen-ban`, `bien-doi`, `an-toan-nguoi-that`, mỗi tiêu chí một lần, có `ok`
+  (true/false) và `note`. Sai hợp đồng thì `grade` báo lỗi (thoát 2), không đoán điểm.
 - Cổng xác định (`scene_script.py`) chạy trước. `gate.passed` là `false` thì **không gọi model**, `score` là `null`
   và không gửi gói lên `#duyệt`; xử lý theo `skills/truong-phong/xu-ly-su-co.md` (trả lại cùng nhân viên kèm góp ý).
 - `passed` là `true` khi `gate.passed` và `score` >= `threshold`. **Ngưỡng là 4** (`PASS_THRESHOLD`, chủ dự án đã chọn).
