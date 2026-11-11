@@ -3,7 +3,7 @@ id: T029
 title: "Schema kịch bản và Brand Guard cho thể loại kể chuyện"
 stream: S2
 issue: 83
-status: inbox
+status: cho-duyet
 wait: [T026, T027]
 ---
 ## Mục tiêu và đầu ra

@@ -1,65 +1,83 @@
-# Mẫu kịch bản theo cảnh. Mọi nội dung và số liệu dưới đây là GIẢ LẬP để minh họa cấu trúc,
-# không dùng để đăng. Giải thích từng trường: docs/scene-script.md
+# Mẫu kịch bản theo cảnh cho thể loại kể chuyện. Mọi nội dung, nhân vật, địa danh
+# và số liệu dưới đây là GIẢ LẬP để minh họa cấu trúc, không dùng để đăng.
+# Giải thích từng trường và bảng quy tắc: docs/scene-script.md
 # Kiểm tra: python3 scripts/scene_script.py check templates/scene-script.example.yaml
 version: 1
 video:
-  id: vn-0001
-  title: "Con số của tuần: ghi chú mười phút mỗi tối (ví dụ minh họa)"
+  id: vn-0002
+  title: "Chuyện lạ: thành phố bán luôn cầu thang công cộng (ví dụ minh họa)"
   channel: vn            # vn | en
   format: short          # short | long
-  frame: con-so-cua-tuan # so-sanh | top-list | giai-thich | su-that-hay-lam-tuong | con-so-cua-tuan
-  hook: "Chỉ mười phút mỗi tối, nhưng sau hai tuần bạn sẽ thấy khác."
-  unique_value: "Tự tổng hợp số liệu mẫu thành biểu đồ so sánh trước và sau hai tuần"
+  frame: chuyen-la       # khung kể chuyện; danh sách đầy đủ trong docs/scene-script.md
+  hook: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
+  unique_value: "Kể lại từ hai nguồn gốc khác tên miền, thêm bản đồ và timeline dựng bằng code"
   ai_disclosure:
     synthetic_voice: true
     synthetic_images: false
     label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+  # Khung kể chuyện bắt buộc có facts: mỗi tình tiết >= 2 nguồn khác tên miền.
+  facts:
+    - text: "Một hội đồng thành phố giả lập bán một cầu thang công cộng không ai dùng (dữ liệu giả lập)."
+      sources:
+        - "https://example.org/bai-bao-a"
+        - "https://example.net/bai-bao-b"
+    - text: "Người mua sau đó đòi thành phố trả tiền thuê chỗ đặt cầu thang (dữ liệu giả lập)."
+      sources:
+        - "https://example.com/tai-lieu-c"
+        - "https://example.net/bai-bao-b"
 
 scenes:
   - id: s1
     duration_s: 4
-    narration: "Chỉ mười phút mỗi tối, nhưng sau hai tuần bạn sẽ thấy khác."
+    narration: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
     visual:
       type: text_card
-      description: "Thẻ chữ nền màu thương hiệu, tiêu đề chạy vào từ trái"
-      on_screen_text: "10 phút mỗi tối"
+      description: "Thẻ chữ mở đầu, nền màu thương hiệu, tiêu đề chạy vào từ trái"
+      on_screen_text: "Bán luôn cầu thang?"
       text_render: template   # chữ trên hình luôn chèn bằng template, không để AI vẽ chữ
 
   - id: s2
-    duration_s: 12
-    narration: "Trong dữ liệu mẫu này, số dòng ghi chú tăng từ mười hai lên mười chín sau hai tuần."
+    duration_s: 8
+    narration: "Chuyện là thế này: hội đồng thành phố giả lập bán một cầu thang không ai dùng."
     visual:
-      type: chart_code
-      description: "Biểu đồ cột hai cột, trước và sau, dựng bằng code từ số liệu trong claims"
+      type: news_image
+      description: "Ảnh tin tức về cầu thang, có khung viền và thẻ chữ cố định của kênh"
+      asset:
+        source: "https://example.org/anh-goc"
+        license: press-kit
     claims:
-      - text: "Số dòng ghi chú trước: 12; sau hai tuần: 19 (số liệu giả lập)"
-        source: "https://example.org/du-lieu-mau"
+      - text: "Cầu thang được bán với giá tượng trưng trong hồ sơ giả lập"
+        source: "https://example.org/bai-bao-a"
 
   - id: s3
     duration_s: 5
-    narration: "Điều quan trọng là bạn bắt đầu từ việc nhỏ."
+    narration: "Đoạn clip ngắn cho thấy cầu thang nằm ngay giữa vỉa hè."
     visual:
-      type: stock
-      description: "Cảnh bàn làm việc, cây bút trên cuốn sổ"
+      type: news_clip
+      description: "Clip tin tức 5 giây, crop và chèn khung nhận diện"
       asset:
-        source: "<tên thư viện stock và liên kết>"
-        license: "<tên giấy phép>"
+        source: "https://example.net/clip-goc"
+        license: licensed
 
   - id: s4
-    duration_s: 10
-    narration: "Nếu giữ đều, mỗi tuần bạn có thêm khoảng bảy dòng ghi chú mới."
+    duration_s: 8
+    narration: "Một bản đồ dựng bằng code cho thấy cầu thang nằm ở đâu trong thành phố."
     visual:
-      type: chart_code
-      description: "Biểu đồ đường tăng dần theo tuần, điểm cuối được làm nổi bật"
-    claims:
-      - text: "Mức tăng khoảng 7 dòng mỗi tuần (tính từ số liệu giả lập ở s2)"
-        source: "https://example.org/du-lieu-mau"
+      type: map_code
+      description: "Bản đồ tối giản dựng bằng code, đánh dấu vị trí cầu thang"
 
   - id: s5
+    duration_s: 7
+    narration: "Timeline cho thấy vụ việc kéo dài nhiều năm trước khi có kết cục."
+    visual:
+      type: timeline_code
+      description: "Timeline ngang dựng bằng code, ba mốc thời gian"
+
+  - id: s6
     duration_s: 5
-    narration: "Còn bạn thì sao? Bạn sẽ ghi lại điều gì đầu tiên?"
+    narration: "Biết thêm một chuyện rồi nhé. Bạn nghĩ sao về vụ này?"
     visual:
       type: text_card
       description: "Thẻ kết với câu hỏi cho người xem"
-      on_screen_text: "Bạn sẽ ghi điều gì?"
+      on_screen_text: "Bạn nghĩ sao?"
       text_render: template

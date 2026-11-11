@@ -15,17 +15,34 @@ import pathlib
 import re
 import sys
 import unicodedata
+import urllib.parse
 from typing import Any, NamedTuple
 
 import yaml
 
-FRAMES = {"so-sanh", "top-list", "giai-thich", "su-that-hay-lam-tuong", "con-so-cua-tuan"}
+# Khung số liệu cũ (giữ để không phá kịch bản đã có) và khung kể chuyện mới lấy từ
+# templates/channel-bible.vn.md mục 6 (bản nháp T027).
+FRAMES = {
+    "so-sanh", "top-list", "giai-thich", "su-that-hay-lam-tuong", "con-so-cua-tuan",
+    "chuyen-la", "cu-lua", "doi-doi", "cai-ket-bat-ngo", "su-that-dang-sau",
+}
+STORY_FRAMES = {"chuyen-la", "cu-lua", "doi-doi", "cai-ket-bat-ngo", "su-that-dang-sau"}
 CHANNELS = {"vn", "en"}
 FORMATS = {"short", "long"}
-VISUAL_TYPES = {"chart_code", "text_card", "screen_capture", "ai_image", "stock", "ai_video"}
-ASSET_TYPES = {"screen_capture", "ai_image", "stock", "ai_video"}  # cần nguồn và giấy phép
+VISUAL_TYPES = {
+    "chart_code", "text_card", "screen_capture", "ai_image", "stock", "ai_video",
+    "news_image", "news_clip", "map_code", "timeline_code",
+}
+ASSET_TYPES = {"screen_capture", "ai_image", "stock", "ai_video", "news_image", "news_clip"}
+THIRD_PARTY_TYPES = {"stock", "news_image", "news_clip"}
 AI_VISUALS = {"ai_image", "ai_video"}
-MAX_STOCK_RATIO = 0.20  # design mục 6.1: stock tối đa ~20% thời lượng
+# design mục 6.1 (chính sách hình ảnh tin tức, quyết định Q2 2026-11-10) và
+# templates/channel-bible.vn.md mục 8: nội dung bên thứ ba tối đa 50% thời lượng.
+# Ngưỡng là đề xuất của phase 00; T035 chốt lại sau khi thử video unlisted.
+MAX_THIRD_PARTY_RATIO = 0.50
+MAX_CLIP_SECONDS = 5  # mỗi news_clip tối đa 5 giây (design mục 6.1)
+MIN_FACT_SOURCES = 2  # mỗi tình tiết cần ít nhất 2 nguồn độc lập (design mục 6.3)
+LICENSES = {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
 
 
@@ -98,9 +115,25 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
         if not isinstance(asset, dict):
             out.append(Finding("error", "BG-ASSET", f"{vpath}.asset", f"loại '{vtype}' cần asset có source và license"))
         else:
-            for key in ("source", "license"):
-                if not _s(asset.get(key)):
-                    out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.{key}", "bắt buộc ghi nguồn và giấy phép"))
+            source, license_name = asset.get("source"), asset.get("license")
+            if not _s(source):
+                out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.source", "bắt buộc ghi nguồn"))
+            if not _s(license_name):
+                out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.license", "bắt buộc ghi giấy phép"))
+            elif license_name not in LICENSES:
+                out.append(Finding("error", "BG-LICENSE", f"{vpath}.asset.license",
+                                   f"'{license_name}' không có trong danh mục; chọn một trong: "
+                                   f"{', '.join(sorted(LICENSES))}"))
+            elif license_name == "fair-use-claim":
+                out.append(Finding("warning", "BG-FAIR-USE", f"{vpath}.asset.license",
+                                   "dùng lập luận sử dụng hợp lý: Giám đốc phải duyệt từng tài nguyên này"))
+
+    if vtype == "news_clip" and duration > MAX_CLIP_SECONDS + 1e-9:
+        out.append(Finding("error", "BG-CLIP-LEN", f"{path}.duration_s",
+                           f"mỗi news_clip tối đa {MAX_CLIP_SECONDS} giây"))
+    if vtype in THIRD_PARTY_TYPES and not _s(scene.get("narration")):
+        out.append(Finding("error", "BG-NARRATED", f"{path}.narration",
+                           "cảnh bên thứ ba (stock/news_image/news_clip) phải có lời kể đè lên"))
 
     claims = scene.get("claims")
     if claims is not None:
@@ -114,6 +147,39 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
                 elif not _s(claim.get("source")):
                     out.append(Finding("error", "BG-SOURCE", f"{cpath}.source", "mọi số liệu phải có nguồn"))
     return float(duration), vtype
+
+
+def _source_key(source: str) -> str:
+    """Tên miền của nguồn; nguồn không phải URL thì lấy nguyên chuỗi đã chuẩn hóa."""
+    parsed = urllib.parse.urlparse(source.strip())
+    host = (parsed.netloc or parsed.path).casefold().strip("/")
+    return host[4:] if host.startswith("www.") else host
+
+
+def _check_facts(video: dict, frame: str | None, out: list[Finding]) -> None:
+    """Khung kể chuyện cần facts, mỗi tình tiết có text và >= 2 nguồn khác tên miền."""
+    if frame not in STORY_FRAMES:
+        return
+    facts = video.get("facts")
+    if not isinstance(facts, list) or not facts:
+        out.append(Finding("error", "BG-FACT-2SRC", "$.video.facts",
+                           "khung kể chuyện cần danh sách facts, mỗi tình tiết có text và ít nhất "
+                           f"{MIN_FACT_SOURCES} nguồn khác tên miền"))
+        return
+    for i, fact in enumerate(facts):
+        fpath = f"$.video.facts[{i}]"
+        if not isinstance(fact, dict) or not _s(fact.get("text")):
+            out.append(Finding("error", "BG-FACT-2SRC", fpath, "mỗi tình tiết cần text"))
+            continue
+        sources = fact.get("sources")
+        if not isinstance(sources, list) or not all(_s(s) for s in sources):
+            out.append(Finding("error", "BG-FACT-2SRC", f"{fpath}.sources",
+                               "sources phải là danh sách nguồn không rỗng"))
+            continue
+        domains = {_source_key(s) for s in sources}
+        if len(domains) < MIN_FACT_SOURCES:
+            out.append(Finding("error", "BG-FACT-2SRC", f"{fpath}.sources",
+                               f"mỗi tình tiết cần ít nhất {MIN_FACT_SOURCES} nguồn khác tên miền"))
 
 
 def validate(doc: Any) -> list[Finding]:
@@ -134,7 +200,8 @@ def validate(doc: Any) -> list[Finding]:
         out.append(Finding("error", "BG-UNIQUE", "$.video.unique_value", "mỗi video cần một giá trị riêng"))
     _req_enum(video, "channel", CHANNELS, "$.video", out)
     _req_enum(video, "format", FORMATS, "$.video", out)
-    _req_enum(video, "frame", FRAMES, "$.video", out)
+    frame = _req_enum(video, "frame", FRAMES, "$.video", out)
+    _check_facts(video, frame, out)
 
     disclosure = video.get("ai_disclosure")
     synthetic_voice = synthetic_images = False
@@ -154,19 +221,20 @@ def validate(doc: Any) -> list[Finding]:
         scenes = []
 
     seen_ids: set[str] = set()
-    total = stock = 0.0
+    total = third_party = 0.0
     has_ai_visual = False
     for i, scene in enumerate(scenes):
         duration, vtype = _check_scene(i, scene, seen_ids, out)
         total += duration
-        if vtype == "stock":
-            stock += duration
+        if vtype in THIRD_PARTY_TYPES:
+            third_party += duration
         if vtype in AI_VISUALS:
             has_ai_visual = True
 
-    if total > 0 and stock > MAX_STOCK_RATIO * total + 1e-9:
-        out.append(Finding("error", "BG-STOCK", "$.scenes",
-                           f"stock chiếm {stock / total:.0%} thời lượng, tối đa {MAX_STOCK_RATIO:.0%}"))
+    if total > 0 and third_party > MAX_THIRD_PARTY_RATIO * total + 1e-9:
+        out.append(Finding("error", "BG-THIRD-PARTY", "$.scenes",
+                           f"nội dung bên thứ ba (stock + news_image + news_clip) chiếm "
+                           f"{third_party / total:.0%} thời lượng, tối đa {MAX_THIRD_PARTY_RATIO:.0%}"))
     if has_ai_visual and not synthetic_images:
         out.append(Finding("error", "BG-AI-FLAG", "$.video.ai_disclosure.synthetic_images",
                            "có cảnh ai_image/ai_video nên phải đặt synthetic_images: true"))

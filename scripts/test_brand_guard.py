@@ -58,12 +58,18 @@ class BuildPromptTest(unittest.TestCase):
         for criterion in CRITERIA:
             self.assertIn(criterion, system)
 
+    def test_system_prompt_describes_the_storytelling_criteria(self):
+        system = brand_guard.SYSTEM_PROMPT
+        self.assertIn("năm tiêu chí", system)
+        self.assertIn("bien-doi", system)
+        self.assertIn("an-toan-nguoi-that", system)
+
     def test_user_message_contains_script_bible_and_history(self):
         history = [{"frame": "so-sanh", "hook": "Hook cũ số một"}]
         user = brand_guard.build_prompt(load_example(), "NỘI DUNG BIBLE", history)[1]["content"]
         self.assertIn("NỘI DUNG BIBLE", user)
         self.assertIn("Hook cũ số một", user)
-        self.assertIn("Chỉ mười phút mỗi tối", user)
+        self.assertIn("bán một cầu thang công cộng", user)
 
     def test_injected_text_cannot_close_the_data_block(self):
         doc = load_example()
@@ -115,6 +121,25 @@ class ParseResponseTest(unittest.TestCase):
             with self.subTest(case=name):
                 with self.assertRaises(brand_guard.BrandGuardError):
                     brand_guard.parse_response(json.dumps(body))
+
+    def test_new_criteria_are_accepted_when_present(self):
+        for criterion in ("bien-doi", "an-toan-nguoi-that"):
+            body = json.loads(response())
+            for item in body["reasons"]:
+                if item["criterion"] == criterion:
+                    item["ok"] = False
+            with self.subTest(criterion=criterion):
+                verdict = brand_guard.parse_response(json.dumps(body))
+                self.assertIn(criterion, [r["criterion"] for r in verdict["reasons"]])
+
+    def test_missing_new_criterion_is_rejected(self):
+        for criterion in ("bien-doi", "an-toan-nguoi-that"):
+            body = json.loads(response())
+            body["reasons"] = [r for r in body["reasons"] if r["criterion"] != criterion]
+            with self.subTest(criterion=criterion):
+                with self.assertRaises(brand_guard.BrandGuardError) as ctx:
+                    brand_guard.parse_response(json.dumps(body))
+                self.assertIn(criterion, str(ctx.exception))
 
     def test_rejects_bad_reason_fields(self):
         for key, bad in (("ok", "true"), ("ok", None), ("note", ""), ("note", "  "), ("note", 3)):
@@ -179,7 +204,7 @@ class EvaluateTest(unittest.TestCase):
         self.assertIn("Hook cũ", client.calls[0][1]["content"])
 
     def test_gate_errors_from_history_block_the_model(self):
-        history = [{"frame": "con-so-cua-tuan", "hook": "a"}, {"frame": "con-so-cua-tuan", "hook": "b"}]
+        history = [{"frame": "chuyen-la", "hook": "a"}, {"frame": "chuyen-la", "hook": "b"}]
         client = FakeClient(response())
         report = brand_guard.evaluate(load_example(), "bible", history, client)
         self.assertFalse(report["passed"])
