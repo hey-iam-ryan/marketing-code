@@ -8,7 +8,11 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 if sys.version_info >= (3, 10):  # youtube_channel.py dùng "bytes | None" ở runtime
-    from youtube_channel import Video, YoutubeChannel  # noqa: E402
+    from youtube_channel import (  # noqa: E402
+    PermanentError,
+    Video,
+    YoutubeChannel,
+)
 else:  # pragma: no cover - Python 3.9 chỉ dùng để chạy test khác
     Video = YoutubeChannel = None  # type: ignore[assignment]
 
@@ -79,6 +83,47 @@ class SyntheticMediaLabelTest(unittest.TestCase):
                 transport=FakeApi(),
                 contains_synthetic_media="yes",
             )
+
+    def test_video_level_flag_differs_between_uploads(self):
+        videos = {
+            "synth": Video(
+                file_path=str(self.video_path),
+                title="Video tổng hợp",
+                contains_synthetic_media=True,
+            ),
+            "plain": Video(
+                file_path=str(self.video_path),
+                title="Video thường",
+                contains_synthetic_media=False,
+            ),
+        }
+        api = FakeApi()
+        channel = YoutubeChannel(
+            TOKEN,
+            lambda content_id: videos[content_id],
+            transport=api,
+        )
+
+        channel.publish("youtube-main::synth", {"content_id": "synth"})
+        channel.publish("youtube-main::plain", {"content_id": "plain"})
+
+        posts = [call for call in api.calls if call["method"] == "POST"]
+        first = json.loads(posts[0]["body"].decode("utf-8"))
+        second = json.loads(posts[1]["body"].decode("utf-8"))
+        self.assertIs(first["status"]["containsSyntheticMedia"], True)
+        self.assertNotIn("containsSyntheticMedia", second["status"])
+
+    def test_non_boolean_video_flag_is_permanent_error(self):
+        bad = Video(
+            file_path=str(self.video_path),
+            title="Video sai nhãn",
+            contains_synthetic_media="true",
+        )
+        api = FakeApi()
+        channel = YoutubeChannel(TOKEN, lambda content_id: bad, transport=api)
+        with self.assertRaises(PermanentError):
+            channel.publish("youtube-main::bad", {"content_id": "bad"})
+        self.assertEqual(api.calls, [])
 
 
 if __name__ == "__main__":

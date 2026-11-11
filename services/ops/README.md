@@ -332,7 +332,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 | `QA-CLIP-LEN` | Mỗi `news_clip` ≤ `MAX_CLIP_SECONDS` của `scripts/scene_script.py` |
 | `QA-ASSETS` | Mọi tài nguyên trong `report.json` có `source` và `license` trong `LICENSES` |
 | `QA-CAPTION-*` | Đủ ba caption và mọi caption trong giới hạn nền tảng |
-| `QA-AI-DISCLOSURE` | `ai_disclosure` trong `script.yaml` khớp manifest |
+| `QA-AI-DISCLOSURE` | `ai_disclosure` khớp giữa `script.yaml`, manifest và `report.json`; cờ `true` ở report cũng phải `true` trong script/manifest, có cờ `true` thì cần label |
 
 - Ngưỡng và danh mục giấy phép **không chép lại**: QA gọi `scene_script.validate` trên
   kịch bản, thay `duration_s` bằng thời lượng đã dựng trong `report.json` khi có, rồi lấy
@@ -340,9 +340,12 @@ python3 -m content.run_package --package vn-0001 --root /packages
 - Video facts lấy từ **probe injectable**. Mặc định `ffprobe_video` chạy `ffprobe` với
   timeout 30 giây, đầu ra JSON, **không dùng shell**; test truyền probe giả nên CI không
   cần ffprobe. Thiếu video/ffprobe là QA trượt (fail closed), không phải bỏ qua luật.
-- `report.json` được đọc tối thiểu: `video.file`, `subtitles.file`, `scenes[].duration_s`
-  và `assets[].{source,license}`; thiếu trường không bắt buộc thì dùng mặc định
-  `video.mp4`/`captions.srt`. Định dạng đầy đủ ở docstring `content/package_qa.py`.
+- `report.json` được đọc tối thiểu: `video.file`, `subtitles.file`, `scenes[].duration_s`,
+  `assets[].{source,license}` và `ai_disclosure.{synthetic_voice,synthetic_images}`; thiếu
+  trường không bắt buộc thì dùng mặc định `video.mp4`/`captions.srt`. Thiếu hẳn
+  `report.json.ai_disclosure` chỉ sinh **cảnh báo** (không chặn gói) để người duyệt thấy
+  QA chưa đối chiếu được với Video Factory. Định dạng đầy đủ ở docstring
+  `content/package_qa.py`.
 - Thư mục gói và mọi file caption là symlink, hoặc trỏ ra ngoài gói, đều bị từ chối trước
   khi ghi.
 
@@ -356,10 +359,24 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 ### Nhãn AI trên YouTube
 
-`YoutubeChannel(..., contains_synthetic_media=True)` đặt
-`status.containsSyntheticMedia = true` trong payload `videos.insert`; mặc định tham số tắt
-nên payload giữ nguyên như trước (không có trường này). Nơi gọi bật khi kịch bản có
-`synthetic_voice` hoặc `synthetic_images`; test ở `test_youtube_ai_label.py`.
+Nhãn thuộc **từng video**: `Video(..., contains_synthetic_media=True)` đặt
+`status.containsSyntheticMedia = true` trong payload `videos.insert`; mặc định tắt nên
+payload giữ nguyên như trước (không có trường này). `YoutubeChannel(..., contains_synthetic_media=True)`
+vẫn là mặc định theo kênh và được OR với cờ của từng video (giữ tương thích cũ).
+
+Publisher đọc `manifest.ai_disclosure` của gói và đặt:
+
+```python
+Video(
+    ...,
+    contains_synthetic_media=bool(
+        ai_disclosure.get("synthetic_voice") or ai_disclosure.get("synthetic_images")
+    ),
+)
+```
+
+nhờ vậy hai video trong cùng một client có payload khác nhau đúng theo manifest; test ở
+`test_youtube_ai_label.py`.
 
 ### Chạy test
 
@@ -902,8 +919,9 @@ YouTube Studio với chế độ **Riêng tư**.
 - Access token được **cắt khoảng trắng đầu/cuối** khi lưu; nơi gọi vẫn phải truyền token
   sạch và làm mới sau khoảng 1 giờ (xem mục Hành vi ở trên).
 - Chưa hỗ trợ **thumbnail, phụ đề, playlist** và chưa đăng Shorts riêng — mọi video đi qua
-  cùng một luồng `videos.insert`. Nhãn AI có từ T034: bật
-  `contains_synthetic_media=True` khi kịch bản có giọng/hình tổng hợp (mục 6.3 thiết kế).
+  cùng một luồng `videos.insert`. Nhãn AI có từ T034: Publisher đặt
+  `Video.contains_synthetic_media` từ `manifest.ai_disclosure` (giọng hoặc hình tổng hợp,
+  mục 6.3 thiết kế).
 
 ## Đăng thử một bài bằng một lệnh (`scripts/ops-publish-trial.py`)
 

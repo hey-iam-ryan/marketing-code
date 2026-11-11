@@ -484,10 +484,13 @@ def check_clip_length(
 
 
 def normalized_license(scene_script: Any, value: object) -> str | None:
-    """Ánh xạ giá trị giấy phép thực tế về danh mục của ``scene_script``."""
+    """Ánh xạ giá trị giấy phép về danh mục bằng ``scene_script._license_key``."""
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
+    mapper = getattr(scene_script, "_license_key", None)
+    if callable(mapper):
+        return mapper(text)
     aliases = getattr(scene_script, "LICENSE_ALIASES", {})
     return aliases.get(text.casefold(), text)
 
@@ -624,9 +627,16 @@ def check_captions(
 
 
 def check_ai_disclosure(
-    script_doc: Mapping[str, Any], manifest: Mapping[str, Any]
+    script_doc: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    report: Mapping[str, Any] | None = None,
 ) -> list[QaFinding]:
-    """Luật: ``ai_disclosure`` trong script.yaml khớp manifest.json."""
+    """Luật: ``ai_disclosure`` khớp giữa script, manifest và ``report.json``.
+
+    Video Factory biết thật sự có dùng TTS/hình AI hay không. Nếu ``report.json`` có
+    ``ai_disclosure`` thì mọi cờ ``true`` ở đó cũng phải ``true`` trong script và manifest;
+    thiếu hẳn khối này chỉ sinh **cảnh báo** để người duyệt thấy, không chặn gói.
+    """
     video = script_doc.get("video") if isinstance(script_doc, Mapping) else None
     video = video if isinstance(video, Mapping) else {}
     script_disclosure = video.get("ai_disclosure")
@@ -669,6 +679,70 @@ def check_ai_disclosure(
                 RULE_AI_DISCLOSURE,
                 "QA-AI-DISCLOSURE",
                 "ai_disclosure.label lệch giữa script và manifest",
+            )
+        )
+
+    report_disclosure: Mapping[str, Any] | None = None
+    if isinstance(report, Mapping):
+        raw = report.get("ai_disclosure")
+        if raw is None:
+            results.append(
+                QaFinding(
+                    RULE_AI_DISCLOSURE,
+                    "QA-AI-DISCLOSURE",
+                    "report.json thiếu ai_disclosure; chưa đối chiếu được với "
+                    "Video Factory",
+                    level="warning",
+                )
+            )
+        elif not isinstance(raw, Mapping):
+            results.append(
+                QaFinding(
+                    RULE_AI_DISCLOSURE,
+                    "QA-AI-DISCLOSURE",
+                    "report.json ai_disclosure phải là object",
+                )
+            )
+        else:
+            report_disclosure = raw
+
+    report_flags: dict[str, bool] = {}
+    if report_disclosure is not None:
+        for key in ("synthetic_voice", "synthetic_images"):
+            if key not in report_disclosure:
+                continue
+            value = report_disclosure[key]
+            if not isinstance(value, bool):
+                results.append(
+                    QaFinding(
+                        RULE_AI_DISCLOSURE,
+                        "QA-AI-DISCLOSURE",
+                        f"report.json ai_disclosure.{key} phải là true/false",
+                    )
+                )
+                continue
+            report_flags[key] = value
+            if value and script_disclosure.get(key) is not True:
+                results.append(
+                    QaFinding(
+                        RULE_AI_DISCLOSURE,
+                        "QA-AI-DISCLOSURE",
+                        f"report.json báo ai_disclosure.{key}=true nhưng script.yaml "
+                        "không đặt true",
+                    )
+                )
+
+    used_synthetic = any(
+        disclosure.get(key) is True
+        for disclosure in (script_disclosure, manifest_disclosure)
+        for key in ("synthetic_voice", "synthetic_images")
+    ) or any(report_flags.values())
+    if used_synthetic and not script_text:
+        results.append(
+            QaFinding(
+                RULE_AI_DISCLOSURE,
+                "QA-AI-DISCLOSURE",
+                "có giọng hoặc hình tổng hợp nhưng ai_disclosure.label rỗng",
             )
         )
     return results
@@ -738,7 +812,7 @@ def run_qa(
     findings += check_clip_length(scene_script, script_doc, report)
     findings += check_assets(scene_script, report)
     findings += check_captions(captions, package_dir=package_dir)
-    findings += check_ai_disclosure(script_doc, manifest)
+    findings += check_ai_disclosure(script_doc, manifest, report)
     return QaReport(
         content_id=content_id,
         ok=not any(item.level == "error" for item in findings),

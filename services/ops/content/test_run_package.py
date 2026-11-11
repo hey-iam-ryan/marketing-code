@@ -65,6 +65,7 @@ def report_doc():
         "subtitles": {"file": "captions.srt"},
         "scenes": [{"id": "s1", "duration_s": 5.0}, {"id": "s2", "duration_s": 5.0}],
         "assets": [],
+        "ai_disclosure": dict(DISCLOSURE),
     }
 
 

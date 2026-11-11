@@ -95,13 +95,22 @@ def script_doc(scenes=None, disclosure=None):
     }
 
 
-def report(scenes=None, assets=None, video_file="video.mp4", subtitles="captions.srt"):
-    return {
+def report(
+    scenes=None,
+    assets=None,
+    video_file="video.mp4",
+    subtitles="captions.srt",
+    disclosure=None,
+):
+    data = {
         "video": {"file": video_file},
         "subtitles": {"file": subtitles},
         "scenes": scenes or [],
         "assets": assets if assets is not None else [],
     }
+    if disclosure is not None:
+        data["ai_disclosure"] = dict(disclosure)
+    return data
 
 
 def manifest(disclosure=None):
@@ -197,6 +206,22 @@ class QaRuleTest(unittest.TestCase):
         self.assertEqual(check_clip_length(self.scene_script, passing, report()), [])
         self.assertEqual(len(check_clip_length(self.scene_script, failing, report())), 1)
 
+    def test_normalized_license_delegates_to_scene_script(self):
+        from content.package_qa import normalized_license
+
+        calls = []
+
+        class FakeSceneScript:
+            LICENSES = {"cc-by"}
+
+            @staticmethod
+            def _license_key(value):
+                calls.append(value)
+                return "cc-by"
+
+        self.assertEqual(normalized_license(FakeSceneScript, "CC BY 4.0"), "cc-by")
+        self.assertEqual(calls, ["CC BY 4.0"])
+
     def test_assets_pass_and_fail(self):
         good = report(
             assets=[{"file": "a.jpg", "source": "https://nguon.example/a", "license": "cc-by"}]
@@ -239,6 +264,45 @@ class QaRuleTest(unittest.TestCase):
         self.assertEqual(len(check_ai_disclosure(doc, manifest(wrong_label))), 1)
         self.assertEqual(len(check_ai_disclosure({}, manifest())), 1)
 
+    def test_report_true_script_false_fails(self):
+        disclosure = {"synthetic_voice": False, "synthetic_images": False, "label": ""}
+        doc = script_doc(disclosure=disclosure)
+        findings = check_ai_disclosure(
+            doc,
+            manifest(disclosure),
+            report(disclosure={"synthetic_voice": True, "synthetic_images": False}),
+        )
+        self.assertTrue(any(item.level == "error" for item in findings))
+        self.assertIn("synthetic_voice", findings[0].message)
+
+    def test_report_and_script_true_with_label_pass(self):
+        doc = script_doc(disclosure={"synthetic_voice": True, "synthetic_images": True,
+                                     "label": "Giọng và hình tạo bằng AI"})
+        self.assertEqual(
+            check_ai_disclosure(
+                doc,
+                manifest({"synthetic_voice": True, "synthetic_images": True,
+                          "label": "Giọng và hình tạo bằng AI"}),
+                report(disclosure={"synthetic_voice": True, "synthetic_images": True}),
+            ),
+            [],
+        )
+
+    def test_missing_report_disclosure_is_only_a_warning(self):
+        findings = check_ai_disclosure(script_doc(), manifest(), report())
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].level, "warning")
+        self.assertEqual(findings[0].code, "QA-AI-DISCLOSURE")
+
+    def test_true_flags_require_non_empty_label(self):
+        disclosure = {"synthetic_voice": True, "synthetic_images": False}
+        findings = check_ai_disclosure(
+            script_doc(disclosure=disclosure),
+            manifest(disclosure),
+            report(disclosure=disclosure),
+        )
+        self.assertTrue(any("label" in item.message for item in findings))
+
 
 class RunQaTest(unittest.TestCase):
     @classmethod
@@ -259,7 +323,7 @@ class RunQaTest(unittest.TestCase):
             content_id=CONTENT_ID,
             package_dir=self.directory,
             script_doc=script if script is not None else script_doc(),
-            report=report_doc if report_doc is not None else report(),
+            report=report_doc if report_doc is not None else report(disclosure=DISCLOSURE),
             manifest=manifest(),
             scene_script=self.scene_script,
             probe=probe if probe is not None else (lambda path: facts()),

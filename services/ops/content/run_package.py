@@ -115,11 +115,18 @@ def _load_report(path: Path) -> Mapping[str, Any]:
     return data
 
 
+def _print_warnings(report: QaReport, out) -> None:
+    for item in report.findings:
+        if item.level == "warning":
+            print(f"⚠️  [{item.code}] {item.message}", file=out)
+
+
 def _print_findings(report: QaReport, out) -> None:
     errors = report.errors
     print(f"❌ QA trượt {len(errors)} luật; state giữ nguyên {EXPECTED_STATE!r}", file=out)
     for item in errors:
         print(f"   [{item.code}] {item.message}", file=out)
+    _print_warnings(report, out)
 
 
 def _write_captions(directory: Path, captions: CaptionSet) -> dict[str, str]:
@@ -239,6 +246,7 @@ def main(
             _print_findings(qa, output)
         return EXIT_QA_FAILED
 
+    _print_warnings(qa, output)
     try:
         written = _write_captions(directory, captions)
         relpaths = package_paths.scan_package_relpaths(directory)

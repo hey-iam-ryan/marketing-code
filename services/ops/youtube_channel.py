@@ -122,6 +122,10 @@ class Video:
 
     ``file_path`` là tệp video cục bộ; mô-đun tự đọc byte khi tải lên. Nội dung không
     hợp lệ được kiểm tra lúc đăng và báo ``PermanentError`` (không gọi mạng).
+
+    ``contains_synthetic_media`` là nhãn **theo từng video**: bật khi video dùng giọng đọc
+    hoặc hình ảnh tổng hợp (manifest ``ai_disclosure.synthetic_voice`` hoặc
+    ``synthetic_images``). Nó được OR với tham số cùng tên của ``YoutubeChannel``.
     """
 
     file_path: str
@@ -130,6 +134,7 @@ class Video:
     tags: Sequence[str] = ()
     mime_type: str = DEFAULT_MIME_TYPE
     made_for_kids: bool = False
+    contains_synthetic_media: bool = False
 
 
 class YoutubeChannel:
@@ -282,6 +287,10 @@ class YoutubeChannel:
         self, content_id: str, key: str, video: Video
     ) -> tuple[dict[str, object], str, bytes]:
         """Kiểm tra nội dung (lỗi hẳn) rồi đọc tệp video; không gọi mạng."""
+        if not isinstance(video.contains_synthetic_media, bool):
+            raise PermanentError(
+                f"video {content_id} có contains_synthetic_media không phải true/false"
+            )
         title = video.title if isinstance(video.title, str) else ""
         if not title.strip():
             raise PermanentError(f"video {content_id} thiếu tiêu đề")
@@ -320,7 +329,7 @@ class YoutubeChannel:
                 "selfDeclaredMadeForKids": bool(video.made_for_kids),
             },
         }
-        if self._contains_synthetic_media:
+        if video.contains_synthetic_media or self._contains_synthetic_media:
             status = metadata["status"]
             if isinstance(status, dict):
                 status["containsSyntheticMedia"] = True
