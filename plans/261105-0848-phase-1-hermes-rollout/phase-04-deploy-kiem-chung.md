@@ -29,7 +29,7 @@ Hermes chạy trên server bằng `scripts/deploy.sh` với healthcheck đạt. 
 5. Xem log khởi động: `cd ~/marketing-deploy/current/infra && docker compose logs --tail=100 hermes`. Log không được có giá trị key.
 
 ### Kiểm chứng trên hệ thống thật (ghi kết quả từng mục vào #12)
-5b. **Kiểm chứng tự động:** `./scripts/verify-hermes.sh` (chỉ đọc, không gọi mạng, không in key). Phải in `Kết quả: 8 đạt, 0 lỗi`: container chạy, skill và `config.yaml` mount chỉ đọc, không có Docker socket, quyền 700/600, allowlist gồm các ID số và có chủ bot, model đã chọn, toolset Telegram không có terminal/file. Chạy lại sau **mỗi lần deploy**. Dán dòng kết quả (không dán log key) vào #12.
+5b. **Kiểm chứng tự động:** `./scripts/verify-hermes.sh` (chỉ đọc, không gọi mạng, không in key). Phải in `Kết quả: 9 đạt, 0 lỗi`: container chạy, skill, `config.yaml` và `SOUL.md` mount chỉ đọc, không có Docker socket, quyền 700/600, allowlist gồm các ID số và có chủ bot, model đã chọn, toolset Telegram không có terminal/file. Chạy lại sau **mỗi lần deploy**. Dán dòng kết quả (không dán log key) vào #12.
 6. **Thay biến trong config:** sau khi Hermes nhận một tin nhắn, log hoặc lệnh `hermes` trong container phải cho thấy model đúng bằng `HERMES_INFERENCE_MODEL`, không rỗng, và MCP GitHub kết nối được.
    - Nếu không đạt: dừng Hermes và mở PR đổi cách truyền biến theo tài liệu Hermes v0.22.5. Không sửa tay file trong `current/`.
 7. **GitHub remote MCP:** nhờ Hermes "liệt kê 3 Issue mới nhất của marketing-code".

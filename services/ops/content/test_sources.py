@@ -1,0 +1,216 @@
+"""Test bộ lấy ứng viên: Wikipedia API, RSS/Atom, bỏ HTML và chịu lỗi từng nguồn."""
+import pathlib
+import sys
+import unittest
+from datetime import date
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from content.http import USER_AGENT  # noqa: E402
+from content.sources import (  # noqa: E402
+    SourceError,
+    fetch_candidates,
+    fetch_news_rss,
+    fetch_wikipedia_featured,
+    fetch_wikipedia_onthisday,
+    fetch_wikipedia_random,
+)
+from content.test_support import FakeTransport  # noqa: E402
+
+DAY = date(2026, 11, 11)
+ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
+FEATURED_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/2026/11/11"
+RANDOM_URL = "https://en.wikipedia.org/api/rest_v1/page/random/summary"
+FEED_URL = "https://news.example.org/rss"
+
+ONTHISDAY = {
+    "selected": [
+        {
+            "text": "Một sự kiện lạ",
+            "year": 1888,
+            "pages": [
+                {
+                    "title": "Su kien",
+                    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Su_kien"}},
+                }
+            ],
+        },
+        {"text": "Sự kiện không có trang", "year": 1900, "pages": []},
+    ]
+}
+
+FEATURED = {
+    "tfa": {
+        "titles": {"normalized": "Bài nổi bật"},
+        "extract": "Tóm tắt bài nổi bật.",
+        "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Bai_noi_bat"}},
+    },
+    "news": [
+        {
+            "story": "Tin trong ngày",
+            "links": [
+                {
+                    "title": "Tin",
+                    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Tin"}},
+                }
+            ],
+        }
+    ],
+}
+
+RANDOM = {
+    "title": "Bài ngẫu nhiên",
+    "extract": "Mô tả ngẫu nhiên.",
+    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Bai_ngau_nhien"}},
+}
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>Báo Thử</title>
+  <item>
+    <title>Tiêu đề &amp; thử</title>
+    <link>https://news.example.org/a</link>
+    <description><![CDATA[<p>Đoạn <b>mô tả</b> có HTML.</p>]]></description>
+  </item>
+  <item>
+    <title>Bài thứ hai</title>
+    <link>https://news.example.org/b</link>
+    <description>Mô tả hai</description>
+  </item>
+</channel></rss>
+"""
+
+ATOM = """<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Thử</title>
+  <entry>
+    <title>Bài Atom</title>
+    <link rel="alternate" href="https://atom.example.org/a"/>
+    <summary>Tóm tắt Atom</summary>
+  </entry>
+</feed>
+"""
+
+
+class WikipediaTest(unittest.TestCase):
+    def test_onthisday_parses(self):
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY)
+        items = fetch_wikipedia_onthisday(transport, day=DAY)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "Một sự kiện lạ")
+        self.assertIn("1888", items[0].summary)
+        self.assertEqual(items[0].url, "https://en.wikipedia.org/wiki/Su_kien")
+
+    def test_featured_parses_article_and_news(self):
+        transport = FakeTransport().add(FEATURED_URL, 200, FEATURED)
+        items = fetch_wikipedia_featured(transport, day=DAY)
+        self.assertEqual([item.title for item in items], ["Bài nổi bật", "Tin trong ngày"])
+        self.assertEqual(items[1].url, "https://en.wikipedia.org/wiki/Tin")
+
+    def test_random_parses(self):
+        transport = FakeTransport().add(RANDOM_URL, 200, RANDOM)
+        items = fetch_wikipedia_random(transport)
+        self.assertEqual(items[0].title, "Bài ngẫu nhiên")
+
+    def test_onthisday_bad_shape_raises_source_error(self):
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, {"selected": "sai"})
+        with self.assertRaises(SourceError):
+            fetch_wikipedia_onthisday(transport, day=DAY)
+
+
+class RssTest(unittest.TestCase):
+    def test_rss_strips_html_and_keeps_link(self):
+        transport = FakeTransport().add(FEED_URL, 200, RSS)
+        items = fetch_news_rss(transport, FEED_URL)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].title, "Tiêu đề & thử")
+        self.assertEqual(items[0].summary, "Đoạn mô tả có HTML.")
+        self.assertEqual(items[0].publisher, "Báo Thử")
+        self.assertEqual(items[0].url, "https://news.example.org/a")
+
+    def test_atom_parses(self):
+        transport = FakeTransport().add("https://atom.example.org/feed", 200, ATOM)
+        items = fetch_news_rss(transport, "https://atom.example.org/feed")
+        self.assertEqual(items[0].title, "Bài Atom")
+        self.assertEqual(items[0].url, "https://atom.example.org/a")
+
+    def test_broken_xml_raises_source_error(self):
+        transport = FakeTransport().add(FEED_URL, 200, b"<rss><channel>")
+        with self.assertRaises(SourceError):
+            fetch_news_rss(transport, FEED_URL)
+
+    def test_invalid_feed_url_rejected_before_network(self):
+        transport = FakeTransport()
+        with self.assertRaises(SourceError):
+            fetch_news_rss(transport, "javascript:alert(1)")
+        self.assertEqual(transport.calls, [])
+
+    def test_blocked_platform_feed_rejected_before_network(self):
+        transport = FakeTransport()
+        for feed in (
+            "https://www.youtube.com/feeds/videos.xml?channel_id=abc",
+            "https://youtu.be/abc",
+            "https://rss.tiktok.com/feed",
+            "https://www.facebook.com/feed",
+            "https://t.co/abc",
+        ):
+            with self.subTest(feed=feed):
+                with self.assertRaises(SourceError):
+                    fetch_news_rss(transport, feed)
+        self.assertEqual(transport.calls, [])
+
+    def test_control_characters_are_stripped_from_titles_and_summaries(self):
+        payload = {
+            "selected": [
+                {
+                    "text": "S\u1ef1 \u001b[31mki\u1ec7n\u0000 l\u1ea1",
+                    "year": 1900,
+                    "pages": [
+                        {
+                            "content_urls": {
+                                "desktop": {"page": "https://en.wikipedia.org/wiki/Control"}
+                            }
+                        }
+                    ],
+                }
+            ]
+        }
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, payload)
+        items = fetch_wikipedia_onthisday(transport, day=DAY)
+        self.assertEqual(items[0].title, "Sự kiện lạ")
+        self.assertEqual(items[0].summary, "Năm 1900: Sự kiện lạ")
+        self.assertIn(USER_AGENT, transport.calls[0]["headers"].values())
+
+
+class FetchCandidatesTest(unittest.TestCase):
+    def test_continues_when_some_sources_fail(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEATURED_URL, 500, b"down")
+        transport.add(RANDOM_URL, 500, b"down")
+        transport.add("https://bad.example.org/rss", 500, b"down")
+        transport.add(FEED_URL, 200, RSS)
+
+        result = fetch_candidates(
+            transport,
+            limit=3,
+            rss_feeds=["https://bad.example.org/rss", FEED_URL],
+            day=DAY,
+        )
+
+        self.assertGreaterEqual(len(result.candidates), 2)
+        self.assertEqual(len(result.warnings), 3)
+        self.assertTrue(any("Featured" in warning for warning in result.warnings))
+
+    def test_limit_dedupes_by_url(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEATURED_URL, 200, FEATURED)
+        transport.add(RANDOM_URL, 200, RANDOM)
+        result = fetch_candidates(
+            transport, limit=1, rss_feeds=[], include_wikipedia=True, day=DAY
+        )
+        self.assertEqual(len(result.candidates), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

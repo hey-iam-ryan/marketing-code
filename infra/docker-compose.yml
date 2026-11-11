@@ -27,6 +27,8 @@ services:
     volumes:
       # Chính sách tool và MCP là file chỉ đọc, cập nhật qua PR.
       - ./hermes/config.example.yaml:${HERMES_HOME_IN_CONTAINER:-/opt/data}/config.yaml:ro
+      # Danh tính và giọng điệu (Hermes đọc $HERMES_HOME/SOUL.md). Chỉ đọc, sửa qua PR.
+      - ./hermes/SOUL.md:${HERMES_HOME_IN_CONTAINER:-/opt/data}/SOUL.md:ro
       # Dữ liệu Hermes (bộ nhớ, phiên, skill do Hermes tự tạo, token khởi động Bitwarden). Giữ qua các lần deploy.
       - hermes-home:${HERMES_HOME_IN_CONTAINER:-/opt/data}
       # Skill gốc: CHỈ ĐỌC. Mỗi lần deploy trỏ tới bản mới nhất trong repo.

@@ -1,0 +1,270 @@
+"""Test CLI ``python -m content``: in top chuyện, JSON, lỗi cấu hình và lệnh tài nguyên."""
+import contextlib
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from content import assets  # noqa: E402
+from content.__main__ import main  # noqa: E402
+from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
+
+try:
+    import yaml  # noqa: F401
+except ImportError:  # pragma: no cover
+    yaml = None
+
+ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
+FEED_URL = "https://news.example.org/rss"
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+UPLOAD_URL = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.jpg"
+MODEL = "openrouter/test-model:free"
+KEY = "test-key-not-real"
+
+ONTHISDAY = {
+    "selected": [
+        {"text": "Chuyện một", "year": 1901, "pages": [{"content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/A"}}}]},
+        {"text": "Chuyện hai", "year": 1902, "pages": [{"content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/B"}}}]},
+    ]
+}
+RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Thử</title>
+<item><title>Chuyện RSS</title><link>https://news.example.org/a</link>
+<description>Mô tả</description></item></channel></rss>"""
+
+SCORES = {
+    "candidates": [
+        {
+            "id": "c1",
+            "score": 5,
+            "reason": "hay",
+            "facts": [
+                {
+                    "text": "Tình tiết một",
+                    "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
+                }
+            ],
+        },
+        {
+            "id": "c2",
+            "score": 4,
+            "reason": "khá",
+            "facts": [
+                {
+                    "text": "Tình tiết hai",
+                    "sources": ["https://news.example.org/b", "https://d.example/y"],
+                }
+            ],
+        },
+    ]
+}
+
+
+def transport_for_stories():
+    transport = FakeTransport()
+    transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+    transport.add(FEED_URL, 200, RSS)
+    transport.add(API_URL, 200, openrouter_envelope(json.dumps(SCORES)))
+    return transport
+
+
+def env():
+    return {
+        "OPENROUTER_API_KEY": KEY,
+        "MODEL_CHEAP": MODEL,
+        "STORY_LLM_MAX_REQUESTS": "1",
+    }
+
+
+class StoriesCliTest(unittest.TestCase):
+    def run_cli(self, argv, transport=None, environ=None):
+        out, err = io.StringIO(), io.StringIO()
+        code = main(
+            argv,
+            transport=transport or FakeTransport(),
+            environ=env() if environ is None else environ,
+            out=out,
+            err=err,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_prints_top_stories_with_facts_and_sources(self):
+        transport = transport_for_stories()
+        code, out, err = self.run_cli(
+            ["stories", "--limit", "2", "--top", "2", "--rss", FEED_URL, "--today", "2026-11-11"],
+            transport=transport,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Top 2", out)
+        self.assertIn("Chuyện một", out)
+        self.assertIn("Tình tiết một", out)
+        self.assertIn("https://en.wikipedia.org/wiki/A", out)
+        self.assertNotIn(KEY, out)
+        self.assertNotIn(KEY, err)
+
+    def test_json_output_is_stable(self):
+        transport = transport_for_stories()
+        code, out, _ = self.run_cli(
+            [
+                "stories",
+                "--limit",
+                "2",
+                "--top",
+                "2",
+                "--rss",
+                FEED_URL,
+                "--today",
+                "2026-11-11",
+                "--json",
+            ],
+            transport=transport,
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(set(payload), {"candidates_seen", "warnings", "stories"})
+        self.assertEqual(payload["stories"][0]["rank"], 1)
+        self.assertEqual(payload["stories"][0]["facts"][0]["sources"][0], "https://en.wikipedia.org/wiki/A")
+
+    def test_missing_env_returns_2_without_network(self):
+        transport = FakeTransport()
+        code, _, err = self.run_cli(
+            ["stories", "--limit", "1", "--no-wikipedia"],
+            transport=transport,
+            environ={},
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("OPENROUTER_API_KEY", err)
+        self.assertEqual(transport.calls, [])
+
+    def test_invalid_timeout_and_max_bytes_are_clean(self):
+        cases = (
+            ["stories", "--timeout", "0", "--limit", "1", "--no-wikipedia"],
+            ["stories", "--timeout", "abc", "--limit", "1", "--no-wikipedia"],
+            ["assets-fetch", "--package", "pkg", "--query", "x", "--max-bytes", "0"],
+            ["assets-fetch", "--package", "pkg", "--query", "x", "--timeout", "-1"],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+                    main(argv, transport=FakeTransport(), environ=env())
+                self.assertNotEqual(ctx.exception.code, 0)
+                self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_assets_fetch_oserror_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = pathlib.Path(tmp) / "vn-0001"
+            out, err = io.StringIO(), io.StringIO()
+            with unittest.mock.patch.object(
+                assets, "fetch_commons_asset", side_effect=OSError("disk full")
+            ):
+                code = main(
+                    ["assets-fetch", "--package", str(package), "--query", "x"],
+                    transport=FakeTransport(),
+                    out=out,
+                    err=err,
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("disk full", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_without_verified_stories_returns_1(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEED_URL, 200, RSS)
+        single_source = {
+            "candidates": [
+                {
+                    "id": "c1",
+                    "score": 5,
+                    "reason": "hay",
+                    "facts": [
+                        {"text": "chỉ một nguồn", "sources": ["https://en.wikipedia.org/wiki/A"]}
+                    ],
+                }
+            ]
+        }
+        transport.add(API_URL, 200, openrouter_envelope(json.dumps(single_source)))
+        code, out, _ = self.run_cli(
+            ["stories", "--limit", "1", "--rss", FEED_URL, "--today", "2026-11-11"],
+            transport=transport,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Không có chuyện", out)
+
+
+@unittest.skipUnless(yaml is not None, "cần PyYAML để đọc sidecar YAML")
+class AssetsCliTest(unittest.TestCase):
+    def test_assets_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = pathlib.Path(tmp) / "vn-0001"
+            (package / "assets").mkdir(parents=True)
+            (package / "assets" / "photo.jpg").write_bytes(b"photo")
+            (package / "assets" / "assets.yaml").write_text(
+                "assets:\n"
+                "  - file: photo.jpg\n"
+                "    source: https://example.org/a\n"
+                "    license: cc-by\n"
+                "    credit: Tác giả\n",
+                encoding="utf-8",
+            )
+            out, err = io.StringIO(), io.StringIO()
+            code = main(["assets-check", str(package)], out=out, err=err)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("1 tài nguyên hợp lệ", out.getvalue())
+
+    def test_assets_fetch_writes_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = pathlib.Path(tmp) / "vn-0001"
+            commons = {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 1,
+                            "index": 0,
+                            "title": "File:Example.jpg",
+                            "imageinfo": [
+                                {
+                                    "url": UPLOAD_URL,
+                                    "descriptionurl": "https://commons.wikimedia.org/wiki/File:Example.jpg",
+                                    "mime": "image/jpeg",
+                                    "size": 11,
+                                    "extmetadata": {
+                                        "LicenseShortName": {"value": "Public domain"},
+                                        "Artist": {"value": "Tác giả"},
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+            transport = FakeTransport()
+            transport.add("https://commons.wikimedia.org/w/api.php", 200, commons)
+            transport.add(UPLOAD_URL, 200, b"image-bytes")
+            out, err = io.StringIO(), io.StringIO()
+            code = main(
+                [
+                    "assets-fetch",
+                    "--package",
+                    str(package),
+                    "--query",
+                    "Example",
+                    "--json",
+                ],
+                transport=transport,
+                out=out,
+                err=err,
+            )
+            self.assertEqual(code, 0, err.getvalue())
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["license"], "public-domain")
+            self.assertTrue(pathlib.Path(payload["sidecar"]).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

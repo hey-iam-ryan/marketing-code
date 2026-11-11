@@ -5,13 +5,14 @@ Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` (Phas
 | Loại việc | Mã nhân viên chính | Dự phòng | Ghi chú |
 |---|---|---|---|
 | Thu trend, nghiên cứu chủ đề, research pack | `trend-scout` | `strategist` | Mọi số liệu phải có nguồn (URL) |
+| Tìm chuyện lạ có thật, kiểm chứng tình tiết | `trend-scout` | `strategist` | Mỗi tình tiết ≥ 2 nguồn độc lập; không lấy video kênh khác làm nguồn |
 | Kế hoạch tuần, chọn góc tiếp cận, chọn khung kịch bản | `strategist` | `copywriter-vn` | Xoay vòng khung kịch bản, không lặp 3 lần liên tiếp |
 | Kịch bản VN (YAML theo cảnh) | `copywriter-vn` | `copywriter-en` | Theo Channel Bible VN |
 | Kịch bản EN (bản địa hóa từ brief, không dịch máy) | `copywriter-en` | `copywriter-vn` | Theo Channel Bible EN |
 | Caption, carousel, thread cho từng nền tảng | `social-editor` | `copywriter-vn` / `copywriter-en` | Không đặt link trong bài X |
 | Thumbnail, slide carousel | `designer` | — | Chữ chèn bằng template |
 | Soát nội dung, nghiệm thu | `brand-guard` | — | **Phải khác hãng model với người viết** |
-| Dựng video từ kịch bản | `video-factory` | — | Code, không phải AI |
+| Dựng video từ kịch bản (kể cả thiết kế hiệu ứng) | `video-factory` | — | Code trên server; hiệu ứng do vai trò `motion` trong Ops thiết kế, bạn không viết |
 | Số liệu, báo cáo tuần, bảng điểm nền tảng | `analyst` | `strategist` | X: chỉ đọc số liệu một lần sau 7 ngày |
 | Tính năng lớn cần spec | `kiro` | `claude-code` | Kiro viết spec, rồi tạo thẻ code cho Claude Code / Codex |
 | Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |

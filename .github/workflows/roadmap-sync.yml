@@ -3,9 +3,12 @@
 #   2. chiếu trạng thái sang label tt:*, tiêu đề và khối mô tả (python3 scripts/roadmap.py sync).
 #      Khi push, tiêu đề/mô tả chỉ đẩy cho file đổi trong lần push đó, để sửa tay trên Issue chưa kịp
 #      về file (PR roadmap-pull chưa merge) không bị ghi đè; chạy tay (workflow_dispatch) thì đẩy hết.
-#   3. nếu bước 1 ghi số Issue vào file, mở một PR để ghi lại (không đẩy thẳng lên main)
+#   3. đưa mọi Issue trong streams/ và tasks/ vào GitHub Project (khi ADD_TO_PROJECT_ENABLED=true).
+#      Issue tạo bằng GITHUB_TOKEN không kích hoạt workflow add-to-project nên phải thêm ở đây.
+#   4. nếu bước 1 ghi số Issue vào file, mở một PR để ghi lại (không đẩy thẳng lên main)
 # Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Bước 3 cần bật
-# Settings > Actions > "Allow GitHub Actions to create pull requests".
+# Settings > Actions > "Allow GitHub Actions to create pull requests". Bước 3 cần secret
+# PROJECT_TOKEN có quyền Projects (không cần quyền repo: thêm theo node id).
 name: Chiếu roadmap lên Issue
 
 on:
@@ -49,6 +52,15 @@ jobs:
           else
             python3 scripts/roadmap.py sync --apply
           fi
+
+      - name: Đưa Issue vào GitHub Project
+        if: ${{ !cancelled() && vars.ADD_TO_PROJECT_ENABLED == 'true' }}
+        env:
+          READ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+          PROJECT_NUMBER: "1"
+        run: scripts/roadmap-add-to-project.sh
 
       - name: Mở PR ghi số Issue vào file
         if: ${{ !cancelled() }}

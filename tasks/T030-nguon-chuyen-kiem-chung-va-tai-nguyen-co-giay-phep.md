@@ -3,7 +3,7 @@ id: T030
 title: "Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép"
 stream: S2
 issue: 85
-status: inbox
+status: cho-duyet
 wait: [T029]
 ---
 ## Mục tiêu và đầu ra

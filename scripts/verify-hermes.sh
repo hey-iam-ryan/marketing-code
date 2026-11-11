@@ -117,18 +117,20 @@ else
   esac
 fi
 
-# 3. Mount config.yaml là chỉ đọc.
-if [ -z "$MOUNTS" ]; then
-  bad "Mount config.yaml chỉ đọc" "không đọc được mount của container"
-else
-  status="$(printf '%s' "$MOUNTS" | mount_check suffix /config.yaml)" || status="error"
+# 3. Mount config.yaml và SOUL.md (danh tính Hermes) là chỉ đọc.
+for f in config.yaml SOUL.md; do
+  if [ -z "$MOUNTS" ]; then
+    bad "Mount $f chỉ đọc" "không đọc được mount của container"
+    continue
+  fi
+  status="$(printf '%s' "$MOUNTS" | mount_check suffix "/$f")" || status="error"
   case "$status" in
-    ok) ok "Mount config.yaml chỉ đọc" ;;
-    missing) bad "Mount config.yaml chỉ đọc" "không thấy mount config.yaml" ;;
-    rw) bad "Mount config.yaml chỉ đọc" "đang ở chế độ đọc-ghi (RW=true)" ;;
-    *) bad "Mount config.yaml chỉ đọc" "JSON mount không hợp lệ" ;;
+    ok) ok "Mount $f chỉ đọc" ;;
+    missing) bad "Mount $f chỉ đọc" "không thấy mount $f" ;;
+    rw) bad "Mount $f chỉ đọc" "đang ở chế độ đọc-ghi (RW=true)" ;;
+    *) bad "Mount $f chỉ đọc" "JSON mount không hợp lệ" ;;
   esac
-fi
+done
 
 # 4. Không mount Docker socket.
 if [ -z "$MOUNTS" ]; then
