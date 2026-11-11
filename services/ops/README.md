@@ -93,6 +93,74 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
 - Payload gửi nền tảng chỉ có `content_id`, `account`, `approved_hash`; client thật
   tự đọc nội dung theo `content_id`.
 
+## Gói nội dung (`package.py`)
+
+Hợp đồng chung của dây chuyền Phase 4 (phase 01 plan `261110-2204-end-to-end-content-video-pipeline`).
+Gói nằm trong volume `content-data` tại `/packages/<content_id>/`; `manifest.json` là nguồn sự thật về file
+và hash, Video Factory ghi và Ops đọc:
+
+```json
+{
+  "version": 1,
+  "content_id": "vn-0001",
+  "channel": "vn",
+  "format": "short",
+  "state": "packaged",
+  "files": {"video.mp4": "sha256:…", "captions.srt": "sha256:…"},
+  "targets": ["youtube-main", "telegram-channel"],
+  "package_hash": "sha256:…"
+}
+```
+
+- **Hash**: mỗi file là `sha256:<hex>` của nội dung; `package_hash` là sha256 của danh sách `files` đã sắp xếp
+  theo đường dẫn, mỗi dòng `<đường dẫn>` + NUL + `<sha256:…>` + xuống dòng. `state` không tham gia hash.
+  `write_manifest` tính lại hash từ file thật; `current_hash_of` cũng tính lại từ đĩa, nên sửa một byte sau khi
+  duyệt là hash lệch và `publish_due` không đăng.
+- **Manifest**: `state` ∈ `draft`, `script_approved`, `packaged`, `approved`. `channel` chỉ cần chuỗi chữ thường
+  (`vn`, `en`, `pt-br`, …) nên thêm kênh mới không phải sửa code. Đường dẫn trong `files` là tương đối, không
+  có `..`; thiếu file mà manifest liệt kê ⇒ `PackageFileMissing` nêu rõ đường dẫn.
+- **Duyệt và đăng**: `approve_package(queue, content_id, account, run_at, store=…)` lấy `package_hash` hiện tại
+  rồi gọi `OpsQueue.approve`; `publish_due` dùng `store.current_hash_of` làm kiểm tra hash lần hai. Gói hoặc
+  manifest không có ⇒ `current_hash_of` trả `None` (coi là lệch hash). Khóa chống trùng `(content_id, account)`
+  của hàng đợi giữ nguyên.
+- **Hạn giữ**: `store.prune_published(queue.sent_at_of, retention_days=…, now=…)` xóa các file trong `files`
+  của gói đã gửi xong quá `PACKAGE_RETENTION_DAYS` ngày (mặc định 30) và luôn giữ `manifest.json`,
+  `report.json`. `OpsQueue.sent_at_of(content_id)` chỉ trả mốc khi **mọi** job của nội dung đã `sent`, nên gói
+  còn chờ đăng không bị xóa. Hàm này là code xác định, không gọi LLM; hiện chưa có lịch chạy tự động.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+19 test của `package.py` phủ: hash ổn định và không phụ thuộc thứ tự file, đổi 1 byte → hash khác, thiếu file →
+lỗi rõ, manifest `channel: en`/`pt-br` hợp lệ, `state` lạ và đường dẫn không an toàn bị chặn, ghi manifest tính
+lại hash, sửa file sau duyệt → `publish_due` chặn (kể cả khi thiếu file), duyệt hai lần vẫn một job, gói `sent`
+quá hạn bị xóa media nhưng giữ manifest/report, và đọc `PACKAGE_RETENTION_DAYS`.
+
+### Dùng thử
+
+```python
+import time
+from ops_queue import OpsQueue
+from package import PackageStore, approve_package
+
+store = PackageStore("/packages")            # hoặc biến môi trường PACKAGES_DIR
+queue = OpsQueue("ops.db")
+
+store.create_manifest(
+    "vn-0001", channel="vn", format="short", state="packaged",
+    files=["video.mp4", "captions.srt"], targets=["youtube-main"],
+)
+approve_package(queue, "vn-0001", "youtube-main", time.time(), store=store)
+queue.publish_due(time.time(), platform, store.current_hash_of)
+store.prune_published(queue.sent_at_of, retention_days=30)
+```
+
+Volume `content-data` (mount tại `/packages` của Ops) và các biến `PACKAGES_DIR`,
+`PACKAGE_RETENTION_DAYS` có trong `infra/docker-compose.yml` và mẫu ở `infra/settings.env.example`.
+
 ## Cảnh báo hạn token (`token_expiry.py`)
 
 Việc định kỳ của Dispatcher (mục 7 thiết kế, Publisher điểm 8): kiểm tra hạn token
@@ -512,7 +580,8 @@ python3 scripts/ops-publish-trial.py --platform facebook \
 Compose chạy `runner.py` bằng user không phải root, không mở port và không mount
 Docker socket. Vòng lặp cập nhật `/tmp/ops-heartbeat` mỗi 10 giây; Docker đánh dấu
 unhealthy khi heartbeat từ 45 giây trở lên. Deploy chỉ thành công khi Hermes và Ops
-đều chạy và Ops healthy. Volume `ops-data` được dành cho dữ liệu bền vững về sau.
+đều chạy và Ops healthy. Volume `ops-data` được dành cho dữ liệu bền vững về sau; volume `content-data` mount tại
+`/packages` để Ops và Video Factory dùng chung gói nội dung (xem mục Gói nội dung).
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
 cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
 heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp

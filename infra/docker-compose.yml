@@ -49,8 +49,13 @@ services:
     env_file:
       - path: ./secrets/ops.env
         required: false
+    environment:
+      # Kho gói nội dung dùng chung với Video Factory; không đặt bí mật ở đây.
+      PACKAGES_DIR: ${PACKAGES_DIR:-/packages}
+      PACKAGE_RETENTION_DAYS: ${PACKAGE_RETENTION_DAYS:-30}
     volumes:
       - ops-data:/data
+      - content-data:/packages
     mem_limit: 512m
     security_opt:
       - no-new-privileges:true
@@ -67,3 +72,4 @@ services:
 volumes:
   hermes-home:
   ops-data:
+  content-data:

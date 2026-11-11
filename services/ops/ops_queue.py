@@ -191,7 +191,10 @@ class OpsQueue:
         """Đăng mọi job ``queued`` đã đến hạn. Trả các job đã xử lý trong lượt này.
 
         ``now`` là mốc thời gian (giây) để xét lịch và tính backoff.
-        ``current_hash_of`` đọc hash hiện tại của nội dung để kiểm tra lần hai.
+        ``current_hash_of`` đọc hash hiện tại của nội dung để kiểm tra lần hai; với gói
+        nội dung, truyền ``PackageStore.current_hash_of`` của ``package.py``. Trả ``None``
+        khi không xác minh được (coi là lệch hash), nên gói bị đổi sau khi duyệt không
+        bao giờ được đăng.
         """
         now = float(now)
         processed: list[Job] = []
@@ -371,6 +374,22 @@ class OpsQueue:
                     (State(state).value,),
                 ).fetchall()
         return [self._to_job(row) for row in rows]
+
+    def sent_at_of(self, content_id: str) -> float | None:
+        """Mốc cuối cùng gói đã gửi xong; ``None`` nếu còn job chưa ``sent``.
+
+        Dùng cho hạn giữ gói của ``package.py``: chỉ xóa media khi **mọi** tài khoản của
+        nội dung đã ``sent``, để gói còn chờ đăng hoặc cần duyệt lại không bị xóa.
+        """
+        self._require_text("content_id", content_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT state, updated_at FROM jobs WHERE content_id = ?",
+                (content_id,),
+            ).fetchall()
+        if not rows or any(row["state"] != State.SENT.value for row in rows):
+            return None
+        return max(float(row["updated_at"]) for row in rows)
 
     # ------------------------------------------------------------------ nội bộ
 

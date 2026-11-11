@@ -27,14 +27,24 @@ chiếm tối đa ~20% thời lượng.
 
 ## 3. Đầu ra
 
-Một thư mục cho mỗi video, **không commit vào repo** **[TL `AGENTS.md`: không commit media sinh ra]**:
+Mỗi video là một **gói nội dung** trong volume `content-data`, mount tại `/packages` cho Ops và Video Factory;
+**không commit vào repo** **[TL `AGENTS.md`: không commit media sinh ra]**:
 
 ```text
-out/<video.id>/
-  video.mp4        # Shorts 9:16
-  captions.srt     # phụ đề
-  report.json      # thời lượng từng cảnh, tỷ lệ stock, danh sách tài nguyên + giấy phép, phiên bản công cụ
+/packages/<content_id>/
+  script.yaml               # kịch bản đã duyệt (docs/scene-script.md)
+  video.mp4                 # Shorts 9:16
+  captions.srt              # phụ đề
+  report.json               # thời lượng từng cảnh, tỷ lệ stock, danh sách tài nguyên + giấy phép, phiên bản công cụ
+  captions/<platform>.txt   # caption từng nền tảng (phase 05)
+  manifest.json             # hợp đồng: files + package_hash + state
 ```
+
+`manifest.json` do Video Factory ghi qua `services/ops/package.py` (phase 01 của plan
+`261110-2204-end-to-end-content-video-pipeline`): `files` ánh xạ đường dẫn tương đối → `sha256:` của nội dung,
+`package_hash` là sha256 của danh sách `files` đã sắp xếp (không gồm `state`). Ops tính lại
+`current_hash_of(content_id)` từ file thật ngay trước khi đăng; file đổi sau khi duyệt thì `publish_due` không
+đăng. Gói đã đăng quá `PACKAGE_RETENTION_DAYS` được xóa media, luôn giữ `manifest.json` và `report.json`.
 
 **[ĐX]** Độ phân giải 1080×1920, 30 fps. `report.json` để Brand Guard và người duyệt đối chiếu, không dùng làm nguồn
 sự thật về nội dung.
@@ -108,6 +118,6 @@ Phase 2 chạy **thủ công trên máy người vận hành** theo thẻ của 
 | 4 | Remotion dựng bằng trình duyệt headless; chưa kiểm chứng chạy được trên máy sẽ dùng (kiến trúc ARM hay x86, RAM) | T010 | Người vận hành (liên quan Q11, `design:398`) |
 | 5 | Font hỗ trợ đủ dấu tiếng Việt và bộ nhận diện thật chưa có (Channel Bible chưa điền) | `text_card`, `chart_code` | Giám đốc |
 | 6 | Độ phân giải và fps ở mục 3 là đề xuất | T010 | Người duyệt spec |
-| 7 | Nơi lưu video đã dựng ngoài repo (chưa có thiết kế) | Phase 2 | Người vận hành |
+| 7 | Nơi lưu video đã dựng ngoài repo | Phase 2 | **Đã quyết (phase 01):** volume `content-data` tại `/packages/<content_id>/`, có `manifest.json` và `package_hash`; hạn giữ gói theo `PACKAGE_RETENTION_DAYS` |
 
 Spec này chưa được người vận hành hoặc Giám đốc duyệt, và chưa có phần nào được dựng hay chạy thử.
