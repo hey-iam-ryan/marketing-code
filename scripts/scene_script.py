@@ -43,6 +43,13 @@ MAX_THIRD_PARTY_RATIO = 0.50
 MAX_CLIP_SECONDS = 5  # mỗi news_clip tối đa 5 giây (design mục 6.1)
 MIN_FACT_SOURCES = 2  # mỗi tình tiết cần ít nhất 2 nguồn độc lập (design mục 6.3)
 LICENSES = {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
+# Giá trị giấy phép thực tế hay gặp trong kịch bản cũ, ánh xạ về danh mục (không phân biệt hoa thường).
+LICENSE_ALIASES = {
+    "cc by 4.0": "cc-by",
+    "cc0": "public-domain",
+    "pexels license": "licensed",
+    "pixabay license": "licensed",
+}
 HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
 
 
@@ -59,6 +66,12 @@ def _s(value: Any) -> bool:
 
 def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _license_key(value: str) -> str:
+    """Ánh xạ giá trị giấy phép thực tế hay gặp về danh mục; giá trị khác giữ nguyên."""
+    text = value.strip()
+    return LICENSE_ALIASES.get(text.casefold(), text)
 
 
 def _req_str(obj: dict, key: str, path: str, out: list[Finding]) -> str | None:
@@ -120,11 +133,11 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
                 out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.source", "bắt buộc ghi nguồn"))
             if not _s(license_name):
                 out.append(Finding("error", "BG-ASSET", f"{vpath}.asset.license", "bắt buộc ghi giấy phép"))
-            elif license_name not in LICENSES:
+            elif _license_key(license_name) not in LICENSES:
                 out.append(Finding("error", "BG-LICENSE", f"{vpath}.asset.license",
                                    f"'{license_name}' không có trong danh mục; chọn một trong: "
                                    f"{', '.join(sorted(LICENSES))}"))
-            elif license_name == "fair-use-claim":
+            elif _license_key(license_name) == "fair-use-claim":
                 out.append(Finding("warning", "BG-FAIR-USE", f"{vpath}.asset.license",
                                    "dùng lập luận sử dụng hợp lý: Giám đốc phải duyệt từng tài nguyên này"))
 
@@ -150,10 +163,19 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
 
 
 def _source_key(source: str) -> str:
-    """Tên miền của nguồn; nguồn không phải URL thì lấy nguyên chuỗi đã chuẩn hóa."""
-    parsed = urllib.parse.urlparse(source.strip())
-    host = (parsed.netloc or parsed.path).casefold().strip("/")
-    return host[4:] if host.startswith("www.") else host
+    """Tên miền chuẩn hóa của nguồn; nguồn không phải URL thì lấy chuỗi đã chuẩn hóa."""
+    raw = source.strip()
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        if not parsed.netloc:
+            # Nguồn không có scheme như "example.org/a": thêm "//" để lấy host thay vì cả đường dẫn.
+            parsed = urllib.parse.urlparse("//" + raw.lstrip("/"))
+        host = (parsed.hostname or "").rstrip(".")
+    except ValueError:
+        host = ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host or re.sub(r"\s+", " ", raw.casefold()).strip()
 
 
 def _check_facts(video: dict, frame: str | None, out: list[Finding]) -> None:

@@ -57,7 +57,10 @@ Loại hình ảnh `news_image` và `news_clip` dùng ảnh/clip tin tức thậ
 ### Danh mục giấy phép
 
 `asset.license` phải là một trong: `public-domain`, `cc-by`, `cc-by-sa`, `licensed`,
-`press-kit`, `fair-use-claim`. `asset.source` ghi URL gốc của tài nguyên. `fair-use-claim`
+`press-kit`, `fair-use-claim`. Các giá trị thực tế hay gặp trong kịch bản cũ là `CC BY 4.0`, `CC0`,
+`Pexels License`, `Pixabay License` được ánh xạ về danh mục trên. Giá trị tự do khác không còn được
+chấp nhận: đây là thay đổi có chủ đích so với mẫu trước T029, nên kịch bản cũ phải đổi sang một giá trị
+trong danh mục. `asset.source` ghi URL gốc của tài nguyên. `fair-use-claim`
 (dùng lập luận sử dụng hợp lý) chỉ sinh **cảnh báo** `BG-FAIR-USE` để hiện ở bước duyệt kịch bản;
 kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đốc phải duyệt từng tài nguyên.
 

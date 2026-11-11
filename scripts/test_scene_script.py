@@ -17,6 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import scene_script  # noqa: E402
 
 EXAMPLE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "scene-script.example.yaml"
+LEGACY = pathlib.Path(__file__).resolve().parent / "fixtures" / "scene-script.legacy.yaml"
 
 
 def load_example() -> dict:
@@ -111,6 +112,10 @@ class ValidateTest(unittest.TestCase):
         }
         self.assertEqual(scene_script.validate(doc), [])
 
+    def test_legacy_example_with_catalogue_license_passes(self):
+        legacy = yaml.safe_load(LEGACY.read_text(encoding="utf-8"))
+        self.assertEqual(scene_script.validate(legacy), [])
+
     def test_ai_visual_requires_flag_and_label(self):
         doc = load_example()
         doc["scenes"][2]["visual"] = {
@@ -162,6 +167,13 @@ class StorytellingTest(unittest.TestCase):
         doc["scenes"][1]["visual"]["asset"]["license"] = "all-rights-reserved"
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-LICENSE"])
 
+    def test_license_aliases(self):
+        doc = load_example()
+        for alias in ("CC BY 4.0", "cc0", "Pexels License", "Pixabay License"):
+            doc["scenes"][1]["visual"]["asset"]["license"] = alias
+            with self.subTest(alias=alias):
+                self.assertEqual(scene_script.validate(doc), [])
+
     def test_fair_use_license_warns_but_passes(self):
         doc = load_example()
         doc["scenes"][1]["visual"]["asset"]["license"] = "fair-use-claim"
@@ -199,6 +211,13 @@ class StorytellingTest(unittest.TestCase):
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
         doc["video"]["facts"][0]["sources"] = ["https://example.org/a", "https://example.net/b"]
         self.assertEqual(scene_script.validate(doc), [])
+
+    def test_fact_rejects_same_site_without_scheme(self):
+        doc = load_example()
+        doc["video"]["facts"][0]["sources"] = ["example.org/a", "example.org/b"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
+        doc["video"]["facts"][0]["sources"] = ["www.example.org/a", "example.org:8080/b"]
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-FACT-2SRC"])
 
     def test_fact_requires_text_and_source_list(self):
         doc = load_example()
