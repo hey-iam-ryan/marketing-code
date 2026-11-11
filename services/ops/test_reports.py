@@ -1,0 +1,513 @@
+"""Kiểm thử báo cáo sáng/tuần (việc định kỳ bằng code, không dùng LLM).
+
+Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
+Mọi thứ chạy cục bộ với thời gian, hàm gửi và SQLite tạm; không có mạng, không có token.
+"""
+import datetime as dt
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from ops_queue import Job, State  # noqa: E402
+from reports import (  # noqa: E402
+    MAX_MESSAGE_LENGTH,
+    MORNING_WINDOW_SECONDS,
+    REPORT_FORMAT_VERSION,
+    ReportKind,
+    ReportRunner,
+    ReportSchedule,
+    ReportSettings,
+    ReportStateStore,
+    WEEKLY_WINDOW_SECONDS,
+    aggregate,
+    build_report,
+    format_message,
+    parse_time_of_day,
+    parse_weekday,
+    report_settings_from_env,
+)
+
+TZ = ZoneInfo("Asia/Saigon")
+
+
+def at(year, month, day, hour, minute=0):
+    return dt.datetime(year, month, day, hour, minute, tzinfo=TZ).timestamp()
+
+
+NOW = at(2026, 11, 11, 7, 30)  # Thứ Tư
+
+
+def job(
+    account="telegram-main",
+    state=State.SENT,
+    updated_at=NOW,
+    content_id="c1",
+    attempts=0,
+    last_error=None,
+):
+    return Job(
+        content_id=content_id,
+        account=account,
+        approved_hash="hash",
+        state=state,
+        remote_id="remote" if state is State.SENT else None,
+        attempts=attempts,
+        next_attempt_at=0.0,
+        run_at=0.0,
+        last_error=last_error,
+        updated_at=updated_at,
+    )
+
+
+class AggregateTest(unittest.TestCase):
+    def test_morning_window_counts_sent_and_failed_only_inside_24_hours(self):
+        jobs = {
+            "telegram": [
+                job("telegram-main", State.SENT, NOW - 3_600),
+                job("telegram-alt", State.SENT, NOW - 30 * 3_600),
+                job("telegram-main", State.FAILED, NOW - 2 * 3_600),
+                job("telegram-alt", State.FAILED, NOW - 40 * 3_600),
+            ]
+        }
+
+        report = aggregate(jobs, NOW, MORNING_WINDOW_SECONDS)
+
+        self.assertEqual(report["totals"]["sent"], 1)
+        self.assertEqual(report["totals"]["failed"], 1)
+        accounts = report["platforms"]["telegram"]["accounts"]
+        self.assertEqual(accounts["telegram-main"]["sent"], 1)
+        self.assertEqual(accounts["telegram-main"]["failed"], 1)
+        self.assertEqual(accounts["telegram-alt"]["sent"], 0)
+        self.assertEqual(accounts["telegram-alt"]["failed"], 0)
+
+    def test_weekly_window_includes_two_days_old_but_not_eight_days_old(self):
+        jobs = {
+            "telegram": [job(state=State.SENT, updated_at=NOW - 2 * 86_400)],
+            "youtube": [job("youtube-main", State.FAILED, NOW - 8 * 86_400)],
+        }
+
+        report = aggregate(jobs, NOW, WEEKLY_WINDOW_SECONDS)
+
+        self.assertEqual(report["totals"]["sent"], 1)
+        self.assertEqual(report["totals"]["failed"], 0)
+
+    def test_waiting_and_in_flight_are_current_snapshot(self):
+        jobs = {
+            "telegram": [
+                job(state=State.QUEUED, updated_at=0.0),
+                job(state=State.QUEUED, updated_at=NOW - 30 * 86_400),
+                job(state=State.SENDING, updated_at=NOW - 40 * 86_400),
+            ]
+        }
+
+        report = aggregate(jobs, NOW, MORNING_WINDOW_SECONDS)
+
+        self.assertEqual(report["totals"]["waiting"], 2)
+        self.assertEqual(report["totals"]["in_flight"], 1)
+
+    def test_cancelled_is_windowed_like_sent_and_failed(self):
+        jobs = {
+            "telegram": [
+                job(state=State.CANCELLED, updated_at=NOW - 3_600),
+                job(state=State.CANCELLED, updated_at=NOW - 3 * 86_400),
+            ]
+        }
+
+        morning = aggregate(jobs, NOW, MORNING_WINDOW_SECONDS)
+        weekly = aggregate(jobs, NOW, WEEKLY_WINDOW_SECONDS)
+
+        self.assertEqual(morning["totals"]["cancelled"], 1)
+        self.assertEqual(weekly["totals"]["cancelled"], 2)
+
+    def test_window_boundaries_are_inclusive(self):
+        jobs = {
+            "telegram": [
+                job(state=State.SENT, updated_at=NOW - MORNING_WINDOW_SECONDS),
+                job(state=State.FAILED, updated_at=NOW - MORNING_WINDOW_SECONDS - 1),
+                job(state=State.SENT, updated_at=NOW + 1),
+            ]
+        }
+
+        report = aggregate(jobs, NOW, MORNING_WINDOW_SECONDS)
+
+        self.assertEqual(report["totals"]["sent"], 1)
+        self.assertEqual(report["totals"]["failed"], 0)
+
+    def test_per_platform_and_account_counts_are_sorted_and_json_ready(self):
+        jobs = {
+            "youtube": [job("youtube-main", State.SENT, NOW - 60)],
+            "telegram": [
+                job("telegram-z", State.SENT, NOW - 60),
+                job("telegram-a", State.FAILED, NOW - 60),
+            ],
+        }
+
+        report = aggregate(jobs, NOW, MORNING_WINDOW_SECONDS)
+
+        self.assertEqual(list(report["platforms"]), ["telegram", "youtube"])
+        self.assertEqual(
+            list(report["platforms"]["telegram"]["accounts"]),
+            ["telegram-a", "telegram-z"],
+        )
+        self.assertEqual(json.loads(json.dumps(report)), report)
+
+    def test_empty_source_reports_zeroes(self):
+        report = aggregate({"telegram": []}, NOW, MORNING_WINDOW_SECONDS)
+
+        self.assertEqual(
+            report["totals"],
+            {"sent": 0, "failed": 0, "waiting": 0, "in_flight": 0, "cancelled": 0},
+        )
+        self.assertEqual(report["platforms"]["telegram"]["accounts"], {})
+
+    def test_invalid_input_is_rejected(self):
+        with self.assertRaises(TypeError):
+            aggregate([], NOW, 10)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            aggregate({}, NOW, 0)
+        with self.assertRaises(ValueError):
+            aggregate({"": []}, NOW, 10)
+        with self.assertRaises(TypeError):
+            aggregate({"telegram": ["not-a-job"]}, NOW, 10)  # type: ignore[list-item]
+        with self.assertRaises(TypeError):
+            aggregate({"telegram": []}, "now", 10)  # type: ignore[arg-type]
+
+
+class BuildReportTest(unittest.TestCase):
+    def test_report_has_version_kind_and_window(self):
+        report = build_report(ReportKind.MORNING, {"telegram": []}, NOW)
+
+        self.assertEqual(report["version"], REPORT_FORMAT_VERSION)
+        self.assertEqual(report["kind"], "morning")
+        self.assertEqual(report["window"]["seconds"], 24 * 3_600)
+        self.assertEqual(report["window"]["to"], NOW)
+        self.assertEqual(report["timezone"], "Asia/Saigon")
+        self.assertEqual(report["generated_at"], NOW)
+
+    def test_weekly_uses_seven_day_window(self):
+        report = build_report(ReportKind.WEEKLY, {}, NOW)
+        self.assertEqual(report["window"]["seconds"], 7 * 24 * 3_600)
+
+    def test_kind_must_be_report_kind(self):
+        with self.assertRaises(TypeError):
+            build_report("morning", {}, NOW)  # type: ignore[arg-type]
+
+    def test_invalid_timezone_is_rejected(self):
+        with self.assertRaises(ValueError):
+            build_report(ReportKind.MORNING, {}, NOW, timezone="Not/AZone")
+
+
+class FormatMessageTest(unittest.TestCase):
+    def test_morning_message_has_title_totals_and_platform_lines(self):
+        jobs = {
+            "telegram": [job(state=State.SENT, updated_at=NOW - 60)],
+            "youtube": [job("youtube-main", State.FAILED, NOW - 60)],
+        }
+        message = format_message(build_report(ReportKind.MORNING, jobs, NOW))
+
+        self.assertIn("Báo cáo sáng Ops (24 giờ)", message)
+        self.assertIn("Đã đăng: 1 · Lỗi: 1 · Chờ đăng: 0", message)
+        self.assertIn("Theo nền tảng:", message)
+        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
+        self.assertIn("- youtube: đăng 0, lỗi 1, chờ 0", message)
+        self.assertIn("(Asia/Saigon)", message)
+        self.assertNotIn("telegram-main", message)  # chi tiết tài khoản ở dict số liệu
+
+    def test_weekly_title_and_no_platform_message(self):
+        message = format_message(build_report(ReportKind.WEEKLY, {}, NOW))
+
+        self.assertIn("Báo cáo tuần Ops (7 ngày)", message)
+        self.assertIn("Chưa có nền tảng nào được cấu hình.", message)
+
+    def test_message_is_capped_to_telegram_limit(self):
+        platforms = {
+            f"platform-{index:03d}": [
+                job(f"account-{index:03d}", State.SENT, NOW - 60)
+            ]
+            for index in range(400)
+        }
+        message = format_message(build_report(ReportKind.WEEKLY, platforms, NOW))
+
+        self.assertLessEqual(len(message), MAX_MESSAGE_LENGTH)
+
+    def test_invalid_report_is_rejected(self):
+        with self.assertRaises(TypeError):
+            format_message([])  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            format_message({"version": 99, "kind": "morning"})
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_morning_slot_is_same_day_after_the_configured_time(self):
+        schedule = ReportSchedule(morning_time=dt.time(7, 30))
+
+        self.assertEqual(schedule.latest_slot(ReportKind.MORNING, at(2026, 11, 11, 23)), at(2026, 11, 11, 7, 30))
+        self.assertEqual(schedule.latest_slot(ReportKind.MORNING, at(2026, 11, 11, 7, 30)), at(2026, 11, 11, 7, 30))
+        self.assertEqual(schedule.latest_slot(ReportKind.MORNING, at(2026, 11, 11, 7, 29)), at(2026, 11, 10, 7, 30))
+
+    def test_weekly_slot_on_configured_weekday(self):
+        schedule = ReportSchedule(weekly_day=0, weekly_time=dt.time(18, 0))  # Thứ Hai
+
+        self.assertEqual(schedule.latest_slot(ReportKind.WEEKLY, at(2026, 11, 11, 9)), at(2026, 11, 9, 18))
+        self.assertEqual(schedule.latest_slot(ReportKind.WEEKLY, at(2026, 11, 9, 18)), at(2026, 11, 9, 18))
+        self.assertEqual(schedule.latest_slot(ReportKind.WEEKLY, at(2026, 11, 9, 17, 59)), at(2026, 11, 2, 18))
+
+    def test_unconfigured_kind_has_no_slot(self):
+        self.assertIsNone(
+            ReportSchedule(morning_time=dt.time(7, 30)).latest_slot(ReportKind.WEEKLY, NOW)
+        )
+        self.assertIsNone(ReportSchedule().latest_slot(ReportKind.MORNING, NOW))
+
+    def test_schedule_order_and_weekly_pairing(self):
+        schedule = ReportSchedule(
+            morning_time=dt.time(7, 30), weekly_day=0, weekly_time=dt.time(18, 0)
+        )
+        self.assertEqual(schedule.kinds(), (ReportKind.MORNING, ReportKind.WEEKLY))
+
+        with self.assertRaises(ValueError):
+            ReportSchedule(weekly_day=0)
+        with self.assertRaises(ValueError):
+            ReportSchedule(weekly_time=dt.time(18, 0))
+        with self.assertRaises(ValueError):
+            ReportSchedule(weekly_day=7, weekly_time=dt.time(18, 0))
+        with self.assertRaises(ValueError):
+            ReportSchedule(timezone="Not/AZone")
+
+    def test_parse_time_and_weekday(self):
+        self.assertEqual(parse_time_of_day("X", "7:05"), dt.time(7, 5))
+        self.assertEqual(parse_time_of_day("X", "07:05"), dt.time(7, 5))
+        for invalid in ("24:00", "7", "07:60", "07:5", "07:05:00"):
+            with self.subTest(value=invalid):
+                with self.assertRaises(ValueError):
+                    parse_time_of_day("X", invalid)
+        self.assertEqual(parse_weekday("MON"), 0)
+        self.assertEqual(parse_weekday("sun"), 6)
+        self.assertEqual(parse_weekday("6"), 6)
+        with self.assertRaises(ValueError):
+            parse_weekday("7")
+
+
+class SettingsFromEnvTest(unittest.TestCase):
+    def base_env(self, **overrides):
+        env = {
+            "REPORT_MORNING_TIME": "07:30",
+            "REPORT_TELEGRAM_CHAT_ID": "-1001234567890",
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_when_no_times_are_set(self):
+        self.assertIsNone(report_settings_from_env({}))
+        self.assertIsNone(
+            report_settings_from_env({"REPORT_TELEGRAM_CHAT_ID": "-100123"})
+        )
+
+    def test_morning_only_with_defaults(self):
+        settings = report_settings_from_env(self.base_env())
+
+        self.assertIsNotNone(settings)
+        self.assertEqual(settings.schedule.morning_time, dt.time(7, 30))
+        self.assertEqual(settings.schedule.kinds(), (ReportKind.MORNING,))
+        self.assertEqual(settings.chat_id, "-1001234567890")
+        self.assertIsNone(settings.message_thread_id)
+        self.assertEqual(settings.state_db, "/data/ops-reports.db")
+        self.assertEqual(settings.queues, {"ops": "/data/ops.db"})
+
+    def test_weekly_day_and_time_are_parsed(self):
+        settings = report_settings_from_env(
+            self.base_env(
+                REPORT_MORNING_TIME="",
+                REPORT_WEEKLY_DAY="mon",
+                REPORT_WEEKLY_TIME="18:00",
+            )
+        )
+
+        self.assertIsNotNone(settings)
+        self.assertEqual(settings.schedule.kinds(), (ReportKind.WEEKLY,))
+        self.assertEqual(settings.schedule.weekly_day, 0)
+        self.assertEqual(settings.schedule.weekly_time, dt.time(18, 0))
+
+    def test_thread_state_db_and_multiple_queues(self):
+        settings = report_settings_from_env(
+            self.base_env(
+                REPORT_TELEGRAM_THREAD_ID="42",
+                REPORT_STATE_DB="/tmp/state.db",
+                OPS_REPORT_QUEUES="telegram=/data/tg.db, youtube=/data/yt.db",
+            )
+        )
+
+        self.assertEqual(settings.message_thread_id, 42)
+        self.assertEqual(settings.state_db, "/tmp/state.db")
+        self.assertEqual(
+            settings.queues, {"telegram": "/data/tg.db", "youtube": "/data/yt.db"}
+        )
+
+    def test_chat_id_is_required_once_a_time_is_set(self):
+        with self.assertRaises(ValueError):
+            report_settings_from_env({"REPORT_MORNING_TIME": "07:30"})
+
+    def test_invalid_configuration_is_rejected(self):
+        for overrides in (
+            {"REPORT_MORNING_TIME": "25:00"},
+            {"REPORT_WEEKLY_DAY": "mon"},  # thiếu giờ
+            {"REPORT_TELEGRAM_THREAD_ID": "0"},
+            {"REPORT_TELEGRAM_THREAD_ID": "abc"},
+            {"OPS_REPORT_QUEUES": "no-separator"},
+            {"OPS_REPORT_QUEUES": "a=/x,a=/y"},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValueError):
+                    report_settings_from_env(self.base_env(**overrides))
+
+
+class StateStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(pathlib.Path(self.tmp.name) / "reports.db")
+
+    def test_marker_survives_restart(self):
+        store = ReportStateStore(self.path)
+        store.mark_sent("morning", 100.0, 101.0)
+        store.mark_sent("weekly", 200.0, 201.0)
+        store.close()
+
+        reopened = ReportStateStore(self.path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.last_slot("morning"), 100.0)
+        self.assertEqual(reopened.last_slot("weekly"), 200.0)
+        self.assertIsNone(reopened.last_slot("other"))
+
+    def test_mark_sent_updates_existing_kind(self):
+        store = ReportStateStore(self.path)
+        self.addCleanup(store.close)
+        store.mark_sent("morning", 100.0, 101.0)
+        store.mark_sent("morning", 200.0, 201.0)
+
+        self.assertEqual(store.last_slot("morning"), 200.0)
+
+    def test_empty_path_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ReportStateStore("")
+
+
+class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(pathlib.Path(self.tmp.name) / "reports.db")
+        self.messages = []
+        self.sent = self.messages.append
+
+    def settings(self, **schedule):
+        return ReportSettings(
+            schedule=ReportSchedule(**schedule),
+            chat_id="-100123",
+            message_thread_id=7,
+            state_db=self.path,
+            queues={"telegram": ":memory:"},
+        )
+
+    def runner(self, send=None, source=None, settings=None):
+        state = ReportStateStore(self.path)
+        runner = ReportRunner(
+            settings or self.settings(morning_time=dt.time(7, 30)),
+            state,
+            send=send or self.sent,
+            source=source or (lambda: {"telegram": [job(state=State.SENT, updated_at=NOW - 60)]}),
+        )
+        self.addCleanup(runner.close)
+        return runner
+
+    def test_morning_fires_exactly_once_at_the_configured_time(self):
+        runner = self.runner()
+
+        self.assertEqual(runner.tick(at(2026, 11, 11, 7, 29)), [])
+        self.assertEqual(self.messages, [])
+        self.assertEqual(runner.tick(at(2026, 11, 11, 7, 30)), [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 1)
+        self.assertEqual(runner.tick(at(2026, 11, 11, 7, 31)), [])
+        self.assertEqual(len(self.messages), 1)
+        self.assertEqual(runner.tick(at(2026, 11, 12, 7, 30)), [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 2)
+
+    def test_first_run_after_the_slot_sends_the_current_day_report_late(self):
+        runner = self.runner()
+
+        self.assertEqual(runner.tick(at(2026, 11, 11, 9, 15)), [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 1)
+
+    def test_first_run_does_not_send_previous_day_report(self):
+        runner = self.runner()
+
+        self.assertEqual(runner.tick(at(2026, 11, 11, 0, 30)), [])
+        self.assertEqual(self.messages, [])
+
+    def test_no_resend_after_restart(self):
+        self.runner().tick(at(2026, 11, 11, 7, 30))
+        self.assertEqual(len(self.messages), 1)
+
+        restarted = self.runner()
+        self.assertEqual(restarted.tick(at(2026, 11, 11, 8, 0)), [])
+        self.assertEqual(len(self.messages), 1)
+
+    def test_weekly_fires_once_on_configured_weekday(self):
+        runner = self.runner(
+            settings=self.settings(weekly_day=0, weekly_time=dt.time(18, 0))
+        )
+
+        self.assertEqual(runner.tick(at(2026, 11, 9, 17, 59)), [])
+        self.assertEqual(runner.tick(at(2026, 11, 9, 18, 0)), [ReportKind.WEEKLY])
+        self.assertEqual(runner.tick(at(2026, 11, 9, 18, 1)), [])
+        self.assertEqual(runner.tick(at(2026, 11, 16, 18, 0)), [ReportKind.WEEKLY])
+        self.assertEqual(len(self.messages), 2)
+
+    def test_send_failure_does_not_mark_and_is_retried(self):
+        failures = []
+
+        def flaky(text):
+            if not failures:
+                failures.append(True)
+                raise RuntimeError("network down")
+
+        runner = self.runner(send=flaky)
+
+        with self.assertLogs('reports', level="ERROR") as logs:
+            self.assertEqual(runner.tick(at(2026, 11, 11, 7, 30)), [])
+        self.assertNotIn("network down", str(logs.output))
+        self.assertEqual(runner.tick(at(2026, 11, 11, 7, 31)), [ReportKind.MORNING])
+        self.assertEqual(len(failures), 1)
+
+    def test_both_kinds_can_fire_in_the_same_tick(self):
+        runner = self.runner(
+            settings=self.settings(
+                morning_time=dt.time(7, 30), weekly_day=2, weekly_time=dt.time(7, 30)
+            )
+        )
+
+        sent = runner.tick(at(2026, 11, 11, 7, 30))
+
+        self.assertEqual(sent, [ReportKind.MORNING, ReportKind.WEEKLY])
+        self.assertEqual(len(self.messages), 2)
+
+    def test_source_is_only_called_when_a_report_is_due(self):
+        calls = []
+
+        def source():
+            calls.append(True)
+            return {"telegram": []}
+
+        runner = self.runner(source=source)
+        runner.tick(at(2026, 11, 11, 7, 0))
+        self.assertEqual(calls, [])
+        runner.tick(at(2026, 11, 11, 7, 30))
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,7 +60,7 @@ Tiến độ: 1/8
 |---|---|---|---|---|
 | T020 | Hermes lập kế hoạch tuần và phát hiện trend | inbox | T019 | #28 |
 | T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | inbox | T019 | #29 |
-| T022 | Báo cáo sáng (Ops) và báo cáo tuần | inbox | T019 | #30 |
+| T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
 | T023 | Analyst và vòng tự học | inbox | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |

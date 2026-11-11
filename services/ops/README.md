@@ -199,12 +199,139 @@ Hành vi:
   chỉ phần "đã báo" là không đổi.
 
 
+## Báo cáo sáng và báo cáo tuần (`reports.py`)
+
+Việc định kỳ của Dispatcher (mục 4.4 và 9 Phase 4 thiết kế): gửi báo cáo sáng (24 giờ)
+và báo cáo tuần (7 ngày) vào topic `#báo-cáo` bằng bot của Ops. Chạy bằng **code, không
+gọi LLM**, chỉ dùng thư viện chuẩn. Mô-đun không đọc tệp key, không giữ token, không gọi
+mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và nguồn số liệu
+(các hàng đợi `OpsQueue`). Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `REPORT_MORNING_TIME` | trống = tắt | Giờ gửi báo cáo sáng, dạng `HH:MM` 24 giờ |
+| `REPORT_WEEKLY_DAY` | trống = tắt | Thứ gửi báo cáo tuần: `mon`…`sun` hoặc `0`…`6` (0 = Thứ Hai) |
+| `REPORT_WEEKLY_TIME` | trống = tắt | Giờ gửi báo cáo tuần, `HH:MM`; phải đi cùng `REPORT_WEEKLY_DAY` |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ IANA dùng để tính lịch |
+| `REPORT_TELEGRAM_CHAT_ID` | — | Chat/group nhận báo cáo; bắt buộc khi bật |
+| `REPORT_TELEGRAM_THREAD_ID` | trống | ID topic `#báo-cáo` (group dạng forum); bỏ trống khi gửi chat thường |
+| `REPORT_STATE_DB` | `/data/ops-reports.db` | SQLite nhỏ trên volume `ops-data`, lưu mốc đã gửi |
+| `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops (dùng chung với đăng Channel); bắt buộc khi bật |
+
+Không đặt giờ nào thì báo cáo **tắt** và vòng lặp giữ nguyên hành vi cũ. Đặt giờ nhưng
+thiếu token/chat id, hoặc cấu hình sai, thì service ghi log (không có bí mật) và tắt báo
+cáo; phần đăng bài không bị ảnh hưởng. Token và nội dung tin nhắn không được ghi log.
+
+### Hành vi lịch
+
+- Mỗi loại chỉ gửi **một lần cho mỗi mốc** (07:30 hằng ngày; thứ + giờ hằng tuần), kể cả
+  khi vòng lặp kiểm tra mỗi 10 giây.
+- Mốc đã gửi lưu trong `REPORT_STATE_DB`; **khởi động lại không gửi lại**. Tiến trình chết
+  đúng giữa lúc gửi và lúc ghi mốc có thể gửi lặp một lần (at-least-once) — giống mọi
+  thông báo gửi qua mạng.
+- Lần chạy đầu tiên (chưa có mốc) chỉ gửi báo cáo của mốc **trong ngày hiện tại**; không
+  gửi bù báo cáo ngày hôm trước. Nếu service khởi động muộn trong ngày, báo cáo của ngày
+  đó vẫn được gửi bù một lần.
+- Gửi lỗi thì không ghi mốc và lượt sau thử lại. Chỉ mốc gần nhất được xét, không gửi dồn
+  nhiều ngày/tuần.
+- Đổi `REPORT_TIMEZONE` hoặc giờ hẹn làm mốc tính lại; có thể gửi thêm một lần trong ngày
+  đổi cấu hình.
+
+### Định dạng số liệu (version 1)
+
+`build_report(kind, jobs_by_platform, now)` trả dict JSON-able; **T023 (Analyst) đọc đúng
+định dạng này**. Chỉ thêm trường mới trong version 1, không đổi nghĩa trường cũ; đổi nghĩa
+thì tăng `version`.
+
+```json
+{
+  "version": 1,
+  "kind": "morning",
+  "generated_at": 1762810200.0,
+  "timezone": "Asia/Saigon",
+  "window": {"seconds": 86400, "from": 1762723800.0, "to": 1762810200.0},
+  "totals": {"sent": 2, "failed": 0, "waiting": 1, "in_flight": 0, "cancelled": 0},
+  "platforms": {
+    "telegram": {
+      "sent": 2,
+      "failed": 0,
+      "waiting": 1,
+      "in_flight": 0,
+      "cancelled": 0,
+      "accounts": {
+        "telegram-main": {
+          "sent": 2,
+          "failed": 0,
+          "waiting": 1,
+          "in_flight": 0,
+          "cancelled": 0
+        }
+      }
+    }
+  }
+}
+```
+
+- `kind`: `morning` (cửa sổ 86 400 giây) hoặc `weekly` (604 800 giây).
+- `window.from`/`window.to`: epoch giây; `from = to - seconds`.
+- `sent`, `failed`, `cancelled`: số job có **lần chuyển trạng thái gần nhất**
+  (`Job.updated_at`) trong cửa sổ. Đây là số theo sự kiện, không phải tổng lũy kế.
+- `waiting` (`queued`) và `in_flight` (`sending`): ảnh chụp hiện tại, không phụ thuộc cửa sổ.
+- `platforms` và `accounts` sắp xếp theo tên để kết quả ổn định; nền tảng có trong cấu hình
+  nhưng chưa có job vẫn xuất hiện với số 0.
+- Số liệu lấy từ hàng đợi Ops (đã đăng, lỗi, đang chờ) và **không** gọi API nền tảng, nên
+  không có số người xem/lượt xem; T023 muốn số nền tảng thì tự bổ sung nguồn.
+
+### Chạy test và dùng thử
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test của `reports.py` dùng đồng hồ giả, hàm gửi giả và SQLite tạm: tổng hợp đúng cho 24 giờ
+và 7 ngày (kể cả biên), lịch theo `Asia/Saigon`, mỗi mốc gửi đúng một lần, không gửi lại
+sau khởi động lại, thử lại khi gửi lỗi, tắt khi thiếu biến môi trường.
+
+```python
+import os
+import time
+
+from reports import ReportRunner, ReportStateStore, report_settings_from_env
+from telegram_channel import TelegramSender
+
+settings = report_settings_from_env(os.environ)      # None = tắt
+state = ReportStateStore(settings.state_db)
+sender = TelegramSender(os.environ["TELEGRAM_CHANNEL_BOT_TOKEN"], settings.chat_id,
+                        message_thread_id=settings.message_thread_id)
+runner = ReportRunner(
+    settings, state, send=sender.send,
+    source=lambda: {"telegram": queue.list_jobs()},
+)
+runner.tick(time.time())                             # gửi nếu đã đến mốc mới
+runner.close()
+```
+
+### Giới hạn
+
+- Một tiến trình Ops (giả định của Phase 3); chưa có khóa giữa nhiều tiến trình ghi mốc.
+- `updated_at` do hàng đợi ghi bằng đồng hồ thật lúc chuyển trạng thái, không theo `now`
+  truyền vào `publish_due`; cửa sổ báo cáo vì vậy sát thời điểm chạy thật.
+- Nguồn số liệu đọc toàn bộ bảng job mỗi lượt báo cáo; phù hợp quy mô Phase 3–4, chưa tối
+  ưu cho hàng chục nghìn job.
+- Tin nhắn chỉ có số tổng và theo nền tảng (chi tiết tài khoản ở dict số liệu); dòng chi
+  tiết bị cắt nếu vượt 4096 ký tự Telegram.
+- Múi giờ có DST có thể lệch một giờ quanh lúc đổi giờ; mặc định `Asia/Saigon` không có DST.
+
 ## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)
 
 Phần đăng bài của T016. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
 trường, không gọi mạng khi test. Bot token và chat_id do nơi gọi truyền vào (Phase 3 lấy
 từ `ops.env` ngoài repo, quyền 600). Token không xuất hiện trong `repr`, `str` hay thông
-điệp lỗi: mọi chỗ bị thay bằng `<bot-token>`.
+điệp lỗi: mọi chỗ bị thay bằng `<bot-token>`. `TelegramSender` dùng cùng quy ước để gửi
+một tin nhắn chữ tới chat/topic (`message_thread_id`) — đường gửi của báo cáo định kỳ.
 
 ### Chạy test
 
@@ -557,8 +684,10 @@ unhealthy khi heartbeat từ 45 giây trở lên. Deploy chỉ thành công khi 
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
 cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
 heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp
-nên chưa lên lịch cảnh báo hạn token. Trạng thái healthy chỉ chứng minh tiến trình
-đang chạy, không chứng minh khả năng đăng hoặc cảnh báo token.
+nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào vòng lặp nhưng chỉ
+gửi khi `settings.env` đặt giờ và `ops.env` có bot token + chat id; chưa xác minh với
+topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy chỉ chứng minh tiến trình
+đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo.
 
 ### Chạy thử và xác minh sau deploy
 

@@ -12,7 +12,11 @@ import urllib.error
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from ops_queue import OpsQueue, PermanentError, State, TransientError  # noqa: E402
-from telegram_channel import MAX_TEXT_LENGTH, TelegramChannel  # noqa: E402
+from telegram_channel import (  # noqa: E402
+    MAX_TEXT_LENGTH,
+    TelegramChannel,
+    TelegramSender,
+)
 
 TOKEN = "123456:fake-token-for-test"
 CHAT_ID = "@kenh_thu_nghiem"
@@ -203,6 +207,58 @@ class SecretHygieneTest(unittest.TestCase):
 
         self.assertNotIn(TOKEN, str(ctx.exception))
         self.assertIn("<bot-token>", str(ctx.exception))
+
+
+class SenderTest(unittest.TestCase):
+    def make_sender(self, transport, **kwargs):
+        return TelegramSender(TOKEN, CHAT_ID, transport=transport, **kwargs)
+
+    def test_sends_text_to_chat(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport)
+
+        message_id = sender.send("Báo cáo sáng Ops\nĐã đăng: 1")
+
+        self.assertEqual(message_id, "42")
+        call = transport.calls[0]
+        self.assertTrue(call["url"].endswith("/bot" + TOKEN + "/sendMessage"))
+        self.assertEqual(call["body"]["chat_id"], CHAT_ID)
+        self.assertEqual(call["body"]["text"], "Báo cáo sáng Ops\nĐã đăng: 1")
+        self.assertTrue(call["body"]["disable_web_page_preview"])
+        self.assertNotIn("message_thread_id", call["body"])
+
+    def test_sends_to_topic_when_thread_id_is_set(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport, message_thread_id=17)
+
+        sender.send("Báo cáo")
+
+        self.assertEqual(transport.calls[0]["body"]["message_thread_id"], 17)
+
+    def test_rejects_empty_text_and_text_over_the_limit(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport)
+
+        for text in ("", "   \n", "x" * (MAX_TEXT_LENGTH + 1)):
+            with self.subTest(length=len(text)):
+                with self.assertRaises(ValueError):
+                    sender.send(text)
+        self.assertEqual(transport.calls, [])
+
+    def test_repr_and_errors_do_not_contain_token(self):
+        transport = FakeTransport(error=urllib.error.URLError(TOKEN))
+        sender = self.make_sender(transport)
+
+        self.assertNotIn(TOKEN, repr(sender))
+        with self.assertRaises(TransientError) as ctx:
+            sender.send("Báo cáo")
+        self.assertNotIn(TOKEN, str(ctx.exception))
+
+    def test_invalid_thread_id_is_rejected(self):
+        for value in (0, -1, True, "17"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    TelegramSender(TOKEN, CHAT_ID, message_thread_id=value)
 
 
 class FindByKeyTest(unittest.TestCase):

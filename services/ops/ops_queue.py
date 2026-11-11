@@ -62,6 +62,8 @@ class Job:
     next_attempt_at: float
     run_at: float
     last_error: str | None
+    # Mốc chuyển trạng thái gần nhất; báo cáo định kỳ dùng để lọc theo cửa sổ thời gian.
+    updated_at: float = 0.0
 
 
 _SCHEMA = """
@@ -482,6 +484,7 @@ class OpsQueue:
             next_attempt_at=float(row["next_attempt_at"]),
             run_at=float(row["run_at"]),
             last_error=row["last_error"],
+            updated_at=float(row["updated_at"]),
         )
 
     @staticmethod

@@ -1,3 +1,5 @@
+import datetime as dt
+import json
 import logging
 import os
 import signal
@@ -8,9 +10,19 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ops_queue import OpsQueue, State
-from runner import run_loop
+from reports import ReportKind
+from runner import build_reports, run_loop
+
+TZ = ZoneInfo('Asia/Saigon')
+
+
+def at(year, month, day, hour, minute=0):
+    return dt.datetime(year, month, day, hour, minute, tzinfo=TZ).timestamp()
+
+NOW = 1_800_000_000.0
 
 
 class FakePlatform:
@@ -89,6 +101,103 @@ class LoopTests(unittest.TestCase):
         os.kill(proc.pid, signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=3), 0)
         proc.stderr.close()
+
+
+    def test_report_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 123.0,
+            report_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [123.0])
+
+    def test_report_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                report_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
+
+class FakeTransport:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, data, timeout):
+        self.calls.append({'url': url, 'body': json.loads(data.decode('utf-8'))})
+        return 200, b'{"ok": true, "result": {"message_id": 9}}'
+
+
+class BuildReportsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def env(self, **overrides):
+        env = {
+            'TELEGRAM_CHANNEL_BOT_TOKEN': '123456:fake-token',
+            'REPORT_MORNING_TIME': '07:30',
+            'REPORT_WEEKLY_DAY': 'mon',
+            'REPORT_WEEKLY_TIME': '18:00',
+            'REPORT_TELEGRAM_CHAT_ID': '-1001234567890',
+            'REPORT_TELEGRAM_THREAD_ID': '17',
+            'REPORT_STATE_DB': str(self.root / 'reports.db'),
+            'OPS_REPORT_QUEUES': f'telegram={self.root / "telegram.db"}',
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_without_schedule_or_token(self):
+        self.assertIsNone(build_reports({}))
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(
+                build_reports(self.env(TELEGRAM_CHANNEL_BOT_TOKEN=''))
+            )
+
+    def test_invalid_config_disables_reports_without_raising(self):
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(
+                build_reports(self.env(REPORT_MORNING_TIME='25:00'))
+            )
+
+    def test_reports_send_once_through_the_fake_transport(self):
+        transport = FakeTransport()
+        reports = build_reports(self.env(), transport=transport)
+        self.assertIsNotNone(reports)
+        self.addCleanup(reports.close)
+
+        self.assertEqual(reports.tick(at(2026, 11, 11, 7, 29)), [])
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(reports.tick(at(2026, 11, 11, 7, 30)), [ReportKind.MORNING])
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.calls[0]['body']['message_thread_id'], 17)
+        self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
+        self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
+        self.assertEqual(len(transport.calls), 1)
 
 
 if __name__ == '__main__':

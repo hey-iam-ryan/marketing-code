@@ -2,12 +2,22 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
+import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Protocol
+from typing import Callable, Iterable, Mapping, Protocol
 
 from ops_queue import OpsQueue, Platform
+from reports import (
+    ReportRunner,
+    ReportSettings,
+    ReportStateStore,
+    report_settings_from_env,
+)
+from telegram_channel import TelegramSender, Transport
 
 HEARTBEAT = Path('/tmp/ops-heartbeat')
 INTERVAL_SECONDS = 10
@@ -44,29 +54,123 @@ def run_loop(
     heartbeat: Path = HEARTBEAT,
     interval: float = INTERVAL_SECONDS,
     clock: Callable[[], float] = time.time,
+    report_tick: Callable[[float], object] | None = None,
 ) -> None:
-    """Mỗi hàng đợi chỉ gắn một nền tảng: publish_due chưa lọc theo tài khoản."""
+    """Mỗi hàng đợi chỉ gắn một nền tảng: publish_due chưa lọc theo tài khoản.
+
+    ``report_tick`` (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi báo
+    cáo không dừng vòng lặp đăng bài.
+    """
     bindings = tuple(bindings)
     while not stop.is_set():
         heartbeat.touch()
+        now = clock()
         for queue, platform, current_hash_of in bindings:
             if stop.is_set():
                 break
             try:
-                queue.publish_due(clock(), platform, current_hash_of)
+                queue.publish_due(now, platform, current_hash_of)
             except Exception:
                 # Ngoại lệ từ client có thể chứa token hoặc nội dung: không ghi chi tiết.
                 logging.error('Lượt xử lý nền tảng thất bại; sẽ thử lại')
+        if report_tick is not None and not stop.is_set():
+            try:
+                report_tick(now)
+            except Exception:
+                # Không ghi chi tiết: cấu hình/DB có thể chứa đường dẫn nội bộ.
+                logging.error('Lượt báo cáo định kỳ thất bại; sẽ thử lại')
         stop.wait(interval)
 
 
-def main(heartbeat: Path = HEARTBEAT) -> None:
+@dataclass
+class _Reports:
+    """Báo cáo định kỳ đã dựng: một hàm tick và hàm đóng tài nguyên."""
+
+    settings: ReportSettings
+    runner: ReportRunner
+    queues: dict[str, OpsQueue]
+
+    def tick(self, now: float) -> object:
+        return self.runner.tick(now)
+
+    def close(self) -> None:
+        self.runner.close()
+        for queue in self.queues.values():
+            queue.close()
+
+
+def build_reports(
+    env: Mapping[str, str],
+    *,
+    transport: Transport | None = None,
+    clock: Callable[[], float] = time.time,
+) -> _Reports | None:
+    """Dựng báo cáo định kỳ từ biến môi trường; ``None`` khi tắt hoặc thiếu key.
+
+    Chỉ đọc tên biến, không in giá trị. Báo cáo tắt khi không đặt giờ nào, hoặc khi
+    thiếu ``TELEGRAM_CHANNEL_BOT_TOKEN``. Cấu hình sai hoặc mở DB lỗi được ghi log
+    (không có bí mật) và trả ``None`` để vòng lặp vẫn chạy.
+    """
+    try:
+        settings = report_settings_from_env(env)
+    except ValueError as exc:
+        logging.error('Cấu hình báo cáo định kỳ không hợp lệ: %s', exc)
+        return None
+    if settings is None:
+        logging.info(
+            'Báo cáo định kỳ tắt: thiếu REPORT_MORNING_TIME/REPORT_WEEKLY_DAY/REPORT_WEEKLY_TIME'
+        )
+        return None
+
+    token = env.get('TELEGRAM_CHANNEL_BOT_TOKEN', '')
+    if not isinstance(token, str) or not token.strip():
+        logging.warning('Báo cáo định kỳ tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN')
+        return None
+
+    state: ReportStateStore | None = None
+    queues: dict[str, OpsQueue] = {}
+    try:
+        sender = TelegramSender(
+            token.strip(),
+            settings.chat_id,
+            message_thread_id=settings.message_thread_id,
+            transport=transport,
+        )
+        state = ReportStateStore(settings.state_db)
+        for name, path in settings.queues.items():
+            queues[name] = OpsQueue(path)
+        report_runner = ReportRunner(
+            settings,
+            state,
+            send=sender.send,
+            source=lambda: {name: queue.list_jobs() for name, queue in queues.items()},
+            clock=clock,
+        )
+    except (OSError, sqlite3.Error):
+        if state is not None:
+            state.close()
+        for queue in queues.values():
+            queue.close()
+        logging.error(
+            'Báo cáo định kỳ tắt: không mở được REPORT_STATE_DB hoặc OPS_REPORT_QUEUES'
+        )
+        return None
+
+    return _Reports(settings=settings, runner=report_runner, queues=queues)
+
+
+def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> None:
     stop = SignalStop()
     signal.signal(signal.SIGTERM, stop.request_stop)
     signal.signal(signal.SIGINT, stop.request_stop)
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    reports = build_reports(dict(os.environ) if env is None else env)
     logging.info('Ops bắt đầu; chưa cấu hình nền tảng')
-    run_loop((), stop, heartbeat)
+    try:
+        run_loop((), stop, heartbeat, report_tick=None if reports is None else reports.tick)
+    finally:
+        if reports is not None:
+            reports.close()
     logging.info('Ops đã dừng')
 
 
