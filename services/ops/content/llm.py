@@ -1,34 +1,61 @@
-"""Client chat OpenRouter dùng chung cho mọi vai trò LLM của gói ``content`` (T030, T032).
+"""Client chat dùng chung cho các vai trò LLM của gói ``content`` (T030, T032).
 
-Chỉ model có hậu tố ``:free`` được chấp nhận: ngân sách 0 USD, không có chuỗi dự phòng
-trả phí. Key và tên model chỉ đọc từ **tên biến môi trường**; key chỉ đi trong header
+Mặc định chỉ nhận model OpenRouter ``:free``; dây chuyền chữ có thể chọn OpenCode Go.
+Key và tên model chỉ đọc từ **tên biến môi trường**; key chỉ đi trong header
 ``Authorization``, không vào prompt, log, ``repr`` hay thông điệp lỗi.
 
-Lớp ``ChatClient`` giữ phần vận chuyển HTTP, kiểm tra model miễn phí, đếm request và
+Lớp ``ChatClient`` giữ phần vận chuyển HTTP, kiểm tra model theo provider, đếm request và
 phân loại lỗi hạn mức. ``content.scoring`` dùng lại lớp này cho vai trò ``cheap``;
 ``content.run_text`` dùng cho ``writer-vn`` và ``reviewer``.
 
 Phân loại lỗi hạn mức: HTTP 402/429, phản hồi báo hết quota/rate limit, hoặc chạm trần
 request của lượt chạy đều thành ``QuotaExhausted`` (``BudgetExceeded`` là con của nó).
-Nơi gọi dừng job, không gọi thêm và không rơi sang model trả phí.
+Nơi gọi dừng job, không gọi thêm và không dùng model dự phòng.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from content.http import (
-    DEFAULT_TIMEOUT_SECONDS,
     MAX_RESPONSE_BYTES,
+    USER_AGENT,
     Transport,
     default_transport,
 )
 
 ENV_API_KEY = "OPENROUTER_API_KEY"
+# Sinh kịch bản dài (hàng nghìn token) mất hơn mốc 20 giây dùng cho fetch nguồn.
+LLM_TIMEOUT_SECONDS = 180.0
+ENV_TEXT_PROVIDER = "TEXT_LLM_PROVIDER"
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
+PROVIDERS = {
+    "openrouter": {
+        "key_env": ENV_API_KEY,
+        "url": DEFAULT_API_URL,
+        "require_free": True,
+        "reasoning": True,
+        "session_header": None,
+        "models": None,
+    },
+    "opencode-go": {
+        "key_env": "OPENCODE_API_KEY",
+        "url": "https://opencode.ai/inference/go/openai/v1/chat/completions",
+        "require_free": False,
+        "reasoning": False,
+        # Cổng OpenCode Go từ chối request thiếu header phiên (400 MissingSessionID).
+        "session_header": "x-opencode-session",
+        "models": frozenset({
+            "deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3-flash", "glm-5.3",
+            "glm-5.2", "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code", "qwen3.8-max",
+            "qwen3.8-flash", "qwen3.7-plus",
+        }),
+    },
+}
 DEFAULT_MAX_REQUESTS = 2
 MAX_TEXT_REQUESTS_LIMIT = 10
 ENV_TEXT_MAX_REQUESTS = "TEXT_LLM_MAX_REQUESTS"
@@ -55,11 +82,11 @@ class LLMError(Exception):
 
 
 class ModelConfigError(LLMError):
-    """Thiếu key/tên model, model không miễn phí hoặc cấu hình vai trò sai."""
+    """Thiếu key/tên model, model không hợp lệ hoặc cấu hình vai trò sai."""
 
 
 class ModelError(LLMError):
-    """Lời gọi OpenRouter thất bại (mạng, HTTP, phản hồi không đọc được)."""
+    """Lời gọi model thất bại (mạng, HTTP, phản hồi không đọc được)."""
 
 
 class ModelOutputError(LLMError):
@@ -67,11 +94,11 @@ class ModelOutputError(LLMError):
 
 
 class QuotaExhausted(LLMError):
-    """Hết hạn mức free (HTTP 402/429, quota, hoặc trần request); phải dừng job."""
+    """Hết hạn mức (HTTP 402/429, quota, hoặc trần request); phải dừng job."""
 
 
 class BudgetExceeded(QuotaExhausted):
-    """Đã chạm trần số request của lượt chạy; giữ nguyên ngân sách 0 USD."""
+    """Đã chạm trần số request của lượt chạy."""
 
 
 def json_data_text(value: object) -> str:
@@ -155,7 +182,7 @@ def _max_requests_from_env(
 
 
 class ChatClient:
-    """Một vai trò chat completion: model ``:free``, trần request, key không rò rỉ."""
+    """Một vai trò chat completion: kiểm tra model, trần request, key không rò rỉ."""
 
     def __init__(
         self,
@@ -163,28 +190,42 @@ class ChatClient:
         *,
         api_key: str,
         model: str,
-        api_url: str = DEFAULT_API_URL,
+        api_url: str | None = None,
         max_requests: int = DEFAULT_MAX_REQUESTS,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout: float = LLM_TIMEOUT_SECONDS,
         role: str = "llm",
+        reasoning_effort: str | None = "low",
+        provider: str = "openrouter",
     ) -> None:
         if not callable(transport):
             raise ValueError("transport phải là hàm gọi được")
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            raise ModelConfigError(f"{ENV_TEXT_PROVIDER} phải là openrouter hoặc opencode-go")
+        config = PROVIDERS[provider]
         if not isinstance(api_key, str) or not api_key.strip():
-            raise ModelConfigError(f"thiếu {ENV_API_KEY}")
+            raise ModelConfigError(f"thiếu {config['key_env']}")
         if not isinstance(model, str) or not model.strip():
             raise ModelConfigError(f"thiếu tên model cho vai trò {role}")
         model = model.strip()
-        if not model.casefold().endswith(":free"):
+        if config["require_free"] and not model.casefold().endswith(":free"):
             raise ModelConfigError(
                 f"model của vai trò {role} phải là model miễn phí có hậu tố ':free' "
                 "(ngân sách 0 USD, không có dự phòng trả phí)"
             )
+        if config["models"] is not None and model not in config["models"]:
+            raise ModelConfigError(f"model của vai trò {role} không được OpenCode Go cho phép")
         self._max_requests = _validate_max_requests(max_requests, name="max_requests")
+        if api_url is None:
+            api_url = config["url"]
         if not isinstance(api_url, str) or not api_url.strip():
             raise ValueError("api_url không được rỗng")
         if timeout <= 0:
             raise ValueError("timeout phải > 0")
+        if reasoning_effort is not None and (
+            not isinstance(reasoning_effort, str)
+            or reasoning_effort not in ("low", "medium", "high")
+        ):
+            raise ModelConfigError("reasoning_effort phải là low, medium, high hoặc None")
 
         self._api_key = api_key.strip()
         self._model = model
@@ -192,6 +233,12 @@ class ChatClient:
         self._timeout = float(timeout)
         self._transport = transport
         self._role = role
+        self._provider = provider
+        self._provider_name = "OpenRouter" if provider == "openrouter" else "OpenCode Go"
+        self._send_reasoning = config["reasoning"]
+        self._session_header = config["session_header"]
+        self._session_id = str(uuid.uuid4()) if self._session_header else None
+        self._reasoning_effort = reasoning_effort
         self._requests = 0
 
     def __repr__(self) -> str:
@@ -247,25 +294,30 @@ class ChatClient:
         if not messages:
             raise ValueError("messages không được rỗng")
         if self._requests >= self._max_requests:
+            budget = "giữ ngân sách 0 USD" if self._provider == "openrouter" else "giữ trần request"
             raise BudgetExceeded(
                 f"vai trò {self._role} đã dùng hết {self._max_requests} request của lượt chạy; "
-                "dừng để giữ ngân sách 0 USD"
+                f"dừng để {budget}"
             )
         self._requests += 1
-        body = json.dumps(
-            {
-                "model": self._model,
-                "messages": [dict(message) for message in messages],
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
+        payload = {
+            "model": self._model,
+            "messages": [dict(message) for message in messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if self._send_reasoning and self._reasoning_effort is not None:
+            payload["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Cloudflare của OpenCode chặn User-Agent mặc định của urllib (lỗi 1010).
+            "User-Agent": USER_AGENT,
         }
+        if self._session_header:
+            headers[self._session_header] = self._session_id
         try:
             status, raw = self._transport(
                 "POST",
@@ -277,55 +329,69 @@ class ChatClient:
             )
         except Exception as exc:
             # Không kèm ngoại lệ gốc: transport có thể giữ header (chứa key) trong thông điệp.
-            raise ModelError(f"lỗi mạng khi gọi OpenRouter: {type(exc).__name__}") from None
+            raise ModelError(f"lỗi mạng khi gọi {self._provider_name}: {type(exc).__name__}") from None
+        quota = "model free" if self._provider == "openrouter" else "OpenCode Go"
+        stop = "không gọi tầng trả phí" if self._provider == "openrouter" else "không gọi dự phòng"
         if status in (402, 429):
             raise QuotaExhausted(
-                f"vai trò {self._role} gặp HTTP {status}: hết hạn mức model free; "
-                "dừng, không gọi tầng trả phí"
+                f"vai trò {self._role} gặp HTTP {status}: hết hạn mức {quota}; dừng, {stop}"
             )
         if status != 200:
             if _raw_quota_hint(raw):
                 raise QuotaExhausted(
-                    f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức model free; "
-                    "dừng, không gọi tầng trả phí"
+                    f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức {quota}; dừng, {stop}"
                 )
-            raise ModelError(f"OpenRouter trả HTTP {status}")
+            raise ModelError(f"{self._provider_name} trả HTTP {status}")
         if not isinstance(raw, (bytes, bytearray)):
-            raise ModelError("OpenRouter trả thân không phải bytes")
+            raise ModelError(f"{self._provider_name} trả thân không phải bytes")
         try:
             envelope = json.loads(bytes(raw).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ModelError("phản hồi OpenRouter không phải JSON hợp lệ") from None
+            raise ModelError(f"phản hồi {self._provider_name} không phải JSON hợp lệ") from None
         if not isinstance(envelope, dict):
-            raise ModelError("phản hồi OpenRouter không phải object JSON")
+            raise ModelError(f"phản hồi {self._provider_name} không phải object JSON")
         if envelope.get("error"):
             if _is_quota_error(envelope.get("error")):
                 raise QuotaExhausted(
-                    f"vai trò {self._role} báo hết hạn mức model free; "
-                    "dừng, không gọi tầng trả phí"
+                    f"vai trò {self._role} báo hết hạn mức {quota}; dừng, {stop}"
                 )
-            raise ModelError("OpenRouter báo lỗi cho request")
+            raise ModelError(f"{self._provider_name} báo lỗi cho request")
         try:
-            content = envelope["choices"][0]["message"]["content"]
+            choice = envelope["choices"][0]
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            raise ModelError("phản hồi OpenRouter thiếu choices[0].message.content") from None
+            raise ModelError(f"phản hồi {self._provider_name} thiếu choices[0].message.content") from None
+        if (
+            (not isinstance(content, str) or not content.strip())
+            and choice.get("finish_reason") == "length"
+        ):
+            usage = envelope.get("usage")
+            details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+            reasoning_tokens = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            count = (
+                f" (reasoning_tokens: {reasoning_tokens})"
+                if type(reasoning_tokens) is int and reasoning_tokens >= 0
+                else ""
+            )
+            raise ModelError(
+                f"model dùng hết max_tokens{count}; hãy tăng ngân sách hoặc đổi model"
+            )
         if not isinstance(content, str):
             raise ModelError("nội dung model không phải chuỗi")
         return content
 
 
 def model_vendor(model: str) -> str:
-    """Hãng của model: phần trước dấu ``/`` đầu tiên trong model id (bỏ hậu tố ``:free``).
-
-    Model id phải là slug của OpenRouter, ví dụ ``meta-llama/llama-3.3-70b-instruct:free``;
-    tiền tố ``openrouter/`` không phải tên hãng nên sẽ bị từ chối như một cấu hình sai.
-    """
+    """Hãng là phần trước ``/`` hoặc chuỗi chữ cái đầu của model OpenCode Go."""
     text = model.strip() if isinstance(model, str) else ""
     if text.casefold().endswith(":free"):
         text = text[: -len(":free")]
-    if "/" not in text:
-        return ""
-    return text.split("/", 1)[0].strip().casefold()
+        if "/" not in text:
+            return ""
+    if "/" in text:
+        return text.split("/", 1)[0].strip().casefold()
+    match = re.match(r"[a-zA-Z]+", text)
+    return match.group().casefold() if match else ""
 
 
 def ensure_distinct_vendors(writer_model: str, reviewer_model: str) -> None:
@@ -334,14 +400,14 @@ def ensure_distinct_vendors(writer_model: str, reviewer_model: str) -> None:
     reviewer_vendor = model_vendor(reviewer_model)
     if not writer_vendor or not reviewer_vendor:
         raise ModelConfigError(
-            "model phải có dạng <hãng>/<model>:free để xác định hãng; "
+            "không xác định được hãng từ model; "
             f"nhận writer-vn={writer_model!r}, reviewer={reviewer_model!r}"
         )
     if writer_vendor == reviewer_vendor:
         raise ModelConfigError(
             "writer-vn và reviewer phải khác hãng model: cả hai thuộc "
             f"'{writer_vendor}'. Đổi MODEL_WRITER_VN hoặc MODEL_REVIEWER "
-            "(phần trước dấu '/' phải khác nhau)"
+            "(hãng của hai model phải khác nhau)"
         )
 
 
@@ -357,14 +423,20 @@ def role_client_from_env(
         raise ValueError(f"vai trò không hỗ trợ: {role!r}")
     env = os.environ if environ is None else environ
     model_env = ROLE_MODEL_ENVS[role]
-    api_key = str(env.get(ENV_API_KEY) or "").strip()
+    provider = (
+        str(env.get(ENV_TEXT_PROVIDER, "openrouter")).strip()
+        if role in ("writer-vn", "reviewer") else "openrouter"
+    )
+    if provider not in PROVIDERS:
+        raise ModelConfigError(f"{ENV_TEXT_PROVIDER} phải là openrouter hoặc opencode-go")
+    key_env = PROVIDERS[provider]["key_env"]
+    api_key = str(env.get(key_env) or "").strip()
     model = str(env.get(model_env) or "").strip()
     if not api_key:
-        raise ModelConfigError(f"thiếu {ENV_API_KEY} (đặt trong ops.env ngoài repo, quyền 600)")
+        raise ModelConfigError(f"thiếu {key_env} (đặt trong ops.env ngoài repo, quyền 600)")
     if not model:
-        raise ModelConfigError(
-            f"thiếu {model_env} (model OpenRouter dạng <hãng>/<model>:free)"
-        )
+        hint = "model OpenRouter dạng <hãng>/<model>:free" if provider == "openrouter" else "model OpenCode Go"
+        raise ModelConfigError(f"thiếu {model_env} ({hint})")
     cap = (
         _max_requests_from_env(env, DEFAULT_ROLE_MAX_REQUESTS[role])
         if max_requests is None
@@ -376,6 +448,7 @@ def role_client_from_env(
         model=model,
         max_requests=cap,
         role=role,
+        provider=provider,
     )
 
 

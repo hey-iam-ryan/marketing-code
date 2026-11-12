@@ -144,6 +144,16 @@ class RunTextCliTest(unittest.TestCase):
         self.assertEqual(code, EXIT_CONFIG)
         self.assertIn("OPENROUTER_API_KEY", self.err.getvalue())
 
+    def test_cli_unknown_provider_is_config_error(self):
+        code = main(
+            ["--card", str(SAMPLE_BRIEF), "--out", str(self.root)],
+            environ={"TEXT_LLM_PROVIDER": "unknown"},
+            out=self.out,
+            err=self.err,
+        )
+        self.assertEqual(code, EXIT_CONFIG)
+        self.assertIn("TEXT_LLM_PROVIDER", self.err.getvalue())
+
     def test_cli_custom_bible_is_recorded(self):
         bible = pathlib.Path(self.tmp.name) / "bible.md"
         bible.write_text(

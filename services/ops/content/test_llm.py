@@ -10,6 +10,7 @@ from content.http import MAX_RESPONSE_BYTES  # noqa: E402
 from content.llm import (  # noqa: E402
     DEFAULT_ROLE_MAX_REQUESTS,
     ENV_API_KEY,
+    ENV_TEXT_PROVIDER,
     ENV_TEXT_MAX_REQUESTS,
     ROLE_MODEL_ENVS,
     BudgetExceeded,
@@ -50,6 +51,13 @@ class VendorTest(unittest.TestCase):
 
     def test_different_vendors_pass(self):
         ensure_distinct_vendors(WRITER, REVIEWER)
+
+    def test_opencode_models_use_initial_letters_for_vendor(self):
+        self.assertEqual(model_vendor("deepseek-v4.1-flash"), "deepseek")
+        self.assertEqual(model_vendor("qwen3.8-max"), "qwen")
+        ensure_distinct_vendors("deepseek-v4.1-flash", "glm-5.3-flash")
+        with self.assertRaises(ModelConfigError):
+            ensure_distinct_vendors("deepseek-v4.1-flash", "deepseek-v4-pro")
 
     def test_missing_vendor_is_refused(self):
         with self.assertRaises(ModelConfigError):
@@ -120,6 +128,61 @@ class KeyTest(unittest.TestCase):
         self.assertEqual(body["messages"][0]["content"], "hệ thống")
         self.assertEqual(body["messages"][1]["content"], "người dùng")
         self.assertTrue(body["model"].endswith(":free"))
+
+
+class ReasoningTest(unittest.TestCase):
+    def test_reasoning_effort_is_sent_or_omitted(self):
+        for effort in ("low", "medium", "high", None):
+            with self.subTest(effort=effort):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                kwargs = {} if effort == "low" else {"reasoning_effort": effort}
+                client = ChatClient(transport, api_key=API_KEY, model=WRITER, **kwargs)
+                self.assertEqual(client.complete("system", "user"), "ok")
+                body = json.loads(transport.calls[0]["body"])
+                if effort is None:
+                    self.assertNotIn("reasoning", body)
+                else:
+                    self.assertEqual(body["reasoning"], {"effort": effort, "exclude": True})
+
+    def test_invalid_effort_is_rejected(self):
+        for effort in ("none", "LOW", "", 1, []):
+            with self.subTest(effort=effort), self.assertRaises(ModelConfigError):
+                ChatClient(FakeTransport(), api_key=API_KEY, model=WRITER, reasoning_effort=effort)
+
+    def test_empty_length_response_reports_budget_without_reasoning_content(self):
+        for content in (None, "", "  "):
+            for details in (
+                {"reasoning_tokens": 4001}, {}, {"reasoning_tokens": "private reasoning"}
+            ):
+                with self.subTest(content=content, details=details):
+                    payload = {
+                        "choices": [{
+                            "message": {"content": content, "reasoning": "private reasoning"},
+                            "finish_reason": "length",
+                        }],
+                        "usage": {"completion_tokens_details": details},
+                    }
+                    transport = FakeTransport().add(API_URL, 200, payload)
+                    with self.assertRaises(ModelError) as ctx:
+                        make_client(transport).complete("system", "user")
+                    message = str(ctx.exception)
+                    self.assertIn("max_tokens", message)
+                    self.assertNotIn("private reasoning", message)
+                    if details.get("reasoning_tokens") == 4001:
+                        self.assertIn("4001", message)
+                    else:
+                        self.assertNotIn("reasoning_tokens", message)
+
+    def test_null_without_length_keeps_original_error(self):
+        payload = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        with self.assertRaisesRegex(ModelError, "nội dung model không phải chuỗi"):
+            make_client(transport).complete("system", "user")
+
+    def test_nonempty_length_response_is_returned(self):
+        payload = {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        self.assertEqual(make_client(transport).complete("system", "user"), "partial")
 
 
 class RoleConfigTest(unittest.TestCase):
@@ -200,6 +263,105 @@ class RoleConfigTest(unittest.TestCase):
         }
         with self.assertRaises(ModelConfigError):
             build_text_clients(FakeTransport(), environ=env)
+
+
+class OpenCodeGoTest(unittest.TestCase):
+    URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+
+    def setUp(self):
+        self.env = {
+            ENV_TEXT_PROVIDER: "opencode-go",
+            "OPENCODE_API_KEY": API_KEY,
+            ENV_API_KEY: "wrong-provider-key",
+            "MODEL_WRITER_VN": "deepseek-v4.1-flash",
+            "MODEL_REVIEWER": "glm-5.3-flash",
+        }
+
+    def test_text_clients_send_to_opencode_without_reasoning(self):
+        transport = FakeTransport().add(self.URL, 200, openrouter_envelope("ok"))
+        clients = build_text_clients(transport, environ=self.env)
+        for client in clients.values():
+            self.assertEqual(client.complete("system", "user"), "ok")
+        for call in transport.calls:
+            self.assertEqual(call["url"], self.URL)
+            self.assertEqual(call["headers"]["Authorization"], f"Bearer {API_KEY}")
+            self.assertTrue(call["headers"]["User-Agent"])
+            self.assertTrue(call["headers"]["x-opencode-session"])
+            self.assertNotIn("reasoning", json.loads(call["body"]))
+
+    def test_session_header_is_stable_per_client(self):
+        transport = FakeTransport().add(self.URL, 200, openrouter_envelope("ok"))
+        client = ChatClient(
+            transport, api_key=API_KEY, model="deepseek-v4.1-flash",
+            provider="opencode-go", max_requests=2,
+        )
+        client.complete("system", "user")
+        client.complete("system", "user")
+        sessions = {call["headers"]["x-opencode-session"] for call in transport.calls}
+        self.assertEqual(len(sessions), 1)
+        self.assertNotIn(API_KEY, sessions.pop())
+
+    def test_llm_calls_use_long_timeout(self):
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")
+        self.assertGreaterEqual(transport.calls[0]["timeout"], 120)
+
+    def test_openrouter_sends_user_agent_without_session_header(self):
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")
+        headers = transport.calls[0]["headers"]
+        self.assertTrue(headers["User-Agent"])
+        self.assertNotIn("x-opencode-session", headers)
+
+    def test_allowlist_accepts_only_named_models(self):
+        models = (
+            "deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3-flash", "glm-5.3",
+            "glm-5.2", "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code", "qwen3.8-max",
+            "qwen3.8-flash", "qwen3.7-plus",
+        )
+        for model in models:
+            with self.subTest(model=model):
+                client = ChatClient(FakeTransport(), api_key=API_KEY, model=model, provider="opencode-go")
+                self.assertEqual(client.model, model)
+        for model in ("deepseek-v4-pro:free", "unlisted-model", "openrouter/model:free"):
+            with self.subTest(model=model), self.assertRaises(ModelConfigError):
+                ChatClient(FakeTransport(), api_key=API_KEY, model=model, provider="opencode-go")
+
+    def test_provider_and_key_errors_are_safe(self):
+        for provider in ("invalid", ""):
+            with self.subTest(provider=provider), self.assertRaises(ModelConfigError) as ctx:
+                build_text_clients(FakeTransport(), environ={**self.env, ENV_TEXT_PROVIDER: provider})
+            self.assertIn(ENV_TEXT_PROVIDER, str(ctx.exception))
+        env = {**self.env, "OPENCODE_API_KEY": ""}
+        with self.assertRaises(ModelConfigError) as ctx:
+            build_text_clients(FakeTransport(), environ=env)
+        self.assertIn("OPENCODE_API_KEY", str(ctx.exception))
+        self.assertNotIn(API_KEY, str(ctx.exception))
+
+    def test_same_vendor_rejected_without_requests(self):
+        env = {**self.env, "MODEL_REVIEWER": "deepseek-v4-pro"}
+        transport = FakeTransport()
+        with self.assertRaises(ModelConfigError):
+            build_text_clients(transport, environ=env)
+        self.assertEqual(transport.calls, [])
+
+    def test_opencode_errors_do_not_expose_key_and_keep_quota_handling(self):
+        for status, error_type in ((401, ModelError), (429, QuotaExhausted)):
+            with self.subTest(status=status):
+                transport = FakeTransport().add(self.URL, status, b'{}')
+                client = role_client_from_env("writer-vn", transport, environ=self.env)
+                with self.assertRaises(error_type) as ctx:
+                    client.complete("system", "user")
+                self.assertIn("OpenCode Go", str(ctx.exception))
+                self.assertNotIn(API_KEY, str(ctx.exception))
+                self.assertEqual(client.requests_used, 1)
+
+    def test_other_roles_keep_openrouter(self):
+        env = {**self.env, "MODEL_CHEAP": WRITER}
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+        client = role_client_from_env("cheap", transport, environ=env)
+        self.assertEqual(client.complete("system", "user"), "ok")
+        self.assertEqual(transport.calls[0]["headers"]["Authorization"], "Bearer wrong-provider-key")
 
 
 if __name__ == "__main__":

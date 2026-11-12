@@ -40,8 +40,8 @@ from content.textutil import clean_text
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
-SCRIPT_OUTPUT_MAX_TOKENS = 4000
-REVIEW_OUTPUT_MAX_TOKENS = 1200
+SCRIPT_OUTPUT_MAX_TOKENS = 8000
+REVIEW_OUTPUT_MAX_TOKENS = 4000
 STATUS_OK = "ok"
 STATUS_NEEDS_DIRECTOR = "needs_director"
 
