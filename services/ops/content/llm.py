@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_RESPONSE_BYTES,
+    USER_AGENT,
     Transport,
     default_transport,
 )
@@ -36,6 +38,7 @@ PROVIDERS = {
         "url": DEFAULT_API_URL,
         "require_free": True,
         "reasoning": True,
+        "session_header": None,
         "models": None,
     },
     "opencode-go": {
@@ -43,6 +46,8 @@ PROVIDERS = {
         "url": "https://opencode.ai/inference/go/openai/v1/chat/completions",
         "require_free": False,
         "reasoning": False,
+        # Cổng OpenCode Go từ chối request thiếu header phiên (400 MissingSessionID).
+        "session_header": "x-opencode-session",
         "models": frozenset({
             "deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3-flash", "glm-5.3",
             "glm-5.2", "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code", "qwen3.8-max",
@@ -230,6 +235,8 @@ class ChatClient:
         self._provider = provider
         self._provider_name = "OpenRouter" if provider == "openrouter" else "OpenCode Go"
         self._send_reasoning = config["reasoning"]
+        self._session_header = config["session_header"]
+        self._session_id = str(uuid.uuid4()) if self._session_header else None
         self._reasoning_effort = reasoning_effort
         self._requests = 0
 
@@ -305,7 +312,11 @@ class ChatClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Cloudflare của OpenCode chặn User-Agent mặc định của urllib (lỗi 1010).
+            "User-Agent": USER_AGENT,
         }
+        if self._session_header:
+            headers[self._session_header] = self._session_id
         try:
             status, raw = self._transport(
                 "POST",

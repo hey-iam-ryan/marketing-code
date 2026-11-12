@@ -285,7 +285,28 @@ class OpenCodeGoTest(unittest.TestCase):
         for call in transport.calls:
             self.assertEqual(call["url"], self.URL)
             self.assertEqual(call["headers"]["Authorization"], f"Bearer {API_KEY}")
+            self.assertTrue(call["headers"]["User-Agent"])
+            self.assertTrue(call["headers"]["x-opencode-session"])
             self.assertNotIn("reasoning", json.loads(call["body"]))
+
+    def test_session_header_is_stable_per_client(self):
+        transport = FakeTransport().add(self.URL, 200, openrouter_envelope("ok"))
+        client = ChatClient(
+            transport, api_key=API_KEY, model="deepseek-v4.1-flash",
+            provider="opencode-go", max_requests=2,
+        )
+        client.complete("system", "user")
+        client.complete("system", "user")
+        sessions = {call["headers"]["x-opencode-session"] for call in transport.calls}
+        self.assertEqual(len(sessions), 1)
+        self.assertNotIn(API_KEY, sessions.pop())
+
+    def test_openrouter_sends_user_agent_without_session_header(self):
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")
+        headers = transport.calls[0]["headers"]
+        self.assertTrue(headers["User-Agent"])
+        self.assertNotIn("x-opencode-session", headers)
 
     def test_allowlist_accepts_only_named_models(self):
         models = (
