@@ -38,10 +38,11 @@ ROLE_MODEL_ENVS = {
     "writer-vn": "MODEL_WRITER_VN",
     "reviewer": "MODEL_REVIEWER",
     "cheap": "MODEL_CHEAP",
+    "motion": "MODEL_MOTION",
 }
 # Trần request mỗi vai trò cho dây chuyền chữ: writer cần 1 lần viết + 2 lần sửa lỗi +
 # 1 lần sửa theo Brand Guard; reviewer cần chấm lần đầu + chấm lại sau khi sửa.
-DEFAULT_ROLE_MAX_REQUESTS = {"writer-vn": 4, "reviewer": 4, "cheap": DEFAULT_MAX_REQUESTS}
+DEFAULT_ROLE_MAX_REQUESTS = {"writer-vn": 4, "reviewer": 4, "cheap": DEFAULT_MAX_REQUESTS, "motion": 3}
 
 _QUOTA_HINTS = re.compile(
     r"quota|rate[ -]?limit|free-models-per-day|insufficient[ _-]credit|exhaust",

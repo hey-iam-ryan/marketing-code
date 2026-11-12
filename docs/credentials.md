@@ -92,7 +92,8 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 
 T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không phải bí mật) từ
 `ops.env`; cả hai phải là model OpenRouter `:free` và khác hãng nhau. Tùy chọn
-`TEXT_LLM_MAX_REQUESTS` đặt trần request mỗi vai trò.
+`TEXT_LLM_MAX_REQUESTS` đặt trần request mỗi vai trò. T010 đọc thêm **tên**
+`MODEL_MOTION` (vai trò `motion`, model OpenRouter `:free` mạnh về code) từ cùng file.
 
 **Token khởi động** (chỉ chế độ `bitwarden`, access token của machine account) không nằm trong bảng trên vì nó là "chìa khóa để mở Bitwarden":
 

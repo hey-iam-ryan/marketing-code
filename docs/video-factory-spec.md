@@ -1,127 +1,195 @@
 # Spec Video Factory v1
 
-Tài liệu cho task T009 (Issue #17). Đầu vào của task xây dựng T010 (Issue #18). Cần người vận hành kỹ thuật
-và Giám đốc duyệt trước khi T010 bắt đầu.
+Tài liệu cho T009 (Issue #17), cập nhật theo quyết định 2026-11-10 (T010, Issue #18): **dựng trên
+server**, **HyperFrames thay Remotion**, **LLM vai trò `motion` thiết kế hiệu ứng mỗi video**.
+Đầu vào là kịch bản theo schema T011/T029 (`docs/scene-script.md`).
 
-Quy ước: **[TL]** là yêu cầu có trong `docs/design-phong-marketing-ai.md` (v0.9, số dòng tại thời điểm viết),
-**[ĐX]** là đề xuất của spec này, người duyệt có thể đổi. Kịch bản đầu vào theo schema của T011
-(`docs/scene-script.md`, nằm ở PR của T011).
+Quy ước: **[TL]** là yêu cầu có trong `docs/design-phong-marketing-ai.md` (v0.9, số dòng tại thời điểm
+viết), **[ĐX]** là đề xuất của spec này, người duyệt có thể đổi.
 
 ## 1. Phạm vi v1
 
-**Làm [TL `design:190`, `design:319`]:** Shorts gồm biểu đồ dựng bằng code, thẻ chữ, TTS, phụ đề. Cảnh stock
-cùng nội dung bên thứ ba khác (ảnh/clip tin tức) chiếm tối đa 50% thời lượng, mỗi `news_clip` tối đa 5 giây.
+**Làm [TL `design:190`, `design:319`]:** Shorts kể chuyện 1080×1920 gồm ảnh/clip tin tức có giấy phép,
+lớp đồ họa dựng bằng code (bản đồ, timeline, biểu đồ), thẻ chữ, TTS, phụ đề, hiệu ứng động do LLM thiết
+kế bằng HTML + CSS keyframes và HyperFrames dựng trong container không mạng. Nội dung bên thứ ba
+(`stock` + `news_image` + `news_clip`) tối đa 50% thời lượng, mỗi `news_clip` tối đa 5 giây.
 
-**Không làm ở v1 [TL `design:190-192`, `design:349`]:** quay màn hình bằng Playwright, nhiều kiểu biểu đồ và hiệu
-ứng (v2); video dài 16:9, thumbnail A/B, video AI (v3); đăng bài (việc của Publisher, Phase 3). Cảnh có
-`visual.type` là `screen_capture`, `ai_image` hoặc `ai_video` bị từ chối với thông báo "chưa hỗ trợ ở v1" **[ĐX]**.
+**Không làm ở v1 [TL `design:190-192`, `design:349`]:** quay màn hình bằng Playwright, video dài 16:9,
+thumbnail A/B, video AI (v3), đăng bài (việc của Publisher). Scene `screen_capture` chỉ được dựng bằng
+preset/asset tĩnh; `ai_image`/`ai_video` cần `synthetic_images: true` và nhãn AI theo T029.
 
 ## 2. Đầu vào
 
 | Đầu vào | Nội dung | Ghi chú |
 |---|---|---|
-| Kịch bản YAML | `video`, `scenes[]` theo `docs/scene-script.md` | Phải qua `python3 scripts/scene_script.py check` trước khi dựng; lỗi thì dừng **[ĐX]** |
-| Giọng đọc | `tts(text, voice) → file` | "Ổ cắm" chung để đổi nhà cung cấp **[TL `design:559`]**. Nhà cung cấp chọn sau POC ở T008 |
-| Tài nguyên | File stock (nếu có), kèm `asset.source` và `asset.license` trong kịch bản | Ghi nguồn và giấy phép **[TL `design:188`]** |
-| Bộ nhận diện | Màu, font hỗ trợ đủ dấu tiếng Việt, kiểu thẻ chữ | Lấy từ Channel Bible mục 8 **[TL `templates/channel-bible.md`]** |
+| Kịch bản YAML | `video`, `scenes[]` theo `docs/scene-script.md` | Phải qua `python3 scripts/scene_script.py check` trước khi TTS/dựng; lỗi thì dừng **[ĐX]** |
+| Giọng đọc | `tts(text, voice) → file WAV + duration` | Engine thật do T008 chọn (VieNeu-TTS v3 Turbo bản Apache 2.0); PR T010 chỉ có TTS giả + adapter stub **[TL `design:559`]** |
+| Tài nguyên | File local trong `/packages/<id>/assets/`, kèm `asset.source`/`asset.license` trong kịch bản | Ghi nguồn và giấy phép **[TL `design:188`]** |
+| Bộ đồ nghề | `services/video-factory/kit/`: khung HTML, CSS, animation keyframes, cảnh mẫu, preset | Không CDN, không thư viện ngoài **[ĐX]** |
+| Bộ nhận diện | Màu, font đủ dấu tiếng Việt, kiểu thẻ chữ | Từ Channel Bible mục 8 **[TL `templates/channel-bible.md`]** |
 
-## 3. Đầu ra
+## 3. Đầu ra và giao thức file
 
 Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages` của Ops và Video Factory;
-**không commit vào repo** **[TL `AGENTS.md`: không commit media sinh ra]**. Tên thư mục là
-`content_id` dạng `<channel>-<số>` (ví dụ `vn-0001`, `en-0001`) — cùng khóa với `ops_queue`:
+**không commit vào repo** **[TL `AGENTS.md`: không commit media sinh ra]**. `content_id` dạng
+`<channel>-<số>` (ví dụ `vn-0001`).
 
 ```text
 /packages/<content_id>/
-  script.yaml        # kịch bản đã duyệt (docs/scene-script.md)
-  video.mp4          # Shorts 9:16
-  captions.srt       # phụ đề
-  report.json        # thời lượng từng cảnh, tỷ lệ stock, danh sách tài nguyên + giấy phép, phiên bản công cụ
-  captions/<platform>.txt   # youtube, telegram, x (phase 05)
-  manifest.json      # hợp đồng gói: version 1, files + package_hash, state, ...
+  script.yaml        # kịch bản đã duyệt
+  assets/            # ảnh/clip có giấy phép, tên do bước tài nguyên đặt
+  composition.html   # Ops ghi: LLM motion viết, 1080x1920
+  render.request     # Ops ghi: yêu cầu dựng (version 1)
+  timing.json        # worker ghi: start/end từng cảnh/câu + drift
+  video.mp4          # worker ghi
+  captions.srt       # worker ghi: phụ đề mức câu
+  report.json        # worker ghi: số đo, giấy phép, sửa/preset, motion request/token
+  render.done        # worker ghi CUỐI CÙNG khi mọi file đã xong
+  render.failed      # worker ghi khi lỗi: reason, failing_scenes, errors
+  manifest.json      # hợp đồng gói (mục 3.2)
 ```
+
+### 3.1 Giao thức Ops ↔ Video Factory
+
+- Ops ghi nguyên tử `composition.html` rồi `render.request`; mỗi request là một video.
+- Worker lấy **một** request mỗi lần, chạy TTS theo câu, tính timeline, kiểm tra tĩnh, rồi gọi renderer.
+- Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
+  `render.done`. File dở dang không bao giờ được tính là xong.
+- Lỗi: `render.failed` gồm `reason` (`script_gate`, `static_check`, `tts_unavailable`, `render_error`,
+  `bad_request`...), `failing_scenes` và `errors`. Ops gửi LLM sửa **chỉ cảnh lỗi**, tối đa 2 lần; vẫn
+  lỗi thì cảnh đó dùng preset và request mới được ghi.
+- Container bị tắt giữa chừng để lại marker `.render.inprogress`; lần chạy sau phát hiện, xóa marker và
+  **dựng lại** yêu cầu, không dùng file dở.
+- Mọi đường dẫn phải nằm trong gói; symlink bị từ chối. Hết hạn mức LLM (`QuotaExhausted`) thì Ops dừng
+  trước khi ghi `composition.html`/`render.request`, nên không có file dở.
+
+`render.request` version 1:
+
+```json
+{
+  "version": 1,
+  "content_id": "vn-0001",
+  "composition": "composition.html",
+  "script": "script.yaml",
+  "voice": "vieneu-default",
+  "assets": ["assets/s2-news.jpg"],
+  "scene_durations": {"s1": 4.0},
+  "motion": {"role": "motion", "model": "<model>:free", "requests": 1,
+             "tokens": 1200, "tokens_estimated": true},
+  "repairs": 0,
+  "preset_scenes": []
+}
+```
+
+### 3.2 Manifest gói
 
 `manifest.json` do các bước trong dây chuyền ghi và Ops đọc (module `services/ops/package.py`):
 
 - `files`: mọi file của gói, mỗi file một digest `sha256:...`. `package_hash` là sha256 của danh sách
-  `files` đã sắp xếp, **không gồm** `state`; nhờ vậy Ops tính lại được từ file trên đĩa.
+  `files` đã sắp xếp, **không gồm** `state`; Ops tính lại được từ file trên đĩa.
 - `state`: `draft` → `script_approved` → `packaged` → `approved`. Ops gọi `approve` với `package_hash`;
   lúc gửi, `current_hash_of` kiểm tra hash lần hai và chặn job nếu file đã đổi sau khi duyệt.
-- **Ràng buộc:** `package_hash` chỉ phủ các file khai trong `files`. Publisher chỉ được đọc và đăng file đã khai trong manifest; file thêm vào thư mục gói mà không khai sẽ không bị hash phát hiện.
+- **Ràng buộc:** `package_hash` chỉ phủ các file khai trong `files`. Publisher chỉ được đọc và đăng file
+  đã khai trong manifest.
 - Gói đã đăng quá `PACKAGE_RETENTION_DAYS` ngày: xóa media, chỉ giữ `manifest.json` và `report.json`.
 
-**[ĐX]** Độ phân giải 1080×1920, 30 fps. `report.json` để Brand Guard và người duyệt đối chiếu, không dùng làm nguồn
-sự thật về nội dung.
+`report.json` phục vụ Brand Guard/người duyệt và package QA (T034), gồm tối thiểu:
+`ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
+`scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
+`subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
+`motion.requests/tokens`, tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`.
 
 ## 4. Cảnh và loại hình ảnh ở v1
 
 | `visual.type` | Cách dựng | Ghi chú |
 |---|---|---|
-| `chart_code` | Component Remotion dựng biểu đồ từ số liệu trong `claims` | Ưu tiên cao nhất **[TL `design:186`]** |
+| `chart_code` | HTML/CSS (hoặc SVG nội tuyến) trong kit, animation keyframes | Ưu tiên cao nhất **[TL `design:186`]** |
 | `text_card` | Thẻ chữ theo bộ nhận diện | Chữ chèn bằng template, không để AI vẽ chữ **[TL `design:187`]** |
-| `stock` | Phát file stock đã có sẵn, cắt theo `duration_s` | Cùng ảnh/clip tin tức, tối đa 50% tổng thời lượng; mỗi `news_clip` ≤ 5 giây **[TL `design:190`]** |
+| `news_image` | Ảnh tin tức có giấy phép, zoom/pan chậm + chữ bay | Cảnh bên thứ ba phải có narration |
+| `news_clip` | Clip trong khung, crop, tối đa 5 giây | Cùng ngưỡng 50% tổng thời lượng **[TL `design:190`]** |
+| `map_code`, `timeline_code` | Bản đồ/timeline dựng bằng CSS/HTML | Không cần `asset` |
+| `stock` | File stock đã có sẵn | Cùng ngưỡng nội dung bên thứ ba |
+| `screen_capture` | Preset/asset tĩnh; chưa có quay màn hình Playwright ở v1 | **[ĐX]** |
+| `ai_image`, `ai_video` | Chưa dựng ở T010; nếu dùng phải `synthetic_images: true` + nhãn AI | T029 |
 
-Thời lượng một cảnh là `duration_s` trong kịch bản; nếu lời đọc dài hơn thì kéo dài cảnh theo độ dài file âm thanh
-**[ĐX]** và ghi vào `report.json` để người duyệt thấy chỗ lệch.
+Thời lượng một cảnh là `duration_s` trong kịch bản; thời lượng thật là tổng các câu TTS. Lệch quá
+**0,2 giây** phải xử lý trước khi dựng (điều chỉnh kịch bản/ghép lại câu), và `report.json` ghi rõ
+drift **[ĐX]**.
 
-## 5. Các bước (theo dây chuyền ⑤–⑧ ở `design:182`)
+## 5. Các bước (⑤–⑧)
 
-1. **Kiểm tra kịch bản** bằng `scripts/scene_script.py` **[ĐX]**.
-2. **Giọng đọc (⑤):** gọi `tts` cho từng cảnh, lưu file tạm.
-3. **Hình từng cảnh (⑥):** dựng khung theo loại hình ảnh ở mục 4.
-4. **Dựng (⑦):** Remotion ghép cảnh, âm thanh, nền.
-5. **Phụ đề (⑧):** sinh `captions.srt` từ lời đọc và thời lượng âm thanh. Thumbnail không thuộc v1.
-6. **Báo cáo:** ghi `report.json`.
-
-Mỗi lần chỉ dựng một video, TTS và dựng chạy lần lượt, không song song, và đặt giới hạn RAM cho container
-**[TL `design:371`, `design:557`]**.
+1. **Cổng kịch bản:** `scripts/scene_script.py` (validate; clip > 5 giây hoặc nội dung bên thứ ba
+   vượt ngưỡng → dừng trước khi TTS/render) **[ĐX]**.
+2. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh, danh sách
+   asset local và toàn bộ kit dưới dạng dữ liệu JSON-escape; trả **một** `composition.html`.
+3. **Kiểm tra tĩnh (Ops + worker):** chặn `http(s)://`, `//host`, `fetch`, `XMLHttpRequest`,
+   `WebSocket`, `EventSource`, `sendBeacon`, `import()`, iframe/object/embed, script/font/stylesheet
+   ngoài kit, `@import`, `url()`/`src`/`href` ra ngoài kit/gói; tổng `data-duration` phải khớp TTS.
+   Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh đó kèm lỗi, tối đa 2 lần; sau đó preset.
+4. **Giọng đọc (⑤):** `tts` từng câu, lưu WAV tạm; độ dài file là thời gian câu.
+5. **Dựng (⑥–⑦):** worker gọi HyperFrames (`hyperframes render -c composition.html -o video.mp4`) trong
+   container `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
+6. **Phụ đề (⑧):** sinh `captions.srt` mức câu từ narration + thời lượng TTS; không nhận dạng giọng nói.
+7. **Báo cáo:** ghi `report.json` rồi `render.done`. Mỗi lần một video; TTS và dựng tuần tự, có timeout
+   và `mem_limit` **[TL `design:371`, `design:557`]**.
 
 ## 6. Cách chạy
 
-**[ĐX]** Dùng `services/video-factory/` (thư mục `services/` là chỗ thiết kế dành cho code, `design:446`):
+Mã ở `services/video-factory/` (Python + PyYAML + ffmpeg; HyperFrames/Node trong image). Phase 3 chạy
+**trên server trong container riêng**, không chạy trên máy người vận hành:
 
 ```sh
-cd services/video-factory
-<lệnh render> --script ../../templates/scene-script.example.yaml --out ../../out/vn-0001
+# image (build từ repo root; chưa nối vào infra/docker-compose.yml ở PR này)
+docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1.0 .
+
+# worker: một yêu cầu mỗi lần hoặc vòng lặp
+python3 services/video-factory/worker.py --packages /packages --tts vieneu
 ```
 
-Tên lệnh cụ thể do T010 chọn theo công cụ (npm script hay container) rồi ghi vào README của thư mục đó.
-Phase 2 chạy **thủ công trên máy người vận hành** theo thẻ của T010 **[TL `design:319`]**, chưa chạy trên server.
+Compose service (network_mode none, mem_limit, read-only, không cổng, không socket, không key) nằm
+trong `services/video-factory/README.md`, được nối ở PR hạ tầng sau. TTS thật (VieNeu) chưa tích hợp:
+worker dừng với lỗi rõ ràng cho tới T008.
 
 ## 7. Cách kiểm thử
 
-- **Kiểm thử tự động không cần model và mạng [ĐX]:** TTS thay bằng bản giả sinh âm thanh im lặng theo độ dài lời
-  đọc; dựng kịch bản mẫu `templates/scene-script.example.yaml` và kiểm tra: có `video.mp4`, `captions.srt`,
-  `report.json`, tỷ lệ stock đúng, số cảnh khớp.
-- **Chạy thử có TTS thật:** người vận hành chạy một video mẫu và nghe lại; ghi kết quả vào Issue #18.
-- CI chỉ chạy kiểm thử tự động khi đã có code trong `services/` **[TL `design:446`]**.
+- **Tự động, không model/mạng/ffmpeg:** TTS giả sinh WAV im lặng; renderer giả; kiểm tra checker chặn
+  từng mẫu mạng, HTML lỗi 3 lần → preset (video vẫn xong, `report.json` ghi rõ), restart giữa render →
+  dựng lại, drift ≤ 0,2 giây, cổng chặn clip > 5 giây, prompt injection trong narration không đổi cách
+  xử lý đầu ra. Chạy:
+  `python3 -m unittest discover -s services/video-factory -p 'test_*.py'` và
+  `python3 -m unittest discover -s services/ops -p 'test_*.py'`.
+- **Cách ly mạng:** kiểm tra thủ công bằng Docker (`VIDEO_FACTORY_DOCKER_TEST=1 ...`), xem README; trên
+  server thử một composition gọi mạng phải bị chặn.
+- **Chạy thử có TTS thật:** T008/T028 chạy một video mẫu trên server, nghe lại và ghi số đo vào Issue.
 
 ## 8. Ràng buộc
 
 - Không commit media sinh ra, không dữ liệu vận hành **[TL `AGENTS.md`]**.
-- Không bí mật trong code và log; không gửi key vào prompt **[TL `AGENTS.md`]**.
-- `narration`, `claims` có thể chứa chữ từ Internet: coi là dữ liệu, không thực thi **[TL `design:77`]**.
+- Không bí mật trong code/log; container Video Factory **không có key**. LLM `motion` chạy ở Ops.
+- `narration`, `claims` có thể chứa chữ từ Internet: coi là dữ liệu, không thực thi; prompt escape
+  `<`/`>` **[TL `design:77`]**.
 - Không đăng bài. Video Factory chỉ tạo file **[TL `design:76`]**.
 - Mọi tài nguyên ghi nguồn và giấy phép trong `report.json` **[TL `design:188`]**.
 
 ## 9. Tiêu chí nghiệm thu của T010 (từ Issue #18)
 
-- Một kịch bản mẫu ra video hoàn chỉnh có phụ đề.
-- Nội dung bên thứ ba (stock + ảnh/clip tin tức) không quá 50% thời lượng; mỗi `news_clip` không quá 5 giây.
-- Không commit media sinh ra.
-- Có test hoặc hướng dẫn chạy thử.
-- Không có bí mật trong code.
+- Một kịch bản mẫu ra video 1080×1920 hoàn chỉnh có hiệu ứng động và phụ đề, dựng trên server.
+- Nội dung bên thứ ba không quá 50% thời lượng; mỗi `news_clip` không quá 5 giây.
+- HTML gọi mạng/font/thư viện ngoài bị chặn trước khi dựng; container không có mạng.
+- HTML lỗi sau 2 lần sửa → cảnh dùng preset, video vẫn xong, `report.json` ghi rõ.
+- Hình và tiếng lệch ≤ 0,2 giây.
+- Restart giữa render → dựng lại, file dở không được tính là xong.
+- Không commit media sinh ra; test dùng TTS/LLM/renderer giả; không bí mật trong code.
 
 ## 10. Câu hỏi mở và phụ thuộc
 
 | # | Vấn đề | Chặn ai | Ai quyết |
 |---|---|---|---|
-| 1 | **Q8:** giấy phép Remotion áp dụng thế nào cho dự án này **[TL `design:395`: phải trả lời trước khi xây Video Factory]** | T010 | Giám đốc |
-| 2 | Chọn TTS (VieNeu, Kokoro hay tự thu) từ POC T008, quyết định nhà cung cấp phía sau `tts()` | T010 | Người vận hành |
-| 3 | Cách tính thời gian phụ đề: theo tỷ lệ độ dài câu hay dùng căn chỉnh theo từ | T010 | Người vận hành |
-| 4 | Remotion dựng bằng trình duyệt headless; chưa kiểm chứng chạy được trên máy sẽ dùng (kiến trúc ARM hay x86, RAM) | T010 | Người vận hành (liên quan Q11, `design:398`) |
-| 5 | Font hỗ trợ đủ dấu tiếng Việt và bộ nhận diện thật chưa có (Channel Bible chưa điền) | `text_card`, `chart_code` | Giám đốc |
-| 6 | Độ phân giải và fps ở mục 3 là đề xuất | T010 | Người duyệt spec |
-| 7 | **Đã chốt (T031):** video đã dựng nằm ngoài repo trong volume `content-data`, mount `/packages` ở Ops và Video Factory; mỗi gói một thư mục `/packages/<content_id>/` có `manifest.json` (mục 3). Hạn giữ gói đã đăng: `PACKAGE_RETENTION_DAYS` | Phase 2–3 | Người vận hành |
-
-Spec này chưa được người vận hành hoặc Giám đốc duyệt, và chưa có phần nào được dựng hay chạy thử.
+| 1 | ~~Q8: giấy phép Remotion~~ **Đã chốt: không dùng Remotion ở v1**; HyperFrames Apache 2.0 | — | Giám đốc (2026-11-10) |
+| 2 | TTS thật (VieNeu v3 Turbo bản Apache 2.0 hay phương án khác) | Video tiếng thật | T008 |
+| 3 | ~~Cách tính thời gian phụ đề~~ **Đã chốt: TTS theo câu + SRT mức câu**, dung sai 0,2 giây | — | T010 |
+| 4 | HyperFrames trên server: RAM, thời gian, số lần sửa thực tế | `mem_limit`/G1 | T028 |
+| 5 | Font đủ dấu tiếng Việt và bộ nhận diện thật | `text_card` | Giám đốc/Channel Bible |
+| 6 | Độ phân giải/fps: 1080×1920, 30 fps | — | Người duyệt spec (giữ nguyên) |
+| 7 | **Đã chốt (T031):** gói trong volume `content-data`, `/packages/<content_id>/`, manifest version 1; hạn giữ `PACKAGE_RETENTION_DAYS` | Phase 2–3 | Người vận hành |
+| 8 | Nối service `video-factory` vào compose, đo và chốt `mem_limit` | Deploy | PR hạ tầng sau/T028 |
