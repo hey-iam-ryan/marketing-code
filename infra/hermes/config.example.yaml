@@ -11,6 +11,11 @@ model:
   default: "${HERMES_INFERENCE_MODEL}"
   provider: openrouter
 
+# Để trống HERMES_FALLBACK_MODEL thì Hermes tắt dự phòng.
+fallback_model:
+  provider: openrouter
+  model: "${HERMES_FALLBACK_MODEL}"
+
 # Chỉ Telegram được bật; không gồm terminal, file, execute_code hay preset mặc định.
 # MCP tạo toolset mcp-github: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
 platform_toolsets:
