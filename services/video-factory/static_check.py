@@ -328,15 +328,15 @@ def _decode_css_escapes(text: str) -> str:
     return value
 
 
-def _decode_url(value: str) -> str:
-    """HTML-unescape + percent-decode lặp tới ổn định; trả chuỗi đã giải mã."""
+def _decode_url(value: str) -> tuple[str, bool]:
+    """HTML-unescape + percent-decode lặp tới ổn định; trả ``(chuỗi, ổn định)``."""
     text = html.unescape(str(value))
-    for _ in range(6):
+    for _ in range(8):
         decoded = urllib.parse.unquote(text)
         if decoded == text:
-            break
+            return text, True
         text = decoded
-    return text
+    return text, False
 
 
 def _has_unsafe_chars(value: str) -> bool:
@@ -353,8 +353,8 @@ def normalize_reference(raw: str, *, allow_relative_kit: bool = True) -> tuple[s
         return None, "EMPTY_REF"
     if _has_unsafe_chars(value):
         return None, "INVALID_REF"
-    decoded = _decode_url(value)
-    if _has_unsafe_chars(decoded):
+    decoded, stable = _decode_url(value)
+    if not stable or _has_unsafe_chars(decoded):
         return None, "INVALID_REF"
     if decoded.startswith("#"):
         return decoded, ""

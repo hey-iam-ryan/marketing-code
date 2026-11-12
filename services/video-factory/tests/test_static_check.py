@@ -231,6 +231,7 @@ class PathNormalisationTest(unittest.TestCase):
             ('<img src="../outside.png">', "EXTERNAL_REF"),
             ('<img src="%2e%2e/outside.png">', "EXTERNAL_REF"),
             ('<img src="%252e%252e/outside.png">', "EXTERNAL_REF"),
+            ('<img src="%252525252e%252525252e/outside.png">', "EXTERNAL_REF"),
             ('<img src="assets/%2e%2e/outside.png">', "EXTERNAL_REF"),
             ('<img src="assets\\..\\outside.png">', "INVALID_REF"),
         ]
