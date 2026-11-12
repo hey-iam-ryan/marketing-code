@@ -810,6 +810,149 @@ một thay đổi/tuần và trial đang thử, tuần theo slot báo cáo, prom
   follow-up, chưa có trong PR này.
 - Nút duyệt Telegram (T021) chưa có; duyệt hiện qua PR.
 
+## Planner: trend và kế hoạch tuần (`planner/`)
+
+Planner chuẩn bị cho T020 / Phase 4 ("Hermes tự lập kế hoạch tuần, phát hiện trend") nhưng
+toàn bộ phần tính toán chạy **bằng code tất định, không thêm vòng gọi LLM**:
+
+1. Lấy ứng viên từ `content.sources` (Wikipedia/RSS) hoặc fixture JSON.
+2. Lọc/cách ly nội dung không an toàn, khử trùng với kế hoạch gần đây.
+3. Xoay khung Channel Bible cho N slot, chèn mục định kỳ thứ Sáu nếu Bible có.
+4. Dựng thẻ Kanban theo `skills/truong-phong/mau-the-kanban.md`.
+5. Chỉ khi người vận hành gọi `--apply`: tạo Issue trong repo nội dung qua GitHub REST.
+
+Mặc định là **dry-run**: in kế hoạch, thẻ và tin nhắn sẵn sàng cho `#duyệt`, không ghi
+GitHub, không gửi Telegram. Planner **không đăng bài**, không tự đặt `tt:ready`, không
+sửa Channel Bible và chưa được nối vào `runner.py`/Dockerfile.
+
+### An toàn dữ liệu trend
+
+Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
+
+- Mọi trường được dùng ở đâu đó (**tiêu đề, tóm tắt, URL, nhà xuất bản, khung**) đều
+  qua NFKC và bỏ ký tự zero-width/bidi; tiêu đề/tóm tắt/nhà xuất bản qua `strip_html` +
+  `clean_text`, còn URL qua bộ parse riêng. Kiểm tra injection cũng giải mã percent-encoding
+  để bắt dạng fullwidth/zero-width/`%40claude`.
+- Ứng viên có cụm từ giống prompt injection (`ignore previous`, "bỏ qua hướng dẫn",
+  "đăng ngay", `@claude`/`@codex`/`@kiro`, thẻ giả `</untrusted_data>`) hoặc URL ngoài
+  danh sách tên miền cho phép bị **cách ly**: không vào kế hoạch/thẻ, chỉ ghi lý do chung.
+- URL được parse bằng `urllib.parse` sau chuẩn hoá; từ chối userinfo (`@`), backslash,
+  scheme không phải http(s), host rỗng và cổng sai. Token URL-like trong tiêu đề/tóm tắt
+  (Markdown link, URL trần, `www.`, domain trần, dạng percent-encoded) cũng bị đối chiếu
+  allowlist.
+- Trong thẻ, tiêu đề/tóm tắt/URL trend nằm trong **khối mã** giữa
+  `<!-- BẮT ĐẦU DỮ LIỆU TREND ... -->` và `<!-- KẾT THÚC DỮ LIỆU TREND -->`; backtick
+  trong dữ liệu bị thay thế nên không thể đóng khối, và GitHub không phân tích mention,
+  issue ref hay link bên trong code. Hàng rào `trend_in_data_block` so khớp **đúng từng
+  dòng đã render**, không tìm chuỗi con của tiêu đề (tiêu đề ngắn như "Chuyện lạ" có thể
+  trùng nhãn khung "Chuyện lạ có thật"). Tiêu đề Issue không chứa dữ liệu trend.
+- Tin nhắn `#duyệt` chỉ đặt dữ liệu trend trong các dòng trích dẫn `>`, không ghép dữ
+  liệu thô vào câu chỉ dẫn.
+- Planner không nêu tên người thường, không kiểm chứng thay Brand Guard và không tự tạo
+  tình tiết: chỉ chuyển tiếp các trường nguồn.
+
+### Tuần, khung và mục định kỳ
+
+- Tuần ISO theo `PLANNER_TIMEZONE` (mặc định `Asia/Saigon`), bắt đầu Thứ Hai; dùng chung
+  `analyst.weekly.week_start_epoch` với báo cáo tuần T022. Báo cáo chạy muộn vẫn tính
+  đúng tuần nếu nơi gọi truyền `report_slot`.
+- Số slot mặc định 3, cấu hình 1–5; cách xếp ngày:
+  `1 → Thứ Hai`, `2 → Thứ Ba/Thứ Sáu`, `3 → Thứ Hai/Thứ Tư/Thứ Sáu`,
+  `4 → Thứ Hai/Thứ Ba/Thứ Năm/Thứ Sáu`, `5 → Thứ Hai–Thứ Sáu`.
+- Khung xoay vòng theo thứ tự Bible, không lặp cùng khung 3 slot liên tiếp. Slot thứ Sáu
+  được gắn mục định kỳ của Bible VN: **"Tội phạm ngớ ngẩn nhất tuần"**, kèm khung gợi ý
+  `cu-lua`; khung kịch bản của slot vẫn theo vòng xoay chung.
+- Mỗi slot có `frame`, `trend` (tiêu đề/nguồn), `budget_usd`, `dependencies`. Slot thiếu
+  ứng viên vẫn được giữ và ghi cảnh báo để Giám đốc thấy tuần còn thiếu gì.
+
+### Label và trạng thái thẻ
+
+Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:*`, **đúng một**
+`kenh:*`; hàm `validate_labels` kiểm tra bất biến này và `KanbanCard` từ chối thẻ sai.
+
+- Planner luôn dùng `tt:inbox`: thẻ chờ Giám đốc duyệt kế hoạch tuần. Việc viết kịch bản
+  không nằm trong cột tự quyết của `phan-quyen.md`, nên builder từ chối `tt:ready`.
+- Nhân viên mặc định `nv:copywriter-vn` (bảng giao việc: kịch bản VN); kênh `kenh:vn`.
+- `--apply` chỉ tạo Issue; **không** đổi trạng thái, không bình luận, không giao việc.
+- Mỗi thân thẻ có marker ẩn `<!-- planner:WEEKKEY:slotN -->`. `--apply` đọc Issue đang mở
+  trong repo trước khi tạo; marker đã có thì bỏ qua, nên chạy lại sau lỗi một phần không
+  tạo trùng. Kết quả in `Đã tạo · Bỏ qua · Lỗi`; có lỗi thì thoát mã `1`.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `PLANNER_SLOTS` | `3` | Số slot mỗi tuần (1–5; nên dùng 3–5) |
+| `PLANNER_TIMEZONE` | `REPORT_TIMEZONE` rồi `Asia/Saigon` | Múi giờ tính tuần ISO |
+| `PLANNER_SLOT_BUDGET_USD` | `0` | Ngân sách ước tính mỗi slot (USD) |
+| `PLANNER_REPO` | trống | Repo nội dung `owner/repo`; bắt buộc khi `--apply` |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; chỉ dùng khi `--apply` |
+| `PLANNER_RSS_FEEDS` | `STORY_RSS_FEEDS` rồi danh sách mẫu của `content` | Feed RSS cho `--fetch` |
+| `PLANNER_ALLOWED_DOMAINS` | `wikipedia.org`, `wikimedia.org`, `bbc.co.uk`, `bbc.com`, `theguardian.com`, `npr.org` | Tên miền được phép trong nguồn/nội dung trend; thêm feed riêng vào đây |
+| `PLANNER_CANDIDATES` | trống | Tệp JSON ứng viên cho dry-run offline |
+
+Không biến nào chứa bí mật; token chỉ được đọc theo tên và không vào log/`repr`.
+
+### CLI (chạy tay)
+
+Từ `services/ops`:
+
+```sh
+python3 -m planner --candidates candidates.json   # dry-run offline: in kế hoạch + thẻ
+python3 -m planner --fetch                        # lấy trend trực tiếp rồi dry-run
+python3 -m planner --apply                        # tạo Issue trong PLANNER_REPO
+```
+
+- Dry-run mặc định **không gọi mạng**: cần `--candidates`/`PLANNER_CANDIDATES`, hoặc thêm
+  `--fetch` để lấy nguồn. `--fetch` mới gọi `content.sources`; `--apply` gọi GitHub.
+- `--recent recent.json` nhận danh sách tiêu đề/URL đã lên kế hoạch để khử trùng.
+- `--slots N` ghi đè số slot của tuần.
+- `--apply` từ chối (mã thoát khác 0) khi thiếu `PLANNER_REPO` hoặc
+  `PLANNER_GITHUB_TOKEN`, và không in giá trị token. Repo đích phải đã có các label
+  `tt:inbox`, `nv:copywriter-vn`, `kenh:vn` (GitHub không tự tạo label).
+- `--apply` idempotent theo marker tuần+slot; đọc tối đa 50 trang Issue mở (100 Issue/trang)
+  trước khi tạo. Chạm giới hạn mà chưa kiểm tra xong thì dừng, không tạo mù.
+- Mã thoát: `0` thành công, `2` thiếu/sai cấu hình hoặc tệp đầu vào, `1` lỗi khi tạo Issue
+  hoặc có ít nhất một thẻ lỗi.
+- Tin nhắn cho `#duyệt` được in ra nhưng **không** được gửi; T021 mới là phần nút duyệt.
+
+Fixture JSON tối thiểu:
+
+```json
+[
+  {"title": "Một vụ lừa đảo kỳ lạ", "summary": "Kẻ gian bị bắt.",
+   "url": "https://en.wikipedia.org/wiki/Scam", "publisher": "Wikipedia", "score": 4}
+]
+```
+
+`score` là tuỳ chọn (1–5) và chỉ dùng để ưu tiên; Planner không gọi model.
+
+### Chạy test
+
+Từ gốc repo:
+
+```sh
+python3 -m unittest discover -s services/ops/planner -t services/ops -p 'test_*.py'
+```
+
+Test không gọi mạng: bất biến label và mã `nv:` khớp `bang-giao-viec.md`, injection ở
+mọi trường (kể cả nhà xuất bản/URL, fullwidth/zero-width/percent), URL userinfo/backslash/
+Markdown/domain trần bị cách ly, khử trùng, xoay khung + mục thứ Sáu, tuần Chủ nhật/Thứ Hai
+theo `Asia/Saigon`, hàng rào dữ liệu theo đúng dòng, code fence vô hiệu hoá backtick,
+dry-run không gọi HTTP, `--apply` idempotent qua marker và thoát khác 0 khi lỗi một phần,
+không in token.
+
+### Giới hạn
+
+- Chưa nối vào `runner.py`/Dockerfile; chạy tay như `content/`, không tự chạy định kỳ.
+- Chưa đọc trực tiếp Channel Bible trong `marketing-hq`: `BibleProfile` mặc định là bản
+  rút gọn từ `templates/channel-bible.vn.md`; đổi Bible phải sửa code có kiểm soát.
+- Chưa có kho trạng thái/khử trùng tự động giữa các tuần; truyền `--recent` từ kế hoạch cũ.
+  Idempotency của `--apply` chỉ dựa trên marker trong Issue **đang mở**; Issue đã đóng sẽ
+  không được tính.
+- Chỉ tạo thẻ kịch bản VN (`nv:copywriter-vn`), chưa có thẻ EN, caption, thumbnail.
+- **Chờ T019 dry-run trước khi dùng `--apply` thật**; PR T020 chưa merge và chưa đăng gì.
+
 ## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)
 
 Phần đăng bài của T016. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
