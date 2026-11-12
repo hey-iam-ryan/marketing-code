@@ -301,6 +301,11 @@ class OpenCodeGoTest(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertNotIn(API_KEY, sessions.pop())
 
+    def test_llm_calls_use_long_timeout(self):
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")
+        self.assertGreaterEqual(transport.calls[0]["timeout"], 120)
+
     def test_openrouter_sends_user_agent_without_session_header(self):
         transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
         ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")

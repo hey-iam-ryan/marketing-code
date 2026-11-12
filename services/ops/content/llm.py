@@ -22,7 +22,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from content.http import (
-    DEFAULT_TIMEOUT_SECONDS,
     MAX_RESPONSE_BYTES,
     USER_AGENT,
     Transport,
@@ -30,6 +29,8 @@ from content.http import (
 )
 
 ENV_API_KEY = "OPENROUTER_API_KEY"
+# Sinh kịch bản dài (hàng nghìn token) mất hơn mốc 20 giây dùng cho fetch nguồn.
+LLM_TIMEOUT_SECONDS = 180.0
 ENV_TEXT_PROVIDER = "TEXT_LLM_PROVIDER"
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROVIDERS = {
@@ -191,7 +192,7 @@ class ChatClient:
         model: str,
         api_url: str | None = None,
         max_requests: int = DEFAULT_MAX_REQUESTS,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout: float = LLM_TIMEOUT_SECONDS,
         role: str = "llm",
         reasoning_effort: str | None = "low",
         provider: str = "openrouter",
