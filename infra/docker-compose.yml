@@ -73,6 +73,12 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
+      # Dispatcher (T033); mặc định tắt. Token GitHub dùng PLANNER_GITHUB_TOKEN trong ops.env.
+      DISPATCHER_ENABLED: ${DISPATCHER_ENABLED:-}
+      DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}
+      DISPATCHER_INTERVAL_SECONDS: ${DISPATCHER_INTERVAL_SECONDS:-90}
+      DISPATCHER_STATE_DB: ${DISPATCHER_STATE_DB:-/data/ops-dispatcher.db}
+      DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
     volumes:
       - ops-data:/data
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.

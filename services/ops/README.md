@@ -717,8 +717,101 @@ lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột
 - Callback chỉ được xử lý khi vòng lặp chạy (mỗi 10 giây); Telegram giữ update tối đa
   24 giờ nếu Ops tắt lâu hơn.
 - Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
-- Loại `script` (T033) chưa có đường xếp hàng riêng; bấm ✅ cho loại khác `package`
-  hiện trả lời lỗi và không tạo job.
+- Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
+  để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve`.
+
+## Dispatcher và hai nút duyệt (`dispatcher.py`)
+
+T033 (plan `261110-2204` phase 04): đọc thẻ `tt:ready` trên repo nội dung, chạy máy trạng
+thái job, gửi **duyệt kịch bản** và **duyệt gói** qua đúng cơ chế nút của T021. AI không
+nằm trong đường đăng: Dispatcher **không** gọi `OpsQueue.approve` hay publisher. Chỉ khi
+Giám đốc bấm ✅ yêu cầu duyệt **gói** thì T021 mới xếp job đăng.
+
+```text
+new → text_done → script_review ──✅──> rendering → rendered → packaged
+  → package_review ──✅──> queued
+  ❌ ở script_review/package_review → rejected (lý do ghi lên thẻ)
+```
+
+Mỗi bước **idempotent**: kết quả/id của bước được ghi vào SQLite trước khi chuyển trạng
+thái, yêu cầu duyệt được tra theo `(loại, content_id)`, nên khởi động lại ở bất kỳ trạng
+thái nào không lặp bước đã xong và không tạo job/bản ghi trùng. Lỗi một bước **không** đổi
+trạng thái: giữ bước hiện tại, ghi `last_error`, báo 🔴 bằng bình luận trên thẻ và thử lại
+lượt sau.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DISPATCHER_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
+| `DISPATCHER_GITHUB_REPO` | — | Repo nội dung `owner/repo` (`marketing-hq`); bắt buộc khi bật |
+| `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
+| `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
+| `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
+| `VIDEO_FACTORY_DIR` | suy ra `services/video-factory` | Nơi có `protocol.py` khi image tách riêng |
+
+Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
+duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
+(không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
+định tắt.
+
+### Thẻ nguồn
+
+Thẻ phải đang mở, có label `tt:ready`, và thân thẻ chứa **một khối mã** `yaml`/`yml`/
+`brief`/`json` theo `templates/brief.example.yaml` (tối thiểu `content_id`, `title`,
+`description`, `suggested_frame`). Dispatcher dùng lại `planner.github` để đọc thẻ, thay
+đúng một label `tt:*` (`tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`) và bình
+luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brief hợp lệ bị đánh
+`tt:bi-chan` kèm lý do, không tạo job.
+
+### Bảo đảm chính
+
+- **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
+  `script` do `TELEGRAM_OWNER_ID` duyệt; `package_review` chỉ chuyển `queued` khi yêu cầu
+  `package` được duyệt. Người lạ, chat/topic/tin nhắn khác bị T021 từ chối, Dispatcher chỉ
+  thấy trạng thái `pending`. ✅ kịch bản chuyển manifest `draft` → `script_approved` (để
+  bước caption/QA T034 chạy được) và kiểm digest `script.yaml` trước khi dựng.
+- **Không tự đăng**: Dispatcher không có đường gọi `OpsQueue.approve`/publisher. Job đăng
+  chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
+- **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
+  (`failed`) — dùng nguyên cơ chế T031/T021.
+- **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
+  không lặp. Yêu cầu duyệt cũ được tra lại theo `(loại, content_id)`.
+- **Lỗi**: giữ trạng thái, ghi `last_error`, báo 🔴 một lần cho mỗi thông điệp; lượt sau
+  thử lại. Vòng 10 giây của Ops không bị giữ lâu vì bước chạy trong thread nền.
+- **Thời gian**: tối đa một bước nặng mỗi nhịp 60–120 giây; duyệt và kiểm tra dựng chạy
+  trước bước nặng.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test mới dùng toàn bản giả, **không mạng, không model, không key**:
+`test_dispatcher.py::StateMachineTest::test_restart_in_every_state_does_not_repeat_finished_steps`
+(khởi động lại ở mọi trạng thái), `ApprovalsIntegrationTest::test_two_owner_approvals_only_path_to_queued`
+(người lạ và chỉ ✅ kịch bản không tạo job), `StateMachineTest::test_reject_script_skips_render_and_comments_reason`,
+`StateMachineTest::test_reject_package_skips_publish_and_comments_reason`,
+`ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`, và
+`StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Thêm test của T021
+cho loại `script` ở `test_approvals.py::ScriptApprovalTest`.
+
+### Giới hạn
+
+- Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình**; image Ops hiện chỉ
+  có `dispatcher.py` + `planner/` + `content/http.py`, nên bật Dispatcher trên server cần
+  bổ sung `content/`, `scripts/scene_script.py`/`brand_guard.py` và PyYAML (việc của T019
+  dry-run/phase 06). Thiếu thành phần thì bước báo 🔴 và thử lại, Ops không chết.
+- Bước dựng chỉ ghi `render.request`; `composition.html` do vai trò `motion` (T010) tạo
+  trước. Thiếu composition là lỗi bước, không tự dựng.
+- Nếu gói đổi **giữa lúc gửi yêu cầu duyệt gói và lúc Giám đốc bấm**, T021 trả lời yêu
+  cầu gửi lại; Dispatcher không tự gửi lại yêu cầu mới trong v1 (thẻ ở `tt:cho-duyet`).
+- Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
+- Chưa nối `content.motion`, chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ
+  tóm tắt manifest như T021).
 
 ## Analyst và vòng tự học (`analyst/`)
 
@@ -983,7 +1076,7 @@ Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:
 | `PLANNER_TIMEZONE` | `REPORT_TIMEZONE` rồi `Asia/Saigon` | Múi giờ tính tuần ISO |
 | `PLANNER_SLOT_BUDGET_USD` | `0` | Ngân sách ước tính mỗi slot (USD) |
 | `PLANNER_REPO` | trống | Repo nội dung `owner/repo`; bắt buộc khi `--apply` |
-| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; chỉ dùng khi `--apply` |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; dùng khi `--apply` và cho Dispatcher T033 đọc/ghi thẻ |
 | `PLANNER_RSS_FEEDS` | `STORY_RSS_FEEDS` rồi danh sách mẫu của `content` | Feed RSS cho `--fetch` |
 | `PLANNER_ALLOWED_DOMAINS` | `wikipedia.org`, `wikimedia.org`, `bbc.co.uk`, `bbc.com`, `theguardian.com`, `npr.org` | Tên miền được phép trong nguồn/nội dung trend; thêm feed riêng vào đây |
 | `PLANNER_CANDIDATES` | trống | Tệp JSON ứng viên cho dry-run offline |

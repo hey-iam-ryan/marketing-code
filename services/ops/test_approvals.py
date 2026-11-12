@@ -19,6 +19,7 @@ import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
     ACTION_REJECT,
+    KIND_SCRIPT,
     MAX_CALLBACK_BYTES,
     MAX_UPDATES_PER_TICK,
     ApprovalService,
@@ -640,6 +641,125 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(second_fake.answers, [])
         self.assertEqual(second_fake.bodies("getUpdates")[0]["offset"], 11)
         self.assertEqual(len(second_queue.list_jobs()), 2)
+
+
+class ScriptApprovalTest(unittest.TestCase):
+    """T033: loại ``script`` chỉ ghi quyết định, không bao giờ gọi OpsQueue.approve."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops.db"))
+        self.addCleanup(self.queue.close)
+        self.store = ApprovalStore(str(pathlib.Path(self.tmp.name) / "approvals.db"))
+        self.addCleanup(self.store.close)
+        self.fake = FakeTelegram()
+        self.settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues={"telegram-main": str(pathlib.Path(self.tmp.name) / "ops.db")},
+            state_db=str(pathlib.Path(self.tmp.name) / "approvals.db"),
+        )
+        self.service = ApprovalService(
+            self.settings,
+            self.store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            clock=lambda: NOW,
+        )
+
+    def press(self, request, *, action=ACTION_APPROVE, from_id=OWNER, update_id=1):
+        self.fake.updates.append(
+            callback_update(
+                update_id,
+                callback_data(action, request.kind, request.short_id),
+                from_id=from_id,
+                message_id=request.message_id,
+            )
+        )
+        return self.service.tick(NOW)
+
+    def test_post_script_request_needs_no_manifest_and_creates_no_job(self):
+        request = self.service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+        )
+
+        self.assertEqual(request.kind, "script")
+        self.assertIsNone(request.package_hash)
+        self.assertIsNone(request.targets)
+        self.assertEqual(self.queue.list_jobs(), [])
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertIn("Duyệt kịch bản", body["text"])
+        self.assertNotIn("Đăng lên", body["text"])
+        self.assertEqual(
+            body["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+            f"approve:script:{request.short_id}",
+        )
+
+    def test_owner_script_approval_records_decision_without_queueing(self):
+        request = self.service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+        )
+
+        outcomes = self.press(request)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("Chưa xếp hàng đăng", self.fake.answers[-1]["text"])
+
+    def test_stranger_script_press_does_not_approve(self):
+        request = self.service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+        )
+
+        with self.assertLogs(level=logging.WARNING):
+            outcomes = self.press(request, from_id=STRANGER)
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_reject_script_records_decision_without_jobs(self):
+        request = self.service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+        )
+
+        self.press(request, action=ACTION_REJECT)
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_latest_request_is_scoped_by_kind_and_content(self):
+        script = self.service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+        )
+
+        self.assertEqual(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID).short_id,
+            script.short_id,
+        )
+        self.assertIsNone(self.service.latest_request("package", CONTENT_ID))
+        self.assertIsNone(self.service.latest_request(KIND_SCRIPT, "vn-9999"))
+
+    def test_sent_only_skips_a_request_without_message_id(self):
+        self.store.create_request(
+            short_id="abcdefgh",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+        )
+
+        self.assertIsNone(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID, sent_only=True)
+        )
+        self.assertEqual(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID).short_id,
+            "abcdefgh",
+        )
 
 
 class ApprovalStoreMigrationTest(unittest.TestCase):

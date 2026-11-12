@@ -207,6 +207,41 @@ def _brief_from_card(
     )
 
 
+def parse_brief_text(
+    text: str,
+    *,
+    source: str = "thẻ brief",
+    content_id: str | None = None,
+    frame: str | None = None,
+) -> Brief:
+    """Chuẩn hóa nội dung JSON/YAML thành ``Brief``; lỗi nêu rõ trường sai.
+
+    Dùng chung cho ``load_brief`` và Dispatcher (T033) đọc khối brief trong thân Issue.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise BriefError(f"{source} rỗng")
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        problem = getattr(exc, "problem", None) or "YAML không hợp lệ"
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (dòng {mark.line + 1})" if mark is not None else ""
+        raise BriefError(f"{source} không phải YAML/JSON hợp lệ: {problem}{where}") from None
+    if not isinstance(data, Mapping):
+        raise BriefError(f"{source} phải là một object JSON/YAML")
+
+    identifier = content_id or data.get("content_id")
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise BriefError(f"thiếu 'content_id' trong {source} hoặc --content-id")
+    identifier = identifier.strip()
+    package.validate_content_id(identifier)
+
+    story = _story_payload(data)
+    if story is not None:
+        return _brief_from_story(data, story, content_id=identifier, frame=frame)
+    return _brief_from_card(data, content_id=identifier, frame=frame)
+
+
 def load_brief(
     path: str | Path,
     *,
@@ -219,26 +254,9 @@ def load_brief(
         text = card_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise BriefError(f"không đọc được thẻ brief {card_path}: {exc}") from None
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        problem = getattr(exc, "problem", None) or "YAML không hợp lệ"
-        mark = getattr(exc, "problem_mark", None)
-        where = f" (dòng {mark.line + 1})" if mark is not None else ""
-        raise BriefError(f"thẻ brief không phải YAML/JSON hợp lệ: {problem}{where}") from None
-    if not isinstance(data, Mapping):
-        raise BriefError("thẻ brief phải là một object JSON/YAML")
-
-    identifier = content_id or data.get("content_id")
-    if not isinstance(identifier, str) or not identifier.strip():
-        raise BriefError("thiếu 'content_id' trong thẻ hoặc --content-id")
-    identifier = identifier.strip()
-    package.validate_content_id(identifier)
-
-    story = _story_payload(data)
-    if story is not None:
-        return _brief_from_story(data, story, content_id=identifier, frame=frame)
-    return _brief_from_card(data, content_id=identifier, frame=frame)
+    return parse_brief_text(
+        text, source="thẻ brief", content_id=content_id, frame=frame
+    )
 
 
 def brief_json(brief: Brief) -> str:

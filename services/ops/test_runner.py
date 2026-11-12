@@ -13,10 +13,17 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+from dispatcher import InlineExecutor
 from ops_queue import OpsQueue, State
 from reports import ReportKind
 import runner as runner_module
-from runner import REPORT_SEND_TIMEOUT_SECONDS, build_approvals, build_reports, run_loop
+from runner import (
+    REPORT_SEND_TIMEOUT_SECONDS,
+    build_approvals,
+    build_dispatcher,
+    build_reports,
+    run_loop,
+)
 
 TZ = ZoneInfo('Asia/Saigon')
 
@@ -181,6 +188,44 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(queue.get('content', 'account').state, State.SENT)
         self.assertNotIn('sensitive value', str(logs.output))
 
+    def test_dispatcher_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 789.0,
+            dispatcher_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [789.0])
+
+    def test_dispatcher_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                dispatcher_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
 
 class FakeTransport:
     def __init__(self):
@@ -310,6 +355,60 @@ class BuildApprovalsTest(unittest.TestCase):
         self.addCleanup(approvals.close)
 
         self.assertEqual(len(approvals.queues), 2)
+
+
+class BuildDispatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def env(self, **overrides):
+        env = {
+            'DISPATCHER_ENABLED': '1',
+            'DISPATCHER_GITHUB_REPO': 'acme/marketing-hq',
+            'PLANNER_GITHUB_TOKEN': 'fake-token',
+            'DISPATCHER_STATE_DB': str(self.root / 'dispatcher.db'),
+            'PACKAGES_ROOT': str(self.root / 'packages'),
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_by_default(self):
+        with self.assertLogs(level=logging.INFO):
+            self.assertIsNone(build_dispatcher({}, approvals=None))
+
+    def test_missing_token_disables_without_raising(self):
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(
+                build_dispatcher(self.env(PLANNER_GITHUB_TOKEN=''), approvals=None)
+            )
+
+    def test_missing_approvals_disables_without_raising(self):
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_dispatcher(self.env(), approvals=None))
+
+    def test_invalid_config_disables_without_raising(self):
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(
+                build_dispatcher(
+                    self.env(DISPATCHER_GITHUB_REPO=''),
+                    approvals=mock.Mock(service=mock.Mock()),
+                )
+            )
+
+    def test_complete_config_builds_the_optional_tick(self):
+        approvals = mock.Mock(service=mock.Mock())
+        built = build_dispatcher(
+            self.env(),
+            approvals=approvals,
+            executor=InlineExecutor(),
+        )
+        self.assertIsNotNone(built)
+        self.addCleanup(built.close)
+        self.assertEqual(built.settings.repo, 'acme/marketing-hq')
+        self.assertEqual(built.settings.interval_seconds, 90)
+        self.assertTrue(Path(built.settings.state_db).is_file())
 
 
 class SharedStoreStartupTest(unittest.TestCase):
