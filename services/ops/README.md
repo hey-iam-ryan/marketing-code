@@ -623,6 +623,75 @@ runner.close()
   tiết bị cắt nếu vượt 4096 **đơn vị UTF-16** (giới hạn Telegram, emoji tính 2 đơn vị).
 - Múi giờ có DST có thể lệch một giờ quanh lúc đổi giờ; mặc định `Asia/Saigon` không có DST.
 
+## Nút ✅ Duyệt trên Telegram (`approvals.py`)
+
+Giám đốc duyệt gói nội dung bằng inline keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp
+hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. Bot dùng chung
+`TELEGRAM_CHANNEL_BOT_TOKEN` của Ops (`mkt-ops`), tách khỏi bot Hermes để không tranh
+`getUpdates`; gọi `getUpdates` trên chính bot đó là an toàn.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `APPROVAL_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật phần duyệt |
+| `APPROVAL_TELEGRAM_CHAT_ID` | — | **ID số** của chat/group chứa topic `#duyệt` (ví dụ `-1001234567890`); bắt buộc khi bật |
+| `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
+| `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, trạng thái, offset `getUpdates` |
+| `APPROVAL_QUEUE_DB` | `/data/ops.db` | Hàng đợi nhận job khi duyệt; phải trùng DB Publisher đọc khi đăng |
+
+`APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
+owner/token hoặc cấu hình sai thì service ghi **một dòng log** (không có bí mật) và tắt
+phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưởng. Thành viên trong
+`TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt được.
+
+### Hành vi
+
+- Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
+  `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
+  `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra
+  trong `APPROVAL_STATE_DB`. Loại `package` hiện tại; T033 thêm `script` mà không đổi
+  định dạng nút.
+- Mỗi callback đều được `answerCallbackQuery`: người lạ nhận câu từ chối, chủ nhận kết
+  quả. Log khi từ chối chỉ có **ID số** của người bấm; token không bao giờ được log.
+- ✅ từ `TELEGRAM_OWNER_ID` (và đúng chat đã cấu hình) đọc lại `manifest.json`, tính
+  `package_hash` **tại lúc bấm**, rồi gọi `OpsQueue.approve(content_id, account, hash,
+  now)` cho từng tài khoản trong `targets`. Hash đổi giữa lúc gửi nút và lúc bấm thì vẫn
+  ghi hash mới; hash đổi sau khi bấm thì `publish_due` chặn job (`failed`, không gọi
+  nền tảng).
+- ❌ chỉ ghi trạng thái `rejected`; không tạo job. Gói không đọc được, không có
+  `targets` hoặc callback không còn hiệu lực thì trả lời lỗi và không xếp hàng.
+- Bấm ✅ nhiều lần vẫn chỉ một job cho mỗi cặp `(content_id, account)` nhờ khóa chống
+  trùng của `OpsQueue.approve`.
+- Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
+  update cũ**. Tiến trình chết giữa xử lý và ghi offset có thể xử lý lại một callback,
+  nhưng `approve` idempotent nên không tạo job trùng.
+- `getUpdates` lỗi mạng thì bỏ qua lượt đó và giữ offset; mỗi lượt không chặn vòng lặp
+  quá timeout Bot API (mặc định 15 giây, dùng `timeout: 0`).
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm → đúng số job; bấm lại →
+vẫn một job; người lạ → 0 job + từ chối + log ID số; ❌ → 0 job; khởi động lại không xử
+lý lại update; gói đổi sau khi duyệt → `publish_due` chặn do lệch hash; gửi yêu cầu
+không tự tạo job.
+
+### Giới hạn
+
+- Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng đọc
+  `getUpdates`.
+- Callback chỉ được xử lý khi vòng lặp chạy (mỗi 10 giây); Telegram giữ update tối đa
+  24 giờ nếu Ops tắt lâu hơn.
+- Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
+- Loại `script` (T033) chưa có đường xếp hàng riêng; bấm ✅ cho loại khác `package`
+  hiện trả lời lỗi và không tạo job.
+
 ## Analyst và vòng tự học (`analyst/`)
 
 Analyst (T023, thiết kế mục 8 và mục 9 Phase 4) đọc số liệu YouTube đã đăng, xếp hạng

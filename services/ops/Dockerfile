@@ -8,6 +8,6 @@ RUN groupadd --system ops \
     && chown ops:content /packages \
     && chmod 2775 /packages
 WORKDIR /app
-COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py package.py reports.py ./
+COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py package.py reports.py approvals.py ./
 USER ops
 CMD ["python", "-u", "runner.py"]

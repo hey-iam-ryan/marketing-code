@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Protocol
 
 from ops_queue import OpsQueue, Platform
+from approvals import ApprovalService, ApprovalStore, approval_settings_from_env
 from package import ensure_shared_store
 from reports import (
     ReportRunner,
@@ -58,11 +59,12 @@ def run_loop(
     interval: float = INTERVAL_SECONDS,
     clock: Callable[[], float] = time.time,
     report_tick: Callable[[float], object] | None = None,
+    approval_tick: Callable[[float], object] | None = None,
 ) -> None:
     """Mỗi hàng đợi chỉ gắn một nền tảng: publish_due chưa lọc theo tài khoản.
 
-    ``report_tick`` (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi báo
-    cáo không dừng vòng lặp đăng bài.
+    ``report_tick`` và ``approval_tick`` (nếu có) chạy sau mỗi lượt đăng, cùng một mốc
+    ``clock``. Lỗi báo cáo/duyệt không dừng vòng lặp đăng bài.
     """
     bindings = tuple(bindings)
     while not stop.is_set():
@@ -82,6 +84,12 @@ def run_loop(
             except Exception:
                 # Không ghi chi tiết: cấu hình/DB có thể chứa đường dẫn nội bộ.
                 logging.error('Lượt báo cáo định kỳ thất bại; sẽ thử lại')
+        if approval_tick is not None and not stop.is_set():
+            try:
+                approval_tick(now)
+            except Exception:
+                # Không ghi chi tiết: cấu hình/DB có thể chứa đường dẫn nội bộ.
+                logging.error('Lượt duyệt Telegram thất bại; sẽ thử lại')
         stop.wait(interval)
 
 
@@ -163,6 +171,78 @@ def build_reports(
     return _Reports(settings=settings, runner=report_runner, queues=queues)
 
 
+@dataclass
+class _Approvals:
+    """Phần duyệt Telegram đã dựng: một hàm tick và hàm đóng tài nguyên."""
+
+    service: ApprovalService
+    queue: OpsQueue
+
+    def tick(self, now: float) -> object:
+        return self.service.tick(now)
+
+    def close(self) -> None:
+        self.service.close()
+        self.queue.close()
+
+
+def build_approvals(
+    env: Mapping[str, str],
+    *,
+    transport: Transport | None = None,
+    clock: Callable[[], float] = time.time,
+    packages_root: str | None = None,
+) -> _Approvals | None:
+    """Dựng phần duyệt Telegram từ biến môi trường; ``None`` khi tắt/thiếu cấu hình.
+
+    Chỉ đọc tên biến, không in giá trị. Tắt khi ``APPROVAL_ENABLED`` chưa bật, thiếu
+    ``TELEGRAM_CHANNEL_BOT_TOKEN`` hoặc cấu hình sai (fail closed); lỗi mở SQLite cũng
+    chỉ tắt phần duyệt và ghi một dòng log, vòng lặp Ops vẫn chạy.
+    """
+    try:
+        settings = approval_settings_from_env(env)
+    except ValueError as exc:
+        logging.error('Cấu hình duyệt Telegram không hợp lệ: %s', exc)
+        return None
+    if settings is None:
+        logging.info('Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật')
+        return None
+
+    token = env.get('TELEGRAM_CHANNEL_BOT_TOKEN', '')
+    if not isinstance(token, str) or not token.strip():
+        logging.warning('Duyệt Telegram tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN')
+        return None
+
+    configured_root = packages_root if packages_root is not None else env.get('PACKAGES_ROOT')
+    root = str(configured_root) if configured_root else None
+
+    queue: OpsQueue | None = None
+    store: ApprovalStore | None = None
+    try:
+        queue = OpsQueue(settings.queue_db)
+        store = ApprovalStore(settings.state_db)
+    except (OSError, sqlite3.Error):
+        if store is not None:
+            store.close()
+        if queue is not None:
+            queue.close()
+        logging.error(
+            'Duyệt Telegram tắt: không mở được APPROVAL_STATE_DB hoặc APPROVAL_QUEUE_DB'
+        )
+        return None
+
+    service = ApprovalService(
+        settings,
+        store,
+        queue,
+        bot_token=token.strip(),
+        transport=transport,
+        packages_root=root,
+        clock=clock,
+    )
+    return _Approvals(service=service, queue=queue)
+
+
 def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> None:
     stop = SignalStop()
     signal.signal(signal.SIGTERM, stop.request_stop)
@@ -171,10 +251,19 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     settings_env = dict(os.environ) if env is None else env
     ensure_shared_store(environ=settings_env)
     reports = build_reports(settings_env)
+    approvals = build_approvals(settings_env)
     logging.info('Ops bắt đầu; chưa cấu hình nền tảng')
     try:
-        run_loop((), stop, heartbeat, report_tick=None if reports is None else reports.tick)
+        run_loop(
+            (),
+            stop,
+            heartbeat,
+            report_tick=None if reports is None else reports.tick,
+            approval_tick=None if approvals is None else approvals.tick,
+        )
     finally:
+        if approvals is not None:
+            approvals.close()
         if reports is not None:
             reports.close()
     logging.info('Ops đã dừng')

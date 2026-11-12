@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from ops_queue import OpsQueue, State
 from reports import ReportKind
 import runner as runner_module
-from runner import REPORT_SEND_TIMEOUT_SECONDS, build_reports, run_loop
+from runner import REPORT_SEND_TIMEOUT_SECONDS, build_approvals, build_reports, run_loop
 
 TZ = ZoneInfo('Asia/Saigon')
 
@@ -143,6 +143,44 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(queue.get('content', 'account').state, State.SENT)
         self.assertNotIn('sensitive value', str(logs.output))
 
+    def test_approval_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 456.0,
+            approval_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [456.0])
+
+    def test_approval_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                approval_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
 
 class FakeTransport:
     def __init__(self):
@@ -215,6 +253,46 @@ class BuildReportsTest(unittest.TestCase):
         self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)
+
+
+class BuildApprovalsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def env(self, **overrides):
+        env = {
+            'APPROVAL_ENABLED': '1',
+            'APPROVAL_TELEGRAM_CHAT_ID': '-1001234567890',
+            'APPROVAL_TELEGRAM_THREAD_ID': '42',
+            'TELEGRAM_OWNER_ID': '111',
+            'TELEGRAM_CHANNEL_BOT_TOKEN': '123456:fake-token',
+            'APPROVAL_STATE_DB': str(self.root / 'approvals.db'),
+            'APPROVAL_QUEUE_DB': str(self.root / 'ops.db'),
+            'PACKAGES_ROOT': str(self.root / 'packages'),
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_by_default_and_without_token(self):
+        self.assertIsNone(build_approvals({}))
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_approvals(self.env(TELEGRAM_CHANNEL_BOT_TOKEN='')))
+
+    def test_invalid_config_disables_without_raising(self):
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(build_approvals(self.env(TELEGRAM_OWNER_ID='')))
+
+    def test_complete_config_polls_callbacks_through_fake_transport(self):
+        transport = FakeTransport()
+        approvals = build_approvals(self.env(), transport=transport, clock=lambda: 10.0)
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+
+        self.assertEqual(approvals.tick(10.0), [])
+        self.assertEqual(transport.calls[0]['url'].rsplit('/', 1)[-1], 'getUpdates')
+        self.assertEqual(transport.calls[0]['body']['timeout'], 0)
 
 
 class SharedStoreStartupTest(unittest.TestCase):
