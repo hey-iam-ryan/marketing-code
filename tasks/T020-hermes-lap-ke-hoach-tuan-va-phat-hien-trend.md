@@ -16,3 +16,10 @@ Hermes tự lập kế hoạch tuần, phát hiện trend và giao việc trên 
 - [ ] Không có bí mật trong code
 
 Nguồn: `docs/design-phong-marketing-ai.md` mục 9 (Phase 4).
+
+## Ghi chú chuẩn bị (2026-11-12)
+
+Code prep cho T020 đã có trong `services/ops/planner/`: phát hiện trend (cách ly prompt
+injection, khử trùng), kế hoạch tuần N slot theo Channel Bible, thẻ Kanban đúng label và
+CLI dry-run mặc định. `--apply` tạo Issue vẫn chờ **T019 dry-run** trước khi chạy thật;
+task giữ `status: inbox`.
