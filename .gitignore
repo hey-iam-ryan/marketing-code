@@ -25,3 +25,6 @@ renders/
 .idea/
 node_modules/
 __pycache__/
+
+# Chỉ dẫn agent riêng từng máy
+CLAUDE.local.md
