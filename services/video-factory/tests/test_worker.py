@@ -533,6 +533,22 @@ class PassiveSafetyTest(unittest.TestCase):
         self.assertEqual(failed["reason"], "script_gate")
         self.assertIn("BG-AI-DISCLOSURE", [item["code"] for item in failed["errors"]])
 
+    def test_empty_ai_label_is_gated_before_tts_and_renderer(self):
+        script = support.script_doc()
+        script["video"]["ai_disclosure"]["label"] = "   "
+        directory = support.make_package(self.root, script=script)
+        renderer = support.FakeRenderer()
+        tts = support.RecordingTTS(script, directory / "tts")
+        instance = worker_module.RenderWorker(
+            self.root, tts=tts, renderer=renderer, scene_script=load_scene_script()
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "script_gate")
+        self.assertEqual(tts.calls, [])
+        self.assertEqual(renderer.calls, [])
+
     def test_packages_root_is_resolved_to_an_absolute_path(self):
         root = worker_module.resolve_packages_root("packages")
         self.assertTrue(root.is_absolute())

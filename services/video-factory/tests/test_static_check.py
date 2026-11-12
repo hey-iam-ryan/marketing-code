@@ -59,6 +59,7 @@ class ForbiddenPatternTest(unittest.TestCase):
             ('<iframe src="assets/a.html"></iframe>', "FORBIDDEN_TAG"),
             ('<object data="assets/a.svg"></object>', "FORBIDDEN_TAG"),
             ('<embed src="assets/a.svg">', "FORBIDDEN_TAG"),
+            ('<frame src="assets/a.html">', "FORBIDDEN_TAG"),
         ]
         for body, code in cases:
             with self.subTest(body=body):
