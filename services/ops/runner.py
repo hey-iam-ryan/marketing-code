@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Protocol
 
 from ops_queue import OpsQueue, Platform
+from package import ensure_shared_store
 from reports import (
     ReportRunner,
     ReportSettings,
@@ -167,6 +168,7 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     signal.signal(signal.SIGTERM, stop.request_stop)
     signal.signal(signal.SIGINT, stop.request_stop)
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    ensure_shared_store()
     reports = build_reports(dict(os.environ) if env is None else env)
     logging.info('Ops bắt đầu; chưa cấu hình nền tảng')
     try:

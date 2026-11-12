@@ -38,10 +38,13 @@ RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}"
 # User phi root. HOME tách khỏi /opt/video-factory để compose có thể mount tmpfs
 # writable cho HOME khi rootfs read-only; Chrome/HyperFrames cache nằm ở
 # /opt/video-factory/browser-cache (bake trong image, chỉ đọc lúc runtime).
-RUN useradd --system --uid 10001 --create-home --home-dir /home/vf --shell /usr/sbin/nologin vf \
+RUN groupadd --gid 10010 content \
+    && useradd --system --uid 10001 --groups content --create-home --home-dir /home/vf --shell /usr/sbin/nologin vf \
     && mkdir -p /app /packages /opt/video-factory/kit /opt/video-factory/fonts \
         /opt/video-factory/browser-cache \
-    && chown -R vf:vf /app /packages /opt/video-factory /home/vf
+    && chown -R vf:vf /app /opt/video-factory /home/vf \
+    && chown vf:content /packages \
+    && chmod 2775 /packages
 
 WORKDIR /app
 COPY --chown=vf:vf services/video-factory/*.py /app/

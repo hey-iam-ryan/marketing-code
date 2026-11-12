@@ -86,7 +86,8 @@ services:
   # `docker compose up -d --build` của deploy.sh không build hay khởi động nó. Thử trên server:
   #   docker compose --profile video build video-factory
   #   docker compose --profile video run --rm video-factory python3 -u worker.py --once --tts fake
-  # Giới hạn dưới đây là giá trị khởi đầu, chốt lại theo số đo của T028.
+  # Giới hạn dưới đây là giá trị khởi đầu cho host 2 OCPU / 12 GB dùng chung; Docker từ chối
+  # cpus lớn hơn số CPU của host. Chốt lại theo số đo của T028.
   video-factory:
     profiles: ["video"]
     build:
@@ -95,17 +96,18 @@ services:
     # Không tự khởi động lại: worker thoát có chủ đích (ví dụ VieNeu chưa tích hợp) không được lặp vô hạn.
     restart: "no"
     network_mode: none
-    mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-8g}
-    cpus: ${VIDEO_FACTORY_CPUS:-8}
+    mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
+    cpus: ${VIDEO_FACTORY_CPUS:-2}
     # Chrome headless cần /dev/shm lớn hơn mặc định 64 MB của Docker.
     shm_size: ${VIDEO_FACTORY_SHM_SIZE:-2g}
     read_only: true
     tmpfs:
-      - /tmp:size=512m
+      - /tmp:size=1g
       - /home/vf:size=256m
     volumes:
-      # Cùng kho gói với Ops (T031). Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
-      - content-data:${PACKAGES_ROOT:-/packages}
+      # Cùng kho gói với Ops (T031), đường dẫn cố định trong container này; Ops giữ đường dẫn riêng.
+      # Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
+      - content-data:/packages
     # Không ports, không docker socket, không env key.
     security_opt:
       - no-new-privileges:true

@@ -10,10 +10,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 from ops_queue import OpsQueue, State
 from reports import ReportKind
+import runner as runner_module
 from runner import REPORT_SEND_TIMEOUT_SECONDS, build_reports, run_loop
 
 TZ = ZoneInfo('Asia/Saigon')
@@ -213,6 +215,17 @@ class BuildReportsTest(unittest.TestCase):
         self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)
+
+
+class SharedStoreStartupTest(unittest.TestCase):
+    def test_main_repairs_shared_store_once_before_starting_loop(self):
+        with mock.patch.object(runner_module, 'ensure_shared_store') as ensure, \
+                mock.patch.object(runner_module, 'build_reports', return_value=None), \
+                mock.patch.object(runner_module, 'run_loop') as loop:
+            runner_module.main(Path('heartbeat'), env={})
+
+        ensure.assert_called_once_with()
+        self.assertEqual(loop.call_count, 1)
 
 
 if __name__ == '__main__':

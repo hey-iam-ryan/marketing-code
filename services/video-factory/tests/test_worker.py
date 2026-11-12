@@ -554,5 +554,23 @@ class PassiveSafetyTest(unittest.TestCase):
         self.assertTrue(root.is_absolute())
 
 
+class MainTest(unittest.TestCase):
+    def test_main_sets_group_writable_umask(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(worker_module.os, "umask") as umask, \
+                    mock.patch.object(
+                        worker_module.scene_gate, "load_scene_script", return_value=object()
+                    ), \
+                    mock.patch.object(worker_module.RenderWorker, "run_forever", return_value=0):
+                self.assertEqual(
+                    worker_module.main(
+                        ["--packages", root, "--tts", "fake", "--fake-renderer", "--once"]
+                    ),
+                    0,
+                )
+
+        umask.assert_called_once_with(0o002)
+
+
 if __name__ == "__main__":
     unittest.main()

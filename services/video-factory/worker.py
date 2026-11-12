@@ -727,6 +727,8 @@ def build_tts(kind: str, workdir: str | os.PathLike[str]) -> TTSEngine:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # Kho gói dùng chung với Ops (nhóm content): file/thư mục mới phải ghi được bởi group.
+    os.umask(0o002)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--packages",

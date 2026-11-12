@@ -20,10 +20,13 @@ hoặc thoát khỏi thư mục gói).
 """
 from __future__ import annotations
 
+import grp
 import hashlib
 import json
+import logging
 import os
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -38,8 +41,13 @@ RETAINED_ON_RETENTION = (MANIFEST_NAME, REPORT_NAME)
 
 PACKAGES_ROOT_ENV = "PACKAGES_ROOT"
 RETENTION_DAYS_ENV = "PACKAGE_RETENTION_DAYS"
+PACKAGES_GID_ENV = "PACKAGES_GID"
 DEFAULT_PACKAGES_ROOT = Path("/packages")
 DEFAULT_RETENTION_DAYS = 14
+DEFAULT_PACKAGES_GID = 10010
+SHARED_UMASK = 0o002
+SHARED_DIR_MODE = 0o2775
+SHARED_FILE_MODE = 0o664
 SECONDS_PER_DAY = 86400.0
 
 # channel không có allow-list: thêm kênh mới chỉ cần dùng đúng dạng id, không sửa code.
@@ -93,6 +101,70 @@ def retention_days_from_env(environ: Mapping[str, str] | None = None) -> int:
     if days < 0:
         raise ValueError(f"{RETENTION_DAYS_ENV} phải là số nguyên >= 0, nhận {days}")
     return days
+
+
+def shared_gid_from_env(environ: Mapping[str, str] | None = None) -> int | None:
+    """GID nhóm dùng chung (``PACKAGES_GID``, mặc định 10010); ``None`` nếu không có nhóm.
+
+    Trên CI/macOS nhóm này thường không tồn tại: trả ``None`` để nơi gọi bỏ qua ``chgrp``
+    thay vì làm hỏng khởi động.
+    """
+    source = os.environ if environ is None else environ
+    raw = source.get(PACKAGES_GID_ENV)
+    text = "" if raw is None else str(raw).strip()
+    try:
+        gid = int(text) if text else DEFAULT_PACKAGES_GID
+    except ValueError:
+        return None
+    try:
+        grp.getgrgid(gid)
+    except KeyError:
+        return None
+    return gid
+
+
+def _share_directory(path: str | os.PathLike[str], st: os.stat_result, gid: int | None) -> None:
+    """Chỉ sửa mục do user hiện tại sở hữu: chgrp (nếu có nhóm) và bật g+w + setgid."""
+    if st.st_uid != os.geteuid():
+        return
+    if gid is not None and st.st_gid != gid:
+        os.chown(path, -1, gid, follow_symlinks=False)
+    mode = stat.S_IMODE(st.st_mode)
+    wanted = mode | stat.S_IWGRP | stat.S_ISGID
+    if wanted != mode:
+        os.chmod(path, wanted)
+
+
+def ensure_shared_store(root: str | os.PathLike[str] | None = None) -> None:
+    """Chuẩn bị kho gói để Ops và Video Factory cùng đọc/ghi (volume đã tồn tại).
+
+    Đặt ``umask 002`` cho tiến trình, rồi trên kho gói và các thư mục gói cấp 1 do user
+    hiện tại sở hữu: chgrp sang ``PACKAGES_GID`` (mặc định 10010, bỏ qua nếu nhóm không
+    tồn tại) và bật g+w + setgid để thư mục con/file mới thừa hưởng group. Không đi theo
+    symlink, không đệ quy ra ngoài ``root``; lỗi quyền chỉ ghi một dòng log và bỏ qua để
+    không chặn khởi động Ops.
+    """
+    os.umask(SHARED_UMASK)
+    base = packages_root(root)
+    gid = shared_gid_from_env()
+    try:
+        root_stat = os.lstat(base)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền %s (%s)', base, exc)
+        return
+    try:
+        if not stat.S_ISDIR(root_stat.st_mode):
+            return
+        _share_directory(base, root_stat, gid)
+        with os.scandir(base) as entries:
+            for entry in entries:
+                entry_stat = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(entry_stat.st_mode):
+                    _share_directory(entry.path, entry_stat, gid)
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền %s (%s)', base, exc)
 
 
 def validate_content_id(content_id: str) -> str:
@@ -347,6 +419,12 @@ def write_manifest(
 
     directory = _package_dir(root, content_id)
     directory.mkdir(parents=True, exist_ok=True)
+    try:
+        # Thư mục gói dùng chung với Video Factory: group ghi + setgid cho mục mới.
+        directory.chmod(SHARED_DIR_MODE)
+    except OSError:
+        # Thư mục đã tồn tại và không do user hiện tại sở hữu: để nguyên quyền.
+        pass
     payload = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=directory)
     tmp = Path(tmp_name)
@@ -354,7 +432,7 @@ def write_manifest(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         # Gói dùng chung giữa Ops và Video Factory (khác user): manifest không phải bí mật.
-        tmp.chmod(0o644)
+        tmp.chmod(SHARED_FILE_MODE)
         os.replace(tmp, directory / MANIFEST_NAME)
     except BaseException:
         tmp.unlink(missing_ok=True)

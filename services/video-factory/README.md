@@ -108,10 +108,15 @@ docker compose --profile video build video-factory
 docker compose --profile video run --rm video-factory python3 -u worker.py --once --tts fake
 ```
 
-Cấu hình: `network_mode: none`, rootfs chỉ đọc, `/tmp` và `HOME` là tmpfs, không cổng, không Docker
-socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn). Giới hạn khởi
-đầu qua biến môi trường: `VIDEO_FACTORY_MEM_LIMIT` (8g), `VIDEO_FACTORY_CPUS` (8),
-`VIDEO_FACTORY_SHM_SIZE` (2g, Chrome cần hơn 64 MB mặc định). Chốt lại theo số đo T028.
+Cấu hình: `network_mode: none`, rootfs chỉ đọc, `/tmp` (tmpfs 1g) và `HOME` là tmpfs, không cổng,
+không Docker socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn).
+Giới hạn khởi đầu qua biến môi trường: `VIDEO_FACTORY_MEM_LIMIT` (4g), `VIDEO_FACTORY_CPUS` (2,
+không được vượt số CPU của host), `VIDEO_FACTORY_SHM_SIZE` (2g, Chrome cần hơn 64 MB mặc định);
+chốt lại theo số đo T028. Volume `content-data` mount cố định tại `/packages` trong container này
+(Ops giữ đường dẫn riêng của nó). Cả Ops và Video Factory dùng nhóm chung `content` (GID 10010):
+`/packages` trong image thuộc nhóm đó với mode 2775 (setgid), nên thư mục gói mới thừa hưởng group
+và ghi được từ cả hai user; volume đã tồn tại trên server được Ops sửa quyền lúc khởi động
+(`ensure_shared_store`, GID lấy từ `PACKAGES_GID`).
 Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
 Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong image.
 

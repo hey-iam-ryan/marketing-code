@@ -4,10 +4,13 @@ Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 """
 import hashlib
 import json
+import os
 import pathlib
+import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -511,6 +514,82 @@ class RetentionTest(PackageTest):
             package.retention_days_from_env({"PACKAGE_RETENTION_DAYS": "ba"})
         with self.assertRaises(ValueError):
             package.retention_days_from_env({"PACKAGE_RETENTION_DAYS": "-1"})
+
+
+class SharedStoreTest(unittest.TestCase):
+    """Kho gói dùng chung giữa Ops và Video Factory (khác user)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+        self.package_dir = self.root / CONTENT_ID
+        self.package_dir.mkdir()
+        self.root.chmod(0o755)
+        self.package_dir.chmod(0o755)
+
+    def mode(self, path):
+        return stat.S_IMODE(os.lstat(path).st_mode)
+
+    def ensure(self, root=None):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        package.ensure_shared_store(self.root if root is None else root)
+
+    def test_sets_group_write_and_setgid_on_root_and_top_level_dirs(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        self.ensure()
+        self.assertEqual(self.mode(self.root), 0o2775)
+        self.assertEqual(self.mode(self.package_dir), 0o2775)
+        self.assertEqual(os.umask(0o022), 0o002)
+
+    def test_skips_symlinks_and_files(self):
+        outside = pathlib.Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        link = self.root / "en-0001"
+        link.symlink_to(outside, target_is_directory=True)
+        regular = self.root / "note.txt"
+        regular.write_text("x", encoding="utf-8")
+        regular.chmod(0o600)
+
+        self.ensure()
+
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.mode(outside), 0o755)
+        self.assertEqual(self.mode(regular), 0o600)
+
+    def test_missing_group_skips_chgrp_without_raising(self):
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError), \
+                mock.patch.object(package.os, "chown") as chown:
+            self.ensure()
+
+        chown.assert_not_called()
+        self.assertEqual(self.mode(self.root), 0o2775)
+
+    def test_chgrp_to_configured_shared_gid(self):
+        with mock.patch.object(package.grp, "getgrgid", return_value=object()), \
+                mock.patch.object(package.os, "chown") as chown:
+            self.ensure()
+
+        chown.assert_any_call(
+            self.root, -1, package.DEFAULT_PACKAGES_GID, follow_symlinks=False
+        )
+
+    def test_permission_error_is_logged_once_and_ignored(self):
+        with mock.patch.object(package.os, "chmod", side_effect=PermissionError("denied")):
+            with self.assertLogs(level="WARNING") as logs:
+                self.ensure()
+
+        self.assertEqual(len(logs.records), 1)
+
+    def test_write_manifest_uses_shared_modes(self):
+        path = package.write_manifest(self.root, CONTENT_ID, _manifest())
+
+        self.assertEqual(self.mode(path), 0o664)
+        self.assertEqual(self.mode(self.package_dir), 0o2775)
 
 
 if __name__ == "__main__":
