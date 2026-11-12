@@ -9,7 +9,28 @@ from unittest import mock
 
 from tests import support  # noqa: F401
 
-from renderer import HyperFramesRenderer, RenderError, RenderFailed, RenderTimeout
+from renderer import (
+    HyperFramesRenderer,
+    RenderError,
+    RenderFailed,
+    RenderTimeout,
+    minimal_environment,
+)
+
+BASE_ENV = {"PATH", "HOME", "LANG"}
+ALLOWLISTED_ENV = {
+    "HYPERFRAMES_CACHE_DIR": "/opt/video-factory/browser-cache",
+    "HYPERFRAMES_CONFIG_DIR": "/home/vf/.config/hyperframes",
+    "HYPERFRAMES_NO_TELEMETRY": "1",
+    "HYPERFRAMES_NO_UPDATE_CHECK": "1",
+    "TZ": "Asia/Ho_Chi_Minh",
+    "LC_ALL": "C.UTF-8",
+    "TMPDIR": "/tmp/vf",
+    "FONTCONFIG_PATH": "/opt/video-factory/fonts",
+    "FONTCONFIG_FILE": "/opt/video-factory/fonts/fonts.conf",
+    "XDG_CONFIG_HOME": "/home/vf/.config",
+    "XDG_CACHE_HOME": "/home/vf/.cache",
+}
 
 
 class Runner:
@@ -55,16 +76,36 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertEqual(call["timeout"], 900.0)
         self.assertEqual(call["cwd"], str(self.dir))
         self.assertEqual(call["stdin"], subprocess.DEVNULL)
-        self.assertEqual(set(call["env"]), {"PATH", "HOME", "LANG"})
+        self.assertTrue(BASE_ENV <= set(call["env"]))
         self.assertTrue(self.out.is_file())
 
     def test_subprocess_gets_no_secret_environment(self):
         runner = Runner()
-        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "secret"}, clear=False):
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "secret"}, clear=True):
             HyperFramesRenderer(runner=runner).render(self.composition, self.out)
         env = runner.calls[0]["env"]
         self.assertNotIn("OPENROUTER_API_KEY", env)
-        self.assertEqual(set(env), {"PATH", "HOME", "LANG"})
+        self.assertTrue(BASE_ENV <= set(env))
+
+    def test_runner_receives_allowlisted_environment(self):
+        runner = Runner()
+        audio = self.dir / "narration.wav"
+        audio.write_bytes(b"WAV")
+        with mock.patch.dict(
+            os.environ,
+            {**ALLOWLISTED_ENV, "OPENROUTER_API_KEY": "secret"},
+            clear=True,
+        ):
+            HyperFramesRenderer(runner=runner).render(self.composition, self.out, audio=audio)
+        self.assertEqual(len(runner.calls), 2)
+        for call in runner.calls:
+            self.assertEqual(
+                call["env"]["HYPERFRAMES_CACHE_DIR"],
+                ALLOWLISTED_ENV["HYPERFRAMES_CACHE_DIR"],
+            )
+            self.assertEqual(call["env"]["HYPERFRAMES_NO_TELEMETRY"], "1")
+            self.assertEqual(call["env"]["TZ"], ALLOWLISTED_ENV["TZ"])
+            self.assertNotIn("OPENROUTER_API_KEY", call["env"])
 
     def test_muxes_narration_with_ffmpeg_after_render(self):
         runner = Runner()
@@ -100,6 +141,53 @@ class HyperFramesRendererTest(unittest.TestCase):
     def test_missing_composition_is_error(self):
         with self.assertRaises(RenderError):
             HyperFramesRenderer(runner=Runner()).render(self.dir / "missing.html", self.out)
+
+
+class MinimalEnvironmentTest(unittest.TestCase):
+    def test_allowlisted_hyperframes_and_locale_variables_are_passed(self):
+        with mock.patch.dict(os.environ, ALLOWLISTED_ENV, clear=True):
+            env = minimal_environment()
+        self.assertTrue(BASE_ENV <= set(env))
+        for name, value in ALLOWLISTED_ENV.items():
+            self.assertEqual(env[name], value)
+
+    def test_secret_like_names_are_dropped_even_if_allowlisted(self):
+        blocked = {
+            "HYPERFRAMES_API_TOKEN": "token",
+            "HYPERFRAMES_AUTH_MODE": "basic",
+            "HYPERFRAMES_APIKEY": "key",
+            "HYPERFRAMES_apiKey": "camel-key",
+            "HYPERFRAMES_PASSWORD": "password",
+            "HYPERFRAMES_SECRET": "secret",
+            "HYPERFRAMES_CREDENTIAL": "credential",
+        }
+        with mock.patch.dict(
+            os.environ,
+            {**blocked, "HYPERFRAMES_CACHE_DIR": "/cache", "TZ": "UTC"},
+            clear=True,
+        ):
+            env = minimal_environment()
+        for name in blocked:
+            self.assertNotIn(name, env)
+        self.assertEqual(env["HYPERFRAMES_CACHE_DIR"], "/cache")
+        self.assertEqual(env["TZ"], "UTC")
+
+    def test_unrelated_and_empty_variables_are_dropped(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": "postgres://example",
+                "XDG_DATA_HOME": "/data",
+                "VIDEO_FACTORY_KIT": "/kit",
+                "HYPERFRAMES_CACHE_DIR": "",
+            },
+            clear=True,
+        ):
+            env = minimal_environment()
+        for name in ("DATABASE_URL", "XDG_DATA_HOME", "VIDEO_FACTORY_KIT", "HYPERFRAMES_CACHE_DIR"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["PATH"], "/usr/local/bin:/usr/bin:/bin")
+        self.assertEqual(env["LANG"], "C.UTF-8")
 
 
 if __name__ == "__main__":
