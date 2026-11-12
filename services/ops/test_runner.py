@@ -269,7 +269,10 @@ class BuildApprovalsTest(unittest.TestCase):
             'TELEGRAM_OWNER_ID': '111',
             'TELEGRAM_CHANNEL_BOT_TOKEN': '123456:fake-token',
             'APPROVAL_STATE_DB': str(self.root / 'approvals.db'),
-            'APPROVAL_QUEUE_DB': str(self.root / 'ops.db'),
+            'APPROVAL_TARGET_QUEUES': (
+                f'telegram-main={self.root / "telegram.db"},'
+                f'facebook-page={self.root / "facebook.db"}'
+            ),
             'PACKAGES_ROOT': str(self.root / 'packages'),
         }
         env.update(overrides)
@@ -283,6 +286,8 @@ class BuildApprovalsTest(unittest.TestCase):
     def test_invalid_config_disables_without_raising(self):
         with self.assertLogs(level=logging.ERROR):
             self.assertIsNone(build_approvals(self.env(TELEGRAM_OWNER_ID='')))
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(build_approvals(self.env(APPROVAL_TARGET_QUEUES='')))
 
     def test_complete_config_polls_callbacks_through_fake_transport(self):
         transport = FakeTransport()
@@ -293,6 +298,18 @@ class BuildApprovalsTest(unittest.TestCase):
         self.assertEqual(approvals.tick(10.0), [])
         self.assertEqual(transport.calls[0]['url'].rsplit('/', 1)[-1], 'getUpdates')
         self.assertEqual(transport.calls[0]['body']['timeout'], 0)
+        self.assertEqual(transport.calls[0]['body']['limit'], 10)
+
+    def test_targets_share_and_split_queue_connections(self):
+        shared = self.root / 'shared.db'
+        approvals = build_approvals(
+            self.env(APPROVAL_TARGET_QUEUES=f'a={shared},b={shared},c={self.root / "c.db"}'),
+            transport=FakeTransport(),
+        )
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+
+        self.assertEqual(len(approvals.queues), 2)
 
 
 class SharedStoreStartupTest(unittest.TestCase):

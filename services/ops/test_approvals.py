@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -19,6 +20,7 @@ from approvals import (  # noqa: E402
     ACTION_APPROVE,
     ACTION_REJECT,
     MAX_CALLBACK_BYTES,
+    MAX_UPDATES_PER_TICK,
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
@@ -53,6 +55,9 @@ class FakeTelegram:
         if method == "getUpdates":
             offset = body.get("offset", 0)
             result = [u for u in self.updates if u["update_id"] >= offset]
+            limit = body.get("limit")
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                result = result[:limit]
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
         if method == "sendMessage":
             self._message_id += 1
@@ -135,7 +140,8 @@ class ApprovalFlowTest(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name) / "packages"
         self.root.mkdir()
         self.fake = FakeTelegram()
-        self.queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops.db"))
+        self.queue_path = str(pathlib.Path(self.tmp.name) / "ops.db")
+        self.queue = OpsQueue(self.queue_path)
         self.addCleanup(self.queue.close)
         self.store = ApprovalStore(str(pathlib.Path(self.tmp.name) / "approvals.db"))
         self.addCleanup(self.store.close)
@@ -143,18 +149,54 @@ class ApprovalFlowTest(unittest.TestCase):
             chat_id=CHAT_ID,
             message_thread_id=THREAD_ID,
             owner_id=OWNER,
+            target_queues={
+                "telegram-main": self.queue_path,
+                "telegram-channel": self.queue_path,
+            },
             state_db=str(pathlib.Path(self.tmp.name) / "approvals.db"),
-            queue_db=str(pathlib.Path(self.tmp.name) / "ops.db"),
         )
-        self.service = ApprovalService(
+        self.service = self.make_service(
+            {
+                "telegram-main": self.queue,
+                "telegram-channel": self.queue,
+            }
+        )
+
+    def make_service(self, queues):
+        return ApprovalService(
             self.settings,
             self.store,
-            self.queue,
+            queues,
             bot_token=TOKEN,
             transport=self.fake,
             packages_root=str(self.root),
             clock=lambda: NOW,
         )
+
+    def service_for(self, target_queues):
+        """Dựng service với hàng đợi riêng cho từng tài khoản đích."""
+        queues = {}
+        for account, path in target_queues.items():
+            queue = OpsQueue(path)
+            self.addCleanup(queue.close)
+            queues[account] = queue
+        settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues=target_queues,
+            state_db=self.settings.state_db,
+        )
+        service = ApprovalService(
+            settings,
+            self.store,
+            queues,
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: NOW,
+        )
+        return service, queues
 
     def buttons(self):
         bodies = self.fake.bodies("sendMessage")
@@ -175,6 +217,7 @@ class ApprovalFlowTest(unittest.TestCase):
         update_id=1,
         message_id=None,
         thread_id=None,
+        service=None,
         **kwargs,
     ):
         data = (
@@ -195,7 +238,7 @@ class ApprovalFlowTest(unittest.TestCase):
                 **kwargs,
             )
         )
-        return self.service.tick(NOW)
+        return (service or self.service).tick(NOW)
 
     def test_post_request_does_not_enqueue_and_uses_the_duyet_topic(self):
         write_package(self.root)
@@ -390,6 +433,180 @@ class ApprovalFlowTest(unittest.TestCase):
             self.assertEqual(job.state, State.FAILED)
             self.assertIn("Hash nội dung không khớp", job.last_error)
 
+    def test_post_request_shows_pinned_targets_in_the_message(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertIn("telegram-main", body["text"])
+        self.assertIn("telegram-channel", body["text"])
+        self.assertEqual(request.targets, ("telegram-main", "telegram-channel"))
+
+    def test_changed_targets_after_post_are_refused_like_a_hash_change(self):
+        write_package(self.root, targets=("telegram-main",))
+        request = self.service.post_request(CONTENT_ID)
+        # Đổi targets không đổi package_hash (hash chỉ phủ files): phải bị chặn riêng.
+        write_package(self.root, targets=("telegram-main", "telegram-channel"))
+
+        outcomes = self.press(request)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
+
+    def test_post_request_refuses_package_whose_hash_cannot_be_computed(self):
+        write_package(self.root)
+        (self.root / CONTENT_ID / "caption.txt").unlink()
+
+        with self.assertRaises(package.PackageError):
+            self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(self.fake.bodies("sendMessage"), [])
+        self.assert_no_requests_stored()
+
+    def test_post_request_refuses_unreadable_manifest(self):
+        write_package(self.root)
+        (self.root / CONTENT_ID / "manifest.json").write_text(
+            "{not json", encoding="utf-8"
+        )
+
+        with self.assertRaises(package.PackageError):
+            self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(self.fake.bodies("sendMessage"), [])
+        self.assert_no_requests_stored()
+
+    def assert_no_requests_stored(self):
+        conn = sqlite3.connect(self.settings.state_db)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM approval_requests").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 0)
+
+    def test_second_account_failure_cancels_the_first_job(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+
+        with mock.patch.object(
+            queues["telegram-channel"], "approve", side_effect=RuntimeError("boom")
+        ):
+            outcomes = self.press(request, service=service)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        first = queues["telegram-main"].get(CONTENT_ID, "telegram-main")
+        self.assertEqual(first.state, State.CANCELLED)
+        self.assertEqual(queues["telegram-channel"].list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        platform = FakePlatform()
+        for queue in queues.values():
+            queue.publish_due(
+                NOW,
+                platform,
+                lambda content_id: package.current_hash_of(content_id, str(self.root)),
+            )
+        self.assertEqual(platform.published, [])
+
+    def test_reject_after_partial_approve_failure_cancels_the_jobs(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+        with mock.patch.object(
+            queues["telegram-channel"], "approve", side_effect=RuntimeError("boom")
+        ):
+            self.press(request, service=service, update_id=1)
+
+        self.press(request, action=ACTION_REJECT, service=service, update_id=2)
+
+        self.assertEqual(
+            queues["telegram-main"].get(CONTENT_ID, "telegram-main").state,
+            State.CANCELLED,
+        )
+        platform = FakePlatform()
+        for queue in queues.values():
+            queue.publish_due(
+                NOW,
+                platform,
+                lambda content_id: package.current_hash_of(content_id, str(self.root)),
+            )
+        self.assertEqual(platform.published, [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+
+    def test_each_target_lands_only_in_its_own_queue(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+
+        self.press(request, service=service)
+
+        self.assertEqual(
+            [job.account for job in queues["telegram-main"].list_jobs()],
+            ["telegram-main"],
+        )
+        self.assertEqual(
+            [job.account for job in queues["telegram-channel"].list_jobs()],
+            ["telegram-channel"],
+        )
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+
+    def test_unmapped_target_refuses_the_whole_approval(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service, queues = self.service_for(
+            {"telegram-main": str(pathlib.Path(self.tmp.name) / "mapped.db")}
+        )
+
+        outcomes = self.press(request, service=service)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(queues["telegram-main"].list_jobs(), [])
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("telegram-channel", self.fake.answers[-1]["text"])
+
+    def test_tick_limits_updates_and_offset_advances_only_past_processed(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        for update_id in range(1, MAX_UPDATES_PER_TICK + 1):
+            self.fake.updates.append({"update_id": update_id})
+        self.fake.updates.append(
+            callback_update(
+                MAX_UPDATES_PER_TICK + 1,
+                self.reject_data(request),
+                message_id=request.message_id,
+            )
+        )
+
+        first = self.service.tick(NOW)
+
+        self.assertEqual(first, [])
+        self.assertEqual(self.fake.bodies("getUpdates")[0]["limit"], MAX_UPDATES_PER_TICK)
+        self.assertEqual(self.store.offset(), MAX_UPDATES_PER_TICK + 1)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+
+        second = self.service.tick(NOW)
+
+        self.assertEqual(len(second), 1)
+        self.assertEqual(self.store.offset(), MAX_UPDATES_PER_TICK + 2)
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+
     def test_restart_does_not_reprocess_an_old_update(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)
@@ -400,14 +617,17 @@ class ApprovalFlowTest(unittest.TestCase):
         self.service.close()
         self.queue.close()
         second_fake = FakeTelegram(self.fake.updates)
-        second_queue = OpsQueue(self.settings.queue_db)
+        second_queue = OpsQueue(self.queue_path)
         second_store = ApprovalStore(self.settings.state_db)
         self.addCleanup(second_queue.close)
         self.addCleanup(second_store.close)
         second_service = ApprovalService(
             self.settings,
             second_store,
-            second_queue,
+            {
+                "telegram-main": second_queue,
+                "telegram-channel": second_queue,
+            },
             bot_token=TOKEN,
             transport=second_fake,
             packages_root=str(self.root),
@@ -423,7 +643,7 @@ class ApprovalFlowTest(unittest.TestCase):
 
 
 class ApprovalStoreMigrationTest(unittest.TestCase):
-    def test_old_database_gets_package_hash_column(self):
+    def test_old_database_gets_package_hash_and_targets_columns(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = pathlib.Path(tmp.name) / "approvals.db"
@@ -460,6 +680,24 @@ class ApprovalStoreMigrationTest(unittest.TestCase):
         request = store.get_request("abcdefgh")
         self.assertIsNotNone(request)
         self.assertIsNone(request.package_hash)
+        self.assertIsNone(request.targets)
+
+    def test_new_request_round_trips_targets(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = ApprovalStore(str(pathlib.Path(tmp.name) / "approvals.db"))
+        self.addCleanup(store.close)
+
+        request = store.create_request(
+            short_id="abcdefgh",
+            kind="package",
+            content_id="vn-0001",
+            created_at=1.0,
+            package_hash="sha256:" + "a" * 64,
+            targets=("telegram-main", "telegram-channel"),
+        )
+
+        self.assertEqual(request.targets, ("telegram-main", "telegram-channel"))
 
 
 class SettingsTest(unittest.TestCase):
@@ -476,7 +714,7 @@ class SettingsTest(unittest.TestCase):
                 "APPROVAL_TELEGRAM_THREAD_ID": "42",
                 "TELEGRAM_OWNER_ID": "111",
                 "APPROVAL_STATE_DB": "/tmp/approvals.db",
-                "APPROVAL_QUEUE_DB": "/tmp/ops.db",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db,facebook-page=/tmp/fb.db",
             }
         )
 
@@ -485,7 +723,10 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.message_thread_id, 42)
         self.assertEqual(settings.owner_id, 111)
         self.assertEqual(settings.state_db, "/tmp/approvals.db")
-        self.assertEqual(settings.queue_db, "/tmp/ops.db")
+        self.assertEqual(
+            settings.target_queues,
+            {"telegram-main": "/tmp/tg.db", "facebook-page": "/tmp/fb.db"},
+        )
 
     def test_enabled_without_required_values_fails_closed(self):
         base = {
@@ -493,15 +734,29 @@ class SettingsTest(unittest.TestCase):
             "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
             "APPROVAL_TELEGRAM_THREAD_ID": "42",
             "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
         }
         for missing in (
             "APPROVAL_TELEGRAM_CHAT_ID",
             "APPROVAL_TELEGRAM_THREAD_ID",
             "TELEGRAM_OWNER_ID",
+            "APPROVAL_TARGET_QUEUES",
         ):
             env = dict(base)
             env.pop(missing)
             with self.subTest(missing=missing), self.assertRaises(ValueError):
+                approval_settings_from_env(env)
+
+    def test_malformed_target_queues_fails_closed(self):
+        for value in ("no-separator", "telegram-main=/tmp/a.db,telegram-main=/tmp/b.db"):
+            env = {
+                "APPROVAL_ENABLED": "1",
+                "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+                "APPROVAL_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": value,
+            }
+            with self.subTest(value=value), self.assertRaises(ValueError):
                 approval_settings_from_env(env)
 
     def test_non_numeric_chat_id_fails_closed(self):
@@ -512,6 +767,7 @@ class SettingsTest(unittest.TestCase):
                     "APPROVAL_TELEGRAM_CHAT_ID": "@nhom_duyet",
                     "APPROVAL_TELEGRAM_THREAD_ID": "42",
                     "TELEGRAM_OWNER_ID": "111",
+                    "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
                 }
             )
 

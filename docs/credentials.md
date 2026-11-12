@@ -28,7 +28,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 | File trên máy | Mẫu trong repo | Từ phase | Key cần có |
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
-| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020, chỉ quyền Issues: write trên repo nội dung) |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `META_APP_ID`, `META_APP_SECRET`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` cùng tên model `MODEL_CHEAP`/`MODEL_WRITER_VN`/`MODEL_REVIEWER`/`MODEL_MOTION` khi chạy `content` (T030/T032/T010); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020, chỉ quyền Issues: write trên repo nội dung) |
 
 ## Deploy qua SSH bằng mật khẩu
 
@@ -112,7 +112,9 @@ khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo c�
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
 `APPROVAL_TELEGRAM_CHAT_ID` và `APPROVAL_TELEGRAM_THREAD_ID` (chat/topic `#duyệt`) cũng là
-**cấu hình không bí mật** trong `settings.env`. Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
+**cấu hình không bí mật** trong `settings.env`. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
+đích → DB hàng đợi của nền tảng, dạng `tên=đường_dẫn`) cũng nằm trong `settings.env`.
+Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
 (không phải key/token) của Giám đốc — người duy nhất được bấm ✅ — nằm trong `ops.env` quyền 600
 vì Ops đọc từ env; không thêm vào `settings.env`, không dùng chung `TELEGRAM_ALLOWED_USERS` của
 Hermes.

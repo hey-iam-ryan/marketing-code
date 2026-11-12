@@ -176,14 +176,15 @@ class _Approvals:
     """Phần duyệt Telegram đã dựng: một hàm tick và hàm đóng tài nguyên."""
 
     service: ApprovalService
-    queue: OpsQueue
+    queues: tuple[OpsQueue, ...]
 
     def tick(self, now: float) -> object:
         return self.service.tick(now)
 
     def close(self) -> None:
         self.service.close()
-        self.queue.close()
+        for queue in self.queues:
+            queue.close()
 
 
 def build_approvals(
@@ -197,7 +198,9 @@ def build_approvals(
 
     Chỉ đọc tên biến, không in giá trị. Tắt khi ``APPROVAL_ENABLED`` chưa bật, thiếu
     ``TELEGRAM_CHANNEL_BOT_TOKEN`` hoặc cấu hình sai (fail closed); lỗi mở SQLite cũng
-    chỉ tắt phần duyệt và ghi một dòng log, vòng lặp Ops vẫn chạy.
+    chỉ tắt phần duyệt và ghi một dòng log, vòng lặp Ops vẫn chạy. Mỗi tài khoản đích có
+    hàng đợi riêng theo ``APPROVAL_TARGET_QUEUES`` (nhiều tài khoản cùng nền tảng có thể
+    dùng chung một DB, chỉ mở một kết nối).
     """
     try:
         settings = approval_settings_from_env(env)
@@ -216,31 +219,38 @@ def build_approvals(
     configured_root = packages_root if packages_root is not None else env.get('PACKAGES_ROOT')
     root = str(configured_root) if configured_root else None
 
-    queue: OpsQueue | None = None
+    by_path: dict[str, OpsQueue] = {}
+    account_queues: dict[str, OpsQueue] = {}
     store: ApprovalStore | None = None
     try:
-        queue = OpsQueue(settings.queue_db)
         store = ApprovalStore(settings.state_db)
+        for account, path in settings.target_queues.items():
+            queue = by_path.get(path)
+            if queue is None:
+                queue = OpsQueue(path)
+                by_path[path] = queue
+            account_queues[account] = queue
     except (OSError, sqlite3.Error):
         if store is not None:
             store.close()
-        if queue is not None:
+        for queue in by_path.values():
             queue.close()
         logging.error(
-            'Duyệt Telegram tắt: không mở được APPROVAL_STATE_DB hoặc APPROVAL_QUEUE_DB'
+            'Duyệt Telegram tắt: không mở được APPROVAL_STATE_DB hoặc'
+            ' APPROVAL_TARGET_QUEUES'
         )
         return None
 
     service = ApprovalService(
         settings,
         store,
-        queue,
+        account_queues,
         bot_token=token.strip(),
         transport=transport,
         packages_root=root,
         clock=clock,
     )
-    return _Approvals(service=service, queue=queue)
+    return _Approvals(service=service, queues=tuple(by_path.values()))
 
 
 def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> None:
