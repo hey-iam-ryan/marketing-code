@@ -12,6 +12,7 @@ Mở rộng `scripts/scene_script.py` và `scripts/brand_guard.py`: khung kể c
 ## Tiêu chí nghiệm thu
 - [ ] Mỗi quy tắc mới có test đạt và trượt
 - [ ] Kịch bản cũ hợp lệ vẫn qua `check` (trừ quy tắc stock đã thay)
+- [ ] 3 kịch bản thử theo Channel Bible (T027) qua `scene_script.py check`; Brand Guard ≥ 4 cho ≥ 2/3
 - [ ] `docs/scene-script.md` và `templates/scene-script.example.yaml` cập nhật
 - [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` đạt; không bí mật trong code
 
