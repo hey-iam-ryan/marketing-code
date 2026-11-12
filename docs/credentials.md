@@ -28,7 +28,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 | File trên máy | Mẫu trong repo | Từ phase | Key cần có |
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
-| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030) |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030); `YOUTUBE_ANALYST_ACCESS_TOKEN` khi chạy Analyst (T023, chỉ đọc) |
 
 ## Deploy qua SSH bằng mật khẩu
 
@@ -84,7 +84,8 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `OPENROUTER_API_KEY` | `mkt-hermes`, `mkt-ops` | Model cho Hermes; chấm ứng viên chuyện của `content` (vai trò `cheap`, T030) và dây chuyền chữ (vai trò `writer-vn`, `reviewer`, T032) | Đặt **trần chi tiêu** trên key; chỉ dùng model `:free` | 90 ngày | openrouter.ai → Keys |
 | `GITHUB_TOKEN` | `mkt-hermes` | Hermes tạo/sửa Issue, label | Fine-grained, chỉ `marketing-hq` + `marketing-code`, Issues R/W, Contents R | 90 ngày (GitHub bắt buộc có hạn) | GitHub → Settings → Developer settings |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID` | `mkt-deploy` | Báo kết quả deploy | Bản sao của bot Hermes | Theo bot Hermes | Như trên |
-| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | `mkt-ops` | OAuth YouTube | Scope `youtube.upload` (+ `youtube.readonly` cho Analyst) | Khi nghi lộ | Google Cloud Console → Credentials |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | `mkt-ops` | OAuth YouTube | Scope `youtube.upload` (+ `youtube.readonly` và `yt-analytics.readonly` cho Analyst) | Khi nghi lộ | Google Cloud Console → Credentials |
+| `YOUTUBE_ANALYST_ACCESS_TOKEN` | `mkt-ops` | Analyst đọc số liệu video/kênh (T023); chỉ đọc, không đăng | `youtube.readonly` + `yt-analytics.readonly`; không cấp quyền upload | Access token ngắn hạn, cấp lại từ OAuth; thu hồi quyền ở Google Cloud Console | Google Cloud Console → Credentials (thu hồi refresh token đã cấp) |
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel và gửi báo cáo định kỳ (T022) | Bot riêng, chỉ là admin channel + group báo cáo | Khi nghi lộ | BotFather |

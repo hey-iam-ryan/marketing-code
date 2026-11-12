@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import math
+import os
 import re
 import sqlite3
 import time
@@ -42,6 +43,8 @@ DEFAULT_TIMEZONE = "Asia/Saigon"
 DEFAULT_STATE_DB = "/data/ops-reports.db"
 DEFAULT_QUEUES = "ops=/data/ops.db"
 MAX_MESSAGE_LENGTH = 4_096
+MAX_ANALYST_LINES = 24
+MAX_ANALYST_LINE_CHARS = 400
 DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_MAX_SECONDS = 900.0
 
@@ -160,13 +163,18 @@ def build_report(
     now: float,
     *,
     timezone: str = DEFAULT_TIMEZONE,
+    analyst: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Dựng dict số liệu version 1 cho một loại báo cáo."""
+    """Dựng dict số liệu version 1 cho một loại báo cáo.
+
+    ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất). Chỉ thêm
+    trường ``analyst`` khi có, nên báo cáo không bật Analyst giữ nguyên định dạng cũ.
+    """
     if not isinstance(kind, ReportKind):
         raise TypeError("kind phải là ReportKind")
     _require_timezone(timezone)
     report = aggregate(jobs_by_platform, now, kind.window_seconds)
-    return {
+    result = {
         "version": REPORT_FORMAT_VERSION,
         "kind": kind.value,
         "generated_at": report["window"]["to"],
@@ -175,6 +183,11 @@ def build_report(
         "totals": report["totals"],
         "platforms": report["platforms"],
     }
+    if analyst is not None:
+        if not isinstance(analyst, Mapping):
+            raise TypeError("analyst phải là mapping hoặc None")
+        result["analyst"] = dict(analyst)
+    return result
 
 
 def format_message(report: Mapping[str, Any]) -> str:
@@ -210,6 +223,11 @@ def format_message(report: Mapping[str, Any]) -> str:
         f"Đã đăng: {_count(totals, 'sent')} · Lỗi: {_count(totals, 'failed')}"
         f" · Chờ đăng: {_count(totals, 'waiting')}",
     ]
+    analyst = report.get("analyst")
+    if analyst is not None:
+        if not isinstance(analyst, Mapping):
+            raise TypeError("analyst trong report phải là mapping")
+        lines.extend(_analyst_lines(analyst))
     if platforms:
         lines.append("Theo nền tảng:")
         for name in sorted(platforms):
@@ -510,6 +528,8 @@ class ReportRunner:
         clock: Callable[[], float] = time.time,
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
+        analyst_source: Callable[[float], Mapping[str, Any] | None] | None = None,
+        analyst_auto: bool = True,
     ) -> None:
         if not isinstance(settings, ReportSettings):
             raise TypeError("settings phải là ReportSettings")
@@ -521,6 +541,8 @@ class ReportRunner:
             raise TypeError("source phải là hàm gọi được")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
+        if analyst_source is not None and not callable(analyst_source):
+            raise TypeError("analyst_source phải là hàm gọi được hoặc None")
         base = _require_positive("backoff_base_seconds", backoff_base_seconds)
         cap = _require_positive("backoff_max_seconds", backoff_max_seconds)
         if cap < base:
@@ -533,6 +555,14 @@ class ReportRunner:
         self._clock = clock
         self._backoff_base = base
         self._backoff_max = cap
+        # Phần Analyst chỉ có ở báo cáo tuần; mặc định tự dò ANALYST_ENABLED, tắt im lặng
+        # khi chưa cấu hình hoặc gói analyst không có trong image.
+        self._analyst_source = (
+            analyst_source
+            if analyst_source is not None
+            else (_default_analyst_source() if analyst_auto else None)
+        )
+        self._analyst_logged = False
         # Trạng thái chỉ trong bộ nhớ, mất khi khởi động lại (đúng ý "đến khi restart").
         self._failures: dict[ReportKind, int] = {}
         self._retry_at: dict[ReportKind, float] = {}
@@ -567,11 +597,15 @@ class ReportRunner:
                 continue
             if jobs_by_platform is None:
                 jobs_by_platform = self._source()
+            analyst_section = (
+                self._analyst(now_value) if kind is ReportKind.WEEKLY else None
+            )
             report = build_report(
                 kind,
                 jobs_by_platform,
                 now_value,
                 timezone=self._settings.schedule.timezone,
+                analyst=analyst_section,
             )
             message = format_message(report)
             try:
@@ -603,6 +637,34 @@ class ReportRunner:
                     )
             sent.append(kind)
         return sent
+
+    def _analyst(self, now: float) -> Mapping[str, Any] | None:
+        """Dựng phần Analyst một lần cho báo cáo tuần; lỗi thì bỏ phần này.
+
+        Không nối thông điệp ngoại lệ vào log: nguồn dữ liệu có thể chứa đường dẫn nội
+        bộ hoặc chi tiết cấu hình. Báo cáo T022 vẫn gửi bình thường.
+        """
+        if self._analyst_source is None:
+            return None
+        try:
+            section = self._analyst_source(now)
+        except Exception:
+            if not self._analyst_logged:
+                self._analyst_logged = True
+                logging.getLogger(__name__).warning(
+                    "Bỏ phần Analyst của báo cáo tuần; báo cáo Ops vẫn gửi"
+                )
+            return None
+        if section is None:
+            return None
+        if not isinstance(section, Mapping):
+            if not self._analyst_logged:
+                self._analyst_logged = True
+                logging.getLogger(__name__).warning(
+                    "Phần Analyst không phải mapping; bỏ phần này"
+                )
+            return None
+        return dict(section)
 
     def _last_slot(self, kind: ReportKind, now: float) -> float:
         stored = self._state.last_slot(kind.value)
@@ -656,6 +718,62 @@ class ReportRunner:
 
 
 # --------------------------------------------------------------------- nội bộ
+
+
+def _analyst_lines(analyst: Mapping[str, Any]) -> list[str]:
+    """Các dòng tiếng Việt của phần Analyst, đã chuẩn hoá và cắt độ dài.
+
+    Tiêu đề video là dữ liệu bên ngoài; mỗi dòng được làm phẳng xuống dòng để không phá
+    bố cục tin nhắn. ``lines`` không có thì phần Analyst bị bỏ qua an toàn.
+    """
+    raw = analyst.get("lines")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    lines: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split())
+        if not text:
+            continue
+        if len(text) > MAX_ANALYST_LINE_CHARS:
+            text = text[: MAX_ANALYST_LINE_CHARS - 1].rstrip() + "…"
+        lines.append(text)
+        if len(lines) >= MAX_ANALYST_LINES:
+            break
+    return lines
+
+
+def _default_analyst_source() -> Callable[[float], Mapping[str, Any] | None] | None:
+    """Tự dò cấu hình Analyst; ``None`` khi tắt, thiếu gói hoặc cấu hình sai.
+
+    Chỉ đọc tên biến môi trường. Gói ``analyst`` có thể không được copy vào image Ops
+    (Dockerfile/compose ngoài phạm vi T023), khi đó phần Analyst tự tắt.
+    """
+    enabled = os.environ.get("ANALYST_ENABLED", "").strip().casefold()
+    if enabled not in {"1", "true", "yes", "on"}:
+        return None
+    try:
+        from analyst.settings import analyst_settings_from_env
+        from analyst.weekly import section_source_from_env
+    except Exception:
+        return None
+    try:
+        settings = analyst_settings_from_env(os.environ)
+    except Exception:
+        logging.getLogger(__name__).error(
+            "Cấu hình Analyst không hợp lệ; tắt phần Analyst của báo cáo tuần"
+        )
+        return None
+    if settings is None:
+        return None
+    try:
+        return section_source_from_env(settings, env=os.environ)
+    except Exception:
+        logging.getLogger(__name__).error(
+            "Không dựng được phần Analyst; tắt phần này"
+        )
+        return None
 
 
 def _empty_counts() -> dict[str, int]:

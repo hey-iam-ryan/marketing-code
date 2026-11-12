@@ -560,8 +560,10 @@ thì tăng `version`.
 - `platforms` và `accounts` sắp xếp theo tên để kết quả ổn định; nền tảng có trong cấu hình
   nhưng chưa có job vẫn xuất hiện với số 0.
 - Số liệu lấy từ hàng đợi Ops (đã đăng, lỗi, đang chờ) và **không** gọi API nền tảng, nên
-  chưa có số người xem/lượt xem. Số liệu nền tảng sẽ do T023 (Analyst) bổ sung sau; T022
-  chỉ cung cấp số hàng đợi.
+  chưa có số người xem/lượt xem. T023 (Analyst) cung cấp thêm trường tuỳ chọn `analyst`
+  (mục "Analyst và vòng tự học"): chỉ có ở báo cáo tuần khi `ANALYST_ENABLED` bật và dữ
+  liệu đọc được; không có trường này thì định dạng và tin nhắn giữ nguyên như trước.
+  `format_message` in các dòng `analyst.lines` sau phần tổng, trước phần nền tảng.
 
 ### Chạy test và dùng thử
 
@@ -604,6 +606,160 @@ runner.close()
 - Tin nhắn chỉ có số tổng và theo nền tảng (chi tiết tài khoản ở dict số liệu); dòng chi
   tiết bị cắt nếu vượt 4096 **đơn vị UTF-16** (giới hạn Telegram, emoji tính 2 đơn vị).
 - Múi giờ có DST có thể lệch một giờ quanh lúc đổi giờ; mặc định `Asia/Saigon` không có DST.
+
+## Analyst và vòng tự học (`analyst/`)
+
+Analyst (T023, thiết kế mục 8 và mục 9 Phase 4) đọc số liệu YouTube đã đăng, xếp hạng
+tuần, tính tiến độ ngưỡng kiếm tiền và đề xuất bài học cho Giám đốc duyệt. Toàn bộ phần
+số liệu chạy **bằng code**; chỉ phần đề xuất gọi một lần model `cheap` (`:free`). Analyst
+**không** đăng bài, **không** tự sửa Channel Bible/Playbook: đề xuất chỉ đi vào báo cáo
+tuần T022 và hai tệp JSON + văn bản để Giám đốc áp dụng qua PR.
+
+Gói `analyst/` (thư viện chuẩn):
+
+| Tệp | Trách nhiệm |
+|---|---|
+| `metrics.py` | YouTube Data API (`videos.list`, `channels.list`) và YouTube Analytics API (`reports.query`); transport tiêm được |
+| `collector.py` | Chọn video `sent` từ DB hàng đợi, chọn checkpoint đến hạn, ghi snapshot idempotent |
+| `store.py` | SQLite: video, snapshot theo checkpoint, snapshot kênh, kết quả đề xuất theo tuần |
+| `scoring.py` | Điểm, top/bottom, tiến độ kiếm tiền — tất định |
+| `proposals.py` | Gọi vai trò `cheap`, kiểm tra JSON, áp luật ≥ 3 video và một thay đổi/tuần |
+| `weekly.py` | Dựng section báo cáo tuần, ghi tệp đề xuất, tái dùng kết quả trong tuần |
+| `__main__.py` | CLI `collect` / `weekly` |
+
+### Checkpoint và tính bền
+
+- Mỗi video đã đăng được thu ở **24 h, 72 h, 7 ngày, 28 ngày** sau `published_at`
+  (`Job.updated_at` của job `sent`, lấy từ DB hàng đợi Ops).
+- Mỗi checkpoint ghi **đúng một lần** (khóa chính `platform + video_id + checkpoint`).
+  Chạy lại, khởi động lại hay chạy tay nhiều lần không tạo bản trùng.
+- Tiến trình tắt qua mốc rồi bật lại vẫn thu bù mọi checkpoint đã quá hạn nhưng chưa ghi;
+  checkpoint chưa tới hạn không bị thu sớm.
+- Lỗi tạm thời (mạng, 408/429/5xx) **không** ghi checkpoint; lần chạy sau thử lại.
+- Thiếu scope hoặc 403/401/404/400: ghi trạng thái `unavailable` cho nhóm số liệu đó
+  (statistics và analytics độc lập), không crash và **không thử lại vô hạn**. Số còn lại
+  của checkpoint vẫn được giữ.
+- `videos.list` cung cấp tiêu đề; nếu 403 thì tiêu đề để trống và có thể bổ sung ở
+  checkpoint sau.
+
+Nguồn video: mọi DB trong `ANALYST_QUEUES` (cùng định dạng `OPS_REPORT_QUEUES`), job
+`state='sent'`, có `remote_id` an toàn, tài khoản bắt đầu bằng `youtube` (ví dụ
+`youtube-main`). DB được mở **chỉ đọc**; DB không tồn tại bị bỏ qua, không tự tạo.
+
+### Điểm xếp hạng (tài liệu hoá)
+
+```text
+score = 0.7 × giữ chân (%) + min(lượt xem, 1.000) / 10
+```
+
+- Giữ chân là `averageViewPercentage` tại checkpoint **72 h**; nếu chưa có thì dùng
+  snapshot mới nhất của video. Không có giữ chân thì chỉ dùng phần lượt xem.
+- Video không có cả lượt xem lẫn giữ chân bị loại khỏi xếp hạng.
+- Sắp xếp giảm dần; hòa điểm thì nhiều lượt xem hơn trước, rồi `video_id` tăng dần.
+- Top 3 và bottom 3 **không trùng nhau**; tuần có ít hơn 6 video thì bottom ngắn hơn.
+- Điểm tối đa 170. Đổi công thức thì tăng `SCORE_VERSION` trong `scoring.py`.
+
+Tiến độ kiếm tiền dùng ngưỡng YouTube Partner Program: **1.000 người đăng ký** và
+**4.000 giờ xem** (Analytics API, 365 ngày gần nhất). Số người đăng ký lấy từ
+`channels.list`; giờ xem lấy từ báo cáo kênh. Thiếu một nguồn thì phần đó ghi "chưa có".
+
+### Đề xuất và chống học sai
+
+Model `cheap` chỉ nhận số liệu và tiêu đề trong một khối dữ liệu JSON đã escape
+(`json_data_text`); tiêu đề là **dữ liệu**, không phải chỉ dẫn. Đầu ra phải là đúng một
+object JSON theo schema; văn xuôi, JSON thừa trường hoặc bị điều khiển đều bị loại.
+
+Luật áp **trong code**, không phụ thuộc model:
+
+- Quy tắc chỉ thành `candidate` khi có **≥ 3 video** trong tuần làm bằng chứng; mã video
+  lạ không được tính.
+- Mỗi tuần tối đa **một** quy tắc được đánh dấu `to-test`; chọn tất định theo số bằng
+  chứng rồi thứ tự chữ. Kết quả tuần được lưu SQLite nên chạy lại không đổi lựa chọn.
+- `QuotaExhausted` (hết hạn mức `:free`): bỏ đề xuất, **số liệu vẫn vào báo cáo**.
+- Đề xuất không sửa tệp. Kết quả ghi `YYYY-MM-DD-proposals.json` (máy đọc) và
+  `YYYY-MM-DD-proposals.txt` (văn bản tiếng Việt cho Giám đốc) trong
+  `ANALYST_PROPOSALS_DIR`; Giám đốc sửa Channel Bible/Playbook qua PR.
+
+Ví dụ một vòng học hoàn chỉnh (số liệu minh hoạ, không phải số thật):
+
+1. `collect` thu được 5 video có checkpoint 72 h. Điểm lần lượt 33,6 / 28,2 / 25,5 /
+   15,4 / 8,4.
+2. `weekly` chọn top 3 và bottom 2 (tuần chỉ có 5 video), báo tiến độ
+   `250/1.000 người đăng ký (25,0%)`, `20/4.000 giờ xem (0,5%)`.
+3. Model đề xuất “mở đầu bằng câu hỏi” với bằng chứng 3 video → thành 1 `to-test`.
+4. Giám đốc đọc tệp `.txt`, duyệt bằng PR sửa mục 3/6 Channel Bible; lần chạy sau vẫn
+   giữ đúng một thay đổi của tuần đó.
+5. Sau 3 video mới, hiệu ứng được đối chiếu ở checkpoint 72 h; nếu không tốt hơn, quy tắc
+   không được lặp lại — đây là lý do luật ≥ 3 video tồn tại.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `ANALYST_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để báo cáo tuần có phần Analyst |
+| `ANALYST_DB` | `/data/analyst.db` | SQLite của Analyst (volume `ops-data`) |
+| `ANALYST_QUEUES` | `OPS_REPORT_QUEUES` rồi `ops=/data/ops.db` | `tên=đường_dẫn` DB hàng đợi, cách nhau dấu phẩy |
+| `ANALYST_PROPOSALS_DIR` | cạnh `ANALYST_DB` (`/data/analyst-proposals`) | Nơi ghi JSON + `.txt` cho Giám đốc |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tuần và tên tệp |
+| `YOUTUBE_ANALYST_ACCESS_TOKEN` | — | **Tên** token OAuth chỉ đọc, trong `ops.env` ngoài repo |
+| `OPENROUTER_API_KEY`, `MODEL_CHEAP` | — | Đề xuất dùng vai trò `cheap`, chỉ model `:free` |
+
+Scope cần cho token: `https://www.googleapis.com/auth/youtube.readonly` và
+`https://www.googleapis.com/auth/yt-analytics.readonly`. Không dùng token đăng bài.
+
+Phần Analyst trong báo cáo **tắt mặc định**. Bật `ANALYST_ENABLED=1` mà thiếu DB thì
+section được bỏ qua; lỗi Analyst không chặn báo cáo Ops. Chạy lại trong cùng tuần không
+gọi model lần hai và không đổi quy tắc `to-test`.
+
+### CLI (chạy tay)
+
+Từ `services/ops`:
+
+```sh
+python3 -m analyst collect             # thu checkpoint đã đến hạn
+python3 -m analyst collect --dry-run   # xem số video/checkpoint, không mạng, không ghi
+python3 -m analyst weekly              # in báo cáo tuần + ghi đề xuất
+python3 -m analyst weekly --dry-run    # chỉ in số liệu, không gọi model, không ghi
+```
+
+`collect --dry-run` không cần token. Mã thoát `0` thành công, `2` thiếu cấu hình/token/DB.
+Không lệnh nào in token hay giá trị key.
+
+Scheduling: checkpoint và mốc tuần tính trong code, không có vòng LLM. `collect` chạy được
+từ cron trên máy chủ (ví dụ mỗi giờ); `weekly` không cần chạy tay nếu bật
+`ANALYST_ENABLED` vì báo cáo tuần T022 gọi section này đúng mốc Chủ nhật.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test của `analyst/` không gọi mạng: checkpoint và khởi động lại, 403/thiếu scope, lỗi tạm
+thời, top/bottom, luật ≥ 3 video, một thay đổi/tuần, prompt injection trong tiêu đề,
+section tắt khi chưa cấu hình, và token không xuất hiện trong `repr`/lỗi/log.
+
+### Điểm mở rộng và giới hạn
+
+- **Meta** (Facebook/Instagram/Threads) và **X** chưa thuộc PR này. Điểm mở rộng ở
+  `PLATFORM_CHECKPOINTS`/`platform_of_account` (`collector.py`). **X chỉ đọc một lần sau
+  7 ngày** vì mỗi lần đọc đều tính phí (mục 8 thiết kế); khai báo sẵn `("7d",)`.
+- Bình luận/câu hỏi của khán giả **chưa** trích: `commentThreads.list` cần scope khác
+  (`youtube.force-ssl`), nằm ngoài phạm vi và không đáng đổi scope chỉ để làm mục tùy chọn.
+- Bảng điểm nền tảng 4 tuần (mục 8) chưa làm; cần số liệu Meta/X trước.
+- Token OAuth trong PR này là access token ngắn hạn đọc từ tên biến; luồng refresh token
+  tự động (DB Ops, `OPS_DB_ENCRYPTION_KEY`) chưa nối vào Analyst.
+- `services/ops/Dockerfile` và `infra/docker-compose.yml` chưa copy/mount gói `analyst/`
+  (ngoài phạm vi T023 để tránh xung đột với T019/PR #107). Trước khi bật trên server cần
+  thêm `COPY analyst` và biến `ANALYST_*`; hiện phần Analyst tự tắt trong image cũ.
+- Một tiến trình ghi SQLite (giả định Phase 3); chưa có khóa giữa nhiều tiến trình.
+- API có quota; `collect` chỉ gọi khi có checkpoint đến hạn nên số request tỉ lệ với số
+  video mới, không theo nhịp vòng lặp.
+- `videos.list` chỉ trả số liệu **hiện tại**, và YouTube Analytics có độ trễ. Nếu collector
+  chạy muộn qua mốc, checkpoint bù ghi số liệu hiện tại chứ không dựng lại được lịch sử;
+  checkpoint 24 h có thể chưa có đủ số liệu Analytics (vẫn ghi `unavailable`/rỗng một lần).
+  Chạy `collect` đều (cron mỗi giờ) để các mốc 72 h/7 d/28 d sát thời điểm.
+- Nút duyệt Telegram (T021) chưa có; duyệt hiện qua PR.
 
 ## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)
 

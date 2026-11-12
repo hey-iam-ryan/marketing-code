@@ -3,7 +3,7 @@ id: T023
 title: "Analyst và vòng tự học"
 stream: S4
 issue: 31
-status: inbox
+status: cho-duyet
 wait: [T022]
 ---
 ## Mục tiêu và đầu ra
