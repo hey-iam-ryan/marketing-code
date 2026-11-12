@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Việc của từng người và thứ tự merge PR"
-status: in-progress
+status: done
 owner: devops-king-max, tranhau2005, vuongnguyen-se; Claude điều phối
 ---
 
@@ -25,5 +25,6 @@ owner: devops-king-max, tranhau2005, vuongnguyen-se; Claude điều phối
 
 ## Tiêu chí xong
 
-- [ ] H1–H5 có comment giao việc với "xong khi" trong Issue tương ứng.
+- [x] H1–H5 có comment giao việc với "xong khi" trong Issue tương ứng (2026-11-12: H1 #27, H2 #80, H3 #16,
+  H4 #85 #86 #30, H5 #18). T032 đã chạy thật đạt; còn chờ review/merge PR #120.
 - [x] #107, #111, #114 merge, không conflict, `roadmap.py check` đạt trên main (2026-11-12).
