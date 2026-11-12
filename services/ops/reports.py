@@ -528,7 +528,7 @@ class ReportRunner:
         clock: Callable[[], float] = time.time,
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
-        analyst_source: Callable[[float], Mapping[str, Any] | None] | None = None,
+        analyst_source: Callable[[float, float], Mapping[str, Any] | None] | None = None,
         analyst_auto: bool = True,
     ) -> None:
         if not isinstance(settings, ReportSettings):
@@ -598,7 +598,7 @@ class ReportRunner:
             if jobs_by_platform is None:
                 jobs_by_platform = self._source()
             analyst_section = (
-                self._analyst(now_value) if kind is ReportKind.WEEKLY else None
+                self._analyst(now_value, slot) if kind is ReportKind.WEEKLY else None
             )
             report = build_report(
                 kind,
@@ -638,8 +638,11 @@ class ReportRunner:
             sent.append(kind)
         return sent
 
-    def _analyst(self, now: float) -> Mapping[str, Any] | None:
+    def _analyst(self, now: float, slot: float) -> Mapping[str, Any] | None:
         """Dựng phần Analyst một lần cho báo cáo tuần; lỗi thì bỏ phần này.
+
+        ``slot`` là mốc báo cáo đã đến hạn, được truyền xuống Analyst để tuần đề xuất
+        không bị dịch khi báo cáo chạy muộn.
 
         Không nối thông điệp ngoại lệ vào log: nguồn dữ liệu có thể chứa đường dẫn nội
         bộ hoặc chi tiết cấu hình. Báo cáo T022 vẫn gửi bình thường.
@@ -647,7 +650,7 @@ class ReportRunner:
         if self._analyst_source is None:
             return None
         try:
-            section = self._analyst_source(now)
+            section = self._analyst_source(now, slot)
         except Exception:
             if not self._analyst_logged:
                 self._analyst_logged = True
@@ -744,7 +747,7 @@ def _analyst_lines(analyst: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def _default_analyst_source() -> Callable[[float], Mapping[str, Any] | None] | None:
+def _default_analyst_source() -> Callable[[float, float], Mapping[str, Any] | None] | None:
     """Tự dò cấu hình Analyst; ``None`` khi tắt, thiếu gói hoặc cấu hình sai.
 
     Chỉ đọc tên biến môi trường. Gói ``analyst`` có thể không được copy vào image Ops

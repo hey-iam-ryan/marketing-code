@@ -109,6 +109,8 @@ class ProposalOutcome:
     reason: str = ""
     proposals: tuple[Proposal, ...] = ()
     to_test: Optional[Proposal] = None
+    active_trial: Optional[Proposal] = None
+    trial_evaluate_after: Optional[float] = None
 
     @property
     def candidates(self) -> tuple[Proposal, ...]:
@@ -121,12 +123,54 @@ class ProposalOutcome:
             "reason": self.reason,
             "proposals": [proposal.to_dict() for proposal in self.proposals],
             "to_test": None if self.to_test is None else self.to_test.to_dict(),
+            "active_trial": (
+                None if self.active_trial is None else self.active_trial.to_dict()
+            ),
+            "trial_evaluate_after": self.trial_evaluate_after,
         }
 
 
 def skipped(reason: str) -> ProposalOutcome:
     """Kết quả bỏ qua đề xuất nhưng vẫn giữ số liệu báo cáo."""
     return ProposalOutcome(status=STATUS_SKIPPED, reason=reason)
+
+
+def apply_active_trial(
+    outcome: ProposalOutcome,
+    active_trial: Optional[Proposal],
+    evaluate_after: Optional[float],
+) -> ProposalOutcome:
+    """Giữ đúng một thay đổi đang thử: không cấp ``to-test`` mới khi còn thử.
+
+    Quy tắc của thiết kế mục 8: mỗi lần chỉ thử một thay đổi. Nếu tuần này model vẫn
+    đề xuất ``to-test`` trong lúc thay đổi cũ chưa được đánh giá, đề xuất đó bị hạ xuống
+    ``candidate`` và báo cáo nêu thay đổi đang thử.
+    """
+    if active_trial is None:
+        return outcome
+    downgraded = []
+    for item in outcome.proposals:
+        if item.status == PROPOSAL_TO_TEST:
+            downgraded.append(
+                Proposal(
+                    rule=item.rule,
+                    change=item.change,
+                    rationale=item.rationale,
+                    evidence_video_ids=item.evidence_video_ids,
+                    supporting_videos=item.supporting_videos,
+                    status=PROPOSAL_CANDIDATE,
+                )
+            )
+        else:
+            downgraded.append(item)
+    return ProposalOutcome(
+        status=outcome.status,
+        reason=outcome.reason,
+        proposals=tuple(downgraded),
+        to_test=None,
+        active_trial=active_trial,
+        trial_evaluate_after=evaluate_after,
+    )
 
 
 def generate_proposals(
@@ -257,7 +301,12 @@ def format_proposals_text(outcome: ProposalOutcome) -> list[str]:
     if not isinstance(outcome, ProposalOutcome):
         raise TypeError("outcome phải là ProposalOutcome")
     if outcome.status == STATUS_SKIPPED:
-        return [
+        lines = []
+        if outcome.active_trial is not None:
+            lines.append(
+                f"- Đang thử: {outcome.active_trial.rule} — chưa đề xuất thay đổi mới."
+            )
+        lines.append(
             "- Đề xuất: "
             + {
                 SKIP_UNCONFIGURED: "chưa cấu hình model miễn phí; số liệu vẫn đầy đủ.",
@@ -267,12 +316,19 @@ def format_proposals_text(outcome: ProposalOutcome) -> list[str]:
                 outcome.reason,
                 "bỏ qua vì đầu ra model không hợp lệ; số liệu vẫn đầy đủ.",
             )
-        ]
-    lines: list[str] = []
-    if outcome.to_test is None:
-        lines.append(
-            "- Đề xuất: chưa có quy tắc nào đủ bằng chứng (cần ≥ 3 video)."
         )
+        return lines
+    lines: list[str] = []
+    if outcome.active_trial is not None:
+        lines.append(
+            f"- Đang thử: {outcome.active_trial.rule} — chưa đề xuất thay đổi mới"
+            " cho tới khi đánh giá xong."
+        )
+    if outcome.to_test is None:
+        if outcome.active_trial is None:
+            lines.append(
+                "- Đề xuất: chưa có quy tắc nào đủ bằng chứng (cần ≥ 3 video)."
+            )
     else:
         item = outcome.to_test
         lines.append(
@@ -308,8 +364,14 @@ def format_proposals_document(
 
     lines.append("")
     lines.append("## Thử tuần này (tối đa 1 thay đổi)")
+    if outcome.active_trial is not None:
+        lines.append(
+            f"Đang thử từ tuần trước: {outcome.active_trial.rule}"
+            " — chưa đề xuất thay đổi mới."
+        )
     if outcome.to_test is None:
-        lines.append("Chưa có quy tắc nào đủ ≥ 3 video làm bằng chứng.")
+        if outcome.active_trial is None:
+            lines.append("Chưa có quy tắc nào đủ ≥ 3 video làm bằng chứng.")
     else:
         lines.extend(_document_entry(outcome.to_test))
     lines.append("")
@@ -449,9 +511,13 @@ def _weekly_monetisation(weekly: Mapping[str, Any]) -> object:
 def _entry_dict(item: object) -> dict[str, object]:
     """Chấp nhận cả dict số liệu và dataclass có ``to_dict`` (dùng chung test/CLI)."""
     if isinstance(item, Mapping):
-        return {key: item.get(key) for key in (
-            "video_id", "title", "views", "retention", "checkpoint"
-        )}
+        return {
+            "video_id": item.get("video_id"),
+            "title": _capped(item.get("title"), MAX_PROMPT_TITLE_CHARS),
+            "views": item.get("views"),
+            "retention": item.get("retention"),
+            "checkpoint": item.get("checkpoint"),
+        }
     to_dict = getattr(item, "to_dict", None)
     if callable(to_dict):
         data = to_dict()

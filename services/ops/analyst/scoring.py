@@ -17,12 +17,12 @@ import math
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+from analyst.metrics import STATUS_PENDING
 from analyst.store import (
     ANALYST_PLATFORM_YOUTUBE,
     ChannelSnapshotRow,
     SnapshotRow,
     VideoRow,
-    snapshots_by_checkpoint,
 )
 
 SCORE_VERSION = 1
@@ -53,6 +53,10 @@ class VideoPerformance:
     checkpoint: Optional[str]
     score: float
     captured_at: Optional[float] = None
+    ctr: Optional[float] = None
+    revenue: Optional[float] = None
+    ctr_status: str = "unavailable"
+    revenue_status: str = "unavailable"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -66,6 +70,10 @@ class VideoPerformance:
             "checkpoint": self.checkpoint,
             "score": round(self.score, 3),
             "captured_at": self.captured_at,
+            "ctr": self.ctr,
+            "revenue": self.revenue,
+            "ctr_status": self.ctr_status,
+            "revenue_status": self.revenue_status,
         }
 
 
@@ -77,46 +85,112 @@ class Ranking:
     bottom: tuple[VideoPerformance, ...]
 
 
+def _usable_snapshots(snapshots: Sequence[SnapshotRow]) -> list[SnapshotRow]:
+    """Bỏ snapshot đang ``pending`` (chưa chốt) khỏi mọi phép chọn số liệu."""
+    return [
+        snapshot
+        for snapshot in snapshots
+        if snapshot.analytics_status != STATUS_PENDING
+        and snapshot.ctr_status != STATUS_PENDING
+        and snapshot.revenue_status != STATUS_PENDING
+    ]
+
+
+def _checkpoint_rank(checkpoint: str) -> int:
+    order = {"24h": 0, "72h": 1, "7d": 2, "28d": 3}
+    return order.get(checkpoint, -1)
+
+
+def _latest_with(
+    snapshots: Sequence[SnapshotRow], extractor: object
+) -> tuple[Optional[SnapshotRow], object]:
+    candidates = []
+    for snapshot in _usable_snapshots(snapshots):
+        value = extractor(snapshot)  # type: ignore[operator]
+        if value is not None:
+            candidates.append((snapshot, value))
+    if not candidates:
+        return None, None
+    chosen = max(
+        candidates,
+        key=lambda pair: (
+            pair[0].captured_at,
+            _checkpoint_rank(pair[0].checkpoint),
+        ),
+    )
+    return chosen[0], chosen[1]
+
+
 def choose_snapshot(
     snapshots: Sequence[SnapshotRow],
     preferred: str = PREFERRED_CHECKPOINT,
 ) -> Optional[SnapshotRow]:
-    """Chọn snapshot ưu tiên (mặc định ``72h``), nếu thiếu thì bản mới nhất."""
-    by_checkpoint = snapshots_by_checkpoint(snapshots)
-    chosen = by_checkpoint.get(preferred)
-    if chosen is not None:
-        return chosen
-    if not snapshots:
+    """Chọn snapshot mới nhất có số liệu; ``72h`` thắng khi cùng thời điểm chụp.
+
+    Snapshot ``pending`` không được chọn. Một snapshot mới nhưng rỗng không che snapshot
+    cũ có số liệu.
+    """
+    usable = [
+        snapshot
+        for snapshot in _usable_snapshots(snapshots)
+        if _non_negative_int(snapshot.views) is not None
+        or _retention(snapshot.avg_view_percentage) is not None
+    ]
+    if not usable:
         return None
-    return max(snapshots, key=lambda item: (item.captured_at, item.checkpoint))
+    return max(
+        usable,
+        key=lambda item: (
+            item.captured_at,
+            item.checkpoint == preferred,
+            _checkpoint_rank(item.checkpoint),
+        ),
+    )
 
 
 def performance_for(
     video: VideoRow, snapshots: Sequence[SnapshotRow]
 ) -> Optional[VideoPerformance]:
-    """Dựng ``VideoPerformance``; ``None`` khi video không có số liệu số nào."""
-    snapshot = choose_snapshot(snapshots)
-    if snapshot is None:
-        return None
-    views = _non_negative_int(snapshot.views)
-    retention = _retention(snapshot.avg_view_percentage)
+    """Dựng ``VideoPerformance`` từ snapshot mới nhất có từng trường cần dùng."""
+    views_snapshot, views = _latest_with(snapshots, lambda item: _non_negative_int(item.views))
+    retention_snapshot, retention = _latest_with(
+        snapshots, lambda item: _retention(item.avg_view_percentage)
+    )
+    ctr_snapshot, ctr = _latest_with(snapshots, lambda item: _non_negative_float(item.ctr))
+    revenue_snapshot, revenue = _latest_with(
+        snapshots, lambda item: _non_negative_float(item.revenue)
+    )
     if views is None and retention is None:
         return None
-    views_for_score = 0 if views is None else min(views, VIEWS_CAP)
+    chosen = [item for item in (views_snapshot, retention_snapshot) if item is not None]
+    source = max(chosen, key=lambda item: (item.captured_at, _checkpoint_rank(item.checkpoint)))
+    views_for_score = 0 if views is None else min(int(views), VIEWS_CAP)
     score = views_for_score / VIEWS_DIVISOR
     if retention is not None:
-        score += RETENTION_WEIGHT * retention
+        score += RETENTION_WEIGHT * float(retention)
+    likes = _non_negative_int(views_snapshot.likes) if views_snapshot else None
+    comments = _non_negative_int(views_snapshot.comments) if views_snapshot else None
     return VideoPerformance(
         video_id=video.video_id,
         title=normalise_title(video.title),
         published_at=video.published_at,
-        views=views,
-        retention=retention,
-        likes=_non_negative_int(snapshot.likes),
-        comments=_non_negative_int(snapshot.comments),
-        checkpoint=snapshot.checkpoint,
+        views=None if views is None else int(views),
+        retention=None if retention is None else float(retention),
+        likes=likes,
+        comments=comments,
+        checkpoint=source.checkpoint,
         score=score,
-        captured_at=snapshot.captured_at,
+        captured_at=source.captured_at,
+        ctr=None if ctr is None else float(ctr),
+        revenue=None if revenue is None else float(revenue),
+        ctr_status=(
+            ctr_snapshot.ctr_status if ctr_snapshot is not None else "unavailable"
+        ),
+        revenue_status=(
+            revenue_snapshot.revenue_status
+            if revenue_snapshot is not None
+            else "unavailable"
+        ),
     )
 
 
@@ -144,15 +218,45 @@ def rank(
 
 
 def monetisation_progress(
-    snapshot: Optional[ChannelSnapshotRow],
+    snapshots: object,
 ) -> dict[str, object]:
-    """Tiến độ tới ngưỡng YouTube Partner Program (1.000 người đăng ký / 4.000 giờ)."""
-    subscribers = None if snapshot is None else _non_negative_int(snapshot.subscribers)
-    watch_minutes = None if snapshot is None else _non_negative_float(snapshot.watch_minutes)
+    """Tiến độ tới ngưỡng YouTube Partner Program (1.000 người đăng ký / 4.000 giờ).
+
+    Nhận một ``ChannelSnapshotRow`` hoặc danh sách snapshot. Mỗi chỉ số lấy snapshot mới
+    nhất **có** chỉ số đó, nên một lần đọc kênh rỗng không che số cũ.
+    """
+    if snapshots is None:
+        rows: list[ChannelSnapshotRow] = []
+    elif isinstance(snapshots, ChannelSnapshotRow):
+        rows = [snapshots]
+    else:
+        rows = [row for row in snapshots if isinstance(row, ChannelSnapshotRow)]  # type: ignore[union-attr]
+    subscribers_row = None
+    watch_row = None
+    for row in rows:
+        if _non_negative_int(row.subscribers) is not None:
+            if subscribers_row is None or row.captured_at > subscribers_row.captured_at:
+                subscribers_row = row
+        if _non_negative_float(row.watch_minutes) is not None:
+            if watch_row is None or row.captured_at > watch_row.captured_at:
+                watch_row = row
+    subscribers = None if subscribers_row is None else _non_negative_int(
+        subscribers_row.subscribers
+    )
+    watch_minutes = None if watch_row is None else _non_negative_float(
+        watch_row.watch_minutes
+    )
     watch_hours = None if watch_minutes is None else watch_minutes / 60.0
+    captured = [
+        row.captured_at for row in (subscribers_row, watch_row) if row is not None
+    ]
     return {
         "available": subscribers is not None or watch_hours is not None,
-        "captured_at": None if snapshot is None else snapshot.captured_at,
+        "captured_at": max(captured) if captured else None,
+        "subscribers_captured_at": (
+            None if subscribers_row is None else subscribers_row.captured_at
+        ),
+        "watch_captured_at": None if watch_row is None else watch_row.captured_at,
         "subscribers": subscribers,
         "subscribers_goal": MONETISATION_SUBSCRIBERS,
         "subscribers_percent": _percent(subscribers, MONETISATION_SUBSCRIBERS),

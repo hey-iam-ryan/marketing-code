@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from analyst.proposals import (  # noqa: E402
     PROPOSAL_CANDIDATE,
+    apply_active_trial,
     PROPOSAL_REJECTED,
     PROPOSAL_TO_TEST,
     SKIP_INVALID,
@@ -20,6 +21,7 @@ from analyst.proposals import (  # noqa: E402
     format_proposals_text,
     generate_proposals,
     parse_proposals,
+    skipped,
 )
 from content.llm import QuotaExhausted  # noqa: E402
 
@@ -217,7 +219,15 @@ class GenerationTest(unittest.TestCase):
         self.assertEqual(outcome.status, STATUS_OK)
         self.assertEqual(
             set(outcome.to_dict()),
-            {"version", "status", "reason", "proposals", "to_test"},
+            {
+                "version",
+                "status",
+                "reason",
+                "proposals",
+                "to_test",
+                "active_trial",
+                "trial_evaluate_after",
+            },
         )
 
     def test_output_format_does_not_change_with_malicious_titles(self):
@@ -240,9 +250,42 @@ class GenerationTest(unittest.TestCase):
             }
             for index in range(50)
         ]
+        fixture["top"] = [{"title": "T" * 500}] + fixture["top"]
+        fixture["bottom"] = [{"title": "B" * 500}] + fixture["bottom"]
         prompt = build_prompt(fixture)
         self.assertNotIn("x" * 300, prompt)
-        self.assertLessEqual(prompt.count('"video_id"'), 36)
+        self.assertNotIn("T" * 300, prompt)
+        self.assertNotIn("B" * 300, prompt)
+        self.assertLessEqual(prompt.count('"video_id"'), 38)
+
+
+class ActiveTrialTest(unittest.TestCase):
+    def test_active_trial_blocks_new_to_test(self):
+        outcome = parse_proposals(payload(hypothesis()), KNOWN)
+        active = outcome.to_test
+        assert active is not None
+
+        next_week = parse_proposals(
+            payload(hypothesis(rule="Quy tắc mới", evidence=KNOWN)),
+            KNOWN,
+        )
+        applied = apply_active_trial(next_week, active, NOW + 7 * 86_400.0)
+
+        self.assertIsNone(applied.to_test)
+        self.assertEqual(applied.active_trial.rule, active.rule)
+        statuses = [item.status for item in applied.proposals]
+        self.assertNotIn(PROPOSAL_TO_TEST, statuses)
+        self.assertEqual(statuses.count(PROPOSAL_CANDIDATE), 1)
+        self.assertEqual(applied.trial_evaluate_after, NOW + 7 * 86_400.0)
+
+    def test_text_mentions_change_under_test(self):
+        outcome = parse_proposals(payload(hypothesis()), KNOWN)
+        active = outcome.to_test
+        assert active is not None
+        applied = apply_active_trial(skipped(SKIP_QUOTA), active, NOW)
+        text = "\n".join(format_proposals_text(applied))
+        self.assertIn("Đang thử", text)
+        self.assertNotIn("Thử tuần này", text)
 
 
 class FormattingTest(unittest.TestCase):

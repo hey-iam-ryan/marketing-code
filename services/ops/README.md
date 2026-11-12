@@ -635,12 +635,24 @@ Gói `analyst/` (thư viện chuẩn):
   Chạy lại, khởi động lại hay chạy tay nhiều lần không tạo bản trùng.
 - Tiến trình tắt qua mốc rồi bật lại vẫn thu bù mọi checkpoint đã quá hạn nhưng chưa ghi;
   checkpoint chưa tới hạn không bị thu sớm.
-- Lỗi tạm thời (mạng, 408/429/5xx) **không** ghi checkpoint; lần chạy sau thử lại.
-- Thiếu scope hoặc 403/401/404/400: ghi trạng thái `unavailable` cho nhóm số liệu đó
-  (statistics và analytics độc lập), không crash và **không thử lại vô hạn**. Số còn lại
-  của checkpoint vẫn được giữ.
+- Mỗi video chỉ gọi API **một lần mỗi lượt chạy**, dùng chung cho mọi checkpoint đang đến
+  hạn hoặc đang chờ dữ liệu.
+- Lỗi tạm thời (mạng, 408/5xx) **không** ghi checkpoint; lần chạy sau thử lại. 429 dừng
+  lượt chạy và thử lại sau. Không thử lại trong cùng lượt.
+- **Chỉ 403 thiếu scope/quyền** (`error.errors[].reason` là `forbidden` hoặc
+  `insufficientPermissions`) mới ghi `unavailable` cho đúng nhóm số liệu (statistics,
+  analytics, CTR, revenue độc lập). 403 quota/rate limit là lỗi tạm thời và dừng lượt.
+- **401** (token hết hạn/không hợp lệ) dừng lượt chạy, không đánh dấu checkpoint, và ghi
+  trạng thái `token_expired` để báo cáo tuần nêu rõ. 400/404/410 ghi `unavailable`.
+- Analytics trả 200 nhưng **không có dòng dữ liệu**: ghi `pending` và thử lại ở lượt sau
+  (dữ liệu Analytics trễ 24–72 h). Quá mốc checkpoint kế tiếp mà vẫn rỗng thì chốt
+  `no_data` và không thử lại. Snapshot `pending` không được dùng để xếp hạng.
 - `videos.list` cung cấp tiêu đề; nếu 403 thì tiêu đề để trống và có thể bổ sung ở
   checkpoint sau.
+- OAuth: nếu có đủ `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`
+  thì `collect` đổi refresh token thành access token **một lần mỗi lượt chạy** qua
+  `https://oauth2.googleapis.com/token`. Không có refresh token thì dùng
+  `YOUTUBE_ANALYST_ACCESS_TOKEN` tĩnh; 401 sẽ hiện `token_expired` trong báo cáo tuần.
 
 Nguồn video: mọi DB trong `ANALYST_QUEUES` (cùng định dạng `OPS_REPORT_QUEUES`), job
 `state='sent'`, có `remote_id` an toàn, tài khoản bắt đầu bằng `youtube` (ví dụ
@@ -652,9 +664,11 @@ Nguồn video: mọi DB trong `ANALYST_QUEUES` (cùng định dạng `OPS_REPORT
 score = 0.7 × giữ chân (%) + min(lượt xem, 1.000) / 10
 ```
 
-- Giữ chân là `averageViewPercentage` tại checkpoint **72 h**; nếu chưa có thì dùng
-  snapshot mới nhất của video. Không có giữ chân thì chỉ dùng phần lượt xem.
+- Mỗi trường lấy từ **snapshot mới nhất có trường đó** (bỏ snapshot `pending`), nên một
+  lần đọc mới nhưng rỗng không che số cũ. Snapshot 72 h thắng khi cùng thời điểm chụp.
+  Giữ chân là `averageViewPercentage`; không có giữ chân thì chỉ dùng phần lượt xem.
 - Video không có cả lượt xem lẫn giữ chân bị loại khỏi xếp hạng.
+- Điểm ghi kèm `score_version` trong section và tệp JSON.
 - Sắp xếp giảm dần; hòa điểm thì nhiều lượt xem hơn trước, rồi `video_id` tăng dần.
 - Top 3 và bottom 3 **không trùng nhau**; tuần có ít hơn 6 video thì bottom ngắn hơn.
 - Điểm tối đa 170. Đổi công thức thì tăng `SCORE_VERSION` trong `scoring.py`.
@@ -675,6 +689,11 @@ Luật áp **trong code**, không phụ thuộc model:
   lạ không được tính.
 - Mỗi tuần tối đa **một** quy tắc được đánh dấu `to-test`; chọn tất định theo số bằng
   chứng rồi thứ tự chữ. Kết quả tuần được lưu SQLite nên chạy lại không đổi lựa chọn.
+- Thay đổi `to-test` được **lưu thành một trial** với tuần đánh giá kế tiếp. Trong lúc
+  trial còn hiệu lực (kể cả tuần đánh giá), không cấp `to-test` mới; đề xuất mới chỉ thành
+  `candidate` và báo cáo nêu thay đổi đang thử.
+- Tuần đề xuất lấy từ **mốc báo cáo tuần đã lên lịch** (slot của T022), không lấy giờ chạy
+  thực tế, nên báo cáo gửi muộn không làm lệch tuần.
 - `QuotaExhausted` (hết hạn mức `:free`): bỏ đề xuất, **số liệu vẫn vào báo cáo**.
 - Đề xuất không sửa tệp. Kết quả ghi `YYYY-MM-DD-proposals.json` (máy đọc) và
   `YYYY-MM-DD-proposals.txt` (văn bản tiếng Việt cho Giám đốc) trong
@@ -701,11 +720,17 @@ Ví dụ một vòng học hoàn chỉnh (số liệu minh hoạ, không phải 
 | `ANALYST_QUEUES` | `OPS_REPORT_QUEUES` rồi `ops=/data/ops.db` | `tên=đường_dẫn` DB hàng đợi, cách nhau dấu phẩy |
 | `ANALYST_PROPOSALS_DIR` | cạnh `ANALYST_DB` (`/data/analyst-proposals`) | Nơi ghi JSON + `.txt` cho Giám đốc |
 | `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tuần và tên tệp |
-| `YOUTUBE_ANALYST_ACCESS_TOKEN` | — | **Tên** token OAuth chỉ đọc, trong `ops.env` ngoài repo |
+| `YOUTUBE_ANALYST_ACCESS_TOKEN` | — | **Tên** access token OAuth chỉ đọc, trong `ops.env` ngoài repo |
+| `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | — | Bộ refresh token (tùy chọn) để `collect` tự đổi access token mỗi lượt |
+| `ANALYST_MONETARY_REVENUE` | trống = tắt | `1`/`true` để đọc `estimatedRevenue` (cần scope monetary) |
 | `OPENROUTER_API_KEY`, `MODEL_CHEAP` | — | Đề xuất dùng vai trò `cheap`, chỉ model `:free` |
 
 Scope cần cho token: `https://www.googleapis.com/auth/youtube.readonly` và
-`https://www.googleapis.com/auth/yt-analytics.readonly`. Không dùng token đăng bài.
+`https://www.googleapis.com/auth/yt-analytics.readonly`. Doanh thu cần thêm
+`https://www.googleapis.com/auth/yt-analytics-monetary.readonly`; mặc định **tắt** nên
+`revenue_status` là `unavailable`. Không dùng token đăng bài. CTR dùng metric
+`videoThumbnailImpressionsClickRate` của Analytics API; nếu scope/gói kênh không trả về thì
+ghi `unavailable`, không giữ checkpoint vì đây là chỉ số phụ.
 
 Phần Analyst trong báo cáo **tắt mặc định**. Bật `ANALYST_ENABLED=1` mà thiếu DB thì
 section được bỏ qua; lỗi Analyst không chặn báo cáo Ops. Chạy lại trong cùng tuần không
@@ -722,8 +747,9 @@ python3 -m analyst weekly              # in báo cáo tuần + ghi đề xuất
 python3 -m analyst weekly --dry-run    # chỉ in số liệu, không gọi model, không ghi
 ```
 
-`collect --dry-run` không cần token. Mã thoát `0` thành công, `2` thiếu cấu hình/token/DB.
-Không lệnh nào in token hay giá trị key.
+`collect --dry-run` không cần token, **không tạo/không sửa bất kỳ tệp DB nào** (chỉ mở
+DB hiện có ở chế độ chỉ đọc). Mã thoát `0` thành công, `2` thiếu cấu hình/token/DB. Không
+lệnh nào in token, client secret hay giá trị key.
 
 Scheduling: checkpoint và mốc tuần tính trong code, không có vòng LLM. `collect` chạy được
 từ cron trên máy chủ (ví dụ mỗi giờ); `weekly` không cần chạy tay nếu bật
@@ -735,9 +761,12 @@ từ cron trên máy chủ (ví dụ mỗi giờ); `weekly` không cần chạy 
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
-Test của `analyst/` không gọi mạng: checkpoint và khởi động lại, 403/thiếu scope, lỗi tạm
-thời, top/bottom, luật ≥ 3 video, một thay đổi/tuần, prompt injection trong tiêu đề,
-section tắt khi chưa cấu hình, và token không xuất hiện trong `repr`/lỗi/log.
+Test của `analyst/` không gọi mạng: checkpoint và khởi động lại (mỗi video một lời gọi),
+403 thiếu scope so với 403 quota, 401/429/5xx, Analytics `pending` → `no_data`, OAuth
+refresh, CTR/revenue, chọn snapshot mới nhất có từng trường, top/bottom, luật ≥ 3 video,
+một thay đổi/tuần và trial đang thử, tuần theo slot báo cáo, prompt injection trong tiêu
+đề, section tắt khi chưa cấu hình, token không xuất hiện trong `repr`/lỗi/log, và
+`collect --dry-run` không sửa DB.
 
 ### Điểm mở rộng và giới hạn
 
@@ -747,18 +776,22 @@ section tắt khi chưa cấu hình, và token không xuất hiện trong `repr`
 - Bình luận/câu hỏi của khán giả **chưa** trích: `commentThreads.list` cần scope khác
   (`youtube.force-ssl`), nằm ngoài phạm vi và không đáng đổi scope chỉ để làm mục tùy chọn.
 - Bảng điểm nền tảng 4 tuần (mục 8) chưa làm; cần số liệu Meta/X trước.
-- Token OAuth trong PR này là access token ngắn hạn đọc từ tên biến; luồng refresh token
-  tự động (DB Ops, `OPS_DB_ENCRYPTION_KEY`) chưa nối vào Analyst.
 - `services/ops/Dockerfile` và `infra/docker-compose.yml` chưa copy/mount gói `analyst/`
-  (ngoài phạm vi T023 để tránh xung đột với T019/PR #107). Trước khi bật trên server cần
-  thêm `COPY analyst` và biến `ANALYST_*`; hiện phần Analyst tự tắt trong image cũ.
+  và chưa nối `runner.py` (ngoài phạm vi review này để tránh xung đột T019/PR #107).
+  Trước khi bật trên server cần thêm `COPY analyst`, biến `ANALYST_*` và một lượt gọi
+  `collect` định kỳ (cron/entrypoint); hiện phần Analyst tự tắt trong image cũ.
+- Thu số liệu định kỳ trong image Ops (wiring `runner.py`) là follow-up có tài liệu, chưa
+  làm trong PR này; `collect` hiện chạy tay/cron trên máy chủ.
 - Một tiến trình ghi SQLite (giả định Phase 3); chưa có khóa giữa nhiều tiến trình.
 - API có quota; `collect` chỉ gọi khi có checkpoint đến hạn nên số request tỉ lệ với số
-  video mới, không theo nhịp vòng lặp.
+  video mới, không theo nhịp vòng lặp. Sau 401/quota/429, lượt chạy sau (cron) mới thử
+  lại; không có vòng thử lại trong cùng lượt.
 - `videos.list` chỉ trả số liệu **hiện tại**, và YouTube Analytics có độ trễ. Nếu collector
-  chạy muộn qua mốc, checkpoint bù ghi số liệu hiện tại chứ không dựng lại được lịch sử;
-  checkpoint 24 h có thể chưa có đủ số liệu Analytics (vẫn ghi `unavailable`/rỗng một lần).
+  chạy muộn qua mốc, checkpoint bù ghi số liệu hiện tại chứ không dựng lại được lịch sử.
   Chạy `collect` đều (cron mỗi giờ) để các mốc 72 h/7 d/28 d sát thời điểm.
+- **Chi phí trên mỗi video** và **gợi ý video VN đáng làm bản EN** (mục 8 thiết kế) chưa
+  làm: cần dữ liệu chi phí sản xuất và số liệu xem theo khu vực/ngôn ngữ; ghi thành
+  follow-up, chưa có trong PR này.
 - Nút duyệt Telegram (T021) chưa có; duyệt hiện qua PR.
 
 ## Telegram Channel và X Web Intent (`telegram_channel.py`, `x_intent.py`)

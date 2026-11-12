@@ -228,6 +228,150 @@ class ProposalPersistenceTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.proposals_dir))
 
 
+class WeeklyProposalRulesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(pathlib.Path(self.tmp.name) / "analyst.db")
+        self.store = AnalystStore(self.db)
+        self.addCleanup(self.store.close)
+        for index, video_id in enumerate(("vid-1", "vid-2", "vid-3"), start=1):
+            self.store.upsert_video(
+                "youtube", video_id, "youtube-main", NOW - 86_400.0
+            )
+            self.store.save_snapshot(
+                "youtube",
+                video_id,
+                "72h",
+                NOW,
+                views=index * 100,
+                avg_view_percentage=index * 10.0,
+            )
+
+    def test_week_comes_from_the_report_slot_not_wall_clock(self):
+        slot = dt.datetime(2026, 11, 15, 18, 0, tzinfo=TZ).timestamp()  # Chủ nhật
+        late = dt.datetime(2026, 11, 16, 2, 0, tzinfo=TZ).timestamp()  # Thứ Hai
+        client = FakeClient(proposal_json())
+        outcome = proposal_outcome_for_week(
+            self.store,
+            late,
+            timezone="Asia/Saigon",
+            client=client,
+            write_files=False,
+            report_slot=slot,
+        )
+        self.assertEqual(outcome.status, "ok")
+        self.assertIsNotNone(self.store.get_proposal_run(week_start_epoch(slot, "Asia/Saigon")))
+        self.assertIsNone(self.store.get_proposal_run(week_start_epoch(late, "Asia/Saigon")))
+
+    def test_active_trial_blocks_new_to_test_until_evaluation_week(self):
+        week1 = NOW
+        week2 = NOW + 7 * 86_400.0
+        week3 = NOW + 14 * 86_400.0
+
+        first = proposal_outcome_for_week(
+            self.store,
+            week1,
+            timezone="Asia/Saigon",
+            client=FakeClient(proposal_json()),
+            write_files=False,
+        )
+        self.assertIsNotNone(first.to_test)
+
+        second = proposal_outcome_for_week(
+            self.store,
+            week2,
+            timezone="Asia/Saigon",
+            client=FakeClient(
+                json.dumps(
+                    {
+                        "hypotheses": [
+                            {
+                                "rule": "Đổi giờ đăng",
+                                "rationale": "",
+                                "change": "Đăng lúc 20h.",
+                                "evidence_video_ids": ["vid-1", "vid-2", "vid-3"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            ),
+            write_files=False,
+        )
+        self.assertIsNone(second.to_test)
+        self.assertIsNotNone(second.active_trial)
+        self.assertEqual(second.active_trial.rule, first.to_test.rule)
+        statuses = [item.status for item in second.proposals]
+        self.assertNotIn("to-test", statuses)
+
+        for index in range(1, 4):
+            video_id = f"vid-e{index}"
+            self.store.upsert_video(
+                "youtube", video_id, "youtube-main", week3 - 86_400.0
+            )
+            self.store.save_snapshot(
+                "youtube",
+                video_id,
+                "72h",
+                week3,
+                views=index * 100,
+                avg_view_percentage=index * 10.0,
+            )
+        third = proposal_outcome_for_week(
+            self.store,
+            week3,
+            timezone="Asia/Saigon",
+            client=FakeClient(
+                json.dumps(
+                    {
+                        "hypotheses": [
+                            {
+                                "rule": "Kết bằng câu hỏi",
+                                "rationale": "",
+                                "change": "Thử kết bằng câu hỏi.",
+                                "evidence_video_ids": [
+                                    "vid-e1",
+                                    "vid-e2",
+                                    "vid-e3",
+                                ],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            ),
+            write_files=False,
+        )
+        self.assertIsNotNone(third.to_test)
+        self.assertEqual(third.to_test.rule, "Kết bằng câu hỏi")
+
+    def test_collector_token_expired_is_reported(self):
+        self.store.save_collector_run(NOW, "token_expired", "")
+        analysis = build_weekly_analysis(self.store, NOW, timezone="Asia/Saigon")
+        text = format_weekly_text(analysis)
+        self.assertIn("token YouTube hết hạn", text)
+
+    def test_score_version_is_in_analysis_and_file(self):
+        outcome = parse_proposals(proposal_json(), ["vid-1", "vid-2", "vid-3"])
+        analysis = build_weekly_analysis(
+            self.store, NOW, timezone="Asia/Saigon", proposals=outcome
+        )
+        self.assertEqual(analysis["score_version"], 1)
+        paths = write_proposals_files(
+            str(pathlib.Path(self.tmp.name) / "proposals"),
+            outcome,
+            analysis,
+            WEEK_START,
+            "Asia/Saigon",
+        )
+        json_path = pathlib.Path(
+            [path for path in paths if path.endswith(".json")][0]
+        )
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["numbers"]["score_version"], 1)
+
+
 class WeekStartTest(unittest.TestCase):
     def test_monday_midnight_local_time(self):
         self.assertEqual(week_start_epoch(NOW, "Asia/Saigon"), WEEK_START)

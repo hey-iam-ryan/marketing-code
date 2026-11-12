@@ -27,14 +27,16 @@ from analyst.collector import (
     collect_due,
     due_checkpoints,
     load_published_videos,
+    read_captured_checkpoints,
 )
-from analyst.metrics import YoutubeMetricsClient
-from analyst.settings import (
-    ENV_TOKEN,
-    AnalystSettings,
-    access_token_from_env,
-    cli_settings_from_env,
+from analyst.metrics import (
+    MetricsAuthError,
+    MetricsQuotaExhausted,
+    MetricsRateLimited,
+    YoutubeMetricsClient,
+    access_token_for_run,
 )
+from analyst.settings import AnalystSettings, cli_settings_from_env
 from analyst.store import ANALYST_PLATFORM_YOUTUBE, AnalystStore
 from analyst.weekly import (
     build_weekly_analysis,
@@ -109,14 +111,6 @@ def _collect(
     out: Any,
     err: Any,
 ) -> int:
-    token = access_token_from_env(environment)
-    if not dry_run and not token:
-        print(
-            f"Thiếu {ENV_TOKEN} (chỉ cần tên biến; xem docs/credentials.md)",
-            file=err,
-        )
-        return EXIT_CONFIG
-
     report = CollectionReport()
     try:
         videos = load_published_videos(
@@ -126,38 +120,54 @@ def _collect(
         print(f"Không đọc được cấu hình hàng đợi: {exc}", file=err)
         return EXIT_CONFIG
 
+    if dry_run:
+        # LOW: không mở AnalystStore, không tạo/ghi DB; chỉ đọc checkpoint bằng mode=ro.
+        pending = 0
+        for video in videos:
+            captured = read_captured_checkpoints(
+                settings.db_path, video.platform, video.video_id
+            )
+            pending += len(
+                due_checkpoints(
+                    video.published_at,
+                    now,
+                    captured,
+                    video.platform,
+                )
+            )
+        print(
+            f"[chạy thử] {len(videos)} video đã đăng, {pending} checkpoint đến hạn"
+            f" sẽ được thu (DB {settings.db_path}).",
+            file=out,
+        )
+        _print_skipped(report, out)
+        return EXIT_OK
+
+    try:
+        token = access_token_for_run(environment, transport=transport)
+    except MetricsAuthError as exc:
+        print(str(exc), file=err)
+        return EXIT_CONFIG
+
     store: Optional[AnalystStore] = None
     try:
-        if not dry_run or os.path.exists(settings.db_path):
-            store = AnalystStore(settings.db_path)
-        if dry_run:
-            pending = 0
-            for video in videos:
-                captured = (
-                    store.captured_checkpoints(video.platform, video.video_id)
-                    if store is not None
-                    else ()
-                )
-                pending += len(
-                    due_checkpoints(
-                        video.published_at,
-                        now,
-                        captured,
-                        video.platform,
-                    )
-                )
-            print(
-                f"[chạy thử] {len(videos)} video đã đăng, {pending} checkpoint đến hạn"
-                f" sẽ được thu (DB {settings.db_path}).",
-                file=out,
-            )
-            _print_skipped(report, out)
-            return EXIT_OK
-
-        assert store is not None
-        client = YoutubeMetricsClient(token, transport=transport)
+        store = AnalystStore(settings.db_path)
+        client = YoutubeMetricsClient(
+            token.access_token,
+            transport=transport,
+            revenue_enabled=_env_bool(environment, "ANALYST_MONETARY_REVENUE"),
+        )
         result = collect_due(store, videos, client.fetch_video, now, report=report)
-        channel = collect_channel(store, client.fetch_channel, now)
+        channel = None
+        if not result.stop_reason:
+            try:
+                channel = collect_channel(store, client.fetch_channel, now)
+            except (MetricsAuthError, MetricsQuotaExhausted, MetricsRateLimited) as exc:
+                result.transient_errors += 1
+                result.stop_reason = (
+                    "token_expired" if isinstance(exc, MetricsAuthError) else "quota"
+                )
+        store.save_collector_run(now, result.status, "")
         print(f"Đã thu: {result.summary()}.", file=out)
         if channel is None:
             print("Chưa có số liệu kênh (subscriber/giờ xem) trong lượt này.", file=out)
@@ -218,6 +228,13 @@ def _weekly(
     finally:
         if store is not None:
             store.close()
+
+
+def _env_bool(env: Mapping[str, str], name: str) -> bool:
+    value = env.get(name, "")
+    if value is None or not isinstance(value, str):
+        return False
+    return value.strip().casefold() in {"1", "true", "yes", "on"}
 
 
 def _print_skipped(report: CollectionReport, out: Any) -> None:

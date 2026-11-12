@@ -35,8 +35,12 @@ CREATE TABLE IF NOT EXISTS snapshots (
     avg_view_duration     REAL,
     avg_view_percentage   REAL,
     subscribers_gained    INTEGER,
+    ctr                   REAL,
+    revenue               REAL,
     statistics_status     TEXT NOT NULL,
     analytics_status      TEXT NOT NULL,
+    ctr_status            TEXT NOT NULL DEFAULT 'unavailable',
+    revenue_status        TEXT NOT NULL DEFAULT 'unavailable',
     PRIMARY KEY (platform, video_id, checkpoint)
 ) WITHOUT ROWID;
 
@@ -52,6 +56,19 @@ CREATE TABLE IF NOT EXISTS proposal_runs (
     week_start REAL PRIMARY KEY,
     payload    TEXT NOT NULL,
     created_at REAL NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS collector_runs (
+    ran_at REAL PRIMARY KEY,
+    status TEXT NOT NULL,
+    detail TEXT
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS learning_trials (
+    week_start     REAL PRIMARY KEY,
+    evaluate_after REAL NOT NULL,
+    payload        TEXT NOT NULL,
+    created_at     REAL NOT NULL
 ) WITHOUT ROWID;
 """
 
@@ -80,6 +97,10 @@ class SnapshotRow:
     subscribers_gained: Optional[int]
     statistics_status: str
     analytics_status: str
+    ctr: Optional[float] = None
+    revenue: Optional[float] = None
+    ctr_status: str = "unavailable"
+    revenue_status: str = "unavailable"
 
 
 @dataclass(frozen=True)
@@ -106,6 +127,7 @@ class AnalystStore:
         except sqlite3.DatabaseError:
             pass
         self._conn.executescript(_SCHEMA)
+        _migrate_snapshots(self._conn)
 
     def __repr__(self) -> str:
         return f"AnalystStore(path={self._path!r})"
@@ -119,23 +141,27 @@ class AnalystStore:
         account: str,
         published_at: float,
         title: Optional[str] = None,
-    ) -> None:
-        """Ghi hoặc cập nhật ``videos``; tiêu đề chỉ ghi đè khi có giá trị mới."""
+    ) -> bool:
+        """Ghi ``videos``; trả ``True`` khi có thay đổi, bỏ qua hàng không đổi."""
         _require_text("platform", platform)
         _require_text("video_id", video_id)
         _require_text("account", account)
         published = _require_number("published_at", published_at)
         if title is not None and not isinstance(title, str):
             raise TypeError("title phải là chuỗi hoặc None")
-        self._conn.execute(
+        cursor = self._conn.execute(
             "INSERT INTO videos (platform, video_id, account, title, published_at)"
             " VALUES (?, ?, ?, ?, ?)"
             " ON CONFLICT(platform, video_id) DO UPDATE SET"
             " account = excluded.account,"
             " title = COALESCE(excluded.title, videos.title),"
-            " published_at = videos.published_at",
+            " published_at = videos.published_at"
+            " WHERE videos.account != excluded.account"
+            " OR (excluded.title IS NOT NULL"
+            " AND COALESCE(videos.title, '') != excluded.title)",
             (platform, video_id, account, title if title else None, published),
         )
+        return cursor.rowcount == 1
 
     def set_title(self, platform: str, video_id: str, title: str) -> None:
         _require_text("title", title)
@@ -199,8 +225,12 @@ class AnalystStore:
         avg_view_duration: Optional[float] = None,
         avg_view_percentage: Optional[float] = None,
         subscribers_gained: Optional[int] = None,
+        ctr: Optional[float] = None,
+        revenue: Optional[float] = None,
         statistics_status: str = "ok",
         analytics_status: str = "ok",
+        ctr_status: str = "unavailable",
+        revenue_status: str = "unavailable",
     ) -> bool:
         """Ghi snapshot nếu chưa có; trả ``True`` khi ghi mới (idempotent)."""
         _require_text("platform", platform)
@@ -208,11 +238,14 @@ class AnalystStore:
         _require_text("checkpoint", checkpoint)
         _require_text("statistics_status", statistics_status)
         _require_text("analytics_status", analytics_status)
+        _require_text("ctr_status", ctr_status)
+        _require_text("revenue_status", revenue_status)
         cursor = self._conn.execute(
             "INSERT INTO snapshots (platform, video_id, checkpoint, captured_at, views,"
             " likes, comments, minutes_watched, avg_view_duration,"
-            " avg_view_percentage, subscribers_gained, statistics_status,"
-            " analytics_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " avg_view_percentage, subscribers_gained, ctr, revenue,"
+            " statistics_status, analytics_status, ctr_status, revenue_status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(platform, video_id, checkpoint) DO NOTHING",
             (
                 platform,
@@ -226,11 +259,100 @@ class AnalystStore:
                 _optional_number(avg_view_duration),
                 _optional_number(avg_view_percentage),
                 _optional_int(subscribers_gained),
+                _optional_number(ctr),
+                _optional_number(revenue),
                 statistics_status,
                 analytics_status,
+                ctr_status,
+                revenue_status,
             ),
         )
         return cursor.rowcount == 1
+
+    def update_snapshot(
+        self,
+        platform: str,
+        video_id: str,
+        checkpoint: str,
+        captured_at: float,
+        *,
+        views: Optional[int] = None,
+        likes: Optional[int] = None,
+        comments: Optional[int] = None,
+        minutes_watched: Optional[float] = None,
+        avg_view_duration: Optional[float] = None,
+        avg_view_percentage: Optional[float] = None,
+        subscribers_gained: Optional[int] = None,
+        ctr: Optional[float] = None,
+        revenue: Optional[float] = None,
+        statistics_status: str = "ok",
+        analytics_status: str = "ok",
+        ctr_status: str = "unavailable",
+        revenue_status: str = "unavailable",
+    ) -> bool:
+        """Cập nhật snapshot đang ``pending`` (retry Analytics); không tạo hàng mới."""
+        _require_text("platform", platform)
+        _require_text("video_id", video_id)
+        _require_text("checkpoint", checkpoint)
+        cursor = self._conn.execute(
+            "UPDATE snapshots SET captured_at = ?, views = ?, likes = ?, comments = ?,"
+            " minutes_watched = ?, avg_view_duration = ?, avg_view_percentage = ?,"
+            " subscribers_gained = ?, ctr = ?, revenue = ?, statistics_status = ?,"
+            " analytics_status = ?, ctr_status = ?, revenue_status = ?"
+            " WHERE platform = ? AND video_id = ? AND checkpoint = ?"
+            " AND (analytics_status = 'pending' OR ctr_status = 'pending'"
+            " OR revenue_status = 'pending')",
+            (
+                _require_number("captured_at", captured_at),
+                _optional_int(views),
+                _optional_int(likes),
+                _optional_int(comments),
+                _optional_number(minutes_watched),
+                _optional_number(avg_view_duration),
+                _optional_number(avg_view_percentage),
+                _optional_int(subscribers_gained),
+                _optional_number(ctr),
+                _optional_number(revenue),
+                statistics_status,
+                analytics_status,
+                ctr_status,
+                revenue_status,
+                platform,
+                video_id,
+                checkpoint,
+            ),
+        )
+        return cursor.rowcount == 1
+
+    def mark_snapshot_no_data(
+        self, platform: str, video_id: str, checkpoint: str
+    ) -> bool:
+        """Chốt checkpoint ``pending`` thành ``no_data`` khi đã hết hạn chờ Analytics."""
+        cursor = self._conn.execute(
+            "UPDATE snapshots SET analytics_status = CASE"
+            " WHEN analytics_status = 'pending' THEN 'no_data' ELSE analytics_status END,"
+            " ctr_status = CASE WHEN ctr_status = 'pending' THEN 'no_data'"
+            " ELSE ctr_status END,"
+            " revenue_status = CASE WHEN revenue_status = 'pending' THEN 'no_data'"
+            " ELSE revenue_status END"
+            " WHERE platform = ? AND video_id = ? AND checkpoint = ?"
+            " AND (analytics_status = 'pending' OR ctr_status = 'pending'"
+            " OR revenue_status = 'pending')",
+            (platform, video_id, checkpoint),
+        )
+        return cursor.rowcount == 1
+
+    def pending_snapshots(
+        self, platform: str, video_id: str
+    ) -> dict[str, SnapshotRow]:
+        """Các checkpoint đang chờ Analytics (chưa được coi là hoàn tất)."""
+        rows = self._conn.execute(
+            "SELECT * FROM snapshots WHERE platform = ? AND video_id = ?"
+            " AND (analytics_status = 'pending' OR ctr_status = 'pending'"
+            " OR revenue_status = 'pending') ORDER BY checkpoint",
+            (platform, video_id),
+        ).fetchall()
+        return {str(row["checkpoint"]): _snapshot(row) for row in rows}
 
     def list_snapshots(self, platform: str, video_id: str) -> list[SnapshotRow]:
         rows = self._conn.execute(
@@ -266,18 +388,23 @@ class AnalystStore:
         return cursor.rowcount == 1
 
     def latest_channel_snapshot(self) -> Optional[ChannelSnapshotRow]:
+        """Snapshot kênh mới nhất **có ít nhất một số**, bỏ qua lần đọc rỗng."""
         row = self._conn.execute(
-            "SELECT * FROM channel_snapshots ORDER BY captured_at DESC LIMIT 1"
+            "SELECT * FROM channel_snapshots"
+            " WHERE subscribers IS NOT NULL OR watch_minutes IS NOT NULL"
+            " ORDER BY captured_at DESC LIMIT 1"
         ).fetchone()
-        if row is None:
-            return None
-        return ChannelSnapshotRow(
-            captured_at=float(row["captured_at"]),
-            subscribers=_optional_int(row["subscribers"]),
-            watch_minutes=_optional_number(row["watch_minutes"]),
-            statistics_status=str(row["statistics_status"]),
-            analytics_status=str(row["analytics_status"]),
-        )
+        return None if row is None else _channel_snapshot(row)
+
+    def list_channel_snapshots(self, limit: int = 400) -> list[ChannelSnapshotRow]:
+        """Các snapshot kênh mới nhất trước; dùng để chọn mốc có số cho từng chỉ số."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit phải là số nguyên > 0")
+        rows = self._conn.execute(
+            "SELECT * FROM channel_snapshots ORDER BY captured_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [_channel_snapshot(row) for row in rows]
 
     # ------------------------------------------------------------------ đề xuất
 
@@ -311,8 +438,104 @@ class AnalystStore:
         )
         return cursor.rowcount == 1
 
+    # ------------------------------------------------------------------ lượt thu
+
+    def save_collector_run(self, ran_at: float, status: str, detail: str = "") -> bool:
+        _require_text("status", status)
+        cursor = self._conn.execute(
+            "INSERT INTO collector_runs (ran_at, status, detail) VALUES (?, ?, ?)"
+            " ON CONFLICT(ran_at) DO NOTHING",
+            (_require_number("ran_at", ran_at), status, detail[:500]),
+        )
+        return cursor.rowcount == 1
+
+    def latest_collector_run(self) -> Optional[dict[str, object]]:
+        row = self._conn.execute(
+            "SELECT * FROM collector_runs ORDER BY ran_at DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "ran_at": float(row["ran_at"]),
+            "status": str(row["status"]),
+            "detail": row["detail"] if isinstance(row["detail"], str) else "",
+        }
+
+    # ------------------------------------------------------------------ thử nghiệm
+
+    def save_learning_trial(
+        self,
+        week_start: float,
+        evaluate_after: float,
+        payload: Mapping[str, Any],
+        created_at: float,
+    ) -> bool:
+        """Lưu thay đổi đang thử; khóa theo tuần và không ghi đè bản đã có."""
+        if not isinstance(payload, Mapping):
+            raise TypeError("payload phải là mapping")
+        cursor = self._conn.execute(
+            "INSERT INTO learning_trials (week_start, evaluate_after, payload, created_at)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT(week_start) DO NOTHING",
+            (
+                _require_number("week_start", week_start),
+                _require_number("evaluate_after", evaluate_after),
+                json.dumps(dict(payload), ensure_ascii=False, sort_keys=True),
+                _require_number("created_at", created_at),
+            ),
+        )
+        return cursor.rowcount == 1
+
+    def active_learning_trial(self, week_start: float) -> Optional[dict[str, object]]:
+        """Thay đổi đang thử còn hiệu lực cho tuần ``week_start``.
+
+        ``evaluate_after`` là tuần đánh giá; thay đổi vẫn đang thử trong chính tuần đó
+        và chỉ hết hiệu lực khi tuần kế tiếp bắt đầu.
+        """
+        row = self._conn.execute(
+            "SELECT * FROM learning_trials WHERE evaluate_after >= ?"
+            " ORDER BY week_start DESC LIMIT 1",
+            (_require_number("week_start", week_start),),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, Mapping):
+            return None
+        return {
+            "week_start": float(row["week_start"]),
+            "evaluate_after": float(row["evaluate_after"]),
+            "payload": payload,
+        }
+
     def close(self) -> None:
         self._conn.close()
+
+
+def _migrate_snapshots(conn: sqlite3.Connection) -> None:
+    """Thêm cột mới cho DB đã có từ bản trước (CREATE IF NOT EXISTS không làm việc này)."""
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(snapshots)")}
+    additions = {
+        "ctr": "REAL",
+        "revenue": "REAL",
+        "ctr_status": "TEXT NOT NULL DEFAULT 'unavailable'",
+        "revenue_status": "TEXT NOT NULL DEFAULT 'unavailable'",
+    }
+    for name, declaration in additions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE snapshots ADD COLUMN {name} {declaration}")
+
+
+def _channel_snapshot(row: sqlite3.Row) -> ChannelSnapshotRow:
+    return ChannelSnapshotRow(
+        captured_at=float(row["captured_at"]),
+        subscribers=_optional_int(row["subscribers"]),
+        watch_minutes=_optional_number(row["watch_minutes"]),
+        statistics_status=str(row["statistics_status"]),
+        analytics_status=str(row["analytics_status"]),
+    )
 
 
 def _video(row: sqlite3.Row) -> VideoRow:
@@ -341,6 +564,10 @@ def _snapshot(row: sqlite3.Row) -> SnapshotRow:
         subscribers_gained=_optional_int(row["subscribers_gained"]),
         statistics_status=str(row["statistics_status"]),
         analytics_status=str(row["analytics_status"]),
+        ctr=_optional_number(row["ctr"]),
+        revenue=_optional_number(row["revenue"]),
+        ctr_status=str(row["ctr_status"]),
+        revenue_status=str(row["revenue_status"]),
     )
 
 

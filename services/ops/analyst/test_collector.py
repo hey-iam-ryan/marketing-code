@@ -1,4 +1,4 @@
-"""Kiểm thử lịch checkpoint và tính idempotent của bộ thu (không có mạng)."""
+"""Kiểm thử lịch checkpoint, pending Analytics và tính idempotent (không có mạng)."""
 import pathlib
 import sqlite3
 import sys
@@ -16,11 +16,16 @@ from analyst.collector import (  # noqa: E402
     due_checkpoints,
     load_published_videos,
     platform_of_account,
+    read_captured_checkpoints,
 )
 from analyst.metrics import (  # noqa: E402
     ChannelMetrics,
+    MetricsAuthError,
+    MetricsQuotaExhausted,
     MetricsTransient,
+    STATUS_NO_DATA,
     STATUS_OK,
+    STATUS_PENDING,
     STATUS_UNAVAILABLE,
     VideoMetrics,
 )
@@ -61,6 +66,8 @@ class FakeFetcher:
             average_view_duration=30.0,
             average_view_percentage=40.0,
             subscribers_gained=1,
+            ctr=4.0,
+            ctr_status=STATUS_OK,
         )
         self.error = error
 
@@ -117,7 +124,7 @@ class CollectDueTest(unittest.TestCase):
         report = collect_due(self.store, [self.video()], fetcher, NOW)
 
         self.assertEqual(report.checkpoints_saved, 2)
-        self.assertEqual([call[0] for call in fetcher.calls], ["vid-1", "vid-1"])
+        self.assertEqual(len(fetcher.calls), 1)  # một lời gọi cho cả hai checkpoint
         self.assertEqual(
             self.store.captured_checkpoints("youtube", "vid-1"), {"24h", "72h"}
         )
@@ -125,13 +132,13 @@ class CollectDueTest(unittest.TestCase):
 
         again = collect_due(self.store, [self.video()], fetcher, NOW + 60)
         self.assertEqual(again.checkpoints_saved, 0)
-        self.assertEqual(len(fetcher.calls), 2)
+        self.assertEqual(len(fetcher.calls), 1)
 
         restarted = AnalystStore(self.db)
         self.addCleanup(restarted.close)
         after_restart = collect_due(restarted, [self.video()], fetcher, NOW + 120)
         self.assertEqual(after_restart.checkpoints_saved, 0)
-        self.assertEqual(len(fetcher.calls), 2)
+        self.assertEqual(len(fetcher.calls), 1)
 
         later = collect_due(restarted, [self.video()], fetcher, NOW + 4 * DAY)
         self.assertEqual(later.checkpoints_saved, 1)
@@ -139,14 +146,14 @@ class CollectDueTest(unittest.TestCase):
             restarted.captured_checkpoints("youtube", "vid-1"), {"24h", "72h", "7d"}
         )
 
-    def test_late_start_collects_all_missed_checkpoints(self):
+    def test_late_start_collects_all_missed_checkpoints_with_one_call(self):
         fetcher = FakeFetcher()
         report = collect_due(
             self.store, [self.video(NOW - 10 * DAY)], fetcher, NOW
         )
 
         self.assertEqual(report.checkpoints_saved, 3)
-        self.assertEqual(len(fetcher.calls), 3)
+        self.assertEqual(len(fetcher.calls), 1)
         self.assertEqual(
             self.store.captured_checkpoints("youtube", "vid-1"),
             {"24h", "72h", "7d"},
@@ -156,19 +163,38 @@ class CollectDueTest(unittest.TestCase):
         fetcher = FakeFetcher(error=MetricsTransient("503"))
         first = collect_due(self.store, [self.video()], fetcher, NOW)
         self.assertEqual(first.checkpoints_saved, 0)
-        self.assertEqual(first.transient_errors, 2)
+        self.assertEqual(first.transient_errors, 1)
         self.assertEqual(self.store.captured_checkpoints("youtube", "vid-1"), set())
 
         fetcher.error = None
         second = collect_due(self.store, [self.video()], fetcher, NOW + 60)
         self.assertEqual(second.checkpoints_saved, 2)
-        self.assertEqual(len(fetcher.calls), 4)
+        self.assertEqual(len(fetcher.calls), 2)
+
+    def test_401_stops_run_early_and_records_token_expired(self):
+        fetcher = FakeFetcher(error=MetricsAuthError("401"))
+        second = self.video(NOW - 4 * DAY, video_id="vid-2")
+        report = collect_due(self.store, [self.video(), second], fetcher, NOW)
+
+        self.assertEqual(report.stop_reason, "token_expired")
+        self.assertEqual(report.status, "token_expired")
+        self.assertEqual(len(fetcher.calls), 1)
+        self.assertEqual(self.store.captured_checkpoints("youtube", "vid-1"), set())
+
+    def test_quota_stops_run_early(self):
+        fetcher = FakeFetcher(error=MetricsQuotaExhausted("quota"))
+        second = self.video(NOW - 4 * DAY, video_id="vid-2")
+        report = collect_due(self.store, [self.video(), second], fetcher, NOW)
+        self.assertEqual(report.stop_reason, "quota")
+        self.assertEqual(len(fetcher.calls), 1)
 
     def test_unavailable_is_recorded_once_without_retry_forever(self):
         fetcher = FakeFetcher(
             result=VideoMetrics(
                 statistics_status=STATUS_UNAVAILABLE,
                 analytics_status=STATUS_UNAVAILABLE,
+                ctr_status=STATUS_UNAVAILABLE,
+                revenue_status=STATUS_UNAVAILABLE,
             )
         )
         first = collect_due(self.store, [self.video()], fetcher, NOW)
@@ -181,7 +207,48 @@ class CollectDueTest(unittest.TestCase):
 
         second = collect_due(self.store, [self.video()], fetcher, NOW + 120)
         self.assertEqual(second.checkpoints_saved, 0)
-        self.assertEqual(len(fetcher.calls), 2)
+        self.assertEqual(len(fetcher.calls), 1)
+
+    def test_analytics_pending_is_retried_then_completed(self):
+        pending = FakeFetcher(
+            result=VideoMetrics(
+                title="Video A",
+                views=100,
+                analytics_status=STATUS_PENDING,
+                ctr_status=STATUS_PENDING,
+            )
+        )
+        first = collect_due(self.store, [self.video(NOW - 2 * DAY)], pending, NOW)
+        self.assertEqual(first.checkpoints_pending, 1)
+        snapshots = self.store.list_snapshots("youtube", "vid-1")
+        self.assertEqual({s.analytics_status for s in snapshots}, {STATUS_PENDING})
+
+        # Sau 1 giờ: Analytics đã có dữ liệu -> cập nhật, không tạo checkpoint mới.
+        ready = FakeFetcher()
+        second = collect_due(self.store, [self.video(NOW - 2 * DAY)], ready, NOW + 3_600)
+        self.assertEqual(second.checkpoints_saved, 1)
+        self.assertEqual(len(ready.calls), 1)
+        snapshots = self.store.list_snapshots("youtube", "vid-1")
+        self.assertEqual({s.analytics_status for s in snapshots}, {STATUS_OK})
+        self.assertEqual(snapshots[0].views, 100)
+
+    def test_pending_becomes_no_data_after_next_checkpoint_window(self):
+        pending = FakeFetcher(
+            result=VideoMetrics(views=100, analytics_status=STATUS_PENDING)
+        )
+        collect_due(self.store, [self.video(NOW - 2 * DAY)], pending, NOW)
+        # 24h hết hạn chờ ở mốc 72h (sau publish 3 ngày); 72h bắt đầu thu ở mốc đó.
+        later = FakeFetcher()
+        report = collect_due(
+            self.store, [self.video(NOW - 2 * DAY)], later, NOW + 2 * DAY
+        )
+        snapshots = {
+            item.checkpoint: item
+            for item in self.store.list_snapshots("youtube", "vid-1")
+        }
+        self.assertEqual(snapshots["24h"].analytics_status, STATUS_NO_DATA)
+        self.assertEqual(snapshots["72h"].analytics_status, STATUS_OK)
+        self.assertGreaterEqual(report.checkpoints_no_data, 1)
 
     def test_ok_snapshot_keeps_numbers(self):
         collect_due(self.store, [self.video()], FakeFetcher(), NOW)
@@ -189,6 +256,7 @@ class CollectDueTest(unittest.TestCase):
         self.assertEqual(snapshot.views, 100)
         self.assertEqual(snapshot.avg_view_percentage, 40.0)
         self.assertEqual(snapshot.statistics_status, STATUS_OK)
+        self.assertEqual(snapshot.ctr, 4.0)
 
 
 class LoadPublishedTest(unittest.TestCase):
@@ -236,6 +304,13 @@ class LoadPublishedTest(unittest.TestCase):
         self.assertEqual(report.skipped_queues, ["youtube"])
         self.assertFalse(pathlib.Path(missing).exists())
 
+    def test_read_captured_checkpoints_does_not_create_db(self):
+        missing = str(pathlib.Path(self.tmp.name) / "missing.db")
+        self.assertEqual(
+            read_captured_checkpoints(missing, "youtube", "vid-1"), set()
+        )
+        self.assertFalse(pathlib.Path(missing).exists())
+
 
 class CollectChannelTest(unittest.TestCase):
     def setUp(self):
@@ -271,6 +346,13 @@ class CollectChannelTest(unittest.TestCase):
             )
         )
         self.assertIsNone(self.store.latest_channel_snapshot())
+
+    def test_auth_error_propagates_for_run_status(self):
+        def unauthorized(_now):
+            raise MetricsAuthError("401")
+
+        with self.assertRaises(MetricsAuthError):
+            collect_channel(self.store, unauthorized, NOW)
 
 
 if __name__ == "__main__":

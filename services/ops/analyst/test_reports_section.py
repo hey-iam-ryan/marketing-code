@@ -123,20 +123,20 @@ class RunnerAnalystTest(unittest.TestCase):
     def test_source_is_called_for_weekly_report(self):
         calls = []
 
-        def source(now):
-            calls.append(now)
+        def source(now, slot):
+            calls.append((now, slot))
             return analyst_section()
 
         runner = self.runner(source)
         self.assertEqual(runner.tick(NOW), [ReportKind.WEEKLY])
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls, [(NOW, NOW)])
         self.assertIn("Phân tích tuần", self.messages[0])
 
     def test_morning_report_does_not_call_analyst(self):
         calls = []
 
-        def source(now):
-            calls.append(now)
+        def source(now, slot):
+            calls.append((now, slot))
             return analyst_section()
 
         runner = ReportRunner(
@@ -152,7 +152,7 @@ class RunnerAnalystTest(unittest.TestCase):
         self.assertNotIn("Phân tích tuần", self.messages[0])
 
     def test_analyst_failure_still_sends_weekly_report(self):
-        def broken(_now):
+        def broken(_now, _slot):
             raise RuntimeError("secret-value-123 in DB path")
 
         runner = self.runner(broken)
@@ -165,7 +165,7 @@ class RunnerAnalystTest(unittest.TestCase):
         self.assertNotIn("secret-value-123", str(logs.output))
 
     def test_source_returning_none_keeps_old_format(self):
-        runner = self.runner(lambda now: None)
+        runner = self.runner(lambda now, slot: None)
         runner.tick(NOW)
         self.assertNotIn("Phân tích tuần", self.messages[0])
 

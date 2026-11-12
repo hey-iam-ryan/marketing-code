@@ -28,7 +28,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 | File trên máy | Mẫu trong repo | Từ phase | Key cần có |
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
-| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030); `YOUTUBE_ANALYST_ACCESS_TOKEN` khi chạy Analyst (T023, chỉ đọc) |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc) |
 
 ## Deploy qua SSH bằng mật khẩu
 
@@ -85,7 +85,8 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `GITHUB_TOKEN` | `mkt-hermes` | Hermes tạo/sửa Issue, label | Fine-grained, chỉ `marketing-hq` + `marketing-code`, Issues R/W, Contents R | 90 ngày (GitHub bắt buộc có hạn) | GitHub → Settings → Developer settings |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID` | `mkt-deploy` | Báo kết quả deploy | Bản sao của bot Hermes | Theo bot Hermes | Như trên |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | `mkt-ops` | OAuth YouTube | Scope `youtube.upload` (+ `youtube.readonly` và `yt-analytics.readonly` cho Analyst) | Khi nghi lộ | Google Cloud Console → Credentials |
-| `YOUTUBE_ANALYST_ACCESS_TOKEN` | `mkt-ops` | Analyst đọc số liệu video/kênh (T023); chỉ đọc, không đăng | `youtube.readonly` + `yt-analytics.readonly`; không cấp quyền upload | Access token ngắn hạn, cấp lại từ OAuth; thu hồi quyền ở Google Cloud Console | Google Cloud Console → Credentials (thu hồi refresh token đã cấp) |
+| `YOUTUBE_ANALYST_ACCESS_TOKEN` | `mkt-ops` | Analyst đọc số liệu video/kênh/CTR (T023); chỉ đọc, không đăng | `youtube.readonly` + `yt-analytics.readonly`; không cấp quyền upload | Access token ngắn hạn, cấp lại từ OAuth; thu hồi quyền ở Google Cloud Console | Google Cloud Console → Credentials (thu hồi refresh token đã cấp) |
+| `YOUTUBE_REFRESH_TOKEN` | `mkt-ops` | Analyst tự đổi access token mỗi lượt chạy (T023, tùy chọn) | Cùng scope như `YOUTUBE_ANALYST_ACCESS_TOKEN` (thêm `yt-analytics-monetary.readonly` nếu bật doanh thu) | Refresh token dài hạn; thu hồi khi nghi lộ | Google Cloud Console → Credentials / trang quyền tài khoản Google |
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel và gửi báo cáo định kỳ (T022) | Bot riêng, chỉ là admin channel + group báo cáo | Khi nghi lộ | BotFather |
@@ -109,7 +110,7 @@ T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không 
 khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo cáo dùng chung
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
-**Refresh token OAuth** (YouTube, Meta) **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
+**Refresh token OAuth** (YouTube, Meta) của Publisher **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`. Riêng Analyst (T023) đọc **tên** `YOUTUBE_REFRESH_TOKEN` từ `ops.env` cho token chỉ đọc của nó; token này không dùng để đăng bài.
 
 ## Quy trình
 - **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden), rồi deploy.

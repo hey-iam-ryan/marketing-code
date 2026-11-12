@@ -69,7 +69,7 @@ class PerformanceTest(unittest.TestCase):
         self.assertEqual(perf.retention, 40.0)
         self.assertEqual(perf.checkpoint, "72h")
 
-    def test_prefers_72h_even_when_other_snapshot_is_newer(self):
+    def test_latest_snapshot_with_numbers_wins(self):
         snapshots = [
             snapshot("24h", views=10, retention=10.0, captured_at=NOW - 300),
             snapshot("72h", views=20, retention=20.0, captured_at=NOW - 200),
@@ -77,7 +77,64 @@ class PerformanceTest(unittest.TestCase):
         ]
         perf = performance_for(video(), snapshots)
         assert perf is not None
-        self.assertEqual(perf.checkpoint, "72h")
+        self.assertEqual(perf.checkpoint, "7d")
+        self.assertEqual(perf.views, 9999)
+
+    def test_empty_newer_snapshot_does_not_hide_older_numbers(self):
+        snapshots = [
+            snapshot("24h", views=100, retention=40.0, captured_at=NOW - 300),
+            SnapshotRow(
+                platform="youtube",
+                video_id="v1",
+                checkpoint="7d",
+                captured_at=NOW,
+                views=None,
+                likes=None,
+                comments=None,
+                minutes_watched=None,
+                avg_view_duration=None,
+                avg_view_percentage=None,
+                subscribers_gained=None,
+                statistics_status="unavailable",
+                analytics_status="unavailable",
+            ),
+        ]
+        perf = performance_for(video(), snapshots)
+        assert perf is not None
+        self.assertEqual(perf.views, 100)
+        self.assertEqual(perf.retention, 40.0)
+        self.assertEqual(perf.checkpoint, "24h")
+
+    def test_fields_are_taken_independently_from_latest_available(self):
+        snapshots = [
+            snapshot("24h", views=500, retention=None, captured_at=NOW - 300),
+            snapshot("72h", views=None, retention=55.0, captured_at=NOW - 100),
+        ]
+        perf = performance_for(video(), snapshots)
+        assert perf is not None
+        self.assertEqual(perf.views, 500)
+        self.assertEqual(perf.retention, 55.0)
+
+    def test_pending_snapshot_is_ignored(self):
+        pending = SnapshotRow(
+            platform="youtube",
+            video_id="v1",
+            checkpoint="72h",
+            captured_at=NOW,
+            views=9999,
+            likes=None,
+            comments=None,
+            minutes_watched=None,
+            avg_view_duration=None,
+            avg_view_percentage=99.0,
+            subscribers_gained=None,
+            statistics_status="ok",
+            analytics_status="pending",
+        )
+        perf = performance_for(video(), [pending, snapshot("24h", views=100)])
+        assert perf is not None
+        self.assertEqual(perf.views, 100)
+        self.assertEqual(perf.checkpoint, "24h")
 
     def test_falls_back_to_latest_snapshot_without_72h(self):
         snapshots = [
@@ -186,6 +243,26 @@ class MonetisationTest(unittest.TestCase):
         self.assertFalse(progress["available"])
         self.assertIsNone(progress["subscribers"])
         self.assertIsNone(progress["watch_hours"])
+
+    def test_empty_newer_channel_snapshot_does_not_hide_older_fields(self):
+        older = ChannelSnapshotRow(
+            captured_at=NOW - 100,
+            subscribers=400,
+            watch_minutes=1_200.0,
+            statistics_status="ok",
+            analytics_status="ok",
+        )
+        newer = ChannelSnapshotRow(
+            captured_at=NOW,
+            subscribers=None,
+            watch_minutes=None,
+            statistics_status="unavailable",
+            analytics_status="pending",
+        )
+        progress = monetisation_progress([newer, older])
+        self.assertEqual(progress["subscribers"], 400)
+        self.assertEqual(progress["watch_hours"], 20.0)
+        self.assertEqual(progress["subscribers_captured_at"], NOW - 100)
 
     def test_percent_is_capped(self):
         progress = monetisation_progress(

@@ -20,6 +20,7 @@ from analyst.proposals import (
     PROPOSAL_TO_TEST,
     Proposal,
     ProposalOutcome,
+    apply_active_trial,
     format_proposals_document,
     format_proposals_text,
     generate_proposals,
@@ -28,6 +29,7 @@ from analyst.proposals import (
 from analyst.scoring import (
     MONETISATION_SUBSCRIBERS,
     MONETISATION_WATCH_HOURS,
+    SCORE_VERSION,
     WEEK_SECONDS,
     Ranking,
     VideoPerformance,
@@ -63,34 +65,43 @@ def build_weekly_analysis(
     timezone: str = "Asia/Saigon",
     proposals: Optional[ProposalOutcome] = None,
     platform: str = ANALYST_PLATFORM_YOUTUBE,
+    report_slot: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Dict số liệu tuần (JSON-able) kèm các dòng tiếng Việt cho báo cáo."""
+    """Dict số liệu tuần (JSON-able) kèm các dòng tiếng Việt cho báo cáo.
+
+    ``report_slot`` là mốc báo cáo đã lên lịch; khi có, cửa sổ 7 ngày lấy quanh mốc đó
+    thay vì giờ chạy thực tế, để báo cáo gửi muộn không làm lệch tuần được báo.
+    """
     if not isinstance(store, AnalystStore):
         raise TypeError("store phải là AnalystStore")
     tz = require_timezone(timezone)
-    performances = load_weekly_performances(store, now, platform=platform)
+    reference = float(now) if report_slot is None else float(report_slot)
+    performances = load_weekly_performances(store, reference, platform=platform)
     ranking = rank(performances)
-    monetisation = monetisation_progress(store.latest_channel_snapshot())
+    monetisation = monetisation_progress(store.list_channel_snapshots())
+    collector = store.latest_collector_run()
     top = [item.to_dict() for item in ranking.top]
     bottom = [item.to_dict() for item in ranking.bottom]
     all_videos = sorted(
         performances, key=lambda item: (-item.score, item.video_id)
     )
-    lines = _report_lines(ranking, monetisation, proposals)
+    lines = _report_lines(ranking, monetisation, proposals, collector)
     return {
         "version": WEEKLY_VERSION,
+        "score_version": SCORE_VERSION,
         "generated_at": float(now),
         "timezone": timezone,
         "window": {
             "seconds": int(WEEK_SECONDS),
-            "from": float(now) - WEEK_SECONDS,
-            "to": float(now),
+            "from": reference - WEEK_SECONDS,
+            "to": reference,
         },
         "videos_considered": len(performances),
         "top": top,
         "bottom": bottom,
         "videos": [item.to_dict() for item in all_videos],
         "monetisation": monetisation,
+        "collector": collector,
         "proposals": None if proposals is None else proposals.to_dict(),
         "lines": lines,
     }
@@ -116,6 +127,7 @@ def proposal_outcome_for_week(
     dry_run: bool = False,
     write_files: bool = True,
     proposals_dir: Optional[str] = None,
+    report_slot: Optional[float] = None,
 ) -> ProposalOutcome:
     """Lấy đề xuất của tuần: tái dùng kết quả đã lưu, hoặc gọi model một lần.
 
@@ -124,21 +136,52 @@ def proposal_outcome_for_week(
     """
     if not isinstance(store, AnalystStore):
         raise TypeError("store phải là AnalystStore")
-    week_start = week_start_epoch(now, timezone)
+    reference = float(now) if report_slot is None else float(report_slot)
+    week_start = week_start_epoch(reference, timezone)
     stored = store.get_proposal_run(week_start)
     if stored is not None:
         outcome = _outcome_from_dict(stored)
         if outcome is not None:
+            if outcome.to_test is not None:
+                # Tự phục hồi nếu lượt trước đã lưu kết quả nhưng chưa kịp lưu trial.
+                store.save_learning_trial(
+                    week_start,
+                    week_start + WEEK_SECONDS,
+                    {"proposal": outcome.to_test.to_dict()},
+                    float(now),
+                )
             return outcome
     if dry_run:
         return skipped("dry-run")
 
-    numbers = build_weekly_analysis(store, now, timezone=timezone, proposals=None)
+    active = store.active_learning_trial(week_start)
+    active_proposal = None
+    evaluate_after = None
+    if active is not None:
+        payload = active.get("payload")
+        if isinstance(payload, Mapping):
+            active_proposal = _proposal_from_dict(payload.get("proposal"))
+        raw_evaluate = active.get("evaluate_after")
+        if isinstance(raw_evaluate, (int, float)) and not isinstance(raw_evaluate, bool):
+            evaluate_after = float(raw_evaluate)
+
+    numbers = build_weekly_analysis(
+        store, now, timezone=timezone, proposals=None, report_slot=report_slot
+    )
     if client is None:
         client = build_cheap_client(env if env is not None else os.environ)
     outcome = generate_proposals(numbers, client)
+    if active_proposal is not None:
+        outcome = apply_active_trial(outcome, active_proposal, evaluate_after)
     if outcome.status == "ok":
         store.save_proposal_run(week_start, outcome.to_dict(), float(now))
+        if outcome.to_test is not None:
+            store.save_learning_trial(
+                week_start,
+                week_start + WEEK_SECONDS,
+                {"proposal": outcome.to_test.to_dict()},
+                float(now),
+            )
         if write_files and proposals_dir:
             write_proposals_files(
                 proposals_dir, outcome, numbers, week_start, timezone
@@ -164,10 +207,12 @@ def write_proposals_files(
         "date": local_date,
         "timezone": timezone,
         "numbers": {
+            "score_version": analysis.get("score_version"),
             "videos_considered": analysis.get("videos_considered"),
             "top": analysis.get("top"),
             "bottom": analysis.get("bottom"),
             "monetisation": analysis.get("monetisation"),
+            "collector": analysis.get("collector"),
         },
         "proposals": outcome.to_dict(),
     }
@@ -207,7 +252,9 @@ def section_source_from_env(
         raise TypeError("settings phải là AnalystSettings")
     environment = os.environ if env is None else env
 
-    def section(now: float) -> Optional[Mapping[str, Any]]:
+    def section(
+        now: float, report_slot: Optional[float] = None
+    ) -> Optional[Mapping[str, Any]]:
         if not os.path.exists(settings.db_path):
             return None
         store = AnalystStore(settings.db_path)
@@ -219,9 +266,14 @@ def section_source_from_env(
                 env=environment,
                 client=client,
                 proposals_dir=settings.proposals_dir,
+                report_slot=report_slot,
             )
             return build_weekly_analysis(
-                store, now, timezone=settings.timezone, proposals=outcome
+                store,
+                now,
+                timezone=settings.timezone,
+                proposals=outcome,
+                report_slot=report_slot,
             )
         finally:
             store.close()
@@ -241,10 +293,27 @@ def build_cheap_client(env: Mapping[str, str]) -> Any:
         return None
 
 
+def _collector_line(collector: Optional[Mapping[str, object]]) -> Optional[str]:
+    if not isinstance(collector, Mapping):
+        return None
+    status = collector.get("status")
+    if status == "token_expired":
+        return (
+            "- Thu số liệu: token YouTube hết hạn; cần cấp lại quyền"
+            " (số liệu tuần có thể thiếu)."
+        )
+    if status == "quota":
+        return "- Thu số liệu: dừng vì hết hạn mức API; sẽ thử lại lượt sau."
+    if status == "partial":
+        return "- Thu số liệu: có lỗi tạm thời; số liệu tuần có thể thiếu."
+    return None
+
+
 def _report_lines(
     ranking: Ranking,
     monetisation: Mapping[str, object],
     proposals: Optional[ProposalOutcome],
+    collector: Optional[Mapping[str, object]],
 ) -> list[str]:
     lines = ["Phân tích tuần (YouTube, 7 ngày):"]
     if not ranking.top and not ranking.bottom:
@@ -253,6 +322,9 @@ def _report_lines(
         lines.extend(_ranking_lines("Top", ranking.top))
         lines.extend(_ranking_lines("Bottom", ranking.bottom))
     lines.append(_monetisation_line(monetisation))
+    collector_line = _collector_line(collector)
+    if collector_line:
+        lines.append(collector_line)
     if proposals is None:
         lines.append("- Đề xuất: chưa tạo trong lượt này.")
     else:
@@ -271,6 +343,10 @@ def _ranking_lines(label: str, items: tuple[VideoPerformance, ...]) -> list[str]
             details.append(f"{_format_int(item.views)} lượt xem")
         if item.retention is not None:
             details.append(f"giữ chân {_format_percent(item.retention)}")
+        if item.ctr is not None:
+            details.append(f"CTR {_format_percent(item.ctr)}")
+        if item.revenue is not None:
+            details.append(f"doanh thu {item.revenue:.2f} USD")
         details.append(f"mốc {item.checkpoint or '?'}")
         lines.append(f'- {label} {index}: “{title}” — ' + ", ".join(details))
     return lines
@@ -337,11 +413,27 @@ def _outcome_from_dict(payload: Mapping[str, Any]) -> Optional[ProposalOutcome]:
             to_test = _proposal_from_dict(to_test_raw)
             if to_test is None:
                 return None
+        active_raw = payload.get("active_trial")
+        active = None
+        if active_raw is not None:
+            active = _proposal_from_dict(active_raw)
+            if active is None:
+                return None
+        raw_evaluate = payload.get("trial_evaluate_after")
+        evaluate_after = None
+        if raw_evaluate is not None:
+            if isinstance(raw_evaluate, bool) or not isinstance(
+                raw_evaluate, (int, float)
+            ):
+                return None
+            evaluate_after = float(raw_evaluate)
         return ProposalOutcome(
             status=status,
             reason=reason,
             proposals=tuple(proposals),
             to_test=to_test,
+            active_trial=active,
+            trial_evaluate_after=evaluate_after,
         )
     except (KeyError, TypeError, ValueError):
         return None
