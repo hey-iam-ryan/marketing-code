@@ -140,7 +140,9 @@ Thêm hoặc bớt thành viên:
    thật, nhập cả danh sách mới, rồi deploy lại. Bớt người: nhập danh sách không còn ID đó.
 Cấu hình `infra/hermes/config.example.yaml` được mount chỉ đọc và chỉ bật toolset
 Telegram cùng GitHub MCP giới hạn; `GITHUB_TOKEN` được tham chiếu qua biến môi trường.
-Điền `HERMES_INFERENCE_MODEL` trong `settings.env` sau B3. Xác minh hoạt động thực tế
+Điền `HERMES_INFERENCE_MODEL` trong `settings.env` sau B3. Muốn Hermes dùng gói OpenCode Go thay
+OpenRouter: đặt `HERMES_INFERENCE_PROVIDER=opencode-go`, model tên trần (vd `deepseek-v4.1-flash`),
+thêm `OPENCODE_GO_API_KEY` bằng `./scripts/init-secrets.sh hermes OPENCODE_GO_API_KEY`, rồi deploy lại. Xác minh hoạt động thực tế
 khi B6, bao gồm skill mount chỉ đọc và quyền GitHub; không coi cấu hình là kết quả POC.
 Nguồn: [Telegram](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/messaging/index.md),
 [MCP](https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/reference/mcp-config-reference.md).

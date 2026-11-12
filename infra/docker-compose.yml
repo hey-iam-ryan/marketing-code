@@ -21,7 +21,9 @@ services:
       - path: ./secrets/hermes.env
         required: false
     environment:
+      HERMES_INFERENCE_PROVIDER: ${HERMES_INFERENCE_PROVIDER:-openrouter}
       HERMES_INFERENCE_MODEL: ${HERMES_INFERENCE_MODEL:-}
+      HERMES_FALLBACK_PROVIDER: ${HERMES_FALLBACK_PROVIDER:-openrouter}
       HERMES_FALLBACK_MODEL: ${HERMES_FALLBACK_MODEL:-}
       # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
       HERMES_SKIP_CONFIG_MIGRATION: "1"

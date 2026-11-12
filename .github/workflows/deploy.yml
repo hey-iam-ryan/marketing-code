@@ -77,4 +77,5 @@ jobs:
           TELEGRAM_ALLOWED_USERS: ${{ secrets.TELEGRAM_ALLOWED_USERS }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HERMES_GITHUB_TOKEN: ${{ secrets.HERMES_GITHUB_TOKEN }}
+          OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
         run: DEPLOY_SHA="$(git rev-parse HEAD)" ./scripts/deploy-ssh.sh

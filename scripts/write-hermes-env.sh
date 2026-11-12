@@ -3,6 +3,7 @@
 # Được gọi bởi .github/workflows/deploy.yml. Không bao giờ in giá trị key.
 #
 # - Danh sách key lấy từ infra/secrets/hermes.env.example, để file mẫu là nguồn duy nhất.
+#   Key có dòng chú thích ngay trên bắt đầu bằng "# Tùy chọn" là tùy chọn: chỉ ghi khi có giá trị.
 # - Key bắt đầu bằng GITHUB_ (GitHub cấm tên secret này) đọc từ biến HERMES_<KEY>,
 #   ví dụ GITHUB_TOKEN <- HERMES_GITHUB_TOKEN.
 # - Không biến nào được đặt: giữ nguyên file đang có trên máy (chưa nhập secret lên GitHub).
@@ -18,7 +19,11 @@ TARGET="$SECRETS_DIR/hermes.env"
 
 [ -f "$EXAMPLE" ] || { echo "❌ Thiếu $EXAMPLE"; exit 1; }
 KEYS=()
-while IFS= read -r k; do KEYS+=("$k"); done < <(grep -oE '^[A-Z][A-Z0-9_]*=' "$EXAMPLE" | sed 's/=$//')
+OPTIONAL=" "
+while read -r k opt; do
+  KEYS+=("$k")
+  [ "$opt" = 1 ] && OPTIONAL+="$k "
+done < <(awk '/^[A-Z][A-Z0-9_]*=/ { k = $0; sub(/=.*/, "", k); print k, (prev ~ /^# Tùy chọn/ ? 1 : 0) } { prev = $0 }' "$EXAMPLE")
 [ "${#KEYS[@]}" -gt 0 ] || { echo "❌ $EXAMPLE không có key nào"; exit 1; }
 
 src_var() {  # tên biến môi trường chứa giá trị của key $1
@@ -29,7 +34,8 @@ missing=()
 present=0
 for k in "${KEYS[@]}"; do
   v="$(src_var "$k")"
-  if [ -n "${!v:-}" ]; then present=$((present + 1)); else missing+=("$v"); fi
+  if [ -n "${!v:-}" ]; then present=$((present + 1))
+  elif [[ "$OPTIONAL" != *" $k "* ]]; then missing+=("$v"); fi
 done
 
 if [ "$present" -eq 0 ]; then
@@ -49,6 +55,7 @@ tmp="$(mktemp "$SECRETS_DIR/.hermes.env.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 for k in "${KEYS[@]}"; do
   v="$(src_var "$k")"
+  [ -n "${!v:-}" ] || continue                   # key tùy chọn không đặt thì bỏ qua
   val="${!v}"
   val="${val%$'\n'}"; val="${val%$'\r'}"         # bỏ xuống dòng thừa khi dán secret
   case "$val" in
