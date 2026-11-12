@@ -140,3 +140,4 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 - Chưa đo HyperFrames/RAM/thời gian trên server (T028); `mem_limit` tạm.
 - Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
+- Cache Chrome/HyperFrames bake dưới `/opt/video-factory/browser-cache` là read-only; runtime có thể cần chỗ ghi lock/temp trong cache, phải xác minh ở lần chạy server T028.

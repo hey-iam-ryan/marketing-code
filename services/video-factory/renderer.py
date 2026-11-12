@@ -18,6 +18,23 @@ from typing import Sequence
 DEFAULT_TIMEOUT_SECONDS = 900.0
 MAX_STDERR_CHARS = 2_000
 
+# Biến môi trường được truyền thêm cho subprocess ngoài PATH/HOME/LANG. Mọi tên
+# bắt đầu bằng HYPERFRAMES_ đều qua (cache/config/telemetry của image), cùng các
+# biến locale/temp/font cần cho Chrome headless.
+ENV_PASSTHROUGH_PREFIXES = ("HYPERFRAMES_",)
+ENV_PASSTHROUGH_NAMES = (
+    "TZ",
+    "LC_ALL",
+    "TMPDIR",
+    "FONTCONFIG_PATH",
+    "FONTCONFIG_FILE",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+)
+# Chặn cả biến khớp allowlist nếu tên có dấu hiệu bí mật
+# (không phân biệt hoa thường).
+ENV_FORBIDDEN_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
+
 
 class RenderError(Exception):
     """Dựng video thất bại."""
@@ -31,13 +48,32 @@ class RenderFailed(RenderError):
     """CLI trả mã khác 0 hoặc không tạo file đầu ra."""
 
 
+def _looks_secret(name: str) -> bool:
+    """Tên biến có dấu hiệu chứa bí mật, không phân biệt hoa thường."""
+    upper = name.upper()
+    return any(marker in upper for marker in ENV_FORBIDDEN_MARKERS)
+
+
 def minimal_environment() -> dict[str, str]:
-    """Môi trường tối thiểu cho subprocess: PATH, HOME, LANG; không truyền key/bí mật."""
-    return {
+    """Môi trường tối thiểu cho subprocess: PATH, HOME, LANG và allowlist tường minh.
+
+    Ngoài ba biến nền, chỉ truyền các biến bắt đầu bằng ``HYPERFRAMES_`` (image đặt
+    cache/config/telemetry/update-check) và các biến locale/temp/font trong
+    ``ENV_PASSTHROUGH_NAMES``. Biến rỗng bị bỏ qua; biến có tên chứa KEY, TOKEN,
+    SECRET, PASSWORD, CREDENTIAL hoặc AUTH bị loại kể cả khi khớp allowlist. Kết quả
+    sắp xếp theo tên nên ổn định giữa các lần chạy.
+    """
+    environment = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": os.environ.get("HOME") or str(Path.home()),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
     }
+    for name, value in sorted(os.environ.items()):
+        if not value or name in environment or _looks_secret(name):
+            continue
+        if name in ENV_PASSTHROUGH_NAMES or name.startswith(ENV_PASSTHROUGH_PREFIXES):
+            environment[name] = value
+    return environment
 
 
 def _tail(raw: object) -> str:
