@@ -36,8 +36,7 @@ _URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
 _INJECTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\bignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)"
-            r"\s+(?:instructions?|prompts?|rules?)\b",
+            r"\bignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\b",
             re.IGNORECASE,
         ),
         "cụm từ giống chỉ dẫn (ignore previous instructions)",
