@@ -9,6 +9,7 @@ subprocess danh sách tham số, không shell.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -28,6 +29,15 @@ class RenderTimeout(RenderError):
 
 class RenderFailed(RenderError):
     """CLI trả mã khác 0 hoặc không tạo file đầu ra."""
+
+
+def minimal_environment() -> dict[str, str]:
+    """Môi trường tối thiểu cho subprocess: PATH, HOME, LANG; không truyền key/bí mật."""
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME") or str(Path.home()),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
 
 
 def _tail(raw: object) -> str:
@@ -90,6 +100,8 @@ class HyperFramesRenderer:
                 capture_output=True,
                 timeout=self._timeout,
                 check=False,
+                env=minimal_environment(),
+                stdin=subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired:
             raise RenderTimeout(

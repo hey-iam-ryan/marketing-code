@@ -18,12 +18,12 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 
 | File | Việc |
 |---|---|
-| `static_check.py` | Chặn URL mạng, `fetch`/`XMLHttpRequest`/`WebSocket`/`EventSource`/`sendBeacon`, `import()`, iframe/object/embed, script/font/stylesheet ngoài kit, `@import`, đường dẫn ra ngoài gói; kiểm tra `data-duration` từng cảnh khớp TTS (dung sai 0,2 giây) |
+| `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` là stub báo lỗi (T008 chưa chốt engine thật) |
 | `renderer.py` | `hyperframes render -c ... -o ...` qua subprocess danh sách tham số, timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
-| `worker.py` | Vòng lặp một video/lần: cổng `scene_script.py` trước TTS, kiểm tra tĩnh trước render, ghi report, `render.done` sau cùng |
+| `worker.py` | Vòng lặp một video/lần: cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, chặn drift > 0,2 giây, copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
 | `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 6 cảnh mẫu |
 
@@ -47,10 +47,17 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 
 Worker ghi, theo thứ tự: `timing.json` (chẩn đoán), `video.mp4`, `captions.srt`,
 `report.json` (mỗi file qua tên tạm rồi `os.replace`), cuối cùng `render.done`.
-`render.failed` có `reason`, `failing_scenes`, `errors`; Ops dùng để sửa cảnh
-(tối đa 2 lần) rồi ghi request mới. Chỉ `render.done` là hoàn tất: file dở dang
-không bao giờ được tính. Container bị tắt giữa chừng để lại `.render.inprogress`;
-lần chạy sau phát hiện và **dựng lại**, không dùng file cũ.
+`render.failed` có `reason` (`script_gate`, `static_check`, `timing_drift`, ...),
+`failing_scenes`, `errors`; Ops dùng để sửa cảnh (tối đa 2 lần) rồi ghi request mới.
+Chỉ `render.done` là hoàn tất: file dở dang không bao giờ được tính; request mới hơn
+`render.done` cũ vẫn được dựng lại. Container bị tắt giữa chừng để lại
+`.render.inprogress`; lần chạy sau dọn tệp tạm còn sót và **dựng lại**, không dùng file cũ.
+
+Thời lượng: Ops phải truyền `scene_durations` đo từ WAV thật của đúng engine TTS vào
+`content/motion.py` (không fallback `duration_s` trong kịch bản); worker đo lại WAV,
+dựng timeline và dừng với `timing_drift` nếu lệch quá 0,2 giây. Composition được copy
+cùng `assets/`/`kit/` vào thư mục dựng riêng, kiểm tra và dựng trên bản copy (chống
+TOCTOU khi Ops ghi đè file).
 
 `report.json` gồm thời lượng từng cảnh/câu, lệch (drift), `repairs`,
 `preset_scenes`, `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba, tài nguyên
@@ -84,9 +91,11 @@ docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1
 
 Base `node:22.20.0-bookworm-slim`, Python 3 + PyYAML, ffmpeg, Debian font dự phòng,
 `hyperframes@0.9.26` và Chrome headless shell (`hyperframes browser ensure`) cài trong
-image. User phi root `vf`; runtime **không cần mạng**. Font thương hiệu không nằm trong
-repo: mount read-only vào `/opt/video-factory/fonts/` (mặc định tìm
-`BeVietnamPro-Regular.ttf`/`BeVietnamPro-Bold.ttf`, fallback `DejaVu Sans`).
+image. User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
+`/opt/video-factory/browser-cache` (chỉ đọc lúc runtime, không tải lại). Runtime
+**không cần mạng**. Font thương hiệu không nằm trong repo: mount read-only vào
+`/opt/video-factory/fonts/` (mặc định tìm `BeVietnamPro-Regular.ttf`/
+`BeVietnamPro-Bold.ttf`, fallback `DejaVu Sans`).
 
 ## Compose (PR sau sẽ nối vào `infra/docker-compose.yml`)
 
@@ -102,6 +111,7 @@ repo: mount read-only vào `/opt/video-factory/fonts/` (mặc định tìm
     read_only: true
     tmpfs:
       - /tmp:size=512m
+      - /home/vf:size=256m          # HOME writable cho Chrome/HyperFrames khi rootfs read-only
     volumes:
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${VIDEO_FACTORY_FONTS_DIR:-./fonts}:/opt/video-factory/fonts:ro
@@ -111,6 +121,12 @@ repo: mount read-only vào `/opt/video-factory/fonts/` (mặc định tìm
 ```
 
 `mem_limit` chốt theo số đo G1/T028; đây là giá trị tạm.
+
+`read_only: true` yêu cầu tmpfs cho `HOME` và `/tmp`: Chrome ghi profile/cache tạm vào
+`HOME`, còn Chrome/HyperFrames binary đã bake trong image tại
+`/opt/video-factory/browser-cache` (chỉ đọc). Nếu T028 đo thấy HyperFrames cần ghi thêm
+trong cache, đổi `HYPERFRAMES_CACHE_DIR` sang tmpfs và chạy `hyperframes browser ensure`
+trong entrypoint (vì không có mạng nên phải copy cache từ image trước).
 
 ## Kiểm tra cách ly mạng (thủ công, cần Docker)
 

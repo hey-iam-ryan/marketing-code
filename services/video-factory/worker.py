@@ -3,16 +3,20 @@
 
 Mỗi lần một video. Trình tự:
 
-1. Đọc ``render.request`` và ``script.yaml``; chạy cổng ``scripts/scene_script.py``
+1. Đọc ``render.request``, copy ``script.yaml``/``composition.html``/``assets``/``kit``
+   vào thư mục dựng riêng trong gói; chạy cổng ``scripts/scene_script.py`` + nhãn AI
    trước khi TTS (clip > 5 giây hoặc bên thứ ba quá ngưỡng thì dừng ngay).
-2. TTS từng câu, tính timeline, ghi ``timing.json``, kiểm tra tĩnh composition.
-3. Gọi renderer (HyperFrames) với narration WAV; ghi ``captions.srt``, ``report.json``.
+2. TTS từng câu, **đo độ dài WAV thật** (không tin duration engine báo), tính timeline;
+   lệch > 0,2 giây là ``timing_drift`` và dừng trước khi dựng. Ghi ``timing.json``.
+3. Kiểm tra tĩnh **bản copy** composition; gọi renderer (HyperFrames) với bản copy đó
+   và narration WAV; ghi ``captions.srt``, ``report.json``.
 4. Ghi ``video.mp4``/``captions.srt``/``report.json`` bằng tên tạm rồi ``os.replace``;
    cuối cùng ghi ``render.done``. Lỗi ghi ``render.failed`` kèm lý do và cảnh lỗi.
 
 Marker ``.render.inprogress`` còn sót nghĩa là lần chạy trước bị tắt giữa chừng: yêu
-cầu được dựng lại, file dở không được tính là xong. Chỉ dùng thư viện chuẩn + PyYAML
-(cho scene_script/YAML).
+cầu được dựng lại, file dở không được tính là xong. Marker được giữ lại khi interrupt;
+lần chạy sau dọn tệp/thư mục tạm còn sót. ``render.done`` cũ không che request mới hơn
+(so mtime). Chỉ dùng thư viện chuẩn + PyYAML (cho scene_script/YAML).
 """
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ from tts import (
     TTSUnavailableError,
     VieNeuTTS,
     concat_wavs,
+    wav_duration,
 )
 
 DEFAULT_POLL_SECONDS = 5.0
@@ -82,6 +87,16 @@ class StaticCheckError(WorkerError):
     def __init__(self, message: str, *, failing_scenes: Sequence[str], details: Sequence[Mapping[str, object]]) -> None:
         self.failing_scenes = list(failing_scenes)
         self.details = [dict(item) for item in details]
+        super().__init__(message)
+
+
+class TimingDriftError(WorkerError):
+    reason = "timing_drift"
+
+    def __init__(self, message: str, *, drifts: Sequence[timing.Drift]) -> None:
+        self.drifts = tuple(drifts)
+        self.failing_scenes = [drift.scene_id for drift in drifts]
+        self.details = [drift.as_dict() for drift in drifts]
         super().__init__(message)
 
 
@@ -165,13 +180,26 @@ class RenderWorker:
 
     # -- vòng lặp ---------------------------------------------------------
     def run_once(self) -> RenderOutcome | None:
-        for content_id in protocol.list_request_packages(self.root):
+        try:
+            packages = protocol.list_request_packages(self.root)
+        except protocol.ProtocolError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr, flush=True)
+            return None
+        for content_id in packages:
             try:
                 request = protocol.read_request(self.root, content_id)
-            except protocol.ProtocolError as exc:
-                self._best_effort_failed(content_id, RequestError.reason, [], [str(exc)])
+            except (protocol.ProtocolError, OSError) as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                self._best_effort_failed(content_id, RequestError.reason, [], [message])
                 return RenderOutcome(content_id, False, RequestError.reason, (), False)
-            return self._render(content_id, request)
+            try:
+                return self._render(content_id, request)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as exc:  # noqa: BLE001 - một gói lỗi không làm chết loop
+                message = f"{type(exc).__name__}: {exc}"
+                self._best_effort_failed(content_id, "worker_error", [], [message])
+                return RenderOutcome(content_id, False, "worker_error", (), False)
         return None
 
     def run_forever(self, *, poll_seconds: float = DEFAULT_POLL_SECONDS, once: bool = False) -> int:
@@ -182,37 +210,54 @@ class RenderWorker:
                 outcome = self.run_once()
             except KeyboardInterrupt:
                 return 0
+            except Exception as exc:  # noqa: BLE001 - giữ worker sống, Ops đọc render.failed
+                print(
+                    json.dumps(
+                        {"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                outcome = None
             if outcome is not None:
                 print(json.dumps(outcome.as_dict(), ensure_ascii=False), flush=True)
-                if not outcome.ok:
-                    # Lỗi một gói không được làm chết worker; Ops đọc render.failed.
-                    pass
             if once:
                 return 0
-            time.sleep(poll_seconds)
+            try:
+                time.sleep(poll_seconds)
+            except KeyboardInterrupt:
+                return 0
 
     # -- dựng một gói -----------------------------------------------------
     def _render(self, content_id: str, request: Mapping[str, Any]) -> RenderOutcome:
-        directory = protocol.package_dir(self.root, content_id)
-        marker, resumed = protocol.acquire_inprogress(directory)
-        workdir: Path | None = None
+        directory: Path | None = None
+        marker: Path | None = None
+        resumed = False
         timeline: timing.Timeline | None = None
+        workdir: Path | None = None
+        interrupted = False
         try:
-            self._clean_workdirs(directory)
-            composition = protocol.safe_file(
+            directory = protocol.package_dir(self.root, content_id)
+            marker, resumed = protocol.acquire_inprogress(directory)
+            self._clean_leftovers(directory)
+            composition_src = protocol.safe_file(
                 self.root,
                 content_id,
                 str(request.get("composition") or protocol.COMPOSITION_NAME),
                 must_exist=True,
             )
-            script_path = protocol.safe_file(
+            script_src = protocol.safe_file(
                 self.root,
                 content_id,
                 str(request.get("script") or protocol.SCRIPT_NAME),
                 must_exist=True,
             )
+
+            workdir = Path(tempfile.mkdtemp(prefix=".render-work-", dir=str(directory)))
+            script_copy = workdir / protocol.SCRIPT_NAME
+            self._copy_input(script_src, script_copy)
             try:
-                doc = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+                doc = yaml.safe_load(script_copy.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
                 raise ScriptError(f"không đọc được kịch bản: {type(exc).__name__}: {exc}") from None
             scenes = doc.get("scenes") if isinstance(doc, Mapping) else None
@@ -228,8 +273,12 @@ class RenderWorker:
                     details=exc.findings,
                 ) from None
 
+            self._copy_assets(directory, workdir)
+            self._copy_kit(workdir)
+            composition_copy = workdir / protocol.COMPOSITION_NAME
+            composition_text = self._copy_composition(composition_src, composition_copy)
+
             voice = str(request.get("voice") or "vieneu-default")
-            workdir = Path(tempfile.mkdtemp(prefix=".render-work-", dir=str(directory)))
             durations: dict[str, list[float]] = {}
             wavs: list[Path] = []
             for scene in scenes:
@@ -240,30 +289,29 @@ class RenderWorker:
                 if not sentences:
                     raise ScriptError(f"cảnh '{scene_id}' không có câu nào trong narration")
                 scene_durations: list[float] = []
-                for index, sentence in enumerate(sentences):
+                for sentence in sentences:
                     result = self.tts.tts(sentence, voice)
                     if not isinstance(result.path, Path) and not isinstance(result.path, (str, os.PathLike)):
                         raise TTSError("TTS phải trả path tới file WAV")
                     path = Path(result.path)
                     if not path.is_file():
                         raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
-                    try:
-                        length = float(result.duration)
-                    except (TypeError, ValueError):
-                        raise TTSError("TTS phải trả duration là số giây") from None
-                    if length <= 0:
-                        raise TTSError("TTS trả duration <= 0")
+                    # Đo độ dài thật của WAV; không tin duration do engine tự báo.
+                    length = wav_duration(path)
                     scene_durations.append(length)
                     wavs.append(path)
                 durations[scene_id] = scene_durations
             timeline = timing.build_timeline(scenes, durations)
             protocol.atomic_write_json(directory / protocol.TIMING_NAME, timing.timeline_report(timeline))
 
+            drifts = timeline.drifts()
+            if drifts:
+                raise TimingDriftError(
+                    "thời lượng TTS lệch kịch bản quá dung sai; dừng trước khi dựng",
+                    drifts=drifts,
+                )
+
             expected = [(scene.scene_id, scene.duration_s) for scene in timeline.scenes]
-            try:
-                composition_text = composition.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise RequestError(f"không đọc được composition: {type(exc).__name__}") from None
             static_findings = static_check.check_html(composition_text, expected)
             if static_findings:
                 raise StaticCheckError(
@@ -275,7 +323,7 @@ class RenderWorker:
             narration = concat_wavs(wavs, workdir / "narration.wav")
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
-                self.renderer.render(composition, tmp_video, audio=workdir / "narration.wav")
+                self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")
             except RenderError:
                 tmp_video.unlink(missing_ok=True)
                 raise
@@ -334,6 +382,12 @@ class RenderWorker:
             protocol.atomic_write_json(directory / protocol.DONE_NAME, done)
             (directory / protocol.FAILED_NAME).unlink(missing_ok=True)
             return RenderOutcome(content_id, True, "done", (), resumed)
+        except (KeyboardInterrupt, SystemExit):
+            interrupted = True
+            raise
+        except TimingDriftError as exc:
+            self._write_failed(content_id, directory, exc.reason, exc.failing_scenes, exc.details, resumed, timeline)
+            return RenderOutcome(content_id, False, exc.reason, tuple(exc.failing_scenes), resumed)
         except ScriptGateError as exc:
             self._write_failed(content_id, directory, exc.reason, exc.failing_scenes, exc.details, resumed, timeline)
             return RenderOutcome(content_id, False, exc.reason, tuple(exc.failing_scenes), resumed)
@@ -362,7 +416,8 @@ class RenderWorker:
         finally:
             if workdir is not None:
                 shutil.rmtree(workdir, ignore_errors=True)
-            protocol.release_inprogress(marker)
+            if marker is not None and not interrupted:
+                protocol.release_inprogress(marker)
 
     # -- report / failed --------------------------------------------------
     def _build_report(
@@ -505,6 +560,86 @@ class RenderWorker:
                 continue
         return found
 
+    def _kit_directory(self) -> Path:
+        configured = os.environ.get("VIDEO_FACTORY_KIT")
+        if configured:
+            return Path(configured)
+        return Path(__file__).resolve().parent / "kit"
+
+    def _copy_tree(self, source: Path, target: Path) -> None:
+        for root, dirs, files in os.walk(source, followlinks=False):
+            root_path = Path(root)
+            for name in list(dirs):
+                if (root_path / name).is_symlink():
+                    raise protocol.UnsafePathError(
+                        f"thư mục tài nguyên là symlink, từ chối: {name}"
+                    )
+            relative = root_path.relative_to(source)
+            destination = target / relative
+            try:
+                destination.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise RequestError(f"không tạo được thư mục tạm: {exc}") from None
+            for name in files:
+                item = root_path / name
+                if item.is_symlink() or not item.is_file():
+                    raise protocol.UnsafePathError(
+                        f"file tài nguyên là symlink/không phải file, từ chối: {name}"
+                    )
+                try:
+                    shutil.copyfile(item, destination / name)
+                except OSError as exc:
+                    raise RequestError(f"không copy được tài nguyên {name}: {exc}") from None
+
+    def _copy_input(self, source: Path, target: Path) -> None:
+        try:
+            target.write_bytes(source.read_bytes())
+        except OSError as exc:
+            raise RequestError(f"không copy được {source.name}: {exc}") from None
+
+    def _copy_composition(self, source: Path, target: Path) -> str:
+        try:
+            data = source.read_bytes()
+        except OSError as exc:
+            raise RequestError(f"không đọc được composition: {exc}") from None
+        if not data.startswith(b"\xef\xbb\xbf"):
+            data = b"\xef\xbb\xbf" + data
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise RequestError("composition không phải UTF-8 hợp lệ") from None
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            raise RequestError(f"không copy được composition: {exc}") from None
+        return text
+
+    def _copy_assets(self, directory: Path, workdir: Path) -> None:
+        source = directory / "assets"
+        if source.is_symlink():
+            raise protocol.UnsafePathError("thư mục assets là symlink, từ chối")
+        if not source.exists():
+            return
+        if not source.is_dir():
+            raise protocol.UnsafePathError("assets không phải thư mục")
+        target = workdir / "assets"
+        try:
+            target.mkdir()
+        except OSError as exc:
+            raise RequestError(f"không tạo được thư mục assets tạm: {exc}") from None
+        self._copy_tree(source, target)
+
+    def _copy_kit(self, workdir: Path) -> None:
+        source = self._kit_directory()
+        if source.is_symlink() or not source.is_dir():
+            return
+        target = workdir / "kit"
+        try:
+            target.mkdir()
+        except OSError as exc:
+            raise RequestError(f"không tạo được thư mục kit tạm: {exc}") from None
+        self._copy_tree(source, target)
+
     def _temp_path(self, directory: Path, final_name: str) -> Path:
         fd, tmp_name = tempfile.mkstemp(prefix=f".{final_name}.", suffix=".tmp", dir=str(directory))
         os.close(fd)
@@ -513,13 +648,15 @@ class RenderWorker:
     def _write_failed(
         self,
         content_id: str,
-        directory: Path,
+        directory: Path | None,
         reason: str,
         failing_scenes: Sequence[str],
         details: Sequence[object],
         resumed: bool,
         timeline: timing.Timeline | None,
     ) -> None:
+        if directory is None:
+            return
         payload = {
             "version": REQUEST_VERSION,
             "content_id": content_id,
@@ -551,17 +688,34 @@ class RenderWorker:
         except (OSError, protocol.ProtocolError):
             pass
 
-    def _clean_workdirs(self, directory: Path) -> None:
+    def _clean_leftovers(self, directory: Path) -> None:
+        """Xóa thư mục/tệp tạm còn sót từ lần chạy trước (không xóa marker)."""
         try:
             entries = list(directory.iterdir())
         except OSError:
             return
         for entry in entries:
-            if not entry.name.startswith(".render-work-"):
+            name = entry.name
+            try:
+                if name.startswith((".render-work-", ".render-video-")):
+                    if entry.is_symlink():
+                        entry.unlink()
+                    elif entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    elif entry.is_file():
+                        entry.unlink()
+                elif name.startswith(".") and name.endswith(".tmp"):
+                    if entry.is_symlink():
+                        entry.unlink()
+                    elif entry.is_file():
+                        entry.unlink()
+            except OSError:
                 continue
-            if entry.is_symlink() or not entry.is_dir():
-                continue
-            shutil.rmtree(entry, ignore_errors=True)
+
+
+def resolve_packages_root(raw: str | os.PathLike[str]) -> Path:
+    """Đường dẫn kho gói luôn tuyệt đối, không phụ thuộc cwd của tiến trình."""
+    return Path(raw).resolve()
 
 
 def build_tts(kind: str, workdir: str | os.PathLike[str]) -> TTSEngine:
@@ -588,6 +742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="chỉ dùng khi thử cục bộ: tạo video rỗng thay vì gọi HyperFrames",
     )
     args = parser.parse_args(argv)
+    packages = resolve_packages_root(args.packages)
 
     try:
         scene_script = scene_gate.load_scene_script()
@@ -609,7 +764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             renderer = _FakeRenderer()
         else:
             renderer = HyperFramesRenderer()
-        worker = RenderWorker(args.packages, tts=tts, renderer=renderer, scene_script=scene_script)
+        worker = RenderWorker(packages, tts=tts, renderer=renderer, scene_script=scene_script)
         return worker.run_forever(poll_seconds=args.poll, once=args.once)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

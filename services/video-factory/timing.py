@@ -13,6 +13,7 @@ Chỉ dùng thư viện chuẩn.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
@@ -136,6 +137,8 @@ def build_timeline(
             planned = float(_scene_field(scene, "duration_s", index))
         except (TypeError, ValueError):
             raise TimelineError(f"cảnh '{scene_id}': duration_s phải là số") from None
+        if not math.isfinite(planned) or planned <= 0:
+            raise TimelineError(f"cảnh '{scene_id}': duration_s phải hữu hạn và > 0")
         narration = _scene_field(scene, "narration", index)
         sentences = split_sentences(str(narration or ""))
         if not sentences:
@@ -156,8 +159,8 @@ def build_timeline(
                 length = float(duration)
             except (TypeError, ValueError):
                 raise TimelineError(f"cảnh '{scene_id}': thời lượng TTS phải là số") from None
-            if length <= 0:
-                raise TimelineError(f"cảnh '{scene_id}': thời lượng TTS phải > 0")
+            if not math.isfinite(length) or length <= 0:
+                raise TimelineError(f"cảnh '{scene_id}': thời lượng TTS phải hữu hạn và > 0")
             spans.append(SentenceSpan(sentence, cursor, cursor + length))
             cursor += length
         timeline.append(
