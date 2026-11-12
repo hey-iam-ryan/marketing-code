@@ -85,6 +85,9 @@ chiếu có thể cũ hơn file; so toàn bộ sẽ ghi đè nhầm file mới h
 | Mở, có đúng một label `tt:X` | `status: X` |
 | Mở, không có hoặc nhiều hơn một `tt:*` | Cảnh báo, giữ nguyên |
 
+`sync` không đóng Issue. Vì vậy PR đưa task sang `status: xong` phải có `Closes: #N`; nếu chỉ dùng
+`Refs`, file đã `xong` nhưng Issue vẫn mở và bảng GitHub Projects hiện thiếu tiến độ.
+
 Với `--fields title,body`: tiêu đề Issue thành `title:` của file; phần mô tả trong khối (giữa
 `<!-- roadmap:body -->` và `<!-- roadmap:end -->`) thành thân file. Sửa **ngoài khối** hoặc xóa khối thì chỉ
 cảnh báo, không về file. Siêu dữ liệu trong khối (Epic, Chờ, tiến độ) do công cụ sinh nên sửa tay sẽ bị ghi đè

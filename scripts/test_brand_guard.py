@@ -174,6 +174,29 @@ class EvaluateTest(unittest.TestCase):
         self.assertTrue(self.run_eval(response(score=4))[0]["passed"])
         self.assertFalse(self.run_eval(response(score=3))[0]["passed"])
 
+    def _response_with_ok(self, score, criterion, ok):
+        body = json.loads(response(score=score))
+        for r in body["reasons"]:
+            if r["criterion"] == criterion:
+                r["ok"] = ok
+        return json.dumps(body, ensure_ascii=False)
+
+    def test_failed_real_person_safety_blocks_even_with_high_score(self):
+        report, _ = self.run_eval(self._response_with_ok(5, "an-toan-nguoi-that", False))
+        self.assertEqual(report["score"], 5)
+        self.assertFalse(report["passed"])
+
+    def test_real_person_safety_ok_still_passes(self):
+        report, _ = self.run_eval(self._response_with_ok(5, "an-toan-nguoi-that", True))
+        self.assertTrue(report["passed"])
+
+    def test_other_failed_criteria_do_not_block_when_score_is_enough(self):
+        for criterion in CRITERIA:
+            if criterion in brand_guard.BLOCKING_CRITERIA:
+                continue
+            report, _ = self.run_eval(self._response_with_ok(4, criterion, False))
+            self.assertTrue(report["passed"], criterion)
+
     def test_threshold_can_be_overridden(self):
         self.assertTrue(self.run_eval(response(score=3), threshold=3)[0]["passed"])
         self.assertFalse(self.run_eval(response(score=4), threshold=5)[0]["passed"])
@@ -236,6 +259,18 @@ class CliTest(unittest.TestCase):
             code, out = self.run_cli("grade", str(EXAMPLE), "--response", str(bad), "--json")
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(out)["passed"])
+
+    def test_grade_fails_and_names_the_blocking_criterion(self):
+        body = json.loads(response(score=5))
+        for r in body["reasons"]:
+            if r["criterion"] == "an-toan-nguoi-that":
+                r["ok"] = False
+        with tempfile.TemporaryDirectory() as tmp:
+            unsafe = pathlib.Path(tmp, "unsafe.json")
+            unsafe.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+            code, out = self.run_cli("grade", str(EXAMPLE), "--response", str(unsafe))
+        self.assertEqual(code, 1)
+        self.assertIn("Tiêu chí chặn không đạt: an-toan-nguoi-that", out)
 
     def test_grade_rejects_malformed_response_with_exit_2(self):
         with tempfile.TemporaryDirectory() as tmp:

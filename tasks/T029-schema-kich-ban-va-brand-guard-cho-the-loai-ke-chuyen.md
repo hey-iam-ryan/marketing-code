@@ -3,16 +3,18 @@ id: T029
 title: "Schema kịch bản và Brand Guard cho thể loại kể chuyện"
 stream: S2
 issue: 83
-status: cho-duyet
+status: xong
 wait: [T026, T027]
 ---
 ## Mục tiêu và đầu ra
 Mở rộng `scripts/scene_script.py` và `scripts/brand_guard.py`: khung kể chuyện, loại cảnh `news_image`, `news_clip`, `map_code`, `timeline_code`, danh mục giấy phép, quy tắc `BG-THIRD-PARTY`, `BG-CLIP-LEN`, `BG-NARRATED`, `BG-FACT-2SRC` thay `BG-STOCK`; Brand Guard thêm tiêu chí `bien-doi` và `an-toan-nguoi-that`.
 
 ## Tiêu chí nghiệm thu
-- [ ] Mỗi quy tắc mới có test đạt và trượt
-- [ ] Kịch bản cũ hợp lệ vẫn qua `check` (trừ quy tắc stock đã thay)
-- [ ] `docs/scene-script.md` và `templates/scene-script.example.yaml` cập nhật
-- [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` đạt; không bí mật trong code
+- [x] Mỗi quy tắc mới có test đạt và trượt (`scripts/test_scene_script.py`)
+- [x] Kịch bản cũ hợp lệ vẫn qua `check` (trừ quy tắc stock đã thay) (`scripts/fixtures/scene-script.legacy.yaml`)
+- [x] `docs/scene-script.md` và `templates/scene-script.example.yaml` cập nhật (PR #99)
+- [x] `python3 -m unittest discover -s scripts -p 'test_*.py'` đạt; không bí mật trong code (CI đạt)
 
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-01-schema-and-brand-guard.md`.
+
+Tiến độ: xong. Bằng chứng về test ở PR #99; cổng an toàn `an-toan-nguoi-that` đã chặn ở PR #110. Ngưỡng bên thứ ba, độ dài clip và tên khung vẫn là đề xuất, T027 và T035 chốt lại.
