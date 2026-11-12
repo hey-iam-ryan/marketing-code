@@ -108,12 +108,26 @@ docker compose --profile video build video-factory
 docker compose --profile video run --rm video-factory python3 -u worker.py --once --tts fake
 ```
 
+Lệnh `--once` ở trên **chỉ kiểm tra khởi động và đường dẫn**: kho gói còn trống nên chưa dựng gói nào
+và chưa chạy HyperFrames. Muốn thử dựng thật, chuẩn bị một gói có `render.request`, `script.yaml`,
+`composition.html` rồi gắn thư mục thử của máy chủ thay cho volume dùng chung (thư mục phải ghi được
+bởi uid 10001, xem "Quyền ghi kho gói" bên dưới):
+
+```sh
+mkdir -p ~/vf-trial && sudo chown 10001 ~/vf-trial
+docker compose --profile video run --rm -v ~/vf-trial:/packages video-factory \
+  python3 -u worker.py --once --tts fake
+```
+
 Cấu hình: `network_mode: none`, rootfs chỉ đọc, `/tmp` và `HOME` là tmpfs, không cổng, không Docker
-socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn). Giới hạn khởi
-đầu qua biến môi trường: `VIDEO_FACTORY_MEM_LIMIT` (8g), `VIDEO_FACTORY_CPUS` (8),
-`VIDEO_FACTORY_SHM_SIZE` (2g, Chrome cần hơn 64 MB mặc định). Chốt lại theo số đo T028.
-Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
-Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong image.
+socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn). Volume gắn tại
+`/packages` (cố định, không theo `PACKAGES_ROOT` của Ops). Giới hạn mặc định vừa máy nhỏ qua biến môi
+trường: `VIDEO_FACTORY_MEM_LIMIT` (6g), `VIDEO_FACTORY_CPUS` (2; Docker từ chối giá trị lớn hơn số CPU
+của máy), `VIDEO_FACTORY_SHM_SIZE` (2g, Chrome cần hơn 64 MB mặc định). Trên server dùng chung có nhiều
+tài nguyên, đặt lớn hơn khi chạy thử, ví dụ `VIDEO_FACTORY_CPUS=8 VIDEO_FACTORY_MEM_LIMIT=8g`. Chốt
+lại theo số đo T028. Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà
+Dockerfile COPY (cần BuildKit, mặc định của Compose v2). Font thương hiệu chưa được mount, nên dùng
+DejaVu dự phòng trong image; khi có font, gắn thư mục chỉ đọc vào `/opt/video-factory/fonts`.
 
 `read_only: true` yêu cầu tmpfs cho `HOME` và `/tmp`: Chrome ghi profile/cache tạm vào
 `HOME`, còn Chrome/HyperFrames binary đã bake trong image tại
@@ -141,3 +155,7 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 - Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
 - Cache Chrome/HyperFrames bake dưới `/opt/video-factory/browser-cache` là read-only; runtime có thể cần chỗ ghi lock/temp trong cache, phải xác minh ở lần chạy server T028.
+- `/tmp` là tmpfs 512 MB và `TMPDIR` được truyền cho HyperFrames. tmpfs tính vào `mem_limit`: nếu khung hình tạm nằm ở `/tmp`, một video 60 giây có thể làm đầy nó. Đo mức dùng `/tmp` ở T028 trước khi tăng.
+- `shm_size` chỉ có tác dụng nếu Chrome dùng `/dev/shm`; với cờ `--disable-dev-shm-usage` thì `/tmp` mới chịu tải.
+- Quyền ghi kho gói chưa giải quyết: Ops chạy bằng user hệ thống `ops`, worker bằng uid 10001, nên worker không ghi được vào thư mục gói do Ops tạo (quyền mặc định 755). Cần nhóm dùng chung có GID cố định ở cả hai image, thư mục gói ghi được theo nhóm (setgid, `umask 002`) và test phân quyền, **trước khi** Ops và worker dùng chung kho (T033, T036). Thử T028 bằng thư mục máy chủ như trên thì không gặp lỗi này.
+- Chưa kiểm tra Chrome sandbox với `no-new-privileges` và user phi root; nếu lỗi, ghi vào T028 rồi nới cấu hình.

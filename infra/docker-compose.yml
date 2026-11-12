@@ -95,8 +95,10 @@ services:
     # Không tự khởi động lại: worker thoát có chủ đích (ví dụ VieNeu chưa tích hợp) không được lặp vô hạn.
     restart: "no"
     network_mode: none
-    mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-8g}
-    cpus: ${VIDEO_FACTORY_CPUS:-8}
+    # Mặc định vừa máy nhỏ (Docker từ chối `cpus` lớn hơn số CPU của máy). Server dùng chung có nhiều
+    # tài nguyên hơn: đặt VIDEO_FACTORY_CPUS / VIDEO_FACTORY_MEM_LIMIT lớn hơn khi chạy thử T028.
+    mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-6g}
+    cpus: ${VIDEO_FACTORY_CPUS:-2}
     # Chrome headless cần /dev/shm lớn hơn mặc định 64 MB của Docker.
     shm_size: ${VIDEO_FACTORY_SHM_SIZE:-2g}
     read_only: true
@@ -104,8 +106,9 @@ services:
       - /tmp:size=512m
       - /home/vf:size=256m
     volumes:
-      # Cùng kho gói với Ops (T031). Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
-      - content-data:${PACKAGES_ROOT:-/packages}
+      # Cùng kho gói với Ops (T031). Đường dẫn trong container cố định /packages (khớp CMD của
+      # Dockerfile), không phụ thuộc PACKAGES_ROOT của Ops. Font thương hiệu chưa mount: dùng DejaVu.
+      - content-data:/packages
     # Không ports, không docker socket, không env key.
     security_opt:
       - no-new-privileges:true
