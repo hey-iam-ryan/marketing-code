@@ -56,6 +56,17 @@ def valid_html(script=None) -> str:
     return presets.build_preset_composition(script or SCRIPT, DURATIONS, ASSETS)
 
 
+def unknown_scene_html() -> str:
+    html = presets.build_preset_composition(SCRIPT, DURATIONS, ASSETS)
+    extra = presets.build_scene_section(
+        {"id": "s2x", "duration_s": 1, "narration": "Cảnh gõ nhầm.", "visual": {"type": "text_card"}},
+        duration_s=1.0,
+        start_s=float(sum(DURATIONS.values())),
+        assets=ASSETS,
+    )
+    return html.replace("</main>", extra + "\n</main>")
+
+
 def invalid_html(script=None) -> str:
     html = presets.build_preset_composition(script or SCRIPT, DURATIONS, ASSETS)
     start = html.index('data-scene-id="s2"')
@@ -196,6 +207,78 @@ class MotionTest(unittest.TestCase):
         (self.package / "render.done").write_text("{}", encoding="utf-8")
         self.run_motion(FakeMotionClient([valid_html()]))
         self.assertFalse((self.package / "render.done").exists())
+
+    def test_unknown_scene_id_rebuilds_all_presets_and_video_completes(self):
+        client = FakeMotionClient([unknown_scene_html()])
+        result = self.run_motion(client)
+
+        self.assertEqual(result.requests, 1)
+        self.assertEqual(result.repairs, 0)
+        self.assertEqual(result.preset_scenes, ("s1", "s2", "s3"))
+        html = (self.package / "composition.html").read_text(encoding="utf-8")
+        expected = [(str(scene["id"]), float(scene["duration_s"])) for scene in SCRIPT["scenes"]]
+        self.assertEqual(static_check.check_html(html, expected), [])
+        self.assertNotIn("s2x", html)
+
+        request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
+        self.assertEqual(request["preset_scenes"], ["s1", "s2", "s3"])
+
+        worker = RenderWorker(
+            self.packages,
+            tts=support.RecordingTTS(SCRIPT, self.package / "tts"),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        outcome = worker.run_once()
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((self.package / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["preset_scenes"], ["s1", "s2", "s3"])
+        self.assertTrue((self.package / "video.mp4").is_file())
+
+    def test_composition_uses_passed_tts_durations_not_script_durations(self):
+        durations = {"s1": 4.1, "s2": 5.0, "s3": 4.0}
+        html = presets.build_preset_composition(SCRIPT, durations, ASSETS)
+        result = run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=durations,
+            client=FakeMotionClient([html]),
+            assets=ASSETS,
+        )
+        expected = [(str(scene["id"]), durations[str(scene["id"])]) for scene in SCRIPT["scenes"]]
+        self.assertEqual(static_check.check_html(result.html, expected), [])
+        request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
+        self.assertEqual(request["scene_durations"], {"s1": 4.1, "s2": 5.0, "s3": 4.0})
+
+    def test_scene_durations_are_mandatory_and_must_come_from_real_tts(self):
+        with self.assertRaises(MotionError):
+            run_motion(
+                package_dir=self.package,
+                script=SCRIPT,
+                scene_durations=None,
+                client=FakeMotionClient([valid_html()]),
+                assets=ASSETS,
+            )
+        self.assertFalse((self.package / "composition.html").exists())
+
+        with self.assertRaises(MotionError):
+            run_motion(
+                package_dir=self.package,
+                script=SCRIPT,
+                scene_durations={"s1": 4.0},
+                client=FakeMotionClient([valid_html()]),
+                assets=ASSETS,
+            )
+
+        with self.assertRaises(MotionError):
+            run_motion(
+                package_dir=self.package,
+                script=SCRIPT,
+                scene_durations={"s1": float("nan"), "s2": 5.0, "s3": 4.0},
+                client=FakeMotionClient([valid_html()]),
+                assets=ASSETS,
+            )
+        self.assertFalse((self.package / "render.request").exists())
 
     def test_model_output_without_scene_marker_is_rejected(self):
         with self.assertRaises(MotionError):

@@ -165,8 +165,6 @@ def build_shell(sections: str, total_s: float) -> str:
         "<!DOCTYPE html>\n"
         '<html lang="vi">\n'
         "<head>\n"
-        '  <meta charset="utf-8">\n'
-        '  <meta name="viewport" content="width=1080, height=1920">\n'
         '  <link rel="stylesheet" href="' + SHARED_STYLESHEET + '">\n'
         '  <link rel="stylesheet" href="' + ANIMATIONS_STYLESHEET + '">\n'
         "  <title>Video Factory preset</title>\n"

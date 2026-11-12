@@ -10,12 +10,19 @@ kịch bản/tài nguyên/kit là **dữ liệu**, được JSON-escape ``<``/``
 prompt (chống prompt injection từ lời kể lấy trên Internet). Hết hạn mức free
 (``QuotaExhausted``) thì dừng, không ghi file dở.
 
+Luồng dữ liệu thời lượng (quan trọng): Ops phải truyền ``scene_durations`` đo từ
+**WAV thật** của đúng engine TTS mà worker sẽ dùng. ``run_motion`` không fallback về
+``duration_s`` trong kịch bản. Worker đo lại WAV, dựng timeline và dừng với
+``timing_drift`` nếu lệch quá 0,2 giây; vì vậy composition và bước kiểm tra dùng cùng
+một nguồn số.
+
 Chỉ dùng thư viện chuẩn + PyYAML (do scene_script) và code kit của Video Factory.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -154,15 +161,23 @@ def _durations(
         scene_id = str(scene.get("id") or "").strip()
         if not scene_id:
             raise MotionError(f"cảnh thứ {index + 1} thiếu id")
-        raw = scene_durations.get(scene_id) if scene_durations else None
-        if raw is None:
-            raw = scene.get("duration_s")
+        if scene_durations is None:
+            raise MotionError(
+                "thiếu scene_durations đo từ TTS thật; composition phải dùng đúng "
+                "thời lượng WAV mà worker sẽ kiểm tra lại (dung sai 0,2 giây)"
+            )
+        if scene_id not in scene_durations:
+            raise MotionError(
+                f"thiếu thời lượng TTS thật cho cảnh '{scene_id}'; không dùng "
+                "duration_s trong kịch bản thay thế"
+            )
+        raw = scene_durations[scene_id]
         try:
             value = float(raw)
         except (TypeError, ValueError):
-            raise MotionError(f"cảnh '{scene_id}' thiếu duration_s hợp lệ") from None
-        if value <= 0:
-            raise MotionError(f"cảnh '{scene_id}' có duration_s <= 0")
+            raise MotionError(f"cảnh '{scene_id}' có thời lượng TTS không phải số") from None
+        if not math.isfinite(value) or value <= 0:
+            raise MotionError(f"cảnh '{scene_id}' có thời lượng TTS không hữu hạn hoặc <= 0")
         result[scene_id] = value
     return result
 
@@ -360,6 +375,9 @@ def compose_with_repairs(
         failing = checker.failing_scene_ids(findings)
         if not failing:
             break
+        if any(scene_id not in by_id for scene_id in failing):
+            # LLM gõ sai id cảnh: không gửi sửa; rebuild toàn bộ bằng preset.
+            break
         scene_id = failing[0]
         scene_html = next(
             (scene.fragment for scene in checker.extract_scenes(html) if scene.scene_id == scene_id),
@@ -392,13 +410,18 @@ def compose_with_repairs(
     preset_scenes: list[str] = []
     if findings:
         failing = checker.failing_scene_ids(findings)
-        if not failing:
+        known = [scene_id for scene_id in failing if scene_id in by_id and scene_id in scenes]
+        unknown = [scene_id for scene_id in failing if scene_id not in by_id or scene_id not in scenes]
+        has_global = any(not finding.scene_id for finding in findings)
+        if unknown or has_global or not known:
+            # Id cảnh lạ (LLM gõ nhầm) hoặc lỗi toàn composition: dựng lại toàn bộ
+            # bằng preset cho mọi cảnh trong kịch bản để video vẫn hoàn tất.
             html = presets_module.build_preset_composition(
                 script, durations, assets, kit_dir=kit_dir()
             )
             preset_scenes = [str(item["id"]) for item in timeline]
         else:
-            for scene_id in failing:
+            for scene_id in known:
                 item = by_id.get(scene_id)
                 scene = scenes.get(scene_id)
                 if item is None or scene is None:
@@ -463,7 +486,12 @@ def run_motion(
     voice: str = DEFAULT_VOICE,
     now: str | None = None,
 ) -> MotionResult:
-    """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì."""
+    """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì.
+
+    ``scene_durations`` là thời lượng đo từ WAV thật (cùng engine worker dùng), không
+    phải ``duration_s`` trong kịch bản; thiếu một cảnh là lỗi để tránh composition
+    lệch thời lượng rồi bị worker từ chối.
+    """
     package = _checked_package(package_dir)
     durations = _durations(script, scene_durations)
     asset_list = list(assets) if assets is not None else list_package_assets(package)

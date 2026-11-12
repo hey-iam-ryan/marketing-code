@@ -6,21 +6,40 @@ tài nguyên bên ngoài (URL, font, script, stylesheet, ``fetch``...) phải b�
 khi** gọi renderer. Mỗi phát hiện gắn với một cảnh (``data-scene-id``) để bước sửa chỉ
 gửi lại đúng đoạn HTML của cảnh lỗi.
 
+Đây là **allowlist**, không phải blacklist:
+
+- Chỉ các thẻ và thuộc tính trong ``ALLOWED_TAGS`` được phép. Không ``<meta>``,
+  ``<form>``/``formaction``, ``<base>``, SVG, ``iframe``/``object``/``embed``/``frame``.
+- Không inline ``<script>`` và không thuộc tính ``on*``. ``<script src>`` chỉ được trỏ
+  vào kit (``kit/...`` hoặc ``/opt/video-factory/kit/...``); kit hiện không có JavaScript.
+- Mọi thuộc tính giữ URL (``src``, ``href``, ``srcset``, ``imagesrcset``, ``poster``,
+  ``background``, ``action``, ``data``, ``style``) được HTML-unescape rồi kiểm tra.
+- CSS trong ``<style>`` và ``style=`` được giải mã escape CSS (``\\HH..`` và ``\\char``)
+  trước khi chặn ``@import``, ``url()``/``image-set()`` và mọi scheme lạ.
+- Đường dẫn được percent-decode lặp tới ổn định, từ chối ký tự điều khiển/khoảng trắng,
+  chuẩn hóa bằng ``posixpath.normpath`` và phải nằm dưới ``assets/``, ``kit/`` (tương đối)
+  hoặc ``/opt/video-factory/kit/``, ``/opt/video-factory/fonts/`` (tuyệt đối).
+- Mỗi cảnh phải có ``data-duration`` hữu hạn > 0, ``--start``/``--d`` khớp timeline
+  (dung sai ``DEFAULT_TOLERANCE_SECONDS``), không trùng ``data-scene-id``.
+
 Quy ước composition:
 
 - Mỗi cảnh là một phần tử có ``data-scene-id="<id>"`` và ``data-duration="<giây>"``.
 - Tổng ``data-duration`` phải khớp tổng thời lượng TTS trong dung sai cho phép.
-- Đường dẫn được phép: ``assets/...`` (file trong gói), ``kit/...`` tương đối và
-  ``/opt/video-factory/kit/...``, ``/opt/video-factory/fonts/...`` (có sẵn trong image),
-  ``data:`` URI và neo ``#...``. Mọi đường dẫn khác bị từ chối.
+- ``--start`` là mốc bắt đầu cộng dồn của cảnh, ``--d`` là thời lượng cảnh; kit dùng
+  hai biến này để chạy animation.
 
-Chỉ dùng thư viện chuẩn. Không đọc mạng, không đọc bí mật.
+Không dùng meta charset: worker thêm BOM UTF-8 khi copy composition vào thư mục dựng
+riêng để tiếng Việt vẫn đúng. Chỉ dùng thư viện chuẩn. Không đọc mạng, không đọc bí mật.
 """
 from __future__ import annotations
 
 import html
 import html.parser
+import math
+import posixpath
 import re
+import urllib.parse
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -28,12 +47,91 @@ DEFAULT_TOLERANCE_SECONDS = 0.2
 SCENE_ATTR = "data-scene-id"
 DURATION_ATTR = "data-duration"
 
-TRUSTED_ABSOLUTE_PREFIXES = (
-    "/opt/video-factory/kit/",
-    "/opt/video-factory/fonts/",
+TRUSTED_ABSOLUTE_KIT = "/opt/video-factory/kit/"
+TRUSTED_ABSOLUTE_FONTS = "/opt/video-factory/fonts/"
+TRUSTED_ABSOLUTE_PREFIXES = (TRUSTED_ABSOLUTE_KIT, TRUSTED_ABSOLUTE_FONTS)
+TRUSTED_RELATIVE_ASSETS = "assets/"
+TRUSTED_RELATIVE_KIT = "kit/"
+
+URL_ATTRS = frozenset(
+    {"src", "href", "srcset", "imagesrcset", "poster", "background", "action", "data"}
 )
-TRUSTED_RELATIVE_PREFIXES = ("assets/", "kit/", "fonts/")
-REF_ATTRS = frozenset({"src", "href", "poster", "data-src"})
+GLOBAL_ATTRS = frozenset({"class", "id", "style"})
+BOOLEAN_ATTRS = frozenset({"muted", "loop", "playsinline", "autoplay", "default"})
+
+# Thẻ được phép trong composition. Chỉ những gì kit mẫu/preset dùng; thêm thẻ phải
+# sửa cả danh sách này, kit và test.
+ALLOWED_TAGS: dict[str, frozenset[str]] = {
+    "html": frozenset({"lang"}),
+    "head": frozenset(),
+    "title": frozenset(),
+    "body": frozenset(),
+    "main": frozenset({"data-total-duration"}),
+    "section": frozenset({"data-scene-id", "data-duration"}),
+    "div": frozenset(),
+    "p": frozenset(),
+    "h1": frozenset(),
+    "h2": frozenset(),
+    "h3": frozenset(),
+    "h4": frozenset(),
+    "h5": frozenset(),
+    "h6": frozenset(),
+    "span": frozenset(),
+    "strong": frozenset(),
+    "em": frozenset(),
+    "b": frozenset(),
+    "i": frozenset(),
+    "small": frozenset(),
+    "br": frozenset(),
+    "hr": frozenset(),
+    "ul": frozenset(),
+    "ol": frozenset(),
+    "li": frozenset(),
+    "blockquote": frozenset(),
+    "figure": frozenset(),
+    "figcaption": frozenset(),
+    "img": frozenset({"src", "alt", "width", "height", "srcset", "sizes"}),
+    "video": frozenset(
+        {"src", "poster", "muted", "loop", "playsinline", "autoplay", "preload", "width", "height"}
+    ),
+    "audio": frozenset({"src", "preload", "loop"}),
+    "source": frozenset({"src", "type", "media", "srcset", "sizes"}),
+    "track": frozenset({"src", "kind", "srclang", "label", "default"}),
+    "link": frozenset({"rel", "href", "type", "media"}),
+    "style": frozenset({"media"}),
+    "script": frozenset({"src", "type"}),
+    "a": frozenset({"href"}),
+}
+
+EXPLICITLY_FORBIDDEN_TAGS = frozenset(
+    {
+        "meta",
+        "base",
+        "form",
+        "input",
+        "button",
+        "select",
+        "option",
+        "optgroup",
+        "textarea",
+        "label",
+        "fieldset",
+        "legend",
+        "iframe",
+        "frame",
+        "frameset",
+        "object",
+        "embed",
+        "applet",
+        "portal",
+        "svg",
+        "use",
+        "canvas",
+        "template",
+        "noscript",
+    }
+)
+
 VOID_TAGS = frozenset(
     {
         "area",
@@ -52,13 +150,14 @@ VOID_TAGS = frozenset(
         "wbr",
     }
 )
-FORBIDDEN_TAGS = frozenset({"iframe", "object", "embed", "base", "applet"})
-STYLESHEET_ATTRS = frozenset({"stylesheet"})
 
 _URL_RE = re.compile(r"https?://", re.IGNORECASE)
 _PROTOCOL_RELATIVE_RE = re.compile(r"(?<!:)//[A-Za-z0-9]")
 _CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]*?)\1\s*\)", re.IGNORECASE)
+_CSS_IMAGE_SET_RE = re.compile(r"(?:-webkit-)?image-set\s*\(", re.IGNORECASE)
+_CSS_QUOTED_RE = re.compile(r"(['\"])(.*?)\1", re.DOTALL)
 _CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})(?:\s)?|\\(.)", re.DOTALL)
 _EXTERNAL_FONT_RE = re.compile(
     r"fonts\.(?:googleapis|gstatic)\.com|use\.typekit\.net|fonts\.cdnfonts\.com",
     re.IGNORECASE,
@@ -66,6 +165,7 @@ _EXTERNAL_FONT_RE = re.compile(
 _CODE_BLOCK_RE = re.compile(
     r"<(script|style)\b[^>]*>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL
 )
+_SCENE_STYLE_RE = re.compile(r"(--start|--d)\s*:\s*([^;]+)", re.IGNORECASE)
 _NETWORK_PATTERNS = (
     ("NETWORK_FETCH", re.compile(r"\bfetch\s*\(", re.IGNORECASE)),
     ("NETWORK_XHR", re.compile(r"\bXMLHttpRequest\b", re.IGNORECASE)),
@@ -74,6 +174,8 @@ _NETWORK_PATTERNS = (
     ("NETWORK_SENDBEACON", re.compile(r"\bnavigator\s*\.\s*sendBeacon\b|\bsendBeacon\s*\(", re.IGNORECASE)),
     ("DYNAMIC_IMPORT", re.compile(r"\bimport\s*\(", re.IGNORECASE)),
 )
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -96,6 +198,7 @@ class Finding:
 @dataclass
 class _Tag:
     name: str
+    raw_attrs: list[tuple[str, str]]
     attrs: dict[str, str]
     start: int
     end: int = -1
@@ -110,6 +213,7 @@ class SceneRange:
     start: int
     end: int
     fragment: str
+    style: str = ""
 
 
 class _Parser(html.parser.HTMLParser):
@@ -120,7 +224,7 @@ class _Parser(html.parser.HTMLParser):
         for line in text.splitlines(keepends=True):
             self._line_starts.append(self._line_starts[-1] + len(line))
         self.tags: list[_Tag] = []
-        self._stack: list[_Tag] = []
+        self.stack: list[_Tag] = []
 
     def _offset(self) -> int:
         line, column = self.getpos()
@@ -128,34 +232,38 @@ class _Parser(html.parser.HTMLParser):
             return self._line_starts[line - 1] + column
         return len(self.text)
 
-    def _start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        item = _Tag(tag.casefold(), {key.casefold(): value or "" for key, value in attrs}, self._offset())
-        self.tags.append(item)
-        if tag.casefold() not in VOID_TAGS:
-            self._stack.append(item)
+    def _make_tag(self, tag: str, attrs: list[tuple[str, str | None]]) -> _Tag:
+        raw = [(key.casefold(), value or "") for key, value in attrs]
+        values: dict[str, str] = {}
+        for key, value in raw:
+            values[key] = value
+        return _Tag(tag.casefold(), raw, values, self._offset())
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._start(tag, attrs)
+        item = self._make_tag(tag, attrs)
+        self.tags.append(item)
+        if item.name not in VOID_TAGS:
+            self.stack.append(item)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        item = _Tag(tag.casefold(), {key.casefold(): value or "" for key, value in attrs}, self._offset())
+        item = self._make_tag(tag, attrs)
         self.tags.append(item)
-        item.end = self.text.find(">", item.start)
-        if item.end == -1:
-            item.end = len(self.text)
-        else:
-            item.end += 1
+        end = self.text.find(">", item.start)
+        item.end = len(self.text) if end == -1 else end + 1
 
     def handle_endtag(self, tag: str) -> None:
         name = tag.casefold()
-        for index in range(len(self._stack) - 1, -1, -1):
-            item = self._stack[index]
+        for index in range(len(self.stack) - 1, -1, -1):
+            item = self.stack[index]
             if item.name == name:
                 close_start = self._offset()
                 close_end = self.text.find(">", close_start)
                 item.end = len(self.text) if close_end == -1 else close_end + 1
-                del self._stack[index:]
+                del self.stack[index:]
                 return
+
+    def unclosed_names(self) -> set[str]:
+        return {item.name for item in self.stack}
 
 
 def _parse(text: str) -> _Parser:
@@ -170,21 +278,19 @@ def _parse_duration(raw: str) -> float | None:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         return None
     return value
 
 
 def extract_scenes(html_text: str) -> list[SceneRange]:
-    """Trả các cảnh theo thứ tự xuất hiện, kèm vùng byte để sửa từng cảnh."""
+    """Trả **mọi** cảnh theo thứ tự xuất hiện (kể cả trùng id), kèm vùng để sửa."""
     parser = _parse(html_text)
     found: list[SceneRange] = []
-    seen: set[str] = set()
     for tag in parser.tags:
         scene_id = tag.attrs.get(SCENE_ATTR, "").strip()
-        if not scene_id or scene_id in seen:
+        if not scene_id:
             continue
-        seen.add(scene_id)
         end = tag.end if tag.end >= 0 else len(html_text)
         found.append(
             SceneRange(
@@ -193,37 +299,92 @@ def extract_scenes(html_text: str) -> list[SceneRange]:
                 start=tag.start,
                 end=end,
                 fragment=html_text[tag.start:end],
+                style=tag.attrs.get("style", ""),
             )
         )
     return found
 
 
-def _allowed_ref(raw: str) -> bool:
-    """Đường dẫn chỉ được trỏ vào kit/image hoặc tài nguyên trong gói."""
-    value = html.unescape(raw.strip())
+def _decode_css_escapes(text: str) -> str:
+    """Giải mã escape CSS (``\\HH..`` và ``\\char``) tới khi ổn định."""
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            code = int(match.group(1), 16)
+            if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                return "\uFFFD"
+            return chr(code)
+        char = match.group(2) or ""
+        if char == "\n":
+            return ""
+        return char
+
+    value = html.unescape(str(text))
+    for _ in range(6):
+        decoded = _CSS_ESCAPE_RE.sub(replace, value)
+        if decoded == value:
+            break
+        value = decoded
+    return value
+
+
+def _decode_url(value: str) -> str:
+    """HTML-unescape + percent-decode lặp tới ổn định; trả chuỗi đã giải mã."""
+    text = html.unescape(str(value))
+    for _ in range(6):
+        decoded = urllib.parse.unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def _has_unsafe_chars(value: str) -> bool:
+    return bool(_CONTROL_RE.search(value)) or any(char.isspace() for char in value) or "\\" in value
+
+
+def normalize_reference(raw: str, *, allow_relative_kit: bool = True) -> tuple[str | None, str]:
+    """Chuẩn hóa một đường dẫn/URL; trả ``(giá trị chuẩn hóa, mã lỗi)``.
+
+    ``giá trị`` là ``None`` khi không được phép; ``mã lỗi`` là ``""`` khi hợp lệ.
+    """
+    value = html.unescape(str(raw)).strip()
     if not value:
-        return True
-    if value.startswith("#") or value.startswith("data:"):
-        return True
-    if value.startswith("//"):
-        return False
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value):
-        return False
-    if value.startswith("/"):
-        return value.startswith(TRUSTED_ABSOLUTE_PREFIXES)
-    while value.startswith("./"):
-        value = value[2:]
-    parts = value.split("/")
-    if any(part == ".." for part in parts):
-        return False
-    return value.startswith(TRUSTED_RELATIVE_PREFIXES)
+        return None, "EMPTY_REF"
+    if _has_unsafe_chars(value):
+        return None, "INVALID_REF"
+    decoded = _decode_url(value)
+    if _has_unsafe_chars(decoded):
+        return None, "INVALID_REF"
+    if decoded.startswith("#"):
+        return decoded, ""
+    lowered = decoded.casefold()
+    if lowered.startswith("data:"):
+        return decoded, ""
+    if decoded.startswith("//"):
+        return None, "PROTOCOL_RELATIVE"
+    if _SCHEME_RE.match(decoded):
+        return None, "EXTERNAL_URL"
+    if decoded.startswith("/"):
+        normalized = posixpath.normpath(decoded)
+        if normalized.startswith(TRUSTED_ABSOLUTE_PREFIXES):
+            return normalized, ""
+        return None, "EXTERNAL_REF"
+    normalized = posixpath.normpath(decoded)
+    if normalized in {".", "..", ""} or normalized.startswith("../"):
+        return None, "EXTERNAL_REF"
+    if normalized.startswith(TRUSTED_RELATIVE_ASSETS):
+        return normalized, ""
+    if allow_relative_kit and normalized.startswith(TRUSTED_RELATIVE_KIT):
+        return normalized, ""
+    return None, "EXTERNAL_REF"
 
 
 def _is_kit_ref(raw: str) -> bool:
-    value = html.unescape(raw.strip())
-    if value.startswith("./"):
-        value = value[2:]
-    return value.startswith("kit/") or value.startswith("/opt/video-factory/kit/")
+    normalized, code = normalize_reference(raw, allow_relative_kit=True)
+    if normalized is None or code:
+        return False
+    return normalized.startswith(TRUSTED_RELATIVE_KIT) or normalized.startswith(TRUSTED_ABSOLUTE_KIT)
 
 
 def _scene_for_offset(scenes: Sequence[SceneRange], offset: int) -> str:
@@ -246,6 +407,386 @@ def _add(findings: list[Finding], seen: set[tuple[str, str]], finding: Finding) 
     findings.append(finding)
 
 
+def _add_ref_finding(
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+    *,
+    raw: str,
+    attr: str,
+    scene_id: str,
+    offset: int,
+) -> None:
+    _, code = normalize_reference(raw, allow_relative_kit=True)
+    if not code:
+        return
+    message = f"{attr}={raw!r} trỏ ra ngoài kit và tài nguyên của gói"
+    if code == "INVALID_REF":
+        message = f"{attr}={raw!r} chứa ký tự điều khiển/khoảng trắng hoặc đường dẫn không an toàn"
+    elif code == "EMPTY_REF":
+        message = f"{attr} rỗng"
+    elif code == "PROTOCOL_RELATIVE":
+        message = f"{attr}={raw!r} dùng URL //host (protocol-relative)"
+    elif code == "EXTERNAL_URL":
+        message = f"{attr}={raw!r} dùng scheme ngoài cho phép"
+    _add(findings, seen, Finding(code, scene_id, message, offset))
+
+
+def _css_call_arguments(text: str, start: int) -> str | None:
+    """Nội dung trong ngoặc cân bằng bắt đầu sau dấu ``(`` tại ``start``."""
+    depth = 1
+    index = start
+    quote = ""
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:index]
+        index += 1
+    return None
+
+
+def _check_css(
+    css: str,
+    *,
+    scene_id: str,
+    offset: int,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    decoded = _decode_css_escapes(css)
+    for match in _CSS_IMPORT_RE.finditer(decoded):
+        _add(
+            findings,
+            seen,
+            Finding("CSS_IMPORT", scene_id, "không được dùng @import", offset + match.start()),
+        )
+        statement = decoded[match.end() :].split(";", 1)[0]
+        for string in _CSS_QUOTED_RE.finditer(statement):
+            _add_ref_finding(
+                findings,
+                seen,
+                raw=string.group(2),
+                attr="@import",
+                scene_id=scene_id,
+                offset=offset + match.start(),
+            )
+    for match in _EXTERNAL_FONT_RE.finditer(decoded):
+        _add(
+            findings,
+            seen,
+            Finding(
+                "EXTERNAL_FONT",
+                scene_id,
+                "không được dùng font từ dịch vụ ngoài",
+                offset + match.start(),
+            ),
+        )
+    for match in _URL_RE.finditer(decoded):
+        _add(
+            findings,
+            seen,
+            Finding(
+                "EXTERNAL_URL",
+                scene_id,
+                "không được dùng URL http(s) trong CSS",
+                offset + match.start(),
+            ),
+        )
+    for match in _CSS_URL_RE.finditer(decoded):
+        _add_ref_finding(
+            findings,
+            seen,
+            raw=match.group(2),
+            attr="url()",
+            scene_id=scene_id,
+            offset=offset + match.start(),
+        )
+    for match in _CSS_IMAGE_SET_RE.finditer(decoded):
+        inner = _css_call_arguments(decoded, match.end())
+        if inner is None:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "INVALID_CSS",
+                    scene_id,
+                    "image-set() không đóng ngoặc",
+                    offset + match.start(),
+                ),
+            )
+            continue
+        for string in _CSS_QUOTED_RE.finditer(inner):
+            prefix = inner[: string.start()].rstrip().casefold()
+            if prefix.endswith("type("):
+                continue  # type("image/png") là MIME, không phải URL
+            _add_ref_finding(
+                findings,
+                seen,
+                raw=string.group(2),
+                attr="image-set()",
+                scene_id=scene_id,
+                offset=offset + match.start(),
+            )
+
+
+def _check_srcset(
+    raw: str,
+    *,
+    scene_id: str,
+    offset: int,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    for candidate in str(raw).split(","):
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        url = candidate.split()[0]
+        _add_ref_finding(
+            findings, seen, raw=url, attr="srcset", scene_id=scene_id, offset=offset
+        )
+
+
+def _parse_scene_style(value: str) -> dict[str, float]:
+    decoded = _decode_css_escapes(value)
+    result: dict[str, float] = {}
+    for match in _SCENE_STYLE_RE.finditer(decoded):
+        raw = match.group(2).strip()
+        if raw.casefold().endswith("s"):
+            raw = raw[:-1].strip()
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(number):
+            result[match.group(1).casefold()] = number
+    return result
+
+
+def _check_tags(
+    parser: _Parser,
+    *,
+    scene_at: object,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    for tag in parser.tags:
+        scene_id = scene_at(tag.start)  # type: ignore[operator]
+        if tag.name in EXPLICITLY_FORBIDDEN_TAGS:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "FORBIDDEN_TAG",
+                    scene_id,
+                    f"không được dùng thẻ <{tag.name}>",
+                    tag.start,
+                ),
+            )
+            continue
+        allowed = ALLOWED_TAGS.get(tag.name)
+        if allowed is None:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "TAG_NOT_ALLOWED",
+                    scene_id,
+                    f"thẻ <{tag.name}> không nằm trong allowlist của kit",
+                    tag.start,
+                ),
+            )
+            continue
+
+        seen_attrs: set[str] = set()
+        for name, value in tag.raw_attrs:
+            if name in seen_attrs:
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "DUPLICATE_ATTR",
+                        scene_id,
+                        f"thuộc tính {name!r} bị lặp trên thẻ <{tag.name}>",
+                        tag.start,
+                    ),
+                )
+            seen_attrs.add(name)
+            if name.startswith("on"):
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "EVENT_ATTR",
+                        scene_id,
+                        f"không được dùng thuộc tính sự kiện {name!r}",
+                        tag.start,
+                    ),
+                )
+                continue
+            if name in ("srcset", "imagesrcset"):
+                _check_srcset(value, scene_id=scene_id, offset=tag.start, findings=findings, seen=seen)
+            elif name in URL_ATTRS:
+                _add_ref_finding(
+                    findings,
+                    seen,
+                    raw=value,
+                    attr=name,
+                    scene_id=scene_id,
+                    offset=tag.start,
+                )
+            if name == "style":
+                _check_css(
+                    value,
+                    scene_id=scene_id,
+                    offset=tag.start,
+                    findings=findings,
+                    seen=seen,
+                )
+            if name not in GLOBAL_ATTRS and name not in allowed:
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "ATTR_NOT_ALLOWED",
+                        scene_id,
+                        f"thuộc tính {name!r} không được phép trên thẻ <{tag.name}>",
+                        tag.start,
+                    ),
+                )
+                continue
+
+        if tag.name == "link":
+            rel = tag.attrs.get("rel", "").casefold().split()
+            if set(rel) != {"stylesheet"}:
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "LINK_REL",
+                        scene_id,
+                        "chỉ cho phép <link rel=\"stylesheet\"> trỏ vào kit",
+                        tag.start,
+                    ),
+                )
+                continue
+            href = tag.attrs.get("href", "")
+            if not _is_kit_ref(href):
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "EXTERNAL_STYLESHEET",
+                        scene_id,
+                        f"stylesheet phải nằm trong kit: {href!r}",
+                        tag.start,
+                    ),
+                )
+        elif tag.name == "script":
+            src = tag.attrs.get("src")
+            if not src:
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "SCRIPT_INLINE",
+                        scene_id,
+                        "không được dùng <script> inline; chỉ <script src> trỏ vào kit",
+                        tag.start,
+                    ),
+                )
+            elif not _is_kit_ref(src):
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "EXTERNAL_SCRIPT",
+                        scene_id,
+                        f"script phải nằm trong kit: {src!r}",
+                        tag.start,
+                    ),
+                )
+
+
+def _check_code_blocks(
+    html_text: str,
+    *,
+    scene_at: object,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    for match in _CODE_BLOCK_RE.finditer(html_text):
+        kind = match.group(1).casefold()
+        content = match.group(2)
+        content_start = match.start(2)
+        scene_id = scene_at(content_start)  # type: ignore[operator]
+        if kind == "style":
+            _check_css(
+                content,
+                scene_id=scene_id,
+                offset=content_start,
+                findings=findings,
+                seen=seen,
+            )
+            continue
+        if content.strip():
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCRIPT_INLINE",
+                    scene_id,
+                    "không được dùng <script> inline; chỉ <script src> trỏ vào kit",
+                    content_start,
+                ),
+            )
+        for code, pattern in _NETWORK_PATTERNS:
+            for found in pattern.finditer(content):
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        code,
+                        scene_id,
+                        f"composition không được dùng {pattern.pattern!r}",
+                        content_start + found.start(),
+                    ),
+                )
+        for found in _URL_RE.finditer(content):
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "EXTERNAL_URL",
+                    scene_id,
+                    "không được dùng URL http(s) trong mã composition",
+                    content_start + found.start(),
+                ),
+            )
+        for found in _PROTOCOL_RELATIVE_RE.finditer(content):
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "PROTOCOL_RELATIVE",
+                    scene_id,
+                    "không được dùng URL dạng //host (protocol-relative)",
+                    content_start + found.start(),
+                ),
+            )
+
+
 def check_html(
     html_text: str,
     expected_scenes: Iterable[tuple[str, float]] = (),
@@ -256,169 +797,120 @@ def check_html(
 
     ``expected_scenes`` là danh sách ``(scene_id, duration_s)`` lấy từ kịch bản và
     thời lượng TTS thật. Mỗi cảnh phải có ``data-scene-id``/``data-duration`` khớp
-    trong dung sai ``tolerance``; tổng thời lượng cũng phải khớp.
+    trong dung sai ``tolerance``; ``--start``/``--d`` phải khớp timeline; tổng thời
+    lượng cũng phải khớp.
     """
     findings: list[Finding] = []
     seen: set[tuple[str, str]] = set()
     if not isinstance(html_text, str) or not html_text.strip():
         return [Finding("EMPTY", "", "composition rỗng")]
+    if tolerance < 0:
+        raise ValueError("tolerance phải >= 0")
 
     scenes = extract_scenes(html_text)
     scene_at = lambda offset: _scene_for_offset(scenes, offset)  # noqa: E731
 
-    # Mã chạy được chỉ nằm trong <script>/<style> và thuộc tính sự kiện; chữ hiển thị
-    # (lời kể) là dữ liệu nên không bị coi là lệnh gọi mạng.
-    parser_for_code = _parse(html_text)
-    code_ranges = [
-        (match.start(2), match.end(2))
-        for match in _CODE_BLOCK_RE.finditer(html_text)
-    ]
-    for tag in parser_for_code.tags:
-        for attr, value in tag.attrs.items():
-            if attr.startswith("on") and value:
-                start = tag.start + html_text[tag.start :].find(value)
-                if start >= tag.start:
-                    code_ranges.append((start, start + len(value)))
-    for code, pattern in _NETWORK_PATTERNS:
-        for range_start, range_end in code_ranges:
-            for match in pattern.finditer(html_text[range_start:range_end]):
-                offset = range_start + match.start()
-                _add(
-                    findings,
-                    seen,
-                    Finding(code, scene_at(offset), f"composition không được dùng {pattern.pattern!r}"),
-                )
-    for range_start, range_end in code_ranges:
-        for match in _URL_RE.finditer(html_text[range_start:range_end]):
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "EXTERNAL_URL",
-                    scene_at(range_start + match.start()),
-                    "không được dùng URL http(s) trong mã composition",
-                ),
-            )
-        for match in _PROTOCOL_RELATIVE_RE.finditer(html_text[range_start:range_end]):
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "PROTOCOL_RELATIVE",
-                    scene_at(range_start + match.start()),
-                    "không được dùng URL dạng //host (protocol-relative)",
-                ),
-            )
-
-    for match in _CSS_IMPORT_RE.finditer(html_text):
-        _add(
-            findings,
-            seen,
-            Finding("CSS_IMPORT", scene_at(match.start()), "không được dùng @import"),
-        )
-
-    for match in _EXTERNAL_FONT_RE.finditer(html_text):
-        _add(
-            findings,
-            seen,
-            Finding("EXTERNAL_FONT", scene_at(match.start()), "không được dùng font từ dịch vụ ngoài"),
-        )
-
     parser = _parse(html_text)
-    for tag in parser.tags:
-        scene_id = scene_at(tag.start)
-        if tag.name in FORBIDDEN_TAGS:
-            _add(
-                findings,
-                seen,
-                Finding("FORBIDDEN_TAG", scene_id, f"không được dùng thẻ <{tag.name}>"),
-            )
-            continue
-        rel = tag.attrs.get("rel", "").casefold().split()
-        if tag.name == "link" and STYLESHEET_ATTRS.intersection(rel):
-            href = tag.attrs.get("href", "")
-            if not _is_kit_ref(href):
-                _add(
-                    findings,
-                    seen,
-                    Finding(
-                        "EXTERNAL_STYLESHEET",
-                        scene_id,
-                        f"stylesheet phải nằm trong kit: {href!r}",
-                    ),
-                )
-        if tag.name == "script" and "src" in tag.attrs:
-            src = tag.attrs.get("src", "")
-            if not _is_kit_ref(src):
-                _add(
-                    findings,
-                    seen,
-                    Finding("EXTERNAL_SCRIPT", scene_id, f"script phải nằm trong kit: {src!r}"),
-                )
-        attrs_to_check = [attr for attr in REF_ATTRS if attr in tag.attrs]
-        if "srcset" in tag.attrs:
-            attrs_to_check += [
-                candidate.strip().split()[0]
-                for candidate in tag.attrs["srcset"].split(",")
-                if candidate.strip()
-            ]
-        for attr in attrs_to_check:
-            value = tag.attrs[attr] if attr in tag.attrs else attr
-            if tag.name == "script" and attr == "src":
-                continue
-            if not _allowed_ref(value):
-                lowered = html.unescape(value.strip()).casefold()
-                code = "EXTERNAL_URL" if lowered.startswith(("http://", "https://")) else (
-                    "PROTOCOL_RELATIVE" if lowered.startswith("//") else "EXTERNAL_REF"
-                )
-                _add(
-                    findings,
-                    seen,
-                    Finding(
-                        code,
-                        scene_id,
-                        f"{attr}={value!r} trỏ ra ngoài kit và tài nguyên của gói",
-                    ),
-                )
-
-    for match in _CSS_URL_RE.finditer(html_text):
-        value = match.group(2).strip()
-        if not _allowed_ref(value):
-            lowered = html.unescape(value).casefold()
-            code = "EXTERNAL_URL" if lowered.startswith(("http://", "https://")) else (
-                "PROTOCOL_RELATIVE" if lowered.startswith("//") else "EXTERNAL_REF"
-            )
+    for name in sorted(parser.unclosed_names()):
+        if name in {"script", "style"}:
             _add(
                 findings,
                 seen,
                 Finding(
-                    code,
-                    scene_at(match.start()),
-                    f"url({value!r}) trỏ ra ngoài kit và tài nguyên của gói",
+                    "UNCLOSED_TAG",
+                    scene_at(html_text.rfind("<" + name)),
+                    f"thẻ <{name}> không được đóng",
                 ),
             )
+
+    _check_tags(parser, scene_at=scene_at, findings=findings, seen=seen)
+    _check_code_blocks(html_text, scene_at=scene_at, findings=findings, seen=seen)
 
     actual: dict[str, float] = {}
+    cursor = 0.0
+    timing: list[tuple[str, str, float, float, float]] = []
     for scene in scenes:
         if scene.duration is None:
             _add(
                 findings,
                 seen,
-                Finding("SCENE_DURATION", scene.scene_id, "data-duration phải là số giây > 0"),
+                Finding(
+                    "SCENE_DURATION",
+                    scene.scene_id,
+                    "data-duration phải là số giây hữu hạn > 0",
+                    scene.start,
+                ),
             )
             continue
         if scene.scene_id in actual:
             _add(
                 findings,
                 seen,
-                Finding("SCENE_DUPLICATE", scene.scene_id, "data-scene-id bị trùng"),
+                Finding(
+                    "SCENE_DUPLICATE",
+                    scene.scene_id,
+                    "data-scene-id bị trùng",
+                    scene.start,
+                ),
             )
-            continue
-        actual[scene.scene_id] = scene.duration
+        else:
+            actual[scene.scene_id] = scene.duration
+        timing.append((scene.scene_id, scene.style, cursor, scene.duration, scene.start))
+        cursor += scene.duration
+
+    for scene_id, style, expected_start, duration, offset in timing:
+        values = _parse_scene_style(style)
+        if "--start" not in values:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene_id,
+                    "thiếu biến CSS --start trong style của cảnh",
+                    offset,
+                ),
+            )
+        elif abs(values["--start"] - expected_start) > tolerance + 1e-9:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene_id,
+                    f"--start {values['--start']:.2f}s lệch mốc {expected_start:.2f}s "
+                    f"quá {tolerance:.2f}s",
+                    offset,
+                ),
+            )
+        if "--d" not in values:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene_id,
+                    "thiếu biến CSS --d trong style của cảnh",
+                    offset,
+                ),
+            )
+        elif abs(values["--d"] - duration) > tolerance + 1e-9:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene_id,
+                    f"--d {values['--d']:.2f}s lệch data-duration {duration:.2f}s "
+                    f"quá {tolerance:.2f}s",
+                    offset,
+                ),
+            )
 
     expected = [(str(scene_id), float(duration)) for scene_id, duration in expected_scenes]
-    expected_map = dict(expected)
     for scene_id, duration in expected:
+        if not math.isfinite(duration):
+            continue
         if scene_id not in actual:
             _add(
                 findings,
@@ -437,8 +929,9 @@ def check_html(
                     f"{duration:.2f}s quá {tolerance:.2f}s",
                 ),
             )
+    expected_ids = {scene_id for scene_id, _ in expected}
     for scene_id in actual:
-        if expected and scene_id not in expected_map:
+        if expected and scene_id not in expected_ids:
             _add(
                 findings,
                 seen,
@@ -446,7 +939,7 @@ def check_html(
             )
 
     if expected:
-        expected_total = sum(duration for _, duration in expected)
+        expected_total = sum(duration for _, duration in expected if math.isfinite(duration))
         actual_total = sum(actual.values())
         if abs(actual_total - expected_total) > tolerance + 1e-9:
             _add(

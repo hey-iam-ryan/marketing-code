@@ -1,9 +1,11 @@
 """Test renderer: lệnh dạng danh sách (không shell), timeout, lỗi và mux lời kể."""
+import os
 import pathlib
 import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from tests import support  # noqa: F401
 
@@ -52,7 +54,17 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertNotIn("shell", call)
         self.assertEqual(call["timeout"], 900.0)
         self.assertEqual(call["cwd"], str(self.dir))
+        self.assertEqual(call["stdin"], subprocess.DEVNULL)
+        self.assertEqual(set(call["env"]), {"PATH", "HOME", "LANG"})
         self.assertTrue(self.out.is_file())
+
+    def test_subprocess_gets_no_secret_environment(self):
+        runner = Runner()
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "secret"}, clear=False):
+            HyperFramesRenderer(runner=runner).render(self.composition, self.out)
+        env = runner.calls[0]["env"]
+        self.assertNotIn("OPENROUTER_API_KEY", env)
+        self.assertEqual(set(env), {"PATH", "HOME", "LANG"})
 
     def test_muxes_narration_with_ffmpeg_after_render(self):
         runner = Runner()

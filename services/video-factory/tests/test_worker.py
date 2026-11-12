@@ -1,9 +1,11 @@
 """Test worker file protocol: happy path, checker, cổng, restart, symlink, retry."""
+import io
 import json
 import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from tests import support
 
@@ -296,6 +298,244 @@ class RestartAndRetryTest(unittest.TestCase):
         self.assertTrue(second.ok)
         self.assertTrue((directory / protocol.DONE_NAME).is_file())
         self.assertFalse((directory / protocol.FAILED_NAME).exists())
+
+
+class LyingTTS(support.RecordingTTS):
+    """TTS ghi WAV đúng nhưng tự báo duration sai; worker phải đo WAV thật."""
+
+    def tts(self, text, voice):
+        from tts import TTSResult
+
+        result = super().tts(text, voice)
+        return TTSResult(path=result.path, duration=999.0)
+
+
+class InterruptingRenderer(support.FakeRenderer):
+    def render(self, composition, out, *, audio=None):  # noqa: ANN001
+        raise KeyboardInterrupt
+
+
+class SwappingRenderer:
+    name = "swapping"
+
+    def __init__(self, package_composition):
+        self.package_composition = package_composition
+        self.calls = []
+
+    def render(self, composition, out, *, audio=None):  # noqa: ANN001
+        self.package_composition.write_text("TAMPERED-AFTER-CHECK", encoding="utf-8")
+        copied = pathlib.Path(composition)
+        body = copied.read_text(encoding="utf-8-sig")
+        self.calls.append(
+            {
+                "composition": str(copied),
+                "body": body,
+                "asset": (copied.parent / "assets" / "s2-news.jpg").is_file(),
+                "kit": (copied.parent / "kit" / "styles.css").is_file(),
+            }
+        )
+        pathlib.Path(out).write_bytes(b"MP4")
+
+
+class MeasuredDurationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_worker_measures_the_wav_instead_of_trusting_reported_duration(self):
+        directory = support.make_package(self.root)
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=LyingTTS(support.script_doc(), directory / "tts"),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertAlmostEqual(report["durations"]["total_s"], 13.0, places=3)
+        first = next(scene for scene in report["scenes"] if scene["id"] == "s1")
+        self.assertAlmostEqual(first["duration_s"], 4.0, places=3)
+
+    def test_timeline_drift_over_tolerance_stops_before_render(self):
+        script = support.script_doc()
+        tts_script = json.loads(json.dumps(script))
+        tts_script["scenes"][0]["duration_s"] = 4.5
+        directory = support.make_package(self.root, script=script)
+        renderer = support.FakeRenderer()
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(tts_script, directory / "tts"),
+            renderer=renderer,
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "timing_drift")
+        self.assertIn("s1", outcome.failing_scenes)
+        self.assertEqual(renderer.calls, [])
+        self.assertFalse((directory / protocol.VIDEO_NAME).exists())
+        failed = json.loads((directory / protocol.FAILED_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(failed["reason"], "timing_drift")
+        self.assertIn("s1", failed["failing_scenes"])
+
+
+class PassiveSafetyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_marker_that_is_a_directory_fails_that_package_without_killing_the_loop(self):
+        directory = support.make_package(self.root)
+        (directory / protocol.INPROGRESS_NAME).mkdir()
+        _, outcome = run_worker(self.root, directory)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "bad_request")
+        failed = json.loads((directory / protocol.FAILED_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(failed["reason"], "bad_request")
+
+        (directory / protocol.INPROGRESS_NAME).rmdir()
+        request = json.loads((directory / protocol.REQUEST_NAME).read_text(encoding="utf-8"))
+        protocol.atomic_write_json(directory / protocol.REQUEST_NAME, request)
+        _, second = run_worker(self.root, directory)
+        self.assertTrue(second.ok)
+
+    def test_run_forever_does_not_die_on_a_failing_package(self):
+        class FlakyWorker(worker_module.RenderWorker):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.calls = 0
+
+            def run_once(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise OSError("boom")
+                raise KeyboardInterrupt
+
+        worker = FlakyWorker(
+            self.root,
+            tts=support.RecordingTTS(support.script_doc(), pathlib.Path(self.tmp.name) / "tts"),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(worker.run_forever(poll_seconds=0.001), 0)
+        self.assertEqual(worker.calls, 2)
+
+    def test_interrupt_keeps_marker_and_next_run_resumes(self):
+        directory = support.make_package(self.root)
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(support.script_doc(), directory / "tts"),
+            renderer=InterruptingRenderer(),
+            scene_script=load_scene_script(),
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            instance.run_once()
+        self.assertTrue((directory / protocol.INPROGRESS_NAME).exists())
+        self.assertFalse((directory / protocol.DONE_NAME).exists())
+
+        _, outcome = run_worker(self.root, directory)
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.resumed)
+        self.assertFalse((directory / protocol.INPROGRESS_NAME).exists())
+
+    def test_leftover_temporary_files_are_cleaned_on_next_run(self):
+        directory = support.make_package(self.root)
+        leftovers = [
+            directory / ".render-work-old" / "file",
+            directory / ".render-video-old" / "file",
+            directory / ".video.mp4.abc.tmp",
+            directory / ".captions.srt.abc.tmp",
+        ]
+        for path in leftovers:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("old", encoding="utf-8")
+        keep = directory / "notes.tmp"
+        keep.write_text("keep", encoding="utf-8")
+
+        _, outcome = run_worker(self.root, directory)
+        self.assertTrue(outcome.ok)
+        for path in leftovers:
+            self.assertFalse(path.exists(), path)
+        self.assertTrue(keep.is_file())
+
+    def test_newer_request_is_not_hidden_by_old_done(self):
+        directory = support.make_package(self.root)
+        run_worker(self.root, directory)
+        done = directory / protocol.DONE_NAME
+        old = done.stat().st_mtime - 30
+        os.utime(done, (old, old))
+
+        request = json.loads((directory / protocol.REQUEST_NAME).read_text(encoding="utf-8"))
+        request["repairs"] = 1
+        protocol.atomic_write_json(directory / protocol.REQUEST_NAME, request)
+        renderer = support.FakeRenderer()
+        _, outcome = run_worker(self.root, directory, renderer=renderer)
+        self.assertTrue(outcome.ok)
+        self.assertEqual(len(renderer.calls), 1)
+        self.assertEqual(
+            json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))["repairs"],
+            1,
+        )
+
+    def test_composition_is_validated_and_rendered_from_a_private_copy(self):
+        directory = support.make_package(self.root)
+        original = (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8")
+        renderer = SwappingRenderer(directory / protocol.COMPOSITION_NAME)
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(support.script_doc(), directory / "tts"),
+            renderer=renderer,
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertEqual(len(renderer.calls), 1)
+        call = renderer.calls[0]
+        self.assertNotEqual(call["composition"], str(directory / protocol.COMPOSITION_NAME))
+        self.assertIn(".render-work-", call["composition"])
+        self.assertNotIn("TAMPERED", call["body"])
+        self.assertIn(original.strip().splitlines()[-1], call["body"])
+        self.assertTrue(call["asset"])
+        self.assertTrue(call["kit"])
+        self.assertEqual(
+            (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8"),
+            "TAMPERED-AFTER-CHECK",
+        )
+
+    def test_missing_synthetic_voice_is_gated_before_tts_and_renderer(self):
+        script = support.script_doc()
+        script["video"]["ai_disclosure"]["synthetic_voice"] = False
+        directory = support.make_package(self.root, script=script)
+        renderer = support.FakeRenderer()
+        tts = support.RecordingTTS(script, directory / "tts")
+        instance = worker_module.RenderWorker(
+            self.root, tts=tts, renderer=renderer, scene_script=load_scene_script()
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "script_gate")
+        self.assertEqual(tts.calls, [])
+        self.assertEqual(renderer.calls, [])
+        failed = json.loads((directory / protocol.FAILED_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(failed["reason"], "script_gate")
+        self.assertIn("BG-AI-DISCLOSURE", [item["code"] for item in failed["errors"]])
+
+    def test_packages_root_is_resolved_to_an_absolute_path(self):
+        root = worker_module.resolve_packages_root("packages")
+        self.assertTrue(root.is_absolute())
 
 
 if __name__ == "__main__":

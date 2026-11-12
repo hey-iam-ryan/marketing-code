@@ -59,6 +59,20 @@ class TimelineTest(unittest.TestCase):
         with self.assertRaises(timing.TimelineError):
             timing.build_timeline(scenes(), {"s1": [0], "s2": [5], "s3": [4]})
 
+    def test_non_finite_durations_are_error(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(timing.TimelineError):
+                    timing.build_timeline(
+                        scenes(), {"s1": [value], "s2": [5], "s3": [4]}
+                    )
+
+    def test_non_finite_planned_duration_is_error(self):
+        doc = scenes()
+        doc[0]["duration_s"] = float("nan")
+        with self.assertRaises(timing.TimelineError):
+            timing.build_timeline(doc, {"s1": [4], "s2": [5], "s3": [4]})
+
 
 class CaptionsTest(unittest.TestCase):
     def test_srt_contains_vietnamese_sentences_in_order(self):

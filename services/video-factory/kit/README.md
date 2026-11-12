@@ -14,12 +14,27 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 ## Quy ước composition
 
 - Mỗi cảnh: `<section class="scene" data-scene-id="s1" data-duration="4.0" style="--start: 0s; --d: 4.0s;">`.
-- Tổng `data-duration` khớp tổng thời lượng TTS (dung sai 0,2 giây).
+  `--start` là mốc cộng dồn, `--d` bằng `data-duration`; checker chặn nếu lệch quá 0,2 giây.
+- Tổng `data-duration` khớp tổng thời lượng **WAV thật** của TTS (dung sai 0,2 giây);
+  worker đo lại WAV và dừng với `timing_drift` nếu lệch.
 - Đường dẫn được phép: `assets/...` (file trong `/packages/<id>/assets/`),
-  `/opt/video-factory/kit/...`, `/opt/video-factory/fonts/...`, `data:` URI và neo `#`.
-- Animation chỉ bằng CSS keyframes. Không `fetch`, `XMLHttpRequest`, `WebSocket`,
-  `EventSource`, `sendBeacon`, `import()`, `<iframe>`, `<script src>` ngoài kit,
-  `@import`, URL `http(s)` hay `//host`.
+  `kit/...` (được copy vào thư mục dựng riêng), `/opt/video-factory/kit/...`,
+  `/opt/video-factory/fonts/...`, `data:` URI và neo `#`.
+- Đường dẫn được percent-decode lặp, từ chối ký tự điều khiển/khoảng trắng, chuẩn hóa
+  `posixpath.normpath`; `%2e%2e`, `../` và đường dẫn ra ngoài kit/gói bị từ chối.
+
+## Allowlist của checker
+
+Đây là allowlist, không phải blacklist. Không `<meta>`, `<form>`/`formaction`, `<base>`,
+SVG, `<iframe>`/`<object>`/`<embed>`/`<frame>`, `<canvas>`, `<template>`. Không inline
+`<script>` và không thuộc tính `on*`; chỉ `<script src>` trỏ vào kit (kit hiện không có
+JavaScript). Không thuộc tính lạ trên thẻ; thuộc tính lặp bị từ chối.
+
+Không dùng `<meta charset>`: worker thêm BOM UTF-8 khi copy composition vào thư mục
+dựng riêng nên tiếng Việt vẫn đúng. Animation chỉ bằng CSS keyframes. Không `fetch`,
+`XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, `import()`, `@import`,
+`image-set()`/`url()` ra ngoài, URL `http(s)`/`//host` hay scheme lạ. CSS escape
+(`\HH..`, `\char`) được giải mã trước khi kiểm tra.
 
 ## Font
 

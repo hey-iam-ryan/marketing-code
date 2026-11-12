@@ -52,14 +52,17 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 ### 3.1 Giao thức Ops ↔ Video Factory
 
 - Ops ghi nguyên tử `composition.html` rồi `render.request`; mỗi request là một video.
-- Worker lấy **một** request mỗi lần, chạy TTS theo câu, tính timeline, kiểm tra tĩnh, rồi gọi renderer.
+- Worker lấy **một** request mỗi lần, chạy TTS theo câu, đo **độ dài WAV thật**, tính timeline, kiểm tra
+  drift > 0,2 giây (dừng với `timing_drift`), kiểm tra tĩnh **trên bản copy** rồi mới gọi renderer từ bản
+  copy trong thư mục dựng riêng (chống TOCTOU khi Ops ghi đè file giữa lúc kiểm tra và dựng).
 - Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
   `render.done`. File dở dang không bao giờ được tính là xong.
-- Lỗi: `render.failed` gồm `reason` (`script_gate`, `static_check`, `tts_unavailable`, `render_error`,
-  `bad_request`...), `failing_scenes` và `errors`. Ops gửi LLM sửa **chỉ cảnh lỗi**, tối đa 2 lần; vẫn
+- Lỗi: `render.failed` gồm `reason` (`script_gate`, `static_check`, `timing_drift`, `tts_unavailable`,
+  `render_error`, `bad_request`...), `failing_scenes` và `errors`. Ops gửi LLM sửa **chỉ cảnh lỗi**, tối đa 2 lần; vẫn
   lỗi thì cảnh đó dùng preset và request mới được ghi.
-- Container bị tắt giữa chừng để lại marker `.render.inprogress`; lần chạy sau phát hiện, xóa marker và
-  **dựng lại** yêu cầu, không dùng file dở.
+- Container bị tắt giữa chừng để lại marker `.render.inprogress` (marker **không** bị xóa khi interrupt);
+  lần chạy sau phát hiện, dọn tệp tạm `.tmp`/`.render-video-*`/`.render-work-*` còn sót và **dựng lại**
+  yêu cầu, không dùng file dở. `render.done` cũ không che `render.request` mới hơn (so mtime).
 - Mọi đường dẫn phải nằm trong gói; symlink bị từ chối. Hết hạn mức LLM (`QuotaExhausted`) thì Ops dừng
   trước khi ghi `composition.html`/`render.request`, nên không có file dở.
 
@@ -93,7 +96,8 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
   đã khai trong manifest.
 - Gói đã đăng quá `PACKAGE_RETENTION_DAYS` ngày: xóa media, chỉ giữ `manifest.json` và `report.json`.
 
-`report.json` phục vụ Brand Guard/người duyệt và package QA (T034), gồm tối thiểu:
+`report.json` phục vụ Brand Guard/người duyệt và package QA (T034); `scenes[].duration_s` là thời lượng
+**đã dựng** (đo từ WAV), không phải `duration_s` trong kịch bản. Gồm tối thiểu:
 `ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
@@ -103,7 +107,7 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 
 | `visual.type` | Cách dựng | Ghi chú |
 |---|---|---|
-| `chart_code` | HTML/CSS (hoặc SVG nội tuyến) trong kit, animation keyframes | Ưu tiên cao nhất **[TL `design:186`]** |
+| `chart_code` | HTML/CSS trong kit, animation keyframes | SVG chưa mở trong allowlist; ưu tiên cao nhất **[TL `design:186`]** |
 | `text_card` | Thẻ chữ theo bộ nhận diện | Chữ chèn bằng template, không để AI vẽ chữ **[TL `design:187`]** |
 | `news_image` | Ảnh tin tức có giấy phép, zoom/pan chậm + chữ bay | Cảnh bên thứ ba phải có narration |
 | `news_clip` | Clip trong khung, crop, tối đa 5 giây | Cùng ngưỡng 50% tổng thời lượng **[TL `design:190`]** |
@@ -112,9 +116,11 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 | `screen_capture` | Preset/asset tĩnh; chưa có quay màn hình Playwright ở v1 | **[ĐX]** |
 | `ai_image`, `ai_video` | Chưa dựng ở T010; nếu dùng phải `synthetic_images: true` + nhãn AI | T029 |
 
-Thời lượng một cảnh là `duration_s` trong kịch bản; thời lượng thật là tổng các câu TTS. Lệch quá
-**0,2 giây** phải xử lý trước khi dựng (điều chỉnh kịch bản/ghép lại câu), và `report.json` ghi rõ
-drift **[ĐX]**.
+Thời lượng một cảnh trong kịch bản là `duration_s`; thời lượng thật là tổng các câu TTS đo từ WAV.
+Lệch quá **0,2 giây** là lỗi cứng trước khi dựng (`timing_drift`), không tự kéo dài cảnh. Luồng số:
+Ops phải lấy `scene_durations` từ WAV thật của đúng engine worker dùng, truyền vào `motion.py` (không
+fallback về `duration_s`), rồi worker đo lại WAV và kiểm tra cùng ngưỡng. `report.json` ghi rõ drift
+**[ĐX]**.
 
 ## 5. Các bước (⑤–⑧)
 
@@ -122,11 +128,14 @@ drift **[ĐX]**.
    vượt ngưỡng → dừng trước khi TTS/render) **[ĐX]**.
 2. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh, danh sách
    asset local và toàn bộ kit dưới dạng dữ liệu JSON-escape; trả **một** `composition.html`.
-3. **Kiểm tra tĩnh (Ops + worker):** chặn `http(s)://`, `//host`, `fetch`, `XMLHttpRequest`,
-   `WebSocket`, `EventSource`, `sendBeacon`, `import()`, iframe/object/embed, script/font/stylesheet
-   ngoài kit, `@import`, `url()`/`src`/`href` ra ngoài kit/gói; tổng `data-duration` phải khớp TTS.
-   Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh đó kèm lỗi, tối đa 2 lần; sau đó preset.
-4. **Giọng đọc (⑤):** `tts` từng câu, lưu WAV tạm; độ dài file là thời gian câu.
+3. **Kiểm tra tĩnh (Ops + worker):** allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp và `on*`,
+   không inline `<script>` (chỉ `<script src>` trong kit), không `<meta>`/`<form>`/`<base>`/SVG/
+   iframe/object/embed, `url()`/`src`/`href`/`srcset` ngoài kit/gói sau HTML-unescape và percent-decode
+   lặp, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp
+   timeline; tổng `data-duration` khớp TTS. Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh đó kèm lỗi, tối đa
+   2 lần; sau đó preset (kể cả id cảnh lạ do LLM gõ nhầm: rebuild preset toàn bộ).
+4. **Giọng đọc (⑤):** `tts` từng câu, lưu WAV tạm; worker đo `wav_duration` (không tin số engine tự
+   báo) và từ chối `nan`/`inf`/`<= 0`.
 5. **Dựng (⑥–⑦):** worker gọi HyperFrames (`hyperframes render -c composition.html -o video.mp4`) trong
    container `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
 6. **Phụ đề (⑧):** sinh `captions.srt` mức câu từ narration + thời lượng TTS; không nhận dạng giọng nói.
@@ -167,7 +176,9 @@ worker dừng với lỗi rõ ràng cho tới T008.
 - Không commit media sinh ra, không dữ liệu vận hành **[TL `AGENTS.md`]**.
 - Không bí mật trong code/log; container Video Factory **không có key**. LLM `motion` chạy ở Ops.
 - `narration`, `claims` có thể chứa chữ từ Internet: coi là dữ liệu, không thực thi; prompt escape
-  `<`/`>` **[TL `design:77`]**.
+  `<`/`>` **[TL `design:77`]**. Composition coi là dữ liệu cho tới khi qua allowlist + checker.
+- Khi dùng TTS, `script.yaml` phải có `video.ai_disclosure.synthetic_voice: true` và `label` không rỗng;
+  cổng trước dựng chặn nếu thiếu (không để package QA phát hiện muộn).
 - Không đăng bài. Video Factory chỉ tạo file **[TL `design:76`]**.
 - Mọi tài nguyên ghi nguồn và giấy phép trong `report.json` **[TL `design:188`]**.
 

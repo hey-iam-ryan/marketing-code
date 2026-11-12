@@ -137,11 +137,65 @@ def scene_ids_for_findings(
     return found
 
 
+def disclosure_findings(doc: object) -> list[dict[str, object]]:
+    """Cổng nhãn AI: dùng TTS thì ``synthetic_voice`` phải true và label không rỗng.
+
+    ``scene_script.validate`` đã bắt buộc khối ``ai_disclosure`` và label khi có cờ AI,
+    nhưng nó cho phép ``synthetic_voice: false``; Video Factory luôn dùng TTS nên phải
+    chặn trước khi TTS/renderer chạy, không để package QA phát hiện muộn.
+    """
+    findings: list[dict[str, object]] = []
+    video = doc.get("video") if isinstance(doc, Mapping) else None
+    disclosure = video.get("ai_disclosure") if isinstance(video, Mapping) else None
+    if not isinstance(disclosure, Mapping):
+        findings.append(
+            {
+                "level": "error",
+                "code": "BG-AI-DISCLOSURE",
+                "path": "$.video.ai_disclosure",
+                "message": "TTS được dùng nên video.ai_disclosure phải là mapping",
+            }
+        )
+        return findings
+    if disclosure.get("synthetic_voice") is not True:
+        findings.append(
+            {
+                "level": "error",
+                "code": "BG-AI-DISCLOSURE",
+                "path": "$.video.ai_disclosure.synthetic_voice",
+                "message": "TTS được dùng nên synthetic_voice phải là true",
+            }
+        )
+    label = disclosure.get("label")
+    if not isinstance(label, str) or not label.strip():
+        findings.append(
+            {
+                "level": "error",
+                "code": "BG-AI-DISCLOSURE",
+                "path": "$.video.ai_disclosure.label",
+                "message": "TTS được dùng nên cần label nhãn AI không rỗng",
+            }
+        )
+    return findings
+
+
+def _with_disclosure(findings: list[dict[str, object]], doc: object) -> list[dict[str, object]]:
+    merged: list[dict[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    for finding in [*findings, *disclosure_findings(doc)]:
+        key = (str(finding.get("code") or ""), str(finding.get("path") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(finding)
+    return merged
+
+
 def gate_script(
     doc: object, module: ModuleType | None = None, *, scenes: Sequence[Mapping[str, object]] | None = None
 ) -> list[dict[str, object]]:
     """Trả findings (kể cả cảnh báo); ném ``PreRenderGateError`` nếu có lỗi cứng."""
-    findings = script_findings(doc, module)
+    findings = _with_disclosure(script_findings(doc, module), doc)
     errors = error_findings(findings)
     if errors:
         raise PreRenderGateError(errors)
@@ -152,7 +206,7 @@ def gate_script_for_worker(
     doc: object, module: ModuleType, scenes: Sequence[Mapping[str, object]]
 ) -> list[dict[str, object]]:
     """Như ``gate_script`` nhưng gắn sẵn ``scene_ids`` vào ngoại lệ."""
-    findings = script_findings(doc, module)
+    findings = _with_disclosure(script_findings(doc, module), doc)
     errors = error_findings(findings)
     if errors:
         raise PreRenderGateError(
