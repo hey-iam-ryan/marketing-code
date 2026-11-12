@@ -97,6 +97,12 @@ class BibleTest(unittest.TestCase):
                 ),
             )
 
+    def test_frame_code_must_be_safe_ascii_slug(self):
+        with self.assertRaises(ValueError):
+            BibleFrame(code="@claude", label="X", keywords=("x",))
+        with self.assertRaises(ValueError):
+            BibleFrame(code="khung 0", label="X", keywords=("x",))
+
     def test_duplicate_frame_codes_are_rejected(self):
         with self.assertRaises(ValueError):
             BibleProfile(

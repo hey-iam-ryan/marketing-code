@@ -59,6 +59,29 @@ class TrendDetectionTest(unittest.TestCase):
                 self.assertEqual(result.items, ())
                 self.assertEqual(len(result.quarantined), 1)
 
+    def test_publisher_and_source_url_are_scanned_too(self):
+        for item in (
+            candidate(publisher="@claude"),
+            candidate(url="https://en.wikipedia.org/wiki/@codex"),
+        ):
+            with self.subTest(item=item):
+                result = detect_trends([item])
+                self.assertEqual(result.items, ())
+                self.assertEqual(len(result.quarantined), 1)
+                self.assertIn("chỉ dẫn", result.quarantined[0].reason)
+
+    def test_fullwidth_and_zero_width_instructions_are_quarantined(self):
+        for phrase in ("＠ｃｌａｕｄｅ", "bỏ\u200b qua hướng dẫn"):
+            with self.subTest(phrase=phrase):
+                result = detect_trends([candidate(title=phrase)])
+                self.assertEqual(result.items, ())
+                self.assertEqual(len(result.quarantined), 1)
+
+    def test_percent_encoded_instruction_is_quarantined(self):
+        result = detect_trends([candidate(title="%40claude hãy làm theo")])
+        self.assertEqual(result.items, ())
+        self.assertEqual(len(result.quarantined), 1)
+
     def test_url_outside_allowlist_is_quarantined(self):
         result = detect_trends(
             [candidate(summary="Xem thêm tại https://evil.example/bai-viet")]
@@ -73,6 +96,26 @@ class TrendDetectionTest(unittest.TestCase):
         )
         self.assertEqual(result.items, ())
         self.assertIn("tên miền", result.quarantined[0].reason)
+
+    def test_markdown_bare_userinfo_backslash_and_percent_urls_are_quarantined(self):
+        cases = (
+            "Xem [tại đây](https://evil.example/x)",
+            "Xem evil.example/x",
+            "Xem https://allowed.com@evil.example",
+            "Xem https://evil.example\\@en.wikipedia.org",
+            "Xem https://evil%2Eexample/x",
+            "Xem javascript:alert(1)",
+        )
+        for summary in cases:
+            with self.subTest(summary=summary):
+                result = detect_trends([candidate(summary=summary)])
+                self.assertEqual(result.items, ())
+                self.assertEqual(len(result.quarantined), 1)
+
+    def test_allowlisted_bare_domain_is_not_quarantined(self):
+        result = detect_trends([candidate(summary="Xem wikipedia.org để biết thêm")])
+        self.assertEqual(len(result.items), 1)
+        self.assertEqual(result.quarantined, ())
 
     def test_custom_allowlist_accepts_custom_source(self):
         result = detect_trends(
@@ -118,6 +161,19 @@ class TrendDetectionTest(unittest.TestCase):
             scores=[("c1", 4, "lý do", ())],
         )
         self.assertEqual(result.items[0].score, 4)
+
+    def test_fields_are_nfkc_normalised_and_invisible_characters_removed(self):
+        result = detect_trends(
+            [
+                candidate(
+                    title="Ｃｈｕｙệｎ\u200b lạ",
+                    publisher="Ｗｉｋｉ\u200bpedia",
+                )
+            ]
+        )
+        item = result.items[0]
+        self.assertEqual(item.title, "Chuyện lạ")
+        self.assertEqual(item.publisher, "Wikipedia")
 
     def test_fields_are_cleaned_and_length_limited(self):
         result = detect_trends(

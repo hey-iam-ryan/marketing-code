@@ -51,8 +51,10 @@ class BibleFrame:
     keywords: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.code, str) or not self.code.strip():
-            raise ValueError("mã khung phải là chuỗi không rỗng")
+        if not isinstance(self.code, str) or not re.fullmatch(
+            r"[a-z0-9]+(?:-[a-z0-9]+)*", self.code
+        ):
+            raise ValueError("mã khung phải là chữ thường ASCII dạng khung-ten")
         if not isinstance(self.label, str) or not self.label.strip():
             raise ValueError("tên khung phải là chuỗi không rỗng")
         if not self.keywords:

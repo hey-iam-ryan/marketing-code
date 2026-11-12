@@ -4,15 +4,16 @@
 Wikipedia/RSS (hoặc fixture trong test) và điểm tuỳ chọn từ ``content.scoring``. Đầu ra
 là ``TrendItem`` đã làm sạch, khử trùng, gắn khung Bible gợi ý.
 
-Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**. Mọi trường được làm sạch bằng
-bộ lọc của gói ``content`` và cắt độ dài. Ứng viên có dấu hiệu prompt injection (câu
-kiểu "ignore previous", "bỏ qua hướng dẫn", ``@claude``/``@codex``, thẻ giả để đóng khối
-dữ liệu) hoặc URL ngoài danh sách tên miền cho phép bị **cách ly**: không vào kế hoạch,
-không vào thẻ, chỉ ghi lý do chung (không chép lại nội dung độc hại).
+Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**. Mọi trường được chuẩn hoá Unicode
+NFKC, bỏ ký tự vô hình/bidi, làm sạch bằng bộ lọc của gói ``content`` và cắt độ dài.
+Ứng viên có dấu hiệu prompt injection (kể cả dạng fullwidth/zero-width/percent-encoded),
+URL ngoài danh sách tên miền cho phép, URL có userinfo/backslash/scheme lạ bị **cách ly**:
+không vào kế hoạch, không vào thẻ, chỉ ghi lý do chung (không chép lại nội dung độc hại).
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,8 +31,11 @@ from planner.settings import (
 MAX_TITLE_CHARS = 300
 MAX_SUMMARY_CHARS = 1200
 MAX_PUBLISHER_CHARS = 200
+MAX_FRAME_CHARS = 80
 
-_URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
+_ZERO_WIDTH_BIDI = re.compile(
+    "[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+)
 
 _INJECTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -86,6 +90,103 @@ _INJECTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _TRAILING_URL_PUNCTUATION = ".,;:!?)]}'\""
+_SCHEME_PREFIX_RE = re.compile(r"^([a-z][a-z0-9+-]*):", re.IGNORECASE)
+_HTTP_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+_BARE_TLDS = (
+    "com",
+    "org",
+    "net",
+    "io",
+    "vn",
+    "co",
+    "uk",
+    "gov",
+    "edu",
+    "info",
+    "news",
+    "xyz",
+    "dev",
+    "app",
+    "me",
+    "ly",
+    "us",
+    "au",
+    "ca",
+    "de",
+    "fr",
+    "jp",
+    "cn",
+    "ru",
+    "in",
+    "sg",
+    "th",
+    "id",
+    "my",
+    "ph",
+    "kr",
+    "tw",
+    "hk",
+    "nl",
+    "se",
+    "no",
+    "fi",
+    "dk",
+    "ch",
+    "at",
+    "be",
+    "cz",
+    "pl",
+    "pt",
+    "es",
+    "it",
+    "gr",
+    "tr",
+    "ua",
+    "br",
+    "mx",
+    "ar",
+    "cl",
+    "za",
+    "ng",
+    "ke",
+    "eg",
+    "sa",
+    "ae",
+    "il",
+    "biz",
+    "top",
+    "club",
+    "live",
+    "link",
+    "icu",
+    "cc",
+    "tv",
+    "ws",
+    "name",
+    "pro",
+    "mobi",
+    "asia",
+    "online",
+    "site",
+    "shop",
+    "blog",
+    "example",
+    "test",
+    "invalid",
+    "localhost",
+)
+
+_URL_LIKE_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9@_.-])(?:"
+    r"(?:https?|ftp|file|javascript|data|mailto|ws|wss):[^\s<>()\[\]\"']*"
+    r"|//[^\s<>()\[\]\"']+"
+    r"|www\.[^\s<>()\[\]\"']+"
+    r"|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:"
+    + "|".join(_BARE_TLDS)
+    + r")(?::\d{1,5})?(?:/[^\s<>()\[\]\"']*)?"
+    r")"
+)
 
 
 @dataclass(frozen=True)
@@ -126,9 +227,53 @@ class TrendResult:
     warnings: tuple[str, ...]
 
 
+def normalise_security_text(value: object) -> str:
+    """NFKC + bỏ ký tự zero-width/bidi trước khi so khớp hoặc render."""
+    text = value if isinstance(value, str) else str(value or "")
+    return _ZERO_WIDTH_BIDI.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _decode_percent_loops(text: str, rounds: int = 3) -> str:
+    for _ in range(rounds):
+        decoded = urllib.parse.unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def _inspection_text(value: object) -> str:
+    """Dạng văn bản dùng để kiểm tra: NFKC, bỏ ký tự vô hình, giải mã percent."""
+    text = normalise_security_text(value)
+    for _ in range(3):
+        decoded = normalise_security_text(urllib.parse.unquote(text))
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def injection_reason(value: object) -> str:
+    """Trả lý do nếu một trường có cụm từ giống chỉ dẫn; không trả lại nội dung."""
+    text = _inspection_text(value)
+    for pattern, reason in _INJECTION_PATTERNS:
+        if pattern.search(text):
+            return reason
+    return ""
+
+
+def text_injection_reason(*values: object) -> str:
+    """Quét lần lượt nhiều trường; trả lý do đầu tiên tìm thấy."""
+    for value in values:
+        reason = injection_reason(value)
+        if reason:
+            return reason
+    return ""
+
+
 def title_key(value: str) -> str:
     """Khóa so khớp tiêu đề: bỏ dấu câu, gộp khoảng trắng, không phân biệt hoa thường."""
-    text = clean_text(str(value or "")).casefold()
+    text = clean_text(normalise_security_text(value)).casefold()
     text = re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -138,7 +283,7 @@ def url_key(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
     try:
-        parsed = urllib.parse.urlsplit(value.strip())
+        parsed = urllib.parse.urlsplit(normalise_security_text(value).strip())
     except ValueError:
         return ""
     path = parsed.path.rstrip("/")
@@ -163,7 +308,7 @@ def recent_keys(values: Iterable[object]) -> frozenset[str]:
     keys: set[str] = set()
     for value in values:
         if isinstance(value, str):
-            text = clean_text(value)
+            text = clean_text(normalise_security_text(value))
             keys.add(title_key(text))
             if "://" in text:
                 keys.add(url_key(text))
@@ -184,6 +329,113 @@ def recent_keys(values: Iterable[object]) -> frozenset[str]:
             keys.add(url)
     keys.discard("")
     return frozenset(keys)
+
+
+def normalise_url(value: object, *, require_scheme: bool = False) -> str:
+    """Chuẩn hoá URL http(s); trả chuỗi rỗng nếu có userinfo/backslash/scheme lạ.
+
+    ``require_scheme=True`` dùng cho URL nguồn (bắt buộc bắt đầu bằng ``http://`` hoặc
+    ``https://``). Chế độ còn lại cho phép token kiểu ``www.example.com`` hoặc
+    ``//example.com`` và tự thêm scheme để kiểm tra.
+    """
+    raw = normalise_security_text(value).strip()
+    if not raw or any(character.isspace() for character in raw):
+        return ""
+    decoded = _decode_percent_loops(raw)
+    if "\\" in raw or "\\" in decoded:
+        return ""
+    prefix = _SCHEME_PREFIX_RE.match(raw)
+    if prefix is not None and prefix.group(1).casefold() not in {"http", "https"}:
+        return ""
+    if require_scheme and not _HTTP_SCHEME_RE.match(raw):
+        return ""
+
+    candidates: list[str] = []
+    for text in (raw, decoded):
+        candidate = text
+        if not re.match(r"(?i)^[a-z][a-z0-9+-]*://", candidate):
+            candidate = "https:" + candidate if candidate.startswith("//") else "https://" + candidate
+        candidates.append(candidate)
+
+    for candidate in candidates:
+        try:
+            parts = urllib.parse.urlsplit(candidate)
+            parts.port  # ép kiểm tra cổng sai định dạng
+        except ValueError:
+            return ""
+        if parts.scheme.casefold() not in {"http", "https"}:
+            return ""
+        if not parts.netloc or "@" in parts.netloc:
+            return ""
+        if not hostname(candidate):
+            return ""
+    return candidates[0]
+
+
+def url_problem(
+    value: object,
+    allowed_domains: Sequence[str],
+    *,
+    own_host: str = "",
+    require_scheme: bool = False,
+) -> str:
+    """Lý do URL không an toàn, hoặc chuỗi rỗng nếu hợp lệ và thuộc allowlist."""
+    raw = normalise_security_text(value).strip()
+    if not raw:
+        return "URL rỗng hoặc không hợp lệ"
+    decoded = _decode_percent_loops(raw)
+    if "\\" in raw or "\\" in decoded:
+        return "URL chứa dấu gạch chéo ngược"
+    prefix = _SCHEME_PREFIX_RE.match(raw)
+    if prefix is not None and prefix.group(1).casefold() not in {"http", "https"}:
+        return "URL dùng scheme không được phép"
+    safe = normalise_url(raw, require_scheme=require_scheme)
+    if not safe:
+        return "URL không phải http/https hợp lệ hoặc có userinfo"
+    host = hostname(safe)
+    allowed = tuple(
+        hostname(str(domain))
+        for domain in allowed_domains
+        if str(domain).strip()
+    )
+    if not host or not allowed:
+        return "URL không có tên miền hợp lệ"
+    if own_host and host == hostname(own_host):
+        return ""
+    if not _host_allowed(host, allowed):
+        return "URL ngoài danh sách tên miền cho phép"
+    return ""
+
+
+def trend_unsafe_reason(
+    trend: TrendItem,
+    allowed_domains: Optional[Sequence[str]] = None,
+) -> str:
+    """Quét mọi trường trend được dùng ở thẻ/tin nhắn; trả lý do nếu không an toàn."""
+    if not isinstance(trend, TrendItem):
+        raise TypeError("trend phải là TrendItem")
+    fields = (trend.title, trend.summary, trend.url, trend.publisher, trend.frame)
+    reason = text_injection_reason(*fields)
+    if reason:
+        return reason
+    if not normalise_url(trend.url, require_scheme=True):
+        return "URL nguồn không hợp lệ"
+    allowed = tuple(
+        hostname(str(domain))
+        for domain in (allowed_domains or ())
+        if str(domain).strip()
+    )
+    if allowed:
+        source_reason = url_problem(
+            trend.url, allowed, require_scheme=True
+        )
+        if source_reason:
+            return source_reason
+        own_host = hostname(trend.url)
+        reason = _url_tokens_reason(*fields, allowed=allowed, own_host=own_host)
+        if reason:
+            return reason
+    return ""
 
 
 def detect_trends(
@@ -231,7 +483,7 @@ def detect_trends(
         title = _clean_field(candidate.title, MAX_TITLE_CHARS)
         summary = _clean_field(candidate.summary, MAX_SUMMARY_CHARS)
         publisher = _clean_field(candidate.publisher, MAX_PUBLISHER_CHARS)
-        url = candidate.url.strip() if isinstance(candidate.url, str) else ""
+        url = normalise_security_text(candidate.url).strip()
 
         if not title:
             invalid += 1
@@ -245,19 +497,20 @@ def detect_trends(
             )
             continue
 
-        url_problem = _url_problem(url, allowed)
-        if url_problem:
+        url_reason = url_problem(url, allowed, require_scheme=True)
+        if url_reason:
             quarantined.append(
                 QuarantinedItem(
                     position=position,
                     publisher=publisher,
-                    reason=url_problem,
+                    reason=url_reason,
                     source_url=_display_url(url),
                 )
             )
             continue
+        safe_url = normalise_url(url, require_scheme=True)
 
-        keys = (title_key(title), url_key(url))
+        keys = (title_key(title), url_key(safe_url))
         if keys[0] in seen_recent or (keys[1] and keys[1] in seen_recent):
             duplicates += 1
             continue
@@ -266,26 +519,53 @@ def detect_trends(
             continue
         seen_here.update(key for key in keys if key)
 
-        reason = _quarantine_reason(title, summary, url, allowed)
+        reason = _quarantine_reason(
+            title,
+            summary,
+            publisher,
+            safe_url,
+            allowed=allowed,
+            own_host=hostname(safe_url),
+        )
         if reason:
             quarantined.append(
                 QuarantinedItem(
                     position=position,
                     publisher=publisher,
                     reason=reason,
-                    source_url=_display_url(url),
+                    source_url=_display_url(safe_url),
                 )
             )
             continue
 
         frame, matched = bible.match(f"{title} {summary}")
+        frame = _clean_field(frame, MAX_FRAME_CHARS)
+        frame_reason = _quarantine_reason(
+            frame,
+            "",
+            "",
+            "",
+            allowed=allowed,
+            own_host=hostname(safe_url),
+        )
+        if not frame or frame_reason:
+            quarantined.append(
+                QuarantinedItem(
+                    position=position,
+                    publisher=publisher,
+                    reason=frame_reason or "khung kịch bản rỗng sau khi làm sạch",
+                    source_url=_display_url(safe_url),
+                )
+            )
+            continue
+
         items.append(
             TrendItem(
                 id=identifier,
                 position=position,
                 title=title,
                 summary=summary,
-                url=url,
+                url=safe_url,
                 publisher=publisher,
                 frame=frame,
                 matched_keywords=matched,
@@ -356,71 +636,47 @@ def _normalise_scores(
 
 
 def _clean_field(value: object, limit: int) -> str:
-    return strip_html(value)[:limit].rstrip()
+    text = strip_html(normalise_security_text(value))
+    return clean_text(text)[:limit].rstrip()
 
 
-def _safe_url(value: str) -> str:
+def _display_url(value: object) -> str:
     if not isinstance(value, str):
         return ""
-    raw = value.strip()
-    if not raw:
-        return ""
-    try:
-        parsed = urllib.parse.urlsplit(raw)
-    except ValueError:
-        return ""
-    if parsed.scheme.casefold() not in {"http", "https"} or not parsed.netloc:
-        return ""
-    return raw
-
-
-def _display_url(value: str) -> str:
-    if not isinstance(value, str):
-        return ""
-    return value.split("?", 1)[0][:500]
+    return normalise_security_text(value).split("?", 1)[0][:500]
 
 
 def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
     if not host:
         return False
-    return any(
-        host == domain or host.endswith("." + domain)
-        for domain in allowed
-    )
+    return any(host == domain or host.endswith("." + domain) for domain in allowed)
 
 
-def _url_problem(url: str, allowed: Sequence[str]) -> str:
-    safe = _safe_url(url)
-    if not safe:
-        return "URL nguồn không phải http/https hợp lệ"
-    host = hostname(safe)
-    if not _host_allowed(host, allowed):
-        return "URL nguồn ngoài danh sách tên miền cho phép"
+def _url_tokens_reason(
+    *values: object,
+    allowed: Sequence[str],
+    own_host: str,
+) -> str:
+    text = "\n".join(_inspection_text(value) for value in values)
+    for match in _URL_LIKE_RE.findall(text):
+        token = match.rstrip(_TRAILING_URL_PUNCTUATION)
+        if not token:
+            continue
+        problem = url_problem(token, allowed, own_host=own_host, require_scheme=False)
+        if problem:
+            return problem
     return ""
 
 
 def _quarantine_reason(
-    title: str,
-    summary: str,
-    url: str,
+    *values: object,
     allowed: Sequence[str],
+    own_host: str,
 ) -> str:
-    text = f"{title}\n{summary}"
-    for pattern, reason in _INJECTION_PATTERNS:
-        if pattern.search(text):
-            return reason
-
-    own_host = hostname(url)
-    for match in _URL_RE.findall(text):
-        candidate_url = match.rstrip(_TRAILING_URL_PUNCTUATION)
-        host = hostname(candidate_url)
-        if not host:
-            return "URL trong nội dung không hợp lệ"
-        if host == own_host:
-            continue
-        if not _host_allowed(host, allowed):
-            return "URL trong nội dung ngoài danh sách tên miền cho phép"
-    return ""
+    reason = text_injection_reason(*values)
+    if reason:
+        return reason
+    return _url_tokens_reason(*values, allowed=allowed, own_host=own_host)
 
 
 def as_dict(item: TrendItem) -> dict[str, Any]:
@@ -443,7 +699,13 @@ __all__ = [
     "TrendResult",
     "dedupe_keys",
     "detect_trends",
+    "injection_reason",
+    "normalise_security_text",
+    "normalise_url",
     "recent_keys",
+    "text_injection_reason",
     "title_key",
+    "trend_unsafe_reason",
     "url_key",
+    "url_problem",
 ]

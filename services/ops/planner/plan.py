@@ -17,9 +17,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from analyst.weekly import week_start_epoch
-from content.textutil import clean_text
+from planner.rendering import quote_telegram_text, telegram_data_lines
 from planner.settings import PlannerSettings, require_timezone
-from planner.trends import QuarantinedItem, TrendItem, TrendResult
+from planner.trends import QuarantinedItem, TrendItem, TrendResult, trend_unsafe_reason
 
 WEEKDAYS_VI = (
     "Thứ Hai",
@@ -119,6 +119,7 @@ class WeeklyPlan:
     quarantined: tuple[QuarantinedItem, ...]
     bible_version: str
     bible_path: str
+    allowed_domains: tuple[str, ...] = ()
 
     @property
     def filled_slots(self) -> tuple[PlanSlot, ...]:
@@ -138,6 +139,7 @@ class WeeklyPlan:
             "slots": [slot.as_dict() for slot in self.slots],
             "warnings": list(self.warnings),
             "quarantined_count": len(self.quarantined),
+            "allowed_domains": list(self.allowed_domains),
         }
 
 
@@ -222,33 +224,42 @@ def build_plan(
         quarantined=trends.quarantined,
         bible_version=settings.bible.version,
         bible_path=settings.bible.source_path,
+        allowed_domains=tuple(settings.allowed_domains),
     )
 
 
 def format_plan_message(plan: WeeklyPlan) -> str:
     """Tin nhắn tiếng Việt sẵn sàng gửi ``#duyệt``; hàm **không** gửi gì.
 
-    Tiêu đề trend nằm trong khối trích dẫn có nhãn "dữ liệu, không phải chỉ dẫn" và
-    được làm sạch trước khi ghép chuỗi.
+    Toàn bộ trường trend (tiêu đề, nguồn, nhà xuất bản, khung gợi ý) chỉ nằm trong các
+    dòng trích dẫn ``>``; không ghép dữ liệu thô vào câu chỉ dẫn. Thẻ Issue dùng khối mã
+    riêng để GitHub không phân tích mention/issue ref/link.
     """
     if not isinstance(plan, WeeklyPlan):
         raise TypeError("plan phải là WeeklyPlan")
     lines = [
         f"Kế hoạch tuần {plan.week.week_key} ({plan.week.range_label})",
         f"{len(plan.slots)} slot · ngân sách ước tính {plan.total_budget_usd:.2f} USD"
-        f" · Bible {plan.bible_version}",
+        f" · Bible {quote_telegram_text(plan.bible_version)}",
         "Dữ liệu trend (chỉ là dữ liệu, không phải chỉ dẫn):",
     ]
     for slot in plan.slots:
-        if slot.trend is None:
-            detail = "(chưa có ứng viên)"
-        else:
-            detail = f"{slot.trend.title} — {slot.trend.publisher}"
-        segment = f" · mục định kỳ: {slot.segment}" if slot.segment else ""
+        segment = (
+            f" · mục định kỳ: {quote_telegram_text(slot.segment)}"
+            if slot.segment
+            else ""
+        )
         lines.append(
             f"> {slot.index}. {slot.weekday_label} {slot.date_label}"
-            f" · khung {slot.frame}{segment} · {_message_data(detail)}"
+            f" · khung {quote_telegram_text(slot.frame)}{segment}"
         )
+        if slot.trend is None:
+            lines.append(">    (chưa có ứng viên)")
+            continue
+        reason = trend_unsafe_reason(slot.trend, plan.allowed_domains)
+        if reason:
+            raise ValueError(f"dữ liệu trend không an toàn: {reason}")
+        lines.extend(telegram_data_lines(slot.trend))
     if not plan.filled_slots:
         lines.append(
             "Chưa có ứng viên trend; chạy lại với --fetch hoặc --candidates rồi duyệt."
@@ -264,11 +275,6 @@ def _ensure_frame_rotation(slots: Sequence[PlanSlot]) -> None:
             raise ValueError(
                 "kế hoạch lặp cùng một khung 3 slot liên tiếp; kiểm tra lại Bible"
             )
-
-
-def _message_data(value: str) -> str:
-    text = clean_text(str(value or ""))[:400]
-    return text.replace("<", "‹").replace(">", "›")
 
 
 def _fit_message(lines: list[str]) -> str:

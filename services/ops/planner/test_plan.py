@@ -170,6 +170,28 @@ class SlotPlanTest(unittest.TestCase):
         self.assertIn("Chuyện lạ số 1", message)
         self.assertLessEqual(len(message), 4096)
 
+    def test_plan_message_keeps_mentions_and_refs_inside_quotes(self):
+        trends = detect_trends(
+            [
+                Candidate(
+                    title="@user #123",
+                    summary="Nội dung có @user và #123.",
+                    url="https://en.wikipedia.org/wiki/A",
+                    publisher="Wikipedia",
+                )
+            ]
+        )
+        plan = build_plan(
+            trends,
+            PlannerSettings(slots=1),
+            reference_epoch=epoch(2026, 11, 12),
+        )
+        message = format_plan_message(plan)
+        for line in message.splitlines():
+            if "@user" in line or "#123" in line:
+                self.assertTrue(line.startswith(">"), line)
+        self.assertIn("Nguồn: https://en.wikipedia.org/wiki/A", message)
+
 
 if __name__ == "__main__":
     unittest.main()

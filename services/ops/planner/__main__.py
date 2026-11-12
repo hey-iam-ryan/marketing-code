@@ -30,7 +30,7 @@ from content.sources import Candidate, fetch_candidates
 from planner.cards import KanbanCard, render_cards
 from planner.github import (
     PlannerGitHubError,
-    create_issues,
+    apply_cards,
     validate_repo,
 )
 from planner.plan import build_plan, format_plan_message
@@ -232,9 +232,10 @@ def _apply(
 ) -> int:
     if not cards:
         print("Không có thẻ nào để tạo (thiếu ứng viên trend).", file=out)
+        print("Đã tạo: 0 · Bỏ qua: 0 · Lỗi: 0", file=out)
         return EXIT_OK
     try:
-        created = create_issues(
+        report = apply_cards(
             transport or default_transport(),
             repo=settings.repo,
             token=token,
@@ -243,9 +244,22 @@ def _apply(
     except (PlannerGitHubError, ValueError, TypeError) as exc:
         print(f"Tạo Issue thất bại: {exc}", file=err)
         return EXIT_APPLY
-    for issue in created:
+    for issue in report.created:
         print(f"Đã tạo Issue #{issue.number}: {issue.title}", file=out)
-    return EXIT_OK
+    for skipped in report.skipped:
+        print(
+            f"Bỏ qua Issue #{skipped.number} (đã có {skipped.marker}).",
+            file=out,
+        )
+    for failure in report.failed:
+        print(f"Lỗi {failure.marker}: {failure.reason}", file=err)
+    created_count, skipped_count, failed_count = report.counts()
+    print(
+        f"Đã tạo: {created_count} · Bỏ qua: {skipped_count}"
+        f" · Lỗi: {failed_count}",
+        file=out,
+    )
+    return EXIT_OK if report.ok else EXIT_APPLY
 
 
 def _print_cards(cards: Sequence[KanbanCard], out: Any) -> None:
