@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,8 @@ def callback_update(
     *,
     from_id=OWNER,
     chat_id=CHAT_ID,
+    message_id=7,
+    thread_id=THREAD_ID,
 ):
     return {
         "update_id": update_id,
@@ -93,9 +96,9 @@ def callback_update(
             "from": {"id": from_id},
             "data": data,
             "message": {
-                "message_id": 7,
+                "message_id": int(message_id),
                 "chat": {"id": int(chat_id)},
-                "message_thread_id": THREAD_ID,
+                "message_thread_id": thread_id,
             },
         },
     }
@@ -164,13 +167,34 @@ class ApprovalFlowTest(unittest.TestCase):
     def reject_data(self, request):
         return callback_data(ACTION_REJECT, request.kind, request.short_id)
 
-    def press(self, request, *, action=ACTION_APPROVE, update_id=1, **kwargs):
+    def press(
+        self,
+        request,
+        *,
+        action=ACTION_APPROVE,
+        update_id=1,
+        message_id=None,
+        thread_id=None,
+        **kwargs,
+    ):
         data = (
             self.approve_data(request)
             if action == ACTION_APPROVE
             else self.reject_data(request)
         )
-        self.fake.updates.append(callback_update(update_id, data, **kwargs))
+        if message_id is None:
+            message_id = request.message_id
+        if thread_id is None:
+            thread_id = THREAD_ID
+        self.fake.updates.append(
+            callback_update(
+                update_id,
+                data,
+                message_id=message_id,
+                thread_id=thread_id,
+                **kwargs,
+            )
+        )
         return self.service.tick(NOW)
 
     def test_post_request_does_not_enqueue_and_uses_the_duyet_topic(self):
@@ -283,18 +307,71 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertIn("không còn hiệu lực", self.fake.answers[-1]["text"])
 
-    def test_hash_is_recomputed_at_press_time_not_request_time(self):
+    def test_callback_from_wrong_thread_is_refused(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        outcomes = self.press(request, thread_id=THREAD_ID + 1)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertIsNone(outcomes[0].action)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("không hợp lệ", self.fake.answers[-1]["text"])
+
+    def test_short_id_pressed_on_a_different_message_is_refused(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        outcomes = self.press(request, message_id=int(request.message_id) + 1)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertIsNone(outcomes[0].action)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("không hợp lệ", self.fake.answers[-1]["text"])
+
+    def test_package_change_between_request_and_press_is_refused(self):
         write_package(self.root, text="bản đầu")
         request = self.service.post_request(CONTENT_ID)
         write_package(self.root, text="bản đã sửa trước khi bấm")
 
+        outcomes = self.press(request)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
+
+    def test_unchanged_package_queues_the_hash_from_the_request(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        expected_hash = package.current_hash_of(CONTENT_ID, str(self.root))
+
+        self.assertEqual(request.package_hash, expected_hash)
         self.press(request)
 
-        job = self.queue.get(CONTENT_ID, "telegram-main")
-        self.assertIsNotNone(job)
-        self.assertEqual(
-            job.approved_hash, package.current_hash_of(CONTENT_ID, str(self.root))
-        )
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 2)
+        for job in jobs:
+            self.assertEqual(job.approved_hash, expected_hash)
+
+    def test_second_press_after_change_keeps_the_queued_hash(self):
+        write_package(self.root, text="bản được duyệt")
+        request = self.service.post_request(CONTENT_ID)
+        posted_hash = request.package_hash
+        self.assertIsNotNone(posted_hash)
+        self.press(request, update_id=1)
+        write_package(self.root, text="bản bị đổi sau khi duyệt")
+
+        outcomes = self.press(request, update_id=2)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        for job in self.queue.list_jobs():
+            self.assertEqual(job.approved_hash, posted_hash)
+        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
         write_package(self.root, text="bản được duyệt")
@@ -343,6 +420,46 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(second_fake.answers, [])
         self.assertEqual(second_fake.bodies("getUpdates")[0]["offset"], 11)
         self.assertEqual(len(second_queue.list_jobs()), 2)
+
+
+class ApprovalStoreMigrationTest(unittest.TestCase):
+    def test_old_database_gets_package_hash_column(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE approval_requests (
+                short_id    TEXT PRIMARY KEY,
+                kind        TEXT NOT NULL,
+                content_id  TEXT NOT NULL,
+                state       TEXT NOT NULL,
+                message_id  TEXT,
+                created_at  REAL NOT NULL,
+                decided_at  REAL,
+                decided_by  INTEGER
+            );
+            CREATE TABLE approval_meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, created_at)"
+            " VALUES ('abcdefgh', 'package', 'vn-0001', 'pending', 1.0)"
+        )
+        conn.commit()
+        conn.close()
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+
+        request = store.get_request("abcdefgh")
+        self.assertIsNotNone(request)
+        self.assertIsNone(request.package_hash)
 
 
 class SettingsTest(unittest.TestCase):

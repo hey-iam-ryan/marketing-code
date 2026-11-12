@@ -6,10 +6,11 @@ trong ``repr``/log/thông điệp lỗi; khi từ chối chỉ log ID số của
 
 Luồng: Ops gửi tin nhắn kèm inline keyboard vào topic ``#duyệt``. ``callback_data``
 chỉ chứa hành động + loại + mã ngắn (≤ 64 byte); nội dung thật tra trong SQLite, không
-đưa đường dẫn vào nút. Chỉ ``TELEGRAM_OWNER_ID`` bấm được. ✅ gọi
-``OpsQueue.approve`` cho từng tài khoản đích với hash tính tại lúc bấm; ❌ chỉ ghi nhận
-từ chối. Không có đường nào gọi publisher trực tiếp: AI và người không nằm trong đường
-đăng, chỉ hàng đợi đã duyệt mới được ``publish_due`` gửi.
+đưa đường dẫn vào nút. Chỉ ``TELEGRAM_OWNER_ID`` bấm được. Hash gói được chốt lúc gửi
+yêu cầu; ✅ tính lại hash hiện tại và chỉ gọi ``OpsQueue.approve`` cho từng tài khoản
+đích khi hash khớp, nên Giám đốc luôn duyệt đúng bản đã thấy. ❌ chỉ ghi nhận từ chối.
+Không có đường nào gọi publisher trực tiếp: AI và người không nằm trong đường đăng, chỉ
+hàng đợi đã duyệt mới được ``publish_due`` gửi (kiểm tra hash lần cuối trước khi gửi).
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
@@ -87,6 +88,7 @@ class ApprovalRequest:
     state: str
     message_id: str | None
     created_at: float
+    package_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +188,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     content_id  TEXT NOT NULL,
     state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
     message_id  TEXT,
+    package_hash TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -221,9 +224,21 @@ class ApprovalStore:
         except sqlite3.DatabaseError:
             pass
         self._conn.executescript(_SCHEMA)
+        self._migrate()
 
     def __repr__(self) -> str:
         return f"ApprovalStore(path={self._path!r})"
+
+    def _migrate(self) -> None:
+        """Thêm cột mới cho DB tạo trước bản chốt hash lúc gửi yêu cầu."""
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(approval_requests)")
+        }
+        if "package_hash" not in columns:
+            self._conn.execute(
+                "ALTER TABLE approval_requests ADD COLUMN package_hash TEXT"
+            )
 
     def create_request(
         self,
@@ -232,6 +247,7 @@ class ApprovalStore:
         kind: str,
         content_id: str,
         created_at: float,
+        package_hash: str | None = None,
     ) -> ApprovalRequest:
         """Ghi yêu cầu ``pending``; ``short_id`` trùng thì ném ``sqlite3.IntegrityError``."""
         if not isinstance(short_id, str) or not _SHORT_ID_RE.fullmatch(short_id):
@@ -240,11 +256,15 @@ class ApprovalStore:
             raise ValueError("kind không hợp lệ")
         if not isinstance(content_id, str) or not content_id.strip():
             raise ValueError("content_id phải là chuỗi không rỗng")
+        if package_hash is not None and (
+            not isinstance(package_hash, str) or not package_hash.strip()
+        ):
+            raise ValueError("package_hash phải là chuỗi không rỗng hoặc None")
         self._conn.execute(
             "INSERT INTO approval_requests"
-            " (short_id, kind, content_id, state, message_id, created_at)"
-            " VALUES (?, ?, ?, 'pending', NULL, ?)",
-            (short_id, kind, content_id, float(created_at)),
+            " (short_id, kind, content_id, state, message_id, package_hash, created_at)"
+            " VALUES (?, ?, ?, 'pending', NULL, ?, ?)",
+            (short_id, kind, content_id, package_hash, float(created_at)),
         )
         return self._get(short_id)
 
@@ -319,6 +339,7 @@ class ApprovalStore:
             state=row["state"],
             message_id=row["message_id"],
             created_at=float(row["created_at"]),
+            package_hash=row["package_hash"],
         )
 
 
@@ -380,16 +401,20 @@ class ApprovalService:
     ) -> ApprovalRequest:
         """Gửi tin nhắn duyệt kèm nút ✅/❌ vào topic ``#duyệt``.
 
-        Ghi mã ngắn vào SQLite **trước** khi gửi để callback đến ngay sau đó vẫn tra
-        được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã được che token.
+        Hash gói được tính **tại lúc gửi yêu cầu** và lưu cùng mã ngắn; callback ✅ chỉ
+        xếp hàng khi hash hiện tại vẫn khớp, nên nội dung đổi sau khi gửi không thể được
+        duyệt nhầm. Ghi mã ngắn vào SQLite **trước** khi gửi để callback đến ngay sau đó
+        vẫn tra được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã được che token.
         """
         if not isinstance(content_id, str) or not content_id.strip():
             raise ValueError("content_id phải là chuỗi không rỗng")
         if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
             raise ValueError("kind không hợp lệ")
+        package_hash: str | None = None
         if kind == KIND_PACKAGE:
             content_id = package.validate_content_id(content_id)
             manifest = package.read_manifest(self._root, content_id)
+            package_hash = package.current_hash_of(content_id, self._root)
             if summary is None:
                 summary = _package_summary(manifest)
         elif len(content_id) > MAX_CONTENT_ID_CHARS:
@@ -400,7 +425,9 @@ class ApprovalService:
             raise ValueError("summary phải là chuỗi không rỗng")
 
         created_at = self._clock() if now is None else _require_epoch("now", now)
-        short_id = self._create_pending(kind, content_id, created_at)
+        short_id = self._create_pending(
+            kind, content_id, created_at, package_hash
+        )
         text = (
             f"{summary.strip()}\n\n"
             "Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối."
@@ -528,6 +555,9 @@ class ApprovalService:
         if request is None or request.kind != kind:
             self._answer(callback_id, "Yêu cầu duyệt không còn hiệu lực.")
             return CallbackOutcome(action=None, content_id=None, authorized=True)
+        if not self._from_request_message(callback, request):
+            self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
+            return CallbackOutcome(action=None, content_id=None, authorized=True)
 
         if request.state == "rejected":
             self._answer(
@@ -557,7 +587,25 @@ class ApprovalService:
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
             )
 
-        accounts, current_hash = self._targets_and_hash(request)
+        accounts, current_hash = self._targets_and_current_hash(request)
+        if request.kind == KIND_PACKAGE and (
+            request.package_hash is None or current_hash != request.package_hash
+        ):
+            # Chỉ log content_id: không log đường dẫn kho hay nội dung gói.
+            logging.getLogger(__name__).warning(
+                "Hash gói %s đã đổi sau khi gửi yêu cầu duyệt; chưa xếp hàng",
+                request.content_id,
+            )
+            self._answer(
+                callback_id,
+                f"Gói {request.content_id} đã thay đổi sau khi gửi yêu cầu duyệt;"
+                " chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
         if not accounts or current_hash is None:
             self._answer(
                 callback_id,
@@ -603,11 +651,12 @@ class ApprovalService:
             accounts=accounts,
         )
 
-    def _targets_and_hash(
+    def _targets_and_current_hash(
         self, request: ApprovalRequest
     ) -> tuple[tuple[str, ...], str | None]:
         """Đọc tài khoản đích và hash hiện tại của gói tại đúng lúc bấm ✅.
 
+        Hash hiện tại được so với ``request.package_hash`` đã chốt lúc gửi yêu cầu;
         ``kind`` khác ``package`` (ví dụ ``script`` của T033) trả rỗng cho tới khi
         loại đó có cách xếp hàng riêng.
         """
@@ -629,7 +678,9 @@ class ApprovalService:
         )
         return accounts, current_hash
 
-    def _create_pending(self, kind: str, content_id: str, created_at: float) -> str:
+    def _create_pending(
+        self, kind: str, content_id: str, created_at: float, package_hash: str | None
+    ) -> str:
         for _ in range(5):
             short_id = secrets.token_urlsafe(_SHORT_ID_BYTES)
             if not _SHORT_ID_RE.fullmatch(short_id):
@@ -640,11 +691,29 @@ class ApprovalService:
                     kind=kind,
                     content_id=content_id,
                     created_at=created_at,
+                    package_hash=package_hash,
                 )
             except sqlite3.IntegrityError:
                 continue
             return short_id
         raise RuntimeError("không sinh được mã duyệt ngắn không trùng")
+
+    def _from_request_message(
+        self, callback: Mapping[str, Any], request: ApprovalRequest
+    ) -> bool:
+        """Callback phải đến từ đúng tin nhắn duyệt trong topic ``#duyệt``."""
+        message = callback.get("message")
+        if not isinstance(message, Mapping):
+            return False
+        thread_id = message.get("message_thread_id")
+        if isinstance(thread_id, bool) or not isinstance(thread_id, int):
+            return False
+        if thread_id != self._settings.message_thread_id:
+            return False
+        message_id = message.get("message_id")
+        if isinstance(message_id, bool) or not isinstance(message_id, int):
+            return False
+        return request.message_id is not None and str(message_id) == request.message_id
 
     def _answer(self, callback_id: object, text: str) -> None:
         if not isinstance(callback_id, str) or not callback_id:

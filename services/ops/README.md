@@ -639,7 +639,7 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
-| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, trạng thái, offset `getUpdates` |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash gói lúc gửi, trạng thái, offset `getUpdates` |
 | `APPROVAL_QUEUE_DB` | `/data/ops.db` | Hàng đợi nhận job khi duyệt; phải trùng DB Publisher đọc khi đăng |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
@@ -656,15 +656,21 @@ phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưở
   định dạng nút.
 - Mỗi callback đều được `answerCallbackQuery`: người lạ nhận câu từ chối, chủ nhận kết
   quả. Log khi từ chối chỉ có **ID số** của người bấm; token không bao giờ được log.
-- ✅ từ `TELEGRAM_OWNER_ID` (và đúng chat đã cấu hình) đọc lại `manifest.json`, tính
-  `package_hash` **tại lúc bấm**, rồi gọi `OpsQueue.approve(content_id, account, hash,
-  now)` cho từng tài khoản trong `targets`. Hash đổi giữa lúc gửi nút và lúc bấm thì vẫn
-  ghi hash mới; hash đổi sau khi bấm thì `publish_due` chặn job (`failed`, không gọi
-  nền tảng).
+- Callback phải đến từ **đúng tin nhắn duyệt** trong topic `#duyệt`: `message_thread_id`
+  trùng `APPROVAL_TELEGRAM_THREAD_ID` và `message_id` trùng ID đã lưu lúc gửi. Mã ngắn
+  hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
+- Khi gửi yêu cầu, Ops tính `package_hash` từ file thật và lưu cùng mã ngắn; đây là bản
+  Giám đốc nhìn thấy. ✅ từ `TELEGRAM_OWNER_ID` (đúng chat, đúng topic, đúng tin nhắn)
+  đọc lại `manifest.json` và tính hash hiện tại; **chỉ khi hash hiện tại khớp hash đã lưu**
+  mới gọi `OpsQueue.approve(content_id, account, hash, now)` cho từng tài khoản trong
+  `targets`. Gói đổi giữa lúc gửi và lúc bấm (hoặc thiếu hash) thì không xếp hàng và trả
+  lời yêu cầu gửi lại yêu cầu duyệt mới; hash đổi sau khi bấm thì `publish_due` chặn job
+  (`failed`, không gọi nền tảng) ở lần kiểm tra cuối trước khi gửi.
 - ❌ chỉ ghi trạng thái `rejected`; không tạo job. Gói không đọc được, không có
   `targets` hoặc callback không còn hiệu lực thì trả lời lỗi và không xếp hàng.
 - Bấm ✅ nhiều lần vẫn chỉ một job cho mỗi cặp `(content_id, account)` nhờ khóa chống
-  trùng của `OpsQueue.approve`.
+  trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
+  bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
 - Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
   update cũ**. Tiến trình chết giữa xử lý và ghi offset có thể xử lý lại một callback,
   nhưng `approve` idempotent nên không tạo job trùng.
@@ -677,10 +683,12 @@ phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưở
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
-Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm → đúng số job; bấm lại →
-vẫn một job; người lạ → 0 job + từ chối + log ID số; ❌ → 0 job; khởi động lại không xử
-lý lại update; gói đổi sau khi duyệt → `publish_due` chặn do lệch hash; gửi yêu cầu
-không tự tạo job.
+Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm → đúng số job với hash đã
+lưu lúc gửi; bấm lại → vẫn một job và hash không đổi; gói đổi giữa lúc gửi và lúc bấm →
+0 job + từ chối; gói đổi sau lần bấm đầu → lần bấm sau bị từ chối, hash trong hàng đợi
+giữ nguyên; người lạ/chat khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job;
+khởi động lại không xử lý lại update; gói đổi sau khi duyệt → `publish_due` chặn do lệch
+hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash khi mở.
 
 ### Giới hạn
 
