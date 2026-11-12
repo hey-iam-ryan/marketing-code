@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from content.policy import hostname
 from content.sources import Candidate, strip_html
-from content.textutil import clean_text
+from content.textutil import clean_text, strip_control
 from planner.settings import (
     DEFAULT_ALLOWED_DOMAINS,
     DEFAULT_BIBLE,
@@ -245,9 +245,9 @@ def _decode_percent_loops(text: str, rounds: int = 3) -> str:
 
 def _inspection_text(value: object) -> str:
     """Dạng văn bản dùng để kiểm tra: NFKC, bỏ ký tự vô hình, giải mã percent."""
-    text = normalise_security_text(value)
+    text = strip_control(normalise_security_text(value))
     for _ in range(3):
-        decoded = normalise_security_text(urllib.parse.unquote(text))
+        decoded = strip_control(normalise_security_text(urllib.parse.unquote(text)))
         if decoded == text:
             break
         text = decoded
@@ -339,7 +339,7 @@ def normalise_url(value: object, *, require_scheme: bool = False) -> str:
     ``https://``). Chế độ còn lại cho phép token kiểu ``www.example.com`` hoặc
     ``//example.com`` và tự thêm scheme để kiểm tra.
     """
-    raw = normalise_security_text(value).strip()
+    raw = strip_control(normalise_security_text(value)).strip()
     if not raw or any(character.isspace() for character in raw):
         return ""
     decoded = _decode_percent_loops(raw)
@@ -387,7 +387,7 @@ def url_problem(
     require_scheme: bool = False,
 ) -> str:
     """Lý do URL không an toàn, hoặc chuỗi rỗng nếu hợp lệ và thuộc allowlist."""
-    raw = normalise_security_text(value).strip()
+    raw = strip_control(normalise_security_text(value)).strip()
     if not raw:
         return "URL rỗng hoặc không hợp lệ"
     decoded = _decode_percent_loops(raw)
