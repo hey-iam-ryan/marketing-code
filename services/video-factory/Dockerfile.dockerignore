@@ -1,0 +1,8 @@
+# Build từ repo root (context = ..): chỉ gửi cho daemon những gì Dockerfile COPY.
+# Loại mọi thứ còn lại, đặc biệt file môi trường và thư mục bí mật.
+*
+!services/video-factory/*.py
+!services/video-factory/kit
+!scripts/scene_script.py
+**/__pycache__
+**/*.pyc
