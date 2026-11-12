@@ -134,8 +134,9 @@ qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sa
   (true/false) và `note`. Sai hợp đồng thì `grade` báo lỗi (thoát 2), không đoán điểm.
 - Cổng xác định (`scene_script.py`) chạy trước. `gate.passed` là `false` thì **không gọi model**, `score` là `null`
   và không gửi gói lên `#duyệt`; xử lý theo `skills/truong-phong/xu-ly-su-co.md` (trả lại cùng nhân viên kèm góp ý).
-- `passed` là `true` khi `gate.passed` và `score` >= `threshold`. **Ngưỡng là 4** (`PASS_THRESHOLD`, chủ dự án đã chọn).
-  `passed` chỉ dựa vào điểm tổng, không bắt buộc mọi `ok` là true.
+- `passed` là `true` khi `gate.passed`, `score` >= `threshold` và các tiêu chí chặn đều có `ok: true`. **Ngưỡng là 4**
+  (`PASS_THRESHOLD`, chủ dự án đã chọn). Chỉ tiêu chí trong `BLOCKING_CRITERIA` mới chặn, hiện là `an-toan-nguoi-that`:
+  `ok: false` ở tiêu chí này thì không qua dù điểm tổng đủ. Các tiêu chí còn lại chỉ ảnh hưởng qua điểm tổng.
 - `scene_script.py --json` vẫn luôn trả `score: null`; điểm chỉ do Brand Guard đặt.
 - Phần độ nguyên bản chỉ nhìn thấy `frame` và `hook` của các video trước trong `--history`. So cấu trúc và hình ảnh
   cần thêm dữ liệu lịch sử.

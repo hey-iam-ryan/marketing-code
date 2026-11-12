@@ -26,6 +26,9 @@ import scene_script
 CRITERIA = ("giong-van", "channel-bible", "nguyen-ban", "bien-doi", "an-toan-nguoi-that")
 # Quyết định của chủ dự án: gói chỉ qua cổng khi điểm >= 4 trên thang 1-5.
 PASS_THRESHOLD = 4
+# Tiêu chí mà model chấm không đạt thì gói không qua cổng, dù điểm tổng đủ ngưỡng: an toàn
+# cho người thật (bôi nhọ, nêu tên người thường, khai thác nạn nhân hay trẻ em).
+BLOCKING_CRITERIA = ("an-toan-nguoi-that",)
 
 Client = Callable[[list[dict]], str]
 
@@ -130,8 +133,11 @@ def _gate(doc: Any, history: list[dict] | None) -> dict:
 
 def _report(gate: dict, verdict: dict | None, threshold: int) -> dict:
     score = verdict["score"] if verdict else None
+    blocked = verdict is not None and any(
+        r["criterion"] in BLOCKING_CRITERIA and not r["ok"] for r in verdict["reasons"]
+    )
     return {
-        "passed": bool(gate["passed"] and score is not None and score >= threshold),
+        "passed": bool(gate["passed"] and score is not None and score >= threshold and not blocked),
         "threshold": threshold,
         "score": score,
         "reasons": verdict["reasons"] if verdict else [],
@@ -194,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{'✅' if r['ok'] else '⚠️'} {r['criterion']}: {r['note']}")
         verdict = f"Brand Guard: {report['score']}/5" if report["score"] is not None else "Brand Guard: chưa chấm"
         print(f"{'✅' if report['passed'] else '❌'} {verdict} (ngưỡng {report['threshold']})")
+        blocking = [r["criterion"] for r in report["reasons"] if r["criterion"] in BLOCKING_CRITERIA and not r["ok"]]
+        if blocking:
+            print(f"❌ Tiêu chí chặn không đạt: {', '.join(blocking)}")
     return 0 if report["passed"] else 1
 
 
