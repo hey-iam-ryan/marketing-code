@@ -3,7 +3,7 @@ id: T029
 title: "Schema kịch bản và Brand Guard cho thể loại kể chuyện"
 stream: S2
 issue: 83
-status: cho-duyet
+status: xong
 wait: [T026, T027]
 ---
 ## Mục tiêu và đầu ra
@@ -17,4 +17,4 @@ Mở rộng `scripts/scene_script.py` và `scripts/brand_guard.py`: khung kể c
 
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-01-schema-and-brand-guard.md`.
 
-Tiến độ: đủ bằng chứng về test (PR #99). Còn chờ PR #110 (tiêu chí `an-toan-nguoi-that` phải chặn cổng) rồi mới chuyển `xong`; ngưỡng bên thứ ba, độ dài clip và tên khung là đề xuất, T027 và T035 chốt lại.
+Tiến độ: xong. Bằng chứng về test ở PR #99; cổng an toàn `an-toan-nguoi-that` đã chặn ở PR #110. Ngưỡng bên thứ ba, độ dài clip và tên khung vẫn là đề xuất, T027 và T035 chốt lại.
