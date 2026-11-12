@@ -66,6 +66,8 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
    `Refs: #N` (hoặc `Closes: #N` khi giải quyết đủ Issue). Đổi trạng thái việc bằng cách sửa
    `status:` trong `tasks/` rồi chạy `python3 scripts/roadmap.py render`, trong cùng PR. Việc mới:
    thêm file không có `issue:`, Issue sẽ được tạo bằng `roadmap.py create-issues`.
+   PR đưa task sang `status: xong` (kể cả PR "mark/close Txxx done") dùng `Closes: #N` để Issue
+   đóng khi merge; `roadmap.py sync` không đóng Issue nên không dùng `Refs` cho trường hợp này.
    Review và CI đạt trước khi merge; chỉ merge, deploy hoặc publish khi đã được cho phép.
 7. Không force-push, rewrite commit đã chia sẻ hoặc hoàn tác thay đổi của người khác
    nếu chưa có chỉ dẫn cho hành động đó.
