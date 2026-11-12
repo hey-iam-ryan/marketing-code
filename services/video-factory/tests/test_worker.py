@@ -3,6 +3,7 @@ import io
 import json
 import os
 import pathlib
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -469,6 +470,36 @@ class PassiveSafetyTest(unittest.TestCase):
             self.assertFalse(path.exists(), path)
         self.assertTrue(keep.is_file())
 
+    def test_cleanup_keeps_ops_temporary_files(self):
+        directory = support.make_package(self.root)
+        foreign = directory / ".manifest.abc.tmp"
+        foreign.write_text("ops", encoding="utf-8")
+        own = directory / ".report.json.abc.tmp"
+        own.write_text("vf", encoding="utf-8")
+
+        _, outcome = run_worker(self.root, directory)
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(foreign.is_file())
+        self.assertFalse(own.exists())
+
+    def test_cleanup_keeps_temporary_files_not_owned_by_worker(self):
+        directory = support.make_package(self.root)
+        foreign = directory / ".report.json.abc.tmp"
+        foreign.write_text("ops", encoding="utf-8")
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(support.script_doc(), directory / "tts"),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+
+        with mock.patch.object(
+                worker_module.os, "geteuid", return_value=os.geteuid() + 1):
+            instance._clean_leftovers(directory)
+
+        self.assertTrue(foreign.is_file())
+
     def test_newer_request_is_not_hidden_by_old_done(self):
         directory = support.make_package(self.root)
         run_worker(self.root, directory)
@@ -552,6 +583,56 @@ class PassiveSafetyTest(unittest.TestCase):
     def test_packages_root_is_resolved_to_an_absolute_path(self):
         root = worker_module.resolve_packages_root("packages")
         self.assertTrue(root.is_absolute())
+
+
+class MainTest(unittest.TestCase):
+    def test_main_sets_group_writable_umask_and_repairs_store(self):
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(worker_module.os, "umask") as umask, \
+                    mock.patch.object(worker_module, "ensure_shared_store") as ensure, \
+                    mock.patch.object(
+                        worker_module.scene_gate, "load_scene_script", return_value=object()
+                    ), \
+                    mock.patch.object(worker_module.RenderWorker, "run_forever", return_value=0):
+                self.assertEqual(
+                    worker_module.main(
+                        ["--packages", root, "--tts", "fake", "--fake-renderer", "--once"]
+                    ),
+                    0,
+                )
+
+        umask.assert_called_once_with(0o002)
+        ensure.assert_called_once_with(pathlib.Path(root).resolve())
+
+    def test_shared_store_repair_sets_group_rwx_and_setgid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "packages"
+            package = root / "vn-0001"
+            package.mkdir(parents=True)
+            root.chmod(0o700)
+            package.chmod(0o700)
+
+            with mock.patch.object(worker_module.grp, "getgrgid", side_effect=KeyError):
+                worker_module.ensure_shared_store(root)
+
+            for path in (root, package):
+                self.assertEqual(
+                    stat.S_IMODE(os.lstat(path).st_mode), 0o2770
+                )
+
+    def test_shared_store_warns_when_root_not_writable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "packages"
+            root.mkdir()
+            with mock.patch.object(worker_module.grp, "getgrgid", side_effect=KeyError), \
+                    mock.patch.object(
+                        worker_module.os, "geteuid", return_value=os.geteuid() + 1
+                    ), \
+                    mock.patch.object(worker_module.os, "access", return_value=False):
+                with self.assertLogs(level="WARNING") as logs:
+                    worker_module.ensure_shared_store(root)
+
+            self.assertTrue(any("không ghi được" in line for line in logs.output))
 
 
 if __name__ == "__main__":

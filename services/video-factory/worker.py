@@ -21,10 +21,13 @@ lần chạy sau dọn tệp/thư mục tạm còn sót. ``render.done`` cũ kh�
 from __future__ import annotations
 
 import argparse
+import grp
 import hashlib
 import json
+import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -56,6 +59,19 @@ FALLBACK_THIRD_PARTY_TYPES = frozenset({"stock", "news_image", "news_clip"})
 FALLBACK_AI_VISUAL_TYPES = frozenset({"ai_image", "ai_video"})
 FALLBACK_MAX_THIRD_PARTY_RATIO = 0.5
 REPORT_VERSION = 1
+# GID cố định của nhóm dùng chung với Ops (Dockerfile hai image hardcode 10010).
+SHARED_GID = 10010
+SHARED_DIR_BITS = stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID
+# Chỉ dọn temp do chính worker tạo; không chạm `.manifest.*.tmp` của Ops.
+VF_TEMP_PREFIXES = (
+    ".render.done.",
+    ".render.failed.",
+    ".report.json.",
+    ".timing.json.",
+    ".captions.srt.",
+    ".video.mp4.",
+)
+VF_DIR_PREFIXES = (".render-work-", ".render-video-")
 
 
 class WorkerError(Exception):
@@ -689,7 +705,12 @@ class RenderWorker:
             pass
 
     def _clean_leftovers(self, directory: Path) -> None:
-        """Xóa thư mục/tệp tạm còn sót từ lần chạy trước (không xóa marker)."""
+        """Xóa thư mục/tệp tạm còn sót từ lần chạy trước (không xóa marker).
+
+        Kho gói dùng chung với Ops nên chỉ xóa mục do chính user này sở hữu và có tiền
+        tố temp của Video Factory; temp đang ghi của Ops (ví dụ ``.manifest.*.tmp``)
+        phải được giữ nguyên.
+        """
         try:
             entries = list(directory.iterdir())
         except OSError:
@@ -697,20 +718,98 @@ class RenderWorker:
         for entry in entries:
             name = entry.name
             try:
-                if name.startswith((".render-work-", ".render-video-")):
+                entry_stat = entry.lstat()
+            except OSError:
+                continue
+            if entry_stat.st_uid != os.geteuid():
+                continue
+            try:
+                if name.startswith(VF_DIR_PREFIXES):
                     if entry.is_symlink():
                         entry.unlink()
                     elif entry.is_dir():
                         shutil.rmtree(entry, ignore_errors=True)
                     elif entry.is_file():
                         entry.unlink()
-                elif name.startswith(".") and name.endswith(".tmp"):
+                elif name.startswith(VF_TEMP_PREFIXES) and name.endswith(".tmp"):
                     if entry.is_symlink():
                         entry.unlink()
                     elif entry.is_file():
                         entry.unlink()
             except OSError:
                 continue
+
+
+def _shared_gid() -> int | None:
+    """GID nhóm dùng chung nếu host có nhóm; ``None`` để bỏ qua ``chgrp``."""
+    try:
+        grp.getgrgid(SHARED_GID)
+    except (KeyError, OverflowError, ValueError, OSError):
+        return None
+    return SHARED_GID
+
+
+def _share_directory(path: str | os.PathLike[str], st: os.stat_result, gid: int | None) -> None:
+    """Sửa mục do user hiện tại sở hữu; kiểm tra lại inode và symlink trước khi đổi."""
+    try:
+        current = os.lstat(path)
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', path, exc)
+        return
+    if stat.S_ISLNK(current.st_mode) or (
+        (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)
+    ):
+        return
+    if current.st_uid != os.geteuid():
+        return
+    if gid is not None and current.st_gid != gid:
+        try:
+            os.chown(path, -1, gid, follow_symlinks=False)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được nhóm %s (%s)', path, exc)
+    mode = stat.S_IMODE(current.st_mode)
+    wanted = mode | SHARED_DIR_BITS
+    if wanted != mode:
+        try:
+            os.chmod(path, wanted)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được quyền %s (%s)', path, exc)
+
+
+def ensure_shared_store(root: str | os.PathLike[str]) -> None:
+    """Sửa phần do user hiện tại sở hữu trong kho gói dùng chung với Ops.
+
+    Video Factory là bên thứ hai ghi volume ``content-data``: với volume đã tồn tại, tự
+    chgrp (nếu host có nhóm ``SHARED_GID``) và bật group rwx + setgid trên kho gói và
+    các thư mục gói cấp 1 do ``vf`` sở hữu. Không đi theo symlink, không đệ quy ra ngoài
+    ``root``; lỗi từng mục được log và bỏ qua, không làm worker dừng.
+    """
+    try:
+        base = Path(root)
+        try:
+            root_stat = os.lstat(base)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(root_stat.st_mode):
+            return
+        if root_stat.st_uid != os.geteuid() and not os.access(base, os.W_OK):
+            logging.warning(
+                'Kho gói %s không thuộc user hiện tại và không ghi được; kiểm tra volume content-data',
+                base,
+            )
+        gid = _shared_gid()
+        _share_directory(base, root_stat, gid)
+        with os.scandir(base) as entries:
+            for entry in entries:
+                try:
+                    entry_stat = entry.stat(follow_symlinks=False)
+                except OSError as exc:
+                    logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', entry.path, exc)
+                    continue
+                if stat.S_ISDIR(entry_stat.st_mode):
+                    _share_directory(entry.path, entry_stat, gid)
+    except Exception as exc:  # noqa: BLE001 - không được làm worker dừng
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền (%s)', exc)
 
 
 def resolve_packages_root(raw: str | os.PathLike[str]) -> Path:
@@ -727,6 +826,8 @@ def build_tts(kind: str, workdir: str | os.PathLike[str]) -> TTSEngine:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # Kho gói dùng chung với Ops (nhóm content): file/thư mục mới phải ghi được bởi group.
+    os.umask(0o002)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--packages",
@@ -743,6 +844,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     packages = resolve_packages_root(args.packages)
+    ensure_shared_store(packages)
 
     try:
         scene_script = scene_gate.load_scene_script()

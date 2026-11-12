@@ -20,10 +20,13 @@ hoặc thoát khỏi thư mục gói).
 """
 from __future__ import annotations
 
+import grp
 import hashlib
 import json
+import logging
 import os
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -40,6 +43,12 @@ PACKAGES_ROOT_ENV = "PACKAGES_ROOT"
 RETENTION_DAYS_ENV = "PACKAGE_RETENTION_DAYS"
 DEFAULT_PACKAGES_ROOT = Path("/packages")
 DEFAULT_RETENTION_DAYS = 14
+# GID cố định của nhóm dùng chung với Video Factory (Dockerfile hai image hardcode 10010).
+SHARED_GID = 10010
+SHARED_UMASK = 0o002
+SHARED_DIR_MODE = 0o2775
+SHARED_FILE_MODE = 0o664
+SHARED_DIR_BITS = stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID
 SECONDS_PER_DAY = 86400.0
 
 # channel không có allow-list: thêm kênh mới chỉ cần dùng đúng dạng id, không sửa code.
@@ -93,6 +102,107 @@ def retention_days_from_env(environ: Mapping[str, str] | None = None) -> int:
     if days < 0:
         raise ValueError(f"{RETENTION_DAYS_ENV} phải là số nguyên >= 0, nhận {days}")
     return days
+
+
+def shared_gid_from_env(environ: Mapping[str, str] | None = None) -> int | None:
+    """GID của nhóm dùng chung (cố định ``SHARED_GID``); ``None`` nếu host không có nhóm.
+
+    ``environ`` được giữ cho chỗ gọi/test truyền môi trường; GID không còn đọc từ biến
+    môi trường (Dockerfile hai image và compose cố định 10010). Trên CI/macOS nhóm này
+    thường không tồn tại: trả ``None`` để nơi gọi bỏ qua ``chgrp`` thay vì làm hỏng
+    khởi động.
+    """
+    del environ
+    try:
+        if not 0 <= SHARED_GID <= 2**31 - 1:
+            return None
+        grp.getgrgid(SHARED_GID)
+    except (KeyError, OverflowError, ValueError, OSError):
+        return None
+    return SHARED_GID
+
+
+def _share_directory(path: str | os.PathLike[str], st: os.stat_result, gid: int | None) -> None:
+    """Chỉ sửa mục do user hiện tại sở hữu: chgrp (nếu có nhóm) và bật group rwx + setgid.
+
+    Kiểm tra lại ``lstat`` ngay trước khi đổi quyền: mục đã bị thay (khác ``st_dev``/
+    ``st_ino``) hoặc thành symlink thì bỏ qua. Lỗi trên ``chown`` không chặn ``chmod``.
+    """
+    try:
+        current = os.lstat(path)
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', path, exc)
+        return
+    if stat.S_ISLNK(current.st_mode) or (
+        (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)
+    ):
+        return
+    if current.st_uid != os.geteuid():
+        return
+    if gid is not None and current.st_gid != gid:
+        try:
+            os.chown(path, -1, gid, follow_symlinks=False)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được nhóm %s (%s)', path, exc)
+    mode = stat.S_IMODE(current.st_mode)
+    wanted = mode | SHARED_DIR_BITS
+    if wanted != mode:
+        try:
+            os.chmod(path, wanted)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được quyền %s (%s)', path, exc)
+
+
+def _ensure_shared_store(
+    root: str | os.PathLike[str] | None, environ: Mapping[str, str] | None
+) -> None:
+    os.umask(SHARED_UMASK)
+    source = os.environ if environ is None else environ
+    configured = root if root is not None else source.get(PACKAGES_ROOT_ENV)
+    base = Path(configured) if configured else DEFAULT_PACKAGES_ROOT
+    gid = shared_gid_from_env(source)
+    try:
+        root_stat = os.lstat(base)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền %s (%s)', base, exc)
+        return
+    if not stat.S_ISDIR(root_stat.st_mode):
+        return
+    if root_stat.st_uid != os.geteuid() and not os.access(base, os.W_OK):
+        logging.warning(
+            'Kho gói %s không thuộc user hiện tại và không ghi được; kiểm tra PACKAGES_ROOT',
+            base,
+        )
+    _share_directory(base, root_stat, gid)
+    with os.scandir(base) as entries:
+        for entry in entries:
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', entry.path, exc)
+                continue
+            if stat.S_ISDIR(entry_stat.st_mode):
+                _share_directory(entry.path, entry_stat, gid)
+
+
+def ensure_shared_store(
+    root: str | os.PathLike[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> None:
+    """Chuẩn bị kho gói để Ops và Video Factory cùng đọc/ghi (volume đã tồn tại).
+
+    Đặt ``umask 002`` cho tiến trình, rồi trên kho gói và các thư mục gói cấp 1 do user
+    hiện tại sở hữu: chgrp sang nhóm chung ``SHARED_GID`` (bỏ qua nếu nhóm không tồn
+    tại) và bật group rwx + setgid để mục mới thừa hưởng group. Không đi theo symlink,
+    không đệ quy ra ngoài ``root``; lỗi trên từng mục được ghi log và bỏ qua. Hàm này
+    không bao giờ ném ngoại lệ để không chặn khởi động Ops.
+    """
+    try:
+        _ensure_shared_store(root, environ)
+    except Exception as exc:  # noqa: BLE001 - không được chặn khởi động Ops
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền (%s)', exc)
 
 
 def validate_content_id(content_id: str) -> str:
@@ -346,7 +456,17 @@ def write_manifest(
         )
 
     directory = _package_dir(root, content_id)
+    if directory.is_symlink():
+        raise ManifestError(f"thư mục gói là symlink, từ chối ghi manifest: {directory}")
     directory.mkdir(parents=True, exist_ok=True)
+    if directory.is_symlink():
+        raise ManifestError(f"thư mục gói là symlink, từ chối ghi manifest: {directory}")
+    try:
+        # Thư mục gói dùng chung với Video Factory: group ghi + setgid cho mục mới.
+        directory.chmod(SHARED_DIR_MODE)
+    except OSError:
+        # Thư mục đã tồn tại và không do user hiện tại sở hữu: để nguyên quyền.
+        pass
     payload = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=directory)
     tmp = Path(tmp_name)
@@ -354,7 +474,7 @@ def write_manifest(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         # Gói dùng chung giữa Ops và Video Factory (khác user): manifest không phải bí mật.
-        tmp.chmod(0o644)
+        tmp.chmod(SHARED_FILE_MODE)
         os.replace(tmp, directory / MANIFEST_NAME)
     except BaseException:
         tmp.unlink(missing_ok=True)

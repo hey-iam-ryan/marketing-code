@@ -4,10 +4,13 @@ Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 """
 import hashlib
 import json
+import os
 import pathlib
+import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -511,6 +514,173 @@ class RetentionTest(PackageTest):
             package.retention_days_from_env({"PACKAGE_RETENTION_DAYS": "ba"})
         with self.assertRaises(ValueError):
             package.retention_days_from_env({"PACKAGE_RETENTION_DAYS": "-1"})
+
+
+class SharedStoreTest(unittest.TestCase):
+    """Kho gói dùng chung giữa Ops và Video Factory (khác user)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+        self.package_dir = self.root / CONTENT_ID
+        self.package_dir.mkdir()
+        self.root.chmod(0o700)
+        self.package_dir.chmod(0o700)
+
+    def mode(self, path):
+        return stat.S_IMODE(os.lstat(path).st_mode)
+
+    def repair(self, root=None, environ=None):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError):
+            package.ensure_shared_store(
+                self.root if root is None else root,
+                environ={} if environ is None else environ,
+            )
+
+    def test_repairs_owned_0700_dirs_to_group_rwx_and_setgid(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        self.repair()
+        self.assertEqual(self.mode(self.root), 0o2770)
+        self.assertEqual(self.mode(self.package_dir), 0o2770)
+        self.assertEqual(os.umask(0o022), 0o002)
+
+    def test_injected_environ_resolves_packages_root(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError):
+            package.ensure_shared_store(
+                environ={"PACKAGES_ROOT": str(self.root)}
+            )
+
+        self.assertEqual(self.mode(self.root), 0o2770)
+        self.assertEqual(self.mode(self.package_dir), 0o2770)
+
+    def test_skips_symlinks_and_files(self):
+        outside = pathlib.Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        link = self.root / "en-0001"
+        link.symlink_to(outside, target_is_directory=True)
+        regular = self.root / "note.txt"
+        regular.write_text("x", encoding="utf-8")
+        regular.chmod(0o600)
+
+        self.repair()
+
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.mode(outside), 0o755)
+        self.assertEqual(self.mode(regular), 0o600)
+
+    def test_missing_group_skips_chgrp_without_raising(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError), \
+                mock.patch.object(package.os, "chown") as chown:
+            package.ensure_shared_store(self.root, environ={})
+
+        chown.assert_not_called()
+        self.assertEqual(self.mode(self.root), 0o2770)
+
+    def test_chgrp_to_shared_gid(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", return_value=object()), \
+                mock.patch.object(package.os, "chown") as chown:
+            package.ensure_shared_store(self.root, environ={})
+
+        chown.assert_any_call(
+            self.root, -1, package.SHARED_GID, follow_symlinks=False
+        )
+
+    def test_chown_eperm_still_applies_chmod(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", return_value=object()), \
+                mock.patch.object(
+                    package.os, "chown", side_effect=PermissionError("denied")
+                ):
+            with self.assertLogs(level="WARNING") as logs:
+                package.ensure_shared_store(self.root, environ={})
+
+        self.assertGreaterEqual(len(logs.records), 1)
+        self.assertEqual(self.mode(self.root), 0o2770)
+        self.assertEqual(self.mode(self.package_dir), 0o2770)
+
+    def test_permission_error_is_logged_and_ignored(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError), \
+                mock.patch.object(
+                    package.os, "chmod", side_effect=PermissionError("denied")
+                ):
+            with self.assertLogs(level="WARNING") as logs:
+                package.ensure_shared_store(self.root, environ={})
+
+        self.assertGreaterEqual(len(logs.records), 1)
+
+    def test_group_lookup_errors_are_ignored(self):
+        for exc in (KeyError(), OverflowError(), ValueError()):
+            with mock.patch.object(package.grp, "getgrgid", side_effect=exc):
+                self.assertIsNone(package.shared_gid_from_env({}))
+
+    def test_share_directory_skips_when_inode_changed(self):
+        real = os.lstat(self.package_dir)
+        stale = mock.Mock(
+            st_mode=stat.S_IFDIR | 0o700,
+            st_uid=os.geteuid(),
+            st_gid=os.getgid(),
+            st_dev=real.st_dev + 1,
+            st_ino=real.st_ino + 1,
+        )
+        with mock.patch.object(package.os, "lstat", return_value=stale), \
+                mock.patch.object(package.os, "chmod") as chmod, \
+                mock.patch.object(package.os, "chown") as chown:
+            package._share_directory(self.package_dir, real, None)
+
+        chmod.assert_not_called()
+        chown.assert_not_called()
+
+    def test_warns_when_root_not_owned_and_not_writable(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        with mock.patch.object(package.grp, "getgrgid", side_effect=KeyError), \
+                mock.patch.object(package.os, "geteuid", return_value=os.geteuid() + 1), \
+                mock.patch.object(package.os, "access", return_value=False):
+            with self.assertLogs(level="WARNING") as logs:
+                package.ensure_shared_store(self.root, environ={})
+
+        self.assertTrue(any("không ghi được" in line for line in logs.output))
+
+    def test_never_raises_on_unexpected_error(self):
+        with mock.patch.object(
+            package, "_ensure_shared_store", side_effect=RuntimeError("boom")
+        ):
+            with self.assertLogs(level="WARNING") as logs:
+                package.ensure_shared_store(self.root, environ={})
+
+        self.assertEqual(len(logs.records), 1)
+
+    def test_write_manifest_uses_shared_modes(self):
+        path = package.write_manifest(self.root, CONTENT_ID, _manifest())
+
+        self.assertEqual(self.mode(path), 0o664)
+        self.assertEqual(self.mode(self.package_dir), 0o2775)
+
+    def test_write_manifest_refuses_symlinked_package_dir(self):
+        outside = pathlib.Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        self.package_dir.rmdir()
+        self.package_dir.symlink_to(outside, target_is_directory=True)
+
+        with self.assertRaises(package.ManifestError):
+            package.write_manifest(self.root, CONTENT_ID, _manifest())
+
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 if __name__ == "__main__":
