@@ -59,6 +59,7 @@ class ForbiddenPatternTest(unittest.TestCase):
             ('<iframe src="assets/a.html"></iframe>', "FORBIDDEN_TAG"),
             ('<object data="assets/a.svg"></object>', "FORBIDDEN_TAG"),
             ('<embed src="assets/a.svg">', "FORBIDDEN_TAG"),
+            ('<frame src="assets/a.html">', "FORBIDDEN_TAG"),
         ]
         for body, code in cases:
             with self.subTest(body=body):
@@ -94,6 +95,209 @@ class ForbiddenPatternTest(unittest.TestCase):
             '<a href="#s2">neo</a>'
         )
         findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+
+
+
+class AllowlistTest(unittest.TestCase):
+    def assert_blocked(self, body: str, code: str) -> None:
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn(code, codes(findings), msg=f"{body!r} -> {findings}")
+        self.assertIn("s2", static_check.failing_scene_ids(findings))
+
+    def test_duplicate_attributes_are_rejected(self):
+        self.assert_blocked(
+            '<img src="assets/a.png" src="https://evil.example/a.png">', "DUPLICATE_ATTR"
+        )
+
+    def test_meta_form_and_base_are_rejected(self):
+        self.assert_blocked('<meta http-equiv="refresh" content="0;url=https://evil">', "FORBIDDEN_TAG")
+        self.assert_blocked('<meta charset="utf-8">', "FORBIDDEN_TAG")
+        self.assert_blocked('<form action="https://evil"><input name="x"></form>', "FORBIDDEN_TAG")
+        self.assert_blocked('<base href="https://evil/">', "FORBIDDEN_TAG")
+
+    def test_svg_is_rejected(self):
+        self.assert_blocked(
+            '<svg><use xlink:href="https://evil.example/sprite.svg#x"></use></svg>',
+            "FORBIDDEN_TAG",
+        )
+        self.assert_blocked('<svg href="assets/a.svg"></svg>', "FORBIDDEN_TAG")
+
+    def test_event_handlers_and_inline_scripts_are_rejected(self):
+        self.assert_blocked('<div onclick="fetch(1)">bấm</div>', "EVENT_ATTR")
+        self.assert_blocked("<script>var x = 1;</script>", "SCRIPT_INLINE")
+        self.assert_blocked('<script src="/opt/video-factory/kit/a.js">fetch(1)</script>', "SCRIPT_INLINE")
+
+    def test_unknown_tags_and_attributes_are_rejected(self):
+        self.assert_blocked("<blink>sai</blink>", "TAG_NOT_ALLOWED")
+        self.assert_blocked('<div data-random="1">sai</div>', "ATTR_NOT_ALLOWED")
+
+    def test_link_rel_must_be_stylesheet(self):
+        self.assert_blocked(
+            '<link rel="preload" href="/opt/video-factory/kit/styles.css">', "LINK_REL"
+        )
+        findings = static_check.check_html(
+            html_with('<link rel="stylesheet" href="/opt/video-factory/kit/styles.css">'),
+            [("s1", 4), ("s2", 5)],
+        )
+        self.assertEqual(findings, [])
+
+    def test_every_url_attribute_is_checked_after_html_unescape(self):
+        cases = [
+            ('<img src="http&#58;//evil.example/a.png">', "EXTERNAL_URL"),
+            ('<img src="assets/ok.png" srcset="assets/a.png 1x, https://evil.example/b.png 2x">', "EXTERNAL_URL"),
+            ('<video poster="//evil.example/p.jpg"></video>', "PROTOCOL_RELATIVE"),
+            ('<video background="https://evil.example/bg.png"></video>', "EXTERNAL_URL"),
+            ('<img data="https://evil.example/a.png">', "EXTERNAL_URL"),
+            ('<img action="https://evil.example/a">', "EXTERNAL_URL"),
+            ('<link rel="stylesheet" href="/opt/video-factory/kit/styles.css" '
+             'imagesrcset="https://evil.example/a.png 1x">', "EXTERNAL_URL"),
+            ('<img src="%2e%2e/secret.png">', "EXTERNAL_REF"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.assert_blocked(body, code)
+
+    def test_kit_relative_paths_are_allowed(self):
+        body = (
+            '<link rel="stylesheet" href="kit/styles.css">'
+            '<img src="assets/sub/photo.jpg">'
+            '<img src="data:image/png;base64,AAAA">'
+            '<a href="#s2">neo</a>'
+        )
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+
+
+class CssEscapeTest(unittest.TestCase):
+    def assert_blocked(self, body: str, code: str) -> None:
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn(code, codes(findings), msg=f"{body!r} -> {findings}")
+
+    def test_import_with_css_escapes(self):
+        self.assert_blocked("<style>@\\69mport 'theme.css';</style>", "CSS_IMPORT")
+        self.assert_blocked("<style>@im\\port 'theme.css';</style>", "CSS_IMPORT")
+
+    def test_escaped_url_scheme_is_rejected(self):
+        self.assert_blocked(
+            "<style>div{background:url(\\68 ttps://evil.example/a.png)}</style>", "EXTERNAL_URL"
+        )
+        self.assert_blocked(
+            '<div style="background:url(\\68 ttps://evil.example/a.png)">x</div>',
+            "EXTERNAL_URL",
+        )
+
+    def test_image_set_urls_are_checked(self):
+        self.assert_blocked(
+            '<style>div{background:image-set("https://evil.example/a.png" 1x)}</style>',
+            "EXTERNAL_URL",
+        )
+        findings = static_check.check_html(
+            html_with(
+                '<style>div{background:image-set("assets/a.png" 1x type("image/png"))}</style>'
+            ),
+            [("s1", 4), ("s2", 5)],
+        )
+        self.assertEqual(findings, [])
+
+    def test_image_set_after_nested_url_is_still_checked(self):
+        self.assert_blocked(
+            '<style>div{background:image-set(url(assets/a.png) 1x, "//evil.example/b.png" 2x)}</style>',
+            "PROTOCOL_RELATIVE",
+        )
+
+    def test_import_string_target_is_checked(self):
+        self.assert_blocked("<style>@import '//evil.example/theme.css';</style>", "PROTOCOL_RELATIVE")
+        self.assert_blocked("<style>@import \"file:///etc/passwd\";</style>", "EXTERNAL_URL")
+
+    def test_any_non_data_scheme_is_rejected(self):
+        self.assert_blocked(
+            "<style>div{background:url(javascript:alert(1))}</style>", "EXTERNAL_URL"
+        )
+        self.assert_blocked("<style>div{background:url(file:///etc/passwd)}</style>", "EXTERNAL_URL")
+
+    def test_unclosed_style_and_script_are_rejected(self):
+        self.assert_blocked("<style>body{color:red}", "UNCLOSED_TAG")
+        self.assert_blocked('<script src="/opt/video-factory/kit/a.js">', "UNCLOSED_TAG")
+
+
+class PathNormalisationTest(unittest.TestCase):
+    def assert_blocked(self, body: str, code: str) -> None:
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn(code, codes(findings), msg=f"{body!r} -> {findings}")
+
+    def test_traversal_variants_are_rejected(self):
+        cases = [
+            ('<img src="../outside.png">', "EXTERNAL_REF"),
+            ('<img src="%2e%2e/outside.png">', "EXTERNAL_REF"),
+            ('<img src="%252e%252e/outside.png">', "EXTERNAL_REF"),
+            ('<img src="%252525252e%252525252e/outside.png">', "EXTERNAL_REF"),
+            ('<img src="assets/%2e%2e/outside.png">', "EXTERNAL_REF"),
+            ('<img src="assets\\..\\outside.png">', "INVALID_REF"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.assert_blocked(body, code)
+
+    def test_encoded_scheme_is_rejected(self):
+        self.assert_blocked('<img src="https:%2f%2fevil.example/a.png">', "EXTERNAL_URL")
+
+    def test_control_chars_and_spaces_in_paths_are_rejected(self):
+        self.assert_blocked('<img src="assets/a%20b.png">', "INVALID_REF")
+        self.assert_blocked('<img src="assets/a%00b.png">', "INVALID_REF")
+        self.assert_blocked('<img src="assets/a\tb.png">', "INVALID_REF")
+
+    def test_kit_refuses_traversal(self):
+        self.assert_blocked(
+            '<link rel="stylesheet" href="kit/../../x.js">', "EXTERNAL_STYLESHEET"
+        )
+        self.assert_blocked(
+            '<script src="/opt/video-factory/kit/%2e%2e/x.js"></script>', "EXTERNAL_SCRIPT"
+        )
+
+    def test_absolute_kit_and_assets_subpaths_are_allowed(self):
+        body = (
+            '<link rel="stylesheet" href="/opt/video-factory/kit/styles.css">'
+            '<img src="assets/sub/photo.jpg">'
+        )
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+
+
+class TimingAndDuplicateTest(unittest.TestCase):
+    def test_non_finite_durations_are_rejected(self):
+        for value in ("nan", "inf", "-inf", "0", "-1"):
+            with self.subTest(value=value):
+                html = presets.build_shell(
+                    f'<section data-scene-id="s1" data-duration="{value}" '
+                    'style="--start: 0s; --d: 4s;"></section>',
+                    4,
+                )
+                findings = static_check.check_html(html, [])
+                self.assertIn("SCENE_DURATION", codes(findings))
+
+    def test_duplicate_scene_ids_are_reported(self):
+        html = presets.build_shell(
+            support.scene_section("s1", 4, 0) + support.scene_section("s1", 4, 4), 8
+        )
+        findings = static_check.check_html(html, [])
+        self.assertIn("SCENE_DUPLICATE", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), ["s1"])
+
+    def test_missing_or_wrong_animation_timing_is_reported(self):
+        cases = [
+            '<section data-scene-id="s1" data-duration="4"></section>',
+            '<section data-scene-id="s1" data-duration="4" style="--start: 1s; --d: 4s;"></section>',
+            '<section data-scene-id="s1" data-duration="4" style="--start: 0s; --d: 3s;"></section>',
+        ]
+        for section in cases:
+            with self.subTest(section=section):
+                findings = static_check.check_html(presets.build_shell(section, 4), [("s1", 4)])
+                self.assertIn("SCENE_TIMING", codes(findings))
+
+    def test_animation_timing_within_tolerance_is_accepted(self):
+        section = support.scene_section("s1", 4, 0).replace("--d: 4s", "--d: 4.1s")
+        findings = static_check.check_html(presets.build_shell(section, 4), [("s1", 4)])
         self.assertEqual(findings, [])
 
 

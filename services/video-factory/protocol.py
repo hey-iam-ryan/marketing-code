@@ -163,21 +163,33 @@ def release_inprogress(marker: Path) -> None:
         pass
 
 
-def request_is_pending(directory: Path) -> bool:
-    """Có yêu cầu mới chưa hoàn tất (done luôn thắng; failed cũ hơn request thì bỏ qua)."""
-    request = directory / REQUEST_NAME
-    if not request.is_file() or request.is_symlink():
-        return False
-    done = directory / DONE_NAME
-    if done.exists() or done.is_symlink():
-        return False
-    failed = directory / FAILED_NAME
-    if not failed.exists():
-        return True
+def _mtime_ns(path: Path) -> int | None:
     try:
-        return request.stat().st_mtime_ns > failed.stat().st_mtime_ns
+        return path.stat().st_mtime_ns
     except OSError:
-        return True
+        return None
+
+
+def request_is_pending(directory: Path) -> bool:
+    """Có yêu cầu mới chưa hoàn tất.
+
+    ``render.done``/``render.failed`` chỉ thắng khi cũ hơn hoặc bằng ``render.request``;
+    request mới hơn (Ops ghi sau khi sửa/preset) phải được dựng lại, nếu không marker
+    cũ sẽ che mất yêu cầu mới.
+    """
+    request = directory / REQUEST_NAME
+    if request.is_symlink() or not request.is_file():
+        return False
+    request_time = _mtime_ns(request)
+    if request_time is None:
+        return False
+    done_time = _mtime_ns(directory / DONE_NAME)
+    if done_time is not None and request_time <= done_time:
+        return False
+    failed_time = _mtime_ns(directory / FAILED_NAME)
+    if failed_time is not None and request_time <= failed_time:
+        return False
+    return True
 
 
 def list_request_packages(root: str | os.PathLike[str]) -> list[str]:

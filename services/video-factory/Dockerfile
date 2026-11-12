@@ -35,10 +35,13 @@ RUN apt-get update \
 
 RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}"
 
-# User phi root; Chrome cache nằm trong home của user này nên runtime không tải gì.
-RUN useradd --system --uid 10001 --create-home --home-dir /opt/video-factory --shell /usr/sbin/nologin vf \
+# User phi root. HOME tách khỏi /opt/video-factory để compose có thể mount tmpfs
+# writable cho HOME khi rootfs read-only; Chrome/HyperFrames cache nằm ở
+# /opt/video-factory/browser-cache (bake trong image, chỉ đọc lúc runtime).
+RUN useradd --system --uid 10001 --create-home --home-dir /home/vf --shell /usr/sbin/nologin vf \
     && mkdir -p /app /packages /opt/video-factory/kit /opt/video-factory/fonts \
-    && chown -R vf:vf /app /packages /opt/video-factory
+        /opt/video-factory/browser-cache \
+    && chown -R vf:vf /app /packages /opt/video-factory /home/vf
 
 WORKDIR /app
 COPY --chown=vf:vf services/video-factory/*.py /app/
@@ -49,8 +52,11 @@ ENV PYTHONUNBUFFERED=1 \
     PACKAGES_ROOT=/packages \
     SCENE_SCRIPT_PATH=/app/scripts/scene_script.py \
     VIDEO_FACTORY_KIT=/opt/video-factory/kit \
-    HOME=/opt/video-factory \
-    HYPERFRAMES_NO_TELEMETRY=1
+    HOME=/home/vf \
+    HYPERFRAMES_CACHE_DIR=/opt/video-factory/browser-cache \
+    HYPERFRAMES_CONFIG_DIR=/home/vf/.config/hyperframes \
+    HYPERFRAMES_NO_TELEMETRY=1 \
+    HYPERFRAMES_NO_UPDATE_CHECK=1
 
 USER vf
 

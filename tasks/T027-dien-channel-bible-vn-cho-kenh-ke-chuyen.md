@@ -11,11 +11,12 @@ wait: [T026]
 
 ## Tiêu chí nghiệm thu
 - [ ] Không còn trường `<…>` ở mục 1–8
+- [ ] 3 kịch bản thử qua `scene_script.py check`; Brand Guard ≥ 4 cho ≥ 2/3 (sau T029)
 - [ ] Không có bí mật trong file
 
 ## Ghi chú
 Người làm: Giám đốc. Nháp đề xuất có trong plan.
 
-Kiểm tra bằng 3 kịch bản thử nằm ở T029, không ở đây: T029 chờ T027 (khung kể chuyện lấy từ Bible), nên T027 không thể chờ ngược lại T029.
+Không còn phụ thuộc vòng: T029 đã xong (bộ kiểm tra có sẵn), nên 3 kịch bản thử chạy bằng `scene_script.py check` và Brand Guard của T029 ngay khi Bible chốt.
 
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-00-decisions-and-bible.md`.
