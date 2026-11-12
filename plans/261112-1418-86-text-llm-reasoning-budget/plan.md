@@ -72,3 +72,50 @@ python3 -m unittest discover -s services/ops -p 'test_*.py'
 python3 scripts/check_repo.py
 git diff --check
 ```
+
+## Phần 2: nhà cung cấp OpenCode Go (quyết định của chủ dự án, 2026-11-12)
+
+Chạy thật lần 4 (sau phần 1): Ernie bỏ qua `effort: low`, dùng 8000/8000 token cho reasoning.
+Chủ dự án chọn dùng gói OpenCode Go (phí cố định, đã trả) để gọi DeepSeek cho dây chuyền chữ.
+Đây là ngoại lệ có chủ đích cho quy tắc "chỉ `:free`": chỉ áp dụng khi chọn rõ provider
+`opencode-go`; mặc định vẫn là OpenRouter `:free`.
+
+### Thay đổi
+
+1. `services/ops/content/llm.py`
+   - Biến `TEXT_LLM_PROVIDER` (`ENV_TEXT_PROVIDER`), giá trị `openrouter` (mặc định) hoặc
+     `opencode-go`; giá trị khác -> `ModelConfigError` (mã thoát 2).
+   - Bảng provider đơn giản (dict hằng số), mỗi provider có: biến key, URL, có bắt buộc
+     `:free` không, có gửi `reasoning` không, danh sách model cho phép (nếu có).
+     - `openrouter`: `OPENROUTER_API_KEY`, `DEFAULT_API_URL` hiện tại, bắt buộc `:free`, gửi
+       `reasoning`, không có allowlist (giữ nguyên hành vi hiện tại).
+     - `opencode-go`: `OPENCODE_API_KEY`,
+       `https://opencode.ai/inference/go/openai/v1/chat/completions`, không bắt buộc `:free`,
+       **không** gửi `reasoning`, allowlist: `deepseek-v4.1-flash`, `deepseek-v4-pro`,
+       `glm-5.3-flash`, `glm-5.3`, `glm-5.2`, `kimi-k3.1-pro`, `kimi-k3`, `kimi-k2.7-code`,
+       `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`. Model ngoài danh sách -> `ModelConfigError`.
+     - Key vẫn gửi qua header `Authorization: Bearer`.
+   - `ChatClient` nhận cấu hình provider (tham số khởi tạo); kiểm tra `:free` chỉ khi provider
+     yêu cầu. Thông báo lỗi chỉ nêu tên biến, không bao giờ chứa key.
+   - `model_vendor`: model có `/` giữ quy tắc cũ; model không có `/` (OpenCode Go) lấy chuỗi
+     chữ cái đầu (`deepseek-v4.1-flash` -> `deepseek`, `qwen3.8-max` -> `qwen`).
+     `ensure_distinct_vendors` vẫn bắt buộc writer và reviewer khác hãng; sửa thông báo lỗi cho
+     đúng cả hai dạng.
+   - `role_client_from_env` / `build_text_clients` đọc provider từ env, chọn đúng biến key.
+2. `services/ops/content/scoring.py`: chỉ sửa nếu cần để không vỡ (nó có `ENV_API_KEY` riêng);
+   không bắt buộc hỗ trợ OpenCode Go cho scoring.
+3. Test (`test_llm.py`, `test_run_text.py` nếu cần) với fake transport: mặc định vẫn OpenRouter
+   như cũ; `opencode-go` dùng đúng URL, đúng biến key, không gửi `reasoning`, nhận model không
+   `:free`, từ chối model ngoài allowlist, từ chối provider lạ, vendor `deepseek` vs `glm` khác
+   hãng và `deepseek-v4.1-flash` vs `deepseek-v4-pro` cùng hãng.
+4. `services/ops/README.md` (phần chạy thật T032): cách dùng OpenCode Go:
+   `TEXT_LLM_PROVIDER=opencode-go`, `OPENCODE_API_KEY` đọc từ file ngoài repo quyền 600,
+   `MODEL_WRITER_VN=deepseek-v4.1-flash`, `MODEL_REVIEWER=glm-5.3-flash`; nhắc tắt Extra Usage
+   để không phát sinh phí ngoài gói.
+
+### Tiêu chí nghiệm thu phần 2
+
+- [ ] Không đặt `TEXT_LLM_PROVIDER` thì hành vi và mọi test cũ giữ nguyên.
+- [ ] `opencode-go` gọi đúng URL, key từ `OPENCODE_API_KEY`, body không có `reasoning`.
+- [ ] Allowlist, vendor khác hãng và provider lạ được kiểm tra bằng test.
+- [ ] Toàn bộ test `services/ops` đạt; `check_repo.py`, `git diff --check` sạch.
