@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Giao thức file giữa Ops và Video Factory trong ``/packages/<id>/``.
+
+Ops (có mạng, có key) ghi ``composition.html`` + ``render.request``. Worker Video
+Factory lấy **một** yêu cầu mỗi lần, ghi ``video.mp4``, ``captions.srt``,
+``report.json`` bằng tên tạm rồi ``os.replace``, cuối cùng ghi ``render.done`` hoặc
+``render.failed``. Chỉ ``render.done`` mới là hoàn tất; file dở dang không bao giờ
+được tính là xong.
+
+Mọi thao tác ghi đều từ chối symlink và đường dẫn thoát khỏi thư mục gói. Chỉ dùng
+thư viện chuẩn.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Mapping
+
+REQUEST_NAME = "render.request"
+DONE_NAME = "render.done"
+FAILED_NAME = "render.failed"
+INPROGRESS_NAME = ".render.inprogress"
+COMPOSITION_NAME = "composition.html"
+SCRIPT_NAME = "script.yaml"
+TIMING_NAME = "timing.json"
+VIDEO_NAME = "video.mp4"
+CAPTIONS_NAME = "captions.srt"
+REPORT_NAME = "report.json"
+
+CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
+REQUEST_VERSION = 1
+
+
+class ProtocolError(Exception):
+    """Yêu cầu dựng sai hoặc đường dẫn không an toàn."""
+
+
+class UnsafePathError(ProtocolError):
+    """Đường dẫn là symlink hoặc thoát khỏi thư mục gói."""
+
+
+def validate_content_id(content_id: str) -> str:
+    if not isinstance(content_id, str) or not CONTENT_ID_RE.fullmatch(content_id):
+        raise ProtocolError(
+            f"content_id không hợp lệ: {content_id!r}; phải theo dạng <channel>-<số>, "
+            "ví dụ 'vn-0001'"
+        )
+    return content_id
+
+
+def package_dir(root: str | os.PathLike[str], content_id: str) -> Path:
+    validate_content_id(content_id)
+    base = Path(root)
+    directory = base / content_id
+    try:
+        base_resolved = base.resolve()
+        resolved = directory.resolve()
+    except OSError as exc:
+        raise UnsafePathError(f"không kiểm tra được thư mục gói: {exc}") from None
+    if resolved != base_resolved and base_resolved not in resolved.parents:
+        raise UnsafePathError(f"thư mục gói thoát khỏi kho gói: {content_id}")
+    if directory.is_symlink():
+        raise UnsafePathError(f"thư mục gói là symlink, từ chối: {content_id}")
+    return directory
+
+
+def safe_file(
+    root: str | os.PathLike[str],
+    content_id: str,
+    name: str,
+    *,
+    must_exist: bool = False,
+) -> Path:
+    """Một file trực tiếp trong gói; từ chối ``..``, đường dẫn tuyệt đối và symlink."""
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or "\x00" in name:
+        raise UnsafePathError(f"tên file trong gói không hợp lệ: {name!r}")
+    if name in {".", ".."}:
+        raise UnsafePathError(f"tên file trong gói không hợp lệ: {name!r}")
+    directory = package_dir(root, content_id)
+    path = directory / name
+    if path.is_symlink():
+        raise UnsafePathError(f"file gói là symlink, từ chối: {name}")
+    if path.exists() and not path.is_file():
+        raise UnsafePathError(f"đường dẫn file gói không phải file: {name}")
+    base = directory.resolve()
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise UnsafePathError(f"không kiểm tra được file {name!r}: {exc}") from None
+    if resolved != base and base not in resolved.parents:
+        raise UnsafePathError(f"file gói thoát khỏi thư mục gói: {name}")
+    if must_exist and not path.is_file():
+        raise ProtocolError(f"thiếu file bắt buộc trong gói: {name}")
+    return path
+
+
+def _allowed_existing_parent(path: Path) -> None:
+    parent = path.parent
+    if parent.is_symlink():
+        raise UnsafePathError(f"thư mục đích là symlink, từ chối: {parent}")
+
+
+def atomic_write_bytes(path: str | os.PathLike[str], data: bytes, *, mode: int = 0o644) -> Path:
+    target = Path(path)
+    if target.is_symlink():
+        raise UnsafePathError(f"file đích là symlink, từ chối: {target.name}")
+    _allowed_existing_parent(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        tmp.chmod(mode)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def atomic_write_text(path: str | os.PathLike[str], text: str) -> Path:
+    return atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_json(path: str | os.PathLike[str], payload: Mapping[str, Any]) -> Path:
+    body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    return atomic_write_text(path, body)
+
+
+def read_json(path: str | os.PathLike[str]) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ProtocolError(f"thiếu file: {Path(path).name}") from None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProtocolError(f"không đọc được JSON {Path(path).name}: {exc}") from None
+
+
+def acquire_inprogress(directory: Path) -> tuple[Path, bool]:
+    """Tạo marker đang dựng; marker cũ nghĩa là lần chạy trước bị tắt giữa chừng.
+
+    Một worker duy nhất nên marker cũ luôn là stale: xóa rồi dựng lại. Trả
+    ``(marker, resumed)``.
+    """
+    marker = directory / INPROGRESS_NAME
+    resumed = marker.exists()
+    if resumed:
+        if marker.is_dir() and not marker.is_symlink():
+            raise UnsafePathError("marker đang dựng là thư mục, từ chối")
+        marker.unlink(missing_ok=True)
+    atomic_write_text(marker, json.dumps({"pid": os.getpid()}, sort_keys=True) + "\n")
+    return marker, resumed
+
+
+def release_inprogress(marker: Path) -> None:
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def request_is_pending(directory: Path) -> bool:
+    """Có yêu cầu mới chưa hoàn tất (done luôn thắng; failed cũ hơn request thì bỏ qua)."""
+    request = directory / REQUEST_NAME
+    if not request.is_file() or request.is_symlink():
+        return False
+    done = directory / DONE_NAME
+    if done.exists() or done.is_symlink():
+        return False
+    failed = directory / FAILED_NAME
+    if not failed.exists():
+        return True
+    try:
+        return request.stat().st_mtime_ns > failed.stat().st_mtime_ns
+    except OSError:
+        return True
+
+
+def list_request_packages(root: str | os.PathLike[str]) -> list[str]:
+    """Các gói có yêu cầu đang chờ, sắp xếp tăng dần; bỏ qua symlink."""
+    base = Path(root)
+    try:
+        entries = list(base.iterdir())
+    except FileNotFoundError:
+        return []
+    except NotADirectoryError:
+        raise ProtocolError(f"kho gói không phải thư mục: {base}") from None
+    found = []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        if not CONTENT_ID_RE.fullmatch(entry.name):
+            continue
+        if request_is_pending(entry):
+            found.append(entry.name)
+    return sorted(found)
+
+
+def read_request(root: str | os.PathLike[str], content_id: str) -> dict[str, Any]:
+    directory = package_dir(root, content_id)
+    path = safe_file(root, content_id, REQUEST_NAME, must_exist=True)
+    payload = read_json(path)
+    if not isinstance(payload, dict):
+        raise ProtocolError("render.request phải là object JSON")
+    version = payload.get("version")
+    if version != REQUEST_VERSION:
+        raise ProtocolError(f"render.request version phải bằng {REQUEST_VERSION}")
+    if payload.get("content_id") not in (None, content_id):
+        raise ProtocolError("content_id trong render.request không khớp thư mục gói")
+    for key in ("composition", "script"):
+        value = payload.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ProtocolError(f"'{key}' trong render.request phải là chuỗi")
+    if not directory.is_dir():
+        raise ProtocolError(f"thư mục gói không tồn tại: {content_id}")
+    return payload

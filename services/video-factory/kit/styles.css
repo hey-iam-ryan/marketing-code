@@ -1,0 +1,273 @@
+/* Bộ nhận diện mặc định của Video Factory (1080x1920).
+   Màu và font lấy từ Channel Bible khi Giám đốc chốt; đây là giá trị tạm.
+   Font không nằm trong repo: image cài file tại /opt/video-factory/fonts/.
+   Fallback DejaVu Sans có sẵn trong image và đủ dấu tiếng Việt. */
+@font-face {
+  font-family: "Video Factory Sans";
+  src: url("/opt/video-factory/fonts/BeVietnamPro-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Video Factory Sans";
+  src: url("/opt/video-factory/fonts/BeVietnamPro-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --brand-bg: #0b1220;
+  --brand-bg-soft: #111c31;
+  --brand-fg: #f8fafc;
+  --brand-muted: #cbd5e1;
+  --brand-accent: #f59e0b;
+  --brand-accent-2: #22d3ee;
+  --brand-danger: #fb7185;
+  --font-body: "Video Factory Sans", "DejaVu Sans", sans-serif;
+  --font-display: "Video Factory Sans", "DejaVu Sans", sans-serif;
+  --stage-width: 1080px;
+  --stage-height: 1920px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: var(--stage-width);
+  height: var(--stage-height);
+  overflow: hidden;
+  background: var(--brand-bg);
+  color: var(--brand-fg);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+#composition {
+  position: relative;
+  width: var(--stage-width);
+  height: var(--stage-height);
+  overflow: hidden;
+  background:
+    radial-gradient(1200px 900px at 20% -10%, rgba(34, 211, 238, 0.18), transparent 60%),
+    radial-gradient(900px 700px at 110% 110%, rgba(245, 158, 11, 0.16), transparent 55%),
+    var(--brand-bg);
+}
+
+.scene {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  animation: scene-show var(--d, 4s) linear both;
+  animation-delay: var(--start, 0s);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 96px;
+}
+
+.scene.static {
+  opacity: 1;
+  animation: none;
+}
+
+.scene h1,
+.scene h2,
+.scene p {
+  margin: 0;
+}
+
+.headline {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 104px;
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.subhead {
+  font-size: 54px;
+  line-height: 1.25;
+  color: var(--brand-muted);
+}
+
+.accent {
+  color: var(--brand-accent);
+}
+
+.accent-2 {
+  color: var(--brand-accent-2);
+}
+
+.card {
+  width: 100%;
+  padding: 72px;
+  border-radius: 48px;
+  background: rgba(17, 28, 49, 0.92);
+  border: 3px solid rgba(248, 250, 252, 0.14);
+  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.45);
+}
+
+.frame {
+  width: 100%;
+  border-radius: 40px;
+  overflow: hidden;
+  border: 6px solid rgba(248, 250, 252, 0.22);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
+}
+
+.frame img,
+.frame video {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.news-standfirst {
+  position: absolute;
+  left: 96px;
+  right: 96px;
+  bottom: 180px;
+  padding: 40px 48px;
+  border-left: 12px solid var(--brand-accent);
+  background: rgba(11, 18, 32, 0.82);
+  border-radius: 0 30px 30px 0;
+  font-size: 48px;
+  line-height: 1.25;
+}
+
+.map-grid {
+  position: relative;
+  width: 860px;
+  height: 860px;
+  border-radius: 50%;
+  background:
+    linear-gradient(rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 86px 86px,
+    linear-gradient(90deg, rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 86px 86px,
+    rgba(17, 28, 49, 0.9);
+  border: 4px solid rgba(203, 213, 225, 0.28);
+  overflow: hidden;
+}
+
+.map-road {
+  position: absolute;
+  height: 18px;
+  background: rgba(148, 163, 184, 0.5);
+  border-radius: 9px;
+  transform-origin: left center;
+}
+
+.map-pin {
+  position: absolute;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--brand-danger);
+  box-shadow: 0 0 0 16px rgba(251, 113, 133, 0.22);
+}
+
+.timeline {
+  position: relative;
+  width: 860px;
+  height: 620px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.timeline::before {
+  content: "";
+  position: absolute;
+  left: 44px;
+  top: 24px;
+  bottom: 24px;
+  width: 8px;
+  border-radius: 4px;
+  background: linear-gradient(var(--brand-accent-2), var(--brand-accent));
+}
+
+.timeline-event {
+  position: relative;
+  padding-left: 132px;
+  font-size: 48px;
+}
+
+.timeline-event::before {
+  content: "";
+  position: absolute;
+  left: 28px;
+  top: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--brand-bg);
+  border: 8px solid var(--brand-accent-2);
+}
+
+.sticker {
+  width: 420px;
+  height: 420px;
+  border-radius: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40px;
+  background: var(--brand-accent);
+  color: #111827;
+  font-weight: 700;
+  font-size: 72px;
+  line-height: 1.05;
+  transform: rotate(-6deg);
+  box-shadow: 0 36px 0 rgba(0, 0, 0, 0.28);
+}
+
+.preset-card {
+  width: 100%;
+  padding: 84px 72px;
+  border-radius: 56px;
+  background: rgba(17, 28, 49, 0.94);
+  border: 4px solid rgba(248, 250, 252, 0.16);
+  text-align: left;
+}
+
+.preset-card h1 {
+  font-size: 96px;
+  line-height: 1.08;
+  margin-bottom: 40px;
+}
+
+.preset-card p {
+  font-size: 52px;
+  line-height: 1.3;
+  color: var(--brand-muted);
+}
+
+.preset-image {
+  width: 100%;
+}
+
+.preset-image img {
+  width: 100%;
+  border-radius: 48px;
+  border: 6px solid rgba(248, 250, 252, 0.2);
+}
+
+.preset-image .caption {
+  margin-top: 44px;
+  font-size: 54px;
+  line-height: 1.25;
+}
+
+.preset-clip video {
+  width: 100%;
+  border-radius: 48px;
+  border: 8px solid var(--brand-accent);
+}
