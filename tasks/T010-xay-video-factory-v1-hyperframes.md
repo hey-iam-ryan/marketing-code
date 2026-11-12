@@ -23,8 +23,8 @@ Quyết định 2026-11-10: dựng trên server (không chạy trên máy ngư�
 Phần 1 (PR này, `Refs: #18`, không đóng Issue): lõi `services/video-factory/` (kit + 6 cảnh mẫu, kiểm tra
 tĩnh, timeline/phụ đề SRT, TTS giả + adapter stub VieNeu, renderer HyperFrames, worker giao thức file,
 preset dự phòng, Dockerfile/README) và vai trò `motion` phía Ops (`services/ops/content/motion.py`).
-Chưa gồm: VieNeu-TTS thật (T008), đo HyperFrames/RAM trên server (T028), nối service vào
-`infra/docker-compose.yml` và deploy (PR hạ tầng sau). Trạng thái giữ `inbox` vì tiêu chí nghiệm thu
+Đã nối service vào `infra/docker-compose.yml` sau profile `video` (#115, #117, #119), chưa vào deploy.
+Chưa gồm: VieNeu-TTS thật (T008), đo HyperFrames/RAM trên server (T028). Trạng thái giữ `inbox` vì tiêu chí nghiệm thu
 trên server chưa chạy.
 
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-03-video-factory-news-visuals.md`, `plans/261110-2204-end-to-end-content-video-pipeline/phase-03-video-factory-server.md`.
