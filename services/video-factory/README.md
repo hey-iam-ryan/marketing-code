@@ -97,30 +97,23 @@ image. User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
 `/opt/video-factory/fonts/` (mặc định tìm `BeVietnamPro-Regular.ttf`/
 `BeVietnamPro-Bold.ttf`, fallback `DejaVu Sans`).
 
-## Compose (PR sau sẽ nối vào `infra/docker-compose.yml`)
+## Compose
 
-```yaml
-  video-factory:
-    build:
-      context: ../..
-      dockerfile: services/video-factory/Dockerfile
-    restart: unless-stopped
-    network_mode: none
-    mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
-    cpus: ${VIDEO_FACTORY_CPUS:-1.5}
-    read_only: true
-    tmpfs:
-      - /tmp:size=512m
-      - /home/vf:size=256m          # HOME writable cho Chrome/HyperFrames khi rootfs read-only
-    volumes:
-      - content-data:${PACKAGES_ROOT:-/packages}
-      - ${VIDEO_FACTORY_FONTS_DIR:-./fonts}:/opt/video-factory/fonts:ro
-    security_opt:
-      - no-new-privileges:true
-    # Không ports, không docker socket, không env key.
+Service `video-factory` nằm trong `infra/docker-compose.yml` với `profiles: ["video"]`: lệnh
+`docker compose up -d --build` của `scripts/deploy.sh` **không** build hay khởi động nó. Chạy thử trên
+server (từ `infra/`):
+
+```sh
+docker compose --profile video build video-factory
+docker compose --profile video run --rm video-factory python3 -u worker.py --once --tts fake
 ```
 
-`mem_limit` chốt theo số đo G1/T028; đây là giá trị tạm.
+Cấu hình: `network_mode: none`, rootfs chỉ đọc, `/tmp` và `HOME` là tmpfs, không cổng, không Docker
+socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn). Giới hạn khởi
+đầu qua biến môi trường: `VIDEO_FACTORY_MEM_LIMIT` (8g), `VIDEO_FACTORY_CPUS` (8),
+`VIDEO_FACTORY_SHM_SIZE` (2g, Chrome cần hơn 64 MB mặc định). Chốt lại theo số đo T028.
+Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
+Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong image.
 
 `read_only: true` yêu cầu tmpfs cho `HOME` và `/tmp`: Chrome ghi profile/cache tạm vào
 `HOME`, còn Chrome/HyperFrames binary đã bake trong image tại
@@ -145,5 +138,5 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 
 - VieNeu-TTS thật chưa tích hợp (T008); `VieNeuTTS` cố ý báo lỗi.
 - Chưa đo HyperFrames/RAM/thời gian trên server (T028); `mem_limit` tạm.
-- Chưa nối service vào compose/CI deploy; PR sau.
+- Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
