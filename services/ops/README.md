@@ -302,8 +302,9 @@ Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng b�
 
 - Bible vẫn là **bản nháp 0.1** (T027 chưa chốt); mọi điểm số hiện tại chỉ so sánh được
   giữa các lượt dùng cùng phiên bản.
-- **Cần chạy thật trên server** với provider đã chọn và hai model khác hãng, rồi ghi
-  điểm/số request thật vào Issue #86.
+- Đã chạy thật trên server ngày 2026-11-12 với OpenCode Go (`deepseek-v4.1-flash` viết,
+  `glm-5.3-flash` chấm): Brand Guard 4/5, 2 request. Model reasoning `:free` của OpenRouter
+  (Ernie 5.5) dùng hết `max_tokens` cho reasoning dù gửi `effort: low`; chi tiết ở Issue #86.
 - v1 không crawl web và không tự kiểm chứng nguồn ngoài dữ liệu trong thẻ; Giám đốc vẫn
   phải kiểm nguồn khi duyệt kịch bản. Chất lượng model `:free` thay đổi theo thời điểm.
 

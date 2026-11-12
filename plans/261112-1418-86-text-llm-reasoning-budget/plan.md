@@ -1,7 +1,7 @@
 ---
 title: "Dây chuyền chữ dùng được model reasoning :free (giới hạn reasoning, ngân sách token, lỗi rõ)"
 description: "Sửa lỗi content=null khi model reasoning dùng hết max_tokens, để chạy thật T032 (#86)"
-status: in-progress
+status: completed
 priority: P1
 effort: "~2 giờ"
 branch: fix/86-text-llm-reasoning-budget
