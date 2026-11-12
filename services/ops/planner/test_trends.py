@@ -105,6 +105,8 @@ class TrendDetectionTest(unittest.TestCase):
             "Xem https://evil.example\\@en.wikipedia.org",
             "Xem https://evil%2Eexample/x",
             "Xem javascript:alert(1)",
+            "Xem ftp://en.wikipedia.org/wiki/A",
+            "Xem httpx://en.wikipedia.org/wiki/A",
         )
         for summary in cases:
             with self.subTest(summary=summary):

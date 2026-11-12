@@ -179,7 +179,8 @@ _BARE_TLDS = (
 
 _URL_LIKE_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9@_.-])(?:"
-    r"(?:https?|ftp|file|javascript|data|mailto|ws|wss):[^\s<>()\[\]\"']*"
+    r"[a-z][a-z0-9+.-]*://[^\s<>()\[\]\"']*"
+    r"|(?:javascript|data|mailto|file|ftp|ws|wss):[^\s<>()\[\]\"']*"
     r"|//[^\s<>()\[\]\"']+"
     r"|www\.[^\s<>()\[\]\"']+"
     r"|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:"
@@ -347,6 +348,12 @@ def normalise_url(value: object, *, require_scheme: bool = False) -> str:
     prefix = _SCHEME_PREFIX_RE.match(raw)
     if prefix is not None and prefix.group(1).casefold() not in {"http", "https"}:
         return ""
+    scheme_with_slashes = re.match(r"(?i)^([a-z][a-z0-9+.-]*)://", raw)
+    if scheme_with_slashes is not None and scheme_with_slashes.group(1).casefold() not in {
+        "http",
+        "https",
+    }:
+        return ""
     if require_scheme and not _HTTP_SCHEME_RE.match(raw):
         return ""
 
@@ -388,6 +395,12 @@ def url_problem(
         return "URL chứa dấu gạch chéo ngược"
     prefix = _SCHEME_PREFIX_RE.match(raw)
     if prefix is not None and prefix.group(1).casefold() not in {"http", "https"}:
+        return "URL dùng scheme không được phép"
+    scheme_with_slashes = re.match(r"(?i)^([a-z][a-z0-9+.-]*)://", raw)
+    if scheme_with_slashes is not None and scheme_with_slashes.group(1).casefold() not in {
+        "http",
+        "https",
+    }:
         return "URL dùng scheme không được phép"
     safe = normalise_url(raw, require_scheme=require_scheme)
     if not safe:
