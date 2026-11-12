@@ -168,8 +168,9 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     signal.signal(signal.SIGTERM, stop.request_stop)
     signal.signal(signal.SIGINT, stop.request_stop)
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
-    ensure_shared_store()
-    reports = build_reports(dict(os.environ) if env is None else env)
+    settings_env = dict(os.environ) if env is None else env
+    ensure_shared_store(environ=settings_env)
+    reports = build_reports(settings_env)
     logging.info('Ops bắt đầu; chưa cấu hình nền tảng')
     try:
         run_loop((), stop, heartbeat, report_tick=None if reports is None else reports.tick)

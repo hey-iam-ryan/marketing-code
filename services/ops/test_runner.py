@@ -218,14 +218,20 @@ class BuildReportsTest(unittest.TestCase):
 
 
 class SharedStoreStartupTest(unittest.TestCase):
-    def test_main_repairs_shared_store_once_before_starting_loop(self):
-        with mock.patch.object(runner_module, 'ensure_shared_store') as ensure, \
+    def test_main_repairs_shared_store_before_starting_loop(self):
+        calls = []
+        env = {'PACKAGES_ROOT': '/packages'}
+        with mock.patch.object(
+                runner_module, 'ensure_shared_store',
+                side_effect=lambda **kwargs: calls.append('ensure')) as ensure, \
                 mock.patch.object(runner_module, 'build_reports', return_value=None), \
-                mock.patch.object(runner_module, 'run_loop') as loop:
-            runner_module.main(Path('heartbeat'), env={})
+                mock.patch.object(
+                    runner_module, 'run_loop',
+                    side_effect=lambda *args, **kwargs: calls.append('loop')):
+            runner_module.main(Path('heartbeat'), env=env)
 
-        ensure.assert_called_once_with()
-        self.assertEqual(loop.call_count, 1)
+        ensure.assert_called_once_with(environ=env)
+        self.assertEqual(calls, ['ensure', 'loop'])
 
 
 if __name__ == '__main__':

@@ -1153,12 +1153,14 @@ Docker socket. Vòng lặp cập nhật `/tmp/ops-heartbeat` mỗi 10 giây; Doc
 unhealthy khi heartbeat từ 45 giây trở lên. Deploy chỉ thành công khi Hermes và Ops
 đều chạy và Ops healthy. Volume `ops-data` được dành cho dữ liệu bền vững về sau.
 
-Volume `content-data` dùng chung với Video Factory. Image tạo nhóm `content` (GID 10010)
-và `/packages` mode 2775 (setgid); lúc khởi động `package.ensure_shared_store()` đặt
-umask 002, rồi trên kho gói và các thư mục gói cấp 1 do Ops sở hữu: chgrp sang nhóm chung
-(GID lấy từ `PACKAGES_GID`, mặc định 10010) và bật g+w + setgid, để Video Factory ghi được
-vào gói và Ops dọn được file của nó. Lỗi quyền chỉ ghi một dòng log và không chặn khởi
-động; trên CI/macOS không có nhóm này thì bỏ qua bước chgrp.
+Volume `content-data` dùng chung với Video Factory. Image tạo nhóm `content` (GID 10010,
+cố định trong Dockerfile) và `/packages` mode 2775 (setgid); lúc khởi động
+`package.ensure_shared_store()` đặt umask 002, rồi trên kho gói và các thư mục gói cấp 1
+do Ops sở hữu: chgrp sang nhóm chung và bật group rwx + setgid, để Video Factory ghi được
+vào gói và Ops dọn được file của nó. Video Factory cũng sửa phần do `vf` sở hữu khi worker
+khởi động. Lỗi từng mục được ghi log và bỏ qua, không chặn khởi động; trên CI/macOS không
+có nhóm này thì bỏ qua bước chgrp. Nếu `PACKAGES_ROOT` trỏ vào thư mục không thuộc và
+không ghi được bởi user Ops, service ghi một dòng cảnh báo.
 
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
 cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy

@@ -41,13 +41,14 @@ RETAINED_ON_RETENTION = (MANIFEST_NAME, REPORT_NAME)
 
 PACKAGES_ROOT_ENV = "PACKAGES_ROOT"
 RETENTION_DAYS_ENV = "PACKAGE_RETENTION_DAYS"
-PACKAGES_GID_ENV = "PACKAGES_GID"
 DEFAULT_PACKAGES_ROOT = Path("/packages")
 DEFAULT_RETENTION_DAYS = 14
-DEFAULT_PACKAGES_GID = 10010
+# GID cố định của nhóm dùng chung với Video Factory (Dockerfile hai image hardcode 10010).
+SHARED_GID = 10010
 SHARED_UMASK = 0o002
 SHARED_DIR_MODE = 0o2775
 SHARED_FILE_MODE = 0o664
+SHARED_DIR_BITS = stat.S_IRGRP | stat.S_IWGRP | stat.S_IXGRP | stat.S_ISGID
 SECONDS_PER_DAY = 86400.0
 
 # channel không có allow-list: thêm kênh mới chỉ cần dùng đúng dạng id, không sửa code.
@@ -104,49 +105,62 @@ def retention_days_from_env(environ: Mapping[str, str] | None = None) -> int:
 
 
 def shared_gid_from_env(environ: Mapping[str, str] | None = None) -> int | None:
-    """GID nhóm dùng chung (``PACKAGES_GID``, mặc định 10010); ``None`` nếu không có nhóm.
+    """GID của nhóm dùng chung (cố định ``SHARED_GID``); ``None`` nếu host không có nhóm.
 
-    Trên CI/macOS nhóm này thường không tồn tại: trả ``None`` để nơi gọi bỏ qua ``chgrp``
-    thay vì làm hỏng khởi động.
+    ``environ`` được giữ cho chỗ gọi/test truyền môi trường; GID không còn đọc từ biến
+    môi trường (Dockerfile hai image và compose cố định 10010). Trên CI/macOS nhóm này
+    thường không tồn tại: trả ``None`` để nơi gọi bỏ qua ``chgrp`` thay vì làm hỏng
+    khởi động.
     """
-    source = os.environ if environ is None else environ
-    raw = source.get(PACKAGES_GID_ENV)
-    text = "" if raw is None else str(raw).strip()
+    del environ
     try:
-        gid = int(text) if text else DEFAULT_PACKAGES_GID
-    except ValueError:
+        if not 0 <= SHARED_GID <= 2**31 - 1:
+            return None
+        grp.getgrgid(SHARED_GID)
+    except (KeyError, OverflowError, ValueError, OSError):
         return None
-    try:
-        grp.getgrgid(gid)
-    except KeyError:
-        return None
-    return gid
+    return SHARED_GID
 
 
 def _share_directory(path: str | os.PathLike[str], st: os.stat_result, gid: int | None) -> None:
-    """Chỉ sửa mục do user hiện tại sở hữu: chgrp (nếu có nhóm) và bật g+w + setgid."""
-    if st.st_uid != os.geteuid():
-        return
-    if gid is not None and st.st_gid != gid:
-        os.chown(path, -1, gid, follow_symlinks=False)
-    mode = stat.S_IMODE(st.st_mode)
-    wanted = mode | stat.S_IWGRP | stat.S_ISGID
-    if wanted != mode:
-        os.chmod(path, wanted)
+    """Chỉ sửa mục do user hiện tại sở hữu: chgrp (nếu có nhóm) và bật group rwx + setgid.
 
-
-def ensure_shared_store(root: str | os.PathLike[str] | None = None) -> None:
-    """Chuẩn bị kho gói để Ops và Video Factory cùng đọc/ghi (volume đã tồn tại).
-
-    Đặt ``umask 002`` cho tiến trình, rồi trên kho gói và các thư mục gói cấp 1 do user
-    hiện tại sở hữu: chgrp sang ``PACKAGES_GID`` (mặc định 10010, bỏ qua nếu nhóm không
-    tồn tại) và bật g+w + setgid để thư mục con/file mới thừa hưởng group. Không đi theo
-    symlink, không đệ quy ra ngoài ``root``; lỗi quyền chỉ ghi một dòng log và bỏ qua để
-    không chặn khởi động Ops.
+    Kiểm tra lại ``lstat`` ngay trước khi đổi quyền: mục đã bị thay (khác ``st_dev``/
+    ``st_ino``) hoặc thành symlink thì bỏ qua. Lỗi trên ``chown`` không chặn ``chmod``.
     """
+    try:
+        current = os.lstat(path)
+    except OSError as exc:
+        logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', path, exc)
+        return
+    if stat.S_ISLNK(current.st_mode) or (
+        (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)
+    ):
+        return
+    if current.st_uid != os.geteuid():
+        return
+    if gid is not None and current.st_gid != gid:
+        try:
+            os.chown(path, -1, gid, follow_symlinks=False)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được nhóm %s (%s)', path, exc)
+    mode = stat.S_IMODE(current.st_mode)
+    wanted = mode | SHARED_DIR_BITS
+    if wanted != mode:
+        try:
+            os.chmod(path, wanted)
+        except OSError as exc:
+            logging.warning('Kho gói dùng chung: không đổi được quyền %s (%s)', path, exc)
+
+
+def _ensure_shared_store(
+    root: str | os.PathLike[str] | None, environ: Mapping[str, str] | None
+) -> None:
     os.umask(SHARED_UMASK)
-    base = packages_root(root)
-    gid = shared_gid_from_env()
+    source = os.environ if environ is None else environ
+    configured = root if root is not None else source.get(PACKAGES_ROOT_ENV)
+    base = Path(configured) if configured else DEFAULT_PACKAGES_ROOT
+    gid = shared_gid_from_env(source)
     try:
         root_stat = os.lstat(base)
     except FileNotFoundError:
@@ -154,17 +168,41 @@ def ensure_shared_store(root: str | os.PathLike[str] | None = None) -> None:
     except OSError as exc:
         logging.warning('Kho gói dùng chung: bỏ qua sửa quyền %s (%s)', base, exc)
         return
-    try:
-        if not stat.S_ISDIR(root_stat.st_mode):
-            return
-        _share_directory(base, root_stat, gid)
-        with os.scandir(base) as entries:
-            for entry in entries:
+    if not stat.S_ISDIR(root_stat.st_mode):
+        return
+    if root_stat.st_uid != os.geteuid() and not os.access(base, os.W_OK):
+        logging.warning(
+            'Kho gói %s không thuộc user hiện tại và không ghi được; kiểm tra PACKAGES_ROOT',
+            base,
+        )
+    _share_directory(base, root_stat, gid)
+    with os.scandir(base) as entries:
+        for entry in entries:
+            try:
                 entry_stat = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(entry_stat.st_mode):
-                    _share_directory(entry.path, entry_stat, gid)
-    except OSError as exc:
-        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền %s (%s)', base, exc)
+            except OSError as exc:
+                logging.warning('Kho gói dùng chung: bỏ qua %s (%s)', entry.path, exc)
+                continue
+            if stat.S_ISDIR(entry_stat.st_mode):
+                _share_directory(entry.path, entry_stat, gid)
+
+
+def ensure_shared_store(
+    root: str | os.PathLike[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> None:
+    """Chuẩn bị kho gói để Ops và Video Factory cùng đọc/ghi (volume đã tồn tại).
+
+    Đặt ``umask 002`` cho tiến trình, rồi trên kho gói và các thư mục gói cấp 1 do user
+    hiện tại sở hữu: chgrp sang nhóm chung ``SHARED_GID`` (bỏ qua nếu nhóm không tồn
+    tại) và bật group rwx + setgid để mục mới thừa hưởng group. Không đi theo symlink,
+    không đệ quy ra ngoài ``root``; lỗi trên từng mục được ghi log và bỏ qua. Hàm này
+    không bao giờ ném ngoại lệ để không chặn khởi động Ops.
+    """
+    try:
+        _ensure_shared_store(root, environ)
+    except Exception as exc:  # noqa: BLE001 - không được chặn khởi động Ops
+        logging.warning('Kho gói dùng chung: bỏ qua sửa quyền (%s)', exc)
 
 
 def validate_content_id(content_id: str) -> str:
@@ -418,7 +456,11 @@ def write_manifest(
         )
 
     directory = _package_dir(root, content_id)
+    if directory.is_symlink():
+        raise ManifestError(f"thư mục gói là symlink, từ chối ghi manifest: {directory}")
     directory.mkdir(parents=True, exist_ok=True)
+    if directory.is_symlink():
+        raise ManifestError(f"thư mục gói là symlink, từ chối ghi manifest: {directory}")
     try:
         # Thư mục gói dùng chung với Video Factory: group ghi + setgid cho mục mới.
         directory.chmod(SHARED_DIR_MODE)

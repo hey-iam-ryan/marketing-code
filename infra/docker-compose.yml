@@ -97,9 +97,10 @@ services:
     restart: "no"
     network_mode: none
     mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
-    cpus: ${VIDEO_FACTORY_CPUS:-2}
-    # Chrome headless cần /dev/shm lớn hơn mặc định 64 MB của Docker.
-    shm_size: ${VIDEO_FACTORY_SHM_SIZE:-2g}
+    cpus: ${VIDEO_FACTORY_CPUS:-1.5}
+    # Chrome headless cần /dev/shm lớn hơn mặc định 64 MB của Docker; shm_size và tmpfs
+    # đều tính vào mem_limit, phải xác minh lại ở T028.
+    shm_size: ${VIDEO_FACTORY_SHM_SIZE:-1g}
     read_only: true
     tmpfs:
       - /tmp:size=1g
