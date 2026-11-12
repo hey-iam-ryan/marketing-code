@@ -167,6 +167,7 @@ class ChatClient:
         max_requests: int = DEFAULT_MAX_REQUESTS,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         role: str = "llm",
+        reasoning_effort: str | None = "low",
     ) -> None:
         if not callable(transport):
             raise ValueError("transport phải là hàm gọi được")
@@ -185,6 +186,11 @@ class ChatClient:
             raise ValueError("api_url không được rỗng")
         if timeout <= 0:
             raise ValueError("timeout phải > 0")
+        if reasoning_effort is not None and (
+            not isinstance(reasoning_effort, str)
+            or reasoning_effort not in ("low", "medium", "high")
+        ):
+            raise ModelConfigError("reasoning_effort phải là low, medium, high hoặc None")
 
         self._api_key = api_key.strip()
         self._model = model
@@ -192,6 +198,7 @@ class ChatClient:
         self._timeout = float(timeout)
         self._transport = transport
         self._role = role
+        self._reasoning_effort = reasoning_effort
         self._requests = 0
 
     def __repr__(self) -> str:
@@ -252,15 +259,15 @@ class ChatClient:
                 "dừng để giữ ngân sách 0 USD"
             )
         self._requests += 1
-        body = json.dumps(
-            {
-                "model": self._model,
-                "messages": [dict(message) for message in messages],
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
+        payload = {
+            "model": self._model,
+            "messages": [dict(message) for message in messages],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if self._reasoning_effort is not None:
+            payload["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -306,9 +313,25 @@ class ChatClient:
                 )
             raise ModelError("OpenRouter báo lỗi cho request")
         try:
-            content = envelope["choices"][0]["message"]["content"]
+            choice = envelope["choices"][0]
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise ModelError("phản hồi OpenRouter thiếu choices[0].message.content") from None
+        if (
+            (not isinstance(content, str) or not content.strip())
+            and choice.get("finish_reason") == "length"
+        ):
+            usage = envelope.get("usage")
+            details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+            reasoning_tokens = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            count = (
+                f" (reasoning_tokens: {reasoning_tokens})"
+                if type(reasoning_tokens) is int and reasoning_tokens >= 0
+                else ""
+            )
+            raise ModelError(
+                f"model dùng hết max_tokens{count}; hãy tăng ngân sách hoặc đổi model"
+            )
         if not isinstance(content, str):
             raise ModelError("nội dung model không phải chuỗi")
         return content

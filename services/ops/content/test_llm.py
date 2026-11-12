@@ -122,6 +122,61 @@ class KeyTest(unittest.TestCase):
         self.assertTrue(body["model"].endswith(":free"))
 
 
+class ReasoningTest(unittest.TestCase):
+    def test_reasoning_effort_is_sent_or_omitted(self):
+        for effort in ("low", "medium", "high", None):
+            with self.subTest(effort=effort):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                kwargs = {} if effort == "low" else {"reasoning_effort": effort}
+                client = ChatClient(transport, api_key=API_KEY, model=WRITER, **kwargs)
+                self.assertEqual(client.complete("system", "user"), "ok")
+                body = json.loads(transport.calls[0]["body"])
+                if effort is None:
+                    self.assertNotIn("reasoning", body)
+                else:
+                    self.assertEqual(body["reasoning"], {"effort": effort, "exclude": True})
+
+    def test_invalid_effort_is_rejected(self):
+        for effort in ("none", "LOW", "", 1, []):
+            with self.subTest(effort=effort), self.assertRaises(ModelConfigError):
+                ChatClient(FakeTransport(), api_key=API_KEY, model=WRITER, reasoning_effort=effort)
+
+    def test_empty_length_response_reports_budget_without_reasoning_content(self):
+        for content in (None, "", "  "):
+            for details in (
+                {"reasoning_tokens": 4001}, {}, {"reasoning_tokens": "private reasoning"}
+            ):
+                with self.subTest(content=content, details=details):
+                    payload = {
+                        "choices": [{
+                            "message": {"content": content, "reasoning": "private reasoning"},
+                            "finish_reason": "length",
+                        }],
+                        "usage": {"completion_tokens_details": details},
+                    }
+                    transport = FakeTransport().add(API_URL, 200, payload)
+                    with self.assertRaises(ModelError) as ctx:
+                        make_client(transport).complete("system", "user")
+                    message = str(ctx.exception)
+                    self.assertIn("max_tokens", message)
+                    self.assertNotIn("private reasoning", message)
+                    if details.get("reasoning_tokens") == 4001:
+                        self.assertIn("4001", message)
+                    else:
+                        self.assertNotIn("reasoning_tokens", message)
+
+    def test_null_without_length_keeps_original_error(self):
+        payload = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        with self.assertRaisesRegex(ModelError, "nội dung model không phải chuỗi"):
+            make_client(transport).complete("system", "user")
+
+    def test_nonempty_length_response_is_returned(self):
+        payload = {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        self.assertEqual(make_client(transport).complete("system", "user"), "partial")
+
+
 class RoleConfigTest(unittest.TestCase):
     def test_role_env_names(self):
         self.assertEqual(ROLE_MODEL_ENVS["writer-vn"], "MODEL_WRITER_VN")

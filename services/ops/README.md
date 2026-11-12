@@ -229,8 +229,8 @@ công trên máy Giám đốc**, không nằm trong vòng lặp `runner.py` và 
 ```sh
 cd services/ops
 export OPENROUTER_API_KEY=...          # đọc từ ops.env ngoài repo, quyền 600
-export MODEL_WRITER_VN='meta-llama/llama-3.3-70b-instruct:free'
-export MODEL_REVIEWER='qwen/qwen-2.5-72b-instruct:free'   # phải khác hãng writer
+export MODEL_WRITER_VN='baidu/ernie-5.5-flash-preview:free'
+export MODEL_REVIEWER='nvidia/nemotron-3.5-super-vl:free'   # phải khác hãng writer
 python3 -m content.run_text \
   --card ../../templates/brief.example.yaml \
   --out /packages
@@ -239,6 +239,8 @@ python3 -m content.run_text \
 - **Model id** là slug OpenRouter dạng `<hãng>/<model>:free` (phần trước dấu `/` là hãng).
   Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
+- Request mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
+  mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model.
 - **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản nháp 0.1 của T027,
   chưa chốt). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
   để so sánh các lượt chạy sau khi T027 hoàn tất.

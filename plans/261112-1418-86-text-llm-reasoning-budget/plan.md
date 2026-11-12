@@ -59,11 +59,11 @@ Khi model vẫn cạn token, lỗi báo rõ nguyên nhân thay vì "không phả
 
 ## Tiêu chí nghiệm thu
 
-- [ ] Body request có `reasoning` mặc định `{"effort":"low","exclude":true}`; tắt được.
-- [ ] `content` null với `finish_reason: "length"` cho `ModelError` có chữ "max_tokens".
-- [ ] Ngân sách writer 8000, reviewer 4000.
-- [ ] Toàn bộ test `services/ops` đạt; test cũ không bị nới.
-- [ ] `python3 scripts/check_repo.py` và `git diff --check` sạch.
+- [x] Body request có `reasoning` mặc định `{"effort":"low","exclude":true}`; tắt được.
+- [x] `content` null với `finish_reason: "length"` cho `ModelError` có chữ "max_tokens".
+- [x] Ngân sách writer 8000, reviewer 4000.
+- [x] Toàn bộ test `services/ops` đạt; test cũ không bị nới.
+- [x] `python3 scripts/check_repo.py` và `git diff --check` sạch.
 
 ## Kiểm tra
 
