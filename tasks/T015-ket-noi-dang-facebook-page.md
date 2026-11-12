@@ -20,6 +20,6 @@ AI không có quyền đăng: chỉ Publisher (code) đăng, và chỉ sau khi G
 
 Client Facebook Page và test đã merge (PR #66); script đăng thử `scripts/ops-publish-trial.py` đã merge (PR #68). Còn bước đăng thử thật: token ngoài repo quyền 600 và hash duyệt của Giám đốc.
 
-Tạm hoãn 10/11 theo quyết định của Giám đốc: chưa có `FB_PAGE_ID`/`FB_PAGE_TOKEN`. Code, test và script trial đã sẵn; bật lại khi có token. T019 vẫn chờ task này cho tới khi Facebook được đưa lại vào phạm vi dry-run hoặc loại khỏi phạm vi.
+Tạm hoãn 10/11 theo quyết định của Giám đốc: chưa có `FB_PAGE_ID`/`FB_PAGE_TOKEN`. Code, test và script trial đã sẵn; bật lại khi có token. T019 không chờ task này: Facebook nằm ngoài phạm vi dry-run hiện tại. Nếu đưa Facebook lại vào dry-run, thêm T015 vào `wait` của T019.
 
 Nguồn: `docs/design-phong-marketing-ai.md` mục 9 (Phase 3).

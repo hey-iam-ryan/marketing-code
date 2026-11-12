@@ -17,4 +17,6 @@ wait: [T026]
 ## Ghi chú
 Người làm: Giám đốc. Nháp đề xuất có trong plan.
 
+Không còn phụ thuộc vòng: T029 đã xong (bộ kiểm tra có sẵn), nên 3 kịch bản thử chạy bằng `scene_script.py check` và Brand Guard của T029 ngay khi Bible chốt.
+
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-00-decisions-and-bible.md`.
