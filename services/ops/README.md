@@ -236,11 +236,24 @@ python3 -m content.run_text \
   --out /packages
 ```
 
-- **Model id** là slug OpenRouter dạng `<hãng>/<model>:free` (phần trước dấu `/` là hãng).
+- Mặc định `TEXT_LLM_PROVIDER=openrouter`: **model id** là slug OpenRouter dạng
+  `<hãng>/<model>:free` (phần trước dấu `/` là hãng).
   Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
-- Request mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
+- Request OpenRouter mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
   mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model.
+- Có thể chọn OpenCode Go cho riêng dây chuyền chữ, dùng key từ file `ops.env` ngoài repo
+  quyền 600. Tắt **Extra Usage** trong tài khoản OpenCode để tránh phát sinh phí ngoài gói:
+
+  ```sh
+  export TEXT_LLM_PROVIDER=opencode-go
+  export OPENCODE_API_KEY=...          # đọc từ ops.env ngoài repo, quyền 600
+  export MODEL_WRITER_VN=deepseek-v4.1-flash
+  export MODEL_REVIEWER=glm-5.3-flash
+  ```
+
+  OpenCode Go chỉ nhận model trong allowlist của client, không gửi tham số `reasoning`;
+  writer và reviewer vẫn phải khác hãng (chuỗi chữ cái đầu của model).
 - **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản nháp 0.1 của T027,
   chưa chốt). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
   để so sánh các lượt chạy sau khi T027 hoàn tất.
@@ -249,9 +262,9 @@ python3 -m content.run_text \
   hạng 1). `--content-id`/`--frame` ghi đè; `--history` bật kiểm lặp khung/hook. v1
   **không crawl web**: research chỉ là các claim trong thẻ.
 - **Request cap:** `TEXT_LLM_MAX_REQUESTS` (1–10, mặc định 4 cho mỗi vai trò) chặn số
-  request của lượt chạy. HTTP 402/429, lỗi quota của OpenRouter hoặc chạm trần đều thành
+  request của lượt chạy. HTTP 402/429, lỗi quota của nhà cung cấp hoặc chạm trần đều thành
   `QuotaExhausted`: job dừng, in số request đã dùng, **không ghi gói** và không gọi tầng
-  trả phí (mã thoát `3`).
+  dự phòng (mã thoát `3`).
 - **Writer:** prompt bọc Channel Bible, brief và research trong khối dữ liệu đã escape
   `<`/`>`; có chỉ dẫn rõ dữ liệu không phải chỉ dẫn. Lỗi `scene_script` được gửi lại writer
   tối đa 2 lần (3 lần viết); vẫn sai thì dừng, không ghi gói (mã thoát `4`).
@@ -270,7 +283,7 @@ python3 -m content.run_text \
 | `0` | Gói draft đã ghi, Brand Guard đạt ngưỡng |
 | `1` | Lỗi model/đọc-ghi khác |
 | `2` | Lỗi cấu hình model, brief, Bible, tooling hoặc gói |
-| `3` | Hết hạn mức free / chạm trần request |
+| `3` | Hết hạn mức nhà cung cấp / chạm trần request |
 | `4` | Kịch bản vẫn sai sau 3 lần viết |
 | `5` | Gói draft đã ghi nhưng cần Giám đốc duyệt (điểm dưới ngưỡng) |
 
@@ -289,8 +302,8 @@ Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng b�
 
 - Bible vẫn là **bản nháp 0.1** (T027 chưa chốt); mọi điểm số hiện tại chỉ so sánh được
   giữa các lượt dùng cùng phiên bản.
-- **Chưa chạy thật với OpenRouter trên server** trong repo này; cần key và hai model
-  `:free` khác hãng, rồi ghi điểm/số request thật vào Issue #86.
+- **Cần chạy thật trên server** với provider đã chọn và hai model khác hãng, rồi ghi
+  điểm/số request thật vào Issue #86.
 - v1 không crawl web và không tự kiểm chứng nguồn ngoài dữ liệu trong thẻ; Giám đốc vẫn
   phải kiểm nguồn khi duyệt kịch bản. Chất lượng model `:free` thay đổi theo thời điểm.
 

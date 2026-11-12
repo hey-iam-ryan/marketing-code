@@ -115,7 +115,7 @@ Chủ dự án chọn dùng gói OpenCode Go (phí cố định, đã trả) đ�
 
 ### Tiêu chí nghiệm thu phần 2
 
-- [ ] Không đặt `TEXT_LLM_PROVIDER` thì hành vi và mọi test cũ giữ nguyên.
-- [ ] `opencode-go` gọi đúng URL, key từ `OPENCODE_API_KEY`, body không có `reasoning`.
-- [ ] Allowlist, vendor khác hãng và provider lạ được kiểm tra bằng test.
-- [ ] Toàn bộ test `services/ops` đạt; `check_repo.py`, `git diff --check` sạch.
+- [x] Không đặt `TEXT_LLM_PROVIDER` thì hành vi và mọi test cũ giữ nguyên.
+- [x] `opencode-go` gọi đúng URL, key từ `OPENCODE_API_KEY`, body không có `reasoning`.
+- [x] Allowlist, vendor khác hãng và provider lạ được kiểm tra bằng test.
+- [x] Toàn bộ test `services/ops` đạt; `check_repo.py`, `git diff --check` sạch.
