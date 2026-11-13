@@ -224,9 +224,9 @@ class FakeApprovals:
         del summary, now
         return self._post("script", content_id, script_hash)
 
-    def post_package(self, content_id, now):
+    def post_package(self, content_id, package_hash, now):
         del now
-        return self._post("package", content_id, self._default_hash("package"))
+        return self._post("package", content_id, package_hash)
 
     def _status(self, kind, short_id, expected_hash):
         request = self.requests.get(short_id)
@@ -1220,6 +1220,73 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.tick(dispatcher, 300)
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
         self.assertEqual(self.render.start_calls, 1)
+
+    def _reach_package_review(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.press(self.latest("script"), update_id=1)
+        self.tick(dispatcher, 120)
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+        return dispatcher
+
+    def test_package_change_while_pending_expires_and_reposts(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.assertEqual(
+            first.pinned_hash, self.store.get(CONTENT_ID).package_hash
+        )
+
+        write_package(self.packages, text="Bản gói đổi trong lúc chờ duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(new_hash, self.store.get(CONTENT_ID).package_hash)
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "expired"
+        )
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, new_hash)
+        self.assertTrue(
+            any("Gói đã đổi sau khi gửi duyệt" in c for c in self.updater.comments())
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        self.press(first, update_id=2)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.tick(dispatcher, 360)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+        self.press(second, update_id=3)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].approved_hash, new_hash)
+        self.tick(dispatcher, 420)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_expired_package_request_posts_a_new_one(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.service.expire(first.short_id)
+
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, job.package_hash)
+        self.assertEqual(self.queue.list_jobs(), [])
 
     def test_two_owner_approvals_only_path_to_queued(self):
         dispatcher = self.dispatcher()

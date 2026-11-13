@@ -6,6 +6,8 @@ Máy trạng thái bền trên SQLite, mỗi bước **idempotent**:
 new → text_done → script_review ──✅──> rendering → rendered → packaged
   → package_review ──✅──> queued
   ❌ ở script_review/package_review → rejected (ghi lý do lên thẻ)
+  kịch bản đổi sau ✅ → text_done (gửi yêu cầu duyệt mới)
+  gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
 ```
 
 AI không nằm trong đường đăng: Dispatcher **không** gọi ``OpsQueue.approve`` hay
@@ -104,7 +106,7 @@ ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
     RENDERING: frozenset({RENDERED, TEXT_DONE, REJECTED}),
     RENDERED: frozenset({PACKAGED, REJECTED}),
     PACKAGED: frozenset({PACKAGE_REVIEW, REJECTED}),
-    PACKAGE_REVIEW: frozenset({QUEUED, REJECTED}),
+    PACKAGE_REVIEW: frozenset({QUEUED, PACKAGED, REJECTED}),
     QUEUED: frozenset(),
     REJECTED: frozenset(),
 }
@@ -247,14 +249,22 @@ class ApprovalChannel(Protocol):
         digest này để ✅ sau đó chỉ dựng bản đã duyệt.
         """
 
-    def post_package(self, content_id: str, now: float) -> str:
-        """Gửi (hoặc trả lại) yêu cầu duyệt gói; trả mã ngắn."""
+    def post_package(self, content_id: str, package_hash: str, now: float) -> str:
+        """Gửi (hoặc trả lại) yêu cầu duyệt gói; trả mã ngắn.
+
+        Chỉ tái dùng yêu cầu đã gửi khi nó còn ``pending`` và ghim đúng
+        ``package_hash`` hiện tại; gói đổi hoặc yêu cầu cũ đã hết hiệu lực thì gửi
+        yêu cầu mới.
+        """
 
     def script_status(self, short_id: str, expected_hash: str) -> str | None:
         """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
 
     def package_status(self, short_id: str, expected_hash: str) -> str | None:
         """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
+
+    def expire(self, short_id: str) -> None:
+        """Đánh dấu yêu cầu đang chờ là hết hiệu lực; không có thì bỏ qua."""
 
 
 def _enabled(value: object) -> bool:
@@ -860,6 +870,8 @@ class Dispatcher:
                     job.package_request,
                     job.package_hash,
                 )
+                if self._package_review_invalidated(job, status, now, events):
+                    continue
                 if status == "approved":
                     if self._store.update(
                         job.content_id,
@@ -875,6 +887,82 @@ class Dispatcher:
                         now,
                         events,
                     )
+
+    def _package_review_invalidated(
+        self,
+        job: DispatcherJob,
+        status: str | None,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Phát hiện yêu cầu duyệt gói không còn dùng được; đưa job về ``packaged``.
+
+        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``) hoặc yêu cầu đã
+        hết hiệu lực thì hủy yêu cầu cũ, ghi hash mới và để bước sau gửi yêu cầu mới.
+        """
+        if status == "expired":
+            return self._reset_package_request(job, now, events)
+        if status != "pending":
+            return False
+        current = self._current_package_hash(job.content_id)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra gói",
+                StepError("không tính được hash gói hiện tại"),
+                now,
+            )
+            return True
+        if current == job.package_hash:
+            return False
+        return self._reset_package_request(job, now, events, current)
+
+    def _reset_package_request(
+        self,
+        job: DispatcherJob,
+        now: float,
+        events: list[str],
+        current: str | None = None,
+    ) -> bool:
+        if current is None:
+            current = self._current_package_hash(job.content_id)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra gói",
+                StepError("không tính được hash gói hiện tại"),
+                now,
+            )
+            return True
+        try:
+            self._approvals.expire(job.package_request)
+        except Exception as exc:
+            self._hold(job, "hết hiệu lực yêu cầu duyệt gói", exc, now)
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=PACKAGE_REVIEW,
+            new_state=PACKAGED,
+            now=now,
+            package_hash=current,
+            package_request=None,
+        ):
+            return True
+        self._store.clear_error(job.content_id, now)
+        events.append(f"{job.content_id}: gói đổi sau khi gửi duyệt; duyệt lại")
+        self._comment_card(
+            job,
+            "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
+            PACKAGED,
+        )
+        return True
+
+    def _current_package_hash(self, content_id: str) -> str | None:
+        """Hash gói hiện tại bằng đúng hàm T021/``package.py`` dùng khi duyệt."""
+        try:
+            return package.current_hash_of(content_id, self._settings.packages_root)
+        except Exception:
+            return None
 
     def _approval_status(
         self,
@@ -1152,7 +1240,11 @@ class Dispatcher:
     def _step_post_package(
         self, job: DispatcherJob, now: float, events: list[str]
     ) -> None:
-        short_id = self._approvals.post_package(job.content_id, now)
+        if not job.package_hash:
+            raise StepError("job chưa có hash gói; không gửi duyệt")
+        short_id = self._approvals.post_package(
+            job.content_id, job.package_hash, now
+        )
         if not isinstance(short_id, str) or not short_id:
             raise StepError("không gửi được yêu cầu duyệt gói")
         if not self._store.update(
@@ -1476,14 +1568,25 @@ class TelegramApprovalChannel:
         )
         return request.short_id
 
-    def post_package(self, content_id: str, now: float) -> str:
+    def post_package(self, content_id: str, package_hash: str, now: float) -> str:
+        if not isinstance(package_hash, str) or not package_hash.strip():
+            raise ValueError("yêu cầu duyệt gói phải có hash không rỗng")
         existing = self._latest(KIND_PACKAGE, content_id)
-        if existing is not None:
+        if (
+            existing is not None
+            and existing.state == "pending"
+            and existing.pinned_hash == package_hash
+        ):
             return existing.short_id
         request = self._service.post_request(
             content_id, kind=KIND_PACKAGE, now=now
         )
         return request.short_id
+
+    def expire(self, short_id: str) -> None:
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        self._service.expire(short_id)
 
     def script_status(self, short_id: str, expected_hash: str) -> str | None:
         return self._status(KIND_SCRIPT, short_id, expected_hash)
