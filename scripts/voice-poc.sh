@@ -4,7 +4,7 @@
 # API key và không chạm container Hermes/Ops. Không tải model trên máy dev.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BASE_DIR="${VOICE_POC_HOME:-$HOME/voice-poc}"
 VENV_DIR="$BASE_DIR/venv"
 CACHE_DIR="$BASE_DIR/cache"
@@ -24,11 +24,13 @@ die() {
   exit 1
 }
 
-case "$BASE_DIR" in
-  "$REPO_ROOT" | "$REPO_ROOT"/*)
-    die "VOICE_POC_HOME=$BASE_DIR nằm trong repo; chọn thư mục ngoài repo (mặc định \$HOME/voice-poc)"
-    ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    --out | --out=* | --recorded-dir | --recorded-dir=*)
+      die "dùng VOICE_POC_OUT / VOICE_POC_RECORDED_DIR thay cho $arg (script tự kiểm tra đường dẫn ngoài repo)"
+      ;;
+  esac
+done
 
 case "$THREADS" in
   "" | *[!0-9]*) die "VOICE_POC_THREADS phải là số nguyên >= 1 (đang là '$THREADS')" ;;
@@ -41,6 +43,29 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || die "không thấy $PYTHON_BIN; cài
 if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
   die "cần Python >= 3.10 cho VieNeu; hiện tại: $("$PYTHON_BIN" --version 2>&1)"
 fi
+
+resolve_path() {
+  "$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+REPO_ROOT="$(resolve_path "$REPO_ROOT")"
+BASE_DIR="$(resolve_path "$BASE_DIR")"
+VENV_DIR="$BASE_DIR/venv"
+CACHE_DIR="$BASE_DIR/cache"
+OUT_DIR="$(resolve_path "$OUT_DIR")"
+RECORDED_DIR="$(resolve_path "$RECORDED_DIR")"
+[ -n "$BASE_DIR" ] && [ -n "$OUT_DIR" ] && [ -n "$RECORDED_DIR" ] || die "không resolve được đường dẫn"
+
+ensure_outside_repo() {
+  case "$1" in
+    "$REPO_ROOT" | "$REPO_ROOT"/*)
+      die "$2=$1 nằm trong repo; chọn thư mục ngoài repo"
+      ;;
+  esac
+}
+ensure_outside_repo "$BASE_DIR" "VOICE_POC_HOME"
+ensure_outside_repo "$OUT_DIR" "VOICE_POC_OUT"
+ensure_outside_repo "$RECORDED_DIR" "VOICE_POC_RECORDED_DIR"
 
 if ! command -v espeak-ng >/dev/null 2>&1 && ! command -v espeak >/dev/null 2>&1; then
   note "⚠ không thấy espeak-ng; VieNeu có thể cần để phiên âm — nếu chạy lỗi, cài bằng: sudo apt-get install -y espeak-ng"

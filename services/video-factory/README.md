@@ -110,12 +110,14 @@ tham số này; nếu SDK không nhận, OMP vẫn giới hạn thread và báo 
 `threads_passed: false`.
 
 Tự thu âm: đặt WAV vào `$HOME/voice-poc/recorded/` theo đúng thứ tự câu
-(`01.wav` … `18.wav`, cùng đoạn văn mẫu), rồi chạy lại script. Có thể truyền thêm
-tham số CLI, ví dụ:
+(`01.wav` … `18.wav`, cùng đoạn văn mẫu), rồi chạy lại script. Đường dẫn ra và thư mục
+thu âm chỉ nhận qua `VOICE_POC_OUT` / `VOICE_POC_RECORDED_DIR` (script từ chối cờ
+`--out`/`--recorded-dir` để tránh đường dẫn tương đối lọt vào repo); có thể truyền
+thêm tham số CLI khác, ví dụ:
 
 ```sh
 bash scripts/voice-poc.sh --engines vieneu,recorded
-bash scripts/voice-poc.sh --engines fake --out "$HOME/voice-poc/out-thu"  # kiểm tra kit, WAV im lặng
+VOICE_POC_OUT="$HOME/voice-poc/out-thu" bash scripts/voice-poc.sh --engines fake  # kiểm tra kit, WAV im lặng
 ```
 
 Trong container/thư mục khác, chạy trực tiếp:
