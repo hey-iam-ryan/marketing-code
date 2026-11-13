@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# POC giọng đọc T008: chạy trên server bởi người vận hành (Hậu).
+# POC giọng đọc T008 (VieNeu-TTS v3 Turbo): chạy trên server bởi người vận hành (Hậu).
 # Tạo venv + cache model NGOÀI repo, chỉ cài engine cần đo, chạy CPU, không cần
 # API key và không chạm container Hermes/Ops. Không tải model trên máy dev.
 set -euo pipefail
@@ -50,7 +50,7 @@ Sẽ dùng:
   - WAV tự thu âm:   $RECORDED_DIR (đặt 01.wav, 02.wav, ... đúng thứ tự câu)
 
 Cần trước khi tải:
-  - đĩa trống: >= 8 GB (package + model VieNeu 0.5B; ONNX CPU, không cần GPU)
+  - đĩa trống: >= 8 GB (package + model VieNeu v3 Turbo; ONNX CPU, không cần GPU)
   - RAM: >= 4 GB (khuyến nghị 8 GB), 2+ vCPU
   - chỉ cài package vieneu==$VIENEU_VERSION; không cài Kokoro vì không có
     tiếng Việt chính thức và không tải model của engine bị bỏ qua

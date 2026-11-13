@@ -42,7 +42,7 @@ from tts import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_VIENEU_MODEL_ID = "pnnbao-ump/VieNeu-TTS"
+SDK_DEFAULT_VIENEU_MODEL = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
 DEFAULT_PACKAGES_ROOT = "/packages"
 DEFAULT_ENGINES = "vieneu,kokoro,recorded"
 WORDS_PER_SECOND = 4.2
@@ -241,9 +241,11 @@ class VieNeuEngine:
     """Adapter VieNeu-TTS qua SDK chính thức ``vieneu``, chạy CPU/ONNX.
 
     API đã đối chiếu tài liệu chính thức: ``from vieneu import Vieneu``,
-    ``Vieneu(backend="onnx", backbone_repo="pnnbao-ump/VieNeu-TTS")``,
-    ``infer(text=..., voice=...)``, ``save(audio, path)``. Bản 0.5B Apache-2.0;
-    bản 0.3B là CC BY-NC nên không dùng mặc định.
+    ``Vieneu(backend="onnx")``, ``infer(text=..., voice=...)``,
+    ``save(audio, path)``. Mặc định để SDK chọn VieNeu-TTS **v3 Turbo**
+    (``pnnbao-ump/VieNeu-TTS-v3-Turbo``, Apache-2.0); SDK cũng tải tokenizer
+    ``OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX`` (giấy phép theo model card,
+    **cần xác minh**). Không dùng biến thể 0.3B (CC BY-NC) làm mặc định.
     """
 
     name = "vieneu"
@@ -252,7 +254,7 @@ class VieNeuEngine:
         self,
         output_dir: str | os.PathLike[str],
         *,
-        model_id: str | None = DEFAULT_VIENEU_MODEL_ID,
+        model_id: str | None = None,
         device: str = "cpu",
     ) -> None:
         self.output_dir = Path(output_dir)
@@ -282,7 +284,8 @@ class VieNeuEngine:
         except TypeError as exc:
             raise TTSUnavailableError(
                 "API package 'vieneu' không nhận tham số POC đang dùng "
-                f"({sorted(kwargs)}); cần xác minh lại phiên bản/API trên server: {exc}"
+                f"({sorted(kwargs)}); bỏ --model-id hoặc xác minh lại phiên bản/API "
+                f"trên server: {exc}"
             ) from exc
         except Exception as exc:  # noqa: BLE001 - lỗi model/quyền/mạng phải báo rõ
             raise TTSUnavailableError(f"không nạp được VieNeu: {exc}") from exc
@@ -318,7 +321,7 @@ class VieNeuEngine:
 
 @dataclasses.dataclass(frozen=True)
 class CliOptions:
-    model_id: str | None = DEFAULT_VIENEU_MODEL_ID
+    model_id: str | None = None
     device: str = "cpu"
     recorded_dir: Path | None = None
 
@@ -589,8 +592,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model-id",
-        default=DEFAULT_VIENEU_MODEL_ID,
-        help=f"model VieNeu (mặc định {DEFAULT_VIENEU_MODEL_ID}, bản 0.5B Apache-2.0)",
+        default=None,
+        help=(
+            "chỉ truyền khi muốn đổi model VieNeu; mặc định để SDK chọn v3 Turbo "
+            f"({SDK_DEFAULT_VIENEU_MODEL}, Apache-2.0)"
+        ),
     )
     parser.add_argument(
         "--voice",

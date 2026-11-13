@@ -68,7 +68,7 @@ theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (
 
 ## POC giọng đọc (T008)
 
-Bộ POC so **VieNeu-TTS 0.5B (Apache-2.0)**, **Kokoro** và **tự thu âm** trên cùng
+Bộ POC so **VieNeu-TTS v3 Turbo (Apache-2.0)**, **Kokoro** và **tự thu âm** trên cùng
 một đoạn văn mẫu 18 câu (~55 giây, giọng kể "chuyện lạ có thật", không nêu tên
 người thật). Mỗi engine tổng hợp từng câu; runner đo **thời lượng WAV thật** bằng
 `wave`, thời gian tổng hợp, RTF (thời gian tổng hợp / thời lượng audio, nhỏ hơn là
@@ -117,7 +117,9 @@ python3 -m voice_poc --engines vieneu,kokoro,recorded \
 
 Engine thiếu package/model → thoát mã khác 0 kèm lý do rõ; Kokoro và thư mục thu âm
 rỗng chỉ bị **bỏ qua** và ghi lý do trong báo cáo. `--model-id` mặc định là
-`pnnbao-ump/VieNeu-TTS` (0.5B, Apache-2.0); **không** dùng biến thể 0.3B (CC BY-NC).
+để trống cho SDK chọn `pnnbao-ump/VieNeu-TTS-v3-Turbo` (Apache-2.0); chỉ truyền khi
+muốn đổi model. SDK cũng tải tokenizer `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX`
+(giấy phép theo model card, **cần xác minh**). **Không** dùng biến thể 0.3B (CC BY-NC).
 
 ### Giám đốc nghe và chốt
 
@@ -130,7 +132,8 @@ số đo chỉ để loại phương án không chạy nổi trên server.
 
 | Phương án | Giấy phép | Tiếng Việt | Nguồn |
 |---|---|---|---|
-| VieNeu-TTS 0.5B | Apache-2.0 | Có (model gốc tiếng Việt) | [repo](https://github.com/pnnbao97/VieNeu-TTS), [model card](https://huggingface.co/pnnbao-ump/VieNeu-TTS), [PyPI](https://pypi.org/project/vieneu/) |
+| VieNeu-TTS v3 Turbo (mặc định SDK) | Apache-2.0 | Có (model gốc tiếng Việt) | [repo](https://github.com/pnnbao97/VieNeu-TTS), [model card](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo), [PyPI](https://pypi.org/project/vieneu/) |
+| Tokenizer `MOSS-Audio-Tokenizer-Nano-ONNX` (SDK tự tải) | **cần xác minh** | Dùng kèm VieNeu | [model card](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX) |
 | VieNeu-TTS 0.3B | CC BY-NC 4.0 (phi thương mại) | Có | [repo](https://github.com/pnnbao97/VieNeu-TTS) — **không dùng** |
 | Kokoro-82M | Apache-2.0 | **Không hỗ trợ chính thức** | [model card](https://huggingface.co/hexgrad/Kokoro-82M), [danh sách giọng/ngôn ngữ](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md), [GitHub](https://github.com/hexgrad/kokoro) |
 | Tự thu âm | Của Giám đốc | Có | Không phụ thuộc model bên thứ ba |

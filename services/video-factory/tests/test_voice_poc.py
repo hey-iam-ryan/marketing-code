@@ -6,7 +6,9 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
+import types
 import unittest
 import wave
 from unittest import mock
@@ -51,6 +53,38 @@ class LyingEngine:
         self.counter += 1
         path = write_wav(self.out_dir / f"lying-{self.counter}.wav", 1.0)
         return TTSResult(path=path, duration=999.0)
+
+
+class FakeVieneuNoThreads:
+    """Giả lập SDK không có tham số threads."""
+
+    calls: list[dict[str, object]] = []
+
+    def __init__(self, backend=None, backbone_repo=None) -> None:
+        type(self).calls.append({"backend": backend, "backbone_repo": backbone_repo})
+
+    def infer(self, text, voice=None):  # noqa: ANN001 - giả lập SDK
+        return b"fake-audio"
+
+    def save(self, audio, path) -> None:  # noqa: ANN001 - giả lập SDK
+        write_wav(pathlib.Path(path), 0.1)
+
+    def close(self) -> None:
+        pass
+
+
+class FakeVieneuWithThreads(FakeVieneuNoThreads):
+    """Giả lập SDK có tham số threads."""
+
+    def __init__(self, backend=None, backbone_repo=None, threads=None) -> None:
+        super().__init__(backend=backend, backbone_repo=backbone_repo)
+        type(self).calls[-1]["threads"] = threads
+
+
+def vieneu_module(cls):
+    module = types.ModuleType("vieneu")
+    module.Vieneu = cls
+    return module
 
 
 class VoicePocTest(unittest.TestCase):
@@ -197,6 +231,26 @@ class VoicePocTest(unittest.TestCase):
             out = voice_poc.default_out_dir()
         self.assertEqual(out, packages / "voice-poc")
         self.assertNotIn(support.REPO_ROOT, out.parents)
+
+    def test_vieneu_default_lets_sdk_choose_v3_turbo(self) -> None:
+        FakeVieneuNoThreads.calls.clear()
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuNoThreads)}):
+            engine = voice_poc.VieNeuEngine(self.out / "raw")
+            result = engine.tts("Một câu.", "")
+        self.assertEqual(FakeVieneuNoThreads.calls[0]["backend"], "onnx")
+        self.assertIsNone(FakeVieneuNoThreads.calls[0]["backbone_repo"])
+        self.assertAlmostEqual(result.duration, 0.1, places=3)
+
+    def test_vieneu_passes_model_id_only_when_given(self) -> None:
+        FakeVieneuNoThreads.calls.clear()
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuNoThreads)}):
+            engine = voice_poc.VieNeuEngine(
+                self.out / "raw", model_id="vi-du/model-v3-turbo"
+            )
+            engine.tts("Một câu.", "")
+        self.assertEqual(
+            FakeVieneuNoThreads.calls[0]["backbone_repo"], "vi-du/model-v3-turbo"
+        )
 
     def test_cli_fake_end_to_end(self) -> None:
         code = voice_poc.main(["--engines", "fake", "--out", str(self.out)])
