@@ -1089,7 +1089,7 @@ class StateMachineTest(BaseDispatcherTest):
                 raise RuntimeError(
                     "không đọc được /data/packages/vn-0001/script.yaml"
                     " từ https://internal.example/api?token=abc123"
-                    " với ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+                    " với unit-test-token-0123456789abcdef"
                     " " + "lỗi nội bộ " * 60
                 )
 
@@ -1103,7 +1103,7 @@ class StateMachineTest(BaseDispatcherTest):
         for text in (job.last_error or "", comment):
             self.assertNotIn("/data/packages", text)
             self.assertNotIn("https://", text)
-            self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", text)
+            self.assertNotIn("unit-test-token-0123456789abcdef", text)
         self.assertLessEqual(len(comment), 220)
         self.assertIn("bước chữ", comment)
         self.assertIn("RuntimeError", comment)
@@ -1111,7 +1111,7 @@ class StateMachineTest(BaseDispatcherTest):
         logged = " ".join(logs.output)
         self.assertIn("RuntimeError", logged)
         self.assertNotIn("https://internal.example", logged)
-        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", logged)
+        self.assertNotIn("unit-test-token-0123456789abcdef", logged)
 
     def test_card_content_id_change_blocks_the_text_step(self):
         self.seed(NEW)
