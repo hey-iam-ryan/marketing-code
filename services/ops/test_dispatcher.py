@@ -189,7 +189,7 @@ class FakeApprovals:
         self.package_posts = 0
         self.publish_jobs = 0
 
-    def post_script(self, content_id, summary, now):
+    def post_script(self, content_id, summary, script_hash, now):
         del summary, now
         if content_id not in self.script_states:
             self.script_posts += 1
@@ -972,6 +972,47 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         request = self.approval_store.latest_request(kind, CONTENT_ID)
         self.assertIsNotNone(request)
         return request
+
+    def sent_messages(self):
+        return [call for call in self.telegram.calls if call["method"] == "sendMessage"]
+
+    def test_script_request_pins_the_digest_and_reuses_only_a_pending_match(self):
+        digest = "sha256:" + "d" * 64
+        other = "sha256:" + "e" * 64
+
+        first = self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", digest, NOW)
+        request = self.approval_store.get_request(first)
+        self.assertIsNotNone(request)
+        self.assertEqual(request.kind, "script")
+        self.assertEqual(request.pinned_hash, digest)
+        sent = len(self.sent_messages())
+
+        self.assertEqual(
+            self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", digest, NOW),
+            first,
+        )
+        self.assertEqual(len(self.sent_messages()), sent)
+
+        self.approval_store.decide(first, "approved", OWNER, NOW)
+        after_decision = self.approvals.post_script(
+            CONTENT_ID, "Duyệt kịch bản", digest, NOW
+        )
+        self.assertNotEqual(after_decision, first)
+        self.assertEqual(
+            self.approval_store.get_request(after_decision).state, "pending"
+        )
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        changed = self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", other, NOW)
+        self.assertNotEqual(changed, after_decision)
+        self.assertEqual(self.approval_store.get_request(changed).pinned_hash, other)
+        self.assertEqual(len(self.sent_messages()), sent + 2)
+
+        self.assertEqual(
+            self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", other, NOW),
+            changed,
+        )
+        self.assertEqual(len(self.sent_messages()), sent + 2)
 
     def test_two_owner_approvals_only_path_to_queued(self):
         dispatcher = self.dispatcher()

@@ -237,8 +237,14 @@ class PackageStep(Protocol):
 
 
 class ApprovalChannel(Protocol):
-    def post_script(self, content_id: str, summary: str, now: float) -> str:
-        """Gửi (hoặc trả lại) yêu cầu duyệt kịch bản; trả mã ngắn."""
+    def post_script(
+        self, content_id: str, summary: str, script_hash: str, now: float
+    ) -> str:
+        """Gửi (hoặc trả lại) yêu cầu duyệt kịch bản; trả mã ngắn.
+
+        ``script_hash`` là digest ``script.yaml`` đã chốt; yêu cầu mới phải ghim đúng
+        digest này để ✅ sau đó chỉ dựng bản đã duyệt.
+        """
 
     def post_package(self, content_id: str, now: float) -> str:
         """Gửi (hoặc trả lại) yêu cầu duyệt gói; trả mã ngắn."""
@@ -1009,8 +1015,13 @@ class Dispatcher:
     def _step_post_script(
         self, job: DispatcherJob, now: float, events: list[str]
     ) -> None:
+        if not job.script_hash:
+            raise StepError("job chưa có digest kịch bản; không gửi duyệt")
         short_id = self._approvals.post_script(
-            job.content_id, job.script_summary or "", now
+            job.content_id,
+            job.script_summary or "",
+            job.script_hash,
+            now,
         )
         if not isinstance(short_id, str) or not short_id:
             raise StepError("không gửi được yêu cầu duyệt kịch bản")
@@ -1353,12 +1364,24 @@ class TelegramApprovalChannel:
         # tiến trình chết giữa lúc tạo yêu cầu và lúc gửi tin.
         return self._service.latest_request(kind, content_id, sent_only=True)
 
-    def post_script(self, content_id: str, summary: str, now: float) -> str:
+    def post_script(
+        self, content_id: str, summary: str, script_hash: str, now: float
+    ) -> str:
+        if not isinstance(script_hash, str) or not script_hash.strip():
+            raise ValueError("yêu cầu duyệt kịch bản phải có digest không rỗng")
         existing = self._latest(KIND_SCRIPT, content_id)
-        if existing is not None:
+        if (
+            existing is not None
+            and existing.state == "pending"
+            and existing.pinned_hash == script_hash
+        ):
             return existing.short_id
         request = self._service.post_request(
-            content_id, kind=KIND_SCRIPT, summary=summary, now=now
+            content_id,
+            kind=KIND_SCRIPT,
+            summary=summary,
+            pinned_hash=script_hash,
+            now=now,
         )
         return request.short_id
 
