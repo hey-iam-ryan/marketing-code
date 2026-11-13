@@ -512,11 +512,28 @@ class SettingsTest(unittest.TestCase):
             dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="900")
         )
         self.assertEqual(tuned.render_timeout_seconds, 900)
-        for value in ("không-phải-số", "299", "86401"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                dispatcher_settings_from_env(
+        with self.assertRaises(ValueError):
+            dispatcher_settings_from_env(
+                dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="không-phải-số")
+            )
+        for value, expected in (("299", 300), ("86401", 86400), ("-5", 300)):
+            with self.subTest(value=value), self.assertLogs(
+                "dispatcher", level="WARNING"
+            ) as logs:
+                settings = dispatcher_settings_from_env(
                     dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS=value)
                 )
+            self.assertEqual(settings.render_timeout_seconds, expected)
+            self.assertIn("DISPATCHER_RENDER_TIMEOUT_SECONDS", " ".join(logs.output))
+
+    def test_missing_repo_error_names_the_dispatcher_setting(self):
+        with self.assertRaises(ValueError) as caught:
+            dispatcher_settings_from_env(
+                {"DISPATCHER_ENABLED": "1", "DISPATCHER_GITHUB_REPO": ""}
+            )
+        message = str(caught.exception)
+        self.assertIn("DISPATCHER_GITHUB_REPO", message)
+        self.assertNotIn("PLANNER_REPO", message)
 
 
 class StateMachineTest(BaseDispatcherTest):

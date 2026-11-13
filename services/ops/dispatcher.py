@@ -307,7 +307,11 @@ def dispatcher_settings_from_env(
     if not _enabled(env.get(ENABLED_ENV)):
         return None
 
-    repo = validate_repo(_env_text(env, REPO_ENV))
+    try:
+        repo = validate_repo(_env_text(env, REPO_ENV))
+    except ValueError as exc:
+        # ``validate_repo`` dùng tên biến của Planner; Dispatcher đọc biến riêng.
+        raise ValueError(str(exc).replace("PLANNER_REPO", REPO_ENV)) from None
     raw_interval = _env_text(env, INTERVAL_ENV)
     if raw_interval:
         try:
@@ -331,8 +335,20 @@ def dispatcher_settings_from_env(
             render_timeout = int(raw_timeout)
         except ValueError as exc:
             raise ValueError(timeout_error) from exc
-        if not MIN_RENDER_TIMEOUT_SECONDS <= render_timeout <= MAX_RENDER_TIMEOUT_SECONDS:
-            raise ValueError(timeout_error)
+        clamped = max(
+            MIN_RENDER_TIMEOUT_SECONDS,
+            min(MAX_RENDER_TIMEOUT_SECONDS, render_timeout),
+        )
+        if clamped != render_timeout:
+            logging.getLogger(__name__).warning(
+                "%s=%s nằm ngoài %s–%s; dùng %s",
+                RENDER_TIMEOUT_ENV,
+                render_timeout,
+                MIN_RENDER_TIMEOUT_SECONDS,
+                MAX_RENDER_TIMEOUT_SECONDS,
+                clamped,
+            )
+        render_timeout = clamped
     else:
         render_timeout = DEFAULT_RENDER_TIMEOUT_SECONDS
 
