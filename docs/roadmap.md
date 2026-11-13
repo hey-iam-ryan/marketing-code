@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 18/36 task xong.
+Tiến độ chung: 18/37 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -24,13 +24,13 @@ Tiến độ: 7/13
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
+| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | dang-lam | — | #16 |
 | T009 | Viết spec Video Factory v1 | xong | — | #17 |
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
-| T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | #82 |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | dang-lam | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | ready | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
@@ -40,7 +40,7 @@ Tiến độ: 7/13
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 5/7
+Tiến độ: 5/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -51,6 +51,7 @@ Tiến độ: 5/7
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
+| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | cho-duyet | T033 | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 

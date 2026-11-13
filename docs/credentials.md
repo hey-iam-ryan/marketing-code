@@ -114,7 +114,10 @@ khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo c�
 `APPROVAL_TELEGRAM_CHAT_ID` và `APPROVAL_TELEGRAM_THREAD_ID` (chat/topic `#duyệt`) cũng là
 **cấu hình không bí mật** trong `settings.env`. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
 đích → DB hàng đợi của nền tảng, dạng `tên=đường_dẫn`) cũng nằm trong `settings.env`.
-Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
+`TELEGRAM_CHANNEL_CHAT_ID` (kênh đích để đăng gói đã duyệt) và `TELEGRAM_CHANNEL_TARGET`
+(tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-main`) cũng là cấu
+hình không bí mật trong `settings.env`; bot token vẫn là `TELEGRAM_CHANNEL_BOT_TOKEN` trong
+`ops.env`. Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
 (không phải key/token) của Giám đốc — người duy nhất được bấm ✅ — nằm trong `ops.env` quyền 600
 vì Ops đọc từ env; không thêm vào `settings.env`, không dùng chung `TELEGRAM_ALLOWED_USERS` của
 Hermes.

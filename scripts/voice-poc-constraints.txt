@@ -1,0 +1,5 @@
+# Ràng buộc cho venv POC giọng đọc T008 (scripts/voice-poc.sh).
+# Chỉ pin trực tiếp engine vì chưa kiểm chứng được phiên bản dependency bắc cầu
+# trên server; không đoán pin và không dùng --require-hashes khi chưa có hash thật.
+# Rủi ro: pip có thể chọn bản dependency mới hơn sau này và đổi hành vi.
+vieneu==3.8.4

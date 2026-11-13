@@ -90,7 +90,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--content-id", help="ghi đè content_id trong thẻ")
     parser.add_argument("--frame", help="ghi đè khung kịch bản gợi ý")
     parser.add_argument("--bible", type=Path, default=None,
-                        help=f"Channel Bible (mặc định {DEFAULT_BIBLE}, bản nháp 0.1)")
+                        help=f"Channel Bible (mặc định {DEFAULT_BIBLE})")
     parser.add_argument("--history", type=Path, default=None,
                         help="YAML danh sách {frame, hook} để kiểm lặp, cũ nhất ở đầu")
     parser.add_argument("--repo-root", type=Path, default=None,

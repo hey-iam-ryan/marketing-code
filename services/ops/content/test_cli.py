@@ -106,6 +106,63 @@ class StoriesCliTest(unittest.TestCase):
         self.assertNotIn(KEY, out)
         self.assertNotIn(KEY, err)
 
+    def test_acceptance_shape_ten_candidates_to_top_five(self):
+        """Đúng hình dạng nghiệm thu T030: 10 ứng viên -> top 5, in người đọc và JSON."""
+        selected = [
+            {
+                "text": f"Chuyện {index}",
+                "year": 1900 + index,
+                "pages": [
+                    {"content_urls": {"desktop": {"page": f"https://en.wikipedia.org/wiki/S{index}"}}}
+                ],
+            }
+            for index in range(1, 11)
+        ]
+        points = (3, 5, 2, 4, 1, 5, 3, 2, 4, 1)
+        scores = {
+            "candidates": [
+                {
+                    "id": f"c{index}",
+                    "score": score,
+                    "reason": "lý do",
+                    "facts": [
+                        {
+                            "text": f"Tình tiết {index}",
+                            "sources": [
+                                f"https://en.wikipedia.org/wiki/S{index}",
+                                f"https://nguon-{index}.example/bai",
+                            ],
+                        }
+                    ],
+                }
+                for index, score in enumerate(points, start=1)
+            ]
+        }
+        empty_feed = (
+            '<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Thử</title></channel></rss>'
+        )
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, {"selected": selected})
+        transport.add(FEED_URL, 200, empty_feed)
+        transport.add(API_URL, 200, openrouter_envelope(json.dumps(scores)))
+
+        argv = ["stories", "--limit", "10", "--top", "5", "--rss", FEED_URL, "--today", "2026-11-11"]
+        code, out, err = self.run_cli(argv, transport=transport)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Ứng viên đã lấy: 10", out)
+        self.assertIn("Top 5", out)
+        self.assertEqual(out.count("   Nguồn: https://en.wikipedia.org/wiki/S"), 5)
+
+        code, out, err = self.run_cli(argv + ["--json"], transport=transport)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["candidates_seen"], 10)
+        self.assertEqual([story["rank"] for story in payload["stories"]], [1, 2, 3, 4, 5])
+        self.assertEqual(
+            [story["id"] for story in payload["stories"]], ["c2", "c6", "c4", "c9", "c1"]
+        )
+        self.assertTrue(all(story["facts"] for story in payload["stories"]))
+
     def test_json_output_is_stable(self):
         transport = transport_for_stories()
         code, out, _ = self.run_cli(

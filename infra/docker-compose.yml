@@ -73,6 +73,9 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
+      # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.
+      TELEGRAM_CHANNEL_CHAT_ID: ${TELEGRAM_CHANNEL_CHAT_ID:-}
+      TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-main}
       # Dispatcher (T033); mặc định tắt. Token GitHub dùng PLANNER_GITHUB_TOKEN trong ops.env.
       DISPATCHER_ENABLED: ${DISPATCHER_ENABLED:-}
       DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}

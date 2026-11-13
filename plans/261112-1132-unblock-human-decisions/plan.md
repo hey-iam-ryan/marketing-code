@@ -22,8 +22,8 @@ Giám đốc chọn cách xử lý: **một buổi chốt 45–60 phút** với 
 
 ## Kết quả mong muốn và tiêu chí xong
 
-- [ ] Buổi chốt xong: mỗi mục D1–D8 ở phase 01 có quyết định ghi vào Issue tương ứng.
-- [ ] `templates/channel-bible.vn.md` không còn mục *(đề xuất)*; T027 `xong`; T029, T032 lên `xong` nếu đủ AC.
+- [x] Buổi chốt xong: mỗi mục D1–D8 ở phase 01 có quyết định ghi vào Issue tương ứng (2026-11-13).
+- [ ] `templates/channel-bible.vn.md` không còn mục *(đề xuất)* (xong, Bible 1.0); T027 `xong` khi 3 kịch bản thử qua Brand Guard; T029, T032 đã `xong`.
 - [x] PR #107, #111, #114 xử lý theo thứ tự ở phase 02, không PR nào treo quá 24 giờ.
 - [x] Mỗi việc của người (H1–H5) có người làm và định nghĩa xong trong Issue (2026-11-12). Hạn chưa đặt, chờ
   Giám đốc chốt ở buổi quyết định.
