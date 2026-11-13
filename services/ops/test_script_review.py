@@ -1,0 +1,42 @@
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from content.test_text_pipeline import script_doc
+from script_review import format_script_review, send_script_review
+from telegram_channel import utf16_length
+
+
+class ReviewTest(unittest.TestCase):
+    def test_fields_and_splitting(self):
+        doc = script_doc()
+        doc['scenes'][0]['narration'] = '😀' * 3000
+        report = {'roles': {'writer-vn': {'model': 'writer'}, 'reviewer': {'model': 'reviewer'}},
+                  'brand_guard': {'score': 4, 'threshold': 4, 'reasons': [{'criterion': 'test', 'ok': True, 'note': 'tốt'}]}}
+        messages = format_script_review(doc, report)
+        joined = '\n'.join(messages)
+        self.assertTrue(messages[0].startswith('BẢN NHÁP CHƯA DUYỆT'))
+        self.assertTrue(all(utf16_length(m) <= 4096 for m in messages))
+        for item in ('Một chuyện có thật', 'writer', 'reviewer', 'Tổng thời lượng', 'test: đạt', 'https://a.example/mot'):
+            self.assertIn(item, joined)
+        self.assertEqual(''.join(m for m in messages).count('😀'), 3000)
+
+    def test_whole_lines_and_partial_send_failure(self):
+        text = 'a' * 3000
+        msgs = format_script_review({'video': {'title': text, 'hook': text}}, {})
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[1].startswith('Hook: '))
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root)
+            (path / 'script.yaml').write_text('video:\n  title: ' + text + '\n  hook: ' + text, encoding='utf8')
+            (path / 'report.json').write_text('{}')
+            calls = []
+            def send(message):
+                calls.append(message)
+                if len(calls) == 2:
+                    raise ValueError('secret')
+            with self.assertRaisesRegex(RuntimeError, 'sau 1 tin') as ctx:
+                send_script_review(path, send)
+            self.assertNotIn('secret', str(ctx.exception))
