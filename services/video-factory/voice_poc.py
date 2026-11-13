@@ -49,7 +49,7 @@ WORDS_PER_SECOND = 4.2
 SAIGON_TZ = dt.timezone(dt.timedelta(hours=7), "Asia/Saigon")
 
 SAMPLE_TEXT = """Chuyện là thế này: thị trấn nhỏ giữ cuốn sổ ghi chuyện lạ.
-Nghe có vẻ bịa, nhưng cuốn sổ ấy đã truyền tay qua nhiều thế hệ.
+Nghe có vẻ bịa, nhưng mình kể đúng những gì cuốn sổ ghi.
 Trang đầu kể về chiếc đồng hồ ở tháp chuông luôn chậm đúng bảy phút.
 Không ai sửa được, dù người thợ giỏi nhất vùng đã thử ba lần.
 Rồi một buổi sáng, cả thị trấn thấy chiếc đồng hồ chạy đúng.
