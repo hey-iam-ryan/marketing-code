@@ -84,7 +84,10 @@ thì phải tự xác minh giấy phép và chất lượng — mục này **c�
 ### Chạy trên server (Hậu)
 
 Điều kiện: Linux, Python >= 3.10, >= 4 GB đĩa trống (khuyến nghị 8 GB), >= 2 GB
-RAM khả dụng (khuyến nghị tổng 8 GB), 2+ vCPU. Không cần GPU, không cần API key.
+RAM khả dụng (khuyến nghị tổng 8 GB), 2+ vCPU. Không cần GPU, không cần API key:
+script mặc định bỏ `HF_TOKEN`/`HUGGING_FACE_HUB_TOKEN` khỏi môi trường (vì
+`huggingface_hub` sẽ dùng nếu có); đặt `VOICE_POC_KEEP_HF_TOKEN=1` nếu thật sự cần
+token để tải model. Script không tự đọc file key nào.
 Ước tính tải: package + venv ~1 GB, model VieNeu v3 Turbo + tokenizer ~1 GB. Nếu VieNeu báo lỗi phiên âm, cài
 thêm `espeak-ng` (`sudo apt-get install -y espeak-ng`); script sẽ cảnh báo khi thiếu.
 
@@ -98,7 +101,8 @@ Script tạo venv cách ly `$HOME/voice-poc/venv`, đặt `HF_HOME`/cache model,
 cài, pin `vieneu==3.8.4` trong `scripts/voice-poc-constraints.txt` (chưa pin dependency
 bắc cầu vì chưa kiểm chứng trên server — rủi ro bản mới đổi hành vi), rồi chạy
 `python -m voice_poc --engines vieneu,kokoro,recorded --device cpu`. Script **không**
-chạy Docker, không chạm container Hermes/Ops, không cần key. Trước khi tải, script in
+chạy Docker, không chạm container Hermes/Ops, không cần key (mặc định bỏ `HF_TOKEN`).
+Trước khi tải, script in
 ước tính dung lượng, **dừng** nếu đĩa trống < 4 GB hoặc RAM khả dụng (`MemAvailable`)
 < 2 GB (bỏ qua bằng `VOICE_POC_FORCE=1`), và yêu cầu xác nhận bằng `VOICE_POC_YES=1`
 hoặc trả lời `y` khi chạy trong terminal.
