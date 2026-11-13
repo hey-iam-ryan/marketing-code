@@ -767,6 +767,33 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(pending.render_token, "token-1")
         self.assertIsNone(pending.last_error)
 
+    def test_failed_render_start_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.start_error = StepError("thiếu composition.html")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        failed = self.store.get(CONTENT_ID)
+        self.assertEqual(failed.state, RENDERING)
+        self.assertIn("ghi yêu cầu dựng", failed.last_error)
+
     def test_stalled_render_times_out_once_without_a_new_request(self):
         self.seed(RENDERING)
         self.render.state = "pending"

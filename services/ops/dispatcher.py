@@ -1102,7 +1102,9 @@ class Dispatcher:
                     return
             except Exception as exc:
                 self._hold(job, _STEP_LABELS.get(job.state, "xử lý"), exc, now)
-                return
+                # Job lỗi không được chặn job phía sau; vẫn tối đa một bước thành
+                # công mỗi nhịp vì nhánh thành công ở trên trả về ngay.
+                continue
 
     def _step_text(self, job: DispatcherJob, now: float, events: list[str]) -> None:
         card = self._card_for(job)
