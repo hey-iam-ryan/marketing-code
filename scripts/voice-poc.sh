@@ -46,7 +46,7 @@ if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,
 fi
 
 resolve_path() {
-  "$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  "$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$1"
 }
 
 REPO_ROOT="$(resolve_path "$REPO_ROOT")"
@@ -125,7 +125,9 @@ confirm_download() {
   if [ -t 0 ]; then
     local answer
     printf 'Tiếp tục cài/tải (ước tính ~2 GB)? [y/N] '
-    read -r answer
+    if ! read -r answer; then
+      return 1
+    fi
     case "$answer" in
       y | Y | yes | YES | Yes) return 0 ;;
     esac
@@ -186,13 +188,18 @@ if command -v nice >/dev/null 2>&1; then
 fi
 note "chạy POC (engine: $ENGINES, threads: $THREADS, nice/ionice: ${RUNNER[*]:-không có})"
 cd "$REPO_ROOT/services/video-factory"
-"${RUNNER[@]}" "$VENV_DIR/bin/python" -m voice_poc \
-  --engines "$ENGINES" \
-  --out "$OUT_DIR" \
-  --recorded-dir "$RECORDED_DIR" \
-  --device cpu \
-  --threads "$THREADS" \
-  "$@"
+POC_CMD=("$VENV_DIR/bin/python" -m voice_poc
+  --engines "$ENGINES"
+  --out "$OUT_DIR"
+  --recorded-dir "$RECORDED_DIR"
+  --device cpu
+  --threads "$THREADS"
+  "$@")
+if [ "${#RUNNER[@]}" -gt 0 ]; then
+  "${RUNNER[@]}" "${POC_CMD[@]}"
+else
+  "${POC_CMD[@]}"
+fi
 
 note "WAV từng engine: $OUT_DIR/<engine>/full.wav và sentence-NN.wav"
 note "Báo cáo: $OUT_DIR/report.md và $OUT_DIR/report.json"

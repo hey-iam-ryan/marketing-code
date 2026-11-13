@@ -137,8 +137,8 @@ python3 -m voice_poc --engines vieneu,kokoro,recorded \
 ```
 
 Engine thiếu package/model → thoát mã khác 0 kèm lý do rõ; Kokoro và thư mục thu âm
-rỗng chỉ bị **bỏ qua** và ghi lý do trong báo cáo. `--model-id` mặc định là
-để trống cho SDK chọn `pnnbao-ump/VieNeu-TTS-v3-Turbo` (Apache-2.0); chỉ truyền khi
+rỗng chỉ bị **bỏ qua** và ghi lý do trong báo cáo. `--model-id` mặc định để trống
+cho SDK chọn `pnnbao-ump/VieNeu-TTS-v3-Turbo` (Apache-2.0); chỉ truyền khi
 muốn đổi model. SDK cũng tải tokenizer `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX`
 (giấy phép theo model card, **cần xác minh**). **Không** dùng biến thể 0.3B (CC BY-NC).
 
