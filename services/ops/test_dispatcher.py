@@ -1288,6 +1288,88 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(second.pinned_hash, job.package_hash)
         self.assertEqual(self.queue.list_jobs(), [])
 
+    def test_package_change_between_packaging_and_posting_is_recovered(self):
+        old_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertEqual(self.package_step.package_hash, old_hash)
+        self.seed(RENDERED)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertEqual(job.package_hash, old_hash)
+
+        # Gói đổi sau _step_package nhưng trước _step_post_package: T021 ghim H2
+        # trong khi job còn H1.
+        write_package(self.packages, text="Bản gói đổi trước khi gửi duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(new_hash, old_hash)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, old_hash)
+        first = self.approval_store.get_request(job.package_request)
+        self.assertEqual(first.pinned_hash, new_hash)
+        self.assertIsNone(
+            self.approvals.package_status(first.short_id, job.package_hash)
+        )
+        sent = len(self.sent_messages())
+
+        # Tick kế tiếp phải coi yêu cầu lệch hash là không dùng được, không kẹt.
+        self.tick(dispatcher, 120)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, new_hash)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertTrue(
+            any("Gói đã đổi sau khi gửi duyệt" in c for c in self.updater.comments())
+        )
+
+        # Gói đứng yên: tick thêm không gửi thêm yêu cầu nào.
+        self.tick(dispatcher, 180)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertEqual(self.store.get(CONTENT_ID).package_request, second.short_id)
+
+        self.press(second, update_id=1)
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_approved_mismatched_package_request_does_not_queue_the_job(self):
+        old_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(RENDERED)
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+
+        write_package(self.packages, text="Bản gói đổi trước khi gửi duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(new_hash, old_hash)
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        first = self.approval_store.get_request(job.package_request)
+        self.assertEqual(first.pinned_hash, new_hash)
+        self.assertNotEqual(first.pinned_hash, job.package_hash)
+
+        # Giám đốc bấm ✅ trên yêu cầu lệch hash: T021 xếp hàng H2, nhưng quyết định
+        # đó không phải của yêu cầu job đang giữ nên job không được sang queued.
+        self.press(first, update_id=1)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "approved"
+        )
+        self.tick(dispatcher, 120)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+
     def test_restart_in_every_state_posts_no_duplicate_requests(self):
         script_digest = "sha256:" + "a" * 64
 

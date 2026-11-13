@@ -815,9 +815,12 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
 - **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
   (`failed`) — dùng nguyên cơ chế T031/T021.
 - **Gói đổi khi đang chờ duyệt**: nếu yêu cầu vẫn `pending` mà hash gói hiện tại (cùng hàm
-  `package.current_hash_of`) khác `package_hash` của job, hoặc yêu cầu đã `expired`,
-  Dispatcher gọi `expire` yêu cầu cũ, đưa job về `packaged` với hash mới, bình luận lên thẻ
-  và gửi yêu cầu mới. Nút cũ trả lời "hết hiệu lực" và tạo 0 job đăng.
+  `package.current_hash_of`) khác `package_hash` của job, yêu cầu đã `expired`, hoặc yêu
+  cầu đã lưu không có quyết định khớp hash của job (gói đổi giữa bước đóng gói và bước gửi
+  duyệt làm T021 ghim hash mới, hoặc mất bản ghi duyệt), Dispatcher gọi `expire` yêu cầu
+  cũ (không đổi nếu đã có quyết định), đưa job về `packaged` với hash hiện tại, bình luận
+  lên thẻ và gửi yêu cầu mới. ✅ trên yêu cầu lệch hash không đưa job sang `queued`. Nút cũ
+  trả lời "hết hiệu lực" và tạo 0 job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi.
 - **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
   không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
   không gửi trùng tin duyệt.
@@ -844,7 +847,9 @@ duyệt vào đúng yêu cầu: `ApprovalsIntegrationTest::test_script_request_p
 `test_request_with_a_different_pinned_hash_does_not_advance`,
 `test_script_change_after_approval_posts_a_new_request`,
 `test_package_change_while_pending_expires_and_reposts`,
-`test_expired_package_request_posts_a_new_one` và
+`test_expired_package_request_posts_a_new_one`,
+`test_package_change_between_packaging_and_posting_is_recovered`,
+`test_approved_mismatched_package_request_does_not_queue_the_job` và
 `test_restart_in_every_state_posts_no_duplicate_requests`. Thêm test của T021 cho loại
 `script` ở `test_approvals.py::ScriptApprovalTest`.
 

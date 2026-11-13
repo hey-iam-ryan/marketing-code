@@ -32,7 +32,9 @@ một tick tuỳ chọn, mặc định tắt.
  (`test_dispatcher.py::ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`)
 - [x] Test: gói đổi/hết hiệu lực khi đang chờ duyệt → nút cũ hết hiệu lực, 0 job, yêu cầu mới
  (`test_dispatcher.py::ApprovalsIntegrationTest::test_package_change_while_pending_expires_and_reposts`,
- `test_dispatcher.py::ApprovalsIntegrationTest::test_expired_package_request_posts_a_new_one`)
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_expired_package_request_posts_a_new_one`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_package_change_between_packaging_and_posting_is_recovered`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_approved_mismatched_package_request_does_not_queue_the_job`)
 - [x] Test: kịch bản đổi sau ✅ → không dựng, gửi yêu cầu duyệt mới
  (`test_dispatcher.py::StateMachineTest::test_script_change_after_approval_posts_a_new_request`,
  `test_dispatcher.py::ApprovalsIntegrationTest::test_script_change_after_approval_posts_a_new_request`)

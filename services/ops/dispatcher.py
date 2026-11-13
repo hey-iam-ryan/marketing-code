@@ -839,11 +839,13 @@ class Dispatcher:
     def _settle_reviews(self, now: float, events: list[str]) -> None:
         for job in self._store.active_jobs():
             if job.state == SCRIPT_REVIEW:
-                status = self._approval_status(
+                readable, status = self._approval_status(
                     self._approvals.script_status,
                     job.script_request,
                     job.script_hash,
                 )
+                if not readable:
+                    continue
                 if status == "approved":
                     try:
                         self._render.approve_script(job.content_id)
@@ -865,11 +867,13 @@ class Dispatcher:
                         events,
                     )
             elif job.state == PACKAGE_REVIEW:
-                status = self._approval_status(
+                readable, status = self._approval_status(
                     self._approvals.package_status,
                     job.package_request,
                     job.package_hash,
                 )
+                if not readable:
+                    continue
                 if self._package_review_invalidated(job, status, now, events):
                     continue
                 if status == "approved":
@@ -897,10 +901,14 @@ class Dispatcher:
     ) -> bool:
         """Phát hiện yêu cầu duyệt gói không còn dùng được; đưa job về ``packaged``.
 
-        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``) hoặc yêu cầu đã
-        hết hiệu lực thì hủy yêu cầu cũ, ghi hash mới và để bước sau gửi yêu cầu mới.
+        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``), yêu cầu đã hết
+        hiệu lực, hoặc yêu cầu đã lưu không có quyết định khớp hash của job (lệch hash do
+        gói đổi giữa bước đóng gói và bước gửi duyệt, hoặc mất bản ghi) thì hủy yêu cầu
+        cũ, ghi hash mới và để bước sau gửi yêu cầu mới. Lỗi đọc tạm thời không vào đây.
         """
         if status == "expired":
+            return self._reset_package_request(job, now, events)
+        if status is None and job.package_request:
             return self._reset_package_request(job, now, events)
         if status != "pending":
             return False
@@ -969,25 +977,26 @@ class Dispatcher:
         lookup: Callable[[str, str], str | None],
         short_id: str | None,
         expected_hash: str | None,
-    ) -> str | None:
+    ) -> tuple[bool, str | None]:
         """Đọc quyết định của đúng yêu cầu đã lưu trên job.
 
         Mã ngắn hoặc hash thiếu/lệch nghĩa là **chưa có quyết định** cho vòng đời này:
         yêu cầu đã ✅ ở vòng đời khác (DB trạng thái tạo lại, post tay cùng content_id)
-        không được tiến job.
+        không được tiến job. Trả ``(False, None)`` khi **không đọc được** (lỗi tạm thời)
+        để nơi gọi thử lại thay vì coi yêu cầu là không hợp lệ.
         """
         if not isinstance(short_id, str) or not short_id:
-            return None
+            return True, None
         if not isinstance(expected_hash, str) or not expected_hash:
-            return None
+            return True, None
         try:
-            return lookup(short_id, expected_hash)
+            return True, lookup(short_id, expected_hash)
         except Exception:
             self._log.warning(
                 "Dispatcher: không đọc được quyết định duyệt của %s; thử lượt sau",
                 short_id,
             )
-            return None
+            return False, None
 
     def _reject(
         self,
