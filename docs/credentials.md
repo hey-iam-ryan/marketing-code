@@ -29,7 +29,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
 | `shared/secrets/dashboard.env` | `infra/secrets/dashboard.env.example` | 1 (tùy chọn, chỉ khi bật dashboard) | `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` (hoặc `..._PASSWORD_HASH`), `HERMES_DASHBOARD_BASIC_AUTH_SECRET` (deploy kiểm tra khi bật) |
-| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `META_APP_ID`, `META_APP_SECRET`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` cùng tên model `MODEL_CHEAP`/`MODEL_WRITER_VN`/`MODEL_REVIEWER`/`MODEL_MOTION` khi chạy `content` (T030/T032/T010); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020) và Dispatcher đọc/ghi thẻ nội dung (T033) — chỉ quyền Issues: write trên repo nội dung |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `META_APP_ID`, `META_APP_SECRET`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` cùng tên model `MODEL_CHEAP`/`MODEL_WRITER_VN`/`MODEL_REVIEWER`/`MODEL_MOTION` khi chạy `content` (T030/T032/T010); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020) và Dispatcher đọc/ghi thẻ nội dung (T033) — chỉ quyền Issues: write trên repo nội dung; `OPENCODE_API_KEY` khi chọn `TEXT_LLM_PROVIDER=opencode-go`; `TELEGRAM_CHANNEL_BOT_TOKEN` cũng được `ops-mcp` dùng để gửi kịch bản nháp vào topic duyệt |
 
 Các key của `ops.env` và các key cấu hình Ops trong `settings.env` có thể do CI nạp/merge khi deploy
 (xem mục «CI nạp `ops.env` và `settings.env` khi deploy» bên dưới); phần còn lại vẫn tạo tay như bảng trên.
@@ -89,6 +89,8 @@ của SSH (quyền 600, không in giá trị).
 | `TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN` |
 | `TELEGRAM_OWNER_ID` | `TELEGRAM_OWNER_ID` |
 | `TELEGRAM_ALLOWED_USERS` | `TELEGRAM_ALLOWED_USERS` |
+| `OPENCODE_API_KEY` | `mkt-ops` | Model OpenCode Go cho dây chuyền chữ | Chỉ khi chọn `TEXT_LLM_PROVIDER=opencode-go` | Khi nghi lộ | Nhà cung cấp OpenCode |
+| `TELEGRAM_BOT_TOKEN` | `mkt-ops` | Gửi bản nháp kịch bản vào topic duyệt | Bot Hermes là thành viên group | Theo bot Hermes | BotFather |
 | `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` |
 | `GITHUB_TOKEN` | `HERMES_GITHUB_TOKEN` (GitHub cấm tên secret bắt đầu bằng `GITHUB_`) |
 
@@ -215,7 +217,7 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
 T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không phải bí mật) từ
-`ops.env`; cả hai phải là model OpenRouter `:free` và khác hãng nhau. Tùy chọn
+`ops.env`; cả hai phải khác hãng; với OpenRouter phải là model `:free`, với OpenCode Go dùng các model được hỗ trợ. Tùy chọn
 `TEXT_LLM_MAX_REQUESTS` đặt trần request mỗi vai trò. T010 đọc thêm **tên**
 `MODEL_MOTION` (vai trò `motion`, model OpenRouter `:free` mạnh về code) từ cùng file.
 
