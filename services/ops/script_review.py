@@ -10,6 +10,25 @@ import yaml
 from telegram_channel import MAX_TEXT_LENGTH, utf16_length
 
 
+class ScriptReviewFormatError(ValueError):
+    """Bản nháp không chia được thành tin Telegram hợp lệ để gửi."""
+
+
+_UNREPRESENTABLE = (
+    "Bản nháp có dòng trống sát giới hạn 4096, không chia được thành tin hợp lệ"
+)
+
+
+def _checked(messages: list[str]) -> list[str]:
+    """Chặn tin rỗng hoặc quá dài trước khi gửi; Telegram từ chối cả hai."""
+    for message in messages:
+        if not message.strip():
+            raise ScriptReviewFormatError("Bản nháp tạo ra tin trống, không gửi")
+        if utf16_length(message) > MAX_TEXT_LENGTH:
+            raise ScriptReviewFormatError("Bản nháp tạo ra tin vượt giới hạn Telegram")
+    return messages
+
+
 def _cut(line: str, limit: int = MAX_TEXT_LENGTH) -> tuple[str, str]:
     """Cắt `line`: trả phần đầu vừa `limit` đơn vị UTF-16 và phần còn lại."""
     units = 0
@@ -35,36 +54,31 @@ def _chunks(lines: list[str]) -> list[str]:
         if utf16_length(combined) <= MAX_TEXT_LENGTH:
             current = combined
             return
-        if current.strip("\n"):
-            messages.append(current)
-            current = line
-            return
-        # `current` chỉ gồm dòng trống: giữ chúng làm tiền tố của dòng này thay vì
-        # phát một tin rỗng.
-        prefix = f"{current}\n"
-        if utf16_length(prefix) > MAX_TEXT_LENGTH:
-            messages.append(current)
-            prefix = "\n"
-        head, rest = _cut(line, MAX_TEXT_LENGTH - utf16_length(prefix))
-        messages.append(prefix + head)
-        current = rest or None
+        if not current.strip():
+            # Dòng trống đang chờ không thể thành tin riêng, và không thể ghép với
+            # dòng này nếu phải cắt một dòng ≤ 4096: đầu vào không biểu diễn được.
+            raise ScriptReviewFormatError(_UNREPRESENTABLE)
+        messages.append(current)
+        current = line
 
     for line in lines:
         # Giữ dòng nguyên vẹn nếu có thể; chỉ cắt cứng dòng vượt giới hạn.
         while utf16_length(line) > MAX_TEXT_LENGTH:
-            if current is not None and current.strip("\n"):
+            if current is not None and current.strip():
                 messages.append(current)
                 current = None
+            # Dòng trống đang chờ chỉ đi kèm được nếu còn chỗ cho ít nhất một ký tự.
             prefix = "" if current is None else f"{current}\n"
-            if utf16_length(prefix) > MAX_TEXT_LENGTH:
-                messages.append(current)
-                prefix = "\n"
             head, line = _cut(line, MAX_TEXT_LENGTH - utf16_length(prefix))
+            if not head.strip():
+                raise ScriptReviewFormatError(_UNREPRESENTABLE)
             messages.append(prefix + head)
             current = None
         push(line)
-    # Dòng trống ở cuối không tự tạo tin riêng; tin rỗng là tin không gửi được.
-    if current is not None and current.strip("\n"):
+    if current is not None:
+        if not current.strip():
+            # Không cắt bớt cũng không tạo tin chỉ có dòng trống.
+            raise ScriptReviewFormatError(_UNREPRESENTABLE)
         messages.append(current)
     return messages
 
@@ -123,7 +137,7 @@ def format_script_review(script: Mapping, report: Mapping) -> list[str]:
             sources.extend(fact.get("sources", []))
     for source in dict.fromkeys(s for s in sources if isinstance(s, str)):
         add("Nguồn", source)
-    return _chunks([part for line in lines for part in line.split("\n")])
+    return _checked(_chunks([part for line in lines for part in line.split("\n")]))
 
 
 def send_script_review(package_dir: Path, send) -> int:
@@ -131,8 +145,10 @@ def send_script_review(package_dir: Path, send) -> int:
     report = json.loads((package_dir / "report.json").read_text(encoding="utf-8"))
     if not isinstance(script, Mapping) or not isinstance(report, Mapping):
         raise ValueError("kịch bản hoặc báo cáo không hợp lệ")
+    # Chuẩn bị và kiểm tra toàn bộ tin trước khi gửi: lỗi định dạng không gửi dở.
+    messages = format_script_review(script, report)
     sent = 0
-    for message in format_script_review(script, report):
+    for message in messages:
         try:
             send(message)
         except Exception as exc:

@@ -1,5 +1,12 @@
 # Sửa lỗi mất dòng trống khi chia tin duyệt kịch bản — 2026-11-13
 
+> **Đính chính 2026-11-13 12:39:** báo cáo này đã bị đính chính ở ba điểm — "không phát tin
+> rỗng" chưa đủ (tin chỉ có dòng trống vẫn được phát và bị `TelegramSender` từ chối giữa chừng),
+> hai "đánh đổi được chấp nhận" (cắt dòng đúng 4096, bỏ dòng trống cuối) chưa được cha/người dùng
+> chấp nhận, và giả định "đầu ra luôn kết thúc bằng nội dung" là sai. Bản sửa thay thế nằm ở
+> [`repair-261113-1239-script-review-message-validity.md`](repair-261113-1239-script-review-message-validity.md);
+> nội dung dưới đây được giữ để lưu lịch sử, không dùng làm bằng chứng nghiệm thu hiện hành.
+
 Kết quả: **đã sửa và kiểm chứng trong phạm vi mã**. Ranh giới 4096 giữ nguyên, dòng trống
 giữa hai tin không còn bị mất, không phát tin rỗng. Docker Compose/build và lần chạy thật
 Hermes/Telegram vẫn chưa kiểm chứng; gate Video Factory không ổn định có từ trước vẫn để nguyên.
