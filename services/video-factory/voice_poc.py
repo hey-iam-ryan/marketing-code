@@ -91,12 +91,12 @@ class EngineSkipped(PocError):
 def _accepts_kwarg(callable_obj: object, name: str) -> bool:
     """True nếu constructor nhận tham số ``name`` (kể cả qua **kwargs)."""
     try:
-        parameters = inspect.signature(callable_obj).parameters.values()
+        parameters = inspect.signature(callable_obj).parameters
     except (TypeError, ValueError):
         return False
-    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters):
+    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values()):
         return True
-    return name in inspect.signature(callable_obj).parameters
+    return name in parameters
 
 
 def split_sample_sentences(text: str = SAMPLE_TEXT) -> list[str]:
@@ -316,11 +316,23 @@ class VieNeuEngine:
         try:
             self._backend = Vieneu(**kwargs)
         except TypeError as exc:
-            raise TTSUnavailableError(
-                "API package 'vieneu' không nhận tham số POC đang dùng "
-                f"({sorted(kwargs)}); bỏ --model-id hoặc xác minh lại phiên bản/API "
-                f"trên server: {exc}"
-            ) from exc
+            if "threads" in kwargs:
+                kwargs.pop("threads")
+                self.threads_passed = False
+                try:
+                    self._backend = Vieneu(**kwargs)
+                except TypeError as retry_exc:
+                    raise TTSUnavailableError(
+                        "API package 'vieneu' không nhận tham số POC đang dùng "
+                        f"({sorted(kwargs)}); bỏ --model-id hoặc xác minh lại "
+                        f"phiên bản/API trên server: {retry_exc}"
+                    ) from retry_exc
+            else:
+                raise TTSUnavailableError(
+                    "API package 'vieneu' không nhận tham số POC đang dùng "
+                    f"({sorted(kwargs)}); bỏ --model-id hoặc xác minh lại phiên bản/API "
+                    f"trên server: {exc}"
+                ) from exc
         except Exception as exc:  # noqa: BLE001 - lỗi model/quyền/mạng phải báo rõ
             raise TTSUnavailableError(f"không nạp được VieNeu: {exc}") from exc
 

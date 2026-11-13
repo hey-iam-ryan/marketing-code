@@ -81,6 +81,18 @@ class FakeVieneuWithThreads(FakeVieneuNoThreads):
         type(self).calls[-1]["threads"] = threads
 
 
+class FakeVieneuRejectsThreads(FakeVieneuNoThreads):
+    """Giả lập SDK có **kwargs nhưng vẫn từ chối threads."""
+
+    calls: list[dict[str, object]] = []
+
+    def __init__(self, backend=None, backbone_repo=None, **kwargs) -> None:
+        if "threads" in kwargs:
+            type(self).calls.append({"threads": kwargs["threads"]})
+            raise TypeError("unexpected keyword argument 'threads'")
+        super().__init__(backend=backend, backbone_repo=backbone_repo)
+
+
 def vieneu_module(cls):
     module = types.ModuleType("vieneu")
     module.Vieneu = cls
@@ -275,6 +287,16 @@ class VoicePocTest(unittest.TestCase):
             engine = voice_poc.VieNeuEngine(self.out / "raw", threads=3)
             engine.tts("Một câu.", "")
         self.assertNotIn("threads", FakeVieneuNoThreads.calls[0])
+        self.assertFalse(engine.threads_passed)
+
+    def test_vieneu_retries_without_threads_if_sdk_rejects_kwarg(self) -> None:
+        FakeVieneuRejectsThreads.calls.clear()
+        with mock.patch.dict(
+            sys.modules, {"vieneu": vieneu_module(FakeVieneuRejectsThreads)}
+        ):
+            engine = voice_poc.VieNeuEngine(self.out / "raw", threads=3)
+            engine.tts("Một câu.", "")
+        self.assertEqual(len(FakeVieneuRejectsThreads.calls), 2)
         self.assertFalse(engine.threads_passed)
 
     def test_recorded_natural_sort_uppercase_and_excludes_outputs(self) -> None:
