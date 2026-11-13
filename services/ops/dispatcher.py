@@ -2008,9 +2008,27 @@ class GitHubCardSource:
     def get_card(self, number: int) -> ContentCard | None:
         from planner import github
 
+        payload: Mapping[str, Any] | None = None
+
+        # ``planner.github.GitHubIssue`` chưa mang ``state``; giữ lại payload của đúng
+        # lần đọc này để biết Issue đã đóng mà không gọi GitHub lần hai.
+        def capture(method, url, headers, data, timeout, max_bytes):
+            nonlocal payload
+            status, body = self._transport(
+                method, url, headers, data, timeout, max_bytes
+            )
+            if method == "GET":
+                try:
+                    decoded = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    decoded = None
+                if isinstance(decoded, Mapping):
+                    payload = decoded
+            return status, body
+
         try:
             issue = github.get_issue(
-                self._transport,
+                capture,
                 repo=self._repo,
                 token=self._token,
                 number=number,
@@ -2018,7 +2036,19 @@ class GitHubCardSource:
             )
         except github.PlannerGitHubError:
             return None
-        return _content_card(issue)
+        card = _content_card(issue)
+        if (
+            isinstance(payload, Mapping)
+            and str(payload.get("state", "")).casefold() == "closed"
+        ):
+            return ContentCard(
+                number=card.number,
+                title=card.title,
+                body=card.body,
+                labels=card.labels,
+                closed=True,
+            )
+        return card
 
 
 def _content_card(issue) -> ContentCard:

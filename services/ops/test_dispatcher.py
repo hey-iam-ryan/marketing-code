@@ -2320,6 +2320,18 @@ class GitHubCardAdapterTest(BaseDispatcherTest):
 
         by_number = source.get_card(7)
         self.assertEqual(by_number.number, 7)
+        self.assertFalse(by_number.closed)
+
+    def test_get_card_marks_a_closed_issue(self):
+        issue = self.issue()
+        issue["state"] = "closed"
+        http = self._HTTP(issue)
+        source = GitHubCardSource(http, repo="acme/marketing-hq", token="fake")
+
+        card = source.get_card(7)
+
+        self.assertIsNotNone(card)
+        self.assertTrue(card.closed)
 
     def test_updater_replaces_only_status_label_and_comments(self):
         http = self._HTTP(self.issue())
