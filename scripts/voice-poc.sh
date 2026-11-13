@@ -11,7 +11,8 @@ CACHE_DIR="$BASE_DIR/cache"
 OUT_DIR="${VOICE_POC_OUT:-$BASE_DIR/out}"
 RECORDED_DIR="${VOICE_POC_RECORDED_DIR:-$BASE_DIR/recorded}"
 ENGINES="${VOICE_POC_ENGINES:-vieneu,kokoro,recorded}"
-VIENEU_VERSION="${VIENEU_VERSION:-3.8.4}"
+VIENEU_VERSION="3.8.4"
+CONSTRAINTS_FILE="$REPO_ROOT/scripts/voice-poc-constraints.txt"
 THREADS="${VOICE_POC_THREADS:-2}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
@@ -148,6 +149,8 @@ export PYTHONUNBUFFERED=1
 export OMP_NUM_THREADS="$THREADS"
 mkdir -p "$HF_HOME" "$HUGGINGFACE_HUB_CACHE" "$TORCH_HOME" "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
 
+[ -f "$CONSTRAINTS_FILE" ] || die "thiếu $CONSTRAINTS_FILE trong repo"
+
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   note "tạo venv cách ly tại $VENV_DIR"
   if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
@@ -162,7 +165,8 @@ INSTALLED_VERSION="$("$VENV_DIR/bin/python" -c 'import importlib.metadata as m; 
 if [ "$INSTALLED_VERSION" != "$VIENEU_VERSION" ]; then
   note "cài vieneu==$VIENEU_VERSION (bản đang có: ${INSTALLED_VERSION:-chưa có})"
   PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 \
-    "$VENV_DIR/bin/python" -m pip install --upgrade "vieneu==$VIENEU_VERSION"
+    "$VENV_DIR/bin/python" -m pip install --upgrade \
+      --constraint "$CONSTRAINTS_FILE" "vieneu==$VIENEU_VERSION"
 else
   note "đã có vieneu $INSTALLED_VERSION, không cài lại"
 fi
