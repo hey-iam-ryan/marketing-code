@@ -884,6 +884,23 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.approvals.requests["script-1"]["state"], "expired")
         self.assertIsNone(job.script_request)
 
+    def test_render_done_with_a_changed_script_resets_to_text_done(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        self.approvals._counts["script"] = 1
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+        self.assertEqual(job.script_request, "script-2")
+        self.assertEqual(self.approvals.requests["script-2"]["hash"], changed)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(self.approvals.package_posts, 0)
+
     def test_render_failure_keeps_rendering_and_retries_next_tick(self):
         self.seed(RENDERING)
         self.render.state = "failed"

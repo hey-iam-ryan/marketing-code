@@ -1272,6 +1272,28 @@ class Dispatcher:
                 failed.add(job.content_id)
                 continue
             if status.state == "done":
+                if self._script_digest_of is not None and job.script_hash:
+                    actual = self._script_digest_of(job.content_id)
+                    if actual is None:
+                        self._hold(
+                            job,
+                            "dựng",
+                            StepError("không đọc được digest kịch bản hiện tại"),
+                            now,
+                            step_key="render:done",
+                        )
+                        failed.add(job.content_id)
+                        continue
+                    if actual != job.script_hash:
+                        # Video dựng từ bản chưa được duyệt: bỏ kết quả, duyệt lại.
+                        try:
+                            self._reset_script_request(job, actual, now, events)
+                        except Exception as exc:
+                            self._hold(
+                                job, "dựng", exc, now, step_key="render:done"
+                            )
+                            failed.add(job.content_id)
+                        continue
                 if self._store.update(
                     job.content_id,
                     expected_state=RENDERING,
