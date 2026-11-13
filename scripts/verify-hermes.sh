@@ -14,12 +14,28 @@ SETTINGS="$SHARED/settings.env"
 SECRETS_DIR="$SHARED/secrets"
 HERMES_ENV="$SECRETS_DIR/hermes.env"
 CONFIG="$INFRA/hermes/config.example.yaml"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+POLICY="$HERE/hermes_policy.py"
+DASHBOARD_CONFIG="$HERE/dashboard_config.py"
 
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '✅ %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '❌ %s: %s\n' "$1" "$2"; }
 skip() { printf '⏭️ bỏ qua: %s\n' "$1"; }
+
+# Đọc đầu ra TAB của helper (OK/FAIL, nhãn, lý do) và cộng vào PASS/FAIL.
+# Trả 1 khi không có dòng hợp lệ nào để tránh "đạt giả" do helper lỗi.
+emit_checks() {
+  local data="$1" status label reason saw=0
+  while IFS=$'\t' read -r status label reason; do
+    case "$status" in
+      OK) saw=1; ok "$label" ;;
+      FAIL) saw=1; bad "$label" "${reason:-lỗi không rõ}" ;;
+    esac
+  done <<<"$data"
+  [ "$saw" -eq 1 ]
+}
 
 # Chạy docker compose trong thư mục release đang hoạt động.
 compose() {
@@ -200,34 +216,150 @@ else
   fi
 fi
 
-# 8. Toolset Telegram của release không có terminal, file, execute_code.
-if [ ! -f "$CONFIG" ]; then
-  bad "Toolset Telegram không có terminal/file/execute_code" "thiếu $CONFIG"
+# 8. Toolset Telegram và CLI chỉ gồm allowlist an toàn; tắt toàn cục terminal/file/code_execution.
+if [ ! -f "$POLICY" ]; then
+  bad "Toolset Telegram chỉ gồm allowlist an toàn" "thiếu scripts/hermes_policy.py"
+  bad "Toolset CLI chỉ gồm allowlist an toàn" "thiếu scripts/hermes_policy.py"
+  bad "Agent tắt terminal/file/execute_code toàn cục" "thiếu scripts/hermes_policy.py"
+elif [ ! -f "$CONFIG" ]; then
+  bad "Toolset Telegram chỉ gồm allowlist an toàn" "thiếu $CONFIG"
+  bad "Toolset CLI chỉ gồm allowlist an toàn" "thiếu $CONFIG"
+  bad "Agent tắt terminal/file/execute_code toàn cục" "thiếu $CONFIG"
 else
-  toolset="$(awk '
-    /^platform_toolsets:/ { in_block = 1; next }
-    in_block && /^[^[:space:]]/ { in_block = 0 }
-    in_block && /^[[:space:]]*telegram:/ { print; exit }
-  ' "$CONFIG" 2>/dev/null)" || toolset=""
-  toolset="$(printf '%s' "$toolset" | sed 's/#.*//')"
-  if [ -z "$toolset" ]; then
-    bad "Toolset Telegram không có terminal/file/execute_code" "không thấy platform_toolsets.telegram"
-  elif ! printf '%s' "$toolset" | grep -q '\['; then
-    # Danh sách nhiều dòng (- terminal) không đọc được bằng một dòng; báo lỗi thay vì đạt sai.
-    bad "Toolset Telegram không có terminal/file/execute_code" "telegram: phải là danh sách một dòng [..]"
-  else
-    banned=""
-    for tool in terminal file execute_code; do
-      if printf '%s' "$toolset" | grep -Eq "(^|[^A-Za-z0-9_-])${tool}([^A-Za-z0-9_-]|$)"; then
-        banned="$banned $tool"
-      fi
-    done
-    if [ -z "$banned" ]; then
-      ok "Toolset Telegram không có terminal/file/execute_code"
-    else
-      bad "Toolset Telegram không có terminal/file/execute_code" "chứa:$banned"
-    fi
+  policy_out="$(python3 "$POLICY" --config "$CONFIG" 2>&1)" || true
+  if ! emit_checks "$policy_out"; then
+    bad "Toolset Telegram chỉ gồm allowlist an toàn" "không đọc được kết quả kiểm tra toolset"
   fi
+fi
+
+# 9. Cấu hình dashboard: tắt thì không đòi IP/key; bật thì flag/profile, bind, allowlist,
+# credentials và quyền file phải đạt (cùng logic với deploy.sh).
+if [ ! -f "$DASHBOARD_CONFIG" ]; then
+  bad "Dashboard: cấu hình" "thiếu scripts/dashboard_config.py"
+else
+  dash_cfg_out="$(python3 "$DASHBOARD_CONFIG" --settings "$SETTINGS" --secrets-dir "$SECRETS_DIR" 2>&1)" || true
+  if ! emit_checks "$dash_cfg_out"; then
+    bad "Dashboard: cấu hình" "không đọc được kết quả kiểm tra cấu hình dashboard"
+  fi
+fi
+
+# 10. Runtime dashboard chỉ khi bật: Caddy chạy, publish đúng IP, Hermes không publish
+# 9119, /api/status yêu cầu auth và có provider basic.
+dash_enabled=0
+dash_bind=""
+if [ -f "$DASHBOARD_CONFIG" ] && [ -f "$SETTINGS" ]; then
+  dash_info="$(python3 "$DASHBOARD_CONFIG" --settings "$SETTINGS" --runtime 2>/dev/null)" || dash_info=""
+  dash_enabled="$(printf '%s\n' "$dash_info" | sed -n 's/^enabled=//p')"
+  dash_bind="$(printf '%s\n' "$dash_info" | sed -n 's/^bind_ip=//p')"
+fi
+
+if [ "$dash_enabled" = "1" ]; then
+  dash_running="$(compose ps --status running --services)" || dash_running=""
+  if printf '%s\n' "$dash_running" | grep -qx 'caddy'; then
+    ok "Caddy đang chạy"
+  else
+    bad "Caddy đang chạy" "không thấy service caddy trong docker compose ps"
+  fi
+
+  caddy_id="$(compose ps -q caddy)" || caddy_id=""
+  caddy_id="$(printf '%s\n' "$caddy_id" | sed -n '1p')"
+  caddy_ports=""
+  if [ -n "$caddy_id" ]; then
+    caddy_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$caddy_id" 2>/dev/null)" || caddy_ports=""
+  fi
+  map_status="$(python3 -c '
+import json
+import sys
+
+bind, raw = sys.argv[1], sys.argv[2]
+if not bind:
+    print("nobind")
+    sys.exit(0)
+try:
+    ports = json.loads(raw) if raw else {}
+except Exception:
+    print("error")
+    sys.exit(0)
+bindings = ports.get("8080/tcp") or []
+if not bindings:
+    print("missing")
+elif len(bindings) != 1:
+    print("multi")
+elif not isinstance(bindings[0], dict) or bindings[0].get("HostIp") != bind:
+    print("wrong")
+elif str(bindings[0].get("HostPort")) != "9119":
+    print("wrongport")
+else:
+    print("ok")
+' "$dash_bind" "$caddy_ports")" || map_status="error"
+  case "$map_status" in
+    ok) ok "Caddy chỉ publish 9119 trên IP Tailscale" ;;
+    nobind) bad "Caddy chỉ publish 9119 trên IP Tailscale" "thiếu HERMES_DASHBOARD_BIND_IP" ;;
+    missing) bad "Caddy chỉ publish 9119 trên IP Tailscale" "không thấy mapping 8080/tcp" ;;
+    multi) bad "Caddy chỉ publish 9119 trên IP Tailscale" "phải có đúng một mapping" ;;
+    wrong) bad "Caddy chỉ publish 9119 trên IP Tailscale" "HostIp không khớp HERMES_DASHBOARD_BIND_IP" ;;
+    wrongport) bad "Caddy chỉ publish 9119 trên IP Tailscale" "HostPort phải là 9119" ;;
+    *) bad "Caddy chỉ publish 9119 trên IP Tailscale" "không đọc được thông tin cổng của container" ;;
+  esac
+
+  hermes_id="$(compose ps -q hermes)" || hermes_id=""
+  hermes_id="$(printf '%s\n' "$hermes_id" | sed -n '1p')"
+  hermes_ports=""
+  if [ -n "$hermes_id" ]; then
+    hermes_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$hermes_id" 2>/dev/null)" || hermes_ports=""
+  fi
+  port_status="$(python3 -c '
+import json
+import sys
+
+raw = sys.argv[1]
+try:
+    ports = json.loads(raw) if raw else {}
+except Exception:
+    print("error")
+    sys.exit(0)
+bad = []
+for key, bindings in ports.items():
+    if not bindings:
+        continue
+    if key.startswith("9119/") or any(str(item.get("HostPort")) == "9119" for item in bindings if isinstance(item, dict)):
+        bad.append(key)
+print("bad" if bad else "ok")
+' "$hermes_ports")" || port_status="error"
+  case "$port_status" in
+    ok) ok "Hermes không publish 9119 ra host" ;;
+    bad) bad "Hermes không publish 9119 ra host" "container hermes đang publish cổng 9119" ;;
+    *) bad "Hermes không publish 9119 ra host" "không đọc được thông tin cổng của container" ;;
+  esac
+
+  status_json="$(compose exec -T hermes curl -fsS --max-time 5 http://127.0.0.1:9119/api/status)" || status_json=""
+  auth_status="$(python3 -c '
+import json
+import sys
+
+raw = sys.argv[1]
+if not raw:
+    print("missing")
+    sys.exit(0)
+try:
+    data = json.loads(raw)
+except Exception:
+    print("error")
+    sys.exit(0)
+if data.get("auth_required") is not True:
+    print("noauth")
+elif "basic" not in (data.get("auth_providers") or []):
+    print("nobasic")
+else:
+    print("ok")
+' "$status_json")" || auth_status="error"
+  case "$auth_status" in
+    ok) ok "Dashboard /api/status yêu cầu đăng nhập basic" ;;
+    missing) bad "Dashboard /api/status yêu cầu đăng nhập basic" "không đọc được /api/status" ;;
+    noauth) bad "Dashboard /api/status yêu cầu đăng nhập basic" "auth_required không phải true" ;;
+    nobasic) bad "Dashboard /api/status yêu cầu đăng nhập basic" "thiếu provider basic" ;;
+    *) bad "Dashboard /api/status yêu cầu đăng nhập basic" "JSON /api/status không hợp lệ" ;;
+  esac
 fi
 
 printf '\nKết quả: %d đạt, %d lỗi\n' "$PASS" "$FAIL"

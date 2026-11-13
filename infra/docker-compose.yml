@@ -20,11 +20,25 @@ services:
     env_file:
       - path: ./secrets/hermes.env
         required: false
+      # Tùy chọn: chỉ dùng khi dashboard bật (profile dashboard). Không có file thì Hermes
+      # vẫn chạy Telegram bình thường; dashboard tự đóng vì thiếu auth provider.
+      - path: ./secrets/dashboard.env
+        required: false
     environment:
       HERMES_INFERENCE_PROVIDER: ${HERMES_INFERENCE_PROVIDER:-openrouter}
       HERMES_INFERENCE_MODEL: ${HERMES_INFERENCE_MODEL:-}
       HERMES_FALLBACK_PROVIDER: ${HERMES_FALLBACK_PROVIDER:-openrouter}
       HERMES_FALLBACK_MODEL: ${HERMES_FALLBACK_MODEL:-}
+      # Dashboard là service riêng trong container, mặc định TẮT. Chỉ bind trong mạng
+      # Docker; Caddy (profile dashboard) là cổng vào duy nhất. Dashboard không publish
+      # cổng 9119 của Hermes ra host.
+      HERMES_DASHBOARD: ${HERMES_DASHBOARD:-0}
+      HERMES_DASHBOARD_HOST: 0.0.0.0
+      HERMES_DASHBOARD_PORT: "9119"
+      # Host/Origin của URL http://<IP Tailscale>:9119 phải khớp khai báo này. Khi tắt,
+      # giá trị loopback không mở thêm bề mặt nào. Không dùng origin wildcard hay
+      # HERMES_DASHBOARD_INSECURE (đã là no-op trong Hermes v0.22.5).
+      HERMES_DASHBOARD_PUBLIC_URL: "http://${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}:9119"
       # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
       HERMES_SKIP_CONFIG_MIGRATION: "1"
     volumes:
@@ -80,6 +94,45 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Cổng vào duy nhất cho dashboard Hermes, chỉ chạy khi bật profile "dashboard".
+  # Publish TCP 9119 trên đúng IPv4 Tailscale của server; bên trong Caddy nghe 8080 và
+  # chuyển tiếp tới Hermes:9119. Không mở cổng admin Caddy, không Docker socket,
+  # không host network. Image ghim v2.10.2: https://github.com/caddyserver/caddy/releases/tag/v2.10.2
+  caddy:
+    profiles: ["dashboard"]
+    image: ${CADDY_IMAGE:-caddy:2.10.2}
+    restart: unless-stopped
+    depends_on:
+      - hermes
+    environment:
+      # Bốn peer IPv4 được phép. Giá trị mặc định thuộc TEST-NET-1 (không định tuyến),
+      # nên nếu profile bị bật mà chưa cấu hình thì mọi client đều nhận 403.
+      HERMES_DASHBOARD_ALLOWED_IP_1: ${HERMES_DASHBOARD_ALLOWED_IP_1:-192.0.2.10}
+      HERMES_DASHBOARD_ALLOWED_IP_2: ${HERMES_DASHBOARD_ALLOWED_IP_2:-192.0.2.11}
+      HERMES_DASHBOARD_ALLOWED_IP_3: ${HERMES_DASHBOARD_ALLOWED_IP_3:-192.0.2.12}
+      HERMES_DASHBOARD_ALLOWED_IP_4: ${HERMES_DASHBOARD_ALLOWED_IP_4:-192.0.2.13}
+    # Thiếu HERMES_DASHBOARD_BIND_IP thì chỉ bind loopback, không bao giờ wildcard.
+    # deploy.sh kiểm tra IP Tailscale trước khi tới bước này.
+    ports:
+      - "${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}:9119:8080"
+    volumes:
+      # Chỉ đọc; sửa allowlist/config bằng PR.
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs:
+      - /config:size=16m
+      - /data:size=16m
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${CADDY_MEM_LIMIT:-128m}
+    cpus: ${CADDY_CPUS:-0.5}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

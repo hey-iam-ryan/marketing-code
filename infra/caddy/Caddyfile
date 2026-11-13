@@ -1,0 +1,27 @@
+# Cổng vào duy nhất của dashboard Hermes. Mount chỉ đọc vào container Caddy
+# (xem infra/docker-compose.yml, profile "dashboard").
+#
+# - Chỉ peer IPv4 trong allowlist mới được qua; mọi peer khác nhận 403.
+# - remote_ip dùng địa chỉ kết nối thật của TCP peer. Caddy không khai báo
+#   trusted_proxies, nên X-Forwarded-For do trình duyệt gửi bị bỏ qua và Caddy
+#   tự đặt lại X-Forwarded-For từ peer thật.
+# - reverse_proxy tự nâng cấp WebSocket (/api/pty, /api/ws), không cần cấu hình thêm.
+# - Giữ nguyên Host của URL http://<IP Tailscale>:9119 mà Hermes khai báo trong
+#   HERMES_DASHBOARD_PUBLIC_URL (Host/Origin guard của Hermes dựa vào đó).
+# - Caddy nghe 8080 trong container; host chỉ publish 9119 trên IPv4 Tailscale.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	@allowed remote_ip {$HERMES_DASHBOARD_ALLOWED_IP_1} {$HERMES_DASHBOARD_ALLOWED_IP_2} {$HERMES_DASHBOARD_ALLOWED_IP_3} {$HERMES_DASHBOARD_ALLOWED_IP_4}
+
+	handle @allowed {
+		reverse_proxy hermes:9119
+	}
+
+	handle {
+		respond "Forbidden" 403
+	}
+}
