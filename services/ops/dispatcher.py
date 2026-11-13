@@ -985,6 +985,8 @@ class Dispatcher:
                 )
                 if not readable:
                     continue
+                if self._step_blocked(job, "script:check", now):
+                    continue
                 if self._script_review_invalidated(job, status, now, events):
                     continue
                 if self._step_blocked(job, "approve:script", now):
@@ -1376,7 +1378,9 @@ class Dispatcher:
                 break
             if job.state != RENDERING or not job.render_token:
                 continue
-            if self._step_blocked(job, "render:status", now):
+            if self._step_blocked(
+                job, "render:status", now
+            ) or self._step_blocked(job, "render:done", now):
                 continue
             try:
                 status = self._render.status(job.content_id, job.render_token)
