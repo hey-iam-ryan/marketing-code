@@ -19,6 +19,7 @@ import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
     ACTION_REJECT,
+    KIND_SCRIPT,
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
@@ -180,40 +181,97 @@ class FakePackageStep:
 
 
 class FakeApprovals:
-    """Bản giả tối thiểu; hành vi owner-only được kiểm ở ``ApprovalIntegrationTest``."""
+    """Bản giả tối thiểu; quyết định đọc theo mã ngắn + hash như bản thật."""
 
     def __init__(self):
-        self.script_states = {}
-        self.package_states = {}
+        self.requests = {}
+        self._counts = {"script": 0, "package": 0}
         self.script_posts = 0
         self.package_posts = 0
         self.publish_jobs = 0
 
+    @staticmethod
+    def _default_hash(kind):
+        return "sha256:" + ("a" if kind == "script" else "b") * 64
+
+    def _new_short_id(self, kind):
+        self._counts[kind] += 1
+        return f"{kind}-{self._counts[kind]}"
+
+    def _post(self, kind, content_id, pinned_hash):
+        for short_id, request in self.requests.items():
+            if (
+                request["kind"] == kind
+                and request["content_id"] == content_id
+                and request["state"] == "pending"
+                and request["hash"] == pinned_hash
+            ):
+                return short_id
+        short_id = self._new_short_id(kind)
+        self.requests[short_id] = {
+            "kind": kind,
+            "content_id": content_id,
+            "state": "pending",
+            "hash": pinned_hash,
+        }
+        if kind == "script":
+            self.script_posts += 1
+        else:
+            self.package_posts += 1
+        return short_id
+
     def post_script(self, content_id, summary, script_hash, now):
         del summary, now
-        if content_id not in self.script_states:
-            self.script_posts += 1
-            self.script_states[content_id] = "pending"
-        return f"script-{self.script_posts}"
+        return self._post("script", content_id, script_hash)
 
     def post_package(self, content_id, now):
         del now
-        if content_id not in self.package_states:
-            self.package_posts += 1
-            self.package_states[content_id] = "pending"
-        return f"package-{self.package_posts}"
+        return self._post("package", content_id, self._default_hash("package"))
 
-    def script_status(self, content_id):
-        return self.script_states.get(content_id)
+    def _status(self, kind, short_id, expected_hash):
+        request = self.requests.get(short_id)
+        if request is None or request["kind"] != kind:
+            return None
+        if request["hash"] != expected_hash:
+            return None
+        return request["state"]
 
-    def package_status(self, content_id):
-        return self.package_states.get(content_id)
+    def script_status(self, short_id, expected_hash):
+        return self._status("script", short_id, expected_hash)
 
-    def decide(self, kind, content_id, state):
-        mapping = (
-            self.script_states if kind == "script" else self.package_states
-        )
-        mapping[content_id] = state
+    def package_status(self, short_id, expected_hash):
+        return self._status("package", short_id, expected_hash)
+
+    def expire(self, short_id):
+        request = self.requests.get(short_id)
+        if request is not None and request["state"] == "pending":
+            request["state"] = "expired"
+
+    def latest(self, kind, content_id):
+        matches = [
+            request
+            for request in self.requests.values()
+            if request["kind"] == kind and request["content_id"] == content_id
+        ]
+        return matches[-1] if matches else None
+
+    def decide(self, kind, content_id, state, *, short_id=None, pinned_hash=None):
+        if short_id is None:
+            matches = [
+                sid
+                for sid, request in self.requests.items()
+                if request["kind"] == kind and request["content_id"] == content_id
+            ]
+            short_id = matches[-1] if matches else None
+        if short_id is None:
+            short_id = self._new_short_id(kind)
+            self.requests[short_id] = {
+                "kind": kind,
+                "content_id": content_id,
+                "state": "pending",
+                "hash": pinned_hash or self._default_hash(kind),
+            }
+        self.requests[short_id]["state"] = state
         if kind == "package" and state == "approved":
             self.publish_jobs += 1
 
@@ -1014,6 +1072,78 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         )
         self.assertEqual(len(self.sent_messages()), sent + 2)
 
+    def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        old_request = self.latest("script")
+        self.press(old_request, update_id=1)
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+        # DB trạng thái bị tạo lại: mất job; DB duyệt vẫn còn yêu cầu đã ✅ cũ.
+        dispatcher.close()
+        for suffix in ("", "-wal", "-shm"):
+            pathlib.Path(self.db + suffix).unlink(missing_ok=True)
+        self.store = DispatcherStore(self.db)
+        self.addCleanup(self.store.close)
+        dispatcher = self.dispatcher()
+        starts = self.render.start_calls
+
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertNotEqual(job.script_request, old_request.short_id)
+        new_request = self.approval_store.get_request(job.script_request)
+        self.assertEqual(new_request.state, "pending")
+        self.assertEqual(new_request.pinned_hash, job.script_hash)
+
+        # ✅ khác cùng content_id (post tay ở vòng đời khác) không được tiến job.
+        self.approval_store.create_request(
+            short_id="manual-approve",
+            kind="script",
+            content_id=CONTENT_ID,
+            created_at=NOW + 400,
+            package_hash=job.script_hash,
+        )
+        self.approval_store.decide("manual-approve", "approved", OWNER, NOW + 400)
+        self.approval_store.set_message_id("manual-approve", "999")
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, starts)
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_request_with_a_different_pinned_hash_does_not_advance(self):
+        stale = "sha256:" + "d" * 64
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=stale,
+            now=NOW,
+        )
+        self.seed(SCRIPT_REVIEW)
+        self.assertNotEqual(
+            request.pinned_hash, self.store.get(CONTENT_ID).script_hash
+        )
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=SCRIPT_REVIEW,
+                now=NOW,
+                script_request=request.short_id,
+            )
+        )
+        self.press(request, update_id=1)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 60)
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+
     def test_two_owner_approvals_only_path_to_queued(self):
         dispatcher = self.dispatcher()
         self.tick(dispatcher, 0)      # new → text_done
@@ -1032,7 +1162,7 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.tick(dispatcher, 180)
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
         self.assertEqual(self.queue.list_jobs(), [])
-        self.assertEqual(self.approvals.package_status(CONTENT_ID), None)
+        self.assertIsNone(self.approval_store.latest_request("package", CONTENT_ID))
 
         self.render.state = "done"
         self.tick(dispatcher, 240)    # rendered + packaged

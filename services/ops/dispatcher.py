@@ -18,8 +18,9 @@ không model, không key. Mô-đun chỉ dùng thư viện chuẩn; không đọ
 
 Bước lỗi **không** đổi trạng thái: giữ nguyên bước hiện tại, ghi ``last_error`` và báo 🔴
 lên thẻ; lượt sau thử lại. Khởi động lại ở bất kỳ trạng thái nào không lặp bước đã xong vì
-kết quả/id của bước được ghi trước khi chuyển trạng thái, và yêu cầu duyệt được tra theo
-``(loại, content_id)`` thay vì tạo mới mỗi lượt.
+kết quả/id của bước được ghi trước khi chuyển trạng thái, và quyết định duyệt được đọc
+theo **mã ngắn đã lưu trên job** cùng hash đã chốt — không tra "yêu cầu mới nhất theo
+content_id".
 """
 from __future__ import annotations
 
@@ -249,11 +250,11 @@ class ApprovalChannel(Protocol):
     def post_package(self, content_id: str, now: float) -> str:
         """Gửi (hoặc trả lại) yêu cầu duyệt gói; trả mã ngắn."""
 
-    def script_status(self, content_id: str) -> str | None:
-        """``pending``/``approved``/``rejected`` hoặc ``None`` nếu chưa gửi."""
+    def script_status(self, short_id: str, expected_hash: str) -> str | None:
+        """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
 
-    def package_status(self, content_id: str) -> str | None:
-        """``pending``/``approved``/``rejected`` hoặc ``None`` nếu chưa gửi."""
+    def package_status(self, short_id: str, expected_hash: str) -> str | None:
+        """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
 
 
 def _enabled(value: object) -> bool:
@@ -829,7 +830,9 @@ class Dispatcher:
         for job in self._store.active_jobs():
             if job.state == SCRIPT_REVIEW:
                 status = self._approval_status(
-                    self._approvals.script_status, job.content_id
+                    self._approvals.script_status,
+                    job.script_request,
+                    job.script_hash,
                 )
                 if status == "approved":
                     try:
@@ -853,7 +856,9 @@ class Dispatcher:
                     )
             elif job.state == PACKAGE_REVIEW:
                 status = self._approval_status(
-                    self._approvals.package_status, job.content_id
+                    self._approvals.package_status,
+                    job.package_request,
+                    job.package_hash,
                 )
                 if status == "approved":
                     if self._store.update(
@@ -872,14 +877,27 @@ class Dispatcher:
                     )
 
     def _approval_status(
-        self, lookup: Callable[[str], str | None], content_id: str
+        self,
+        lookup: Callable[[str, str], str | None],
+        short_id: str | None,
+        expected_hash: str | None,
     ) -> str | None:
+        """Đọc quyết định của đúng yêu cầu đã lưu trên job.
+
+        Mã ngắn hoặc hash thiếu/lệch nghĩa là **chưa có quyết định** cho vòng đời này:
+        yêu cầu đã ✅ ở vòng đời khác (DB trạng thái tạo lại, post tay cùng content_id)
+        không được tiến job.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return None
+        if not isinstance(expected_hash, str) or not expected_hash:
+            return None
         try:
-            return lookup(content_id)
+            return lookup(short_id, expected_hash)
         except Exception:
             self._log.warning(
                 "Dispatcher: không đọc được quyết định duyệt của %s; thử lượt sau",
-                content_id,
+                short_id,
             )
             return None
 
@@ -1394,13 +1412,28 @@ class TelegramApprovalChannel:
         )
         return request.short_id
 
-    def script_status(self, content_id: str) -> str | None:
-        request = self._latest(KIND_SCRIPT, content_id)
-        return None if request is None else request.state
+    def script_status(self, short_id: str, expected_hash: str) -> str | None:
+        return self._status(KIND_SCRIPT, short_id, expected_hash)
 
-    def package_status(self, content_id: str) -> str | None:
-        request = self._latest(KIND_PACKAGE, content_id)
-        return None if request is None else request.state
+    def package_status(self, short_id: str, expected_hash: str) -> str | None:
+        return self._status(KIND_PACKAGE, short_id, expected_hash)
+
+    def _status(
+        self, kind: str, short_id: str, expected_hash: str
+    ) -> str | None:
+        """Quyết định của đúng yêu cầu trên job; ``None`` khi thiếu hoặc lệch hash."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        if not isinstance(expected_hash, str) or not expected_hash.strip():
+            return None
+        request = self._service.get_request(short_id)
+        if (
+            request is None
+            or request.kind != kind
+            or request.pinned_hash != expected_hash
+        ):
+            return None
+        return request.state
 
 
 # ---------------------------------------------------------------------- dây chuyền thật
