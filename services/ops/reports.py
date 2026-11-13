@@ -44,7 +44,7 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ops_queue import Job, PermanentError, State, TransientError
+from ops_queue import Job, PermanentError, State, TransientError, parse_queue_map
 
 REPORT_FORMAT_VERSION = 1
 MORNING_WINDOW_SECONDS = 24 * 3_600
@@ -483,21 +483,7 @@ def parse_weekday(value: str) -> int:
 
 
 def _parse_queues(value: str) -> dict[str, str]:
-    queues: dict[str, str] = {}
-    for item in value.split(","):
-        part = item.strip()
-        if not part:
-            continue
-        name, separator, path = part.partition("=")
-        name, path = name.strip(), path.strip()
-        if not separator or not name or not path:
-            raise ValueError("OPS_REPORT_QUEUES phải có dạng tên=đường_dẫn, cách nhau bằng dấu phẩy")
-        if name in queues:
-            raise ValueError(f"OPS_REPORT_QUEUES bị trùng tên nền tảng: {name!r}")
-        queues[name] = path
-    if not queues:
-        raise ValueError("OPS_REPORT_QUEUES không có mục nào hợp lệ")
-    return queues
+    return parse_queue_map("OPS_REPORT_QUEUES", value)
 
 
 # --------------------------------------------------------------------- trạng thái

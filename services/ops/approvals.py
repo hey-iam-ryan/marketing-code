@@ -1,0 +1,1039 @@
+"""Nút ✅ Duyệt trên Telegram gọi Ops xếp hàng đăng (T021).
+
+Chỉ dùng thư viện chuẩn. Mô-đun **không** đọc tệp key: nơi gọi truyền bot token của
+Ops (``TELEGRAM_CHANNEL_BOT_TOKEN``) và cấu hình không bí mật. Token không xuất hiện
+trong ``repr``/log/thông điệp lỗi; khi từ chối chỉ log ID số của người bấm.
+
+Luồng: Ops gửi tin nhắn kèm inline keyboard vào topic ``#duyệt``. ``callback_data``
+chỉ chứa hành động + loại + mã ngắn (≤ 64 byte); nội dung thật tra trong SQLite, không
+đưa đường dẫn vào nút. Chỉ ``TELEGRAM_OWNER_ID`` bấm được. Hash gói **và danh sách tài
+khoản đích** được chốt lúc gửi yêu cầu; ✅ tính lại hash, đọc lại ``targets`` và chỉ gọi
+``OpsQueue.approve`` cho từng tài khoản khi cả hai vẫn khớp. Mỗi tài khoản đích có hàng
+đợi riêng theo nền tảng (``APPROVAL_TARGET_QUEUES``); thiếu ánh xạ thì từ chối cả lượt.
+Nếu xếp hàng lỗi giữa lượt, các job vừa tạo được hủy trước khi trả lời; ❌ cũng hủy job
+chưa gửi **do chính yêu cầu đó xếp hàng**, nên ❌ một yêu cầu cũ không hủy job của yêu cầu
+mới hơn cho cùng ``content_id``. Không có đường nào gọi publisher trực tiếp: AI và người
+không nằm trong đường đăng, chỉ hàng đợi đã duyệt mới được ``publish_due`` gửi (kiểm tra
+hash lần cuối trước khi gửi).
+
+Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
+(kiểm tra hash hai lần) và mục 9 Phase 4.
+
+Ví dụ::
+
+    settings = approval_settings_from_env(os.environ)   # None = tắt
+    store = ApprovalStore(settings.state_db)
+    queues = {name: OpsQueue(path) for name, path in settings.target_queues.items()}
+    service = ApprovalService(settings, store, queues, bot_token=token)
+    service.post_request("vn-0001")
+    service.tick(time.time())                            # xử lý callback đã chờ
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import package
+from ops_queue import Job, OpsQueue, PermanentError, State, TransientError, parse_queue_map
+from telegram_channel import (
+    DEFAULT_API_BASE,
+    DEFAULT_TIMEOUT_SECONDS,
+    Transport,
+    _post_bot_api,
+    _urllib_transport,
+)
+
+ENABLED_ENV = "APPROVAL_ENABLED"
+CHAT_ID_ENV = "APPROVAL_TELEGRAM_CHAT_ID"
+THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
+OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
+STATE_DB_ENV = "APPROVAL_STATE_DB"
+TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
+DEFAULT_STATE_DB = "/data/ops-approvals.db"
+
+KIND_PACKAGE = "package"
+ACTION_APPROVE = "approve"
+ACTION_REJECT = "reject"
+ACTIONS = (ACTION_APPROVE, ACTION_REJECT)
+STATES = ("pending", "approved", "rejected")
+MAX_CALLBACK_BYTES = 64
+MAX_CONTENT_ID_CHARS = 128
+MAX_UPDATES_PER_TICK = 10
+_SHORT_ID_BYTES = 9
+_SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$", re.ASCII)
+_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$", re.ASCII)
+_CHAT_ID_RE = re.compile(r"^-?[0-9]+$", re.ASCII)
+_ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+@dataclass(frozen=True)
+class ApprovalSettings:
+    """Cấu hình duyệt đọc từ biến môi trường; không chứa token.
+
+    ``target_queues`` ánh xạ **tên tài khoản đích** (``targets`` trong manifest) sang
+    đường dẫn SQLite của hàng đợi thuộc đúng nền tảng của tài khoản đó. Mỗi DB hàng đợi
+    chỉ được gắn một nền tảng khi đăng, nên không dùng chung một DB cho mọi tài khoản.
+    """
+
+    chat_id: str
+    message_thread_id: int
+    owner_id: int
+    target_queues: Mapping[str, str]
+    state_db: str = DEFAULT_STATE_DB
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """Một yêu cầu duyệt đã gửi; mã ngắn là khóa tra trong SQLite."""
+
+    short_id: str
+    kind: str
+    content_id: str
+    state: str
+    message_id: str | None
+    created_at: float
+    package_hash: str | None = None
+    targets: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class CallbackOutcome:
+    """Kết quả xử lý một callback; dùng cho test và nơi gọi."""
+
+    action: str | None
+    content_id: str | None
+    authorized: bool
+    accounts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RequestJob:
+    """Job mà một yêu cầu duyệt đã xếp hàng, để ❌ chỉ hủy đúng job của mình.
+
+    ``approved_hash`` và ``run_at`` là danh tính của lần xếp hàng: lần ✅ của yêu cầu
+    khác (hoặc bấm lại sau đó) ghi đè cả hai, nên job không còn khớp thì không bị hủy.
+    """
+
+    content_id: str
+    account: str
+    approved_hash: str
+    run_at: float
+
+
+def _enabled(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() in _ENABLED_VALUES
+
+
+def _env_text(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} phải là chuỗi")
+    return value.strip()
+
+
+def _positive_int(name: str, value: str) -> int:
+    if not value.isdigit() or int(value) <= 0:
+        raise ValueError(f"{name} phải là số nguyên > 0")
+    return int(value)
+
+
+def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
+    """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
+
+    Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
+    ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
+    ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
+    nơi gọi đọc riêng.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if not _enabled(env.get(ENABLED_ENV)):
+        return None
+
+    chat_id = _env_text(env, CHAT_ID_ENV)
+    if not chat_id:
+        raise ValueError(f"{CHAT_ID_ENV} phải được đặt khi bật duyệt Telegram")
+    if not _CHAT_ID_RE.fullmatch(chat_id):
+        raise ValueError(
+            f"{CHAT_ID_ENV} phải là ID số của chat/group (ví dụ -1001234567890)"
+        )
+    thread_id = _positive_int(
+        THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
+    )
+    owner_id = _positive_int(OWNER_ID_ENV, _env_text(env, OWNER_ID_ENV) or "")
+    targets_raw = _env_text(env, TARGET_QUEUES_ENV)
+    if not targets_raw:
+        raise ValueError(
+            f"{TARGET_QUEUES_ENV} phải được đặt khi bật duyệt Telegram"
+            " (dạng tài_khoản=đường_dẫn_db, cách nhau bằng dấu phẩy)"
+        )
+    return ApprovalSettings(
+        chat_id=chat_id,
+        message_thread_id=thread_id,
+        owner_id=owner_id,
+        target_queues=parse_queue_map(TARGET_QUEUES_ENV, targets_raw),
+        state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+    )
+
+
+def callback_data(action: str, kind: str, short_id: str) -> str:
+    """Dựng ``callback_data`` ngắn, có loại nội dung để sau này thêm ``script``."""
+    if action not in ACTIONS:
+        raise ValueError(f"action phải là {ACTIONS}")
+    if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
+        raise ValueError("kind phải là chuỗi a-z/0-9 bắt đầu bằng chữ")
+    if not isinstance(short_id, str) or not _SHORT_ID_RE.fullmatch(short_id):
+        raise ValueError("short_id không hợp lệ")
+    value = f"{action}:{kind}:{short_id}"
+    if len(value.encode("utf-8")) > MAX_CALLBACK_BYTES:
+        raise ValueError(f"callback_data vượt {MAX_CALLBACK_BYTES} byte")
+    return value
+
+
+def parse_callback_data(value: object) -> tuple[str, str, str] | None:
+    """Đọc ``callback_data``; trả ``None`` nếu sai dạng (không bao giờ ném)."""
+    if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_CALLBACK_BYTES:
+        return None
+    parts = value.split(":")
+    if len(parts) != 3:
+        return None
+    action, kind, short_id = parts
+    if action not in ACTIONS or not _KIND_RE.fullmatch(kind):
+        return None
+    if not _SHORT_ID_RE.fullmatch(short_id):
+        return None
+    return action, kind, short_id
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS approval_requests (
+    short_id    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    content_id  TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
+    message_id  TEXT,
+    package_hash TEXT,
+    targets     TEXT,
+    created_at  REAL NOT NULL,
+    decided_at  REAL,
+    decided_by  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS approval_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approval_jobs (
+    short_id      TEXT NOT NULL,
+    content_id    TEXT NOT NULL,
+    account       TEXT NOT NULL,
+    approved_hash TEXT NOT NULL,
+    run_at        REAL NOT NULL,
+    created_at    REAL NOT NULL,
+    PRIMARY KEY (short_id, account)
+);
+"""
+
+_OFFSET_KEY = "update_offset"
+
+
+class ApprovalStore:
+    """SQLite nhỏ: mã ngắn → nội dung, trạng thái quyết định, job đã xếp và offset.
+
+    Offset được ghi sau khi xử lý update, nên khởi động lại không xử lý lại update cũ;
+    nếu tiến trình chết giữa xử lý và ghi offset, lần sau xử lý lại — ``approve`` của
+    hàng đợi vốn idempotent nên không tạo job trùng. Bảng ``approval_jobs`` ghi lại job
+    do từng yêu cầu xếp hàng, để ❌ chỉ hủy job của chính yêu cầu đó.
+    """
+
+    def __init__(self, db_path: str) -> None:
+        if not isinstance(db_path, str) or not db_path.strip():
+            raise ValueError("db_path phải là chuỗi không rỗng")
+        self._path = db_path
+        self._closed = False
+        self._conn = sqlite3.connect(db_path, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        try:
+            self._conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.DatabaseError:
+            pass
+        self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def __repr__(self) -> str:
+        return f"ApprovalStore(path={self._path!r})"
+
+    def _migrate(self) -> None:
+        """Thêm cột mới cho DB tạo trước bản chốt hash/targets lúc gửi yêu cầu."""
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(approval_requests)")
+        }
+        if "package_hash" not in columns:
+            self._conn.execute(
+                "ALTER TABLE approval_requests ADD COLUMN package_hash TEXT"
+            )
+        if "targets" not in columns:
+            self._conn.execute(
+                "ALTER TABLE approval_requests ADD COLUMN targets TEXT"
+            )
+
+    def create_request(
+        self,
+        *,
+        short_id: str,
+        kind: str,
+        content_id: str,
+        created_at: float,
+        package_hash: str | None = None,
+        targets: Iterable[str] | None = None,
+    ) -> ApprovalRequest:
+        """Ghi yêu cầu ``pending``; ``short_id`` trùng thì ném ``sqlite3.IntegrityError``."""
+        if not isinstance(short_id, str) or not _SHORT_ID_RE.fullmatch(short_id):
+            raise ValueError("short_id không hợp lệ")
+        if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
+            raise ValueError("kind không hợp lệ")
+        if not isinstance(content_id, str) or not content_id.strip():
+            raise ValueError("content_id phải là chuỗi không rỗng")
+        if package_hash is not None and (
+            not isinstance(package_hash, str) or not package_hash.strip()
+        ):
+            raise ValueError("package_hash phải là chuỗi không rỗng hoặc None")
+        targets_json = _targets_json(targets)
+        self._conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, message_id, package_hash, targets,"
+            " created_at) VALUES (?, ?, ?, 'pending', NULL, ?, ?, ?)",
+            (short_id, kind, content_id, package_hash, targets_json, float(created_at)),
+        )
+        return self._get(short_id)
+
+    def set_message_id(self, short_id: str, message_id: str) -> None:
+        self._conn.execute(
+            "UPDATE approval_requests SET message_id = ? WHERE short_id = ?",
+            (message_id, short_id),
+        )
+
+    def delete_request(self, short_id: str) -> None:
+        """Bỏ yêu cầu chưa gửi được (gửi tin nhắn lỗi); không đụng yêu cầu đã có."""
+        self._conn.execute(
+            "DELETE FROM approval_requests WHERE short_id = ? AND state = 'pending'",
+            (short_id,),
+        )
+
+    def get_request(self, short_id: str) -> ApprovalRequest | None:
+        if not isinstance(short_id, str) or not short_id:
+            return None
+        try:
+            return self._get(short_id)
+        except KeyError:
+            return None
+
+    def decide(
+        self, short_id: str, state: str, decided_by: int, decided_at: float
+    ) -> ApprovalRequest | None:
+        """Ghi quyết định của Giám đốc; trả yêu cầu sau khi cập nhật."""
+        if state not in ("approved", "rejected"):
+            raise ValueError("state phải là approved hoặc rejected")
+        self._conn.execute(
+            "UPDATE approval_requests SET state = ?, decided_at = ?, decided_by = ?"
+            " WHERE short_id = ?",
+            (state, float(decided_at), int(decided_by), short_id),
+        )
+        return self.get_request(short_id)
+
+    def record_job(
+        self,
+        *,
+        short_id: str,
+        content_id: str,
+        account: str,
+        approved_hash: str,
+        run_at: float,
+        created_at: float,
+    ) -> None:
+        """Ghi job do ``short_id`` xếp hàng; bấm ✅ lại thì cập nhật danh tính mới.
+
+        ``approved_hash`` + ``run_at`` là danh tính của lần xếp hàng, dùng khi ❌ để chỉ
+        hủy đúng job mà yêu cầu này đã tạo.
+        """
+        if not isinstance(short_id, str) or not _SHORT_ID_RE.fullmatch(short_id):
+            raise ValueError("short_id không hợp lệ")
+        for name, value in (
+            ("content_id", content_id),
+            ("account", account),
+            ("approved_hash", approved_hash),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} phải là chuỗi không rỗng")
+        self._conn.execute(
+            "INSERT INTO approval_jobs"
+            " (short_id, content_id, account, approved_hash, run_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(short_id, account) DO UPDATE SET"
+            " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
+            " run_at = excluded.run_at, created_at = excluded.created_at",
+            (
+                short_id,
+                content_id,
+                account,
+                approved_hash,
+                float(run_at),
+                float(created_at),
+            ),
+        )
+
+    def jobs_for(self, short_id: str) -> tuple[RequestJob, ...]:
+        """Các job do yêu cầu này xếp hàng, theo thứ tự tài khoản; rỗng nếu không có."""
+        if not isinstance(short_id, str) or not short_id:
+            return ()
+        rows = self._conn.execute(
+            "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
+            " WHERE short_id = ? ORDER BY account",
+            (short_id,),
+        ).fetchall()
+        return tuple(
+            RequestJob(
+                content_id=row["content_id"],
+                account=row["account"],
+                approved_hash=row["approved_hash"],
+                run_at=float(row["run_at"]),
+            )
+            for row in rows
+        )
+
+    def offset(self) -> int | None:
+        """Offset ``getUpdates`` đã lưu; ``None`` nếu chưa xử lý update nào."""
+        row = self._conn.execute(
+            "SELECT value FROM approval_meta WHERE key = ?", (_OFFSET_KEY,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return int(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def set_offset(self, update_id: int) -> None:
+        self._conn.execute(
+            "INSERT INTO approval_meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_OFFSET_KEY, str(int(update_id))),
+        )
+
+    def close(self) -> None:
+        if not self._closed:
+            self._conn.close()
+            self._closed = True
+
+    def _get(self, short_id: str) -> ApprovalRequest:
+        row = self._conn.execute(
+            "SELECT * FROM approval_requests WHERE short_id = ?", (short_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(short_id)
+        return ApprovalRequest(
+            short_id=row["short_id"],
+            kind=row["kind"],
+            content_id=row["content_id"],
+            state=row["state"],
+            message_id=row["message_id"],
+            created_at=float(row["created_at"]),
+            package_hash=row["package_hash"],
+            targets=_targets_from_db(row["targets"]),
+        )
+
+
+class ApprovalService:
+    """Gửi yêu cầu duyệt và xử lý callback của đúng Giám đốc.
+
+    ``queues`` ánh xạ tên tài khoản đích sang ``OpsQueue`` của nền tảng tương ứng; ✅ chỉ
+    gọi ``approve`` (không gọi publisher). ``transport`` thay được bằng hàm giả trong
+    test; mọi lỗi Bot API đều được ``telegram_channel`` che token trước khi tới log.
+    """
+
+    def __init__(
+        self,
+        settings: ApprovalSettings,
+        store: ApprovalStore,
+        queues: Mapping[str, OpsQueue],
+        *,
+        bot_token: str,
+        api_base: str = DEFAULT_API_BASE,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        transport: Transport | None = None,
+        packages_root: str | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        if not isinstance(settings, ApprovalSettings):
+            raise TypeError("settings phải là ApprovalSettings")
+        if not isinstance(store, ApprovalStore):
+            raise TypeError("store phải là ApprovalStore")
+        if not isinstance(queues, Mapping) or not queues:
+            raise ValueError("queues phải có ít nhất một hàng đợi theo tài khoản")
+        for account, queue in queues.items():
+            if not isinstance(account, str) or not account.strip():
+                raise ValueError("tên tài khoản trong queues phải là chuỗi không rỗng")
+            if not isinstance(queue, OpsQueue):
+                raise TypeError(f"hàng đợi của {account!r} phải là OpsQueue")
+        if not isinstance(bot_token, str) or not bot_token.strip():
+            raise ValueError("bot_token không được rỗng")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds phải > 0")
+        if not callable(clock):
+            raise TypeError("clock phải là hàm gọi được")
+
+        self._settings = settings
+        self._store = store
+        self._queues = dict(queues)
+        self._token = bot_token
+        self._api_base = api_base.rstrip("/")
+        self._timeout = float(timeout_seconds)
+        self._transport = transport or _urllib_transport
+        self._root = packages_root
+        self._clock = clock
+
+    def __repr__(self) -> str:
+        return (
+            f"ApprovalService(chat_id={self._settings.chat_id!r},"
+            f" message_thread_id={self._settings.message_thread_id!r})"
+        )
+
+    def post_request(
+        self,
+        content_id: str,
+        *,
+        kind: str = KIND_PACKAGE,
+        summary: str | None = None,
+        now: float | None = None,
+    ) -> ApprovalRequest:
+        """Gửi tin nhắn duyệt kèm nút ✅/❌ vào topic ``#duyệt``.
+
+        Hash gói và danh sách tài khoản đích được chốt **tại lúc gửi yêu cầu** và lưu
+        cùng mã ngắn; callback ✅ chỉ xếp hàng khi hash hiện tại và ``targets`` hiện tại
+        vẫn khớp, nên nội dung/đích đổi sau khi gửi không thể được duyệt nhầm. Không
+        đọc được manifest hoặc không tính được hash thì từ chối gửi, không lưu gì.
+        Ghi mã ngắn vào SQLite **trước** khi gửi để callback đến ngay sau đó vẫn tra
+        được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã được che token.
+        """
+        if not isinstance(content_id, str) or not content_id.strip():
+            raise ValueError("content_id phải là chuỗi không rỗng")
+        if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
+            raise ValueError("kind không hợp lệ")
+        package_hash: str | None = None
+        targets: tuple[str, ...] | None = None
+        if kind == KIND_PACKAGE:
+            content_id = package.validate_content_id(content_id)
+            manifest = package.read_manifest(self._root, content_id)
+            package_hash = package.current_hash_of(content_id, self._root)
+            if package_hash is None:
+                raise package.PackageError(
+                    f"Không tính được hash hiện tại của gói {content_id};"
+                    " chưa gửi yêu cầu duyệt"
+                )
+            targets = _manifest_targets(manifest)
+            if not targets:
+                raise package.ManifestError(
+                    f"Gói {content_id} không có 'targets'; chưa gửi yêu cầu duyệt"
+                )
+            if summary is None:
+                summary = _package_summary(manifest)
+        elif len(content_id) > MAX_CONTENT_ID_CHARS:
+            raise ValueError("content_id quá dài")
+        if summary is None:
+            summary = f"Duyệt {kind} {content_id}"
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("summary phải là chuỗi không rỗng")
+
+        created_at = self._clock() if now is None else _require_epoch("now", now)
+        short_id = self._create_pending(
+            kind, content_id, created_at, package_hash, targets
+        )
+        text_parts = [summary.strip()]
+        if targets:
+            text_parts.append("Đăng lên: " + ", ".join(targets))
+        text_parts.append("Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối.")
+        text = "\n\n".join(text_parts)
+        try:
+            data = self._call(
+                "sendMessage",
+                {
+                    "chat_id": self._settings.chat_id,
+                    "message_thread_id": self._settings.message_thread_id,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                    "reply_markup": {
+                        "inline_keyboard": [
+                            [
+                                {
+                                    "text": "✅ Duyệt",
+                                    "callback_data": callback_data(
+                                        ACTION_APPROVE, kind, short_id
+                                    ),
+                                },
+                                {
+                                    "text": "❌ Từ chối",
+                                    "callback_data": callback_data(
+                                        ACTION_REJECT, kind, short_id
+                                    ),
+                                },
+                            ]
+                        ]
+                    },
+                },
+            )
+        except BaseException:
+            self._store.delete_request(short_id)
+            raise
+
+        result = data.get("result")
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if message_id is None:
+            self._store.delete_request(short_id)
+            raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
+        self._store.set_message_id(short_id, str(message_id))
+        logging.getLogger(__name__).info(
+            "Đã gửi yêu cầu duyệt %s (%s)", content_id, kind
+        )
+        request = self._store.get_request(short_id)
+        assert request is not None
+        return request
+
+    def tick(self, now: float | None = None) -> list[CallbackOutcome]:
+        """Đọc callback mới và xử lý; trả kết quả từng callback.
+
+        ``getUpdates`` lỗi mạng thì bỏ qua lượt này, offset giữ nguyên để lần sau nhận
+        lại. Mỗi lượt đọc tối đa ``MAX_UPDATES_PER_TICK`` update; phần còn lại đến ở
+        lượt sau nhờ offset. Mỗi update được xử lý tối đa một lần trong điều kiện bình
+        thường, và ``approve`` idempotent nếu phải xử lý lại sau khi tiến trình chết.
+        """
+        now_value = self._clock() if now is None else _require_epoch("now", now)
+        try:
+            updates = self._get_updates()
+        except (TransientError, PermanentError):
+            logging.getLogger(__name__).warning(
+                "Không đọc được callback duyệt; thử lại lượt sau"
+            )
+            return []
+
+        outcomes: list[CallbackOutcome] = []
+        last_update_id: int | None = None
+        for update in updates:
+            if not isinstance(update, Mapping):
+                continue
+            update_id = update.get("update_id")
+            if isinstance(update_id, int) and not isinstance(update_id, bool):
+                last_update_id = update_id
+            callback = update.get("callback_query")
+            if isinstance(callback, Mapping):
+                outcomes.append(self._handle_callback(callback, now_value))
+        if last_update_id is not None:
+            self._store.set_offset(last_update_id + 1)
+        return outcomes
+
+    def close(self) -> None:
+        self._store.close()
+
+    # ------------------------------------------------------------------ nội bộ
+
+    def _get_updates(self) -> list[Any]:
+        params: dict[str, object] = {
+            "timeout": 0,
+            "limit": MAX_UPDATES_PER_TICK,
+            "allowed_updates": ["callback_query"],
+        }
+        offset = self._store.offset()
+        if offset is not None:
+            params["offset"] = offset
+        data = self._call("getUpdates", params)
+        result = data.get("result")
+        return result if isinstance(result, list) else []
+
+    def _handle_callback(
+        self, callback: Mapping[str, Any], now: float
+    ) -> CallbackOutcome:
+        callback_id = callback.get("id")
+        sender = callback.get("from")
+        from_id = sender.get("id") if isinstance(sender, Mapping) else None
+        chat_id = _callback_chat_id(callback)
+        authorized = (
+            isinstance(from_id, int)
+            and not isinstance(from_id, bool)
+            and from_id == self._settings.owner_id
+            and chat_id == self._settings.chat_id
+        )
+        if not authorized:
+            # Chỉ ID số, không log token hay dữ liệu nút.
+            logging.getLogger(__name__).warning(
+                "Từ chối nút duyệt từ user id %s", from_id if from_id is not None else "không rõ"
+            )
+            self._answer(callback_id, "Bạn không có quyền duyệt bài.")
+            return CallbackOutcome(action=None, content_id=None, authorized=False)
+
+        parsed = parse_callback_data(callback.get("data"))
+        if parsed is None:
+            self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
+            return CallbackOutcome(action=None, content_id=None, authorized=True)
+        action, kind, short_id = parsed
+        request = self._store.get_request(short_id)
+        if request is None or request.kind != kind:
+            self._answer(callback_id, "Yêu cầu duyệt không còn hiệu lực.")
+            return CallbackOutcome(action=None, content_id=None, authorized=True)
+        if not self._from_request_message(callback, request):
+            self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
+            return CallbackOutcome(action=None, content_id=None, authorized=True)
+
+        if request.state == "rejected":
+            self._answer(
+                callback_id,
+                f"Yêu cầu {request.content_id} đã bị từ chối; gửi yêu cầu mới để duyệt lại.",
+            )
+            return CallbackOutcome(
+                action=action, content_id=request.content_id, authorized=True
+            )
+        if request.state == "approved" and action == ACTION_REJECT:
+            self._answer(
+                callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
+            )
+            return CallbackOutcome(
+                action=ACTION_REJECT, content_id=request.content_id, authorized=True
+            )
+
+        if action == ACTION_REJECT:
+            self._store.decide(short_id, "rejected", from_id, now)
+            # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
+            self._cancel_pinned_jobs(request)
+            logging.getLogger(__name__).info(
+                "Giám đốc từ chối %s (%s)", request.content_id, request.kind
+            )
+            self._answer(
+                callback_id, f"Đã từ chối {request.content_id}. Không xếp hàng đăng."
+            )
+            return CallbackOutcome(
+                action=ACTION_REJECT, content_id=request.content_id, authorized=True
+            )
+
+        accounts, current_hash = self._current_targets_and_hash(request)
+        if request.kind == KIND_PACKAGE and (
+            request.package_hash is None or current_hash != request.package_hash
+        ):
+            # Chỉ log content_id: không log đường dẫn kho hay nội dung gói.
+            logging.getLogger(__name__).warning(
+                "Hash gói %s đã đổi sau khi gửi yêu cầu duyệt; chưa xếp hàng",
+                request.content_id,
+            )
+            self._answer(
+                callback_id,
+                f"Gói {request.content_id} đã thay đổi sau khi gửi yêu cầu duyệt;"
+                " chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
+        if request.targets is None or accounts != request.targets:
+            logging.getLogger(__name__).warning(
+                "Danh sách tài khoản đích của %s đã đổi sau khi gửi yêu cầu duyệt;"
+                " chưa xếp hàng",
+                request.content_id,
+            )
+            self._answer(
+                callback_id,
+                f"Danh sách tài khoản đăng của {request.content_id} đã thay đổi sau"
+                " khi gửi yêu cầu duyệt; chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
+        unmapped = [account for account in accounts if account not in self._queues]
+        if unmapped:
+            logging.getLogger(__name__).error(
+                "Chưa cấu hình hàng đợi cho tài khoản đích: %s", ", ".join(unmapped)
+            )
+            self._answer(
+                callback_id,
+                "Chưa cấu hình hàng đợi cho tài khoản đích: "
+                + ", ".join(unmapped)
+                + "; chưa xếp hàng.",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
+
+        approved: list[tuple[OpsQueue, str, Job | None]] = []
+        try:
+            for account in accounts:
+                queue = self._queues[account]
+                before = queue.get(request.content_id, account)
+                job = queue.approve(request.content_id, account, current_hash, now)
+                approved.append((queue, account, before))
+                if _click_creates_job(before):
+                    # Chỉ job do lần bấm này tạo mới thuộc yêu cầu này; ❌ sau đó sẽ
+                    # hủy đúng nó, không đụng job mà yêu cầu khác đã xếp trước.
+                    self._store.record_job(
+                        short_id=short_id,
+                        content_id=request.content_id,
+                        account=account,
+                        approved_hash=job.approved_hash,
+                        run_at=job.run_at,
+                        created_at=now,
+                    )
+        except Exception:
+            # Hoàn tác các job do lượt này tạo để ❌ sau đó không còn gì để đăng. Job đã
+            # có sẵn từ trước (kể cả job của yêu cầu khác) được giữ nguyên.
+            for queue, account, before in approved:
+                if not _click_creates_job(before):
+                    continue
+                try:
+                    queue.cancel(request.content_id, account)
+                except Exception:
+                    logging.getLogger(__name__).error(
+                        "Không hủy được job %s/%s sau lỗi xếp hàng",
+                        request.content_id,
+                        account,
+                    )
+            # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
+            logging.getLogger(__name__).error(
+                "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
+            )
+            self._answer(
+                callback_id, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
+
+        self._store.decide(short_id, "approved", from_id, now)
+        logging.getLogger(__name__).info(
+            "Giám đốc duyệt %s (%s): %d tài khoản",
+            request.content_id,
+            request.kind,
+            len(accounts),
+        )
+        self._answer(
+            callback_id,
+            f"Đã duyệt {request.content_id}: {len(accounts)} tài khoản xếp hàng.",
+        )
+        return CallbackOutcome(
+            action=ACTION_APPROVE,
+            content_id=request.content_id,
+            authorized=True,
+            accounts=accounts,
+        )
+
+    def _current_targets_and_hash(
+        self, request: ApprovalRequest
+    ) -> tuple[tuple[str, ...], str | None]:
+        """Đọc tài khoản đích và hash hiện tại của gói tại đúng lúc bấm ✅.
+
+        Hash hiện tại được so với ``request.package_hash`` đã chốt lúc gửi yêu cầu, và
+        danh sách đích được so với ``request.targets``; gói không đọc được trả rỗng
+        (coi như lệch) để không xếp hàng. ``kind`` khác ``package`` (ví dụ ``script``
+        của T033) trả rỗng cho tới khi loại đó có cách xếp hàng riêng.
+        """
+        if request.kind != KIND_PACKAGE:
+            return (), None
+        try:
+            manifest = package.read_manifest(self._root, request.content_id)
+        except package.PackageError:
+            logging.getLogger(__name__).warning(
+                "Không đọc được manifest của %s; chưa xếp hàng", request.content_id
+            )
+            return (), None
+        current_hash = package.current_hash_of(request.content_id, self._root)
+        return _manifest_targets(manifest), current_hash
+
+    def _cancel_pinned_jobs(self, request: ApprovalRequest) -> None:
+        """Hủy job chưa gửi do chính yêu cầu này xếp hàng (khi ❌).
+
+        Chỉ hủy khi hàng đợi vẫn còn đúng job mà lần ✅ của yêu cầu này đã tạo: trạng
+        thái chưa gửi và danh tính ``(approved_hash, run_at)`` còn khớp. Yêu cầu chưa
+        từng xếp hàng gì thì không hủy gì; job đã được yêu cầu khác duyệt lại sau đó
+        (hoặc job của yêu cầu khác) không bị đụng tới.
+        """
+        for recorded in self._store.jobs_for(request.short_id):
+            queue = self._queues.get(recorded.account)
+            if queue is None:
+                continue
+            try:
+                current = queue.get(recorded.content_id, recorded.account)
+                if current is None or not _is_recorded_job(current, recorded):
+                    continue
+                queue.cancel(recorded.content_id, recorded.account)
+            except Exception:
+                logging.getLogger(__name__).error(
+                    "Không hủy được job %s/%s khi từ chối",
+                    recorded.content_id,
+                    recorded.account,
+                )
+
+    def _create_pending(
+        self,
+        kind: str,
+        content_id: str,
+        created_at: float,
+        package_hash: str | None,
+        targets: tuple[str, ...] | None,
+    ) -> str:
+        for _ in range(5):
+            short_id = secrets.token_urlsafe(_SHORT_ID_BYTES)
+            if not _SHORT_ID_RE.fullmatch(short_id):
+                continue
+            try:
+                self._store.create_request(
+                    short_id=short_id,
+                    kind=kind,
+                    content_id=content_id,
+                    created_at=created_at,
+                    package_hash=package_hash,
+                    targets=targets,
+                )
+            except sqlite3.IntegrityError:
+                continue
+            return short_id
+        raise RuntimeError("không sinh được mã duyệt ngắn không trùng")
+
+    def _from_request_message(
+        self, callback: Mapping[str, Any], request: ApprovalRequest
+    ) -> bool:
+        """Callback phải đến từ đúng tin nhắn duyệt trong topic ``#duyệt``."""
+        message = callback.get("message")
+        if not isinstance(message, Mapping):
+            return False
+        thread_id = message.get("message_thread_id")
+        if isinstance(thread_id, bool) or not isinstance(thread_id, int):
+            return False
+        if thread_id != self._settings.message_thread_id:
+            return False
+        message_id = message.get("message_id")
+        if isinstance(message_id, bool) or not isinstance(message_id, int):
+            return False
+        return request.message_id is not None and str(message_id) == request.message_id
+
+    def _answer(self, callback_id: object, text: str) -> None:
+        if not isinstance(callback_id, str) or not callback_id:
+            return
+        try:
+            self._call(
+                "answerCallbackQuery",
+                {"callback_query_id": callback_id, "text": text},
+            )
+        except (TransientError, PermanentError):
+            logging.getLogger(__name__).warning(
+                "Không trả lời được callback duyệt; bỏ qua"
+            )
+
+    def _call(self, method: str, params: Mapping[str, object]) -> dict:
+        return _post_bot_api(
+            self._api_base,
+            self._token,
+            method,
+            params,
+            self._timeout,
+            self._transport,
+        )
+
+
+def _click_creates_job(before: Job | None) -> bool:
+    """Lượt bấm ✅ này tạo job sẽ đăng hay chỉ ghi đè job đã có sẵn.
+
+    ``None`` (chưa có job) và job đã chết (``cancelled``/``failed``) là do lượt bấm này
+    dựng lại, nên thuộc yêu cầu hiện tại. Job ``queued``/``sending``/``sent`` đã có từ
+    trước — có thể của yêu cầu khác — thì không: hoàn tác và ❌ không được đụng tới.
+    """
+    return before is None or before.state in (State.CANCELLED, State.FAILED)
+
+
+def _is_recorded_job(job: Job, recorded: RequestJob) -> bool:
+    """Hàng đợi vẫn giữ đúng job mà yêu cầu đã xếp (chưa bị duyệt lại/đã gửi)."""
+    return (
+        job.state in (State.QUEUED, State.FAILED)
+        and job.approved_hash == recorded.approved_hash
+        and job.run_at == recorded.run_at
+    )
+
+
+def _callback_chat_id(callback: Mapping[str, Any]) -> str | None:
+    message = callback.get("message")
+    if not isinstance(message, Mapping):
+        return None
+    chat = message.get("chat")
+    if not isinstance(chat, Mapping):
+        return None
+    chat_id = chat.get("id")
+    if isinstance(chat_id, bool) or not isinstance(chat_id, (int, str)):
+        return None
+    return str(chat_id)
+
+
+def _manifest_targets(manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    """Danh sách tài khoản đích từ manifest đã kiểm tra (chuỗi, không trùng)."""
+    targets = manifest.get("targets")
+    if not isinstance(targets, list):
+        return ()
+    return tuple(
+        target for target in targets if isinstance(target, str) and target.strip()
+    )
+
+
+def _targets_json(targets: Iterable[str] | None) -> str | None:
+    """Chuỗi JSON lưu trong SQLite; ``None`` giữ nguyên nghĩa "không chốt đích"."""
+    if targets is None:
+        return None
+    values = tuple(targets)
+    if not values:
+        raise ValueError("targets phải có ít nhất một tài khoản")
+    if any(not isinstance(target, str) or not target.strip() for target in values):
+        raise ValueError("targets chỉ chứa chuỗi không rỗng")
+    if len(set(values)) != len(values):
+        raise ValueError("targets bị trùng tài khoản")
+    return json.dumps(list(values), ensure_ascii=False)
+
+
+def _targets_from_db(value: object) -> tuple[str, ...] | None:
+    """Đọc ``targets`` từ SQLite; dữ liệu cũ/hỏng trả ``None`` để fail closed."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        raw = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(raw, list):
+        return None
+    if any(not isinstance(target, str) or not target.strip() for target in raw):
+        return None
+    return tuple(raw)
+
+
+def _package_summary(manifest: Mapping[str, Any]) -> str:
+    files = manifest.get("files")
+    count = len(files) if isinstance(files, Mapping) else 0
+    return (
+        f"Duyệt gói {manifest.get('content_id')} "
+        f"({manifest.get('channel')}, {manifest.get('format')})\n"
+        f"{count} file · trạng thái {manifest.get('state')}"
+    )
+
+
+def _require_epoch(label: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{label} phải là số epoch giây")
+    return float(value)
