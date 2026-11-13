@@ -94,6 +94,8 @@ services:
       - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
       - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
     mem_limit: 512m
+    # Dispatcher.close() chờ bước đang chạy tối đa 60 giây trước khi đóng SQLite.
+    stop_grace_period: 70s
     security_opt:
       - no-new-privileges:true
     healthcheck:

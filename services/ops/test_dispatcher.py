@@ -397,6 +397,14 @@ class BaseDispatcherTest(unittest.TestCase):
         self.clock = NOW + offset
         return dispatcher.tick(self.clock)
 
+    def write_script(self, text="version: 1\n"):
+        path = self.packages / CONTENT_ID / "script.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+
     def seed(self, state, *, content_id=CONTENT_ID, card_number=7, store=None):
         """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ.
 
@@ -961,6 +969,102 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.render.start_calls, 1)
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
         self.assertEqual(self.package_step.calls, 0)
+
+    def test_script_approval_checks_the_package_digest_without_a_callback(self):
+        self.seed(SCRIPT_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.script_hash,
+        }
+        actual = self.write_script()
+        self.assertNotEqual(actual, job.script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.resets, 1)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+
+    def test_render_done_checks_the_package_digest_without_a_callback(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        actual = self.write_script()
+        self.assertNotEqual(actual, self.store.get(CONTENT_ID).script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(self.render.resets, 1)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+
+    def test_package_step_checks_the_package_digest_without_a_callback(self):
+        self.seed(RENDERED)
+        actual = self.write_script()
+        self.assertNotEqual(actual, self.store.get(CONTENT_ID).script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.package_step.calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, TEXT_DONE)
+
+    def test_pending_render_clears_a_stale_failure_error(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                last_error="dựng: StepError: lỗi cũ",
+                step_key="render",
+                step_attempts=2,
+                next_attempt_at=None,
+            )
+        )
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.step_key, "render")
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_pending_render_clears_a_legacy_counter(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                last_error="dựng: StepError: lỗi cũ",
+                step_key="render:status",
+                step_attempts=3,
+                next_attempt_at=None,
+            )
+        )
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
 
     def test_render_failure_keeps_rendering_and_retries_next_tick(self):
         self.seed(RENDERING)

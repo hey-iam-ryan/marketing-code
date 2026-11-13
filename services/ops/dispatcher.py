@@ -999,9 +999,9 @@ class Dispatcher:
                 if self._step_blocked(job, "approve:script", now):
                     continue
                 if status == "approved":
-                    if self._script_digest_of is not None and job.script_hash:
-                        current = self._current_script_digest(job.content_id)
-                        if current is None:
+                    current = self._current_script_digest(job.content_id)
+                    if current is None:
+                        if self._script_digest_of is not None:
                             self._hold(
                                 job,
                                 "kiểm tra kịch bản",
@@ -1012,10 +1012,10 @@ class Dispatcher:
                                 step_key="script:check",
                             )
                             continue
-                        if current != job.script_hash:
-                            # Không chốt manifest cho bản chưa được duyệt.
-                            self._reset_script_review(job, now, events, current)
-                            continue
+                    elif job.script_hash and current != job.script_hash:
+                        # Không chốt manifest cho bản chưa được duyệt.
+                        self._reset_script_review(job, now, events, current)
+                        continue
                     try:
                         self._render.approve_script(job.content_id)
                     except Exception as exc:
@@ -1486,9 +1486,9 @@ class Dispatcher:
                 failed.add(job.content_id)
                 continue
             if status.state == "done":
-                if self._script_digest_of is not None and job.script_hash:
-                    actual = self._script_digest_of(job.content_id)
-                    if actual is None:
+                actual = self._current_script_digest(job.content_id)
+                if actual is None:
+                    if self._script_digest_of is not None:
                         self._hold(
                             job,
                             "dựng",
@@ -1498,16 +1498,16 @@ class Dispatcher:
                         )
                         failed.add(job.content_id)
                         continue
-                    if actual != job.script_hash:
-                        # Video dựng từ bản chưa được duyệt: bỏ kết quả, duyệt lại.
-                        try:
-                            self._reset_script_request(job, actual, now, events)
-                        except Exception as exc:
-                            self._hold(
-                                job, "dựng", exc, now, step_key="render"
-                            )
-                            failed.add(job.content_id)
-                        continue
+                elif job.script_hash and actual != job.script_hash:
+                    # Video dựng từ bản chưa được duyệt: bỏ kết quả, duyệt lại.
+                    try:
+                        self._reset_script_request(job, actual, now, events)
+                    except Exception as exc:
+                        self._hold(
+                            job, "dựng", exc, now, step_key="render"
+                        )
+                        failed.add(job.content_id)
+                    continue
                 if self._store.update(
                     job.content_id,
                     expected_state=RENDERING,
