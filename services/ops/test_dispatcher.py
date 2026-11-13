@@ -1189,6 +1189,39 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(job.reason, "Thẻ đã đóng")
         self.assertNotEqual(self.store.get(CONTENT_ID).state, QUEUED)
 
+    def test_card_problem_is_retried_after_a_failed_card_update(self):
+        class FlakyUpdater(FakeCardUpdater):
+            def __init__(self):
+                super().__init__()
+                self.fail_next = True
+
+            def update(self, card, *, status, comment=None):
+                if self.fail_next:
+                    self.fail_next = False
+                    raise RuntimeError("github tạm lỗi")
+                super().update(card, status=status, comment=comment)
+
+        self.updater = FlakyUpdater()
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="x",
+                body="không có brief",
+                labels=("tt:ready",),
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+        self.assertIsNone(self.store.card_problem(7))
+
+        self.tick(dispatcher, 60)
+        self.assertIsNotNone(self.store.card_problem(7))
+        self.assertIn("brief", self.store.card_problem(7))
+        self.assertTrue(
+            any("brief" in (comment or "") for comment in self.updater.comments())
+        )
+
     def test_duplicate_content_id_on_another_card_does_not_create_a_job(self):
         second = card(number=8)
         self.cards.cards = [card(), second]

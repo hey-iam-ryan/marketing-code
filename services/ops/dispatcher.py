@@ -853,8 +853,7 @@ class Dispatcher:
                 parsed = self._parse_card(card)
             except Exception as exc:
                 problem = f"🔴 Không đọc được brief trên thẻ: {_error_text(exc)}"
-                if self._store.set_card_problem(card.number, problem, now):
-                    self._safe_card_update(card, TT_BI_CHAN, problem)
+                if self._report_card_problem(card, problem, now):
                     events.append(f"card {card.number}: brief lỗi")
                 continue
             self._store.clear_card_problem(card.number)
@@ -869,16 +868,14 @@ class Dispatcher:
                     f"🔴 content_id {parsed.content_id} đã thuộc thẻ"
                     f" #{job.card_number}; không tạo job trùng."
                 )
-                if self._store.set_card_problem(card.number, problem, now):
-                    self._safe_card_update(card, TT_BI_CHAN, problem)
+                self._report_card_problem(card, problem, now)
                 continue
             if job.content_id != parsed.content_id:
                 problem = (
                     f"🔴 thẻ #{card.number} đang gắn content_id"
                     f" {job.content_id}; không đổi sang {parsed.content_id}."
                 )
-                if self._store.set_card_problem(card.number, problem, now):
-                    self._safe_card_update(card, TT_BI_CHAN, problem)
+                self._report_card_problem(card, problem, now)
                 continue
             if existing is None:
                 events.append(f"card {card.number}: nhận {parsed.content_id}")
@@ -1719,15 +1716,33 @@ class Dispatcher:
                 job.card_number,
             )
 
+    def _report_card_problem(
+        self, card: ContentCard, problem: str, now: float
+    ) -> bool:
+        """Chỉ ghi nhận lỗi thẻ sau khi cập nhật thẻ thành công.
+
+        Nếu lần cập nhật lỗi mạng, lỗi không được lưu vào ``dispatcher_cards`` để lượt
+        sau còn thử lại thay vì im lặng mãi.
+        """
+        text = _truncate(problem, MAX_CARD_ERROR_CHARS)
+        if self._store.card_problem(card.number) == text:
+            return False
+        if not self._safe_card_update(card, TT_BI_CHAN, text):
+            return False
+        self._store.set_card_problem(card.number, text, now)
+        return True
+
     def _safe_card_update(
         self, card: ContentCard, status: str, comment: str
-    ) -> None:
+    ) -> bool:
         try:
             self._updater.update(card, status=status, comment=comment)
+            return True
         except Exception:
             self._log.warning(
                 "Dispatcher: không cập nhật được thẻ #%s; thử lượt sau", card.number
             )
+            return False
 
 
 _STEP_LABELS = {
