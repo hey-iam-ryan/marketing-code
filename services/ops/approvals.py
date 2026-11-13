@@ -673,6 +673,10 @@ class ApprovalService:
         """Yêu cầu duyệt mới nhất của ``(loại, nội dung)``; dùng cho Dispatcher T033."""
         return self._store.latest_request(kind, content_id, sent_only=sent_only)
 
+    def get_request(self, short_id: str) -> ApprovalRequest | None:
+        """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
+        return self._store.get_request(short_id)
+
     def expire(self, short_id: str) -> ApprovalRequest | None:
         """Đánh dấu yêu cầu đang chờ là hết hiệu lực; trả ``None`` nếu không có."""
         return self._store.expire(short_id)

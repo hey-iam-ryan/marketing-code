@@ -826,6 +826,16 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
         self.assertEqual(self.queue.list_jobs(), [])
 
+    def test_service_get_request_reads_by_short_id(self):
+        request = self.post_script()
+
+        found = self.service.get_request(request.short_id)
+
+        self.assertEqual(found.short_id, request.short_id)
+        self.assertEqual(found.pinned_hash, SCRIPT_DIGEST)
+        self.assertIsNone(self.service.get_request("does-not-exist"))
+        self.assertIsNone(self.service.get_request(""))
+
     def test_latest_request_is_scoped_by_kind_and_content(self):
         script = self.post_script()
 
