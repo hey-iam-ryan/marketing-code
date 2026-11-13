@@ -36,7 +36,8 @@ Hash gói được chốt lúc gửi yêu cầu, so lại lúc bấm ✅ và ki�
 Danh sách `targets` cũng được chốt lúc gửi và hiện trong tin nhắn; đổi đích sau đó bị từ
 chối như đổi hash. Mỗi tài khoản đích có hàng đợi riêng theo nền tảng
 (`APPROVAL_TARGET_QUEUES`); thiếu ánh xạ thì cả lượt bị từ chối. Nếu xếp hàng lỗi giữa
-lượt, job vừa tạo được hủy; ❌ hủy mọi job chưa gửi của các đích đã chốt.
+lượt, job vừa tạo được hủy; ❌ chỉ hủy job chưa gửi do chính yêu cầu đó xếp hàng (bảng
+`approval_jobs`), không đụng job của yêu cầu khác cho cùng nội dung.
 Merge sau khi T019 dry-run xong.
 
 Nguồn: `docs/design-phong-marketing-ai.md` mục 9 (Phase 4).
