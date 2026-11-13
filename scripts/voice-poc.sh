@@ -220,6 +220,14 @@ else
   note "engine '$REQUESTED_ENGINES' không cần vieneu; bỏ qua tạo venv/cài package"
 fi
 
+if [ -w /proc/self/oom_score_adj ]; then
+  if printf '1000\n' > /proc/self/oom_score_adj 2>/dev/null; then
+    note "đặt oom_score_adj=1000 để kernel ưu tiên kill POC trước Hermes/Ops"
+  else
+    note "⚠ không đặt được oom_score_adj=1000; bỏ qua (không ảnh hưởng kết quả)"
+  fi
+fi
+
 note "chạy POC (engine: $REQUESTED_ENGINES, threads: $THREADS, nice/ionice: ${RUNNER[*]:-không có})"
 cd "$REPO_ROOT/services/video-factory"
 POC_CMD=("$RUN_PYTHON" -m voice_poc
