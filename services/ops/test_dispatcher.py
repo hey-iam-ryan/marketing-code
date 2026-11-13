@@ -2059,6 +2059,32 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
         return dispatcher
 
+    def test_old_package_button_cannot_queue_after_the_card_closes(self):
+        dispatcher = self._reach_package_review()
+        request = self.latest("package")
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+
+        self.tick(dispatcher, 300)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertEqual(
+            self.approval_store.get_request(request.short_id).state, "expired"
+        )
+
+        self.press(request, update_id=2)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.store.get(CONTENT_ID).state, REJECTED)
+
     def test_unchanged_package_is_not_rehashed_every_tick(self):
         dispatcher = self._reach_package_review()
         original = package.current_hash_of

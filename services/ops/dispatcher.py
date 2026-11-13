@@ -1428,6 +1428,19 @@ class Dispatcher:
         now: float,
         events: list[str],
     ) -> None:
+        try:
+            self._approvals.expire(job.script_request)
+            self._approvals.expire(job.package_request)
+        except Exception as exc:
+            # Chưa vô hiệu hóa được nút cũ thì chưa chốt rejected: thử lại lượt sau.
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt",
+                exc,
+                now,
+                step_key=self._work_step_key(job),
+            )
+            return
         if self._store.update(
             job.content_id,
             expected_state=job.state,
