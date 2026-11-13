@@ -292,19 +292,17 @@ def dispatcher_settings_from_env(
     interval = max(MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, interval))
 
     raw_timeout = _env_text(env, RENDER_TIMEOUT_ENV)
+    timeout_error = (
+        f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
+        f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
+    )
     if raw_timeout:
         try:
             render_timeout = int(raw_timeout)
         except ValueError as exc:
-            raise ValueError(
-                f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
-                f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
-            ) from exc
+            raise ValueError(timeout_error) from exc
         if not MIN_RENDER_TIMEOUT_SECONDS <= render_timeout <= MAX_RENDER_TIMEOUT_SECONDS:
-            raise ValueError(
-                f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
-                f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
-            )
+            raise ValueError(timeout_error)
     else:
         render_timeout = DEFAULT_RENDER_TIMEOUT_SECONDS
 
@@ -1100,9 +1098,7 @@ class Dispatcher:
         if job.last_error and job.last_error.startswith(_RENDER_TIMEOUT_ERROR):
             return
         minutes = max(1, int(elapsed // 60))
-        self._hold_message(
-            job, f"{_RENDER_TIMEOUT_ERROR}{minutes} phút", now
-        )
+        self._hold_message(job, f"{_RENDER_TIMEOUT_ERROR}{minutes} phút", now)
 
     def _hold(
         self, job: DispatcherJob, step: str, error: BaseException, now: float

@@ -63,6 +63,7 @@ TOKEN = "123456:fake-token-for-test"
 NOW = 1_800_000_000.0
 INTERVAL = 60
 
+
 def brief_yaml(content_id=CONTENT_ID):
     return f"""content_id: {content_id}
 title: "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối"
@@ -77,9 +78,6 @@ claims:
       - "https://en.wikipedia.org/wiki/Albert_Einstein"
       - "https://www.britannica.com/biography/Albert-Einstein"
 """
-
-
-BRIEF_YAML = brief_yaml()
 
 
 def card(number=7, content_id=CONTENT_ID):
