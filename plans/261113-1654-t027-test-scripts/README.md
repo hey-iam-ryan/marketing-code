@@ -17,9 +17,9 @@ Không nêu tên người thường, nạn nhân hay trẻ em. Mỗi tình tiế
 ## Kết quả kiểm tra tại chỗ
 
 ```text
-python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-1.yaml  -> 0 (50 giây)
-python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-2.yaml  -> 0 (50 giây)
-python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-3.yaml  -> 0 (51 giây)
+python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-1.yaml  -> 0 (51 giây)
+python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-2.yaml  -> 0 (51 giây)
+python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-3.yaml  -> 0 (52 giây)
 python3 scripts/brand_guard.py prompt <script> --bible templates/channel-bible.vn.md     -> 0 (dựng prompt, không gửi)
 ```
 

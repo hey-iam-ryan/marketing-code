@@ -37,8 +37,8 @@ video:
 
 scenes:
   - id: s1
-    duration_s: 5
-    narration: "Chuyện này nghe như bịa, nhưng là thật."
+    duration_s: 6
+    narration: "Chuyện này nghe như bịa, nhưng là thật. Mình kể các bạn nghe."
     visual:
       type: text_card
       description: "Thẻ mở đầu nền xanh đen, chữ hổ phách chạy vào từ trái"
