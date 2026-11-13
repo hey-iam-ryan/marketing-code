@@ -40,3 +40,16 @@ class ReviewTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'sau 1 tin') as ctx:
                 send_script_review(path, send)
             self.assertNotIn('secret', str(ctx.exception))
+
+    def test_long_line_reconstructs_without_split_unicode(self):
+        from script_review import _chunks
+        line = 'a' * 4095 + '😀' + '𝄞' + 'b' * 5000
+        chunks = _chunks([line])
+        self.assertEqual(''.join(chunks), line)
+        for chunk in chunks:
+            self.assertLessEqual(utf16_length(chunk), 4096)
+            chunk.encode('utf-16-le')
+
+    def test_missing_fields_are_accepted(self):
+        self.assertEqual(format_script_review({}, {}), ['BẢN NHÁP CHƯA DUYỆT'])
+        self.assertTrue(format_script_review({'scenes': [{}]}, {'brand_guard': {'reasons': [{}]}}))

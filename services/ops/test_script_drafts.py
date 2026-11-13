@@ -41,6 +41,8 @@ class DraftTest(unittest.TestCase):
         result = self.service.create_script_draft('brief')
         self.assertEqual(result['content_id'], 'vn-0001')
         self.assertEqual(result['remaining_today'], 0)
+        for sensitive in ('test-chat', 'Một chuyện có thật', 'BẢN NHÁP CHƯA DUYỆT'):
+            self.assertNotIn(sensitive, str(result))
         body = self.transport.calls[0]['body']
         self.assertEqual(body['chat_id'], 'test-chat')
         self.assertEqual(body['message_thread_id'], 12)
@@ -135,3 +137,93 @@ class DraftTest(unittest.TestCase):
         (root / 'vn-0001').symlink_to(target, target_is_directory=True)
         with self.assertRaises(DraftError):
             self.service.send_script_draft('vn-0001')
+
+    def test_identifier_rejections_do_not_consume_quota_or_hold_lock(self):
+        for value in ('..', '/', '\\', '/absolute', 'UPPER', ''):
+            with self.subTest(value=value):
+                with self.assertRaises(DraftError):
+                    self.service.create_script_draft(value)
+                self.assertFalse(self.service.lock.locked())
+                with self.assertRaises(DraftError):
+                    self.service.send_script_draft(value)
+        self.assertFalse((self.root / 'state.db').exists())
+        self.assertEqual(self.clients['writer-vn'].requests_used, 0)
+
+    def test_quota_reserved_before_model_and_resets_at_local_midnight(self):
+        from datetime import datetime, timezone
+        now = [datetime(2026, 1, 1, 16, 59, tzinfo=timezone.utc)]
+        self.service.clock = lambda zone: now[0]
+        observed = []
+        def run(**kwargs):
+            import sqlite3
+            with sqlite3.connect(self.root / 'state.db') as db:
+                observed.append(db.execute('SELECT day, count FROM daily ORDER BY day').fetchall())
+            self.clients['writer-vn'].requests_used += 1
+            raise ValueError('private model output')
+        with mock.patch('script_drafts.run_text', side_effect=run):
+            with self.assertRaises(DraftError):
+                self.service.create_script_draft('brief')
+            self.assertFalse(self.service.lock.locked())
+            with self.assertRaisesRegex(DraftError, 'hết lượt'):
+                self.service.create_script_draft('brief')
+            self.assertFalse(self.service.lock.locked())
+            now[0] = datetime(2026, 1, 1, 17, 1, tzinfo=timezone.utc)
+            with self.assertRaises(DraftError):
+                self.service.create_script_draft('brief')
+        self.assertEqual(observed, [[('2026-01-01', 1)], [('2026-01-01', 1), ('2026-01-02', 1)]])
+
+    def test_rejections_before_job_do_not_consume_quota(self):
+        self.service.lock.acquire()
+        try:
+            with self.assertRaises(DraftError):
+                self.service.create_script_draft('brief')
+        finally:
+            self.service.lock.release()
+        for key in ('TELEGRAM_BOT_TOKEN', 'SCRIPT_REVIEW_TELEGRAM_CHAT_ID'):
+            config = dict(self.config)
+            config.pop(key)
+            with self.assertRaises(DraftError):
+                ScriptDrafts(config, clients=self.clients).create_script_draft('brief')
+        self.assertFalse((self.root / 'state.db').exists())
+
+    def test_failures_release_lock_and_sanitize_error(self):
+        from content.llm import LLMError, ModelConfigError, QuotaExhausted
+        markers = ('secret-token-marker', 'private-chat-marker', 'private-prompt-marker', 'private-script-marker')
+        for error in (ValueError, OSError, LLMError, ModelConfigError, QuotaExhausted):
+            with self.subTest(error=error.__name__):
+                with mock.patch('script_drafts.run_text', side_effect=error(' '.join(markers))):
+                    try:
+                        self.service.create_script_draft('brief')
+                    except Exception as exc:
+                        self.assertIsInstance(exc, DraftError)
+                        self.assertTrue(all(marker not in str(exc) for marker in markers))
+                    else:
+                        self.fail('expected failure')
+                self.assertFalse(self.service.lock.locked())
+
+    def test_list_briefs_skips_invalid_files_and_external_symlink(self):
+        (self.briefs / 'broken.yaml').write_text('not: [valid', encoding='utf-8')
+        outside = self.root / 'outside.yaml'
+        shutil.copy(SAMPLE_BRIEF, outside)
+        (self.briefs / 'outside.yaml').symlink_to(outside)
+        result = self.service.list_briefs()
+        self.assertEqual([item['brief_id'] for item in result['briefs']], ['brief'])
+        self.assertEqual(result['skipped'], 2)
+        self.assertEqual(set(result['briefs'][0]), {'brief_id', 'content_id', 'title', 'frame'})
+
+    def test_telegram_failure_after_model_releases_lock_and_keeps_quota(self):
+        import yaml
+        path = self.briefs / 'brief.yaml'
+        data = yaml.safe_load(path.read_text())
+        data['content_id'] = 'vn-0001'
+        path.write_text(yaml.safe_dump(data, allow_unicode=True))
+        def fail_transport(url, body, timeout):
+            raise OSError('private-token private-chat private-prompt private-script')
+        self.service.telegram_transport = fail_transport
+        with self.assertRaisesRegex(DraftError, 'sau 0 tin') as caught:
+            self.service.create_script_draft('brief')
+        for marker in ('private-token', 'private-chat', 'private-prompt', 'private-script'):
+            self.assertNotIn(marker, str(caught.exception))
+        self.assertFalse(self.service.lock.locked())
+        with self.assertRaisesRegex(DraftError, 'hết lượt'):
+            self.service.create_script_draft('brief')

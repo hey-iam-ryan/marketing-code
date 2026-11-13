@@ -46,3 +46,45 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         finally:
             release.set()
             await task
+
+    async def test_http_sdk_connection_and_missing_configuration(self):
+        import os
+        import socket
+        import subprocess
+        import httpx2
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        env = {'PATH': os.environ.get('PATH', ''), 'OPS_MCP_PORT': str(port)}
+        process = subprocess.Popen([sys.executable, '-u', 'mcp_server.py'], cwd=pathlib.Path(__file__).resolve().parent,
+                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    self.fail('MCP server exited during startup')
+                try:
+                    with socket.create_connection(('127.0.0.1', port), timeout=0.1):
+                        break
+                except OSError:
+                    await asyncio.sleep(0.05)
+            else:
+                self.fail('MCP server did not start')
+            async with httpx2.AsyncClient(headers={'Host': f'ops-mcp:{port}'}, trust_env=False) as http:
+                async with streamable_http_client(f'http://127.0.0.1:{port}/mcp', http_client=http) as (read, write):
+                    async with ClientSession(read, write) as client:
+                        await client.initialize()
+                        result = await client.list_tools()
+                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'create_script_draft', 'send_script_draft'})
+                        response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
+                        self.assertIn('Thiếu cấu hình', str(response))
+                        self.assertIsNone(process.poll())
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
