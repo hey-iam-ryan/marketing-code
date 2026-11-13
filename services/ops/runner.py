@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import signal
 import sqlite3
 import time
@@ -293,6 +294,18 @@ class _Dispatcher:
         self.dispatcher.close()
 
 
+def _default_repo_root() -> Path | None:
+    """Repo root suy ra từ vị trí ``runner.py``; ``None`` khi không đủ cấp.
+
+    Trong image Ops, ``runner.py`` nằm ở ``/app/runner.py`` nên không có
+    ``parents[2]``; compose đặt ``DISPATCHER_REPO_ROOT`` và ``VIDEO_FACTORY_DIR``.
+    """
+    try:
+        return Path(__file__).resolve().parents[2]
+    except IndexError:
+        return None
+
+
 def build_dispatcher(
     env: Mapping[str, str],
     *,
@@ -309,6 +322,10 @@ def build_dispatcher(
     nội dung). Thiếu/sai bất kỳ phần nào thì ghi một dòng log và tắt Dispatcher; đăng bài,
     báo cáo và duyệt Telegram vẫn chạy. Bước chạy trong thread nền theo mặc định để vòng
     10 giây không bị giữ lâu; test truyền executor đồng bộ.
+
+    Mặc định đường dẫn repo suy ra từ vị trí ``runner.py``; khi file nằm quá nông
+    (image Ops đặt tại ``/app``), ``DISPATCHER_REPO_ROOT``/``VIDEO_FACTORY_DIR`` phải
+    được đặt, nếu không Dispatcher tắt thay vì làm Ops dừng.
     """
     try:
         settings = dispatcher_settings_from_env(env)
@@ -338,6 +355,36 @@ def build_dispatcher(
         )
         return None
 
+    default_repo_root = _default_repo_root()
+    repo_root = env.get(REPO_ROOT_ENV) or (
+        str(default_repo_root) if default_repo_root is not None else None
+    )
+    if not repo_root:
+        logging.warning(
+            'Dispatcher tắt: không suy ra được repo root (DISPATCHER_REPO_ROOT)'
+        )
+        return None
+
+    video_factory_dir = env.get(VIDEO_FACTORY_DIR_ENV)
+    if not video_factory_dir:
+        video_factory_dir = (
+            str(default_repo_root / 'services' / 'video-factory')
+            if default_repo_root is not None
+            else None
+        )
+    if video_factory_dir is None or not (
+        Path(video_factory_dir) / 'protocol.py'
+    ).is_file():
+        logging.warning(
+            'Dispatcher tắt: thiếu protocol.py của Video Factory (VIDEO_FACTORY_DIR)'
+        )
+        return None
+    if shutil.which('ffprobe') is None:
+        logging.warning(
+            'Dispatcher tắt: thiếu ffprobe trên PATH (QA gói cần để đọc video)'
+        )
+        return None
+
     http_transport = transport if transport is not None else default_transport()
     configured_root = (
         packages_root
@@ -345,11 +392,6 @@ def build_dispatcher(
         else settings.packages_root
     )
     root = str(configured_root) if configured_root else None
-    repo_root = (
-        env.get(REPO_ROOT_ENV)
-        or str(Path(__file__).resolve().parents[2])
-    )
-    video_factory_dir = env.get(VIDEO_FACTORY_DIR_ENV) or None
 
     def script_digest_of(content_id: str) -> str | None:
         try:

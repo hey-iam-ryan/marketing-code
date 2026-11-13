@@ -750,12 +750,38 @@ lượt sau.
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
-| `VIDEO_FACTORY_DIR` | suy ra `services/video-factory` | Nơi có `protocol.py` khi image tách riêng |
+| `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`; compose mount chỉ đọc |
+| `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Thời gian tối đa chờ một video dựng xong; kẹp 300–86400 giây |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
 duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
 định tắt.
+
+### Image Ops và mount
+
+Image dựng từ context `services/ops` (compose `build: ../services/ops`) chứa:
+
+- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, các client nền tảng và
+  subset `planner/` cần cho thẻ GitHub.
+- Toàn bộ module `content/` mà bước chữ (`TextPipelineStep`) và bước đóng gói
+  (`PackagePipelineStep`) import lúc chạy; **không** chép `test_*.py`.
+- PyYAML ghim `6.0.3` và `ffmpeg` (có `ffprobe`) cho QA gói; image chạy bằng `USER ops`.
+
+Các tệp repo nằm ngoài build context được compose mount **chỉ đọc** vào `/app`:
+
+| Nguồn trong repo | Trong container | Dùng cho |
+|---|---|---|
+| `scripts/scene_script.py` | `/app/scripts/scene_script.py` | kiểm/parse kịch bản cảnh |
+| `scripts/brand_guard.py` | `/app/scripts/brand_guard.py` | Brand Guard ở bước chữ |
+| `templates/channel-bible.vn.md` | `/app/templates/channel-bible.vn.md` | Channel Bible ở bước chữ |
+| `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `render.request`, đọc kết quả dựng |
+
+`DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
+trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
+`content.brief`/PyYAML, hoặc không suy ra được repo root (`DISPATCHER_REPO_ROOT`),
+`build_dispatcher` ghi **một** cảnh báo nêu tên thành phần (không nêu giá trị/đường dẫn)
+rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
 
 ### Thẻ nguồn
 
@@ -799,16 +825,17 @@ Test mới dùng toàn bản giả, **không mạng, không model, không key**:
 `StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Thêm test của T021
 cho loại `script` ở `test_approvals.py::ScriptApprovalTest`.
 
-### Giới hạn
+### Giới hạn còn lại
 
-- Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình**; image Ops hiện chỉ
-  có `dispatcher.py` + `planner/` + `content/http.py`, nên bật Dispatcher trên server cần
-  bổ sung `content/`, `scripts/scene_script.py`/`brand_guard.py` và PyYAML (việc của T019
-  dry-run/phase 06). Thiếu thành phần thì bước báo 🔴 và thử lại, Ops không chết.
+- Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình** Ops; thiếu
+  key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
 - Bước dựng chỉ ghi `render.request`; `composition.html` do vai trò `motion` (T010) tạo
   trước. Thiếu composition là lỗi bước, không tự dựng.
-- Nếu gói đổi **giữa lúc gửi yêu cầu duyệt gói và lúc Giám đốc bấm**, T021 trả lời yêu
-  cầu gửi lại; Dispatcher không tự gửi lại yêu cầu mới trong v1 (thẻ ở `tt:cho-duyet`).
+- Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu id, lần chạy
+  sau có thể gửi thêm một tin duyệt; nút trên tin cũ trả lời rằng yêu cầu đã hết hạn.
+- Bình luận trạng thái lên thẻ có thể bị lặp sau khi Ops chết giữa chừng; lặp lại vô hại.
+- Gói đổi trong lúc chờ duyệt: nút cũ bị T021 từ chối; việc có tự gửi lại yêu cầu duyệt
+  hay không là hành vi của bản Dispatcher đang chạy.
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
 - Chưa nối `content.motion`, chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ
   tóm tắt manifest như T021).
