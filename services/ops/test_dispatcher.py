@@ -975,8 +975,88 @@ class StateMachineTest(BaseDispatcherTest):
 
         self.render.state = "pending"
         self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
         self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.step_key, "render")
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.last_error)
+
+    def test_render_failures_stop_after_the_attempt_limit(self):
+        self.seed(RENDERING)
+        self.render.state = "failed"
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertIsNone(job.render_token)
+        self.assertEqual(job.next_attempt_at, NOW + 60)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.step_key, "render")
+
+        self.tick(dispatcher, 120)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertIsNone(job.render_token)
+        self.assertIn("đã thử 2 lần; cần người xử lý", job.last_error)
+
+        # Thẻ đã bị đánh 🔴 nên không còn trong danh sách Ready của GitHub thật.
+        self.cards.cards = []
+        for offset in (180, 240, 300):
+            self.tick(dispatcher, offset)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(
+            sum(
+                "cần người xử lý" in (comment or "")
+                for comment in self.updater.comments()
+            ),
+            1,
+        )
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+    def test_failed_render_start_backs_off_between_attempts(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        self.render.start_error = StepError("thiếu composition.html")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 1)
+
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.render.start_calls, 2)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.next_attempt_at, NOW + 180)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.render.start_calls, 2)
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.render.start_calls, 3)
 
     def test_pending_render_keeps_the_job_healthy(self):
         self.seed(RENDERING)

@@ -1386,14 +1386,12 @@ class Dispatcher:
                 break
             if job.state != RENDERING or not job.render_token:
                 continue
-            if self._step_blocked(
-                job, "render:status", now
-            ) or self._step_blocked(job, "render:done", now):
+            if self._step_blocked(job, "render", now):
                 continue
             try:
                 status = self._render.status(job.content_id, job.render_token)
             except Exception as exc:
-                self._hold(job, "dựng", exc, now, step_key="render:status")
+                self._hold(job, "dựng", exc, now, step_key="render")
                 failed.add(job.content_id)
                 continue
             if status.state == "done":
@@ -1405,7 +1403,7 @@ class Dispatcher:
                             "dựng",
                             StepError("không đọc được digest kịch bản hiện tại"),
                             now,
-                            step_key="render:done",
+                            step_key="render",
                         )
                         failed.add(job.content_id)
                         continue
@@ -1415,7 +1413,7 @@ class Dispatcher:
                             self._reset_script_request(job, actual, now, events)
                         except Exception as exc:
                             self._hold(
-                                job, "dựng", exc, now, step_key="render:done"
+                                job, "dựng", exc, now, step_key="render"
                             )
                             failed.add(job.content_id)
                         continue
@@ -1444,10 +1442,29 @@ class Dispatcher:
                     "dựng",
                     StepError(status.detail or "video-factory báo lỗi"),
                     now,
-                    step_key="render:status",
+                    step_key="render",
                 )
                 failed.add(job.content_id)
             elif status.state == "pending":
+                # Yêu cầu mới đang chạy: xóa lỗi dựng cũ (kể cả khóa của bản trước)
+                # nhưng giữ bộ đếm để job lỗi lặp lại vẫn dừng đúng hạn.
+                if job.step_key in ("render:status", "render:done"):
+                    self._store.update(
+                        job.content_id,
+                        expected_state=RENDERING,
+                        now=now,
+                        last_error=None,
+                        step_attempts=0,
+                        step_key=None,
+                        next_attempt_at=None,
+                    )
+                elif job.last_error and job.last_error.startswith("dựng:"):
+                    self._store.update(
+                        job.content_id,
+                        expected_state=RENDERING,
+                        now=now,
+                        last_error=None,
+                    )
                 self._note_render_timeout(job, now)
             else:
                 self._hold(
@@ -1455,7 +1472,7 @@ class Dispatcher:
                     "dựng",
                     StepError(f"trạng thái dựng không hợp lệ: {status.state!r}"),
                     now,
-                    step_key="render:status",
+                    step_key="render",
                 )
                 failed.add(job.content_id)
         return failed
@@ -1475,7 +1492,7 @@ class Dispatcher:
                 break
             if job.content_id in blocked:
                 continue
-            key = job.state
+            key = self._work_step_key(job)
             if self._step_blocked(job, key, now):
                 continue
             try:
@@ -1505,6 +1522,15 @@ class Dispatcher:
                 # Job lỗi không được chặn job phía sau; vẫn tối đa một bước thành
                 # công mỗi nhịp vì nhánh thành công ở trên trả về ngay.
                 continue
+
+    def _work_step_key(self, job: DispatcherJob) -> str:
+        """Khóa đếm thử của bước công việc; cả chu kỳ dựng dùng chung ``render``.
+
+        Ghi yêu cầu dựng, đọc trạng thái dựng và kết quả dựng là cùng một bước lỗi:
+        lần dựng lại sau lỗi không được xóa bộ đếm, nếu không job lỗi mãi sẽ không
+        bao giờ chạm giới hạn thử.
+        """
+        return "render" if job.state == RENDERING else job.state
 
     def _clear_step_hold(self, job: DispatcherJob, now: float) -> None:
         """Xóa lỗi/bộ đếm thử của bước khi điều kiện lỗi cũ đã hết."""
@@ -1601,6 +1627,8 @@ class Dispatcher:
         token = self._render.start(job.content_id, job.script_hash, now)
         if not isinstance(token, str) or not token:
             raise StepError("bước dựng không trả token yêu cầu")
+        attempts = job.step_attempts if job.step_key == "render" else 0
+        step_key = "render" if attempts else None
         if not self._store.update(
             job.content_id,
             expected_state=RENDERING,
@@ -1608,8 +1636,8 @@ class Dispatcher:
             render_token=token,
             render_requested_at=now,
             last_error=None,
-            step_attempts=0,
-            step_key=None,
+            step_attempts=attempts,
+            step_key=step_key,
             next_attempt_at=None,
         ):
             raise StepError("trạng thái job đã đổi trong lúc ghi yêu cầu dựng")
