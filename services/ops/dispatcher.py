@@ -182,6 +182,7 @@ class ContentCard:
     title: str
     body: str
     labels: tuple[str, ...] = ()
+    closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -833,6 +834,7 @@ class Dispatcher:
         except Exception:
             # Không log chi tiết: thông điệp mạng có thể chứa URL nội bộ.
             self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
+        self._reject_closed_cards(now, events)
         self._settle_reviews(now, events)
         failed_render = self._advance_render_checks(now, events)
         # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
@@ -907,6 +909,16 @@ class Dispatcher:
             )
 
     # ------------------------------------------------------------------ duyệt
+
+    def _reject_closed_cards(self, now: float, events: list[str]) -> None:
+        """Thẻ đã đóng thì dừng job trước khi duyệt/gọi model/đóng gói/xếp hàng."""
+        for job in self._store.active_jobs():
+            try:
+                card = self._card_for(job)
+            except Exception:
+                continue
+            if card.closed:
+                self._reject(job, "Thẻ đã đóng", now, events)
 
     def _settle_reviews(self, now: float, events: list[str]) -> None:
         for job in self._store.active_jobs():
@@ -1817,11 +1829,14 @@ class GitHubCardSource:
 
 
 def _content_card(issue) -> ContentCard:
+    state = getattr(issue, "state", None)
     return ContentCard(
         number=issue.number,
         title=issue.title,
         body=issue.body,
         labels=issue.labels,
+        closed=bool(getattr(issue, "closed", False))
+        or (isinstance(state, str) and state.casefold() == "closed"),
     )
 
 

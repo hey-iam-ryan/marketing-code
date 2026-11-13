@@ -1088,6 +1088,49 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIn("content_id", job.last_error)
         self.assertIn("🔴", " ".join(self.updater.comments()))
 
+    def test_closed_card_rejects_the_job_without_more_steps(self):
+        self.seed(NEW)
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertEqual(self.text.calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertEqual(self.package_step.calls, 0)
+
+    def test_closed_card_before_package_review_creates_no_publish_job(self):
+        self.seed(PACKAGE_REVIEW)
+        self.approvals.decide("package", CONTENT_ID, "approved")
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertNotEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
     def test_duplicate_content_id_on_another_card_does_not_create_a_job(self):
         second = card(number=8)
         self.cards.cards = [card(), second]
