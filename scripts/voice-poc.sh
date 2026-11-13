@@ -33,6 +33,23 @@ for arg in "$@"; do
   esac
 done
 
+REQUESTED_ENGINES="$ENGINES"
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--engines" ]; then
+    REQUESTED_ENGINES="$arg"
+  fi
+  case "$arg" in
+    --engines=*) REQUESTED_ENGINES="${arg#*=}" ;;
+  esac
+  previous="$arg"
+done
+ENGINE_LIST="${REQUESTED_ENGINES// /}"
+NEEDS_VIENEU=0
+case ",$ENGINE_LIST," in
+  *,vieneu,*) NEEDS_VIENEU=1 ;;
+esac
+
 case "$THREADS" in
   "" | *[!0-9]*) die "VOICE_POC_THREADS phải là số nguyên >= 1 (đang là '$THREADS')" ;;
 esac
@@ -157,49 +174,45 @@ else
 fi
 mkdir -p "$HF_HOME" "$HUGGINGFACE_HUB_CACHE" "$TORCH_HOME" "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
 
-[ -f "$CONSTRAINTS_FILE" ] || die "thiếu $CONSTRAINTS_FILE trong repo"
+RUN_PYTHON="$PYTHON_BIN"
+if [ "$NEEDS_VIENEU" = "1" ]; then
+  [ -f "$CONSTRAINTS_FILE" ] || die "thiếu $CONSTRAINTS_FILE trong repo"
 
-if [ ! -x "$VENV_DIR/bin/python" ]; then
-  note "tạo venv cách ly tại $VENV_DIR"
-  if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
-    die "không tạo được venv; trên Debian/Ubuntu cài python3-venv: sudo apt-get install -y python3-venv"
+  if [ ! -x "$VENV_DIR/bin/python" ]; then
+    note "tạo venv cách ly tại $VENV_DIR"
+    if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
+      die "không tạo được venv; trên Debian/Ubuntu cài python3-venv: sudo apt-get install -y python3-venv"
+    fi
   fi
-fi
-if ! "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
-  "$VENV_DIR/bin/python" -m ensurepip --upgrade
-fi
+  if ! "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
+    "$VENV_DIR/bin/python" -m ensurepip --upgrade
+  fi
 
-INSTALLED_VERSION="$("$VENV_DIR/bin/python" -c 'import importlib.metadata as m; print(m.version("vieneu"))' 2>/dev/null || true)"
-if [ "$INSTALLED_VERSION" != "$VIENEU_VERSION" ]; then
-  note "cài vieneu==$VIENEU_VERSION (bản đang có: ${INSTALLED_VERSION:-chưa có})"
-  PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 \
+  INSTALLED_VERSION="$("$VENV_DIR/bin/python" -c 'import importlib.metadata as m; print(m.version("vieneu"))' 2>/dev/null || true)"
+  if [ "$INSTALLED_VERSION" != "$VIENEU_VERSION" ]; then
+    note "cài vieneu==$VIENEU_VERSION (bản đang có: ${INSTALLED_VERSION:-chưa có})"
+    export PIP_DISABLE_PIP_VERSION_CHECK=1
+    export PIP_NO_INPUT=1
     "$VENV_DIR/bin/python" -m pip install --upgrade \
       --constraint "$CONSTRAINTS_FILE" "vieneu==$VIENEU_VERSION"
+  else
+    note "đã có vieneu $INSTALLED_VERSION, không cài lại"
+  fi
+  RUN_PYTHON="$VENV_DIR/bin/python"
 else
-  note "đã có vieneu $INSTALLED_VERSION, không cài lại"
+  note "engine '$REQUESTED_ENGINES' không cần vieneu; bỏ qua tạo venv/cài package"
 fi
 
-RUNNER=()
-if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then
-  RUNNER+=(ionice -c3)
-fi
-if command -v nice >/dev/null 2>&1; then
-  RUNNER+=(nice -n 19)
-fi
-note "chạy POC (engine: $ENGINES, threads: $THREADS, nice/ionice: ${RUNNER[*]:-không có})"
+note "chạy POC (engine: $REQUESTED_ENGINES, threads: $THREADS)"
 cd "$REPO_ROOT/services/video-factory"
-POC_CMD=("$VENV_DIR/bin/python" -m voice_poc
-  --engines "$ENGINES"
+POC_CMD=("$RUN_PYTHON" -m voice_poc
+  --engines "$REQUESTED_ENGINES"
   --out "$OUT_DIR"
   --recorded-dir "$RECORDED_DIR"
   --device cpu
   --threads "$THREADS"
   "$@")
-if [ "${#RUNNER[@]}" -gt 0 ]; then
-  "${RUNNER[@]}" "${POC_CMD[@]}"
-else
-  "${POC_CMD[@]}"
-fi
+"${POC_CMD[@]}"
 
 note "WAV từng engine: $OUT_DIR/<engine>/full.wav và sentence-NN.wav"
 note "Báo cáo: $OUT_DIR/report.md và $OUT_DIR/report.json"
