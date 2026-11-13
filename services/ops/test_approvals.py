@@ -495,6 +495,37 @@ class ApprovalFlowTest(unittest.TestCase):
         )
         self.assertEqual(platform.published, [])
 
+    def test_expire_racing_with_approve_keeps_a_job_another_request_queued(self):
+        write_package(self.root, targets=("telegram-main",))
+        older = self.service.post_request(CONTENT_ID)
+        self.press(older, update_id=1)
+        self.assertEqual(self.queue.list_jobs()[0].state, State.QUEUED)
+
+        newer = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def expire_then_approve(content_id, account, approved_hash, now):
+            self.store.expire(newer.short_id)
+            return original(content_id, account, approved_hash, now)
+
+        with mock.patch.object(
+            self.queue, "approve", side_effect=expire_then_approve
+        ):
+            outcomes = self.press(newer, update_id=2, now=NOW + 10)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(newer.short_id).state, "expired")
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].state, State.QUEUED)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW + 10,
+            platform,
+            lambda content_id: package.current_hash_of(content_id, str(self.root)),
+        )
+        self.assertEqual(len(platform.published), 1)
+
     def test_post_request_shows_pinned_targets_in_the_message(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)

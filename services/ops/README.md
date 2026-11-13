@@ -692,7 +692,8 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 - Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
   nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
   `expired`, callback trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói)
-  hủy các job vừa xếp trong lượt đó. `decide` trả `None` cho mã ngắn không tồn tại.
+  hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên. `decide`
+  trả `None` cho mã ngắn không tồn tại.
 - Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
   (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin); yêu cầu mới hơn được giữ.
 - Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
@@ -853,8 +854,8 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
   Quyết định ✅/❌ chỉ đổi được yêu cầu còn `pending`: ✅ đua với `expire` không thể biến
   `expired` thành `approved`; callback đọc lại kết quả, nếu yêu cầu không còn `pending`
-  thì trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói) hủy các job vừa
-  xếp trong lượt đó.
+  thì trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói) hủy các job do
+  chính lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
 - **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
   (`failed`) — dùng nguyên cơ chế T031/T021. Trước khi xếp hàng, Dispatcher kiểm lại hash
   gói; lệch thì về `packaged`, gửi yêu cầu mới và không báo `tt:xong`. Trước khi gửi yêu

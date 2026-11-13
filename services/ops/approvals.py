@@ -1052,8 +1052,11 @@ class ApprovalService:
         decided = self._store.decide(short_id, "approved", from_id, now)
         if decided is None or decided.state != "approved":
             # Yêu cầu vừa bị Dispatcher đánh dấu hết hiệu lực trong lúc xếp hàng:
-            # hủy các job vừa tạo, không để lại job đăng nào.
-            for queue, account in approved:
+            # hủy các job do lượt này tạo, không để lại job đăng nào. Job đã có sẵn
+            # từ trước (kể cả job của yêu cầu khác) được giữ nguyên.
+            for queue, account, before in approved:
+                if not _click_creates_job(before):
+                    continue
                 try:
                     queue.cancel(request.content_id, account)
                 except Exception:
