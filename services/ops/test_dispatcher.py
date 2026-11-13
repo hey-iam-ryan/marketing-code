@@ -1624,6 +1624,8 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(second.state, "pending")
         self.assertEqual(second.pinned_hash, current["value"])
         self.assertIn("Hook đổi sau duyệt", job.script_summary or "")
+        footer = "Bấm ✅ để dựng video hoặc ❌ để từ chối."
+        self.assertEqual(self.sent_messages()[-1]["body"]["text"].count(footer), 1)
         sent = len(self.sent_messages())
 
         self.tick(dispatcher, 180)

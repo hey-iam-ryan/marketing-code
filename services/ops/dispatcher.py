@@ -2132,7 +2132,7 @@ def _script_summary(
         lines.append(f"Brand Guard: {score}/5 (ngưỡng {threshold}) — {verdict}")
     else:
         lines.append("Brand Guard: chưa có điểm")
-    lines.append("Bấm ✅ để dựng video hoặc ❌ để từ chối.")
+    # Nút ✅/❌ và footer do ApprovalService thêm khi gửi; không lặp ở đây.
     return "\n\n".join(lines)
 
 
