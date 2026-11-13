@@ -660,7 +660,7 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.text.calls, 2)
         self.assertEqual(len(self.store.list_jobs()), 1)
 
-    def test_script_change_after_approval_blocks_render(self):
+    def test_script_change_after_approval_posts_a_new_request(self):
         self.seed(SCRIPT_REVIEW)
         self.approvals.decide("script", CONTENT_ID, "approved")
         digest = {"value": "sha256:" + "c" * 64}
@@ -670,14 +670,31 @@ class StateMachineTest(BaseDispatcherTest):
 
         self.tick(dispatcher)
         job = self.store.get(CONTENT_ID)
-        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, digest["value"])
+        self.assertIsNone(job.script_request)
         self.assertEqual(self.render.start_calls, 0)
-        self.assertIn("kịch bản đã đổi", job.last_error)
+        self.assertIsNone(job.last_error)
+        self.assertTrue(
+            any(
+                "Kịch bản đã đổi sau khi duyệt" in comment
+                for comment in self.updater.comments()
+            )
+        )
 
-        digest["value"] = job.script_hash
         self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(self.approvals.script_posts, 1)
+        self.assertIsNotNone(job.script_request)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 180)
         self.assertEqual(self.render.start_calls, 1)
-        self.assertIsNone(self.store.get(CONTENT_ID).last_error)
 
     def test_render_failure_keeps_rendering_and_retries_next_tick(self):
         self.seed(RENDERING)
@@ -1143,6 +1160,66 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
         self.assertEqual(self.render.approve_calls, 0)
         self.assertEqual(self.render.start_calls, 0)
+
+    def test_script_change_after_approval_posts_a_new_request(self):
+        script_path = self.packages / CONTENT_ID / "script.yaml"
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đầu\n", encoding="utf-8"
+        )
+        current = {
+            "value": package.collect_file_hashes(
+                str(self.packages), CONTENT_ID, ["script.yaml"]
+            )["script.yaml"]
+        }
+        self.text = FakeTextStep(script_hash=current["value"])
+        dispatcher = self.dispatcher(
+            script_digest_of=lambda content_id: current["value"]
+        )
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        first = self.latest("script")
+        self.assertEqual(first.pinned_hash, current["value"])
+        self.press(first, update_id=1)
+
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đổi sau duyệt\n", encoding="utf-8"
+        )
+        current["value"] = package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+        self.tick(dispatcher, 120)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, current["value"])
+        self.assertIsNone(job.script_request)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertTrue(
+            any(
+                "Kịch bản đã đổi sau khi duyệt" in comment
+                for comment in self.updater.comments()
+            )
+        )
+
+        self.tick(dispatcher, 180)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        second = self.approval_store.get_request(job.script_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, current["value"])
+        self.assertIn("Hook đổi sau duyệt", job.script_summary or "")
+
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.press(second, update_id=2)
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.start_calls, 1)
 
     def test_two_owner_approvals_only_path_to_queued(self):
         dispatcher = self.dispatcher()

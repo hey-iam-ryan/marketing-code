@@ -101,7 +101,7 @@ ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
     NEW: frozenset({TEXT_DONE, REJECTED}),
     TEXT_DONE: frozenset({SCRIPT_REVIEW, REJECTED}),
     SCRIPT_REVIEW: frozenset({RENDERING, REJECTED}),
-    RENDERING: frozenset({RENDERED, REJECTED}),
+    RENDERING: frozenset({RENDERED, TEXT_DONE, REJECTED}),
     RENDERED: frozenset({PACKAGED, REJECTED}),
     PACKAGED: frozenset({PACKAGE_REVIEW, REJECTED}),
     PACKAGE_REVIEW: frozenset({QUEUED, REJECTED}),
@@ -1059,11 +1059,13 @@ class Dispatcher:
     ) -> None:
         if self._script_digest_of is not None and job.script_hash:
             actual = self._script_digest_of(job.content_id)
-            if actual is None or actual != job.script_hash:
-                # ✅ đã chốt một kịch bản khác; không dựng bản chưa được duyệt.
-                raise StepError(
-                    "kịch bản đã đổi sau khi duyệt; không dựng, cần duyệt lại"
-                )
+            if actual is None:
+                # Không đọc được file có thể chỉ là lỗi tạm thời; giữ bước và thử lại,
+                # không dựng khi chưa xác nhận đúng digest đã duyệt.
+                raise StepError("không đọc được digest kịch bản hiện tại; không dựng")
+            if actual != job.script_hash:
+                self._reset_script_request(job, actual, now, events)
+                return
         token = self._render.start(job.content_id, now)
         if not isinstance(token, str) or not token:
             raise StepError("bước dựng không trả token yêu cầu")
@@ -1077,6 +1079,60 @@ class Dispatcher:
             raise StepError("trạng thái job đã đổi trong lúc ghi yêu cầu dựng")
         self._store.clear_error(job.content_id, now)
         events.append(f"{job.content_id}: gửi yêu cầu dựng")
+
+    def _reset_script_request(
+        self,
+        job: DispatcherJob,
+        script_hash: str,
+        now: float,
+        events: list[str],
+    ) -> None:
+        """Kịch bản đổi sau ✅: về ``text_done`` với digest mới để duyệt lại.
+
+        Không dựng bản chưa được duyệt và không giữ job kẹt ở ``rendering``; bước sau
+        gửi yêu cầu duyệt mới ghim digest mới.
+        """
+        if not self._store.update(
+            job.content_id,
+            expected_state=RENDERING,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            render_token=None,
+            render_requested_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc chốt lại kịch bản")
+        self._store.clear_error(job.content_id, now)
+        events.append(f"{job.content_id}: kịch bản đổi sau khi duyệt; duyệt lại")
+        self._comment_card(
+            job,
+            "Kịch bản đã đổi sau khi duyệt; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+
+    def _current_script_summary(
+        self, content_id: str, fallback: str | None
+    ) -> str:
+        """Tóm tắt mới của ``script.yaml`` hiện tại bằng helper có sẵn."""
+        root = self._settings.packages_root
+        try:
+            manifest = package.read_manifest(root, content_id)
+        except package.PackageError:
+            manifest = {}
+        guard = manifest.get("brand_guard") if isinstance(manifest, Mapping) else None
+        summary = _script_summary(
+            package.packages_root(root) / content_id,
+            content_id,
+            guard if isinstance(guard, Mapping) else {},
+        )
+        return _truncate(
+            summary or fallback or f"Duyệt kịch bản {content_id}",
+            MAX_SUMMARY_CHARS,
+        )
 
     def _step_package(self, job: DispatcherJob, now: float, events: list[str]) -> None:
         result = self._package.run(job.content_id, now)
@@ -1179,6 +1235,23 @@ class Dispatcher:
                 now=now,
                 card_status=status,
                 card_comment=comment,
+            )
+
+    def _comment_card(
+        self, job: DispatcherJob, message: str, state: str | None = None
+    ) -> None:
+        """Bình luận một lần lên thẻ (best effort); lỗi không chặn bước."""
+        try:
+            card = self._card_for(job)
+        except Exception:
+            return
+        status = _STATUS_BY_STATE.get(state or job.state, TT_DANG_LAM)
+        try:
+            self._updater.update(card, status=status, comment=message)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không bình luận được thẻ #%s; thử lượt sau",
+                job.card_number,
             )
 
     def _safe_card_update(
