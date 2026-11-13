@@ -39,7 +39,7 @@ jobs:
 
       - name: Skill, YAML, dấu hiệu bí mật
         run: |
-          pip install --quiet pyyaml
+          pip install --quiet -r services/ops/requirements.txt
           python3 scripts/check_repo.py
 
       - name: Roadmap (streams/, tasks/) hợp lệ và còn mới

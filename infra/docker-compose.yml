@@ -16,6 +16,9 @@ services:
     image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
     command: ${HERMES_COMMAND:-gateway run}
     restart: unless-stopped
+    depends_on:
+      ops-mcp:
+        condition: service_healthy
     # Chỉ file key của Hermes (không có token đăng bài). Ở chế độ bitwarden file này không tồn tại → bỏ qua.
     env_file:
       - path: ./secrets/hermes.env
@@ -185,6 +188,44 @@ services:
       - no-new-privileges:true
     mem_limit: ${CADDY_MEM_LIMIT:-128m}
     cpus: ${CADDY_CPUS:-0.5}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  ops-mcp:
+    build: ../services/ops
+    command: ["python", "-u", "mcp_server.py"]
+    restart: unless-stopped
+    env_file:
+      - path: ./secrets/ops.env
+        required: false
+    environment:
+      PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
+      BRIEFS_DIR: /briefs
+      OPS_REPO_ROOT: /app
+      SCRIPT_REVIEW_TELEGRAM_CHAT_ID: ${SCRIPT_REVIEW_TELEGRAM_CHAT_ID:-}
+      SCRIPT_REVIEW_TELEGRAM_THREAD_ID: ${SCRIPT_REVIEW_TELEGRAM_THREAD_ID:-}
+      SCRIPT_DRAFT_DAILY_LIMIT: ${SCRIPT_DRAFT_DAILY_LIMIT:-5}
+      SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
+      REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
+      TEXT_LLM_PROVIDER: ${TEXT_LLM_PROVIDER:-openrouter}
+    volumes:
+      - ops-data:/data
+      - content-data:${PACKAGES_ROOT:-/packages}
+      - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
+      # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.
+      - ../scripts/scene_script.py:/app/scripts/scene_script.py:ro
+      - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
+      - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
