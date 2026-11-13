@@ -731,13 +731,17 @@ Giám đốc bấm ✅ yêu cầu duyệt **gói** thì T021 mới xếp job đ�
 new → text_done → script_review ──✅──> rendering → rendered → packaged
   → package_review ──✅──> queued
   ❌ ở script_review/package_review → rejected (lý do ghi lên thẻ)
+  kịch bản đổi sau ✅ → text_done (gửi yêu cầu duyệt mới)
+  gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
 ```
 
 Mỗi bước **idempotent**: kết quả/id của bước được ghi vào SQLite trước khi chuyển trạng
-thái, yêu cầu duyệt được tra theo `(loại, content_id)`, nên khởi động lại ở bất kỳ trạng
-thái nào không lặp bước đã xong và không tạo job/bản ghi trùng. Lỗi một bước **không** đổi
-trạng thái: giữ bước hiện tại, ghi `last_error`, báo 🔴 bằng bình luận trên thẻ và thử lại
-lượt sau.
+thái. Yêu cầu duyệt được chốt bằng **mã ngắn lưu trên job** cùng hash/digest đã ghim lúc
+gửi; Dispatcher chỉ đọc quyết định của đúng yêu cầu đó, không tra "yêu cầu mới nhất theo
+`content_id`". Nhờ vậy khởi động lại ở bất kỳ trạng thái nào không lặp bước đã xong và
+không tạo bản ghi trùng; một ✅ từ vòng đời khác (DB trạng thái bị tạo lại, tin duyệt
+post tay cùng `content_id`) không thể tiến job. Lỗi một bước **không** đổi trạng thái:
+giữ bước hiện tại, ghi `last_error`, báo 🔴 bằng bình luận trên thẻ và thử lại lượt sau.
 
 ### Cấu hình (biến môi trường)
 
@@ -795,16 +799,28 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
 ### Bảo đảm chính
 
 - **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
-  `script` do `TELEGRAM_OWNER_ID` duyệt; `package_review` chỉ chuyển `queued` khi yêu cầu
-  `package` được duyệt. Người lạ, chat/topic/tin nhắn khác bị T021 từ chối, Dispatcher chỉ
-  thấy trạng thái `pending`. ✅ kịch bản chuyển manifest `draft` → `script_approved` (để
-  bước caption/QA T034 chạy được) và kiểm digest `script.yaml` trước khi dựng.
+  `script` **đã lưu trên job** được `TELEGRAM_OWNER_ID` duyệt và digest của nó khớp
+  `script_hash`; `package_review` chỉ chuyển `queued` khi yêu cầu `package` đã lưu trên
+  job được duyệt và hash của nó khớp `package_hash`. Người lạ, chat/topic/tin nhắn khác bị
+  T021 từ chối, Dispatcher chỉ thấy trạng thái `pending`. ✅ kịch bản chuyển manifest
+  `draft` → `script_approved` (để bước caption/QA T034 chạy được) và kiểm digest
+  `script.yaml` trước khi dựng.
+- **Yêu cầu duyệt ghim hash**: `post_request` loại `script` bắt buộc có `pinned_hash`
+  (digest `script.yaml`); Dispatcher tái dùng một yêu cầu đã gửi chỉ khi yêu cầu đó còn
+  `pending` và ghim đúng hash/digest hiện tại, ngược lại gửi yêu cầu mới. Kịch bản đổi sau
+  ✅ → job về `text_done` với digest mới, bình luận lên thẻ và gửi yêu cầu duyệt mới; chưa
+  có ✅ trên digest mới thì không dựng.
 - **Không tự đăng**: Dispatcher không có đường gọi `OpsQueue.approve`/publisher. Job đăng
   chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
 - **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
   (`failed`) — dùng nguyên cơ chế T031/T021.
+- **Gói đổi khi đang chờ duyệt**: nếu yêu cầu vẫn `pending` mà hash gói hiện tại (cùng hàm
+  `package.current_hash_of`) khác `package_hash` của job, hoặc yêu cầu đã `expired`,
+  Dispatcher gọi `expire` yêu cầu cũ, đưa job về `packaged` với hash mới, bình luận lên thẻ
+  và gửi yêu cầu mới. Nút cũ trả lời "hết hiệu lực" và tạo 0 job đăng.
 - **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
-  không lặp. Yêu cầu duyệt cũ được tra lại theo `(loại, content_id)`.
+  không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
+  không gửi trùng tin duyệt.
 - **Lỗi**: giữ trạng thái, ghi `last_error`, báo 🔴 một lần cho mỗi thông điệp; lượt sau
   thử lại. Vòng 10 giây của Ops không bị giữ lâu vì bước chạy trong thread nền.
 - **Thời gian**: tối đa một bước nặng mỗi nhịp 60–120 giây; duyệt và kiểm tra dựng chạy
@@ -822,8 +838,15 @@ Test mới dùng toàn bản giả, **không mạng, không model, không key**:
 (người lạ và chỉ ✅ kịch bản không tạo job), `StateMachineTest::test_reject_script_skips_render_and_comments_reason`,
 `StateMachineTest::test_reject_package_skips_publish_and_comments_reason`,
 `ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`, và
-`StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Thêm test của T021
-cho loại `script` ở `test_approvals.py::ScriptApprovalTest`.
+`StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Phần ghim quyết định
+duyệt vào đúng yêu cầu: `ApprovalsIntegrationTest::test_script_request_pins_the_digest_and_reuses_only_a_pending_match`,
+`test_recreated_state_db_does_not_advance_on_another_lifecycles_approval`,
+`test_request_with_a_different_pinned_hash_does_not_advance`,
+`test_script_change_after_approval_posts_a_new_request`,
+`test_package_change_while_pending_expires_and_reposts`,
+`test_expired_package_request_posts_a_new_one` và
+`test_restart_in_every_state_posts_no_duplicate_requests`. Thêm test của T021 cho loại
+`script` ở `test_approvals.py::ScriptApprovalTest`.
 
 ### Giới hạn còn lại
 
@@ -831,11 +854,12 @@ cho loại `script` ở `test_approvals.py::ScriptApprovalTest`.
   key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
 - Bước dựng chỉ ghi `render.request`; `composition.html` do vai trò `motion` (T010) tạo
   trước. Thiếu composition là lỗi bước, không tự dựng.
-- Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu id, lần chạy
-  sau có thể gửi thêm một tin duyệt; nút trên tin cũ trả lời rằng yêu cầu đã hết hạn.
+- Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu `message_id`,
+  lần chạy sau có thể gửi thêm một tin duyệt; nút trên tin cũ trả lời rằng yêu cầu đã hết
+  hiệu lực. Đây là cửa sổ gửi trùng duy nhất còn lại.
 - Bình luận trạng thái lên thẻ có thể bị lặp sau khi Ops chết giữa chừng; lặp lại vô hại.
-- Gói đổi trong lúc chờ duyệt: nút cũ bị T021 từ chối; việc có tự gửi lại yêu cầu duyệt
-  hay không là hành vi của bản Dispatcher đang chạy.
+- Gói đổi khi đang chờ duyệt: Dispatcher hủy yêu cầu cũ, ghi hash mới và gửi yêu cầu
+  duyệt mới trong nhịp kế tiếp; nút cũ trả lời "hết hiệu lực" và không tạo job đăng.
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
 - Chưa nối `content.motion`, chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ
   tóm tắt manifest như T021).

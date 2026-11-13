@@ -15,15 +15,27 @@ một tick tuỳ chọn, mặc định tắt.
 
 ## Tiêu chí nghiệm thu
 - [x] Test: khởi động lại ở mọi trạng thái không lặp bước đã xong
- (`services/ops/test_dispatcher.py::StateMachineTest::test_restart_in_every_state_does_not_repeat_finished_steps`)
+ (`services/ops/test_dispatcher.py::StateMachineTest::test_restart_in_every_state_does_not_repeat_finished_steps`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_restart_in_every_state_posts_no_duplicate_requests`
+ với `ApprovalService` thật: không gửi trùng tin duyệt)
 - [x] Test: không có đường tới `queued` mà không qua 2 lần ✅ của người có quyền
  (`test_dispatcher.py::ApprovalsIntegrationTest::test_two_owner_approvals_only_path_to_queued`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_recreated_state_db_does_not_advance_on_another_lifecycles_approval`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_request_with_a_different_pinned_hash_does_not_advance`,
  `test_approvals.py::ScriptApprovalTest::test_stranger_script_press_does_not_approve`)
+- [x] Test: yêu cầu duyệt kịch bản ghim digest; chỉ tái dùng yêu cầu `pending` cùng hash
+ (`test_dispatcher.py::ApprovalsIntegrationTest::test_script_request_pins_the_digest_and_reuses_only_a_pending_match`)
 - [x] Test: ❌ → không dựng/không đăng, lý do ghi lên thẻ
  (`test_dispatcher.py::StateMachineTest::test_reject_script_skips_render_and_comments_reason`,
  `test_dispatcher.py::StateMachineTest::test_reject_package_skips_publish_and_comments_reason`)
 - [x] Test: file gói đổi sau ✅ → hash lần 2 chặn đăng
  (`test_dispatcher.py::ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`)
+- [x] Test: gói đổi/hết hiệu lực khi đang chờ duyệt → nút cũ hết hiệu lực, 0 job, yêu cầu mới
+ (`test_dispatcher.py::ApprovalsIntegrationTest::test_package_change_while_pending_expires_and_reposts`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_expired_package_request_posts_a_new_one`)
+- [x] Test: kịch bản đổi sau ✅ → không dựng, gửi yêu cầu duyệt mới
+ (`test_dispatcher.py::StateMachineTest::test_script_change_after_approval_posts_a_new_request`,
+ `test_dispatcher.py::ApprovalsIntegrationTest::test_script_change_after_approval_posts_a_new_request`)
 - [x] Test: bước lỗi giữ trạng thái và thử lại lượt sau
  (`test_dispatcher.py::StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`,
  `test_dispatcher.py::StateMachineTest::test_render_failure_keeps_rendering_and_retries_next_tick`,
