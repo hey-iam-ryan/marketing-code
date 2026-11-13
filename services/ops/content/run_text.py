@@ -174,6 +174,37 @@ def _out_root(out: Path | None, environ: Mapping[str, str]) -> Path:
     return Path(configured) if configured else package.DEFAULT_PACKAGES_ROOT
 
 
+def run_text(*, card_path: Path, out_root: Path, repo_root: Path,
+             environ: Mapping[str, str], transport: Transport | None = None,
+             clients: Mapping[str, Any] | None = None, max_requests: int | None = None,
+             threshold: int = PASS_THRESHOLD, content_id: str | None = None,
+             frame: str | None = None, bible_path: Path | None = None,
+             history_path: Path | None = None, _state: dict | None = None) -> TextRunResult:
+    """Chạy dây chuyền với repo root tường minh; ngoại lệ được chuyển tới caller."""
+    state = _state if _state is not None else {}
+    tools = load_repo_tools(repo_root)
+    state["tools"] = tools
+    brief = load_brief(card_path, content_id=content_id, frame=frame)
+    bible_path = bible_path or (repo_root / DEFAULT_BIBLE)
+    try:
+        bible_text = bible_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TextPipelineError(f"không đọc được Channel Bible {bible_path}: {exc}") from None
+    if not bible_text.strip():
+        raise TextPipelineError(f"Channel Bible rỗng: {bible_path}")
+    bible = bible_info(bible_text, bible_path, repo_root)
+    history = _load_history(history_path)
+    active = clients
+    if active is None:
+        active = build_text_clients(transport or default_transport(), environ=environ,
+                                    max_requests=max_requests)
+    state["clients"] = active
+    return run_text_pipeline(brief=brief, bible_text=bible_text, bible=bible,
+                             history=history, tools=tools, writer=active["writer-vn"],
+                             reviewer=active["reviewer"], out_root=out_root,
+                             threshold=threshold)
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -195,39 +226,16 @@ def main(
     history_path = _resolve_input(args.history, repo_root)
     out_root = _out_root(args.out, environment)
 
-    active = clients
-    tools = None
+    state = {"clients": clients}
     try:
-        tools = load_repo_tools(repo_root)
-        brief = load_brief(card_path, content_id=args.content_id, frame=args.frame)
-        try:
-            bible_text = bible_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise TextPipelineError(f"không đọc được Channel Bible {bible_path}: {exc}") from None
-        if not bible_text.strip():
-            raise TextPipelineError(f"Channel Bible rỗng: {bible_path}")
-        bible = bible_info(bible_text, bible_path, repo_root)
-        history = _load_history(history_path)
-        if active is None:
-            active = build_text_clients(
-                transport or default_transport(),
-                environ=environment,
-                max_requests=args.max_requests,
-            )
-        result = run_text_pipeline(
-            brief=brief,
-            bible_text=bible_text,
-            bible=bible,
-            history=history,
-            tools=tools,
-            writer=active["writer-vn"],
-            reviewer=active["reviewer"],
-            out_root=out_root,
-            threshold=args.threshold,
-        )
+        result = run_text(card_path=card_path, out_root=out_root, repo_root=repo_root,
+                          environ=environment, transport=transport, clients=clients,
+                          max_requests=args.max_requests, threshold=args.threshold,
+                          content_id=args.content_id, frame=args.frame,
+                          bible_path=bible_path, history_path=history_path, _state=state)
     except QuotaExhausted as exc:
         print(f"⛔ {exc}", file=errors)
-        print(f"   Request đã dùng: {_request_counts(active)}", file=errors)
+        print(f"   Request đã dùng: {_request_counts(state.get("clients"))}", file=errors)
         print("   Gói giữ nguyên trạng thái trước lượt chạy; thử lại sau khi hạn mức reset.", file=errors)
         return EXIT_QUOTA
     except ModelConfigError as exc:
@@ -251,10 +259,10 @@ def main(
         return EXIT_CONFIG
     except LLMError as exc:
         print(f"❌ Lỗi model: {exc}", file=errors)
-        print(f"   Request đã dùng: {_request_counts(active)}", file=errors)
+        print(f"   Request đã dùng: {_request_counts(state.get("clients"))}", file=errors)
         return EXIT_ERROR
     except ValueError as exc:
-        if tools is not None and isinstance(exc, tools.brand_guard.BrandGuardError):
+        if state.get("tools") is not None and isinstance(exc, state["tools"].brand_guard.BrandGuardError):
             print(f"❌ Brand Guard trả phản hồi sai hợp đồng: {exc}", file=errors)
             return EXIT_ERROR
         print(f"❌ {exc}", file=errors)
