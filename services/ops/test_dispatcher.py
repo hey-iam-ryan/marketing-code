@@ -803,14 +803,15 @@ class StateMachineTest(BaseDispatcherTest):
 
         self.tick(dispatcher)
         job = self.store.get(CONTENT_ID)
-        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
         self.assertEqual(job.script_hash, digest["value"])
-        self.assertIsNone(job.script_request)
+        self.assertIsNotNone(job.script_request)
+        self.assertEqual(self.approvals.script_posts, 1)
         self.assertEqual(self.render.start_calls, 0)
         self.assertIsNone(job.last_error)
         self.assertTrue(
             any(
-                "Kịch bản đã đổi sau khi duyệt" in comment
+                "không còn hiệu lực" in comment
                 for comment in self.updater.comments()
             )
         )
@@ -828,6 +829,30 @@ class StateMachineTest(BaseDispatcherTest):
         self.approvals.decide("script", CONTENT_ID, "approved")
         self.tick(dispatcher, 180)
         self.assertEqual(self.render.start_calls, 1)
+
+    def test_script_digest_mismatch_resets_before_approving_the_manifest(self):
+        self.seed(SCRIPT_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.script_hash,
+        }
+        self.approvals._counts["script"] = 1
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, changed)
+        self.assertNotEqual(job.script_request, "script-1")
+        self.assertEqual(
+            self.approvals.requests[job.script_request]["hash"], changed
+        )
 
     def test_script_digest_change_expires_the_old_request(self):
         self.seed(RENDERING)
@@ -1483,26 +1508,27 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.tick(dispatcher, 120)
 
         job = self.store.get(CONTENT_ID)
-        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
         self.assertEqual(job.script_hash, current["value"])
-        self.assertIsNone(job.script_request)
         self.assertIsNone(job.last_error)
         self.assertEqual(self.render.start_calls, 0)
         self.assertTrue(
             any(
-                "Kịch bản đã đổi sau khi duyệt" in comment
+                "không còn hiệu lực" in comment
                 for comment in self.updater.comments()
             )
         )
-
-        self.tick(dispatcher, 180)
-        job = self.store.get(CONTENT_ID)
-        self.assertEqual(job.state, SCRIPT_REVIEW)
         second = self.approval_store.get_request(job.script_request)
         self.assertNotEqual(second.short_id, first.short_id)
         self.assertEqual(second.state, "pending")
         self.assertEqual(second.pinned_hash, current["value"])
         self.assertIn("Hook đổi sau duyệt", job.script_summary or "")
+        sent = len(self.sent_messages())
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(len(self.sent_messages()), sent)
+        self.assertEqual(self.render.start_calls, 0)
 
         self.tick(dispatcher, 240)
         self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)

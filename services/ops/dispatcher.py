@@ -923,6 +923,23 @@ class Dispatcher:
                 if self._step_blocked(job, "approve:script", now):
                     continue
                 if status == "approved":
+                    if self._script_digest_of is not None and job.script_hash:
+                        current = self._current_script_digest(job.content_id)
+                        if current is None:
+                            self._hold(
+                                job,
+                                "kiểm tra kịch bản",
+                                StepError(
+                                    "không đọc được digest kịch bản hiện tại"
+                                ),
+                                now,
+                                step_key="script:check",
+                            )
+                            continue
+                        if current != job.script_hash:
+                            # Không chốt manifest cho bản chưa được duyệt.
+                            self._reset_script_review(job, now, events, current)
+                            continue
                     try:
                         self._render.approve_script(job.content_id)
                     except Exception as exc:
