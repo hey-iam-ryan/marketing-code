@@ -62,7 +62,8 @@ TOKEN = "123456:fake-token-for-test"
 NOW = 1_800_000_000.0
 INTERVAL = 60
 
-BRIEF_YAML = f"""content_id: {CONTENT_ID}
+def brief_yaml(content_id=CONTENT_ID):
+    return f"""content_id: {content_id}
 title: "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối"
 description: >-
   Một chuyện ai cũng biết nhưng giải thưởng lớn nhất lại dành cho công trình ít được
@@ -77,8 +78,11 @@ claims:
 """
 
 
-def card(number=7):
-    body = "## Đầu vào\n\n```yaml\n" + BRIEF_YAML + "\n```\n"
+BRIEF_YAML = brief_yaml()
+
+
+def card(number=7, content_id=CONTENT_ID):
+    body = "## Đầu vào\n\n```yaml\n" + brief_yaml(content_id) + "\n```\n"
     return ContentCard(
         number=number,
         title="Viết kịch bản VN",
@@ -632,6 +636,61 @@ class StateMachineTest(BaseDispatcherTest):
         self.tick(dispatcher, 60)
         self.assertEqual(self.render.start_calls, 1)
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+    def test_pending_render_keeps_the_job_healthy(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertNotIn("tt:bi-chan", self.updater.statuses())
+        self.assertNotIn("🔴", " ".join(self.updater.comments()))
+
+    def test_failed_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "failed"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        failed = self.store.get(CONTENT_ID)
+        self.assertEqual(failed.state, RENDERING)
+        self.assertIsNone(failed.render_token)
+        self.assertIn("dựng", failed.last_error)
+
+    def test_pending_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        pending = self.store.get(CONTENT_ID)
+        self.assertEqual(pending.state, RENDERING)
+        self.assertEqual(pending.render_token, "token-1")
+        self.assertIsNone(pending.last_error)
 
     def test_package_error_keeps_rendered_and_retries_next_tick(self):
         self.seed(RENDERED)

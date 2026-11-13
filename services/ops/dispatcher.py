@@ -727,9 +727,9 @@ class Dispatcher:
             self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
         self._settle_reviews(now, events)
         failed_render = self._advance_render_checks(now, events)
-        if not failed_render:
-            # Lỗi dựng được thử lại ở lượt sau, không ghi yêu cầu mới ngay trong lượt này.
-            self._advance_one_work_step(now, events)
+        # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
+        # job khác vẫn chạy bước của mình.
+        self._advance_one_work_step(now, events, skip=failed_render)
         self._sync_cards(now)
         return events
 
@@ -851,8 +851,14 @@ class Dispatcher:
 
     # ------------------------------------------------------------------ dựng
 
-    def _advance_render_checks(self, now: float, events: list[str]) -> bool:
-        failed = False
+    def _advance_render_checks(self, now: float, events: list[str]) -> set[str]:
+        """Theo dõi yêu cầu dựng; trả ``content_id`` của các job bị lỗi trong lượt này.
+
+        ``pending`` là trạng thái bình thường: job giữ nguyên nhãn đang làm và không bị
+        báo 🔴. Chỉ lỗi đọc trạng thái, ``failed`` hoặc trạng thái lạ mới là lỗi; khi đó
+        job được giữ và không xin dựng lại trong cùng lượt.
+        """
+        failed: set[str] = set()
         for job in self._store.active_jobs():
             if job.state != RENDERING or not job.render_token:
                 continue
@@ -860,7 +866,7 @@ class Dispatcher:
                 status = self._render.status(job.content_id, job.render_token)
             except Exception as exc:
                 self._hold(job, "dựng", exc, now)
-                failed = True
+                failed.add(job.content_id)
                 continue
             if status.state == "done":
                 self._store.clear_error(job.content_id, now)
@@ -885,21 +891,30 @@ class Dispatcher:
                     StepError(status.detail or "video-factory báo lỗi"),
                     now,
                 )
-                failed = True
-            else:
+                failed.add(job.content_id)
+            elif status.state != "pending":
                 self._hold(
                     job,
                     "dựng",
                     StepError(f"trạng thái dựng không hợp lệ: {status.state!r}"),
                     now,
                 )
-                failed = True
+                failed.add(job.content_id)
         return failed
 
     # ------------------------------------------------------------------ bước
 
-    def _advance_one_work_step(self, now: float, events: list[str]) -> None:
+    def _advance_one_work_step(
+        self,
+        now: float,
+        events: list[str],
+        *,
+        skip: set[str] | None = None,
+    ) -> None:
+        blocked = skip or set()
         for job in self._store.active_jobs():
+            if job.content_id in blocked:
+                continue
             try:
                 if job.state == NEW:
                     self._step_text(job, now, events)
