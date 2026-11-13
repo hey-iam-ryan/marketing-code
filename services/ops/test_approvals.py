@@ -434,6 +434,33 @@ class ApprovalFlowTest(unittest.TestCase):
             self.assertEqual(job.state, State.FAILED)
             self.assertIn("Hash nội dung không khớp", job.last_error)
 
+    def test_pressing_expired_package_buttons_creates_no_job_in_any_queue(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        expired = self.service.expire(request.short_id)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+
+        self.assertEqual(expired.state, "expired")
+        self.press(request, service=service, update_id=1)
+        self.assertEqual(
+            self.fake.answers[-1]["text"],
+            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
+        )
+        self.press(request, action=ACTION_REJECT, service=service, update_id=2)
+        self.assertEqual(
+            self.fake.answers[-1]["text"],
+            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
+        )
+
+        for queue in queues.values():
+            self.assertEqual(queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+
     def test_post_request_shows_pinned_targets_in_the_message(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)
@@ -641,6 +668,51 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(second_fake.answers, [])
         self.assertEqual(second_fake.bodies("getUpdates")[0]["offset"], 11)
         self.assertEqual(len(second_queue.list_jobs()), 2)
+
+
+class ExpireTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = ApprovalStore(str(pathlib.Path(tmp.name) / "approvals.db"))
+        self.addCleanup(self.store.close)
+
+    def create(self, short_id="abcdefgh", kind=KIND_SCRIPT):
+        return self.store.create_request(
+            short_id=short_id,
+            kind=kind,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+        )
+
+    def test_expire_moves_a_pending_request_to_expired(self):
+        self.create()
+
+        expired = self.store.expire("abcdefgh")
+
+        self.assertEqual(expired.state, "expired")
+        self.assertEqual(self.store.get_request("abcdefgh").state, "expired")
+
+    def test_expire_is_idempotent(self):
+        self.create()
+
+        self.store.expire("abcdefgh")
+        again = self.store.expire("abcdefgh")
+
+        self.assertEqual(again.state, "expired")
+
+    def test_expire_is_a_noop_for_approved_and_rejected_requests(self):
+        self.create()
+        self.store.decide("abcdefgh", "approved", OWNER, NOW)
+        self.create("ijklmnop")
+        self.store.decide("ijklmnop", "rejected", OWNER, NOW)
+
+        self.assertEqual(self.store.expire("abcdefgh").state, "approved")
+        self.assertEqual(self.store.expire("ijklmnop").state, "rejected")
+
+    def test_expire_unknown_short_id_returns_none(self):
+        self.assertIsNone(self.store.expire("does-not-exist"))
+        self.assertIsNone(self.store.expire(""))
 
 
 class ScriptApprovalTest(unittest.TestCase):

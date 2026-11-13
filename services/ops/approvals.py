@@ -435,6 +435,22 @@ class ApprovalStore:
             )
             return self._get(short_id)
 
+    def expire(self, short_id: str) -> ApprovalRequest | None:
+        """Chuyển yêu cầu ``pending`` sang ``expired``; trạng thái khác giữ nguyên.
+
+        Trả yêu cầu sau khi xử lý, hoặc ``None`` nếu không có mã này.
+        """
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_requests SET state = 'expired'"
+                " WHERE short_id = ? AND state = 'pending'",
+                (short_id,),
+            )
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
+
     def offset(self) -> int | None:
         """Offset ``getUpdates`` đã lưu; ``None`` nếu chưa xử lý update nào."""
         with self._lock:
@@ -646,6 +662,10 @@ class ApprovalService:
         """Yêu cầu duyệt mới nhất của ``(loại, nội dung)``; dùng cho Dispatcher T033."""
         return self._store.latest_request(kind, content_id, sent_only=sent_only)
 
+    def expire(self, short_id: str) -> ApprovalRequest | None:
+        """Đánh dấu yêu cầu đang chờ là hết hiệu lực; trả ``None`` nếu không có."""
+        return self._store.expire(short_id)
+
     def tick(self, now: float | None = None) -> list[CallbackOutcome]:
         """Đọc callback mới và xử lý; trả kết quả từng callback.
 
@@ -730,6 +750,13 @@ class ApprovalService:
             self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
             return CallbackOutcome(action=None, content_id=None, authorized=True)
 
+        if request.state == "expired":
+            self._answer(
+                callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+            )
+            return CallbackOutcome(
+                action=action, content_id=request.content_id, authorized=True
+            )
         if request.state == "rejected":
             self._answer(
                 callback_id,
