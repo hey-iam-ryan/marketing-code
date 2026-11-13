@@ -1238,6 +1238,52 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIsNone(job.last_error)
         self.assertEqual(job.state, PACKAGED)
 
+    def test_package_step_takes_the_fingerprint_before_running(self):
+        self.seed(RENDERED)
+        order = []
+
+        class CheckingPackage(FakePackageStep):
+            def run(self, content_id, now):
+                order.append("run")
+                return super().run(content_id, now)
+
+        dispatcher = self.dispatcher(package_step=CheckingPackage())
+
+        def fingerprint(content_id):
+            order.append("fingerprint")
+            return "fp-before"
+
+        with mock.patch.object(
+            dispatcher, "_package_fingerprint", side_effect=fingerprint
+        ):
+            self.tick(dispatcher)
+
+        self.assertEqual(order[0], "fingerprint")
+        self.assertEqual(order.count("fingerprint"), 1)
+        self.assertEqual(
+            self.store.get(CONTENT_ID).package_fingerprint, "fp-before"
+        )
+
+    def test_post_package_takes_the_fingerprint_before_reading_the_hash(self):
+        self.seed(PACKAGED)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(current, self.store.get(CONTENT_ID).package_hash)
+        dispatcher = self.dispatcher()
+        fingerprints = iter(["fp-before", "fp-after"])
+
+        with mock.patch.object(
+            dispatcher,
+            "_package_fingerprint",
+            side_effect=lambda content_id: next(fingerprints),
+        ):
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-before")
+
     def test_package_error_keeps_rendered_and_retries_next_tick(self):
         self.seed(RENDERED)
         self.package_step.fail_times = 1

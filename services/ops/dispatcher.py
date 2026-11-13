@@ -1076,6 +1076,7 @@ class Dispatcher:
                             job, script_digest, now, events
                         )
                         continue
+                    fingerprint = self._package_fingerprint(job.content_id)
                     current = self._current_package_hash(job)
                     if current is None:
                         self._hold(
@@ -1088,7 +1089,9 @@ class Dispatcher:
                         continue
                     if current != job.package_hash:
                         # Gói đổi sau khi bấm ✅: chưa xếp hàng, duyệt lại bản mới.
-                        self._reset_package_request(job, now, events, current)
+                        self._reset_package_request(
+                            job, now, events, current, fingerprint
+                        )
                         continue
                     if self._store.update(
                         job.content_id,
@@ -1284,6 +1287,7 @@ class Dispatcher:
             return self._reset_package_request(job, now, events)
         if status != "pending":
             return False
+        fingerprint = self._package_fingerprint(job.content_id)
         current = self._current_package_hash(job)
         if current is None:
             self._hold(
@@ -1305,7 +1309,10 @@ class Dispatcher:
         now: float,
         events: list[str],
         current: str | None = None,
+        fingerprint: str | None = None,
     ) -> bool:
+        if fingerprint is None:
+            fingerprint = self._package_fingerprint(job.content_id)
         if current is None:
             current = self._current_package_hash(job)
         if current is None:
@@ -1334,7 +1341,7 @@ class Dispatcher:
             new_state=PACKAGED,
             now=now,
             package_hash=current,
-            package_fingerprint=self._package_fingerprint(job.content_id),
+            package_fingerprint=fingerprint,
             package_request=None,
             last_error=None,
             step_attempts=0,
@@ -1799,6 +1806,9 @@ class Dispatcher:
         if current is not None and job.script_hash and current != job.script_hash:
             self._reset_after_script_change(job, current, now, events)
             return
+        # Chụp fingerprint trước khi đóng gói/hash: file đổi trong lúc chạy sẽ làm
+        # fingerprint lệch ở nhịp sau và buộc tính lại hash thay vì dùng cache.
+        fingerprint = self._package_fingerprint(job.content_id)
         result = self._package.run(job.content_id, now)
         if not isinstance(result, PackageResult) or not result.package_hash:
             raise StepError("bước đóng gói không trả package_hash")
@@ -1808,7 +1818,7 @@ class Dispatcher:
             new_state=PACKAGED,
             now=now,
             package_hash=result.package_hash,
-            package_fingerprint=self._package_fingerprint(job.content_id),
+            package_fingerprint=fingerprint,
             last_error=None,
             step_attempts=0,
             step_key=None,
@@ -1833,6 +1843,7 @@ class Dispatcher:
             self._reset_after_script_change(job, current_digest, now, events)
             return
         package_hash = job.package_hash
+        fingerprint = self._package_fingerprint(job.content_id)
         current = self._current_package_hash(job)
         if current is not None and current != package_hash:
             # Gói đổi giữa bước đóng gói và bước gửi duyệt: ghi hash hiện tại vào
@@ -1842,7 +1853,7 @@ class Dispatcher:
                 expected_state=PACKAGED,
                 now=now,
                 package_hash=current,
-                package_fingerprint=self._package_fingerprint(job.content_id),
+                package_fingerprint=fingerprint,
             ):
                 raise StepError("trạng thái job đã đổi trong lúc cập nhật hash gói")
             package_hash = current
