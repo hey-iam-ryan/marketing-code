@@ -122,12 +122,14 @@ bash scripts/voice-poc.sh --engines vieneu,recorded
 VOICE_POC_OUT="$HOME/voice-poc/out-thu" bash scripts/voice-poc.sh --engines fake  # kiểm tra kit, WAV im lặng
 ```
 
-Trong container/thư mục khác, chạy trực tiếp:
+Chỉ trên máy chủ khác có Python >= 3.10 và đã cài engine (không chạy trong container
+`video-factory`: container không mạng, rootfs read-only, không có `vieneu` và đang dùng
+volume `content-data`), có thể gọi trực tiếp:
 
 ```sh
 cd services/video-factory
 python3 -m voice_poc --engines vieneu,kokoro,recorded \
-  --out /packages/voice-poc --recorded-dir /duong/dan/wav --device cpu
+  --out /duong/dan/ngoai-repo --recorded-dir /duong/dan/wav --device cpu
 ```
 
 Engine thiếu package/model → thoát mã khác 0 kèm lý do rõ; Kokoro và thư mục thu âm
