@@ -3,21 +3,21 @@
 > Mọi nhân viên AI đọc tài liệu này trước khi làm việc. Copywriter viết theo nó, Brand Guard chấm theo nó.
 > Chỉ Giám đốc được duyệt thay đổi. Trưởng phòng đề xuất thay đổi qua `#duyệt`.
 >
-> **Trạng thái: bản nháp để Giám đốc sửa.** Nội dung lấy từ đề xuất trong
+> **Trạng thái: đã chốt (Giám đốc duyệt ngày 2026-11-13, quyết định D1 của buổi chốt).** Nội dung lấy từ
 > `plans/261110-2211-storytelling-channel-direction/phase-00-decisions-and-bible.md`.
-> Các mục đánh dấu *(đề xuất)* chưa được Giám đốc chốt. Mẫu gốc cho kênh khác: `templates/channel-bible.md`.
+> Đổi nội dung từ nay phải qua PR và Giám đốc duyệt. Mẫu gốc cho kênh khác: `templates/channel-bible.md`.
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.1 (nháp) |
-| Cập nhật | 2026-11-11 |
+| Phiên bản | 1.0 |
+| Cập nhật | 2026-11-13 |
 | Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
 
 ## 1. Định vị
 Mỗi ngày một chuyện có thật nghe như bịa, kể trong 60 giây cho người thích biết thêm điều lạ mà không phải đọc dài.
 
 ## 2. Nhân vật dẫn kênh
-- **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm *(đề xuất; D8: kiểu nhân vật chọn sau khi có chủ đề)*. Không phải người thật có tiểu sử; không có linh vật ở v1.
+- **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm. Không phải người thật có tiểu sử; không có linh vật ở v1.
 - **Giọng đọc:** VN: giọng clone của Giám đốc (D9). Luôn gắn nhãn AI khi đăng (thiết kế 6.3).
 - **Xưng hô:** "mình – các bạn"
 - **Tính cách (3 tính từ):** tò mò, hóm hỉnh, tỉnh táo
@@ -35,7 +35,7 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong 60 giây cho n
 - Từ nên dùng: "hóa ra", "nghe có vẻ bịa nhưng", "chuyện là thế này", từ đời thường dễ hiểu.
 - Từ cấm: lời tục, từ miệt thị; "sốc", "kinh hoàng", "bạn sẽ không tin" khi nội dung không đúng như vậy; mọi thông tin không có trong nguồn đã kiểm chứng.
 
-## 4. Câu cửa miệng *(đề xuất)*
+## 4. Câu cửa miệng
 - Mở đầu: "Chuyện này nghe như bịa, nhưng là thật."
 - Chuyển đoạn: "Và đây mới là đoạn hay."
 - Kết: "Biết thêm một chuyện rồi nhé."
@@ -58,9 +58,9 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong 60 giây cho n
 Mỗi khung phải có giá trị riêng (góc nhìn, bối cảnh, đối chiếu nguồn), không chỉ kể lại tin. Mỗi tình tiết cần ít nhất 2 nguồn độc lập.
 
 ## 7. Mục định kỳ
-- "Tội phạm ngớ ngẩn nhất tuần": thứ 6 hằng tuần *(đề xuất)*.
+- "Tội phạm ngớ ngẩn nhất tuần": thứ 6 hằng tuần.
 
-## 8. Nhận diện hình ảnh *(đề xuất toàn mục)*
+## 8. Nhận diện hình ảnh
 - Màu: chính `#0F172A` (xanh đen), phụ `#F59E0B` (hổ phách), nền thẻ chữ `#F8FAFC`.
 - Font: Be Vietnam Pro (hỗ trợ đủ dấu tiếng Việt, giấy phép OFL); không dùng font không có đủ dấu.
 - Thumbnail: tối đa 4 từ, chữ lớn trên ảnh có giấy phép đã biến đổi, không dùng khuôn mặt người thường.
