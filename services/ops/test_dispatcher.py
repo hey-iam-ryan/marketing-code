@@ -818,6 +818,56 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.text.calls, 1)
         self.assertFalse(dispatcher._busy)
 
+    def test_background_tick_logs_and_recovers_from_an_unexpected_error(self):
+        class FlakyStore(DispatcherStore):
+            fail = False
+
+            def active_jobs(self):
+                if self.fail:
+                    raise RuntimeError("boom https://internal.example/token=secret")
+                return super().active_jobs()
+
+        store = FlakyStore(self.db)
+        self.addCleanup(store.close)
+        store.fail = True
+        dispatcher = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=self.updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+            executor=ThreadExecutor(),
+        )
+
+        with self.assertLogs("dispatcher", level="ERROR") as captured:
+            dispatcher.tick(NOW)
+            deadline = time.monotonic() + 2
+            while dispatcher._busy and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(dispatcher._busy)
+
+        self.assertEqual(len(captured.records), 1)
+        message = captured.output[0]
+        self.assertIn("RuntimeError", message)
+        self.assertNotIn("internal.example", message)
+        self.assertNotIn("secret", message)
+
+        store.fail = False
+        dispatcher.tick(NOW + 60)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if (
+                self.store.get(CONTENT_ID).state == TEXT_DONE
+                and not dispatcher._busy
+            ):
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.text.calls, 1)
+
     def test_interval_throttles_ticks(self):
         dispatcher = self.dispatcher()
         dispatcher.tick(NOW)

@@ -747,6 +747,11 @@ class Dispatcher:
         def run() -> None:
             try:
                 self._tick_once(moment)
+            except Exception as exc:
+                # Chỉ ghi tên loại lỗi: thông điệp có thể chứa URL nội bộ hoặc token.
+                self._log.error(
+                    "Dispatcher: nhịp nền lỗi %s; bỏ lượt này", type(exc).__name__
+                )
             finally:
                 with self._lock:
                     self._busy = False
