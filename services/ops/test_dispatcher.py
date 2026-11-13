@@ -773,6 +773,21 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
         self.assertEqual(self.package_step.calls, 2)
 
+    def test_card_content_id_change_blocks_the_text_step(self):
+        self.seed(NEW)
+        self.cards.cards = [card(number=7, content_id=OTHER_CONTENT_ID)]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, NEW)
+        self.assertIsNone(job.script_hash)
+        self.assertEqual(self.text.calls, 0)
+        self.assertIsNotNone(job.last_error)
+        self.assertIn("content_id", job.last_error)
+        self.assertIn("🔴", " ".join(self.updater.comments()))
+
     def test_duplicate_content_id_on_another_card_does_not_create_a_job(self):
         second = card(number=8)
         self.cards.cards = [card(), second]

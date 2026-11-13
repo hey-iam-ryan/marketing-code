@@ -982,6 +982,11 @@ class Dispatcher:
     def _step_text(self, job: DispatcherJob, now: float, events: list[str]) -> None:
         card = self._card_for(job)
         parsed = self._parse_card(card)
+        if parsed.content_id != job.content_id:
+            raise StepError(
+                f"thẻ #{job.card_number} đã đổi content_id sang"
+                f" {parsed.content_id}; không chạy bước chữ cho {job.content_id}"
+            )
         result = self._text.run(card, parsed.brief, now)
         if not isinstance(result, TextResult) or not result.script_hash:
             raise StepError("bước chữ không trả digest script.yaml")
