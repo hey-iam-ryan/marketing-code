@@ -562,16 +562,19 @@ class ApprovalService:
         *,
         kind: str = KIND_PACKAGE,
         summary: str | None = None,
+        pinned_hash: str | None = None,
         now: float | None = None,
     ) -> ApprovalRequest:
         """Gửi tin nhắn duyệt kèm nút ✅/❌ vào topic ``#duyệt``.
 
         Hash gói và danh sách tài khoản đích được chốt **tại lúc gửi yêu cầu** và lưu
         cùng mã ngắn; callback ✅ chỉ xếp hàng khi hash hiện tại và ``targets`` hiện tại
-        vẫn khớp, nên nội dung/đích đổi sau khi gửi không thể được duyệt nhầm. Không
-        đọc được manifest hoặc không tính được hash thì từ chối gửi, không lưu gì.
-        Ghi mã ngắn vào SQLite **trước** khi gửi để callback đến ngay sau đó vẫn tra
-        được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã được che token.
+        vẫn khớp, nên nội dung/đích đổi sau khi gửi không thể được duyệt nhầm. Gói tự
+        tính hash; kịch bản do nơi gọi truyền ``pinned_hash`` (digest ``script.yaml``),
+        thiếu thì từ chối gửi. Không đọc được manifest hoặc không tính được hash thì
+        từ chối gửi, không lưu gì. Ghi mã ngắn vào SQLite **trước** khi gửi để callback
+        đến ngay sau đó vẫn tra được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã
+        được che token.
         """
         if not isinstance(content_id, str) or not content_id.strip():
             raise ValueError("content_id phải là chuỗi không rỗng")
@@ -595,8 +598,16 @@ class ApprovalService:
                 )
             if summary is None:
                 summary = _package_summary(manifest)
-        elif len(content_id) > MAX_CONTENT_ID_CHARS:
-            raise ValueError("content_id quá dài")
+        else:
+            if len(content_id) > MAX_CONTENT_ID_CHARS:
+                raise ValueError("content_id quá dài")
+            if kind == KIND_SCRIPT:
+                if not isinstance(pinned_hash, str) or not pinned_hash.strip():
+                    raise ValueError(
+                        "Yêu cầu duyệt kịch bản phải có pinned_hash (digest)"
+                        " không rỗng"
+                    )
+                package_hash = pinned_hash.strip()
         if summary is None:
             summary = f"Duyệt {kind} {content_id}"
         if not isinstance(summary, str) or not summary.strip():

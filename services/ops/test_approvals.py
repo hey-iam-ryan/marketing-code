@@ -37,6 +37,7 @@ THREAD_ID = 42
 OWNER = 111
 STRANGER = 424242
 CONTENT_ID = "vn-0001"
+SCRIPT_DIGEST = "sha256:" + "c" * 64
 NOW = 1_800_000_000.0
 
 
@@ -394,6 +395,7 @@ class ApprovalFlowTest(unittest.TestCase):
         expected_hash = package.current_hash_of(CONTENT_ID, str(self.root))
 
         self.assertEqual(request.package_hash, expected_hash)
+        self.assertEqual(request.pinned_hash, expected_hash)
         self.press(request)
 
         jobs = self.queue.list_jobs()
@@ -753,15 +755,25 @@ class ScriptApprovalTest(unittest.TestCase):
         )
         return self.service.tick(NOW)
 
-    def test_post_script_request_needs_no_manifest_and_creates_no_job(self):
-        request = self.service.post_request(
-            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
+    def post_script(self, pinned_hash=SCRIPT_DIGEST):
+        return self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản vn-0001",
+            pinned_hash=pinned_hash,
         )
 
+    def test_post_script_request_stores_the_pinned_digest_without_a_manifest(self):
+        request = self.post_script()
+
         self.assertEqual(request.kind, "script")
-        self.assertIsNone(request.package_hash)
+        self.assertEqual(request.package_hash, SCRIPT_DIGEST)
+        self.assertEqual(request.pinned_hash, SCRIPT_DIGEST)
         self.assertIsNone(request.targets)
         self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(
+            self.store.get_request(request.short_id).pinned_hash, SCRIPT_DIGEST
+        )
         body = self.fake.bodies("sendMessage")[0]
         self.assertIn("Duyệt kịch bản", body["text"])
         self.assertNotIn("Đăng lên", body["text"])
@@ -770,10 +782,23 @@ class ScriptApprovalTest(unittest.TestCase):
             f"approve:script:{request.short_id}",
         )
 
+    def test_script_request_without_a_pinned_digest_is_refused(self):
+        for value in (None, "", "   "):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.post_script(pinned_hash=value)
+
+        self.assertEqual(self.fake.bodies("sendMessage"), [])
+        conn = sqlite3.connect(self.settings.state_db)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM approval_requests"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 0)
+
     def test_owner_script_approval_records_decision_without_queueing(self):
-        request = self.service.post_request(
-            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
-        )
+        request = self.post_script()
 
         outcomes = self.press(request)
 
@@ -784,9 +809,7 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertIn("Chưa xếp hàng đăng", self.fake.answers[-1]["text"])
 
     def test_stranger_script_press_does_not_approve(self):
-        request = self.service.post_request(
-            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
-        )
+        request = self.post_script()
 
         with self.assertLogs(level=logging.WARNING):
             outcomes = self.press(request, from_id=STRANGER)
@@ -796,9 +819,7 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs(), [])
 
     def test_reject_script_records_decision_without_jobs(self):
-        request = self.service.post_request(
-            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
-        )
+        request = self.post_script()
 
         self.press(request, action=ACTION_REJECT)
 
@@ -806,9 +827,7 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs(), [])
 
     def test_latest_request_is_scoped_by_kind_and_content(self):
-        script = self.service.post_request(
-            CONTENT_ID, kind=KIND_SCRIPT, summary="Duyệt kịch bản vn-0001"
-        )
+        script = self.post_script()
 
         self.assertEqual(
             self.service.latest_request(KIND_SCRIPT, CONTENT_ID).short_id,
