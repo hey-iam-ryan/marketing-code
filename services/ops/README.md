@@ -830,11 +830,17 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   `pending` và ghim đúng hash/digest hiện tại, ngược lại gửi yêu cầu mới. Kịch bản đổi sau
   ✅ → job về `text_done` với digest mới, bình luận lên thẻ và gửi yêu cầu duyệt mới; chưa
   có ✅ trên digest mới thì không dựng.
+- **Yêu cầu dựng ghim digest**: `render.request` chứa `script_hash` của bản đã duyệt;
+  chỉ yêu cầu đang có **cùng digest** mới được tái dùng sau khi chết giữa chừng. Khi
+  digest đổi, Dispatcher bỏ `render.request`/`render.done`/`render.failed` cũ trước khi
+  ghi yêu cầu mới, nên video của bản v1 không thể được nhận cho bản v2. Các đường reset
+  kịch bản cũng gọi `RenderStep.reset` để dọn yêu cầu/kết quả cũ.
 - **Yêu cầu duyệt kịch bản mất/hết hiệu lực**: nếu mã ngắn đã lưu không còn trong DB
   duyệt (DB bị tạo lại), yêu cầu đã `expired`, hoặc không có quyết định khớp digest của
   job, Dispatcher `expire` yêu cầu cũ (no-op nếu đã có quyết định), đưa job về `text_done`
   với digest hiện tại và gửi **đúng một** yêu cầu mới trong nhịp kế tiếp. Lỗi đọc tạm
-  thời không kích hoạt đường reset; yêu cầu đứng yên thì không gửi lặp.
+  thời không kích hoạt đường reset; yêu cầu đứng yên thì không gửi lặp. Digest được kiểm
+  cả khi **không** tiêm `script_digest_of` (đọc trực tiếp `script.yaml` trong kho gói).
 - **Không tự đăng**: Dispatcher không có đường gọi `OpsQueue.approve`/publisher. Job đăng
   chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
   Quyết định ✅/❌ chỉ đổi được yêu cầu còn `pending`: ✅ đua với `expire` không thể biến
@@ -846,15 +852,21 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   gói; lệch thì về `packaged`, gửi yêu cầu mới và không báo `tt:xong`. Trước khi gửi yêu
   cầu duyệt gói, Dispatcher cũng tính lại hash và ghi hash hiện tại vào job trước, nên
   yêu cầu ghim đúng hash job đang giữ (một tin duyệt, không phải hai).
+- **Kịch bản đổi sau khi dựng/đóng gói**: trước khi đóng gói, trước khi gửi yêu cầu duyệt
+  gói và trước khi ghi `queued`, Dispatcher so digest `script.yaml` hiện tại với
+  `script_hash` của job. Lệch thì `expire` các yêu cầu script/package còn chờ, bỏ kết quả
+  dựng cũ, đưa job về `text_done` và duyệt lại; không đóng gói/xếp hàng bản chưa duyệt.
 - **Không tính lại hash mỗi nhịp**: job lưu fingerprint rẻ (size + `mtime_ns` của manifest
   và các file đã khai); hash gói chỉ được tính lại khi fingerprint đổi, tránh đọc lại
-  `video.mp4` mỗi 60–120 giây.
+  `video.mp4` mỗi 60–120 giây. Fingerprint được chụp **trước** khi đọc hash để file đổi
+  giữa hai bước không bị ghép nhầm với hash cũ.
 - **Lỗi ghi lên thẻ được làm sạch**: bình luận 🔴 chỉ có mô tả bước, loại ngoại lệ và chi
   tiết đã bỏ URL/đường dẫn tuyệt đối/chuỗi giống token, tối đa ~200 ký tự. Chi tiết đầy
   đủ chỉ vào log DEBUG (cũng đã bỏ URL/token). Lỗi thẻ được ghi nhận **sau khi** cập nhật
   thẻ thành công, nên lỗi GitHub tạm thời không che mất cảnh báo brief mãi mãi.
 - **Thẻ đóng**: `_card_for` trả thẻ đã đóng thì job chuyển `rejected` với lý do "Thẻ đã
-  đóng" trước khi duyệt/gọi model/đóng gói/xếp hàng.
+  đóng" trước khi duyệt/gọi model/đóng gói/xếp hàng. Mọi đường `rejected` đều `expire`
+  yêu cầu script/package còn chờ của job, nên nút ✅ cũ không thể xếp hàng đăng.
 - **Trạng thái thẻ thắng lỗi cũ**: job `queued` luôn hiện `tt:xong`, job `rejected` hiện lý
   do thay vì 🔴 của bước trước; lỗi và bộ đếm được xóa sau khi duyệt/từ chối thành công
   hoặc khi yêu cầu đang chờ vẫn hợp lệ.
@@ -876,7 +888,13 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   chạy trong thread nền.
 - **Dừng êm**: `Dispatcher.close()` đặt cờ dừng được kiểm giữa các bước, chờ bước đang
   chạy xong (tối đa 60 giây) rồi mới đóng SQLite; nếu bước vẫn chạy thì **không** đóng
-  store và ghi cảnh báo để lần `close` sau đóng tiếp.
+  store và ghi cảnh báo để lần `close` sau đóng tiếp. Compose đặt
+  `stop_grace_period: 70s` cho service `ops` để Docker không kill trước khi close xong.
+- **Render lỗi cũng có backoff/giới hạn**: ghi yêu cầu dựng, đọc trạng thái và kết quả
+  dựng dùng chung một bộ đếm `render`; dựng lại sau lỗi **không** xóa bộ đếm, nên render
+  hỏng mãi cũng dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS` với 🔴 "cần người xử lý". Khi
+  render đang `pending`, lỗi dựng cũ được xóa nhưng bộ đếm được giữ (khóa cũ
+  `render:status`/`render:done` từ DB trước được dọn).
 - **Thời gian**: tối đa một bước nặng **thành công** mỗi nhịp 60–120 giây; duyệt và kiểm
   tra dựng chạy trước bước nặng; job lỗi không chặn job phía sau.
 
@@ -936,6 +954,24 @@ Test bổ sung cho vòng review (cùng file, bản giả):
 `ApprovalStoreMigrationTest::test_two_processes_open_an_old_schema_database`;
 `SettingsTest::test_max_step_attempts_defaults_and_rejects_invalid_values`,
 `test_missing_repo_error_names_the_dispatcher_setting`.
+Vòng render/kịch bản sau dựng:
+`RenderStepTest::test_start_writes_a_new_request_when_the_script_digest_changes`,
+`test_reset_discards_the_request_and_old_result`;
+`StateMachineTest::test_script_reset_discards_the_old_render_result`,
+`test_new_script_digest_starts_a_new_render_request`,
+`test_render_failures_stop_after_the_attempt_limit`,
+`test_failed_render_start_backs_off_between_attempts`,
+`test_rendered_job_with_a_changed_script_is_not_packaged`,
+`test_packaged_job_with_a_changed_script_is_not_posted`,
+`test_package_approval_with_a_changed_script_is_not_queued`,
+`test_package_step_takes_the_fingerprint_before_running`,
+`test_post_package_takes_the_fingerprint_before_reading_the_hash`,
+`test_script_approval_checks_the_package_digest_without_a_callback`,
+`test_render_done_checks_the_package_digest_without_a_callback`,
+`test_package_step_checks_the_package_digest_without_a_callback`,
+`test_pending_render_clears_a_stale_failure_error`,
+`test_pending_render_clears_a_legacy_counter`;
+`ApprovalsIntegrationTest::test_old_package_button_cannot_queue_after_the_card_closes`.
 
 ### Giới hạn còn lại
 

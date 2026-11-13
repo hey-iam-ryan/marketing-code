@@ -84,6 +84,26 @@ một tick tuỳ chọn, mặc định tắt.
  `ApprovalsIntegrationTest::test_concurrent_service_and_dispatcher_ticks_keep_the_decision`;
  `test_approvals.py::ScriptApprovalTest::test_startup_deletes_old_unposted_requests_only`;
  `ApprovalStoreMigrationTest::test_two_processes_open_an_old_schema_database`)
+- [x] Test: yêu cầu dựng ghim digest và bỏ kết quả cũ khi kịch bản đổi; render lỗi
+ backoff/dừng sau N; kiểm digest trước đóng gói/gửi duyệt/queued; expire khi reject;
+ fingerprint trước hash; fallback digest; dọn counter render cũ
+ (`test_dispatcher.py::RenderStepTest::test_start_writes_a_new_request_when_the_script_digest_changes`,
+ `test_reset_discards_the_request_and_old_result`;
+ `StateMachineTest::test_script_reset_discards_the_old_render_result`,
+ `test_new_script_digest_starts_a_new_render_request`,
+ `test_render_failures_stop_after_the_attempt_limit`,
+ `test_failed_render_start_backs_off_between_attempts`,
+ `test_rendered_job_with_a_changed_script_is_not_packaged`,
+ `test_packaged_job_with_a_changed_script_is_not_posted`,
+ `test_package_approval_with_a_changed_script_is_not_queued`,
+ `test_package_step_takes_the_fingerprint_before_running`,
+ `test_post_package_takes_the_fingerprint_before_reading_the_hash`,
+ `test_script_approval_checks_the_package_digest_without_a_callback`,
+ `test_render_done_checks_the_package_digest_without_a_callback`,
+ `test_package_step_checks_the_package_digest_without_a_callback`,
+ `test_pending_render_clears_a_stale_failure_error`,
+ `test_pending_render_clears_a_legacy_counter`;
+ `ApprovalsIntegrationTest::test_old_package_button_cannot_queue_after_the_card_closes`)
 - [x] Token GitHub mới (nếu có) chỉ ghi tên key; không bí mật trong code/log
  (dùng lại `PLANNER_GITHUB_TOKEN`; chỉ tên trong `infra/secrets/ops.env.example` và
  `docs/credentials.md`)
