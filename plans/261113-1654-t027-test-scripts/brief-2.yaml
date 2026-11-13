@@ -1,0 +1,36 @@
+# Brief thử cho dây chuyền chữ (T027, Issue #82).
+# Sự kiện công khai, không nêu tên người thường; mỗi tình tiết có >= 2 nguồn khác tên miền.
+# Chạy trên server:
+#   cd services/ops
+#   python3 -m content.run_text --card ../../plans/261113-1654-t027-test-scripts/brief-2.yaml \
+#     --bible ../../templates/channel-bible.vn.md --out <thư mục gói ngoài repo>
+content_id: vn-9102
+title: "Ở Anh, xử lý cá hồi trong tình huống đáng ngờ là phạm luật"
+description: >-
+  Mục 32 của Salmon Act 1986 khiến việc nhận, giữ hoặc chuyển cá hồi có nguồn gốc
+  bất hợp pháp trở thành tội hình sự. Nhiều bài báo trích điều luật này như một
+  chuyện kỳ quái, nhưng mục đích thật là chặn đường dây bán cá trộm. Kể bằng nguồn
+  công khai, không thêm tình tiết ngoài nguồn.
+suggested_frame: chuyen-la
+targets: [youtube-main, telegram-channel]
+claims:
+  - text: "Mục 32 của Salmon Act 1986 quy định tội xử lý cá hồi trong tình huống đáng ngờ."
+    sources:
+      - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+      - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+  - text: "Luật cấm nhận, giữ hoặc chuyển cá hồi khi biết hoặc đáng lẽ phải nghi ngờ cá có nguồn gốc bất hợp pháp."
+    sources:
+      - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+      - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+  - text: "Điều luật giống tội tiêu thụ hàng gian, nhưng dành cho cá hồi."
+    sources:
+      - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+      - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+  - text: "Mục đích của luật là chặn đường dây bán cá trộm, không phải kiểm tra dáng đi của người cầm cá."
+    sources:
+      - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+      - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+  - text: "Điều luật vẫn còn hiệu lực."
+    sources:
+      - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+      - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"

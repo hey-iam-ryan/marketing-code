@@ -1,0 +1,86 @@
+# Kịch bản thử T027 (Issue #82), khung cu-lua.
+# Kiểm tra: python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-1.yaml
+version: 1
+video:
+  id: vn-9101
+  title: "Vụ cướp ngân hàng với nước chanh trên mặt"
+  channel: vn
+  format: short
+  frame: cu-lua
+  hook: "Hai người tin rằng nước chanh sẽ làm họ vô hình trước camera."
+  unique_value: "Kể vụ cướp từ hai nguồn độc lập, nhấn vào màn thử Polaroid và mốc bị bắt sau khi lên truyền hình"
+  ai_disclosure:
+    synthetic_voice: true
+    synthetic_images: false
+    label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+  facts:
+    - text: "Ngày 6 tháng 1 năm 1995, hai người đàn ông cướp hai ngân hàng ở vùng Pittsburgh, bang Pennsylvania, mà không đeo mặt nạ."
+      sources:
+        - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+        - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+    - text: "Cả hai bôi nước chanh lên mặt vì tin rằng nước chanh sẽ khiến họ vô hình trước camera an ninh."
+      sources:
+        - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+        - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+    - text: "Một người trong nhóm thử bằng cách chụp ảnh Polaroid; mặt anh ta không hiện trong ảnh nên anh ta tin cách này hiệu quả."
+      sources:
+        - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+        - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+    - text: "Cảnh sát phát ảnh từ camera an ninh trên sóng truyền hình; chưa đầy một giờ sau, người đàn ông bị bắt."
+      sources:
+        - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+        - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+
+scenes:
+  - id: s1
+    duration_s: 5
+    narration: "Chuyện này nghe như bịa, nhưng là thật."
+    visual:
+      type: text_card
+      description: "Thẻ mở đầu nền xanh đen, chữ hổ phách chạy vào từ trái"
+      on_screen_text: "Nước chanh = tàng hình?"
+      text_render: template
+
+  - id: s2
+    duration_s: 9
+    narration: "Ngày 6 tháng 1 năm 1995, hai người cướp hai ngân hàng ở Pittsburgh."
+    visual:
+      type: timeline_code
+      description: "Timeline ngang dựng bằng code, đánh dấu mốc 6 tháng 1 năm 1995"
+
+  - id: s3
+    duration_s: 10
+    narration: "Họ không đeo mặt nạ. Cả hai bôi nước chanh lên mặt. Họ tin nước chanh làm mình vô hình trước camera."
+    visual:
+      type: text_card
+      description: "Thẻ chữ minh họa lớp nước chanh, không dùng ảnh người thật"
+      on_screen_text: "Vô hình nhờ nước chanh?"
+      text_render: template
+
+  - id: s4
+    duration_s: 10
+    narration: "Và đây mới là đoạn hay. Một người thử chụp ảnh Polaroid. Trong ảnh không thấy mặt anh ta. Anh ta tin là cách này hiệu quả."
+    visual:
+      type: text_card
+      description: "Thẻ chữ mô phỏng tấm ảnh Polaroid trống, dựng bằng template"
+      on_screen_text: "Ảnh chụp... không có mặt"
+      text_render: template
+
+  - id: s5
+    duration_s: 10
+    narration: "Cảnh sát phát ảnh camera lên truyền hình. Chưa đầy một giờ sau, anh ta bị bắt. Hóa ra nước chanh chỉ làm mắt cay thôi."
+    visual:
+      type: timeline_code
+      description: "Timeline dựng bằng code: phát ảnh trên truyền hình, rồi bị bắt trong đêm"
+    claims:
+      - text: "Người đàn ông bị bắt chưa đầy một giờ sau khi ảnh camera được phát trên truyền hình."
+        source: "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+
+  - id: s6
+    duration_s: 6
+    narration: "Camera thì vẫn nhìn thấy anh ta rõ mồn một. Biết thêm một chuyện rồi nhé."
+    visual:
+      type: text_card
+      description: "Thẻ kết với câu chốt, nền sáng"
+      on_screen_text: "Biết thêm một chuyện rồi nhé"
+      text_render: template
