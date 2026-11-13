@@ -72,6 +72,7 @@ MAX_RENDER_TIMEOUT_SECONDS = 86400
 DEFAULT_MAX_STEP_ATTEMPTS = 5
 MAX_BACKOFF_SECONDS = 3600.0
 MAX_ERROR_CHARS = 600
+MAX_CARD_ERROR_CHARS = 200
 MAX_SUMMARY_CHARS = 3500
 _RENDER_TIMEOUT_ERROR = "video-factory chưa trả kết quả sau "
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -1568,7 +1569,10 @@ _STEP_LABELS = {
 
 def _card_status_for(job: DispatcherJob) -> tuple[str, str | None]:
     if job.last_error:
-        return TT_BI_CHAN, f"🔴 {job.last_error}"
+        comment = _sanitize_error_detail(
+            f"🔴 {job.last_error}", limit=MAX_CARD_ERROR_CHARS
+        )
+        return TT_BI_CHAN, comment
     if job.state == SCRIPT_REVIEW:
         return TT_CHO_DUYET, "Chờ Giám đốc duyệt kịch bản trên Telegram."
     if job.state == PACKAGE_REVIEW:

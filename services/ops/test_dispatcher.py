@@ -988,6 +988,36 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
         self.assertEqual(self.package_step.calls, 2)
 
+    def test_card_error_hides_paths_urls_and_tokens(self):
+        class LeakyText(FakeTextStep):
+            def run(self, card, brief, now):
+                raise RuntimeError(
+                    "không đọc được /data/packages/vn-0001/script.yaml"
+                    " từ https://internal.example/api?token=abc123"
+                    " với ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+                    " " + "lỗi nội bộ " * 60
+                )
+
+        self.text = LeakyText()
+        dispatcher = self.dispatcher()
+        with self.assertLogs("dispatcher", level="DEBUG") as logs:
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        comment = " ".join(self.updater.comments())
+        for text in (job.last_error or "", comment):
+            self.assertNotIn("/data/packages", text)
+            self.assertNotIn("https://", text)
+            self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", text)
+        self.assertLessEqual(len(comment), 220)
+        self.assertIn("bước chữ", comment)
+        self.assertIn("RuntimeError", comment)
+
+        logged = " ".join(logs.output)
+        self.assertIn("RuntimeError", logged)
+        self.assertNotIn("https://internal.example", logged)
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", logged)
+
     def test_card_content_id_change_blocks_the_text_step(self):
         self.seed(NEW)
         self.cards.cards = [card(number=7, content_id=OTHER_CONTENT_ID)]
