@@ -1555,8 +1555,21 @@ class Dispatcher:
     ) -> None:
         if not job.package_hash:
             raise StepError("job chưa có hash gói; không gửi duyệt")
+        package_hash = job.package_hash
+        current = self._current_package_hash(job.content_id)
+        if current is not None and current != package_hash:
+            # Gói đổi giữa bước đóng gói và bước gửi duyệt: ghi hash hiện tại vào
+            # job trước để yêu cầu ghim đúng hash job đang giữ.
+            if not self._store.update(
+                job.content_id,
+                expected_state=PACKAGED,
+                now=now,
+                package_hash=current,
+            ):
+                raise StepError("trạng thái job đã đổi trong lúc cập nhật hash gói")
+            package_hash = current
         short_id = self._approvals.post_package(
-            job.content_id, job.package_hash, now
+            job.content_id, package_hash, now
         )
         if not isinstance(short_id, str) or not short_id:
             raise StepError("không gửi được yêu cầu duyệt gói")
