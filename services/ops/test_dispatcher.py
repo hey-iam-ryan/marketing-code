@@ -332,9 +332,27 @@ class BaseDispatcherTest(unittest.TestCase):
         self.clock = NOW + offset
         return dispatcher.tick(self.clock)
 
-    def seed(self, state, *, content_id=CONTENT_ID, card_number=7):
-        """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ."""
-        self.store.create(content_id=content_id, card_number=card_number, now=NOW)
+    def seed(self, state, *, content_id=CONTENT_ID, card_number=7, store=None):
+        """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ.
+
+        Mọi lần chuyển phải trả ``True``; nếu không, test phải hỏng ngay thay vì lặng lẽ
+        kiểm tra một trạng thái khác.
+        """
+        target_store = self.store if store is None else store
+        target_store.create(content_id=content_id, card_number=card_number, now=NOW)
+        if state == NEW:
+            return
+        if state == REJECTED:
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=NEW,
+                    new_state=REJECTED,
+                    now=NOW,
+                    reason="Giám đốc đã từ chối kịch bản trên Telegram.",
+                )
+            )
+            return
         path = [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED, PACKAGED,
                 PACKAGE_REVIEW, QUEUED]
         current = NEW
@@ -353,22 +371,17 @@ class BaseDispatcherTest(unittest.TestCase):
                 fields["package_hash"] = "sha256:" + "b" * 64
             elif target == PACKAGE_REVIEW:
                 fields["package_request"] = "package-1"
-            self.store.update(
-                content_id,
-                expected_state=current,
-                new_state=target,
-                now=NOW,
-                **fields,
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=current,
+                    new_state=target,
+                    now=NOW,
+                    **fields,
+                )
             )
             current = target
-        if state == REJECTED:
-            self.store.update(
-                content_id,
-                expected_state=NEW,
-                new_state=REJECTED,
-                now=NOW,
-                reason="Giám đốc đã từ chối kịch bản trên Telegram.",
-            )
+        self.assertEqual(target_store.get(content_id).state, state)
 
 
 class SettingsTest(unittest.TestCase):
@@ -497,41 +510,7 @@ class StateMachineTest(BaseDispatcherTest):
                 db = str(root / "dispatcher.db")
                 first = DispatcherStore(db)
                 self.addCleanup(first.close)
-                first.create(content_id=CONTENT_ID, card_number=7, now=NOW)
-                if state != NEW:
-                    path = [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED,
-                            PACKAGED, PACKAGE_REVIEW, QUEUED]
-                    current = NEW
-                    for target in path[1:]:
-                        if current == state:
-                            break
-                        fields = {}
-                        if target == TEXT_DONE:
-                            fields["script_hash"] = "sha256:" + "a" * 64
-                        elif target == SCRIPT_REVIEW:
-                            fields["script_request"] = "script-1"
-                        elif target == RENDERING:
-                            fields["render_token"] = "token-1"
-                        elif target == PACKAGED:
-                            fields["package_hash"] = "sha256:" + "b" * 64
-                        elif target == PACKAGE_REVIEW:
-                            fields["package_request"] = "package-1"
-                        first.update(
-                            CONTENT_ID,
-                            expected_state=current,
-                            new_state=target,
-                            now=NOW,
-                            **fields,
-                        )
-                        current = target
-                    if state == REJECTED:
-                        first.update(
-                            CONTENT_ID,
-                            expected_state=NEW,
-                            new_state=REJECTED,
-                            now=NOW,
-                            reason="từ chối",
-                        )
+                self.seed(state, store=first)
 
                 text = FakeTextStep()
                 render = FakeRenderStep()
@@ -569,6 +548,9 @@ class StateMachineTest(BaseDispatcherTest):
                 )
                 self.assertEqual(counts, expected[state])
                 self.assertEqual(len(restarted.list_jobs()), 1)
+                if state == RENDERING:
+                    # Dựng còn chờ là bình thường: không báo 🔴 sau khi khởi động lại.
+                    self.assertIsNone(restarted.get(CONTENT_ID).last_error)
 
     def test_reject_script_skips_render_and_comments_reason(self):
         self.seed(SCRIPT_REVIEW)
@@ -878,6 +860,15 @@ class StateMachineTest(BaseDispatcherTest):
 
         dispatcher.tick(NOW + 60)
         self.assertEqual(self.text.calls, calls)
+
+    def test_seed_reaches_every_state(self):
+        for index, state in enumerate(STATES):
+            with self.subTest(state=state):
+                content_id = f"vn-{index + 10:04d}"
+                self.seed(
+                    state, content_id=content_id, card_number=index + 10
+                )
+                self.assertEqual(self.store.get(content_id).state, state)
 
     def test_queued_and_rejected_are_terminal(self):
         for state in (QUEUED, REJECTED):

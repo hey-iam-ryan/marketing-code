@@ -901,8 +901,9 @@ class Dispatcher:
         """Theo dõi yêu cầu dựng; trả ``content_id`` của các job bị lỗi trong lượt này.
 
         ``pending`` là trạng thái bình thường: job giữ nguyên nhãn đang làm và không bị
-        báo 🔴. Chỉ lỗi đọc trạng thái, ``failed`` hoặc trạng thái lạ mới là lỗi; khi đó
-        job được giữ và không xin dựng lại trong cùng lượt.
+        báo 🔴, trừ khi đã chờ quá ``render_timeout_seconds``. Chỉ lỗi đọc trạng thái,
+        ``failed`` hoặc trạng thái lạ mới là lỗi; khi đó job được giữ và không xin dựng
+        lại trong cùng lượt.
         """
         failed: set[str] = set()
         for job in self._store.active_jobs():
@@ -1088,10 +1089,11 @@ class Dispatcher:
         """Báo 🔴 khi yêu cầu dựng chờ quá lâu; giữ nguyên trạng thái và token.
 
         Chỉ ghi một lần cho mỗi lần quá hạn để bình luận trên thẻ không đổi mỗi phút.
+        Job tạo trước khi có cột ``render_requested_at`` dùng ``updated_at`` làm mốc.
         """
         requested_at = job.render_requested_at
         if requested_at is None:
-            return
+            requested_at = job.updated_at
         elapsed = now - requested_at
         if elapsed <= self._settings.render_timeout_seconds:
             return
@@ -1732,6 +1734,7 @@ __all__ = [
     "CardUpdater",
     "ContentCard",
     "DEFAULT_INTERVAL_SECONDS",
+    "DEFAULT_RENDER_TIMEOUT_SECONDS",
     "DEFAULT_STATE_DB",
     "Dispatcher",
     "DispatcherError",
@@ -1743,7 +1746,9 @@ __all__ = [
     "GitHubCardUpdater",
     "InlineExecutor",
     "MAX_INTERVAL_SECONDS",
+    "MAX_RENDER_TIMEOUT_SECONDS",
     "MIN_INTERVAL_SECONDS",
+    "MIN_RENDER_TIMEOUT_SECONDS",
     "PackagePipelineStep",
     "PackageResult",
     "PackageStep",
