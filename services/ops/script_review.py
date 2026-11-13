@@ -10,31 +10,61 @@ import yaml
 from telegram_channel import MAX_TEXT_LENGTH, utf16_length
 
 
+def _cut(line: str, limit: int = MAX_TEXT_LENGTH) -> tuple[str, str]:
+    """Cắt `line`: trả phần đầu vừa `limit` đơn vị UTF-16 và phần còn lại."""
+    units = 0
+    for index, char in enumerate(line):
+        size = utf16_length(char)
+        if units + size > limit:
+            return line[:index], line[index:]
+        units += size
+    return line, ""
+
+
 def _chunks(lines: list[str]) -> list[str]:
-    messages, current = [], ""
+    messages: list[str] = []
+    # None là "chưa có nội dung"; khác với "" là "một dòng trống đang chờ".
+    current: str | None = None
+
+    def push(line: str) -> None:
+        nonlocal current
+        if current is None:
+            current = line
+            return
+        combined = f"{current}\n{line}"
+        if utf16_length(combined) <= MAX_TEXT_LENGTH:
+            current = combined
+            return
+        if current.strip("\n"):
+            messages.append(current)
+            current = line
+            return
+        # `current` chỉ gồm dòng trống: giữ chúng làm tiền tố của dòng này thay vì
+        # phát một tin rỗng.
+        prefix = f"{current}\n"
+        if utf16_length(prefix) > MAX_TEXT_LENGTH:
+            messages.append(current)
+            prefix = "\n"
+        head, rest = _cut(line, MAX_TEXT_LENGTH - utf16_length(prefix))
+        messages.append(prefix + head)
+        current = rest or None
+
     for line in lines:
         # Giữ dòng nguyên vẹn nếu có thể; chỉ cắt cứng dòng vượt giới hạn.
         while utf16_length(line) > MAX_TEXT_LENGTH:
-            if current:
+            if current is not None and current.strip("\n"):
                 messages.append(current)
-                current = ""
-            units = 0
-            for index, char in enumerate(line):
-                size = utf16_length(char)
-                if units + size > MAX_TEXT_LENGTH:
-                    break
-                units += size
-            else:
-                index = len(line)
-            messages.append(line[:index])
-            line = line[index:]
-        combined = f"{current}\n{line}" if current else line
-        if utf16_length(combined) > MAX_TEXT_LENGTH:
-            messages.append(current)
-            current = line
-        else:
-            current = combined
-    if current:
+                current = None
+            prefix = "" if current is None else f"{current}\n"
+            if utf16_length(prefix) > MAX_TEXT_LENGTH:
+                messages.append(current)
+                prefix = "\n"
+            head, line = _cut(line, MAX_TEXT_LENGTH - utf16_length(prefix))
+            messages.append(prefix + head)
+            current = None
+        push(line)
+    # Dòng trống ở cuối không tự tạo tin riêng; tin rỗng là tin không gửi được.
+    if current is not None and current.strip("\n"):
         messages.append(current)
     return messages
 

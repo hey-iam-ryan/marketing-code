@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from content.test_text_pipeline import script_doc
-from script_review import format_script_review, send_script_review
+from script_review import _chunks, format_script_review, send_script_review
 from telegram_channel import utf16_length
 
 
@@ -42,7 +42,6 @@ class ReviewTest(unittest.TestCase):
             self.assertNotIn('secret', str(ctx.exception))
 
     def test_long_line_reconstructs_without_split_unicode(self):
-        from script_review import _chunks
         line = 'a' * 4095 + '😀' + '𝄞' + 'b' * 5000
         chunks = _chunks([line])
         self.assertEqual(''.join(chunks), line)
@@ -53,3 +52,45 @@ class ReviewTest(unittest.TestCase):
     def test_missing_fields_are_accepted(self):
         self.assertEqual(format_script_review({}, {}), ['BẢN NHÁP CHƯA DUYỆT'])
         self.assertTrue(format_script_review({'scenes': [{}]}, {'brand_guard': {'reasons': [{}]}}))
+
+    def test_blank_line_at_message_boundary_is_kept(self):
+        lines = ['x' * 4096, '', 'end']
+        chunks = _chunks(lines)
+        self.assertEqual('\n'.join(chunks), '\n'.join(lines))
+        self.assertEqual(len(chunks), 2)
+        for chunk in chunks:
+            self.assertTrue(chunk.strip('\n'))
+            self.assertLessEqual(utf16_length(chunk), 4096)
+
+    def test_consecutive_blank_lines_at_message_boundary_are_kept(self):
+        lines = ['x' * 4096, '', '', 'end']
+        chunks = _chunks(lines)
+        self.assertEqual('\n'.join(chunks), '\n'.join(lines))
+        self.assertEqual(len(chunks), 2)
+        for chunk in chunks:
+            self.assertTrue(chunk.strip('\n'))
+            self.assertLessEqual(utf16_length(chunk), 4096)
+
+    def test_blank_line_and_unicode_at_utf16_boundary(self):
+        lines = ['𝄞' * 2048, '', '😀 end']
+        chunks = _chunks(lines)
+        self.assertEqual('\n'.join(chunks), '\n'.join(lines))
+        self.assertEqual(''.join(chunks).count('𝄞'), 2048)
+        self.assertEqual(''.join(chunks).count('😀'), 1)
+        for chunk in chunks:
+            self.assertTrue(chunk.strip('\n'))
+            self.assertLessEqual(utf16_length(chunk), 4096)
+            chunk.encode('utf-16-le')
+
+    def test_review_keeps_blank_line_that_starts_a_new_message(self):
+        header = format_script_review({}, {})[0]
+        label = 'Tiêu đề: '
+        pad = 4096 - utf16_length(header) - 1 - utf16_length(label)
+        title = 'a' * pad + '\n\nend'
+        messages = format_script_review({'video': {'title': title}}, {})
+        self.assertTrue(messages[0].startswith(header))
+        self.assertEqual(len(messages), 2)
+        self.assertIn('a' * pad + '\n\nend', '\n'.join(messages))
+        for message in messages:
+            self.assertTrue(message.strip('\n'))
+            self.assertLessEqual(utf16_length(message), 4096)
