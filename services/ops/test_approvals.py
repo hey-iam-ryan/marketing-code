@@ -762,7 +762,187 @@ class ScriptApprovalTest(unittest.TestCase):
         )
 
 
+HEAD_APPROVAL_SCHEMA = """
+CREATE TABLE approval_requests (
+    short_id    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    content_id  TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
+    message_id  TEXT,
+    package_hash TEXT,
+    targets     TEXT,
+    created_at  REAL NOT NULL,
+    decided_at  REAL,
+    decided_by  INTEGER
+);
+CREATE TABLE approval_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+REQUEST_COLUMNS = (
+    "short_id",
+    "kind",
+    "content_id",
+    "state",
+    "message_id",
+    "package_hash",
+    "targets",
+    "created_at",
+    "decided_at",
+    "decided_by",
+)
+
+
+def read_request_rows(path):
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT " + ", ".join(REQUEST_COLUMNS) + " FROM approval_requests"
+            " ORDER BY short_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return rows
+
+
 class ApprovalStoreMigrationTest(unittest.TestCase):
+    def test_head_schema_rows_survive_the_expired_state_migration(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(HEAD_APPROVAL_SCHEMA)
+        conn.executemany(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, message_id, package_hash, targets,"
+            " created_at, decided_at, decided_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "abcdefgh",
+                    "package",
+                    "vn-0001",
+                    "pending",
+                    "55",
+                    "sha256:" + "a" * 64,
+                    '["telegram-main"]',
+                    1.5,
+                    None,
+                    None,
+                ),
+                (
+                    "ijklmnop",
+                    "script",
+                    "vn-0002",
+                    "approved",
+                    "56",
+                    None,
+                    None,
+                    2.5,
+                    3.5,
+                    111,
+                ),
+                (
+                    "qrstuvwx",
+                    "package",
+                    "vn-0003",
+                    "rejected",
+                    None,
+                    "sha256:" + "b" * 64,
+                    '["telegram-main", "telegram-channel"]',
+                    4.5,
+                    5.5,
+                    111,
+                ),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO approval_meta (key, value) VALUES ('update_offset', '9')"
+        )
+        conn.commit()
+        conn.close()
+        expected = read_request_rows(path)
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+
+        self.assertEqual(read_request_rows(path), expected)
+        self.assertEqual(store.get_request("ijklmnop").state, "approved")
+        self.assertIsNone(store.get_request("qrstuvwx").message_id)
+        self.assertEqual(store.offset(), 9)
+
+        store.close()
+        reopened = ApprovalStore(str(path))
+        self.addCleanup(reopened.close)
+
+        self.assertEqual(read_request_rows(path), expected)
+
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "UPDATE approval_requests SET state = 'expired'"
+                " WHERE short_id = 'abcdefgh'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(reopened.get_request("abcdefgh").state, "expired")
+
+    def test_failed_migration_rolls_back_in_one_transaction(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE approval_requests (
+                short_id    TEXT PRIMARY KEY,
+                kind        TEXT NOT NULL,
+                content_id  TEXT NOT NULL,
+                state       TEXT NOT NULL,
+                message_id  TEXT,
+                created_at  REAL NOT NULL,
+                decided_at  REAL,
+                decided_by  INTEGER
+            );
+            CREATE TABLE approval_meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT INTO approval_requests
+                (short_id, kind, content_id, state, created_at)
+                VALUES ('abcdefgh', 'package', 'vn-0001', 'archived', 1.0);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            ApprovalStore(str(path))
+
+        conn = sqlite3.connect(path)
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            self.assertNotIn("approval_requests_old", tables)
+            columns = [
+                row[1]
+                for row in conn.execute("PRAGMA table_info(approval_requests)")
+            ]
+            self.assertNotIn("package_hash", columns)
+            rows = conn.execute(
+                "SELECT short_id, state FROM approval_requests"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [("abcdefgh", "archived")])
+
     def test_old_database_gets_package_hash_and_targets_columns(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

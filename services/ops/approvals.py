@@ -63,7 +63,9 @@ KIND_PACKAGE = "package"
 ACTION_APPROVE = "approve"
 ACTION_REJECT = "reject"
 ACTIONS = (ACTION_APPROVE, ACTION_REJECT)
-STATES = ("pending", "approved", "rejected")
+STATES = ("pending", "approved", "rejected", "expired")
+FOOTER_SCRIPT = "Bấm ✅ để dựng video hoặc ❌ để từ chối."
+FOOTER_PACKAGE = "Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối."
 MAX_CALLBACK_BYTES = 64
 MAX_CONTENT_ID_CHARS = 128
 MAX_UPDATES_PER_TICK = 10
@@ -92,7 +94,11 @@ class ApprovalSettings:
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """Một yêu cầu duyệt đã gửi; mã ngắn là khóa tra trong SQLite."""
+    """Một yêu cầu duyệt đã gửi; mã ngắn là khóa tra trong SQLite.
+
+    ``package_hash`` là hash đã chốt lúc gửi: hash gói với loại ``package`` hoặc digest
+    ``script.yaml`` với loại ``script`` (cùng một cột, đọc qua ``pinned_hash``).
+    """
 
     short_id: str
     kind: str
@@ -102,6 +108,11 @@ class ApprovalRequest:
     created_at: float
     package_hash: str | None = None
     targets: tuple[str, ...] | None = None
+
+    @property
+    def pinned_hash(self) -> str | None:
+        """Hash/digest đã chốt khi gửi yêu cầu, dùng chung cột với ``package_hash``."""
+        return self.package_hash
 
 
 @dataclass(frozen=True)
@@ -206,7 +217,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     short_id    TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
     content_id  TEXT NOT NULL,
-    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected','expired')),
     message_id  TEXT,
     package_hash TEXT,
     targets     TEXT,
@@ -220,6 +231,34 @@ CREATE TABLE IF NOT EXISTS approval_meta (
     value TEXT NOT NULL
 );
 """
+
+_REBUILD_REQUESTS_STATEMENTS = (
+    "ALTER TABLE approval_requests RENAME TO approval_requests_old",
+    """
+CREATE TABLE approval_requests (
+    short_id    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    content_id  TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected','expired')),
+    message_id  TEXT,
+    package_hash TEXT,
+    targets     TEXT,
+    created_at  REAL NOT NULL,
+    decided_at  REAL,
+    decided_by  INTEGER
+)
+""",
+    """
+INSERT INTO approval_requests
+    (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
+     created_at, decided_at, decided_by)
+SELECT
+    rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
+    created_at, decided_at, decided_by
+FROM approval_requests_old
+""",
+    "DROP TABLE approval_requests_old",
+)
 
 _OFFSET_KEY = "update_offset"
 
@@ -249,25 +288,50 @@ class ApprovalStore:
         except sqlite3.DatabaseError:
             pass
         self._conn.executescript(_SCHEMA)
-        self._migrate()
+        try:
+            self._migrate()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def __repr__(self) -> str:
         return f"ApprovalStore(path={self._path!r})"
 
     def _migrate(self) -> None:
-        """Thêm cột mới cho DB tạo trước bản chốt hash/targets lúc gửi yêu cầu."""
-        columns = {
-            row["name"]
-            for row in self._conn.execute("PRAGMA table_info(approval_requests)")
-        }
-        if "package_hash" not in columns:
-            self._conn.execute(
-                "ALTER TABLE approval_requests ADD COLUMN package_hash TEXT"
-            )
-        if "targets" not in columns:
-            self._conn.execute(
-                "ALTER TABLE approval_requests ADD COLUMN targets TEXT"
-            )
+        """Thêm cột mới và mở rộng trạng thái cho DB tạo trước bản này.
+
+        Dựng lại bảng đổi CHECK phải chạy trong một giao dịch: SQLite không sửa được
+        CHECK tại chỗ, còn đứt giữa chừng thì bảng cũ và dữ liệu phải còn nguyên.
+        """
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(approval_requests)")
+            }
+            if "package_hash" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN package_hash TEXT"
+                )
+            if "targets" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN targets TEXT"
+                )
+            row = self._conn.execute(
+                "SELECT sql FROM sqlite_master"
+                " WHERE type = 'table' AND name = 'approval_requests'"
+            ).fetchone()
+            table_sql = row["sql"] if row is not None else ""
+            if "'expired'" not in (table_sql or ""):
+                # SQLite không sửa được CHECK; dựng lại bảng để nhận 'expired'.
+                for statement in _REBUILD_REQUESTS_STATEMENTS:
+                    self._conn.execute(statement)
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+        else:
+            self._conn.execute("COMMIT")
 
     def create_request(
         self,
