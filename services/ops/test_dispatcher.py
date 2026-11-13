@@ -1321,6 +1321,78 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(self.render.start_calls, starts)
         self.assertEqual(self.queue.list_jobs(), [])
 
+    def _reach_script_review_with_script(self):
+        script_path = self.packages / CONTENT_ID / "script.yaml"
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đầu\n", encoding="utf-8"
+        )
+        digest = package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+        self.text = FakeTextStep(script_hash=digest)
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        return dispatcher
+
+    def test_recreated_approvals_db_posts_one_new_script_request(self):
+        dispatcher = self._reach_script_review_with_script()
+        old = self.latest("script")
+        sent = len(self.sent_messages())
+
+        self.approval_store.close()
+        for suffix in ("", "-wal", "-shm"):
+            pathlib.Path(str(self.root / "approvals.db") + suffix).unlink(
+                missing_ok=True
+            )
+        self.approval_store = ApprovalStore(str(self.root / "approvals.db"))
+        self.addCleanup(self.approval_store.close)
+        self.service = ApprovalService(
+            self.approval_settings,
+            self.approval_store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.telegram,
+            packages_root=str(self.packages),
+            clock=lambda: NOW,
+        )
+        self.approvals = TelegramApprovalChannel(self.service)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 120)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertNotEqual(job.script_request, old.short_id)
+        new = self.approval_store.get_request(job.script_request)
+        self.assertEqual(new.state, "pending")
+        self.assertEqual(new.pinned_hash, job.script_hash)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertEqual(self.store.get(CONTENT_ID).script_request, job.script_request)
+
+    def test_expired_script_request_posts_a_new_one(self):
+        dispatcher = self._reach_script_review_with_script()
+        first = self.latest("script")
+        sent = len(self.sent_messages())
+        self.service.expire(first.short_id)
+
+        self.tick(dispatcher, 120)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        second = self.approval_store.get_request(job.script_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, job.script_hash)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
     def test_request_with_a_different_pinned_hash_does_not_advance(self):
         stale = "sha256:" + "d" * 64
         request = self.service.post_request(

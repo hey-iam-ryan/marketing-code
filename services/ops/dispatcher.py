@@ -6,7 +6,8 @@ Máy trạng thái bền trên SQLite, mỗi bước **idempotent**:
 new → text_done → script_review ──✅──> rendering → rendered → packaged
   → package_review ──✅──> queued
   ❌ ở script_review/package_review → rejected (ghi lý do lên thẻ)
-  kịch bản đổi sau ✅ → text_done (gửi yêu cầu duyệt mới)
+  kịch bản đổi sau ✅ hoặc yêu cầu duyệt mất/hết hiệu lực → text_done
+    (gửi yêu cầu duyệt mới)
   gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
 ```
 
@@ -109,7 +110,7 @@ TERMINAL_STATES = frozenset({QUEUED, REJECTED})
 ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
     NEW: frozenset({TEXT_DONE, REJECTED}),
     TEXT_DONE: frozenset({SCRIPT_REVIEW, REJECTED}),
-    SCRIPT_REVIEW: frozenset({RENDERING, REJECTED}),
+    SCRIPT_REVIEW: frozenset({RENDERING, TEXT_DONE, REJECTED}),
     RENDERING: frozenset({RENDERED, TEXT_DONE, REJECTED}),
     RENDERED: frozenset({PACKAGED, REJECTED}),
     PACKAGED: frozenset({PACKAGE_REVIEW, REJECTED}),
@@ -917,6 +918,8 @@ class Dispatcher:
                 )
                 if not readable:
                     continue
+                if self._script_review_invalidated(job, status, now, events):
+                    continue
                 if self._step_blocked(job, "approve:script", now):
                     continue
                 if status == "approved":
@@ -980,6 +983,106 @@ class Dispatcher:
                         now,
                         events,
                     )
+
+    def _script_review_invalidated(
+        self,
+        job: DispatcherJob,
+        status: str | None,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Phát hiện yêu cầu duyệt kịch bản không còn dùng được; về ``text_done``.
+
+        Yêu cầu đã hết hiệu lực, mất bản ghi (DB duyệt bị tạo lại), hoặc không có
+        quyết định khớp digest của job thì hủy yêu cầu cũ và để bước sau gửi yêu cầu
+        mới ghim digest hiện tại. Lỗi đọc tạm thời không vào đây.
+        """
+        if status == "expired":
+            return self._reset_script_review(job, now, events)
+        if status is None and job.script_request:
+            return self._reset_script_review(job, now, events)
+        if status != "pending":
+            return False
+        current = self._current_script_digest(job.content_id)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra kịch bản",
+                StepError("không đọc được digest kịch bản hiện tại"),
+                now,
+                step_key="script:check",
+            )
+            return True
+        if current == job.script_hash:
+            return False
+        return self._reset_script_review(job, now, events, current)
+
+    def _reset_script_review(
+        self,
+        job: DispatcherJob,
+        now: float,
+        events: list[str],
+        script_hash: str | None = None,
+    ) -> bool:
+        """Hủy yêu cầu duyệt kịch bản cũ và đưa job về ``text_done`` với digest hiện tại."""
+        if script_hash is None:
+            script_hash = self._current_script_digest(job.content_id)
+        if script_hash is None:
+            self._hold(
+                job,
+                "kiểm tra kịch bản",
+                StepError("không đọc được digest kịch bản hiện tại"),
+                now,
+                step_key="script:check",
+            )
+            return True
+        try:
+            self._approvals.expire(job.script_request)
+        except Exception as exc:
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt kịch bản",
+                exc,
+                now,
+                step_key="script:check",
+            )
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=SCRIPT_REVIEW,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return True
+        events.append(
+            f"{job.content_id}: yêu cầu duyệt kịch bản không còn hiệu lực; duyệt lại"
+        )
+        self._comment_card(
+            job,
+            "Yêu cầu duyệt kịch bản không còn hiệu lực; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+        return True
+
+    def _current_script_digest(self, content_id: str) -> str | None:
+        """Digest ``script.yaml`` hiện tại; ``None`` khi không đọc được."""
+        if self._script_digest_of is not None:
+            try:
+                return self._script_digest_of(content_id)
+            except Exception:
+                return None
+        return _script_digest(self._settings.packages_root, content_id)
 
     def _package_review_invalidated(
         self,
