@@ -59,11 +59,13 @@ class FakeVieneuNoThreads:
     """Giả lập SDK không có tham số threads."""
 
     calls: list[dict[str, object]] = []
+    infer_calls: list[dict[str, object]] = []
 
     def __init__(self, backend=None, backbone_repo=None) -> None:
         type(self).calls.append({"backend": backend, "backbone_repo": backbone_repo})
 
     def infer(self, text, voice=None):  # noqa: ANN001 - giả lập SDK
+        type(self).infer_calls.append({"text": text, "voice": voice})
         return b"fake-audio"
 
     def save(self, audio, path) -> None:  # noqa: ANN001 - giả lập SDK
@@ -79,6 +81,17 @@ class FakeVieneuWithThreads(FakeVieneuNoThreads):
     def __init__(self, backend=None, backbone_repo=None, threads=None) -> None:
         super().__init__(backend=backend, backbone_repo=backbone_repo)
         type(self).calls[-1]["threads"] = threads
+
+
+class FakeVieneuNeedsVoice(FakeVieneuNoThreads):
+    """Giả lập SDK đòi giọng preset khi không truyền voice."""
+
+    infer_calls: list[dict[str, object]] = []
+
+    def infer(self, text, voice=None):  # noqa: ANN001 - giả lập SDK
+        if not voice:
+            raise ValueError("preset voice is required; provide a voice")
+        return super().infer(text, voice=voice)
 
 
 class FakeVieneuRejectsThreads(FakeVieneuNoThreads):
@@ -298,6 +311,22 @@ class VoicePocTest(unittest.TestCase):
             engine.tts("Một câu.", "")
         self.assertEqual(len(FakeVieneuRejectsThreads.calls), 2)
         self.assertFalse(engine.threads_passed)
+
+    def test_vieneu_preset_voice_error_tells_operator_to_use_voice(self) -> None:
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuNeedsVoice)}):
+            engine = voice_poc.VieNeuEngine(self.out / "raw")
+            with self.assertRaises(TTSError) as raised:
+                engine.tts("Một câu.", "")
+        message = str(raised.exception)
+        self.assertIn("--voice", message)
+        self.assertIn("giọng preset", message)
+
+    def test_vieneu_passes_given_voice_to_infer(self) -> None:
+        FakeVieneuNoThreads.infer_calls.clear()
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuNoThreads)}):
+            engine = voice_poc.VieNeuEngine(self.out / "raw")
+            engine.tts("Một câu.", "Minh Quân Pro")
+        self.assertEqual(FakeVieneuNoThreads.infer_calls[0]["voice"], "Minh Quân Pro")
 
     def test_recorded_natural_sort_uppercase_and_excludes_outputs(self) -> None:
         recorded = pathlib.Path(self.tmp.name) / "recorded"

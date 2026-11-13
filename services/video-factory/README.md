@@ -141,6 +141,8 @@ rỗng chỉ bị **bỏ qua** và ghi lý do trong báo cáo. `--model-id` mặ
 cho SDK chọn `pnnbao-ump/VieNeu-TTS-v3-Turbo` (Apache-2.0); chỉ truyền khi
 muốn đổi model. SDK cũng tải tokenizer `OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX`
 (giấy phép theo model card, **cần xác minh**). **Không** dùng biến thể 0.3B (CC BY-NC).
+Nếu SDK báo cần giọng preset, chạy lại với `--voice "<tên giọng>"` (danh sách lấy từ
+`vieneu.list_preset_voices()` trong tài liệu SDK); script truyền nguyên `--voice` xuống CLI.
 
 ### Giám đốc nghe và chốt
 

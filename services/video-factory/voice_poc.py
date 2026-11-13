@@ -69,6 +69,11 @@ Hóa ra, chiếc đồng hồ chỉ phản chiếu điều cả thị trấn đa
 Các bạn thử đoán xem, điều gì xảy ra khi cả làng nhìn một hướng.
 Và câu chuyện cứ thế được ghi tiếp, cho tới khi chẳng ai nhớ nổi."""
 
+PRESET_VOICE_HINT = (
+    'SDK VieNeu báo cần giọng preset: chạy lại với --voice "<tên giọng>" '
+    "(xem danh sách bằng vieneu.list_preset_voices() trong tài liệu SDK)."
+)
+
 KOKORO_NOTE = (
     "Kokoro (hexgrad/Kokoro-82M) không hỗ trợ tiếng Việt chính thức: model card "
     "chỉ liệt kê 8 ngôn ngữ en/es/fr/hi/it/ja/pt/zh. POC bỏ qua engine này và "
@@ -86,6 +91,19 @@ class UnsafeOutputError(PocError):
 
 class EngineSkipped(PocError):
     """Engine bị bỏ qua có chủ đích (không hỗ trợ tiếng Việt, thiếu dữ liệu)."""
+
+
+def _missing_preset_voice(exc: Exception) -> bool:
+    """Nhận diện lỗi SDK đòi giọng preset (message chưa được xác minh)."""
+    message = f"{type(exc).__name__}: {exc}".lower()
+    if "voice" not in message and "giọng" not in message:
+        return False
+    if isinstance(exc, KeyError):
+        return True
+    return any(
+        token in message
+        for token in ("preset", "required", "not found", "missing", "provide", "invalid", "chưa", "cần")
+    )
 
 
 def _accepts_kwarg(callable_obj: object, name: str) -> bool:
@@ -349,6 +367,8 @@ class VieNeuEngine:
             audio = self._backend.infer(**kwargs)  # type: ignore[attr-defined]
             self._backend.save(audio, str(path))  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - lỗi tổng hợp phải dừng engine
+            if _missing_preset_voice(exc):
+                raise TTSError(f"{PRESET_VOICE_HINT} Lỗi gốc: {exc}") from exc
             raise TTSError(f"VieNeu không tổng hợp được câu {self._counter}: {exc}") from exc
         if not path.is_file():
             raise TTSError(f"VieNeu không ghi được WAV {path}")
