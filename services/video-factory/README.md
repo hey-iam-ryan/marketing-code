@@ -21,6 +21,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` là stub báo lỗi (T008 chưa chốt engine thật) |
+| `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render -c ... -o ...` qua subprocess danh sách tham số, timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một video/lần: cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, chặn drift > 0,2 giây, copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
@@ -64,6 +65,79 @@ TOCTOU khi Ops ghi đè file).
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
 `video.file`, `subtitles.file`.
+
+## POC giọng đọc (T008)
+
+Bộ POC so **VieNeu-TTS 0.5B (Apache-2.0)**, **Kokoro** và **tự thu âm** trên cùng
+một đoạn văn mẫu 18 câu (~55 giây, giọng kể "chuyện lạ có thật", không nêu tên
+người thật). Mỗi engine tổng hợp từng câu; runner đo **thời lượng WAV thật** bằng
+`wave`, thời gian tổng hợp, RTF (thời gian tổng hợp / thời lượng audio, nhỏ hơn là
+nhanh hơn), peak RSS và thông số máy. Kết quả gồm WAV từng câu + `full.wav` +
+`report.md` + `report.json`, luôn nằm **ngoài repo** (mặc định dưới volume
+packages, script dùng `$HOME/voice-poc/out`).
+
+Kokoro **không hỗ trợ tiếng Việt chính thức** (model card chỉ liệt kê 8 ngôn ngữ
+en/es/fr/hi/it/ja/pt/zh), nên engine này bị bỏ qua có chủ đích, không import và
+không tải model. Muốn thử bản cộng đồng (ví dụ Space `hugging-apps/kokoro-vietnamese`)
+thì phải tự xác minh giấy phép và chất lượng — mục này **cần xác minh**.
+
+### Chạy trên server (Hậu)
+
+Điều kiện: Linux, Python >= 3.10, >= 8 GB đĩa trống, >= 4 GB RAM (khuyến nghị
+8 GB), 2+ vCPU. Không cần GPU, không cần API key. Nếu VieNeu báo lỗi phiên âm, cài
+thêm `espeak-ng` (`sudo apt-get install -y espeak-ng`); script sẽ cảnh báo khi thiếu.
+
+```sh
+# trên server, trong repo marketing-code
+bash scripts/voice-poc.sh
+```
+
+Script tạo venv cách ly `$HOME/voice-poc/venv`, đặt `HF_HOME`/cache model ngoài repo,
+chỉ cài `vieneu==3.8.4` (bản pin; đổi bằng `VIENEU_VERSION=...`), rồi chạy
+`python -m voice_poc --engines vieneu,kokoro,recorded --device cpu`. Script **không**
+chạy Docker, không chạm container Hermes/Ops, không đọc/ghi key. Trước khi tải, script
+in yêu cầu đĩa/RAM và cảnh báo nếu máy không đủ.
+
+Tự thu âm: đặt WAV vào `$HOME/voice-poc/recorded/` theo đúng thứ tự câu
+(`01.wav` … `18.wav`, cùng đoạn văn mẫu), rồi chạy lại script. Có thể truyền thêm
+tham số CLI, ví dụ:
+
+```sh
+bash scripts/voice-poc.sh --engines vieneu,recorded
+bash scripts/voice-poc.sh --engines fake --out "$HOME/voice-poc/out-thu"  # kiểm tra kit, WAV im lặng
+```
+
+Trong container/thư mục khác, chạy trực tiếp:
+
+```sh
+cd services/video-factory
+python3 -m voice_poc --engines vieneu,kokoro,recorded \
+  --out /packages/voice-poc --recorded-dir /duong/dan/wav --device cpu
+```
+
+Engine thiếu package/model → thoát mã khác 0 kèm lý do rõ; Kokoro và thư mục thu âm
+rỗng chỉ bị **bỏ qua** và ghi lý do trong báo cáo. `--model-id` mặc định là
+`pnnbao-ump/VieNeu-TTS` (0.5B, Apache-2.0); **không** dùng biến thể 0.3B (CC BY-NC).
+
+### Giám đốc nghe và chốt
+
+Tải thư mục kết quả về máy (ví dụ `scp -r <user>@<server>:$HOME/voice-poc/out ./voice-poc-out`),
+mở `report.md`, nghe `full.wav` của từng engine (và từng câu nếu cần), rồi ghi lựa
+chọn + lý do vào Issue #16. So sánh chính là **nghe**, không chỉ RTF/WER; các cột
+số đo chỉ để loại phương án không chạy nổi trên server.
+
+### Giấy phép
+
+| Phương án | Giấy phép | Tiếng Việt | Nguồn |
+|---|---|---|---|
+| VieNeu-TTS 0.5B | Apache-2.0 | Có (model gốc tiếng Việt) | [repo](https://github.com/pnnbao97/VieNeu-TTS), [model card](https://huggingface.co/pnnbao-ump/VieNeu-TTS), [PyPI](https://pypi.org/project/vieneu/) |
+| VieNeu-TTS 0.3B | CC BY-NC 4.0 (phi thương mại) | Có | [repo](https://github.com/pnnbao97/VieNeu-TTS) — **không dùng** |
+| Kokoro-82M | Apache-2.0 | **Không hỗ trợ chính thức** | [model card](https://huggingface.co/hexgrad/Kokoro-82M), [danh sách giọng/ngôn ngữ](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md), [GitHub](https://github.com/hexgrad/kokoro) |
+| Tự thu âm | Của Giám đốc | Có | Không phụ thuộc model bên thứ ba |
+
+Lưu ý: giấy phép model không thay cho điều khoản của dependency, giọng preset hoặc
+quyền của người được clone giọng; trước khi dùng thương mại phải kiểm tra lại
+model card/phiên bản thực tế — phần này **cần xác minh** ở bước chốt T008.
 
 ## Chạy test (CI, không mạng/model/ffmpeg)
 
@@ -143,7 +217,7 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 
 ## Giới hạn còn lại
 
-- VieNeu-TTS thật chưa tích hợp (T008); `VieNeuTTS` cố ý báo lỗi.
+- VieNeu-TTS thật chưa tích hợp vào worker (T008); `VieNeuTTS` cố ý báo lỗi, còn kit POC ở mục “POC giọng đọc (T008)” để đo và chọn engine.
 - Chưa đo HyperFrames/RAM/thời gian trên server (T028); `mem_limit` tạm.
 - Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.

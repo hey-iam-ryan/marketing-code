@@ -24,7 +24,7 @@ Tiến độ: 7/13
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
+| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | dang-lam | — | #16 |
 | T009 | Viết spec Video Factory v1 | xong | — | #17 |
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
