@@ -28,6 +28,7 @@ content_id".
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import logging
@@ -146,6 +147,7 @@ _JOB_FIELDS = frozenset(
         "step_attempts",
         "step_key",
         "next_attempt_at",
+        "package_fingerprint",
     }
 )
 
@@ -394,6 +396,7 @@ class DispatcherJob:
     step_attempts: int = 0
     step_key: str | None = None
     next_attempt_at: float | None = None
+    package_fingerprint: str | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
 
@@ -417,6 +420,7 @@ CREATE TABLE IF NOT EXISTS dispatcher_jobs (
     step_attempts   INTEGER NOT NULL DEFAULT 0,
     step_key        TEXT,
     next_attempt_at REAL,
+    package_fingerprint TEXT,
     created_at      REAL NOT NULL,
     updated_at      REAL NOT NULL
 );
@@ -483,6 +487,10 @@ class DispatcherStore:
             if "next_attempt_at" not in columns:
                 self._conn.execute(
                     "ALTER TABLE dispatcher_jobs ADD COLUMN next_attempt_at REAL"
+                )
+            if "package_fingerprint" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN package_fingerprint TEXT"
                 )
 
     def __repr__(self) -> str:
@@ -714,6 +722,7 @@ def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
         step_attempts=int(row["step_attempts"] or 0),
         step_key=row["step_key"],
         next_attempt_at=row["next_attempt_at"],
+        package_fingerprint=row["package_fingerprint"],
         created_at=float(row["created_at"]),
         updated_at=float(row["updated_at"]),
     )
@@ -1040,7 +1049,7 @@ class Dispatcher:
                 if self._package_review_invalidated(job, status, now, events):
                     continue
                 if status == "approved":
-                    current = self._current_package_hash(job.content_id)
+                    current = self._current_package_hash(job)
                     if current is None:
                         self._hold(
                             job,
@@ -1194,7 +1203,7 @@ class Dispatcher:
             return self._reset_package_request(job, now, events)
         if status != "pending":
             return False
-        current = self._current_package_hash(job.content_id)
+        current = self._current_package_hash(job)
         if current is None:
             self._hold(
                 job,
@@ -1217,7 +1226,7 @@ class Dispatcher:
         current: str | None = None,
     ) -> bool:
         if current is None:
-            current = self._current_package_hash(job.content_id)
+            current = self._current_package_hash(job)
         if current is None:
             self._hold(
                 job,
@@ -1244,6 +1253,7 @@ class Dispatcher:
             new_state=PACKAGED,
             now=now,
             package_hash=current,
+            package_fingerprint=self._package_fingerprint(job.content_id),
             package_request=None,
             last_error=None,
             step_attempts=0,
@@ -1259,12 +1269,50 @@ class Dispatcher:
         )
         return True
 
-    def _current_package_hash(self, content_id: str) -> str | None:
-        """Hash gói hiện tại bằng đúng hàm T021/``package.py`` dùng khi duyệt."""
+    def _current_package_hash(self, job: DispatcherJob) -> str | None:
+        """Hash gói hiện tại; dùng lại hash đã lưu khi fingerprint chưa đổi.
+
+        Fingerprint chỉ gồm size + mtime_ns của manifest và các file được khai, nên
+        mỗi nhịp không phải đọc lại toàn bộ ``video.mp4``. Khi file đổi (kể cả đổi
+        nội dung giữ nguyên kích thước, vì mtime đổi) mới tính hash thật.
+        """
+        fingerprint = self._package_fingerprint(job.content_id)
+        if (
+            fingerprint is not None
+            and job.package_fingerprint == fingerprint
+            and job.package_hash
+        ):
+            return job.package_hash
         try:
-            return package.current_hash_of(content_id, self._settings.packages_root)
+            return package.current_hash_of(job.content_id, self._settings.packages_root)
         except Exception:
             return None
+
+    def _package_fingerprint(self, content_id: str) -> str | None:
+        """Fingerprint rẻ của gói: manifest + size/mtime_ns các file đã khai."""
+        base = package.packages_root(self._settings.packages_root) / content_id
+        try:
+            manifest = package.read_manifest(self._settings.packages_root, content_id)
+        except Exception:
+            return None
+        files = manifest.get("files")
+        if not isinstance(files, Mapping):
+            return None
+        parts = [f"hash:{manifest.get('package_hash')}"]
+        for name in sorted(files):
+            try:
+                info = (base / name).stat()
+            except OSError:
+                return None
+            parts.append(f"{name}:{info.st_size}:{info.st_mtime_ns}")
+        try:
+            manifest_info = (base / package.MANIFEST_NAME).stat()
+        except OSError:
+            return None
+        parts.append(
+            f"manifest:{manifest_info.st_size}:{manifest_info.st_mtime_ns}"
+        )
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
     def _approval_status(
         self,
@@ -1628,6 +1676,7 @@ class Dispatcher:
             new_state=PACKAGED,
             now=now,
             package_hash=result.package_hash,
+            package_fingerprint=self._package_fingerprint(job.content_id),
             last_error=None,
             step_attempts=0,
             step_key=None,
@@ -1642,7 +1691,7 @@ class Dispatcher:
         if not job.package_hash:
             raise StepError("job chưa có hash gói; không gửi duyệt")
         package_hash = job.package_hash
-        current = self._current_package_hash(job.content_id)
+        current = self._current_package_hash(job)
         if current is not None and current != package_hash:
             # Gói đổi giữa bước đóng gói và bước gửi duyệt: ghi hash hiện tại vào
             # job trước để yêu cầu ghim đúng hash job đang giữ.
@@ -1651,6 +1700,7 @@ class Dispatcher:
                 expected_state=PACKAGED,
                 now=now,
                 package_hash=current,
+                package_fingerprint=self._package_fingerprint(job.content_id),
             ):
                 raise StepError("trạng thái job đã đổi trong lúc cập nhật hash gói")
             package_hash = current

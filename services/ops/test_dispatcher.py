@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -1821,6 +1822,28 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
         return dispatcher
 
+    def test_unchanged_package_is_not_rehashed_every_tick(self):
+        dispatcher = self._reach_package_review()
+        original = package.current_hash_of
+        calls = []
+
+        def counting(content_id, root=None):
+            calls.append(content_id)
+            return original(content_id, root)
+
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 300)
+            self.tick(dispatcher, 360)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+        # Gói đổi: Dispatcher tính lại hash (T021 cũng tự tính khi ghim yêu cầu mới).
+        write_package(self.packages, text="bản đổi sau khi chờ duyệt")
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 420)
+        self.assertGreaterEqual(len(calls), 1)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
     def test_package_change_while_pending_expires_and_reposts(self):
         dispatcher = self._reach_package_review()
         first = self.latest("package")
@@ -2408,6 +2431,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(job.step_attempts, 0)
         self.assertIsNone(job.step_key)
         self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.package_fingerprint)
         self.assertTrue(
             store.update(
                 CONTENT_ID,
