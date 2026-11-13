@@ -741,11 +741,14 @@ class ThreadExecutor:
             self._thread = thread
         thread.start()
 
-    def join(self, timeout: float | None = None) -> None:
+    def join(self, timeout: float | None = None) -> bool:
+        """Chờ thread hiện tại; trả ``False`` nếu nó vẫn còn chạy sau ``timeout``."""
         with self._lock:
             thread = self._thread
-        if thread is not None:
-            thread.join(timeout)
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
 
 class Dispatcher:
@@ -766,6 +769,7 @@ class Dispatcher:
         script_digest_of: Callable[[str], str | None] | None = None,
         executor: object | None = None,
         clock: Callable[[], float] = time.time,
+        close_timeout: float = 60.0,
     ) -> None:
         if not isinstance(settings, DispatcherSettings):
             raise TypeError("settings phải là DispatcherSettings")
@@ -773,6 +777,8 @@ class Dispatcher:
             raise TypeError("store phải là DispatcherStore")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
+        if close_timeout <= 0:
+            raise ValueError("close_timeout phải > 0")
         self._settings = settings
         self._store = store
         self._cards = cards
@@ -785,8 +791,10 @@ class Dispatcher:
         self._script_digest_of = script_digest_of
         self._executor = executor
         self._clock = clock
+        self._close_timeout = float(close_timeout)
         self._lock = threading.RLock()
         self._busy = False
+        self._stopping = False
         self._log = logging.getLogger(__name__)
 
     def __repr__(self) -> str:
@@ -796,10 +804,23 @@ class Dispatcher:
         )
 
     def close(self) -> None:
+        """Dừng giữa các bước, chờ bước đang chạy rồi mới đóng SQLite.
+
+        Không đóng store khi bước vẫn còn chạy sau ``close_timeout`` (mặc định 60
+        giây): đóng SQLite dưới chân bước đang chạy sẽ làm mất kết quả. Lần gọi
+        ``close`` sau (sau khi bước xong) sẽ đóng thật.
+        """
+        self._stopping = True
         join = getattr(self._executor, "join", None)
         if callable(join):
-            # Chờ bước đang chạy tối đa 5 giây trước khi đóng SQLite.
-            join(5.0)
+            finished = join(self._close_timeout)
+            if finished is False or self._busy:
+                self._log.warning(
+                    "Dispatcher: bước đang chạy chưa xong sau %.0f giây;"
+                    " chưa đóng SQLite",
+                    self._close_timeout,
+                )
+                return
         self._store.close()
 
     # ------------------------------------------------------------------ vòng
@@ -845,17 +866,25 @@ class Dispatcher:
 
     def _tick_once(self, now: float) -> list[str]:
         events: list[str] = []
+        if self._stopping:
+            return events
         try:
             self._discover(now, events)
         except Exception:
             # Không log chi tiết: thông điệp mạng có thể chứa URL nội bộ.
             self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
+        if self._stopping:
+            return events
         self._reject_closed_cards(now, events)
         self._settle_reviews(now, events)
+        if self._stopping:
+            return events
         failed_render = self._advance_render_checks(now, events)
         # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
         # job khác vẫn chạy bước của mình.
         self._advance_one_work_step(now, events, skip=failed_render)
+        if self._stopping:
+            return events
         self._sync_cards(now)
         return events
 
@@ -926,6 +955,8 @@ class Dispatcher:
     def _reject_closed_cards(self, now: float, events: list[str]) -> None:
         """Thẻ đã đóng thì dừng job trước khi duyệt/gọi model/đóng gói/xếp hàng."""
         for job in self._store.active_jobs():
+            if self._stopping:
+                break
             try:
                 card = self._card_for(job)
             except Exception:
@@ -935,6 +966,8 @@ class Dispatcher:
 
     def _settle_reviews(self, now: float, events: list[str]) -> None:
         for job in self._store.active_jobs():
+            if self._stopping:
+                break
             if job.state == SCRIPT_REVIEW:
                 readable, status = self._approval_status(
                     self._approvals.script_status,
@@ -1291,6 +1324,8 @@ class Dispatcher:
         """
         failed: set[str] = set()
         for job in self._store.active_jobs():
+            if self._stopping:
+                break
             if job.state != RENDERING or not job.render_token:
                 continue
             if self._step_blocked(job, "render:status", now):
@@ -1376,6 +1411,8 @@ class Dispatcher:
     ) -> None:
         blocked = skip or set()
         for job in self._store.active_jobs():
+            if self._stopping:
+                break
             if job.content_id in blocked:
                 continue
             key = job.state

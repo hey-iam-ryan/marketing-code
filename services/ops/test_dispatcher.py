@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -1305,6 +1306,85 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
         self.assertEqual(self.text.calls, 1)
         self.assertFalse(dispatcher._busy)
+
+    def test_close_waits_for_the_running_step_then_closes_the_store(self):
+        started = threading.Event()
+
+        class SlowText(FakeTextStep):
+            def run(self, card, brief, now):
+                started.set()
+                time.sleep(0.1)
+                return super().run(card, brief, now)
+
+        self.text = SlowText()
+        dispatcher = self.dispatcher(executor=ThreadExecutor())
+        reader = DispatcherStore(self.db)
+        self.addCleanup(reader.close)
+
+        dispatcher.tick(NOW)
+        self.assertTrue(started.wait(2))
+        dispatcher.close()
+
+        self.assertEqual(reader.get(CONTENT_ID).state, TEXT_DONE)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.store.get(CONTENT_ID)
+
+    def test_close_leaves_the_store_open_when_the_step_is_still_running(self):
+        class StuckExecutor:
+            finished = False
+
+            def submit(self, function):
+                return None
+
+            def join(self, timeout=None):
+                return self.finished
+
+        self.seed(NEW)
+        executor = StuckExecutor()
+        dispatcher = self.dispatcher(executor=executor, close_timeout=0.01)
+        dispatcher.tick(NOW)
+        self.assertTrue(dispatcher._busy)
+
+        with self.assertLogs("dispatcher", level="WARNING"):
+            dispatcher.close()
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+
+        dispatcher._busy = False
+        executor.finished = True
+        dispatcher.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.store.get(CONTENT_ID)
+
+    def test_stop_flag_prevents_later_jobs_from_running(self):
+        dispatcher = self.dispatcher()
+        dispatcher._stopping = True
+
+        self.assertEqual(self.tick(dispatcher), [])
+        self.assertEqual(self.text.calls, 0)
+
+    def test_stop_set_during_a_failed_step_leaves_later_jobs_untouched(self):
+        self.seed(NEW)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        dispatcher = self.dispatcher()
+        original_run = self.text.run
+
+        def stop_and_fail(card, brief, now):
+            self.text.calls += 1
+            dispatcher._stopping = True
+            raise RuntimeError("boom")
+
+        self.text.run = stop_and_fail
+        self.addCleanup(setattr, self.text, "run", original_run)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, NEW)
+        self.assertEqual(self.text.calls, 1)
 
     def test_background_tick_logs_and_recovers_from_an_unexpected_error(self):
         class FlakyStore(DispatcherStore):

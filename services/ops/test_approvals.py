@@ -870,6 +870,40 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
         self.assertEqual(self.queue.list_jobs(), [])
 
+    def test_startup_deletes_old_unposted_requests_only(self):
+        self.store.create_request(
+            short_id="orphan001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        self.store.create_request(
+            short_id="recent001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 10,
+        )
+        self.store.create_request(
+            short_id="posted001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        self.store.set_message_id("posted001", "1")
+
+        ApprovalService(
+            self.settings,
+            self.store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            clock=lambda: NOW,
+        )
+
+        self.assertIsNone(self.store.get_request("orphan001"))
+        self.assertEqual(self.store.get_request("recent001").state, "pending")
+        self.assertEqual(self.store.get_request("posted001").state, "pending")
+
     def test_service_get_request_reads_by_short_id(self):
         request = self.post_script()
 

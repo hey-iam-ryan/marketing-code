@@ -69,6 +69,7 @@ FOOTER_PACKAGE = "Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chố
 MAX_CALLBACK_BYTES = 64
 MAX_CONTENT_ID_CHARS = 128
 MAX_UPDATES_PER_TICK = 10
+ORPHAN_PENDING_SECONDS = 300.0
 _SHORT_ID_BYTES = 9
 _SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$", re.ASCII)
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$", re.ASCII)
@@ -387,6 +388,21 @@ class ApprovalStore:
                 (short_id,),
             )
 
+    def delete_orphan_pending(self, before: float) -> int:
+        """Xóa yêu cầu ``pending`` chưa từng gửi, tạo trước ``before`` (epoch giây).
+
+        Chỉ dùng lúc khởi động: tiến trình chết giữa lúc tạo yêu cầu và gửi tin để
+        lại bản ghi không có ``message_id``; bản ghi mới hơn có thể đang được gửi.
+        """
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM approval_requests"
+                " WHERE state = 'pending' AND message_id IS NULL"
+                " AND created_at < ?",
+                (float(before),),
+            )
+            return cursor.rowcount
+
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         if not isinstance(short_id, str) or not short_id:
             return None
@@ -558,6 +574,8 @@ class ApprovalService:
         self._transport = transport or _urllib_transport
         self._root = packages_root
         self._clock = clock
+        # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin.
+        self._store.delete_orphan_pending(self._clock() - ORPHAN_PENDING_SECONDS)
 
     def __repr__(self) -> str:
         return (
