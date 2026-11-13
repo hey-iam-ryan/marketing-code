@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import time
@@ -62,7 +63,9 @@ TOKEN = "123456:fake-token-for-test"
 NOW = 1_800_000_000.0
 INTERVAL = 60
 
-BRIEF_YAML = f"""content_id: {CONTENT_ID}
+
+def brief_yaml(content_id=CONTENT_ID):
+    return f"""content_id: {content_id}
 title: "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối"
 description: >-
   Một chuyện ai cũng biết nhưng giải thưởng lớn nhất lại dành cho công trình ít được
@@ -77,8 +80,8 @@ claims:
 """
 
 
-def card(number=7):
-    body = "## Đầu vào\n\n```yaml\n" + BRIEF_YAML + "\n```\n"
+def card(number=7, content_id=CONTENT_ID):
+    body = "## Đầu vào\n\n```yaml\n" + brief_yaml(content_id) + "\n```\n"
     return ContentCard(
         number=number,
         title="Viết kịch bản VN",
@@ -327,9 +330,27 @@ class BaseDispatcherTest(unittest.TestCase):
         self.clock = NOW + offset
         return dispatcher.tick(self.clock)
 
-    def seed(self, state, *, content_id=CONTENT_ID, card_number=7):
-        """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ."""
-        self.store.create(content_id=content_id, card_number=card_number, now=NOW)
+    def seed(self, state, *, content_id=CONTENT_ID, card_number=7, store=None):
+        """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ.
+
+        Mọi lần chuyển phải trả ``True``; nếu không, test phải hỏng ngay thay vì lặng lẽ
+        kiểm tra một trạng thái khác.
+        """
+        target_store = self.store if store is None else store
+        target_store.create(content_id=content_id, card_number=card_number, now=NOW)
+        if state == NEW:
+            return
+        if state == REJECTED:
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=NEW,
+                    new_state=REJECTED,
+                    now=NOW,
+                    reason="Giám đốc đã từ chối kịch bản trên Telegram.",
+                )
+            )
+            return
         path = [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED, PACKAGED,
                 PACKAGE_REVIEW, QUEUED]
         current = NEW
@@ -343,26 +364,22 @@ class BaseDispatcherTest(unittest.TestCase):
                 fields["script_request"] = "script-1"
             elif target == RENDERING:
                 fields["render_token"] = "token-1"
+                fields["render_requested_at"] = NOW
             elif target == PACKAGED:
                 fields["package_hash"] = "sha256:" + "b" * 64
             elif target == PACKAGE_REVIEW:
                 fields["package_request"] = "package-1"
-            self.store.update(
-                content_id,
-                expected_state=current,
-                new_state=target,
-                now=NOW,
-                **fields,
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=current,
+                    new_state=target,
+                    now=NOW,
+                    **fields,
+                )
             )
             current = target
-        if state == REJECTED:
-            self.store.update(
-                content_id,
-                expected_state=NEW,
-                new_state=REJECTED,
-                now=NOW,
-                reason="Giám đốc đã từ chối kịch bản trên Telegram.",
-            )
+        self.assertEqual(target_store.get(content_id).state, state)
 
 
 class SettingsTest(unittest.TestCase):
@@ -408,6 +425,24 @@ class SettingsTest(unittest.TestCase):
             dispatcher_settings_from_env(
                 dict(base, DISPATCHER_INTERVAL_SECONDS="không-phải-số")
             )
+
+    def test_render_timeout_defaults_and_rejects_invalid_values(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        self.assertEqual(
+            dispatcher_settings_from_env(base).render_timeout_seconds, 3600
+        )
+        tuned = dispatcher_settings_from_env(
+            dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="900")
+        )
+        self.assertEqual(tuned.render_timeout_seconds, 900)
+        for value in ("không-phải-số", "299", "86401"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dispatcher_settings_from_env(
+                    dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS=value)
+                )
 
 
 class StateMachineTest(BaseDispatcherTest):
@@ -473,41 +508,7 @@ class StateMachineTest(BaseDispatcherTest):
                 db = str(root / "dispatcher.db")
                 first = DispatcherStore(db)
                 self.addCleanup(first.close)
-                first.create(content_id=CONTENT_ID, card_number=7, now=NOW)
-                if state != NEW:
-                    path = [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED,
-                            PACKAGED, PACKAGE_REVIEW, QUEUED]
-                    current = NEW
-                    for target in path[1:]:
-                        if current == state:
-                            break
-                        fields = {}
-                        if target == TEXT_DONE:
-                            fields["script_hash"] = "sha256:" + "a" * 64
-                        elif target == SCRIPT_REVIEW:
-                            fields["script_request"] = "script-1"
-                        elif target == RENDERING:
-                            fields["render_token"] = "token-1"
-                        elif target == PACKAGED:
-                            fields["package_hash"] = "sha256:" + "b" * 64
-                        elif target == PACKAGE_REVIEW:
-                            fields["package_request"] = "package-1"
-                        first.update(
-                            CONTENT_ID,
-                            expected_state=current,
-                            new_state=target,
-                            now=NOW,
-                            **fields,
-                        )
-                        current = target
-                    if state == REJECTED:
-                        first.update(
-                            CONTENT_ID,
-                            expected_state=NEW,
-                            new_state=REJECTED,
-                            now=NOW,
-                            reason="từ chối",
-                        )
+                self.seed(state, store=first)
 
                 text = FakeTextStep()
                 render = FakeRenderStep()
@@ -545,6 +546,9 @@ class StateMachineTest(BaseDispatcherTest):
                 )
                 self.assertEqual(counts, expected[state])
                 self.assertEqual(len(restarted.list_jobs()), 1)
+                if state == RENDERING:
+                    # Dựng còn chờ là bình thường: không báo 🔴 sau khi khởi động lại.
+                    self.assertIsNone(restarted.get(CONTENT_ID).last_error)
 
     def test_reject_script_skips_render_and_comments_reason(self):
         self.seed(SCRIPT_REVIEW)
@@ -633,6 +637,109 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.render.start_calls, 1)
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
 
+    def test_pending_render_keeps_the_job_healthy(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertNotIn("tt:bi-chan", self.updater.statuses())
+        self.assertNotIn("🔴", " ".join(self.updater.comments()))
+
+    def test_failed_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "failed"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        failed = self.store.get(CONTENT_ID)
+        self.assertEqual(failed.state, RENDERING)
+        self.assertIsNone(failed.render_token)
+        self.assertIn("dựng", failed.last_error)
+
+    def test_pending_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        pending = self.store.get(CONTENT_ID)
+        self.assertEqual(pending.state, RENDERING)
+        self.assertEqual(pending.render_token, "token-1")
+        self.assertIsNone(pending.last_error)
+
+    def test_stalled_render_times_out_once_without_a_new_request(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3600)
+        self.assertIsNone(self.store.get(CONTENT_ID).last_error)
+
+        self.tick(dispatcher, 3661)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.tick(dispatcher, 3721)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(
+            sum(
+                "chưa trả kết quả" in comment
+                for comment in self.updater.comments()
+            ),
+            1,
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_late_render_result_clears_the_timeout_error(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3601)
+        self.assertIsNotNone(self.store.get(CONTENT_ID).last_error)
+
+        self.render.state = "done"
+        self.tick(dispatcher, 3661)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.state, PACKAGED)
+
     def test_package_error_keeps_rendered_and_retries_next_tick(self):
         self.seed(RENDERED)
         self.package_step.fail_times = 1
@@ -645,6 +752,21 @@ class StateMachineTest(BaseDispatcherTest):
         self.tick(dispatcher, 60)
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
         self.assertEqual(self.package_step.calls, 2)
+
+    def test_card_content_id_change_blocks_the_text_step(self):
+        self.seed(NEW)
+        self.cards.cards = [card(number=7, content_id=OTHER_CONTENT_ID)]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, NEW)
+        self.assertIsNone(job.script_hash)
+        self.assertEqual(self.text.calls, 0)
+        self.assertIsNotNone(job.last_error)
+        self.assertIn("content_id", job.last_error)
+        self.assertIn("🔴", " ".join(self.updater.comments()))
 
     def test_duplicate_content_id_on_another_card_does_not_create_a_job(self):
         second = card(number=8)
@@ -676,6 +798,56 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.text.calls, 1)
         self.assertFalse(dispatcher._busy)
 
+    def test_background_tick_logs_and_recovers_from_an_unexpected_error(self):
+        class FlakyStore(DispatcherStore):
+            fail = False
+
+            def active_jobs(self):
+                if self.fail:
+                    raise RuntimeError("boom https://internal.example/token=secret")
+                return super().active_jobs()
+
+        store = FlakyStore(self.db)
+        self.addCleanup(store.close)
+        store.fail = True
+        dispatcher = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=self.updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+            executor=ThreadExecutor(),
+        )
+
+        with self.assertLogs("dispatcher", level="ERROR") as captured:
+            dispatcher.tick(NOW)
+            deadline = time.monotonic() + 2
+            while dispatcher._busy and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(dispatcher._busy)
+
+        self.assertEqual(len(captured.records), 1)
+        message = captured.output[0]
+        self.assertIn("RuntimeError", message)
+        self.assertNotIn("internal.example", message)
+        self.assertNotIn("secret", message)
+
+        store.fail = False
+        dispatcher.tick(NOW + 60)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if (
+                self.store.get(CONTENT_ID).state == TEXT_DONE
+                and not dispatcher._busy
+            ):
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.text.calls, 1)
+
     def test_interval_throttles_ticks(self):
         dispatcher = self.dispatcher()
         dispatcher.tick(NOW)
@@ -686,6 +858,15 @@ class StateMachineTest(BaseDispatcherTest):
 
         dispatcher.tick(NOW + 60)
         self.assertEqual(self.text.calls, calls)
+
+    def test_seed_reaches_every_state(self):
+        for index, state in enumerate(STATES):
+            with self.subTest(state=state):
+                content_id = f"vn-{index + 10:04d}"
+                self.seed(
+                    state, content_id=content_id, card_number=index + 10
+                )
+                self.assertEqual(self.store.get(content_id).state, state)
 
     def test_queued_and_rejected_are_terminal(self):
         for state in (QUEUED, REJECTED):
@@ -1026,11 +1207,61 @@ class ParseCardTest(BaseDispatcherTest):
 
 
 class StoreTest(unittest.TestCase):
+    OLD_SCHEMA = """
+    CREATE TABLE dispatcher_jobs (
+        content_id      TEXT PRIMARY KEY,
+        card_number     INTEGER NOT NULL UNIQUE,
+        state           TEXT NOT NULL,
+        reason          TEXT,
+        script_hash     TEXT,
+        script_summary  TEXT,
+        script_request  TEXT,
+        render_token    TEXT,
+        package_hash    TEXT,
+        package_request TEXT,
+        last_error      TEXT,
+        card_status     TEXT,
+        card_comment    TEXT,
+        created_at      REAL NOT NULL,
+        updated_at      REAL NOT NULL
+    );
+    """
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = DispatcherStore(str(pathlib.Path(self.tmp.name) / "d.db"))
         self.addCleanup(self.store.close)
+
+    def test_opening_an_old_database_adds_the_render_request_time(self):
+        db = str(pathlib.Path(self.tmp.name) / "old.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(self.OLD_SCHEMA)
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " render_token, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, RENDERING, "token-1", NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.render_requested_at)
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW + 5,
+                render_requested_at=NOW,
+            )
+        )
+        self.assertEqual(store.get(CONTENT_ID).render_requested_at, NOW)
 
     def test_create_is_idempotent_per_card_and_content(self):
         first = self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
