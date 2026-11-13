@@ -45,14 +45,14 @@ chỉ nhận lại tóm tắt (id gói, điểm, số request, số tin đã g�
 soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint nội bộ.
 
 **Acceptance criteria.**
-- [ ] Test (client LLM giả, transport Telegram giả): tạo gói rồi gửi đúng chat id và thread id.
-- [ ] Test: tin dài được tách, mỗi phần ≤ 4096 đơn vị UTF-16, không cắt giữa dòng.
-- [ ] Test từ chối: `brief_id`/`content_id` có ký tự đường dẫn hoặc symlink thoát thư mục; job
+- [x] Test (client LLM giả, transport Telegram giả): tạo gói rồi gửi đúng chat id và thread id.
+- [x] Test: tin dài được tách, mỗi phần ≤ 4096 đơn vị UTF-16, không cắt giữa dòng.
+- [x] Test từ chối: `brief_id`/`content_id` có ký tự đường dẫn hoặc symlink thoát thư mục; job
       thứ hai khi job đầu đang chạy; vượt trần ngày; thiếu cấu hình đích gửi hoặc token.
-- [ ] Test: CLI `content.run_text` giữ nguyên đầu ra và mã thoát.
+- [x] Test: CLI `content.run_text` giữ nguyên đầu ra và mã thoát.
 - [ ] `docker compose config -q` đạt với cấu hình giả; `scripts/test-verify-hermes.sh` đạt.
 - [ ] Các kiểm tra bắt buộc của `AGENTS.md` đạt.
-- [ ] Chạy thật một lần trên server (master làm sau khi Giám đốc cho phép, không giao worker).
+- [ ] Chạy thật một lần trên server (cần master chạy thật sau khi Giám đốc cho phép).
 
 ## Thiết kế
 
