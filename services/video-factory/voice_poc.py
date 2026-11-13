@@ -557,6 +557,11 @@ def compare_engines(
     return report
 
 
+def _md_cell(value: object) -> str:
+    """Một ô bảng Markdown: không cho ``|`` hoặc xuống dòng phá bảng."""
+    return str(value).replace("|", "\\|").replace("\n", "<br>")
+
+
 def render_markdown(report: Mapping[str, object]) -> str:
     host = report["host"]  # type: ignore[assignment]
     sample = report["sample"]  # type: ignore[assignment]
@@ -585,9 +590,11 @@ def render_markdown(report: Mapping[str, object]) -> str:
         if entry.get("duration_mismatch_s"):
             note += f"; lệch duration engine {entry['duration_mismatch_s']}s"
         lines.append(
-            f"| {entry['name']} | {entry['status']} | {entry['sentences']} | "
-            f"{entry['audio_s']} | {entry['wall_s']} | {entry['rtf'] if entry['rtf'] is not None else '—'} | "
-            f"{entry['peak_rss_mb']} | {note} |"
+            f"| {_md_cell(entry['name'])} | {_md_cell(entry['status'])} | "
+            f"{_md_cell(entry['sentences'])} | {_md_cell(entry['audio_s'])} | "
+            f"{_md_cell(entry['wall_s'])} | "
+            f"{_md_cell(entry['rtf'] if entry['rtf'] is not None else '—')} | "
+            f"{_md_cell(entry['peak_rss_mb'])} | {_md_cell(note)} |"
         )
     lines.extend(
         [

@@ -87,6 +87,16 @@ def vieneu_module(cls):
     return module
 
 
+class WeirdSkipEngine:
+    name = "weird"
+
+    def check_available(self) -> None:
+        raise voice_poc.EngineSkipped("lý do | có\nxuống dòng")
+
+    def tts(self, text: str, voice: str) -> TTSResult:  # pragma: no cover - không được gọi
+        raise AssertionError("không được gọi tts khi engine bị bỏ qua")
+
+
 class VoicePocTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -294,6 +304,16 @@ class VoicePocTest(unittest.TestCase):
         engine.prepare(2)
         names = [engine.tts("x", "").path.name for _ in range(2)]
         self.assertEqual(names, ["01.wav", "02.wav"])
+
+    def test_report_markdown_escapes_pipes_and_newlines(self) -> None:
+        fake = SilentTTS(self.out / "raw")
+        voice_poc.compare_engines(
+            [("fake", fake), ("weird", WeirdSkipEngine())],
+            self.out,
+            sample_text="Một câu.",
+        )
+        markdown = (self.out / "report.md").read_text(encoding="utf-8")
+        self.assertIn("lý do \\| có<br>xuống dòng", markdown)
 
     def test_cli_fake_end_to_end(self) -> None:
         code = voice_poc.main(["--engines", "fake", "--out", str(self.out)])
