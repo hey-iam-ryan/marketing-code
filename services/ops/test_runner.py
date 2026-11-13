@@ -93,6 +93,7 @@ class LoopTests(unittest.TestCase):
         thread.join(2)
         self.assertFalse(thread.is_alive())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_sigterm_exits_cleanly(self):
         proc = subprocess.Popen([sys.executable, '-u', '-c',
                                  'import sys; from pathlib import Path; from runner import main; main(Path(sys.argv[1]))',

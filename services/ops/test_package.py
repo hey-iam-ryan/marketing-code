@@ -516,6 +516,7 @@ class RetentionTest(PackageTest):
             package.retention_days_from_env({"PACKAGE_RETENTION_DAYS": "-1"})
 
 
+@unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
 class SharedStoreTest(unittest.TestCase):
     """Kho gói dùng chung giữa Ops và Video Factory (khác user)."""
 
