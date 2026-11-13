@@ -1043,6 +1043,7 @@ class Dispatcher:
             )
             return True
         if current == job.script_hash:
+            self._clear_step_hold(job, now)
             return False
         return self._reset_script_review(job, now, events, current)
 
@@ -1144,6 +1145,7 @@ class Dispatcher:
             )
             return True
         if current == job.package_hash:
+            self._clear_step_hold(job, now)
             return False
         return self._reset_package_request(job, now, events, current)
 
@@ -1357,6 +1359,24 @@ class Dispatcher:
                 # Job lỗi không được chặn job phía sau; vẫn tối đa một bước thành
                 # công mỗi nhịp vì nhánh thành công ở trên trả về ngay.
                 continue
+
+    def _clear_step_hold(self, job: DispatcherJob, now: float) -> None:
+        """Xóa lỗi/bộ đếm thử của bước khi điều kiện lỗi cũ đã hết."""
+        if (
+            not job.last_error
+            and not job.step_attempts
+            and job.next_attempt_at is None
+        ):
+            return
+        self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            now=now,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        )
 
     def _step_blocked(self, job: DispatcherJob, key: str, now: float) -> bool:
         """Job đã hết lượt thử hoặc còn trong thời gian chờ backoff của đúng bước này."""
@@ -1707,6 +1727,12 @@ _STEP_LABELS = {
 
 
 def _card_status_for(job: DispatcherJob) -> tuple[str, str | None]:
+    # Trạng thái cuối thắng lỗi cũ: job đã xếp hàng không được hiện 🔴, job bị từ
+    # chối phải hiện lý do thay vì lỗi của bước trước đó.
+    if job.state == QUEUED:
+        return TT_XONG, "Đã duyệt gói; Ops xếp hàng đăng."
+    if job.state == REJECTED:
+        return TT_BI_CHAN, job.reason or "Bị từ chối."
     if job.last_error:
         comment = _sanitize_error_detail(
             f"🔴 {job.last_error}", limit=MAX_CARD_ERROR_CHARS
@@ -1716,10 +1742,6 @@ def _card_status_for(job: DispatcherJob) -> tuple[str, str | None]:
         return TT_CHO_DUYET, "Chờ Giám đốc duyệt kịch bản trên Telegram."
     if job.state == PACKAGE_REVIEW:
         return TT_CHO_DUYET, "Chờ Giám đốc duyệt gói trên Telegram."
-    if job.state == QUEUED:
-        return TT_XONG, "Đã duyệt gói; Ops xếp hàng đăng."
-    if job.state == REJECTED:
-        return TT_BI_CHAN, job.reason or "Bị từ chối."
     return _STATUS_BY_STATE.get(job.state, TT_DANG_LAM), None
 
 

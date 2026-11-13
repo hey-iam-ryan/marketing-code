@@ -1088,6 +1088,64 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIn("content_id", job.last_error)
         self.assertIn("🔴", " ".join(self.updater.comments()))
 
+    def test_queued_job_does_not_keep_a_stale_error_on_the_card(self):
+        self.seed(PACKAGE_REVIEW)
+        self.store.set_error(CONTENT_ID, "🔴 lỗi cũ", NOW)
+        self.approvals.decide("package", CONTENT_ID, "approved")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, QUEUED)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.updater.updates[-1]["status"], "tt:xong")
+        self.assertNotIn("🔴", self.updater.updates[-1]["comment"] or "")
+
+    def test_rejected_job_shows_its_reason_instead_of_a_stale_error(self):
+        self.seed(SCRIPT_REVIEW)
+        self.store.set_error(CONTENT_ID, "🔴 lỗi cũ", NOW)
+        self.approvals.decide("script", CONTENT_ID, "rejected")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.updater.updates[-1]["status"], "tt:bi-chan")
+        comment = self.updater.updates[-1]["comment"] or ""
+        self.assertIn("từ chối kịch bản", comment)
+        self.assertNotIn("🔴 lỗi cũ", comment)
+
+    def test_a_valid_package_request_clears_a_stale_error(self):
+        self.seed(PACKAGE_REVIEW)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=current,
+            )
+        )
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": current,
+        }
+        self.store.set_error(CONTENT_ID, "kiểm tra gói: lỗi cũ", NOW)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 0)
+
     def test_closed_card_rejects_the_job_without_more_steps(self):
         self.seed(NEW)
         self.cards.cards = [
