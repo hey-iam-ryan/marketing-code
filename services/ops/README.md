@@ -531,6 +531,129 @@ dung tin nhắn không được ghi log, kể cả khi lỗi.
 - Đổi `REPORT_TIMEZONE` hoặc giờ hẹn làm mốc tính lại; có thể gửi thêm một lần trong ngày
   đổi cấu hình.
 
+### Chạy thật trên server (kiểm tra tiêu chí "gửi đúng giờ")
+
+Runbook cho **người vận hành**. Lần chạy thật gửi tin vào topic thật; coding agent không
+gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới đây trên máy chủ, trong
+`~/marketing-deploy/current/infra` (service `ops`).
+
+#### 1. Đặt biến trong `shared/settings.env` (không bí mật)
+
+| Biến | Ví dụ | Ghi chú |
+|---|---|---|
+| `REPORT_MORNING_TIME` | `07:30` | Giờ địa phương; bỏ trống = tắt báo cáo sáng |
+| `REPORT_WEEKLY_DAY` | `sun` | `mon`…`sun` hoặc `0`…`6` (0 = Thứ Hai); phải đi cùng `REPORT_WEEKLY_TIME` |
+| `REPORT_WEEKLY_TIME` | `18:00` | Giờ địa phương |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tính lịch (không có DST) |
+| `REPORT_TELEGRAM_CHAT_ID` | `-100…` | ID nhóm nhận báo cáo |
+| `REPORT_TELEGRAM_THREAD_ID` | `17` | ID **topic** `#báo-cáo`, số nguyên > 0 |
+| `REPORT_STATE_DB` | `/data/ops-reports.db` | Mốc đã gửi, trên volume `ops-data` |
+| `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
+
+`TELEGRAM_CHANNEL_BOT_TOKEN` **không** nằm trong `settings.env`: đặt một lần trong
+`shared/secrets/ops.env` (quyền 600, xem `docs/credentials.md`). Không dán token vào
+lệnh, chat, Issue hoặc ảnh chụp màn hình.
+
+Thiếu giờ, token, chat id hoặc thread id thì báo cáo **tắt** (fail closed) và service
+vẫn chạy; không có thông báo nào được gửi.
+
+#### 2. Xác nhận topic `#báo-cáo`
+
+- Nhóm phải bật **Topics** (forum) và có topic tên `#báo-cáo`; bot của Ops
+  (`TELEGRAM_CHANNEL_BOT_TOKEN`) phải là thành viên và có quyền gửi tin trong topic đó.
+- `REPORT_TELEGRAM_THREAD_ID` là ID tin nhắn đầu tiên của topic, **không phải** tên
+  topic: mở topic → Copy link; link dạng `https://t.me/c/<id_nhóm>/<thread_id>` (hoặc
+  `https://t.me/<tên_nhóm>/<thread_id>`), lấy số cuối. Chat id của nhóm thường bắt đầu
+  `-100`; lấy từ thông tin nhóm do người tạo nhóm cung cấp, hoặc bằng `getUpdates`
+  của bot mà không in token ra terminal.
+- Sau khi sửa `settings.env`, khởi động lại Ops và kiểm tra log cấu hình:
+
+  ```sh
+  docker compose up -d ops
+  docker compose logs --tail=50 ops | grep -i "báo cáo"
+  ```
+
+  Không được thấy các dòng `Báo cáo định kỳ tắt`, `Cấu hình báo cáo định kỳ không hợp lệ`
+  hay `không mở được REPORT_STATE_DB`. Dòng này chỉ chứng minh cấu hình đã được đọc,
+  không chứng minh Telegram nhận tin.
+
+#### 3. Xem trước mà không gửi (dry-run)
+
+```sh
+docker compose exec ops python3 -m reports morning
+docker compose exec ops python3 -m reports weekly
+```
+
+- Lệnh này chỉ **in** tin nhắn; không có tham số gửi và không đọc token. Tin in ra dùng
+  chung `build_report` + `format_message` với đường gửi thật, nên đúng bằng tin sẽ gửi.
+  Không mở/ghi `REPORT_STATE_DB`.
+- Chỉ đọc `REPORT_TIMEZONE` và `OPS_REPORT_QUEUES`; DB hàng đợi mở ở chế độ chỉ đọc
+  (DB WAL có thể sinh tệp phụ `-shm`, nội dung `.db` không đổi).
+- DB đọc theo `OPS_REPORT_QUEUES`. Nếu `/data/ops.db` chưa tồn tại (Ops chưa từng đăng
+  bài), chạy với DB rỗng để xem mẫu tin số 0 (không sửa `settings.env`):
+
+  ```sh
+  docker compose exec -e OPS_REPORT_QUEUES=ops=:memory: ops \
+    python3 -m reports morning
+  ```
+- Bản xem trước `weekly` **không có** phần Analyst (phần đó cần `ANALYST_ENABLED` và dữ
+  liệu/model); báo cáo tuần thật có thể dài hơn.
+
+#### 4. Kiểm tra gửi đúng giờ
+
+1. Ghi lại giờ hiện tại, `REPORT_TIMEZONE` và mốc hẹn. Khởi động lại Ops **trước** mốc
+   hẹn ít nhất vài phút, rồi để service chạy liên tục qua mốc.
+2. Lần chạy đầu tiên có thể **gửi bù** báo cáo của mốc trong ngày nếu service khởi động
+   muộn (xem "Hành vi lịch"). Tin gửi bù **không** phải bằng chứng "đúng giờ": chờ mốc
+   kế tiếp với service đang chạy.
+3. Sau mốc, kiểm tra ba thứ:
+   - **Tin nhắn** trong topic `#báo-cáo`: đúng loại báo cáo, dòng thời gian trên tin
+     (`from → to` giờ địa phương) kết thúc sát giờ hẹn.
+   - **Log**: `docker compose logs --since 15m ops` không có `Gửi báo cáo … thất bại`,
+     `Ngừng gửi báo cáo … do lỗi hẳn` hay `Không ghi được mốc báo cáo`. Gửi thành công
+     **không** ghi log, nên log sạch chỉ là điều kiện cần.
+   - **Mốc đã lưu** trong `REPORT_STATE_DB`:
+
+     ```sh
+     docker compose exec ops python3 - <<'PY'
+     import datetime, os, sqlite3
+     from zoneinfo import ZoneInfo
+     tz = ZoneInfo(os.environ.get("REPORT_TIMEZONE") or "Asia/Saigon")
+     db = os.environ.get("REPORT_STATE_DB") or "/data/ops-reports.db"
+     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+     for kind, slot, sent_at in conn.execute(
+         "SELECT kind, slot, sent_at FROM report_state ORDER BY kind"
+     ):
+         print(kind, datetime.datetime.fromtimestamp(slot, tz),
+               "gửi lúc", datetime.datetime.fromtimestamp(sent_at, tz),
+               f"trễ {sent_at - slot:.0f}s")
+     PY
+     ```
+
+     Mỗi loại có đúng một dòng; `slot` phải bằng mốc hẹn gần nhất và `trễ` chỉ vài giây
+     đến vài phút. Nếu `slot` đúng nhưng `trễ` lớn, service đã không chạy đúng lúc mốc —
+     lần đó không đạt "đúng giờ". Kiểm tra thực tế nên dùng báo cáo sáng; báo cáo tuần
+     phải chờ đúng thứ đã cấu hình (hoặc chấp nhận một lần gửi bù).
+
+#### 5. Bằng chứng để tick tiêu chí 1 (người chạy ghi lại)
+
+Ghi vào Issue #30/PR sau khi chạy thật:
+
+- Ngày giờ chạy, loại báo cáo, `REPORT_MORNING_TIME`/`REPORT_WEEKLY_*` + `REPORT_TIMEZONE`.
+- Link (hoặc ID) tin nhắn trong `#báo-cáo` và giờ hiển thị của tin.
+- Kết quả truy vấn `report_state` (slot, sent_at, độ trễ) và một đoạn log sạch.
+- Kết luận đạt/không đạt; nếu không đạt, dòng lỗi và cách xử lý.
+
+Chỉ sau đó mới tick `- [ ] Báo cáo gửi đúng giờ theo cấu hình` trong
+`tasks/T022-bao-cao-sang-ops-va-bao-cao-tuan.md` (PR tick riêng). Dry-run chỉ kiểm tra
+nội dung tin, **không** đủ để tick tiêu chí này.
+
+#### 6. Tắt báo cáo
+
+Xoá `REPORT_MORNING_TIME` và cặp `REPORT_WEEKLY_DAY`/`REPORT_WEEKLY_TIME` trong
+`settings.env`, rồi `docker compose up -d ops`. Không cần xoá `REPORT_STATE_DB`; đổi giờ
+hoặc múi giờ có thể làm service gửi thêm một lần trong ngày đổi cấu hình.
+
 ### Định dạng số liệu (version 1)
 
 `build_report(kind, jobs_by_platform, now)` trả dict JSON-able; **T023 (Analyst) đọc đúng
@@ -591,7 +714,10 @@ Test của `reports.py` dùng đồng hồ giả, hàm gửi giả và SQLite t�
 và 7 ngày (kể cả biên), lịch theo `Asia/Saigon`, mỗi mốc gửi đúng một lần, không gửi lại
 sau khởi động lại, backoff khi lỗi tạm thời (tôn trọng `retry_after`), dừng hẳn khi lỗi
 4xx, giữ mốc trong bộ nhớ khi ghi mốc lỗi, tắt khi thiếu biến môi trường (kể cả thiếu
-`REPORT_TELEGRAM_THREAD_ID`).
+`REPORT_TELEGRAM_THREAD_ID`). Test CLI xem trước khóa DB hàng đợi ở `mode=ro` (ghi bị từ
+chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thiếu/thừa cột (kể cả thiếu
+`updated_at`) trả mã 2 thay vì traceback, đường dẫn có `?`/`#`/dấu cách, không tạo
+`REPORT_STATE_DB`, và từ chối loại báo cáo lạ.
 
 ```python
 import os
@@ -1327,7 +1453,9 @@ heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có ngu�
 nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào vòng lặp nhưng chỉ
 gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có bot token; chưa xác minh với
 topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy chỉ chứng minh tiến trình
-đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo.
+đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo. Quy trình
+kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng chứng để tick T022): xem mục
+"Chạy thật trên server" ở phần Báo cáo phía trên.
 
 ### Chạy thử và xác minh sau deploy
 
