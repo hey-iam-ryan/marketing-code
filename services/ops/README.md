@@ -714,8 +714,9 @@ Test của `reports.py` dùng đồng hồ giả, hàm gửi giả và SQLite t�
 và 7 ngày (kể cả biên), lịch theo `Asia/Saigon`, mỗi mốc gửi đúng một lần, không gửi lại
 sau khởi động lại, backoff khi lỗi tạm thời (tôn trọng `retry_after`), dừng hẳn khi lỗi
 4xx, giữ mốc trong bộ nhớ khi ghi mốc lỗi, tắt khi thiếu biến môi trường (kể cả thiếu
-`REPORT_TELEGRAM_THREAD_ID`). Test dry-run dùng **Telegram giả** (transport ghi lại lời
-gọi): `deliver_report` in thay vì gọi Telegram, CLI đọc DB hàng đợi chỉ đọc, không tạo
+`REPORT_TELEGRAM_THREAD_ID`). Test CLI xem trước khóa DB hàng đợi ở `mode=ro` (ghi bị từ
+chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thiếu/thừa cột (kể cả thiếu
+`updated_at`) trả mã 2 thay vì traceback, đường dẫn có `?`/`#`/dấu cách, không tạo
 `REPORT_STATE_DB`, và từ chối loại báo cáo lạ.
 
 ```python

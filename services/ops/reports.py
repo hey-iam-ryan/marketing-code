@@ -264,22 +264,13 @@ def format_message(report: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------- dry-run
 
 
-def deliver_report(
-    message: str,
-    send: Callable[[str], object],
-    *,
-    dry_run: bool = False,
-    out: Callable[[str], object] = print,
-) -> None:
-    """Gửi hoặc in tin nhắn; ``send`` không được gọi khi ``dry_run``."""
-    if dry_run:
-        out(message)
-        return
-    send(message)
-
-
 def read_queue_jobs(db_path: str) -> list[Job]:
-    """Đọc job ở chế độ chỉ đọc; DB/bảng chưa có thì trả danh sách rỗng."""
+    """Đọc job ở chế độ chỉ đọc, sau khi kiểm tra bảng ``jobs`` khớp schema ``Job``.
+
+    DB/bảng chưa có thì trả danh sách rỗng; bảng thiếu hoặc thừa cột thì ném
+    ``ValueError`` để CLI báo lỗi cấu hình thay vì đọc sai cột (đặc biệt không mặc
+    định ``updated_at`` thành 0.0 và in báo cáo rỗng).
+    """
     path = db_path.strip()
     if path == ":memory:":
         return []
@@ -290,11 +281,24 @@ def read_queue_jobs(db_path: str) -> list[Job]:
     )
     conn.row_factory = sqlite3.Row
     try:
-        has_jobs = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
-        ).fetchone()
-        if has_jobs is None:  # DB mới, Ops chưa từng đăng bài
+        columns = {
+            str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)")
+        }
+        if not columns:  # DB mới, Ops chưa từng đăng bài
             return []
+        missing = set(Job.__dataclass_fields__) - columns
+        extra = columns - set(Job.__dataclass_fields__)
+        if missing or extra:
+            problems = []
+            if missing:
+                problems.append("thiếu cột " + ", ".join(sorted(missing)))
+            if extra:
+                problems.append("thừa cột " + ", ".join(sorted(extra)))
+            raise ValueError(
+                "bảng jobs không khớp schema Job ("
+                + "; ".join(problems)
+                + "); kiểm tra DB hàng đợi và phiên bản Ops"
+            )
         rows = conn.execute("SELECT * FROM jobs").fetchall()
     finally:
         conn.close()
@@ -916,11 +920,6 @@ def _env_text(env: Mapping[str, str], name: str) -> str:
 # --------------------------------------------------------------------- CLI xem trước
 
 
-def _no_send(_text: str) -> None:
-    """Chốt an toàn: lệnh xem trước không có đường gửi Telegram."""
-    raise RuntimeError("lệnh xem trước không gửi Telegram")
-
-
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -959,12 +958,7 @@ def main(
         print(f"Không dựng được báo cáo: {exc}", file=err)
         return 2
 
-    deliver_report(
-        message,
-        _no_send,
-        dry_run=True,
-        out=lambda text: print(text, file=out),
-    )
+    print(message, file=out)
     return 0
 
 
