@@ -242,8 +242,15 @@ class RenderStep(Protocol):
     def approve_script(self, content_id: str) -> None:
         """Chuyển manifest ``draft`` → ``script_approved`` sau khi Giám đốc duyệt."""
 
-    def start(self, content_id: str, now: float) -> str:
-        """Ghi yêu cầu dựng và trả token ổn định cho yêu cầu đó."""
+    def start(self, content_id: str, script_hash: str, now: float) -> str:
+        """Ghi yêu cầu dựng ghim digest ``script_hash``; trả token ổn định.
+
+        Chỉ tái dùng yêu cầu đang có khi payload của nó ghim đúng ``script_hash``;
+        kết quả dựng cũ không bao giờ được dùng cho kịch bản đã đổi.
+        """
+
+    def reset(self, content_id: str) -> None:
+        """Bỏ yêu cầu dựng và kết quả cũ của gói sau khi kịch bản bị reset."""
 
     def status(self, content_id: str, token: str) -> RenderStatus:
         """Đọc trạng thái yêu cầu dựng theo token đã trả."""
@@ -1139,6 +1146,7 @@ class Dispatcher:
             return True
         try:
             self._approvals.expire(job.script_request)
+            self._render.reset(job.content_id)
         except Exception as exc:
             self._hold(
                 job,
@@ -1580,16 +1588,17 @@ class Dispatcher:
     def _step_start_render(
         self, job: DispatcherJob, now: float, events: list[str]
     ) -> None:
-        if self._script_digest_of is not None and job.script_hash:
-            actual = self._script_digest_of(job.content_id)
-            if actual is None:
-                # Không đọc được file có thể chỉ là lỗi tạm thời; giữ bước và thử lại,
-                # không dựng khi chưa xác nhận đúng digest đã duyệt.
-                raise StepError("không đọc được digest kịch bản hiện tại; không dựng")
-            if actual != job.script_hash:
-                self._reset_script_request(job, actual, now, events)
-                return
-        token = self._render.start(job.content_id, now)
+        if not job.script_hash:
+            raise StepError("job chưa có digest kịch bản; không dựng")
+        actual = self._current_script_digest(job.content_id)
+        if actual is None and self._script_digest_of is not None:
+            # Không đọc được file có thể chỉ là lỗi tạm thời; giữ bước và thử lại,
+            # không dựng khi chưa xác nhận đúng digest đã duyệt.
+            raise StepError("không đọc được digest kịch bản hiện tại; không dựng")
+        if actual is not None and actual != job.script_hash:
+            self._reset_script_request(job, actual, now, events)
+            return
+        token = self._render.start(job.content_id, job.script_hash, now)
         if not isinstance(token, str) or not token:
             raise StepError("bước dựng không trả token yêu cầu")
         if not self._store.update(
@@ -1621,9 +1630,10 @@ class Dispatcher:
         """
         try:
             self._approvals.expire(job.script_request)
+            self._render.reset(job.content_id)
         except Exception as exc:
             raise StepError(
-                "không hết hiệu lực được yêu cầu duyệt kịch bản cũ"
+                "không hết hiệu lực/bỏ được yêu cầu dựng cũ"
             ) from exc
         if not self._store.update(
             job.content_id,
@@ -2450,20 +2460,27 @@ class VideoFactoryRenderStep:
         except package.PackageError as exc:
             raise StepError(f"không ghi được manifest: {exc}") from None
 
-    def start(self, content_id: str, now: float) -> str:
+    def start(self, content_id: str, script_hash: str, now: float) -> str:
+        if not isinstance(script_hash, str) or not script_hash.strip():
+            raise StepError("yêu cầu dựng phải có digest kịch bản")
         protocol = self._load_protocol()
         try:
             directory = protocol.package_dir(self._root, content_id)
             request = directory / protocol.REQUEST_NAME
             if request.is_file() and not request.is_symlink():
                 # Chết sau khi ghi yêu cầu nhưng trước khi lưu token: dùng lại yêu cầu
-                # đang chờ (hoặc đã xong) thay vì ghi bản mới.
+                # đang chờ (hoặc đã xong) **cùng digest** thay vì ghi bản mới.
                 request_ns = request.stat().st_mtime_ns
-                done_ns = _mtime_ns(directory / protocol.DONE_NAME)
-                if protocol.request_is_pending(directory) or (
-                    done_ns is not None and done_ns >= request_ns
-                ):
-                    return str(request_ns)
+                if _request_script_hash(request) == script_hash.strip():
+                    done_ns = _mtime_ns(directory / protocol.DONE_NAME)
+                    if protocol.request_is_pending(directory) or (
+                        done_ns is not None and done_ns >= request_ns
+                    ):
+                        return str(request_ns)
+                # Yêu cầu cũ của kịch bản khác: bỏ kết quả dựng cũ để token mới
+                # không thể được coi là đã xong.
+                _unlink_quietly(directory / protocol.DONE_NAME)
+                _unlink_quietly(directory / protocol.FAILED_NAME)
             protocol.safe_file(
                 self._root, content_id, protocol.COMPOSITION_NAME, must_exist=True
             )
@@ -2475,6 +2492,7 @@ class VideoFactoryRenderStep:
                 "content_id": content_id,
                 "composition": protocol.COMPOSITION_NAME,
                 "script": protocol.SCRIPT_NAME,
+                "script_hash": script_hash.strip(),
                 "voice": self._voice,
                 "created_at": datetime.now(timezone.utc).isoformat(
                     timespec="seconds"
@@ -2487,6 +2505,21 @@ class VideoFactoryRenderStep:
             raise
         except Exception as exc:
             raise StepError(f"không ghi được render.request: {exc}") from None
+
+    def reset(self, content_id: str) -> None:
+        protocol = self._load_protocol()
+        try:
+            directory = protocol.package_dir(self._root, content_id)
+            for name in (
+                protocol.REQUEST_NAME,
+                protocol.DONE_NAME,
+                protocol.FAILED_NAME,
+            ):
+                _unlink_quietly(directory / name)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise StepError(f"không xóa được yêu cầu dựng cũ: {exc}") from None
 
     def status(self, content_id: str, token: str) -> RenderStatus:
         protocol = self._load_protocol()
@@ -2515,6 +2548,23 @@ def _mtime_ns(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def _request_script_hash(path: Path) -> str | None:
+    """Digest kịch bản đã ghim trong ``render.request``; ``None`` nếu thiếu/hỏng."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    value = payload.get("script_hash") if isinstance(payload, Mapping) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _render_failure(path: Path) -> str:

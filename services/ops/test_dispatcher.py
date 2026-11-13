@@ -57,6 +57,7 @@ from dispatcher import (  # noqa: E402
 from ops_queue import OpsQueue, State  # noqa: E402
 
 CONTENT_ID = "vn-0001"
+SCRIPT_DIGEST = "sha256:" + "a" * 64
 OTHER_CONTENT_ID = "vn-0002"
 CHAT_ID = "-1001234567890"
 THREAD_ID = 42
@@ -151,17 +152,23 @@ class FakeRenderStep:
         self.approve_calls = 0
         self.start_calls = 0
         self.status_calls = 0
+        self.resets = 0
+        self.start_hashes = []
         self.state = "pending"
         self.start_error = None
 
     def approve_script(self, content_id):
         self.approve_calls += 1
 
-    def start(self, content_id, now):
+    def start(self, content_id, script_hash, now):
         self.start_calls += 1
+        self.start_hashes.append(script_hash)
         if self.start_error is not None:
             raise self.start_error
         return f"token-{self.start_calls}"
+
+    def reset(self, content_id):
+        self.resets += 1
 
     def status(self, content_id, token):
         self.status_calls += 1
@@ -923,6 +930,37 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(self.approvals.requests["script-2"]["hash"], changed)
         self.assertEqual(self.package_step.calls, 0)
         self.assertEqual(self.approvals.package_posts, 0)
+
+    def test_script_reset_discards_the_old_render_result(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.resets, 1)
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.package_step.calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+
+    def test_new_script_digest_starts_a_new_render_request(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+        self.tick(dispatcher)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.render.state = "pending"
+
+        self.tick(dispatcher, 60)
+
+        self.assertEqual(self.render.start_hashes[-1], changed)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.package_step.calls, 0)
 
     def test_render_failure_keeps_rendering_and_retries_next_tick(self):
         self.seed(RENDERING)
@@ -2383,13 +2421,13 @@ class RenderStepTest(unittest.TestCase):
 
     def test_start_requires_composition(self):
         with self.assertRaises(StepError):
-            self.step.start(CONTENT_ID, NOW)
+            self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
 
     def test_start_reuses_a_pending_request_after_a_crash(self):
         (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
 
-        first = self.step.start(CONTENT_ID, NOW)
-        second = self.step.start(CONTENT_ID, NOW + 1)
+        first = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        second = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW + 1)
 
         self.assertEqual(first, second)
         self.assertEqual(
@@ -2399,7 +2437,7 @@ class RenderStepTest(unittest.TestCase):
 
     def test_status_reads_done_and_failed_markers(self):
         (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
-        token = self.step.start(CONTENT_ID, NOW)
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
         request_ns = int(token)
 
         done = self.package / "render.done"
@@ -2417,6 +2455,38 @@ class RenderStepTest(unittest.TestCase):
         status = self.step.status(CONTENT_ID, token)
         self.assertEqual(status.state, "failed")
         self.assertIn("render_error", status.detail)
+
+    def test_start_writes_a_new_request_when_the_script_digest_changes(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+        first_digest = "sha256:" + "a" * 64
+        second_digest = "sha256:" + "b" * 64
+        first = self.step.start(CONTENT_ID, first_digest, NOW)
+        request_ns = int(first)
+        done = self.package / "render.done"
+        done.write_text("{}", encoding="utf-8")
+        os.utime(done, ns=(request_ns, request_ns + 1))
+        self.assertEqual(self.step.status(CONTENT_ID, first).state, "done")
+
+        second = self.step.start(CONTENT_ID, second_digest, NOW + 2)
+
+        self.assertNotEqual(first, second)
+        payload = json.loads(
+            (self.package / "render.request").read_text(encoding="utf-8")
+        )
+        self.assertEqual(payload["script_hash"], second_digest)
+        self.assertEqual(self.step.status(CONTENT_ID, second).state, "pending")
+
+    def test_reset_discards_the_request_and_old_result(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        done = self.package / "render.done"
+        done.write_text("{}", encoding="utf-8")
+
+        self.step.reset(CONTENT_ID)
+
+        self.assertFalse((self.package / "render.request").exists())
+        self.assertFalse(done.exists())
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "failed")
 
 
 class ParseCardTest(BaseDispatcherTest):
