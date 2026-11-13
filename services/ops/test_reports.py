@@ -4,16 +4,27 @@ Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 Mọi thứ chạy cục bộ với thời gian, hàm gửi và SQLite tạm; không có mạng, không có token.
 """
 import datetime as dt
+import hashlib
+import io
 import json
 import pathlib
+import sqlite3
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from ops_queue import Job, PermanentError, State, TransientError  # noqa: E402
+from ops_queue import (  # noqa: E402
+    Job,
+    OpsQueue,
+    PermanentError,
+    State,
+    TransientError,
+)
 from reports import (  # noqa: E402
     MAX_MESSAGE_LENGTH,
     MORNING_WINDOW_SECONDS,
@@ -29,8 +40,33 @@ from reports import (  # noqa: E402
     format_message,
     parse_time_of_day,
     parse_weekday,
+    read_queue_jobs,
     report_settings_from_env,
 )
+from reports import main as reports_main  # noqa: E402
+
+JOB_COLUMNS = (
+    "content_id TEXT",
+    "account TEXT",
+    "approved_hash TEXT",
+    "state TEXT",
+    "remote_id TEXT",
+    "attempts INTEGER",
+    "next_attempt_at REAL",
+    "run_at REAL",
+    "last_error TEXT",
+    "updated_at REAL",
+)
+
+
+class PublishingPlatform:
+    """Nền tảng giả để đưa một job qua trạng thái ``sent`` trong DB tạm."""
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        return "remote-1"
 
 TZ = ZoneInfo("Asia/Saigon")
 
@@ -618,6 +654,195 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(calls, [])
         runner.tick(at(2026, 11, 11, 7, 30))
         self.assertEqual(len(calls), 1)
+
+
+class DryRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(pathlib.Path(self.tmp.name) / "ops.db")
+        self.state_db = str(pathlib.Path(self.tmp.name) / "reports.db")
+
+    def make_queue(self, db_path=None):
+        """Tạo DB hàng đợi tạm với đúng một job đã gửi, rồi đóng kết nối."""
+        path = self.db if db_path is None else db_path
+        queue = OpsQueue(path)
+        try:
+            queue.approve("c1", "telegram-main", "hash", run_at=0.0)
+            queue.publish_due(time.time(), PublishingPlatform(), lambda _id: "hash")
+        finally:
+            queue.close()
+
+    def make_jobs_table(self, db_path, columns):
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute(f"CREATE TABLE jobs ({', '.join(columns)})")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def db_bytes(self, db_path=None):
+        # SQLite có thể tạo tệp phụ -shm khi đọc DB WAL; nội dung .db phải nguyên vẹn.
+        return pathlib.Path(db_path or self.db).read_bytes()
+
+    def db_sha256(self, db_path=None):
+        return hashlib.sha256(self.db_bytes(db_path)).hexdigest()
+
+    def test_read_queue_jobs_reads_sent_job_without_writing(self):
+        self.make_queue()
+        before = self.db_sha256()
+
+        jobs = read_queue_jobs(self.db)
+
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].content_id, "c1")
+        self.assertEqual(jobs[0].account, "telegram-main")
+        self.assertEqual(jobs[0].state, State.SENT)
+        self.assertEqual(jobs[0].remote_id, "remote-1")
+        self.assertEqual(self.db_sha256(), before)
+
+    def test_read_queue_jobs_uses_read_only_uri_and_quotes_special_path(self):
+        path = str(pathlib.Path(self.tmp.name) / "ops ?# name.db")
+        self.make_queue(path)
+        before = self.db_sha256(path)
+        real_connect = sqlite3.connect
+
+        with mock.patch("reports.sqlite3.connect", wraps=real_connect) as connect:
+            jobs = read_queue_jobs(path)
+
+        uri = connect.call_args.args[0]
+        self.assertIn("mode=ro", uri)
+        self.assertIn("%3F", uri)
+        self.assertIn("%23", uri)
+        self.assertIn("%20", uri)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(self.db_sha256(path), before)
+
+        # Cùng URI đó phải từ chối ghi; nội dung DB vẫn nguyên vẹn.
+        conn = real_connect(uri, uri=True)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute(
+                    "INSERT INTO jobs (content_id, account, approved_hash, state,"
+                    " remote_id, attempts, next_attempt_at, run_at, last_error,"
+                    " updated_at) VALUES ('x', 'telegram-main', 'h', 'queued',"
+                    " NULL, 0, 0, 0, NULL, 0)"
+                )
+        finally:
+            conn.close()
+        self.assertEqual(self.db_sha256(path), before)
+
+    def test_read_queue_jobs_memory_is_empty(self):
+        self.assertEqual(read_queue_jobs(":memory:"), [])
+
+    def test_read_queue_jobs_missing_jobs_table_returns_empty(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("CREATE TABLE other (value TEXT)")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(read_queue_jobs(self.db), [])
+
+    def test_read_queue_jobs_rejects_missing_or_extra_columns(self):
+        missing = str(pathlib.Path(self.tmp.name) / "wrong.db")
+        self.make_jobs_table(missing, ["id TEXT", "payload TEXT"])
+        with self.assertRaises(ValueError) as ctx:
+            read_queue_jobs(missing)
+        self.assertIn("thiếu cột", str(ctx.exception))
+        self.assertIn("updated_at", str(ctx.exception))
+
+        extra = str(pathlib.Path(self.tmp.name) / "extra.db")
+        self.make_jobs_table(extra, list(JOB_COLUMNS) + ["extra TEXT"])
+        with self.assertRaises(ValueError) as ctx:
+            read_queue_jobs(extra)
+        self.assertIn("thừa cột", str(ctx.exception))
+        self.assertIn("extra", str(ctx.exception))
+
+    def test_cli_exits_2_when_updated_at_is_missing(self):
+        path = str(pathlib.Path(self.tmp.name) / "no-updated-at.db")
+        self.make_jobs_table(
+            path, [column for column in JOB_COLUMNS if not column.startswith("updated_at")]
+        )
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env={"OPS_REPORT_QUEUES": f"telegram={path}"},
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("bảng jobs không khớp schema Job", err.getvalue())
+        self.assertIn("updated_at", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_cli_dry_run_prints_from_env_queues_and_writes_nothing(self):
+        self.make_queue()
+        before = self.db_sha256()
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env={
+                "REPORT_TIMEZONE": "Asia/Saigon",
+                "OPS_REPORT_QUEUES": f"telegram={self.db}",
+                "REPORT_STATE_DB": self.state_db,
+            },
+            clock=time.time,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("Báo cáo sáng Ops (24 giờ)", out.getvalue())
+        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", out.getvalue())
+        self.assertEqual(self.db_sha256(), before)
+        self.assertFalse(pathlib.Path(self.state_db).exists())
+
+    def test_cli_weekly_dry_run_uses_the_weekly_window(self):
+        self.make_queue()
+        out = io.StringIO()
+
+        code = reports_main(
+            ["weekly"],
+            env={"OPS_REPORT_QUEUES": f"telegram={self.db}"},
+            clock=time.time,
+            stdout=out,
+            stderr=io.StringIO(),
+        )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Báo cáo tuần Ops (7 ngày)", out.getvalue())
+
+    def test_cli_rejects_unknown_kind(self):
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(["hourly"], env={}, stdout=out, stderr=err)
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("Dùng: python3 -m reports", err.getvalue())
+
+    def test_cli_reports_missing_queue_without_creating_it(self):
+        missing = str(pathlib.Path(self.tmp.name) / "missing.db")
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            [],
+            env={"OPS_REPORT_QUEUES": f"telegram={missing}"},
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("không tìm thấy DB hàng đợi", err.getvalue())
+        self.assertFalse(pathlib.Path(missing).exists())
 
 
 if __name__ == "__main__":

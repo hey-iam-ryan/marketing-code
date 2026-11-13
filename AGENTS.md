@@ -140,6 +140,7 @@ chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
 | Orchestrator | Claude (`claude`) | `claude-opus-5-5` |
 | Worker | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
 | Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
+| Reviewer thứ hai (khác hãng) | Kiro (`kiro-cli`) | `claude-sonnet-5.5`, chỉ đọc |
 
 Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
 của Orca desktop. Repo không commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
@@ -167,6 +168,20 @@ orca orchestration worker-start --worktree current \
   --task-title "review <tên ngắn>" \
   --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files."
 ```
+
+Với thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật), thêm một lượt
+review bằng Kiro, khác hãng model với OpenCode. Kiro chưa là agent dựng sẵn của Orca: chạy
+trong worktree đó ở chế độ không tương tác, lưu kết quả ngoài repo, rồi kiểm tra Kiro không
+sửa file. Lệnh này chỉ đọc; không giao Kiro commit, push hay sửa code.
+
+```sh
+kiro-cli chat --no-interactive --trust-all-tools --model claude-sonnet-5.5 \
+  "Read AGENTS.md. Run git diff <base>...HEAD and review it for bugs, regressions and AGENTS.md violations. Report findings ranked by severity with file:line and a concrete failure scenario. Do not edit, create or delete any file; do not commit or push." \
+  > "$HOME/kiro-review-<tên-ngắn>.txt" 2>&1
+git status --short   # phải rỗng
+```
+
+Claude đọc kết quả, tự xác minh từng phát hiện trong code trước khi giao worker sửa.
 
 Giao việc sang repo khác đã đăng ký trong Orca (`orca repo list`): tạo worktree với nhánh
 đúng quy ước, rồi giao worker vào đúng path đó. Không dùng `--worktree new-top-level` vì
