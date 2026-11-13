@@ -189,6 +189,34 @@ class FakePackageStep:
         return PackageResult(package_hash=self.package_hash)
 
 
+class RewritingPackageStep(FakePackageStep):
+    """Mô phỏng ``PackagePipelineStep`` thật: thêm file kết quả và viết lại manifest."""
+
+    def __init__(self, root, *, content_id=CONTENT_ID):
+        super().__init__()
+        self.root = pathlib.Path(root)
+        self.content_id = content_id
+
+    def run(self, content_id, now):
+        self.calls += 1
+        if self.fail_times:
+            self.fail_times -= 1
+            raise StepError("QA trượt")
+        manifest = package.read_manifest(self.root, self.content_id)
+        files = dict(manifest["files"])
+        video = b"video-gia-" * 64
+        (self.root / self.content_id / "video.mp4").write_bytes(video)
+        files["video.mp4"] = "sha256:" + hashlib.sha256(video).hexdigest()
+        manifest["files"] = files
+        manifest["state"] = "packaged"
+        package.write_manifest(self.root, self.content_id, manifest)
+        # Như bước thật: đọc ``package_hash`` từ manifest vừa ghi, không tính lại file.
+        self.package_hash = package.read_manifest(
+            self.root, self.content_id
+        )["package_hash"]
+        return PackageResult(package_hash=self.package_hash)
+
+
 class FakeApprovals:
     """Bản giả tối thiểu; quyết định đọc theo mã ngắn + hash như bản thật."""
 
@@ -1342,7 +1370,9 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIsNone(job.last_error)
         self.assertEqual(job.state, PACKAGED)
 
-    def test_package_step_takes_the_fingerprint_before_running(self):
+    def test_package_step_takes_the_fingerprint_after_running(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
         self.seed(RENDERED)
         order = []
 
@@ -1351,22 +1381,68 @@ class StateMachineTest(BaseDispatcherTest):
                 order.append("run")
                 return super().run(content_id, now)
 
-        dispatcher = self.dispatcher(package_step=CheckingPackage())
+        step = CheckingPackage(package_hash=current)
+        dispatcher = self.dispatcher(package_step=step)
+        original = package.current_hash_of
 
-        def fingerprint(content_id):
-            order.append("fingerprint")
-            return "fp-before"
+        def counting(content_id, root=None):
+            order.append("hash")
+            return original(content_id, root)
 
         with mock.patch.object(
-            dispatcher, "_package_fingerprint", side_effect=fingerprint
+            dispatcher, "_package_fingerprint", side_effect=lambda c: "fp-after"
+        ), mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher)
+
+        # Bước thật ghi manifest + file kết quả, nên fingerprint phải chụp sau khi
+        # chạy và hash được đọc lại giữa hai lần chụp.
+        self.assertEqual(order, ["run", "hash"])
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-after")
+
+    def test_package_step_does_not_pin_a_fingerprint_that_moved_while_hashing(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(RENDERED)
+        step = FakePackageStep(package_hash=current)
+        dispatcher = self.dispatcher(package_step=step)
+        fingerprints = iter(["fp-first", "fp-moved"])
+
+        with mock.patch.object(
+            dispatcher,
+            "_package_fingerprint",
+            side_effect=lambda content_id: next(fingerprints),
         ):
             self.tick(dispatcher)
 
-        self.assertEqual(order[0], "fingerprint")
-        self.assertEqual(order.count("fingerprint"), 1)
-        self.assertEqual(
-            self.store.get(CONTENT_ID).package_fingerprint, "fp-before"
+        # File đổi trong lúc tính hash: không ghim cặp (hash, fingerprint).
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertIsNone(job.package_fingerprint)
+
+    def test_post_package_refreshes_the_fingerprint_when_the_hash_is_unchanged(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(PACKAGED)
+        self.store.update(
+            CONTENT_ID,
+            expected_state=PACKAGED,
+            now=NOW,
+            package_hash=current,
         )
+        dispatcher = self.dispatcher()
+
+        with mock.patch.object(
+            dispatcher, "_package_fingerprint", side_effect=lambda c: "fp-fresh"
+        ):
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-fresh")
 
     def test_post_package_takes_the_fingerprint_before_reading_the_hash(self):
         self.seed(PACKAGED)
@@ -1853,6 +1929,33 @@ class StateMachineTest(BaseDispatcherTest):
                 self.assertEqual(approvals.script_posts, 0)
                 self.assertEqual(approvals.package_posts, 0)
 
+    def test_targets_change_keeps_old_behaviour_when_the_channel_cannot_pin(self):
+        # Kênh duyệt cũ không có ``pinned_targets``: chỉ so hash, không chặn job.
+        write_package(self.packages)
+        self.package_step.package_hash = package.current_hash_of(
+            CONTENT_ID, str(self.packages)
+        )
+        self.assertFalse(hasattr(self.approvals, "pinned_targets"))
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 120)
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        request = job.package_request
+
+        write_package(self.packages, targets=("telegram-main", "telegram-vn"))
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_request, request)
+        self.assertEqual(self.approvals.package_posts, 1)
+
 
 class ApprovalsIntegrationTest(BaseDispatcherTest):
     def setUp(self):
@@ -2257,6 +2360,44 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertGreaterEqual(len(calls), 1)
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
 
+    def test_real_packaging_rewrite_is_hashed_once_then_cached(self):
+        # Bước giả no-op cũ không tái hiện lỗi: bước thật ghi manifest.json và thêm
+        # video.mp4, nên fingerprint chụp trước khi chạy không bao giờ khớp gói đã đóng.
+        step = RewritingPackageStep(self.packages)
+        dispatcher = self.dispatcher(package_step=step)
+        original = package.current_hash_of
+        calls = []
+
+        def counting(content_id, root=None):
+            calls.append(content_id)
+            return original(content_id, root)
+
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 0)
+            self.tick(dispatcher, 60)
+            self.press(self.latest("script"), update_id=1)
+            self.tick(dispatcher, 120)
+            self.render.state = "done"
+            self.tick(dispatcher, 180)
+            # Đóng gói xong: đọc lại hash đúng một lần để xác minh cặp (hash, fingerprint).
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+
+            self.tick(dispatcher, 240)
+            # Gửi yêu cầu duyệt: T021 tự tính hash một lần để ghim (không phải Dispatcher).
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+
+            self.tick(dispatcher, 300)
+            self.tick(dispatcher, 360)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+            # Gói đổi thật sau khi chờ duyệt vẫn được phát hiện.
+            write_package(self.packages, text="bản đổi sau khi chờ duyệt")
+            self.tick(dispatcher, 420)
+            self.assertGreaterEqual(len(calls), 1)
+
     def test_package_change_while_pending_expires_and_reposts(self):
         dispatcher = self._reach_package_review()
         first = self.latest("package")
@@ -2296,6 +2437,51 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(jobs[0].approved_hash, new_hash)
         self.tick(dispatcher, 420)
         self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_targets_change_while_pending_expires_and_reposts(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        old_hash = self.store.get(CONTENT_ID).package_hash
+        self.assertEqual(first.targets, ("telegram-main",))
+        sent = len(self.sent_messages())
+
+        # Chỉ đổi targets: cùng file nên package_hash không đổi. Không được kẹt ở
+        # package_review với một yêu cầu mà T021 sẽ từ chối mãi.
+        write_package(self.packages, targets=("telegram-main", "telegram-vn"))
+        self.assertEqual(
+            package.current_hash_of(CONTENT_ID, str(self.packages)), old_hash
+        )
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, old_hash)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "expired"
+        )
+        self.assertNotEqual(job.package_request, first.short_id)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, old_hash)
+        self.assertEqual(second.targets, ("telegram-main", "telegram-vn"))
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertIn(
+            "Đăng lên: telegram-main, telegram-vn",
+            self.sent_messages()[-1]["body"]["text"],
+        )
+        self.assertTrue(
+            any(
+                "Danh sách tài khoản đăng đã đổi" in comment
+                for comment in self.updater.comments()
+            )
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        # Nút của yêu cầu cũ không tạo job nào cho danh sách đích cũ.
+        self.press(first, update_id=2)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
 
     def test_expired_package_request_posts_a_new_one(self):
         dispatcher = self._reach_package_review()

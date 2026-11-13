@@ -858,8 +858,11 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   dựng cũ, đưa job về `text_done` và duyệt lại; không đóng gói/xếp hàng bản chưa duyệt.
 - **Không tính lại hash mỗi nhịp**: job lưu fingerprint rẻ (size + `mtime_ns` của manifest
   và các file đã khai); hash gói chỉ được tính lại khi fingerprint đổi, tránh đọc lại
-  `video.mp4` mỗi 60–120 giây. Fingerprint được chụp **trước** khi đọc hash để file đổi
-  giữa hai bước không bị ghép nhầm với hash cũ.
+  `video.mp4` mỗi 60–120 giây. Sau khi đóng gói, fingerprint được chụp **sau** khi bước
+  ghi manifest/file kết quả, rồi hash đọc lại từ đĩa và chụp fingerprint lần nữa; file đổi
+  trong lúc tính hash thì cặp (hash, fingerprint) không được ghim, nhịp sau tính lại. Ở
+  mọi đường khác, fingerprint luôn được chụp **trước** khi đọc hash để file đổi giữa hai
+  bước không bị ghép nhầm với hash cũ.
 - **Lỗi ghi lên thẻ được làm sạch**: bình luận 🔴 chỉ có mô tả bước, loại ngoại lệ và chi
   tiết đã bỏ URL/đường dẫn tuyệt đối/chuỗi giống token, tối đa ~200 ký tự. Chi tiết đầy
   đủ chỉ vào log DEBUG (cũng đã bỏ URL/token). Lỗi thẻ được ghi nhận **sau khi** cập nhật
@@ -871,12 +874,15 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   do thay vì 🔴 của bước trước; lỗi và bộ đếm được xóa sau khi duyệt/từ chối thành công
   hoặc khi yêu cầu đang chờ vẫn hợp lệ.
 - **Gói đổi khi đang chờ duyệt**: nếu yêu cầu vẫn `pending` mà hash gói hiện tại (cùng hàm
-  `package.current_hash_of`) khác `package_hash` của job, yêu cầu đã `expired`, hoặc yêu
-  cầu đã lưu không có quyết định khớp hash của job (gói đổi giữa bước đóng gói và bước gửi
-  duyệt làm T021 ghim hash mới, hoặc mất bản ghi duyệt), Dispatcher gọi `expire` yêu cầu
-  cũ (không đổi nếu đã có quyết định), đưa job về `packaged` với hash hiện tại, bình luận
-  lên thẻ và gửi yêu cầu mới. ✅ trên yêu cầu lệch hash không đưa job sang `queued`. Nút cũ
-  trả lời "hết hiệu lực" và tạo 0 job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi.
+  `package.current_hash_of`) khác `package_hash` của job, danh sách `targets` hiện tại
+  khác danh sách đã ghim trong yêu cầu (hash không đổi khi chỉ đích đổi, nên ✅ sẽ bị T021
+  từ chối mãi), yêu cầu đã `expired`, hoặc yêu cầu đã lưu không có quyết định khớp hash
+  của job (gói đổi giữa bước đóng gói và bước gửi duyệt làm T021 ghim hash mới, hoặc mất
+  bản ghi duyệt), Dispatcher gọi `expire` yêu cầu cũ (không đổi nếu đã có quyết định), đưa
+  job về `packaged` với hash hiện tại, bình luận lên thẻ và gửi yêu cầu mới. ✅ trên yêu
+  cầu lệch hash/đích không đưa job sang `queued`. Nút cũ trả lời "hết hiệu lực" và tạo 0
+  job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi. Kênh duyệt cũ không báo được
+  `targets` đã ghim thì Dispatcher giữ hành vi chỉ-so-hash, không chặn job.
 - **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
   không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
   không gửi trùng tin duyệt; `card_status`/`card_comment` đã lưu nên không lặp bình luận

@@ -285,6 +285,14 @@ class ApprovalChannel(Protocol):
     def package_status(self, short_id: str, expected_hash: str) -> str | None:
         """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
 
+    def pinned_targets(self, short_id: str) -> tuple[str, ...] | None:
+        """Danh sách tài khoản đích đã ghim trong yêu cầu; ``None`` nếu không rõ.
+
+        Dispatcher so danh sách này với ``targets`` hiện tại của manifest để phát hiện
+        đích đổi trong lúc chờ duyệt (hash gói không đổi khi chỉ ``targets`` đổi). Kênh
+        cũ không có phương thức này hoặc trả ``None`` thì giữ hành vi cũ: chỉ so hash.
+        """
+
     def expire(self, short_id: str) -> None:
         """Đánh dấu yêu cầu đang chờ là hết hiệu lực; không có thì bỏ qua."""
 
@@ -1276,7 +1284,8 @@ class Dispatcher:
     ) -> bool:
         """Phát hiện yêu cầu duyệt gói không còn dùng được; đưa job về ``packaged``.
 
-        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``), yêu cầu đã hết
+        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``), danh sách
+        ``targets`` đổi trong lúc chờ (hash không đổi khi chỉ đích đổi), yêu cầu đã hết
         hiệu lực, hoặc yêu cầu đã lưu không có quyết định khớp hash của job (lệch hash do
         gói đổi giữa bước đóng gói và bước gửi duyệt, hoặc mất bản ghi) thì hủy yêu cầu
         cũ, ghi hash mới và để bước sau gửi yêu cầu mới. Lỗi đọc tạm thời không vào đây.
@@ -1299,9 +1308,66 @@ class Dispatcher:
             )
             return True
         if current == job.package_hash:
+            if self._package_targets_changed(job):
+                return self._reset_package_request(
+                    job, now, events, current, fingerprint, targets_changed=True
+                )
             self._clear_step_hold(job, now)
             return False
-        return self._reset_package_request(job, now, events, current)
+        return self._reset_package_request(job, now, events, current, fingerprint)
+
+    def _package_targets_changed(self, job: DispatcherJob) -> bool:
+        """``targets`` hiện tại khác danh sách đã ghim trong yêu cầu duyệt gói.
+
+        ``package_hash`` chỉ tính từ ``files`` nên đổi mỗi ``targets`` không làm hash
+        đổi; nếu không so đích, ✅ sẽ bị T021 từ chối mãi mà không có đường gửi yêu cầu
+        mới. Kênh duyệt cũ không báo được danh sách đã ghim thì trả ``False`` để giữ
+        hành vi chỉ-so-hash (không chặn job).
+        """
+        pinned = self._pinned_package_targets(job.package_request)
+        if not pinned:
+            return False
+        current = self._current_package_targets(job.content_id)
+        if current is None:
+            return False
+        return current != pinned
+
+    def _pinned_package_targets(
+        self, short_id: str | None
+    ) -> tuple[str, ...] | None:
+        """Đọc ``targets`` đã ghim của yêu cầu; ``None`` khi không rõ/không hỗ trợ."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        reader = getattr(self._approvals, "pinned_targets", None)
+        if not callable(reader):
+            return None
+        try:
+            pinned = reader(short_id)
+        except Exception:
+            self._log.debug(
+                "Dispatcher: không đọc được targets đã ghim của yêu cầu duyệt gói",
+                exc_info=True,
+            )
+            return None
+        if not isinstance(pinned, (tuple, list)):
+            return None
+        values = tuple(
+            target for target in pinned if isinstance(target, str) and target.strip()
+        )
+        return values or None
+
+    def _current_package_targets(self, content_id: str) -> tuple[str, ...] | None:
+        """``targets`` hiện tại của manifest; ``None`` khi không đọc được manifest."""
+        try:
+            manifest = package.read_manifest(self._settings.packages_root, content_id)
+        except Exception:
+            return None
+        targets = manifest.get("targets")
+        if not isinstance(targets, list):
+            return ()
+        return tuple(
+            target for target in targets if isinstance(target, str) and target.strip()
+        )
 
     def _reset_package_request(
         self,
@@ -1310,6 +1376,8 @@ class Dispatcher:
         events: list[str],
         current: str | None = None,
         fingerprint: str | None = None,
+        *,
+        targets_changed: bool = False,
     ) -> bool:
         if fingerprint is None:
             fingerprint = self._package_fingerprint(job.content_id)
@@ -1349,12 +1417,24 @@ class Dispatcher:
             next_attempt_at=None,
         ):
             return True
-        events.append(f"{job.content_id}: gói đổi sau khi gửi duyệt; duyệt lại")
-        self._comment_card(
-            job,
-            "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
-            PACKAGED,
-        )
+        if targets_changed:
+            events.append(
+                f"{job.content_id}: danh sách tài khoản đăng đổi sau khi gửi duyệt;"
+                " duyệt lại"
+            )
+            self._comment_card(
+                job,
+                "Danh sách tài khoản đăng đã đổi sau khi gửi duyệt;"
+                " gửi yêu cầu duyệt mới.",
+                PACKAGED,
+            )
+        else:
+            events.append(f"{job.content_id}: gói đổi sau khi gửi duyệt; duyệt lại")
+            self._comment_card(
+                job,
+                "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
+                PACKAGED,
+            )
         return True
 
     def _current_package_hash(self, job: DispatcherJob) -> str | None:
@@ -1362,7 +1442,10 @@ class Dispatcher:
 
         Fingerprint chỉ gồm size + mtime_ns của manifest và các file được khai, nên
         mỗi nhịp không phải đọc lại toàn bộ ``video.mp4``. Khi file đổi (kể cả đổi
-        nội dung giữ nguyên kích thước, vì mtime đổi) mới tính hash thật.
+        nội dung giữ nguyên kích thước, vì mtime đổi) mới tính hash thật. Cặp
+        (hash, fingerprint) chỉ được ghim khi fingerprint chụp **trước** lần đọc hash,
+        nên file đổi trong lúc tính hash làm fingerprint lệch ở nhịp sau và buộc tính
+        lại thay vì ghép hash cũ với gói mới.
         """
         fingerprint = self._package_fingerprint(job.content_id)
         if (
@@ -1371,8 +1454,12 @@ class Dispatcher:
             and job.package_hash
         ):
             return job.package_hash
+        return self._package_hash_from_disk(job.content_id)
+
+    def _package_hash_from_disk(self, content_id: str) -> str | None:
+        """Đọc hash gói thẳng từ đĩa (bỏ qua cache); ``None`` khi không tính được."""
         try:
-            return package.current_hash_of(job.content_id, self._settings.packages_root)
+            return package.current_hash_of(content_id, self._settings.packages_root)
         except Exception:
             return None
 
@@ -1806,18 +1893,35 @@ class Dispatcher:
         if current is not None and job.script_hash and current != job.script_hash:
             self._reset_after_script_change(job, current, now, events)
             return
-        # Chụp fingerprint trước khi đóng gói/hash: file đổi trong lúc chạy sẽ làm
-        # fingerprint lệch ở nhịp sau và buộc tính lại hash thay vì dùng cache.
-        fingerprint = self._package_fingerprint(job.content_id)
         result = self._package.run(job.content_id, now)
         if not isinstance(result, PackageResult) or not result.package_hash:
             raise StepError("bước đóng gói không trả package_hash")
+        # Bước thật ghi manifest.json và thêm file kết quả, nên fingerprint phải chụp
+        # SAU khi chạy: fingerprint của gói trước khi chạy không bao giờ khớp gói đã
+        # đóng và làm cache hash trượt ở mọi nhịp chờ duyệt. Hash được đọc lại từ đĩa
+        # sau fingerprint, rồi chụp fingerprint lần nữa: file đổi trong lúc tính hash
+        # thì cặp (hash, fingerprint) không được ghim, nhịp sau tính lại.
+        fingerprint = self._package_fingerprint(job.content_id)
+        current_hash = self._package_hash_from_disk(job.content_id)
+        if current_hash is None:
+            # Không đọc lại được gói ngay sau khi đóng gói: vẫn ghi hash bước trả về
+            # nhưng không ghim fingerprint, để nhịp sau tính lại thay vì tin cache.
+            current_hash = result.package_hash
+            fingerprint = None
+        elif self._package_fingerprint(job.content_id) != fingerprint:
+            # File đổi trong lúc tính hash: không ghim cặp (hash, fingerprint).
+            fingerprint = None
+        if current_hash != result.package_hash:
+            # Gói đổi trong lúc đóng gói: ghim hash thật trên đĩa, không dùng hash cũ.
+            events.append(
+                f"{job.content_id}: gói đổi trong lúc đóng gói; dùng hash hiện tại"
+            )
         if not self._store.update(
             job.content_id,
             expected_state=RENDERED,
             new_state=PACKAGED,
             now=now,
-            package_hash=result.package_hash,
+            package_hash=current_hash,
             package_fingerprint=fingerprint,
             last_error=None,
             step_attempts=0,
@@ -1857,6 +1961,23 @@ class Dispatcher:
             ):
                 raise StepError("trạng thái job đã đổi trong lúc cập nhật hash gói")
             package_hash = current
+        elif (
+            current == package_hash
+            and fingerprint is not None
+            and job.package_fingerprint != fingerprint
+        ):
+            # Hash không đổi nhưng fingerprint vừa trượt (ví dụ chỉ mtime đổi): ghim
+            # fingerprint mới, lấy trước lần đọc hash, để nhịp chờ duyệt không đọc lại
+            # toàn bộ gói mỗi 60–120 giây.
+            if not self._store.update(
+                job.content_id,
+                expected_state=PACKAGED,
+                now=now,
+                package_fingerprint=fingerprint,
+            ):
+                raise StepError(
+                    "trạng thái job đã đổi trong lúc cập nhật fingerprint gói"
+                )
         short_id = self._approvals.post_package(
             job.content_id, package_hash, now
         )
@@ -2320,6 +2441,15 @@ class TelegramApprovalChannel:
 
     def package_status(self, short_id: str, expected_hash: str) -> str | None:
         return self._status(KIND_PACKAGE, short_id, expected_hash)
+
+    def pinned_targets(self, short_id: str) -> tuple[str, ...] | None:
+        """Danh sách đích đã chốt lúc gửi yêu cầu; ``None`` khi thiếu bản ghi."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        request = self._service.get_request(short_id)
+        if request is None:
+            return None
+        return request.targets
 
     def _status(
         self, kind: str, short_id: str, expected_hash: str
