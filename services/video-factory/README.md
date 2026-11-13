@@ -94,6 +94,8 @@ bash scripts/voice-poc.sh
 ```
 
 Script tạo venv cách ly `$HOME/voice-poc/venv`, đặt `HF_HOME`/cache model ngoài repo,
+đặt `PIP_CACHE_DIR`/`XDG_CACHE_HOME` và `PYTHONDONTWRITEBYTECODE=1` trước khi cài để
+không ghi `__pycache__` hay cache vào repo,
 chỉ cài `vieneu==3.8.4` (bản pin; đổi bằng `VIENEU_VERSION=...`), rồi chạy
 `python -m voice_poc --engines vieneu,kokoro,recorded --device cpu`. Script **không**
 chạy Docker, không chạm container Hermes/Ops, không cần key. Trước khi tải, script in

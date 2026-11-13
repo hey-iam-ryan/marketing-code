@@ -112,6 +112,17 @@ if ! confirm_download; then
 fi
 note "đã xác nhận tải/cài"
 
+export HF_HOME="$CACHE_DIR/huggingface"
+export HUGGINGFACE_HUB_CACHE="$CACHE_DIR/huggingface/hub"
+export TRANSFORMERS_CACHE="$CACHE_DIR/huggingface/transformers"
+export TORCH_HOME="$CACHE_DIR/torch"
+export XDG_CACHE_HOME="$CACHE_DIR/xdg"
+export PIP_CACHE_DIR="$CACHE_DIR/pip"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
+export OMP_NUM_THREADS="$THREADS"
+mkdir -p "$HF_HOME" "$HUGGINGFACE_HUB_CACHE" "$TORCH_HOME" "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
+
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   note "tạo venv cách ly tại $VENV_DIR"
   if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
@@ -130,16 +141,6 @@ if [ "$INSTALLED_VERSION" != "$VIENEU_VERSION" ]; then
 else
   note "đã có vieneu $INSTALLED_VERSION, không cài lại"
 fi
-
-export HF_HOME="$CACHE_DIR/huggingface"
-export HUGGINGFACE_HUB_CACHE="$CACHE_DIR/huggingface/hub"
-export TRANSFORMERS_CACHE="$CACHE_DIR/huggingface/transformers"
-export TORCH_HOME="$CACHE_DIR/torch"
-export XDG_CACHE_HOME="$CACHE_DIR/xdg"
-export PIP_CACHE_DIR="$CACHE_DIR/pip"
-export PYTHONUNBUFFERED=1
-export OMP_NUM_THREADS="$THREADS"
-mkdir -p "$HF_HOME" "$HUGGINGFACE_HUB_CACHE" "$TORCH_HOME" "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
 
 RUNNER=()
 if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then
