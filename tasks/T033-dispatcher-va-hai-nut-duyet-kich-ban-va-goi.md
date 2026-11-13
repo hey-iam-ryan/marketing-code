@@ -55,6 +55,7 @@ một tick tuỳ chọn, mặc định tắt.
  (`test_dispatcher.py::StateMachineTest::test_card_error_hides_paths_urls_and_tokens`,
  `test_closed_card_rejects_the_job_without_more_steps`,
  `test_closed_card_before_package_review_creates_no_publish_job`,
+ `GitHubCardAdapterTest::test_get_card_marks_a_closed_issue`,
  `test_queued_job_does_not_keep_a_stale_error_on_the_card`,
  `test_rejected_job_shows_its_reason_instead_of_a_stale_error`,
  `test_a_valid_package_request_clears_a_stale_error`,

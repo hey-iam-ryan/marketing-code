@@ -913,6 +913,7 @@ Test bổ sung cho vòng review (cùng file, bản giả):
 `test_script_digest_mismatch_resets_before_approving_the_manifest`,
 `test_closed_card_rejects_the_job_without_more_steps`,
 `test_closed_card_before_package_review_creates_no_publish_job`,
+`GitHubCardAdapterTest::test_get_card_marks_a_closed_issue`,
 `test_queued_job_does_not_keep_a_stale_error_on_the_card`,
 `test_rejected_job_shows_its_reason_instead_of_a_stale_error`,
 `test_a_valid_package_request_clears_a_stale_error`,
@@ -947,9 +948,9 @@ Test bổ sung cho vòng review (cùng file, bản giả):
   trên tin cũ trả lời "không còn hiệu lực". Đây là cửa sổ gửi trùng duy nhất còn lại.
 - Bình luận trạng thái có thể lặp nếu Ops chết đúng giữa lúc cập nhật thẻ và lúc ghi
   `card_status`/`card_comment`; lặp lại vô hại.
-- Phát hiện thẻ đóng dựa trên `ContentCard.closed` (adapter đọc `state`/`closed` của
-  Issue). `planner.github.GitHubIssue` hiện chưa mang `state`, nên cần bổ sung trường này
-  ở adapter Planner để GitHub thật báo thẻ đóng; test dùng `ContentCard.closed`.
+- Phát hiện thẻ đóng dựa trên `ContentCard.closed`: `GitHubCardSource.get_card` giữ lại
+  payload của lần đọc Issue để lấy `state` (planner hiện chưa đưa `state` vào
+  `GitHubIssue`), test dùng cả payload giả lẫn `ContentCard.closed`.
 - Fingerprint gói dựa trên `size` + `mtime_ns`; file bị sửa nội dung nhưng giữ nguyên cả
   hai (hiếm, ví dụ khôi phục `mtime`) có thể khiến hash cũ được dùng lại. Ghi manifest qua
   `package.write_manifest` luôn đổi `mtime` của manifest.
