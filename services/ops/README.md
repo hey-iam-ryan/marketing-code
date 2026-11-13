@@ -166,7 +166,8 @@ python3 -m content stories --limit 10 --top 5
   ứng viên** để loại fact có hai host do model bịa. Nguồn thứ hai vẫn do model khai;
   Giám đốc kiểm lại khi duyệt kịch bản. Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
-  và **chưa chạy trong repo**.
+  và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
+  Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.
 
 ### Tài nguyên
 
