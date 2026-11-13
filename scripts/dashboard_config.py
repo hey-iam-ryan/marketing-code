@@ -23,7 +23,9 @@ import sys
 from pathlib import Path
 
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
-TRUTHY = {"1", "true", "yes", "on"}
+# Đúng tập truthy của s6 dashboard (docker/s6-rc.d/dashboard/run): sau lower() là 1/true/yes.
+# "on" không được s6 hiểu là bật nên cũng bị từ chối ở đây.
+TRUTHY = {"1", "true", "yes"}
 FALSY = {"", "0", "false", "no", "off"}
 DASHBOARD_PROFILE = "dashboard"
 
@@ -62,9 +64,14 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
 
 def parse_secret_file(path: Path) -> dict[str, str]:
-    """Đọc file key, giữ nguyên ký tự trong giá trị (trừ khoảng trắng thừa hai đầu).
+    """Đọc ``secrets/dashboard.env`` đúng semantics ``format: raw`` của Compose.
 
-    Không bỏ phần sau dấu # vì mật khẩu có thể chứa ký tự đó.
+    Compose được khai báo ``format: raw`` cho file này (xem infra/docker-compose.yml):
+    không nội suy ``$``, không cắt ``#``, không bỏ nháy, không trim khoảng trắng và
+    không hiểu ``export``. Vì vậy giá trị ở đây được giữ nguyên văn sau dấu ``=``
+    đầu tiên; chỉ bỏ ký tự ``\\r`` của file CRLF và bỏ qua dòng trống/comment.
+    Key chứa khoảng trắng bị Compose từ chối, nên cũng bị bỏ qua (fail-closed khi
+    khoá bắt buộc biến mất).
     """
     values: dict[str, str] = {}
     text = path.read_text(encoding="utf-8")
@@ -72,15 +79,12 @@ def parse_secret_file(path: Path) -> dict[str, str]:
         line = raw.rstrip("\r\n")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[len("export "):].lstrip()
         if "=" not in line:
             continue
         key, value = line.split("=", 1)
-        key = key.strip()
         if not KEY_RE.match(key):
             continue
-        values[key] = _unquote(value)
+        values[key] = value
     return values
 
 
@@ -94,7 +98,12 @@ def parse_bool(raw: str) -> bool | None:
 
 
 def parse_profiles(raw: str) -> set[str]:
-    return {part.strip() for part in re.split(r"[,\s]+", raw or "") if part.strip()}
+    """Tách COMPOSE_PROFILES đúng như Compose: chỉ dấu phẩy, strip từng phần.
+
+    Khoảng trắng không thay được dấu phẩy: ``video dashboard`` là MỘT tên profile
+    không tồn tại, không phải hai profile.
+    """
+    return {part.strip() for part in (raw or "").split(",") if part.strip()}
 
 
 def _ipv4_problem(raw: str) -> str:
@@ -150,7 +159,8 @@ def check_dashboard(
     if flag_enabled is None:
         check.fail(
             "Dashboard: giá trị HERMES_DASHBOARD hợp lệ",
-            "chỉ nhận 0, 1 (hoặc true/false, yes/no, on/off)",
+            "chỉ nhận 1/true/yes (bật) hoặc 0/false/no/off (tắt); "
+            "không nhận giá trị khác như 'on'",
         )
         return check.lines
 
@@ -185,19 +195,25 @@ def check_dashboard(
     allowed_values: list[str] = []
     for index in range(1, 5):
         key = f"HERMES_DASHBOARD_ALLOWED_IP_{index}"
-        value = settings.get(key, "")
-        problem = _ipv4_problem(value)
+        raw = settings.get(key, "")
+        # Khoá trống được bỏ qua: chấp nhận 1–4 IP, không bắt buộc đủ bốn hay điền liên tiếp.
+        if not raw.strip():
+            continue
+        problem = _ipv4_problem(raw)
         if problem:
             allowed_reasons.append(f"{key} {problem}")
             continue
-        allowed_values.append(value)
-    if len(allowed_values) == 4:
-        if len(set(allowed_values)) != 4:
-            allowed_reasons.append("bốn biến ALLOWED_IP phải riêng biệt")
+        allowed_values.append(raw.strip())
+    if not allowed_values and not allowed_reasons:
+        allowed_reasons.append(
+            "cần ít nhất một IP trong HERMES_DASHBOARD_ALLOWED_IP_1..4"
+        )
+    if len(set(allowed_values)) != len(allowed_values):
+        allowed_reasons.append("các IP allowlist phải riêng biệt")
     if allowed_reasons:
-        check.fail("Dashboard: bốn IP allowlist hợp lệ và riêng biệt", "; ".join(allowed_reasons))
+        check.fail("Dashboard: 1–4 IP allowlist hợp lệ và riêng biệt", "; ".join(allowed_reasons))
     else:
-        check.ok("Dashboard: bốn IP allowlist hợp lệ và riêng biệt")
+        check.ok("Dashboard: 1–4 IP allowlist hợp lệ và riêng biệt")
 
     selected_mode = (mode or settings.get("SECRETS_MODE") or "file").strip().lower()
     if selected_mode not in {"file", "bitwarden"}:

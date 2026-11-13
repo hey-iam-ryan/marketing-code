@@ -22,8 +22,11 @@ services:
         required: false
       # Tùy chọn: chỉ dùng khi dashboard bật (profile dashboard). Không có file thì Hermes
       # vẫn chạy Telegram bình thường; dashboard tự đóng vì thiếu auth provider.
+      # format: raw (Compose ≥ 2.24): giá trị lấy NGUYÊN VĂN, không nội suy $, không cắt #,
+      # không bỏ nháy/trim khoảng trắng. Nhờ vậy mật khẩu/hash scrypt không bị Compose biến đổi.
       - path: ./secrets/dashboard.env
         required: false
+        format: raw
     environment:
       HERMES_INFERENCE_PROVIDER: ${HERMES_INFERENCE_PROVIDER:-openrouter}
       HERMES_INFERENCE_MODEL: ${HERMES_INFERENCE_MODEL:-}
@@ -35,8 +38,10 @@ services:
       HERMES_DASHBOARD: ${HERMES_DASHBOARD:-0}
       HERMES_DASHBOARD_HOST: 0.0.0.0
       HERMES_DASHBOARD_PORT: "9119"
-      # Host/Origin của URL http://<IP Tailscale>:9119 phải khớp khai báo này. Khi tắt,
-      # giá trị loopback không mở thêm bề mặt nào. Không dùng origin wildcard hay
+      # Dùng cho link/redirect/auth gate của dashboard. Khi bind 0.0.0.0, Hermes chấp nhận
+      # MỌI Host header (web_server_boundary.py), nên đây KHÔNG phải ranh giới Host/Origin;
+      # ranh giới thật là allowlist remote_ip của Caddy + basic auth. Khi tắt, giá trị
+      # loopback không mở thêm bề mặt nào. Không dùng origin wildcard hay
       # HERMES_DASHBOARD_INSECURE (đã là no-op trong Hermes v0.22.5).
       HERMES_DASHBOARD_PUBLIC_URL: "http://${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}:9119"
       # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
@@ -109,8 +114,9 @@ services:
     depends_on:
       - hermes
     environment:
-      # Bốn peer IPv4 được phép. Giá trị mặc định thuộc TEST-NET-1 (không định tuyến),
-      # nên nếu profile bị bật mà chưa cấu hình thì mọi client đều nhận 403.
+      # 1–4 peer IPv4 được phép (điền dần, không bắt buộc đủ bốn). Khoá nào thiếu/còn trống
+      # dùng giá trị mặc định thuộc TEST-NET-1 (không định tuyến), nên nếu profile bị bật
+      # mà chưa cấu hình thì mọi client đều nhận 403.
       HERMES_DASHBOARD_ALLOWED_IP_1: ${HERMES_DASHBOARD_ALLOWED_IP_1:-192.0.2.10}
       HERMES_DASHBOARD_ALLOWED_IP_2: ${HERMES_DASHBOARD_ALLOWED_IP_2:-192.0.2.11}
       HERMES_DASHBOARD_ALLOWED_IP_3: ${HERMES_DASHBOARD_ALLOWED_IP_3:-192.0.2.12}

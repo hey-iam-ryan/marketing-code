@@ -89,7 +89,7 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `TELEGRAM_BOT_TOKEN` | `mkt-hermes` | Bot Hermes | — | Khi nghi lộ | BotFather → `/revoke` |
 | `OPENROUTER_API_KEY` | `mkt-hermes`, `mkt-ops` | Model cho Hermes; chấm ứng viên chuyện của `content` (vai trò `cheap`, T030) và dây chuyền chữ (vai trò `writer-vn`, `reviewer`, T032) | Đặt **trần chi tiêu** trên key; chỉ dùng model `:free` | 90 ngày | openrouter.ai → Keys |
 | `GITHUB_TOKEN` | `mkt-hermes` | Hermes tạo/sửa Issue, label | Fine-grained, chỉ `marketing-hq` + `marketing-code`, Issues R/W, Contents R | 90 ngày (GitHub bắt buộc có hạn) | GitHub → Settings → Developer settings |
-| `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | `mkt-hermes` | Tên đăng nhập dashboard dùng chung cho bốn quản trị viên | Không phải bí mật; nằm cùng file key để nhập một lần | Khi đổi người vận hành | `init-secrets.sh dashboard` |
+| `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | `mkt-hermes` | Tên đăng nhập dashboard dùng chung cho nhóm quản trị viên | Không phải bí mật; nằm cùng file key để nhập một lần | Khi đổi người vận hành | `init-secrets.sh dashboard` |
 | `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` | `mkt-hermes` | Mật khẩu dashboard (một tài khoản chung) | Chỉ dùng cho dashboard nội bộ trong tailnet | Khi nghi lộ hoặc đổi người | `init-secrets.sh dashboard`, lưu bản mới trong trình quản lý mật khẩu |
 | `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `mkt-hermes` | Ký session cookie của dashboard | 32+ byte ngẫu nhiên, không dùng lại khóa service khác | Khi nghi lộ (mọi phiên đăng nhập bị đăng xuất) | `init-secrets.sh dashboard` |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID` | `mkt-deploy` | Báo kết quả deploy | Bản sao của bot Hermes | Theo bot Hermes | Như trên |
@@ -134,10 +134,16 @@ khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo c�
 
 ## Dashboard Hermes (tùy chọn, mặc định tắt)
 
-Dashboard dùng **một tài khoản basic auth chung** cho bốn quản trị viên, không phải bốn
-tài khoản riêng. Chỉ nhập trên server; không đưa vào repo, Issue, chat hay GitHub Secrets.
+Dashboard dùng **một tài khoản basic auth chung** cho nhóm quản trị viên (allowlist 1–4
+thiết bị), không phải tài khoản riêng từng người. Chỉ nhập trên server; không đưa vào repo,
+Issue, chat hay GitHub Secrets.
 
 - Tạo/đổi: `./scripts/init-secrets.sh dashboard` (nhập ẩn từng key, file 600 ngoài repo).
+- Compose đọc `dashboard.env` với `format: raw`: giá trị được lấy **nguyên văn**. Không nội
+  suy `$`/`${VAR}`, không cắt phần sau `#`, không bỏ nháy, không trim khoảng trắng. Vì vậy
+  mật khẩu hoặc hash `scrypt$...` nhập đúng như giá trị thật, **không** cần nhân đôi `$` và
+  **không** thêm nháy; khoảng trắng đầu/cuối dòng là một phần của giá trị. Không dùng tiền tố
+  `export`, không đặt dấu cách quanh `=` (Compose từ chối key có khoảng trắng).
 - `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` là mật khẩu đăng nhập. Có thể thay bằng
   `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` (scrypt của Hermes) nếu tự tạo hash an toàn;
   không bắt buộc và không cần cài thêm công cụ.
@@ -146,8 +152,8 @@ tài khoản riêng. Chỉ nhập trên server; không đưa vào repo, Issue, c
 - Chế độ `bitwarden`: thêm ba tên trên vào project `mkt-hermes`; không tạo `dashboard.env`.
 - Sao lưu `settings.env` và `dashboard.env` trước khi bật/đổi IP. Rollback: tắt
   `HERMES_DASHBOARD=0`, bỏ `dashboard` khỏi `COMPOSE_PROFILES`, deploy lại.
-- Bốn IPv4 Tailscale và cách kiểm allow/deny nằm ở mục 12.6 của
-  `docs/design-phong-marketing-ai.md`. Không ghi IP thật vào repo.
+- 1–4 IPv4 Tailscale (thêm dần, không bắt buộc đủ bốn) và cách kiểm allow/deny nằm ở mục 12.6
+  của `docs/design-phong-marketing-ai.md`. Không ghi IP thật vào repo.
 
 ## Hermes Phase 1
 

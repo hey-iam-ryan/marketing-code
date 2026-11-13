@@ -304,17 +304,20 @@ else:
 
   hermes_id="$(compose ps -q hermes)" || hermes_id=""
   hermes_id="$(printf '%s\n' "$hermes_id" | sed -n '1p')"
-  hermes_ports=""
-  if [ -n "$hermes_id" ]; then
-    hermes_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$hermes_id" 2>/dev/null)" || hermes_ports=""
-  fi
-  port_status="$(python3 -c '
+  port_status="unknown"
+  if [ -z "$hermes_id" ]; then
+    port_status="unknown"
+  elif hermes_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$hermes_id" 2>/dev/null)"; then
+    port_status="$(python3 -c '
 import json
 import sys
 
 raw = sys.argv[1]
+if not raw:
+    print("unknown")
+    sys.exit(0)
 try:
-    ports = json.loads(raw) if raw else {}
+    ports = json.loads(raw)
 except Exception:
     print("error")
     sys.exit(0)
@@ -326,6 +329,9 @@ for key, bindings in ports.items():
         bad.append(key)
 print("bad" if bad else "ok")
 ' "$hermes_ports")" || port_status="error"
+  else
+    port_status="unknown"
+  fi
   case "$port_status" in
     ok) ok "Hermes không publish 9119 ra host" ;;
     bad) bad "Hermes không publish 9119 ra host" "container hermes đang publish cổng 9119" ;;

@@ -6,8 +6,10 @@
 #   trusted_proxies, nên X-Forwarded-For do trình duyệt gửi bị bỏ qua và Caddy
 #   tự đặt lại X-Forwarded-For từ peer thật.
 # - reverse_proxy tự nâng cấp WebSocket (/api/pty, /api/ws), không cần cấu hình thêm.
-# - Giữ nguyên Host của URL http://<IP Tailscale>:9119 mà Hermes khai báo trong
-#   HERMES_DASHBOARD_PUBLIC_URL (Host/Origin guard của Hermes dựa vào đó).
+# - Giữ nguyên Host của URL http://<IP Tailscale>:9119 để link/redirect của Hermes dùng
+#   đúng địa chỉ. Lưu ý: khi dashboard bind 0.0.0.0, Hermes chấp nhận MỌI Host header, nên
+#   Host/Origin KHÔNG phải lớp bảo vệ. Ranh giới thật là allowlist remote_ip dưới đây
+#   cộng basic auth của dashboard.
 # - Caddy nghe 8080 trong container; host chỉ publish 9119 trên IPv4 Tailscale.
 {
 	admin off

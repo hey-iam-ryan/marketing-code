@@ -60,6 +60,8 @@ if [ "$SECRETS_MODE" = "file" ]; then
   fi
   # Ops chưa cần key để chạy; nếu có file, bảo vệ quyền mà không bắt buộc key nền tảng.
   if [ -f "$SHARED/secrets/ops.env" ]; then check_secret_file ops; fi
+  # dashboard.env (nếu có) cũng phải 600 như các file khác; validator kiểm tra nội dung sau.
+  if [ -f "$SHARED/secrets/dashboard.env" ]; then chmod 600 "$SHARED/secrets/dashboard.env"; fi
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then
   echo "❌ SECRETS_MODE phải là 'file' hoặc 'bitwarden' (đang là '$SECRETS_MODE')"; exit 1
 fi

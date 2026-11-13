@@ -90,6 +90,15 @@ class DashboardConfigTest(unittest.TestCase):
         results = self.check(lines)
         self.assertIn("flag và profile", self.reasons(results))
 
+    def test_space_separated_profile_is_not_dashboard(self):
+        self.write_settings(["HERMES_DASHBOARD=0", "COMPOSE_PROFILES=video dashboard"])
+        results = dashboard_config.check_dashboard(self.settings, self.secrets)
+        self.assert_all_ok(results)
+        self.assertIn("Dashboard tắt", results[0][1])
+        self.assertEqual(
+            "0", dashboard_config.runtime_values(self.settings)["enabled"]
+        )
+
     def test_invalid_flag_value_fails(self):
         results = self.check(["HERMES_DASHBOARD=maybe", "COMPOSE_PROFILES=dashboard"])
         self.assertEqual(1, len(results))
@@ -106,20 +115,56 @@ class DashboardConfigTest(unittest.TestCase):
                 self.assertIn("bind IPv4 thuộc tailnet", self.reasons(results))
                 self.assertIn("HERMES_DASHBOARD_BIND_IP", self.reasons(results))
 
-    def test_allowlist_requires_four_distinct_tailnet_ips(self):
+    def test_allowlist_accepts_one_to_four_ips(self):
         self.write_secrets()
+        one_ip = [line for line in VALID_SETTINGS if not line.startswith(("HERMES_DASHBOARD_ALLOWED_IP_2=", "HERMES_DASHBOARD_ALLOWED_IP_3=", "HERMES_DASHBOARD_ALLOWED_IP_4="))]
+        self.assert_all_ok(self.check(one_ip))
+        two_ips = [line for line in VALID_SETTINGS if not line.startswith(("HERMES_DASHBOARD_ALLOWED_IP_3=", "HERMES_DASHBOARD_ALLOWED_IP_4="))]
+        self.assert_all_ok(self.check(two_ips))
+        self.assert_all_ok(self.check(VALID_SETTINGS))
+
+    def test_allowlist_tolerates_gaps(self):
+        self.write_secrets()
+        lines = [line if not line.startswith("HERMES_DASHBOARD_ALLOWED_IP_2=") else "HERMES_DASHBOARD_ALLOWED_IP_2="
+                 for line in VALID_SETTINGS]
+        self.assert_all_ok(self.check(lines))
+
+    def test_allowlist_rejects_zero_duplicate_and_invalid(self):
+        self.write_secrets()
+        zero = [line for line in VALID_SETTINGS if not line.startswith("HERMES_DASHBOARD_ALLOWED_IP_")]
         cases = {
-            "duplicate": "HERMES_DASHBOARD_ALLOWED_IP_4=100.64.0.11",
-            "outside": "HERMES_DASHBOARD_ALLOWED_IP_4=10.0.0.4",
-            "cidr": "HERMES_DASHBOARD_ALLOWED_IP_3=100.64.0.0/16",
-            "empty": "HERMES_DASHBOARD_ALLOWED_IP_2=",
+            "zero": zero,
+            "duplicate": ["HERMES_DASHBOARD_ALLOWED_IP_4=100.64.0.11" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_4=") else line
+                          for line in VALID_SETTINGS],
+            "outside": ["HERMES_DASHBOARD_ALLOWED_IP_4=10.0.0.4" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_4=") else line
+                        for line in VALID_SETTINGS],
+            "cidr": ["HERMES_DASHBOARD_ALLOWED_IP_3=100.64.0.0/16" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
+                     for line in VALID_SETTINGS],
+            "not-ip": ["HERMES_DASHBOARD_ALLOWED_IP_2=not-an-ip" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_2=") else line
+                       for line in VALID_SETTINGS],
         }
-        for name, replacement in cases.items():
+        for name, lines in cases.items():
             with self.subTest(case=name):
-                prefix = replacement.split("=")[0] + "="
-                lines = [replacement if line.startswith(prefix) else line for line in VALID_SETTINGS]
                 results = self.check(lines)
-                self.assertIn("bốn IP allowlist", self.reasons(results))
+                self.assertIn("1–4 IP allowlist", self.reasons(results))
+
+    def test_on_is_rejected_as_flag(self):
+        self.write_secrets()
+        lines = [line.replace("HERMES_DASHBOARD=1", "HERMES_DASHBOARD=on") for line in VALID_SETTINGS]
+        results = self.check(lines)
+        self.assertIn("HERMES_DASHBOARD", self.reasons(results))
+        self.assertIn("on", self.reasons(results))
+
+    def test_profiles_split_on_comma_only(self):
+        cases = {
+            "video dashboard": {"video dashboard"},
+            "dashboard, video": {"dashboard", "video"},
+            " dashboard ": {"dashboard"},
+            "video,dashboard": {"dashboard", "video"},
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(expected, dashboard_config.parse_profiles(raw))
 
     def test_missing_secret_file_fails(self):
         results = self.check()

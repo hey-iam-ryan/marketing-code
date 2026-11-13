@@ -41,8 +41,10 @@ if [ "${1:-}" = "inspect" ]; then
     *Ports*)
       if [ "${4:-}" = "${STUB_CADDY_ID-caddy123}" ]; then
         printf '%s\n' "${STUB_CADDY_PORTS_JSON:-}"
+        exit "${STUB_CADDY_INSPECT_RC:-0}"
       else
         printf '%s\n' "${STUB_HERMES_PORTS_JSON:-}"
+        exit "${STUB_HERMES_INSPECT_RC:-0}"
       fi
       ;;
     *)
@@ -331,6 +333,14 @@ run_case "Hermes publish 9119 bị bắt" 1 "❌ Hermes không publish 9119" "$C
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
   "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_PUBLISHED" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
+
+CASE="$TMP/case-dashboard-hermes-inspect-error"
+make_fixture "$CASE"
+enable_dashboard "$CASE"
+run_case "docker inspect Hermes lỗi không được báo đạt" 1 "❌ Hermes không publish 9119 ra host" "$CASE" \
+  "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
+  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_HERMES_INSPECT_RC=1" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-noauth"
 make_fixture "$CASE"
