@@ -1288,6 +1288,131 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(second.pinned_hash, job.package_hash)
         self.assertEqual(self.queue.list_jobs(), [])
 
+    def test_restart_in_every_state_posts_no_duplicate_requests(self):
+        script_digest = "sha256:" + "a" * 64
+
+        def sent(telegram):
+            return sum(
+                1 for call in telegram.calls if call["method"] == "sendMessage"
+            )
+
+        for state in STATES:
+            with self.subTest(state=state):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = pathlib.Path(tmp.name)
+                packages = root / "packages"
+                packages.mkdir()
+                write_package(packages)
+                queue = OpsQueue(str(root / "ops.db"))
+                self.addCleanup(queue.close)
+                approval_store = ApprovalStore(str(root / "approvals.db"))
+                self.addCleanup(approval_store.close)
+                telegram = FakeTelegram()
+                service = ApprovalService(
+                    ApprovalSettings(
+                        chat_id=CHAT_ID,
+                        message_thread_id=THREAD_ID,
+                        owner_id=OWNER,
+                        target_queues={"telegram-main": str(root / "ops.db")},
+                        state_db=str(root / "approvals.db"),
+                    ),
+                    approval_store,
+                    {"telegram-main": queue},
+                    bot_token=TOKEN,
+                    transport=telegram,
+                    packages_root=str(packages),
+                    clock=lambda: NOW,
+                )
+                channel = TelegramApprovalChannel(service)
+                job_db = str(root / "dispatcher.db")
+                jobs = DispatcherStore(job_db)
+                self.addCleanup(jobs.close)
+                self.seed(state, store=jobs)
+                package_hash = package.current_hash_of(CONTENT_ID, str(packages))
+
+                if state in (TEXT_DONE, SCRIPT_REVIEW):
+                    request = service.post_request(
+                        CONTENT_ID,
+                        kind=KIND_SCRIPT,
+                        summary="Duyệt kịch bản",
+                        pinned_hash=script_digest,
+                        now=NOW,
+                    )
+                    if state == SCRIPT_REVIEW:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=SCRIPT_REVIEW,
+                                now=NOW,
+                                script_request=request.short_id,
+                            )
+                        )
+                elif state in (PACKAGED, PACKAGE_REVIEW):
+                    request = service.post_request(
+                        CONTENT_ID, kind="package", now=NOW
+                    )
+                    if state == PACKAGE_REVIEW:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=PACKAGE_REVIEW,
+                                now=NOW,
+                                package_hash=package_hash,
+                                package_request=request.short_id,
+                            )
+                        )
+                    else:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=PACKAGED,
+                                now=NOW,
+                                package_hash=package_hash,
+                            )
+                        )
+
+                before = sent(telegram)
+                restarted_jobs = DispatcherStore(job_db)
+                self.addCleanup(restarted_jobs.close)
+                dispatcher = Dispatcher(
+                    DispatcherSettings(
+                        repo="acme/marketing-hq",
+                        interval_seconds=INTERVAL,
+                        state_db=job_db,
+                        packages_root=str(packages),
+                    ),
+                    restarted_jobs,
+                    cards=FakeCardSource(),
+                    updater=FakeCardUpdater(),
+                    text=FakeTextStep(script_hash=script_digest),
+                    render=FakeRenderStep(),
+                    package_step=FakePackageStep(package_hash=package_hash),
+                    approvals=channel,
+                )
+
+                dispatcher.tick(NOW + INTERVAL)
+
+                self.assertEqual(sent(telegram), before)
+                self.assertEqual(len(restarted_jobs.list_jobs()), 1)
+                expected = {
+                    NEW: TEXT_DONE,
+                    TEXT_DONE: SCRIPT_REVIEW,
+                    SCRIPT_REVIEW: SCRIPT_REVIEW,
+                    RENDERING: RENDERING,
+                    RENDERED: PACKAGED,
+                    PACKAGED: PACKAGE_REVIEW,
+                    PACKAGE_REVIEW: PACKAGE_REVIEW,
+                    QUEUED: QUEUED,
+                    REJECTED: REJECTED,
+                }
+                job = restarted_jobs.get(CONTENT_ID)
+                self.assertEqual(job.state, expected[state])
+                if state == TEXT_DONE:
+                    self.assertEqual(job.script_request, request.short_id)
+                if state == PACKAGED:
+                    self.assertEqual(job.package_request, request.short_id)
+
     def test_two_owner_approvals_only_path_to_queued(self):
         dispatcher = self.dispatcher()
         self.tick(dispatcher, 0)      # new → text_done
