@@ -57,29 +57,66 @@ Sẽ dùng:
   - WAV + báo cáo:   $OUT_DIR
   - WAV tự thu âm:   $RECORDED_DIR (đặt 01.wav, 02.wav, ... đúng thứ tự câu)
 
-Cần trước khi tải:
-  - đĩa trống: >= 8 GB (package + model VieNeu v3 Turbo; ONNX CPU, không cần GPU)
-  - RAM: >= 4 GB (khuyến nghị 8 GB), 2+ vCPU
+Ước tính tải (ước tính, có thể đổi theo phiên bản):
+  - package + venv:                 ~1 GB
+  - model VieNeu v3 Turbo + tokenizer: ~1 GB
+  - đĩa trống cần: >= 4 GB (khuyến nghị 8 GB)
+  - RAM khả dụng cần: >= 2 GB (khuyến nghị tổng 8 GB), 2+ vCPU
   - chỉ cài package vieneu==$VIENEU_VERSION; không cài Kokoro vì không có
     tiếng Việt chính thức và không tải model của engine bị bỏ qua
 
-Script không chạy docker, không sửa container, không đọc/ghi key.
+Script không chạy docker, không sửa container, không cần key.
 EOF
 
-FREE_KB="$(df -Pk "$BASE_DIR" | awk 'NR==2 {print $4}')"
-if [ -n "$FREE_KB" ] && [ "$FREE_KB" -lt $((8 * 1024 * 1024)) ]; then
-  note "⚠ chỉ còn $((FREE_KB / 1024 / 1024)) GB đĩa trống; nên dọn bớt trước khi tải model"
-fi
-if [ -r /proc/meminfo ]; then
-  MEM_MB="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
-  if [ -n "$MEM_MB" ] && [ "$MEM_MB" -lt 4096 ]; then
-    note "⚠ máy chỉ có ${MEM_MB} MB RAM; VieNeu có thể hết bộ nhớ khi tổng hợp"
+FORCE="${VOICE_POC_FORCE:-0}"
+FREE_KB="$(df -Pk "$BASE_DIR" 2>/dev/null | awk 'NR==2 {print $4}')" || FREE_KB=""
+if [ -z "$FREE_KB" ]; then
+  note "⚠ không đọc được dung lượng đĩa trống của $BASE_DIR; bỏ qua kiểm tra đĩa"
+elif [ "$FREE_KB" -lt $((4 * 1024 * 1024)) ]; then
+  if [ "$FORCE" = "1" ]; then
+    note "⚠ chỉ còn $((FREE_KB / 1024 / 1024)) GB đĩa trống (< 4 GB), tiếp tục vì VOICE_POC_FORCE=1"
+  else
+    die "chỉ còn $((FREE_KB / 1024 / 1024)) GB đĩa trống, cần >= 4 GB; dọn bớt hoặc đặt VOICE_POC_FORCE=1"
   fi
 fi
+if [ -r /proc/meminfo ]; then
+  MEM_AVAILABLE_MB="$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)"
+  if [ -n "$MEM_AVAILABLE_MB" ] && [ "$MEM_AVAILABLE_MB" -lt 2048 ]; then
+    if [ "$FORCE" = "1" ]; then
+      note "⚠ chỉ còn ${MEM_AVAILABLE_MB} MB RAM khả dụng (< 2 GB), tiếp tục vì VOICE_POC_FORCE=1"
+    else
+      die "chỉ còn ${MEM_AVAILABLE_MB} MB RAM khả dụng, cần >= 2 GB; đóng bớt tiến trình hoặc đặt VOICE_POC_FORCE=1"
+    fi
+  fi
+else
+  note "⚠ không đọc được /proc/meminfo; bỏ qua kiểm tra RAM khả dụng"
+fi
+
+confirm_download() {
+  if [ "${VOICE_POC_YES:-0}" = "1" ]; then
+    return 0
+  fi
+  if [ -t 0 ]; then
+    local answer
+    printf 'Tiếp tục cài/tải (ước tính ~2 GB)? [y/N] '
+    read -r answer
+    case "$answer" in
+      y | Y | yes | YES | Yes) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+if ! confirm_download; then
+  die "chưa xác nhận tải/cài; đặt VOICE_POC_YES=1 hoặc chạy trong terminal rồi trả lời y"
+fi
+note "đã xác nhận tải/cài"
 
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   note "tạo venv cách ly tại $VENV_DIR"
-  "$PYTHON_BIN" -m venv "$VENV_DIR"
+  if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
+    die "không tạo được venv; trên Debian/Ubuntu cài python3-venv: sudo apt-get install -y python3-venv"
+  fi
 fi
 if ! "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
   "$VENV_DIR/bin/python" -m ensurepip --upgrade

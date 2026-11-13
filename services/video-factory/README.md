@@ -83,8 +83,9 @@ thì phải tự xác minh giấy phép và chất lượng — mục này **c�
 
 ### Chạy trên server (Hậu)
 
-Điều kiện: Linux, Python >= 3.10, >= 8 GB đĩa trống, >= 4 GB RAM (khuyến nghị
-8 GB), 2+ vCPU. Không cần GPU, không cần API key. Nếu VieNeu báo lỗi phiên âm, cài
+Điều kiện: Linux, Python >= 3.10, >= 4 GB đĩa trống (khuyến nghị 8 GB), >= 2 GB
+RAM khả dụng (khuyến nghị tổng 8 GB), 2+ vCPU. Không cần GPU, không cần API key.
+Ước tính tải: package + venv ~1 GB, model VieNeu v3 Turbo + tokenizer ~1 GB. Nếu VieNeu báo lỗi phiên âm, cài
 thêm `espeak-ng` (`sudo apt-get install -y espeak-ng`); script sẽ cảnh báo khi thiếu.
 
 ```sh
@@ -95,8 +96,10 @@ bash scripts/voice-poc.sh
 Script tạo venv cách ly `$HOME/voice-poc/venv`, đặt `HF_HOME`/cache model ngoài repo,
 chỉ cài `vieneu==3.8.4` (bản pin; đổi bằng `VIENEU_VERSION=...`), rồi chạy
 `python -m voice_poc --engines vieneu,kokoro,recorded --device cpu`. Script **không**
-chạy Docker, không chạm container Hermes/Ops, không đọc/ghi key. Trước khi tải, script
-in yêu cầu đĩa/RAM và cảnh báo nếu máy không đủ.
+chạy Docker, không chạm container Hermes/Ops, không cần key. Trước khi tải, script in
+ước tính dung lượng, **dừng** nếu đĩa trống < 4 GB hoặc RAM khả dụng (`MemAvailable`)
+< 2 GB (bỏ qua bằng `VOICE_POC_FORCE=1`), và yêu cầu xác nhận bằng `VOICE_POC_YES=1`
+hoặc trả lời `y` khi chạy trong terminal.
 
 Để không tranh CPU/IO với Hermes và Ops trên cùng server, script chạy bước Python dưới
 `nice -n 19` và `ionice -c3` khi máy có hai lệnh này, đặt `OMP_NUM_THREADS`
