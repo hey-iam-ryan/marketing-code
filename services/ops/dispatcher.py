@@ -991,6 +991,20 @@ class Dispatcher:
                 if self._package_review_invalidated(job, status, now, events):
                     continue
                 if status == "approved":
+                    current = self._current_package_hash(job.content_id)
+                    if current is None:
+                        self._hold(
+                            job,
+                            "kiểm tra gói",
+                            StepError("không tính được hash gói hiện tại"),
+                            now,
+                            step_key="package:check",
+                        )
+                        continue
+                    if current != job.package_hash:
+                        # Gói đổi sau khi bấm ✅: chưa xếp hàng, duyệt lại bản mới.
+                        self._reset_package_request(job, now, events, current)
+                        continue
                     if self._store.update(
                         job.content_id,
                         expected_state=PACKAGE_REVIEW,

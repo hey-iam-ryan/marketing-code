@@ -521,6 +521,10 @@ class SettingsTest(unittest.TestCase):
 
 class StateMachineTest(BaseDispatcherTest):
     def test_full_flow_requires_both_owner_approvals(self):
+        write_package(self.packages)
+        self.package_step.package_hash = package.current_hash_of(
+            CONTENT_ID, str(self.packages)
+        )
         dispatcher = self.dispatcher()
 
         self.tick(dispatcher, 0)
@@ -1107,6 +1111,22 @@ class StateMachineTest(BaseDispatcherTest):
 
     def test_queued_job_does_not_keep_a_stale_error_on_the_card(self):
         self.seed(PACKAGE_REVIEW)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=current,
+            )
+        )
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": current,
+        }
         self.store.set_error(CONTENT_ID, "🔴 lỗi cũ", NOW)
         self.approvals.decide("package", CONTENT_ID, "approved")
         dispatcher = self.dispatcher()
@@ -2002,6 +2022,25 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
 
         self.tick(dispatcher, 420)
         self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_approved_package_with_a_changed_hash_is_not_queued(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.press(first, update_id=1)
+
+        write_package(self.packages, text="bản đổi sau khi bấm duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, new_hash)
+        self.assertNotIn("tt:xong", self.updater.statuses())
 
     def test_package_change_after_approval_blocks_publish(self):
         dispatcher = self.dispatcher()
