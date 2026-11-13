@@ -1445,7 +1445,7 @@ class Dispatcher:
                 "hết hiệu lực yêu cầu duyệt",
                 exc,
                 now,
-                step_key=self._work_step_key(job),
+                step_key="reject",
             )
             return
         if self._store.update(
