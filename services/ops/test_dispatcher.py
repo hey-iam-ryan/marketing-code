@@ -1140,6 +1140,56 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(failed.state, RENDERING)
         self.assertIn("ghi yêu cầu dựng", failed.last_error)
 
+    def test_rendered_job_with_a_changed_script_is_not_packaged(self):
+        self.seed(RENDERED)
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, changed)
+        self.assertIsNone(job.package_hash)
+        self.assertEqual(self.render.resets, 1)
+        self.assertTrue(
+            any("sau khi dựng" in (c or "") for c in self.updater.comments())
+        )
+
+    def test_packaged_job_with_a_changed_script_is_not_posted(self):
+        self.seed(PACKAGED)
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.approvals.package_posts, 0)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertIsNone(job.package_request)
+        self.assertEqual(job.script_hash, changed)
+
+    def test_package_approval_with_a_changed_script_is_not_queued(self):
+        self.seed(PACKAGE_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.package_hash,
+        }
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+        self.assertIsNone(job.package_request)
+
     def test_stalled_render_times_out_once_without_a_new_request(self):
         self.seed(RENDERING)
         self.render.state = "pending"

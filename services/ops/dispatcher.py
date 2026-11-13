@@ -113,9 +113,9 @@ ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
     TEXT_DONE: frozenset({SCRIPT_REVIEW, REJECTED}),
     SCRIPT_REVIEW: frozenset({RENDERING, TEXT_DONE, REJECTED}),
     RENDERING: frozenset({RENDERED, TEXT_DONE, REJECTED}),
-    RENDERED: frozenset({PACKAGED, REJECTED}),
-    PACKAGED: frozenset({PACKAGE_REVIEW, REJECTED}),
-    PACKAGE_REVIEW: frozenset({QUEUED, PACKAGED, REJECTED}),
+    RENDERED: frozenset({PACKAGED, TEXT_DONE, REJECTED}),
+    PACKAGED: frozenset({PACKAGE_REVIEW, TEXT_DONE, REJECTED}),
+    PACKAGE_REVIEW: frozenset({QUEUED, PACKAGED, TEXT_DONE, REJECTED}),
     QUEUED: frozenset(),
     REJECTED: frozenset(),
 }
@@ -1058,6 +1058,24 @@ class Dispatcher:
                 if self._package_review_invalidated(job, status, now, events):
                     continue
                 if status == "approved":
+                    script_digest = self._current_script_digest(job.content_id)
+                    if script_digest is None:
+                        if self._script_digest_of is not None:
+                            self._hold(
+                                job,
+                                "kiểm tra kịch bản",
+                                StepError(
+                                    "không đọc được digest kịch bản hiện tại"
+                                ),
+                                now,
+                                step_key="script:check",
+                            )
+                            continue
+                    elif job.script_hash and script_digest != job.script_hash:
+                        self._reset_after_script_change(
+                            job, script_digest, now, events
+                        )
+                        continue
                     current = self._current_package_hash(job)
                     if current is None:
                         self._hold(
@@ -1124,6 +1142,59 @@ class Dispatcher:
             self._clear_step_hold(job, now)
             return False
         return self._reset_script_review(job, now, events, current)
+
+    def _reset_after_script_change(
+        self,
+        job: DispatcherJob,
+        script_hash: str,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Kịch bản đổi sau khi đã dựng/đóng gói: bỏ kết quả cũ, duyệt lại từ đầu.
+
+        Hủy yêu cầu script/package còn chờ (để nút cũ không xếp hàng đăng), bỏ
+        ``render.request``/kết quả dựng cũ và đưa job về ``text_done`` với digest mới.
+        """
+        try:
+            self._approvals.expire(job.script_request)
+            self._approvals.expire(job.package_request)
+            self._render.reset(job.content_id)
+        except Exception as exc:
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt",
+                exc,
+                now,
+                step_key=self._work_step_key(job),
+            )
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            package_request=None,
+            package_hash=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return True
+        events.append(f"{job.content_id}: kịch bản đổi sau khi dựng; duyệt lại")
+        self._comment_card(
+            job,
+            "Kịch bản đã đổi sau khi dựng; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+        return True
 
     def _reset_script_review(
         self,
@@ -1709,6 +1780,12 @@ class Dispatcher:
         )
 
     def _step_package(self, job: DispatcherJob, now: float, events: list[str]) -> None:
+        current = self._current_script_digest(job.content_id)
+        if current is None and self._script_digest_of is not None:
+            raise StepError("không đọc được digest kịch bản hiện tại")
+        if current is not None and job.script_hash and current != job.script_hash:
+            self._reset_after_script_change(job, current, now, events)
+            return
         result = self._package.run(job.content_id, now)
         if not isinstance(result, PackageResult) or not result.package_hash:
             raise StepError("bước đóng gói không trả package_hash")
@@ -1732,6 +1809,16 @@ class Dispatcher:
     ) -> None:
         if not job.package_hash:
             raise StepError("job chưa có hash gói; không gửi duyệt")
+        current_digest = self._current_script_digest(job.content_id)
+        if current_digest is None and self._script_digest_of is not None:
+            raise StepError("không đọc được digest kịch bản hiện tại")
+        if (
+            current_digest is not None
+            and job.script_hash
+            and current_digest != job.script_hash
+        ):
+            self._reset_after_script_change(job, current_digest, now, events)
+            return
         package_hash = job.package_hash
         current = self._current_package_hash(job)
         if current is not None and current != package_hash:
