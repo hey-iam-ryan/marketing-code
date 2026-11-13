@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import time
@@ -347,6 +348,7 @@ class BaseDispatcherTest(unittest.TestCase):
                 fields["script_request"] = "script-1"
             elif target == RENDERING:
                 fields["render_token"] = "token-1"
+                fields["render_requested_at"] = NOW
             elif target == PACKAGED:
                 fields["package_hash"] = "sha256:" + "b" * 64
             elif target == PACKAGE_REVIEW:
@@ -412,6 +414,24 @@ class SettingsTest(unittest.TestCase):
             dispatcher_settings_from_env(
                 dict(base, DISPATCHER_INTERVAL_SECONDS="không-phải-số")
             )
+
+    def test_render_timeout_defaults_and_rejects_invalid_values(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        self.assertEqual(
+            dispatcher_settings_from_env(base).render_timeout_seconds, 3600
+        )
+        tuned = dispatcher_settings_from_env(
+            dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="900")
+        )
+        self.assertEqual(tuned.render_timeout_seconds, 900)
+        for value in ("không-phải-số", "299", "86401"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dispatcher_settings_from_env(
+                    dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS=value)
+                )
 
 
 class StateMachineTest(BaseDispatcherTest):
@@ -691,6 +711,54 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(pending.state, RENDERING)
         self.assertEqual(pending.render_token, "token-1")
         self.assertIsNone(pending.last_error)
+
+    def test_stalled_render_times_out_once_without_a_new_request(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3600)
+        self.assertIsNone(self.store.get(CONTENT_ID).last_error)
+
+        self.tick(dispatcher, 3661)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.tick(dispatcher, 3721)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(
+            sum(
+                "chưa trả kết quả" in comment
+                for comment in self.updater.comments()
+            ),
+            1,
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_late_render_result_clears_the_timeout_error(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3601)
+        self.assertIsNotNone(self.store.get(CONTENT_ID).last_error)
+
+        self.render.state = "done"
+        self.tick(dispatcher, 3661)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.state, PACKAGED)
 
     def test_package_error_keeps_rendered_and_retries_next_tick(self):
         self.seed(RENDERED)
@@ -1085,11 +1153,61 @@ class ParseCardTest(BaseDispatcherTest):
 
 
 class StoreTest(unittest.TestCase):
+    OLD_SCHEMA = """
+    CREATE TABLE dispatcher_jobs (
+        content_id      TEXT PRIMARY KEY,
+        card_number     INTEGER NOT NULL UNIQUE,
+        state           TEXT NOT NULL,
+        reason          TEXT,
+        script_hash     TEXT,
+        script_summary  TEXT,
+        script_request  TEXT,
+        render_token    TEXT,
+        package_hash    TEXT,
+        package_request TEXT,
+        last_error      TEXT,
+        card_status     TEXT,
+        card_comment    TEXT,
+        created_at      REAL NOT NULL,
+        updated_at      REAL NOT NULL
+    );
+    """
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = DispatcherStore(str(pathlib.Path(self.tmp.name) / "d.db"))
         self.addCleanup(self.store.close)
+
+    def test_opening_an_old_database_adds_the_render_request_time(self):
+        db = str(pathlib.Path(self.tmp.name) / "old.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(self.OLD_SCHEMA)
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " render_token, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, RENDERING, "token-1", NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.render_requested_at)
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW + 5,
+                render_requested_at=NOW,
+            )
+        )
+        self.assertEqual(store.get(CONTENT_ID).render_requested_at, NOW)
 
     def test_create_is_idempotent_per_card_and_content(self):
         first = self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)

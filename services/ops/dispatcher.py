@@ -57,12 +57,17 @@ STATE_DB_ENV = "DISPATCHER_STATE_DB"
 REPO_ROOT_ENV = "DISPATCHER_REPO_ROOT"
 VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
 GITHUB_TOKEN_ENV = "PLANNER_GITHUB_TOKEN"
+RENDER_TIMEOUT_ENV = "DISPATCHER_RENDER_TIMEOUT_SECONDS"
 DEFAULT_STATE_DB = "/data/ops-dispatcher.db"
 DEFAULT_INTERVAL_SECONDS = 90
 MIN_INTERVAL_SECONDS = 60
 MAX_INTERVAL_SECONDS = 120
+DEFAULT_RENDER_TIMEOUT_SECONDS = 3600
+MIN_RENDER_TIMEOUT_SECONDS = 300
+MAX_RENDER_TIMEOUT_SECONDS = 86400
 MAX_ERROR_CHARS = 600
 MAX_SUMMARY_CHARS = 3500
+_RENDER_TIMEOUT_ERROR = "video-factory chưa trả kết quả sau "
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _BRIEF_FENCE_RE = re.compile(
     r"^```(?:yaml|yml|brief|json)[ \t]*\n(.*?)\n```[ \t]*$",
@@ -121,6 +126,7 @@ _JOB_FIELDS = frozenset(
         "script_summary",
         "script_request",
         "render_token",
+        "render_requested_at",
         "package_hash",
         "package_request",
         "last_error",
@@ -150,6 +156,7 @@ class DispatcherSettings:
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     state_db: str = DEFAULT_STATE_DB
     packages_root: str | None = None
+    render_timeout_seconds: int = DEFAULT_RENDER_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -284,12 +291,30 @@ def dispatcher_settings_from_env(
         interval = DEFAULT_INTERVAL_SECONDS
     interval = max(MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, interval))
 
+    raw_timeout = _env_text(env, RENDER_TIMEOUT_ENV)
+    if raw_timeout:
+        try:
+            render_timeout = int(raw_timeout)
+        except ValueError as exc:
+            raise ValueError(
+                f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
+                f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
+            ) from exc
+        if not MIN_RENDER_TIMEOUT_SECONDS <= render_timeout <= MAX_RENDER_TIMEOUT_SECONDS:
+            raise ValueError(
+                f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
+                f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
+            )
+    else:
+        render_timeout = DEFAULT_RENDER_TIMEOUT_SECONDS
+
     root = _env_text(env, package.PACKAGES_ROOT_ENV)
     return DispatcherSettings(
         repo=repo,
         interval_seconds=interval,
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
         packages_root=root or None,
+        render_timeout_seconds=render_timeout,
     )
 
 
@@ -303,6 +328,7 @@ class DispatcherJob:
     script_summary: str | None = None
     script_request: str | None = None
     render_token: str | None = None
+    render_requested_at: float | None = None
     package_hash: str | None = None
     package_request: str | None = None
     last_error: str | None = None
@@ -322,6 +348,7 @@ CREATE TABLE IF NOT EXISTS dispatcher_jobs (
     script_summary  TEXT,
     script_request  TEXT,
     render_token    TEXT,
+    render_requested_at REAL,
     package_hash    TEXT,
     package_request TEXT,
     last_error      TEXT,
@@ -368,6 +395,19 @@ class DispatcherStore:
         except sqlite3.DatabaseError:
             pass
         self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có."""
+        with self._lock:
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
+            }
+            if "render_requested_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN render_requested_at REAL"
+                )
 
     def __repr__(self) -> str:
         return f"DispatcherStore(path={self._path!r})"
@@ -589,6 +629,7 @@ def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
         script_summary=row["script_summary"],
         script_request=row["script_request"],
         render_token=row["render_token"],
+        render_requested_at=row["render_requested_at"],
         package_hash=row["package_hash"],
         package_request=row["package_request"],
         last_error=row["last_error"],
@@ -884,6 +925,7 @@ class Dispatcher:
                     expected_state=RENDERING,
                     now=now,
                     render_token=None,
+                    render_requested_at=None,
                 )
                 self._hold(
                     job,
@@ -892,7 +934,9 @@ class Dispatcher:
                     now,
                 )
                 failed.add(job.content_id)
-            elif status.state != "pending":
+            elif status.state == "pending":
+                self._note_render_timeout(job, now)
+            else:
                 self._hold(
                     job,
                     "dựng",
@@ -990,6 +1034,7 @@ class Dispatcher:
             expected_state=RENDERING,
             now=now,
             render_token=token,
+            render_requested_at=now,
         ):
             raise StepError("trạng thái job đã đổi trong lúc ghi yêu cầu dựng")
         self._store.clear_error(job.content_id, now)
@@ -1029,11 +1074,31 @@ class Dispatcher:
 
     # ------------------------------------------------------------------ lỗi
 
+    def _note_render_timeout(self, job: DispatcherJob, now: float) -> None:
+        """Báo 🔴 khi yêu cầu dựng chờ quá lâu; giữ nguyên trạng thái và token.
+
+        Chỉ ghi một lần cho mỗi lần quá hạn để bình luận trên thẻ không đổi mỗi phút.
+        """
+        requested_at = job.render_requested_at
+        if requested_at is None:
+            return
+        elapsed = now - requested_at
+        if elapsed <= self._settings.render_timeout_seconds:
+            return
+        if job.last_error and job.last_error.startswith(_RENDER_TIMEOUT_ERROR):
+            return
+        minutes = max(1, int(elapsed // 60))
+        self._hold_message(
+            job, f"{_RENDER_TIMEOUT_ERROR}{minutes} phút", now
+        )
+
     def _hold(
         self, job: DispatcherJob, step: str, error: BaseException, now: float
     ) -> None:
         """Giữ trạng thái hiện tại, ghi lỗi và báo 🔴 một lần cho mỗi thông điệp."""
-        message = f"{step}: {_error_text(error)}"
+        self._hold_message(job, f"{step}: {_error_text(error)}", now)
+
+    def _hold_message(self, job: DispatcherJob, message: str, now: float) -> None:
         try:
             self._store.set_error(job.content_id, message, now)
         except Exception:
