@@ -829,6 +829,36 @@ class StateMachineTest(BaseDispatcherTest):
         self.tick(dispatcher, 180)
         self.assertEqual(self.render.start_calls, 1)
 
+    def test_script_digest_change_expires_the_old_request(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_request, "script-1")
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": job.script_hash,
+        }
+        dispatcher = self.dispatcher(
+            script_digest_of=lambda content_id: "sha256:" + "c" * 64
+        )
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(self.approvals.requests["script-1"]["state"], "expired")
+        self.assertIsNone(job.script_request)
+
     def test_render_failure_keeps_rendering_and_retries_next_tick(self):
         self.seed(RENDERING)
         self.render.state = "failed"

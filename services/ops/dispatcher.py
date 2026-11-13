@@ -1429,8 +1429,15 @@ class Dispatcher:
         """Kịch bản đổi sau ✅: về ``text_done`` với digest mới để duyệt lại.
 
         Không dựng bản chưa được duyệt và không giữ job kẹt ở ``rendering``; bước sau
-        gửi yêu cầu duyệt mới ghim digest mới.
+        gửi yêu cầu duyệt mới ghim digest mới. Yêu cầu cũ được đánh dấu hết hiệu lực
+        (no-op nếu đã có quyết định) để nút trên tin cũ không còn tác dụng.
         """
+        try:
+            self._approvals.expire(job.script_request)
+        except Exception as exc:
+            raise StepError(
+                "không hết hiệu lực được yêu cầu duyệt kịch bản cũ"
+            ) from exc
         if not self._store.update(
             job.content_id,
             expected_state=RENDERING,
