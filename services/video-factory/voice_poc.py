@@ -24,6 +24,7 @@ import inspect
 import json
 import os
 import platform
+import re
 import resource
 import shutil
 import sys
@@ -177,7 +178,7 @@ def host_info(out_dir: Path) -> dict[str, object]:
 
 
 class RecordedEngine:
-    """Đo file WAV do Giám đốc tự thu, theo thứ tự tên file trong thư mục."""
+    """Đo file WAV do Giám đốc tự thu, sắp tự nhiên (1, 2, 10), bỏ qua output POC."""
 
     name = "recorded"
 
@@ -192,13 +193,27 @@ class RecordedEngine:
                 f"không thấy thư mục thu âm {self.directory}; đặt file WAV vào đó "
                 "theo đúng thứ tự câu (01.wav, 02.wav, ...) hoặc bỏ engine recorded"
             )
-        files = sorted(path for path in self.directory.glob("*.wav") if path.is_file())
+        files: list[Path] = []
+        for path in self.directory.iterdir():
+            if not path.is_file() or path.suffix.lower() != ".wav":
+                continue
+            name = path.name.lower()
+            # Không đọc lại WAV do chính POC sinh ra trong lần chạy trước.
+            if name == "full.wav" or name.startswith("sentence-"):
+                continue
+            files.append(path)
+        files.sort(key=self._natural_key)
         if not files:
             raise EngineSkipped(
                 f"không có file WAV trong {self.directory}; đặt file theo đúng thứ tự "
                 "câu (01.wav, 02.wav, ...)"
             )
         return files
+
+    @staticmethod
+    def _natural_key(path: Path) -> tuple[tuple[int, object], ...]:
+        parts = re.split(r"(\d+)", path.name.lower())
+        return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts)
 
     def check_available(self) -> None:
         self._files = self._discover()

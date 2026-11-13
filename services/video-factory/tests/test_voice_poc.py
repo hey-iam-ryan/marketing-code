@@ -267,6 +267,34 @@ class VoicePocTest(unittest.TestCase):
         self.assertNotIn("threads", FakeVieneuNoThreads.calls[0])
         self.assertFalse(engine.threads_passed)
 
+    def test_recorded_natural_sort_uppercase_and_excludes_outputs(self) -> None:
+        recorded = pathlib.Path(self.tmp.name) / "recorded"
+        write_wav(recorded / "10.WAV", 0.1)
+        write_wav(recorded / "2.wav", 0.2)
+        write_wav(recorded / "1.wav", 0.3)
+        write_wav(recorded / "sentence-01.wav", 0.4)
+        write_wav(recorded / "full.wav", 0.5)
+        engine = voice_poc.RecordedEngine(recorded)
+        engine.prepare(3)
+        names = [engine.tts("x", "").path.name for _ in range(3)]
+        self.assertEqual(names, ["1.wav", "2.wav", "10.WAV"])
+
+    def test_recorded_engine_ignores_previous_outputs_in_same_dir(self) -> None:
+        recorded = self.out / "recorded"
+        write_wav(recorded / "01.wav", 0.5)
+        write_wav(recorded / "02.wav", 0.25)
+        voice_poc.compare_engines(
+            [("recorded", voice_poc.RecordedEngine(recorded))],
+            self.out,
+            sample_text="Một câu. Hai câu.",
+        )
+        self.assertTrue((recorded / "sentence-01.wav").is_file())
+        self.assertTrue((recorded / "sentence-02.wav").is_file())
+        engine = voice_poc.RecordedEngine(recorded)
+        engine.prepare(2)
+        names = [engine.tts("x", "").path.name for _ in range(2)]
+        self.assertEqual(names, ["01.wav", "02.wav"])
+
     def test_cli_fake_end_to_end(self) -> None:
         code = voice_poc.main(["--engines", "fake", "--out", str(self.out)])
         self.assertEqual(code, 0)
