@@ -95,43 +95,28 @@ sys.exit(0 if address in ipaddress.ip_network("100.64.0.0/10") else 1)
     echo "❌ Caddy chưa chạy hoặc dashboard chưa yêu cầu đăng nhập basic"; docker compose ps; exit 1
   fi
 
-  caddy_id="$(docker compose ps -q caddy)" || caddy_id=""
-  caddy_ports=""
-  if [ -z "$caddy_id" ]; then
-    map_status="unknown"
-  elif caddy_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$caddy_id" 2>/dev/null)"; then
-    map_status="$(python3 -c '
-import json
+  caddy_listeners="$(ss -ltnH 'sport = :9119' 2>/dev/null)" || caddy_listeners=""
+  map_status="$(python3 -c '
 import sys
 
-bind, raw = sys.argv[1], sys.argv[2]
-if not bind:
-    print("nobind")
-    sys.exit(0)
-if not raw:
-    print("unknown")
-    sys.exit(0)
-try:
-    ports = json.loads(raw)
-except Exception:
-    print("error")
-    sys.exit(0)
-bindings = ports.get("8080/tcp") or []
-if len(bindings) != 1 or not isinstance(bindings[0], dict):
-    print("bad")
-elif bindings[0].get("HostIp") != bind or str(bindings[0].get("HostPort")) != "9119":
-    print("bad")
-else:
+raw, expected = sys.argv[1], sys.argv[2] + ":9119"
+addrs = []
+for line in raw.splitlines():
+    parts = line.split()
+    if len(parts) >= 4:
+        addrs.append(parts[3])
+if not addrs:
+    print("missing")
+elif addrs == [expected]:
     print("ok")
-' "$dash_bind" "$caddy_ports")" || map_status="error"
-  else
-    map_status="unknown"
-  fi
+else:
+    print("bad:" + ",".join(addrs))
+' "$caddy_listeners" "$dash_bind")" || map_status="error"
   case "$map_status" in
     ok) ;;
-    nobind) echo "❌ Thiếu HERMES_DASHBOARD_BIND_IP"; exit 1 ;;
-    unknown|error) echo "❌ Không đọc được thông tin cổng của container Caddy"; exit 1 ;;
-    *) echo "❌ Caddy không publish đúng 9119 trên HERMES_DASHBOARD_BIND_IP"; exit 1 ;;
+    missing) echo "❌ Không thấy Caddy listen trên cổng 9119"; exit 1 ;;
+    bad:*) echo "❌ Caddy chỉ được listen 9119 trên $dash_bind: ${map_status#bad:}"; exit 1 ;;
+    *) echo "❌ Không đọc được danh sách listener cổng 9119"; exit 1 ;;
   esac
 
   hermes_id="$(docker compose ps -q hermes)" || hermes_id=""
@@ -170,5 +155,5 @@ print("bad" if bad else "ok")
     echo "❌ Không đọc được cổng của container Hermes để xác minh nó không publish 9119"; exit 1
   fi
 
-  echo "✅ Caddy chạy, chỉ publish 9119 trên IP Tailscale; dashboard yêu cầu đăng nhập basic"
+  echo "✅ Caddy chạy, chỉ listen 9119 trên IP Tailscale; dashboard yêu cầu đăng nhập basic"
 fi

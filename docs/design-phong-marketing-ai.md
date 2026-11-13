@@ -446,7 +446,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
 | `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3, Caddy khi bật profile `dashboard`). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
 | `infra/caddy/Caddyfile` | Cổng vào duy nhất của dashboard: allowlist 1–4 peer IPv4, fallback 403, không tin X-Forwarded-For của client |
-| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`file`) hoặc Hermes kéo được key từ Bitwarden (`bitwarden`); khi bật dashboard kiểm thêm Caddy, cổng publish và `/api/status` |
+| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`file`) hoặc Hermes kéo được key từ Bitwarden (`bitwarden`); khi bật dashboard kiểm thêm Caddy, listener 9119 và `/api/status` |
 
 ### 12.3 Skill đi qua pipeline
 Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Hermes đọc bản mới qua mount **chỉ đọc**. Đây chính là cơ chế "Hermes không tự sửa skill, mọi thay đổi qua PR" (D15), được thực thi bằng pipeline.
@@ -487,13 +487,15 @@ COMPOSE_PROFILES=
 **Kiến trúc**
 
 - Dashboard chạy trong container Hermes ở cổng 9119, chỉ nghe trong mạng Docker;
-  **không publish 9119 của Hermes ra host**.
+  **không publish 9119 của Hermes ra host**. Hermes ở bridge network nội bộ với địa chỉ
+  cố định `10.250.0.10`.
 - Service Caddy (profile `dashboard`, image ghim `v2.10.2`) là cổng vào duy nhất:
-  publish TCP **9119 trên đúng IPv4 Tailscale của server**, nghe 8080 bên trong và
-  chuyển tới `hermes:9119`. Caddy không mở admin API, không có Docker socket,
-  root filesystem chỉ đọc, `cap_drop: ALL` cộng `cap_add: NET_BIND_SERVICE`
+  chạy **host network**, chỉ bind TCP **9119 trên đúng IPv4 Tailscale của server** bằng
+  directive `bind`, rồi chuyển tới `10.250.0.10:9119`. Caddy không mở admin API, không có
+  Docker socket, root filesystem chỉ đọc, `cap_drop: ALL` cộng `cap_add: NET_BIND_SERVICE`
   (bắt buộc vì binary Caddy có file capability; đã kiểm bằng container thật),
-  `no-new-privileges`.
+  `no-new-privileges`. Host network là có chủ đích: nếu publish qua Docker bridge,
+  `docker-proxy` che IP peer thành IP gateway và allowlist `remote_ip` không bao giờ khớp.
 - Caddy chỉ cho 1–4 peer IPv4 trong `100.64.0.0/10` đi qua; peer khác nhận 403.
   `remote_ip` dùng địa chỉ kết nối thật, không đọc `X-Forwarded-For` do trình duyệt gửi.
   Caddy tự đặt lại header này từ peer thật.
@@ -533,7 +535,7 @@ COMPOSE_PROFILES=
 **Kiểm tra sau deploy**
 
 - Thiết bị trong allowlist: mở được trang đăng nhập, đăng nhập đúng thì xem Status và
-  Chat được; `scripts/verify-hermes.sh` báo Caddy chạy, chỉ publish 9119 trên IP bind,
+  Chat được; `scripts/verify-hermes.sh` báo Caddy chạy, chỉ listen 9119 trên IP bind,
   Hermes không publish 9119, `/api/status` trả `auth_required: true` với provider `basic`.
 - Thiết bị Tailscale ngoài allowlist: nhận **403** ở mọi đường dẫn.
 - Gửi thêm header `X-Forwarded-For: <IP trong allowlist>` từ thiết bị ngoài allowlist:
@@ -550,7 +552,9 @@ COMPOSE_PROFILES=
   Dashboard không thể sửa các file này, nhưng không hứa chặn mọi hành động admin khác.
 - Agent ở Telegram và CLI (kể cả tab Chat của dashboard) chỉ có allowlist toolset
   `skills`, `todo`, `mcp-github`; `agent.disabled_toolsets` tắt toàn cục `terminal`,
-  `file`, `code_execution`. Không có Docker socket, không host network.
+  `file`, `code_execution`. Không có Docker socket. Caddy dùng host network có chủ đích
+  để giữ IP peer thật, nhưng chỉ bind đúng IPv4 Tailscale ở cổng 9119; đây là proxy tin cậy,
+  không phải sandbox chống admin.
 - Không suy đoán địa chỉ IP thật trong repo/log. IP allowlist và credentials chỉ nằm trên server.
 
 **Đổi IP, tắt và rollback**

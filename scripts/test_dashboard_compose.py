@@ -82,18 +82,22 @@ class DashboardComposeTest(unittest.TestCase):
         self.assertIn("NET_BIND_SERVICE", caddy.get("cap_add") or [])
         self.assertTrue(caddy.get("read_only"))
         self.assertEqual(["no-new-privileges:true"], caddy.get("security_opt"))
-
-        ports = caddy.get("ports") or []
-        self.assertEqual(1, len(ports))
-        self.assertEqual("100.64.0.5", ports[0].get("host_ip"))
-        self.assertEqual("9119", str(ports[0].get("published")))
-        self.assertEqual(8080, ports[0].get("target"))
+        self.assertEqual("host", caddy.get("network_mode"))
+        self.assertFalse(caddy.get("ports"))
+        self.assertEqual(
+            "100.64.0.5",
+            caddy["environment"].get("HERMES_DASHBOARD_BIND_IP"),
+        )
 
         hermes_env = services["hermes"]["environment"]
         self.assertEqual("1", hermes_env.get("HERMES_DASHBOARD"))
         self.assertEqual(
             "http://100.64.0.5:9119",
             hermes_env.get("HERMES_DASHBOARD_PUBLIC_URL"),
+        )
+        self.assertEqual(
+            "10.250.0.10",
+            (services["hermes"].get("networks") or {}).get("dashboard", {}).get("ipv4_address"),
         )
 
     def test_dashboard_off_has_no_caddy(self):

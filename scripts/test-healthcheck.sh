@@ -81,6 +81,14 @@ exit "${STUB_CURL_RC:-0}"
 STUB
 chmod +x "$STUB_BIN/curl"
 
+# Stub ss: giả lập listener Caddy trên host. Mặc định rỗng để ca thiếu listener fail.
+cat >"$STUB_BIN/ss" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${STUB_SS_OUTPUT-}"
+exit "${STUB_SS_RC:-0}"
+STUB
+chmod +x "$STUB_BIN/ss"
+
 # Chặn sleep 5 của các vòng chờ để test không tốn 60 giây mỗi ca lỗi.
 cat >"$STUB_BIN/sleep" <<'STUB'
 #!/usr/bin/env bash
@@ -148,8 +156,8 @@ run_case() {
 
 RUNNING_BASE=$'hermes\nops'
 RUNNING_DASH=$'hermes\nops\ncaddy'
-CADDY_PORTS_OK='{"8080/tcp":[{"HostIp":"100.64.0.5","HostPort":"9119"}]}'
-CADDY_PORTS_WILDCARD='{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"9119"}]}'
+SS_OK='LISTEN 0 4096 100.64.0.5:9119 0.0.0.0:*'
+SS_WILDCARD='LISTEN 0 4096 *:9119 *:*'
 HERMES_PORTS_NONE='{"9119/tcp":null}'
 STATUS_OK='{"auth_required":true,"auth_providers":["basic"],"auth_flows":["cookie"]}'
 STATUS_NOAUTH='{"auth_required":false,"auth_providers":["basic"],"auth_flows":[]}'
@@ -184,8 +192,8 @@ sed -i \
   -e 's/^HERMES_DASHBOARD_ALLOWED_IP_1=/  HERMES_DASHBOARD_ALLOWED_IP_1=/' \
   "$CASE/infra/.env"
 run_case "dashboard bật với export/thụt lề: rc 0 và kiểm Caddy" 0 \
-  "✅ Caddy chạy, chỉ publish 9119 trên IP Tailscale" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "✅ Caddy chạy, chỉ listen 9119 trên IP Tailscale" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # P2-1: nếu export/thụt lề mà dashboard thật không an toàn, healthcheck phải fail.
@@ -199,8 +207,8 @@ sed -i \
   -e 's/^HERMES_DASHBOARD_ALLOWED_IP_1=/export HERMES_DASHBOARD_ALLOWED_IP_1=/' \
   "$CASE/infra/.env"
 run_case "dashboard export + Caddy wildcard: rc != 0" 1 \
-  "❌ Caddy không publish đúng 9119" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_WILDCARD" \
+  "❌ Caddy chỉ được listen 9119 trên" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_WILDCARD" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # P3-6: docker compose ps lỗi không được coi là môi trường chưa sẵn sàng rồi treo/đạt.
@@ -210,7 +218,7 @@ enable_dashboard "$CASE"
 run_case "docker compose ps lỗi: rc != 0" 1 \
   "❌ Hermes hoặc Ops chưa chạy" "$CASE" \
   "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_PS_RC=1" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # Dashboard bật + đủ cấu hình runtime: rc 0.
@@ -218,8 +226,8 @@ CASE="$TMP/case-dashboard-ok"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard bật đủ cấu hình: rc 0" 0 \
-  "✅ Caddy chạy, chỉ publish 9119 trên IP Tailscale" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "✅ Caddy chạy, chỉ listen 9119 trên IP Tailscale" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # Bật nhưng thiếu bind IP: fail trước khi kết luận đạt.
@@ -228,7 +236,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE" ""
 run_case "dashboard thiếu bind IP: rc != 0" 1 \
   "❌ HERMES_DASHBOARD_BIND_IP không phải IPv4 Tailscale" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # Bật nhưng dashboard không yêu cầu auth (thiếu credentials): fail.
@@ -237,7 +245,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard không yêu cầu auth: rc != 0" 1 \
   "❌ Caddy chưa chạy hoặc dashboard chưa yêu cầu đăng nhập basic" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_NOAUTH"
 
 # F3: docker inspect container hermes lỗi thì không được báo đạt.
@@ -246,7 +254,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "docker inspect Hermes lỗi: rc != 0" 1 \
   "❌ Không đọc được cổng của container Hermes" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_HERMES_INSPECT_RC=1" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
@@ -256,17 +264,17 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "compose ps -q hermes rỗng: rc != 0" 1 \
   "❌ Không đọc được cổng của container Hermes" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_ID=" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
-# Caddy publish sai địa chỉ: fail.
+# Caddy listen sai địa chỉ: fail.
 CASE="$TMP/case-caddy-wildcard"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-run_case "Caddy publish wildcard: rc != 0" 1 \
-  "❌ Caddy không publish đúng 9119" "$CASE" \
-  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_WILDCARD" \
+run_case "Caddy listen wildcard: rc != 0" 1 \
+  "❌ Caddy chỉ được listen 9119 trên" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_SS_OUTPUT=$SS_WILDCARD" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 # Ops không healthy: fail sớm.

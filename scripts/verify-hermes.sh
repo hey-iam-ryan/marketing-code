@@ -243,8 +243,8 @@ else
   fi
 fi
 
-# 10. Runtime dashboard chỉ khi bật: Caddy chạy, publish đúng IP, Hermes không publish
-# 9119, /api/status yêu cầu auth và có provider basic.
+# 10. Runtime dashboard chỉ khi bật: Caddy chạy, listen đúng IP Tailscale, Hermes không
+# publish 9119, /api/status yêu cầu auth và có provider basic.
 dash_enabled=0
 dash_bind=""
 if [ -f "$DASHBOARD_CONFIG" ] && [ -f "$SETTINGS" ]; then
@@ -261,45 +261,28 @@ if [ "$dash_enabled" = "1" ]; then
     bad "Caddy đang chạy" "không thấy service caddy trong docker compose ps"
   fi
 
-  caddy_id="$(compose ps -q caddy)" || caddy_id=""
-  caddy_id="$(printf '%s\n' "$caddy_id" | sed -n '1p')"
-  caddy_ports=""
-  if [ -n "$caddy_id" ]; then
-    caddy_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$caddy_id" 2>/dev/null)" || caddy_ports=""
-  fi
+  caddy_listeners="$(ss -ltnH 'sport = :9119' 2>/dev/null)" || caddy_listeners=""
   map_status="$(python3 -c '
-import json
 import sys
 
-bind, raw = sys.argv[1], sys.argv[2]
-if not bind:
-    print("nobind")
-    sys.exit(0)
-try:
-    ports = json.loads(raw) if raw else {}
-except Exception:
-    print("error")
-    sys.exit(0)
-bindings = ports.get("8080/tcp") or []
-if not bindings:
+raw, expected = sys.argv[1], sys.argv[2] + ":9119"
+addrs = []
+for line in raw.splitlines():
+    parts = line.split()
+    if len(parts) >= 4:
+        addrs.append(parts[3])
+if not addrs:
     print("missing")
-elif len(bindings) != 1:
-    print("multi")
-elif not isinstance(bindings[0], dict) or bindings[0].get("HostIp") != bind:
-    print("wrong")
-elif str(bindings[0].get("HostPort")) != "9119":
-    print("wrongport")
-else:
+elif addrs == [expected]:
     print("ok")
-' "$dash_bind" "$caddy_ports")" || map_status="error"
+else:
+    print("bad:" + ",".join(addrs))
+' "$caddy_listeners" "$dash_bind")" || map_status="error"
   case "$map_status" in
-    ok) ok "Caddy chỉ publish 9119 trên IP Tailscale" ;;
-    nobind) bad "Caddy chỉ publish 9119 trên IP Tailscale" "thiếu HERMES_DASHBOARD_BIND_IP" ;;
-    missing) bad "Caddy chỉ publish 9119 trên IP Tailscale" "không thấy mapping 8080/tcp" ;;
-    multi) bad "Caddy chỉ publish 9119 trên IP Tailscale" "phải có đúng một mapping" ;;
-    wrong) bad "Caddy chỉ publish 9119 trên IP Tailscale" "HostIp không khớp HERMES_DASHBOARD_BIND_IP" ;;
-    wrongport) bad "Caddy chỉ publish 9119 trên IP Tailscale" "HostPort phải là 9119" ;;
-    *) bad "Caddy chỉ publish 9119 trên IP Tailscale" "không đọc được thông tin cổng của container" ;;
+    ok) ok "Caddy chỉ listen 9119 trên IP Tailscale" ;;
+    missing) bad "Caddy chỉ listen 9119 trên IP Tailscale" "không thấy listener cổng 9119" ;;
+    bad:*) bad "Caddy chỉ listen 9119 trên IP Tailscale" "listen sai địa chỉ: ${map_status#bad:}" ;;
+    *) bad "Caddy chỉ listen 9119 trên IP Tailscale" "không đọc được danh sách listener" ;;
   esac
 
   hermes_id="$(compose ps -q hermes)" || hermes_id=""

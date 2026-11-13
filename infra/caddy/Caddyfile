@@ -1,26 +1,31 @@
 # Cổng vào duy nhất của dashboard Hermes. Mount chỉ đọc vào container Caddy
 # (xem infra/docker-compose.yml, profile "dashboard").
 #
+# - Caddy chạy host network và chỉ bind IPv4 Tailscale của server bằng `bind`
+#   (không bind wildcard). Nhờ vậy TCP peer là IP Tailscale thật; nếu publish
+#   qua Docker bridge, docker-proxy sẽ che IP nguồn thành IP gateway và allowlist
+#   remote_ip không bao giờ khớp.
 # - Chỉ peer IPv4 trong allowlist mới được qua; mọi peer khác nhận 403.
-# - remote_ip dùng địa chỉ kết nối thật của TCP peer. Caddy không khai báo
-#   trusted_proxies, nên X-Forwarded-For do trình duyệt gửi bị bỏ qua và Caddy
-#   tự đặt lại X-Forwarded-For từ peer thật.
+# - Không khai báo trusted_proxies: X-Forwarded-For do trình duyệt gửi bị bỏ qua.
 # - reverse_proxy tự nâng cấp WebSocket (/api/pty, /api/ws), không cần cấu hình thêm.
 # - Giữ nguyên Host của URL http://<IP Tailscale>:9119 để link/redirect của Hermes dùng
 #   đúng địa chỉ. Lưu ý: khi dashboard bind 0.0.0.0, Hermes chấp nhận MỌI Host header, nên
 #   Host/Origin KHÔNG phải lớp bảo vệ. Ranh giới thật là allowlist remote_ip dưới đây
 #   cộng basic auth của dashboard.
-# - Caddy nghe 8080 trong container; host chỉ publish 9119 trên IPv4 Tailscale.
+# - Hermes giữ trong bridge network ở địa chỉ nội bộ cố định; Caddy host network
+#   chuyển tiếp tới địa chỉ đó, nên dashboard của Hermes không publish ra host.
 {
 	admin off
 	auto_https off
 }
 
-:8080 {
+:9119 {
+	bind {$HERMES_DASHBOARD_BIND_IP}
+
 	@allowed remote_ip {$HERMES_DASHBOARD_ALLOWED_IP_1} {$HERMES_DASHBOARD_ALLOWED_IP_2} {$HERMES_DASHBOARD_ALLOWED_IP_3} {$HERMES_DASHBOARD_ALLOWED_IP_4}
 
 	handle @allowed {
-		reverse_proxy hermes:9119
+		reverse_proxy 10.250.0.10:9119
 	}
 
 	handle {

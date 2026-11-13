@@ -39,13 +39,8 @@ fi
 if [ "${1:-}" = "inspect" ]; then
   case "${3:-}" in
     *Ports*)
-      if [ "${4:-}" = "${STUB_CADDY_ID-caddy123}" ]; then
-        printf '%s\n' "${STUB_CADDY_PORTS_JSON:-}"
-        exit "${STUB_CADDY_INSPECT_RC:-0}"
-      else
-        printf '%s\n' "${STUB_HERMES_PORTS_JSON:-}"
-        exit "${STUB_HERMES_INSPECT_RC:-0}"
-      fi
+      printf '%s\n' "${STUB_HERMES_PORTS_JSON:-}"
+      exit "${STUB_HERMES_INSPECT_RC:-0}"
       ;;
     *)
       printf '%s\n' "${STUB_MOUNTS_JSON:-[]}"
@@ -56,6 +51,14 @@ fi
 exit 1
 STUB
 chmod +x "$STUB_BIN/docker"
+
+# Stub ss: giả lập listener Caddy trên host. Mặc định rỗng để ca thiếu listener fail.
+cat >"$STUB_BIN/ss" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${STUB_SS_OUTPUT-}"
+exit "${STUB_SS_RC:-0}"
+STUB
+chmod +x "$STUB_BIN/ss"
 
 # Dựng DEPLOY_DIR tạm. $1 = thư mục, $2 = file|bitwarden.
 make_fixture() {
@@ -170,8 +173,8 @@ MOUNTS_SOCK_RUN='[
 ]'
 
 RUNNING_DASH=$'hermes\ncaddy'
-CADDY_PORTS_OK='{"8080/tcp":[{"HostIp":"100.64.0.5","HostPort":"9119"}]}'
-CADDY_PORTS_WILDCARD='{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"9119"}]}'
+SS_OK='LISTEN 0 4096 100.64.0.5:9119 0.0.0.0:*'
+SS_WILDCARD='LISTEN 0 4096 *:9119 *:*'
 HERMES_PORTS_NONE='{"9119/tcp":null}'
 HERMES_PORTS_PUBLISHED='{"9119/tcp":[{"HostIp":"0.0.0.0","HostPort":"9119"}]}'
 STATUS_OK='{"auth_required":true,"auth_providers":["basic"],"auth_flows":["cookie"]}'
@@ -274,7 +277,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard bật đạt cấu hình và runtime" 0 "Kết quả: 19 đạt, 0 lỗi" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-video"
@@ -282,7 +285,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE" 100.64.0.5 "video,dashboard"
 run_case "dashboard dùng chung profile video" 0 "Kết quả: 19 đạt, 0 lỗi" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-no-profile"
@@ -291,7 +294,7 @@ enable_dashboard "$CASE"
 sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' "$CASE/shared/settings.env"
 run_case "dashboard bật thiếu profile bị bắt" 1 "❌ Dashboard: flag và profile nhất quán" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-bind"
@@ -299,7 +302,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE" 192.168.1.20
 run_case "dashboard bind ngoài tailnet bị bắt" 1 "❌ Dashboard: bind IPv4 thuộc tailnet" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-nokey"
@@ -308,22 +311,22 @@ enable_dashboard "$CASE"
 rm -f "$CASE/shared/secrets/dashboard.env"
 run_case "dashboard thiếu credentials bị bắt" 1 "❌ Dashboard: credentials đủ" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-caddy-down"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard thiếu Caddy bị bắt" 1 "❌ Caddy đang chạy" "$CASE" \
-  "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_SS_OUTPUT=$SS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-wildcard"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-run_case "Caddy publish wildcard bị bắt" 1 "❌ Caddy chỉ publish 9119" "$CASE" \
+run_case "Caddy listen wildcard bị bắt" 1 "❌ Caddy chỉ listen 9119" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_WILDCARD" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_WILDCARD" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-hermes-port"
@@ -331,7 +334,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "Hermes publish 9119 bị bắt" 1 "❌ Hermes không publish 9119" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_PUBLISHED" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_PUBLISHED" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-hermes-inspect-error"
@@ -339,7 +342,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "docker inspect Hermes lỗi không được báo đạt" 1 "❌ Hermes không publish 9119 ra host" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_HERMES_INSPECT_RC=1" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 
 CASE="$TMP/case-dashboard-noauth"
@@ -347,7 +350,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard không yêu cầu auth bị bắt" 1 "❌ Dashboard /api/status" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_NOAUTH"
 
 CASE="$TMP/case-dashboard-nobasic"
@@ -355,7 +358,7 @@ make_fixture "$CASE"
 enable_dashboard "$CASE"
 run_case "dashboard thiếu provider basic bị bắt" 1 "❌ Dashboard /api/status" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
-  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_NOBASIC"
 
 CASE="$TMP/case-not-running"
