@@ -73,11 +73,29 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
+      # Dispatcher (T033); mặc định tắt. Token GitHub dùng PLANNER_GITHUB_TOKEN trong ops.env.
+      DISPATCHER_ENABLED: ${DISPATCHER_ENABLED:-}
+      DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}
+      DISPATCHER_INTERVAL_SECONDS: ${DISPATCHER_INTERVAL_SECONDS:-90}
+      DISPATCHER_STATE_DB: ${DISPATCHER_STATE_DB:-/data/ops-dispatcher.db}
+      DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
+      # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
+      VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
+      DISPATCHER_RENDER_TIMEOUT_SECONDS: ${DISPATCHER_RENDER_TIMEOUT_SECONDS:-3600}
+      DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
     volumes:
       - ops-data:/data
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
       - content-data:${PACKAGES_ROOT:-/packages}
+      # Dispatcher đọc Bible và hai script tools của repo, cùng protocol.py của Video
+      # Factory. Đều nằm ngoài build context (services/ops) nên mount chỉ đọc.
+      - ../scripts/scene_script.py:/app/scripts/scene_script.py:ro
+      - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
+      - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
+      - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
     mem_limit: 512m
+    # Dispatcher.close() chờ bước đang chạy tối đa 60 giây trước khi đóng SQLite.
+    stop_grace_period: 70s
     security_opt:
       - no-new-privileges:true
     healthcheck:

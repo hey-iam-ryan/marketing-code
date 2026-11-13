@@ -816,6 +816,13 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 - Bấm ✅ nhiều lần vẫn chỉ một job cho mỗi cặp `(content_id, account)` nhờ khóa chống
   trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
   bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
+- Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
+  nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
+  `expired`, callback trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói)
+  hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên. `decide`
+  trả `None` cho mã ngắn không tồn tại.
+- Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
+  (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin); yêu cầu mới hơn được giữ.
 - Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
   update cũ**. Tiến trình chết giữa xử lý và ghi offset có thể xử lý lại một callback,
   nhưng `approve` idempotent nên không tạo job trùng.
@@ -852,8 +859,284 @@ lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột
 - Callback chỉ được xử lý khi vòng lặp chạy (mỗi 10 giây); Telegram giữ update tối đa
   24 giờ nếu Ops tắt lâu hơn.
 - Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
-- Loại `script` (T033) chưa có đường xếp hàng riêng; bấm ✅ cho loại khác `package`
-  hiện trả lời lỗi và không tạo job.
+- Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
+  để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve`.
+
+## Dispatcher và hai nút duyệt (`dispatcher.py`)
+
+T033 (plan `261110-2204` phase 04): đọc thẻ `tt:ready` trên repo nội dung, chạy máy trạng
+thái job, gửi **duyệt kịch bản** và **duyệt gói** qua đúng cơ chế nút của T021. AI không
+nằm trong đường đăng: Dispatcher **không** gọi `OpsQueue.approve` hay publisher. Chỉ khi
+Giám đốc bấm ✅ yêu cầu duyệt **gói** thì T021 mới xếp job đăng.
+
+```text
+new → text_done → script_review ──✅──> rendering → rendered → packaged
+  → package_review ──✅──> queued
+  ❌ ở script_review/package_review → rejected (lý do ghi lên thẻ)
+  kịch bản đổi sau ✅ hoặc yêu cầu duyệt mất/hết hiệu lực → text_done
+    (gửi yêu cầu duyệt mới)
+  gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
+  thẻ bị đóng → rejected ("Thẻ đã đóng")
+```
+
+Mỗi bước **idempotent**: kết quả/id của bước được ghi vào SQLite trước khi chuyển trạng
+thái. Yêu cầu duyệt được chốt bằng **mã ngắn lưu trên job** cùng hash/digest đã ghim lúc
+gửi; Dispatcher chỉ đọc quyết định của đúng yêu cầu đó, không tra "yêu cầu mới nhất theo
+`content_id`". Nhờ vậy khởi động lại ở bất kỳ trạng thái nào không lặp bước đã xong và
+không tạo bản ghi trùng; một ✅ từ vòng đời khác (DB trạng thái bị tạo lại, tin duyệt
+post tay cùng `content_id`) không thể tiến job.
+
+Lỗi một bước **không** đổi trạng thái: giữ bước hiện tại, ghi `last_error`, báo 🔴 bằng
+bình luận trên thẻ và thử lại lượt sau. Mỗi job/bước đếm số lần lỗi liên tiếp và lùi thời
+điểm thử lại theo cấp số nhân (nhịp hiện tại × 2, trần 1 giờ: 90 giây, 3 phút, 6 phút…).
+Chạm `DISPATCHER_MAX_STEP_ATTEMPTS` (mặc định 5) thì **dừng** bước đó, giữ nguyên trạng
+thái và ghi 🔴 "đã thử N lần; cần người xử lý". Bộ đếm được lưu trong SQLite nên sống qua
+khởi động lại và tự về 0 khi bước thành công. Để chạy tiếp, đánh dấu thẻ `tt:ready` lại
+(Dispatcher thấy thẻ Ready và mở lại đúng bước đang dừng); cách khác là xóa bộ đếm của job
+bằng `DispatcherStore.update(content_id, expected_state=..., step_attempts=0,
+step_key=None, next_attempt_at=None)`. Job lỗi không chặn job phía sau: mỗi nhịp vẫn chạy
+tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn được thử nếu job trước lỗi.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DISPATCHER_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
+| `DISPATCHER_GITHUB_REPO` | — | Repo nội dung `owner/repo` (`marketing-hq`); bắt buộc khi bật |
+| `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
+| `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
+| `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
+| `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`; compose mount chỉ đọc |
+| `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Thời gian tối đa chờ một video dựng xong; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
+| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
+
+Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
+duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
+(không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
+định tắt.
+
+### Image Ops và mount
+
+Image dựng từ context `services/ops` (compose `build: ../services/ops`) chứa:
+
+- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, các client nền tảng và
+  subset `planner/` cần cho thẻ GitHub.
+- Toàn bộ module `content/` mà bước chữ (`TextPipelineStep`) và bước đóng gói
+  (`PackagePipelineStep`) import lúc chạy; **không** chép `test_*.py`.
+- PyYAML ghim `6.0.3` và `ffmpeg` (có `ffprobe`) cho QA gói; image chạy bằng `USER ops`.
+
+Các tệp repo nằm ngoài build context được compose mount **chỉ đọc** vào `/app`:
+
+| Nguồn trong repo | Trong container | Dùng cho |
+|---|---|---|
+| `scripts/scene_script.py` | `/app/scripts/scene_script.py` | kiểm/parse kịch bản cảnh |
+| `scripts/brand_guard.py` | `/app/scripts/brand_guard.py` | Brand Guard ở bước chữ |
+| `templates/channel-bible.vn.md` | `/app/templates/channel-bible.vn.md` | Channel Bible ở bước chữ |
+| `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `render.request`, đọc kết quả dựng |
+
+`DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
+trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
+`content.brief`/PyYAML, hoặc không suy ra được repo root (`DISPATCHER_REPO_ROOT`),
+`build_dispatcher` ghi **một** cảnh báo nêu tên thành phần (không nêu giá trị/đường dẫn)
+rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
+
+### Thẻ nguồn
+
+Thẻ phải đang mở, có label `tt:ready`, và thân thẻ chứa **một khối mã** `yaml`/`yml`/
+`brief`/`json` theo `templates/brief.example.yaml` (tối thiểu `content_id`, `title`,
+`description`, `suggested_frame`). Dispatcher dùng lại `planner.github` để đọc thẻ, thay
+đúng một label `tt:*` (`tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`) và bình
+luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brief hợp lệ bị đánh
+`tt:bi-chan` kèm lý do, không tạo job.
+
+### Bảo đảm chính
+
+- **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
+  `script` **đã lưu trên job** được `TELEGRAM_OWNER_ID` duyệt và digest của nó khớp
+  `script_hash`; `package_review` chỉ chuyển `queued` khi yêu cầu `package` đã lưu trên
+  job được duyệt và hash của nó khớp `package_hash`. Người lạ, chat/topic/tin nhắn khác bị
+  T021 từ chối, Dispatcher chỉ thấy trạng thái `pending`. ✅ kịch bản chuyển manifest
+  `draft` → `script_approved` (để bước caption/QA T034 chạy được) và kiểm digest
+  `script.yaml` **trước khi chốt manifest**; digest cũng được kiểm lại khi Video Factory
+  báo dựng xong — lệch thì bỏ kết quả dựng và duyệt lại, không đóng gói bản chưa duyệt.
+- **Yêu cầu duyệt ghim hash**: `post_request` loại `script` bắt buộc có `pinned_hash`
+  (digest `script.yaml`); Dispatcher tái dùng một yêu cầu đã gửi chỉ khi yêu cầu đó còn
+  `pending` và ghim đúng hash/digest hiện tại, ngược lại gửi yêu cầu mới. Kịch bản đổi sau
+  ✅ → job về `text_done` với digest mới, bình luận lên thẻ và gửi yêu cầu duyệt mới; chưa
+  có ✅ trên digest mới thì không dựng.
+- **Yêu cầu dựng ghim digest**: `render.request` chứa `script_hash` của bản đã duyệt;
+  chỉ yêu cầu đang có **cùng digest** mới được tái dùng sau khi chết giữa chừng. Khi
+  digest đổi, Dispatcher bỏ `render.request`/`render.done`/`render.failed` cũ trước khi
+  ghi yêu cầu mới, nên video của bản v1 không thể được nhận cho bản v2. Các đường reset
+  kịch bản cũng gọi `RenderStep.reset` để dọn yêu cầu/kết quả cũ.
+- **Yêu cầu duyệt kịch bản mất/hết hiệu lực**: nếu mã ngắn đã lưu không còn trong DB
+  duyệt (DB bị tạo lại), yêu cầu đã `expired`, hoặc không có quyết định khớp digest của
+  job, Dispatcher `expire` yêu cầu cũ (no-op nếu đã có quyết định), đưa job về `text_done`
+  với digest hiện tại và gửi **đúng một** yêu cầu mới trong nhịp kế tiếp. Lỗi đọc tạm
+  thời không kích hoạt đường reset; yêu cầu đứng yên thì không gửi lặp. Digest được kiểm
+  cả khi **không** tiêm `script_digest_of` (đọc trực tiếp `script.yaml` trong kho gói).
+- **Không tự đăng**: Dispatcher không có đường gọi `OpsQueue.approve`/publisher. Job đăng
+  chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
+  Quyết định ✅/❌ chỉ đổi được yêu cầu còn `pending`: ✅ đua với `expire` không thể biến
+  `expired` thành `approved`; callback đọc lại kết quả, nếu yêu cầu không còn `pending`
+  thì trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói) hủy các job do
+  chính lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
+- **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
+  (`failed`) — dùng nguyên cơ chế T031/T021. Trước khi xếp hàng, Dispatcher kiểm lại hash
+  gói; lệch thì về `packaged`, gửi yêu cầu mới và không báo `tt:xong`. Trước khi gửi yêu
+  cầu duyệt gói, Dispatcher cũng tính lại hash và ghi hash hiện tại vào job trước, nên
+  yêu cầu ghim đúng hash job đang giữ (một tin duyệt, không phải hai).
+- **Kịch bản đổi sau khi dựng/đóng gói**: trước khi đóng gói, trước khi gửi yêu cầu duyệt
+  gói và trước khi ghi `queued`, Dispatcher so digest `script.yaml` hiện tại với
+  `script_hash` của job. Lệch thì `expire` các yêu cầu script/package còn chờ, bỏ kết quả
+  dựng cũ, đưa job về `text_done` và duyệt lại; không đóng gói/xếp hàng bản chưa duyệt.
+- **Không tính lại hash mỗi nhịp**: job lưu fingerprint rẻ (size + `mtime_ns` của manifest
+  và các file đã khai); hash gói chỉ được tính lại khi fingerprint đổi, tránh đọc lại
+  `video.mp4` mỗi 60–120 giây. Sau khi đóng gói, fingerprint được chụp **sau** khi bước
+  ghi manifest/file kết quả, rồi hash đọc lại từ đĩa và chụp fingerprint lần nữa; file đổi
+  trong lúc tính hash thì cặp (hash, fingerprint) không được ghim, nhịp sau tính lại. Ở
+  mọi đường khác, fingerprint luôn được chụp **trước** khi đọc hash để file đổi giữa hai
+  bước không bị ghép nhầm với hash cũ.
+- **Lỗi ghi lên thẻ được làm sạch**: bình luận 🔴 chỉ có mô tả bước, loại ngoại lệ và chi
+  tiết đã bỏ URL/đường dẫn tuyệt đối/chuỗi giống token, tối đa ~200 ký tự. Chi tiết đầy
+  đủ chỉ vào log DEBUG (cũng đã bỏ URL/token). Lỗi thẻ được ghi nhận **sau khi** cập nhật
+  thẻ thành công, nên lỗi GitHub tạm thời không che mất cảnh báo brief mãi mãi.
+- **Thẻ đóng**: `_card_for` trả thẻ đã đóng thì job chuyển `rejected` với lý do "Thẻ đã
+  đóng" trước khi duyệt/gọi model/đóng gói/xếp hàng. Mọi đường `rejected` đều `expire`
+  yêu cầu script/package còn chờ của job, nên nút ✅ cũ không thể xếp hàng đăng.
+- **Trạng thái thẻ thắng lỗi cũ**: job `queued` luôn hiện `tt:xong`, job `rejected` hiện lý
+  do thay vì 🔴 của bước trước; lỗi và bộ đếm được xóa sau khi duyệt/từ chối thành công
+  hoặc khi yêu cầu đang chờ vẫn hợp lệ.
+- **Gói đổi khi đang chờ duyệt**: nếu yêu cầu vẫn `pending` mà hash gói hiện tại (cùng hàm
+  `package.current_hash_of`) khác `package_hash` của job, danh sách `targets` hiện tại
+  khác danh sách đã ghim trong yêu cầu (hash không đổi khi chỉ đích đổi, nên ✅ sẽ bị T021
+  từ chối mãi), yêu cầu đã `expired`, hoặc yêu cầu đã lưu không có quyết định khớp hash
+  của job (gói đổi giữa bước đóng gói và bước gửi duyệt làm T021 ghim hash mới, hoặc mất
+  bản ghi duyệt), Dispatcher gọi `expire` yêu cầu cũ (không đổi nếu đã có quyết định), đưa
+  job về `packaged` với hash hiện tại, bình luận lên thẻ và gửi yêu cầu mới. ✅ trên yêu
+  cầu lệch hash/đích không đưa job sang `queued`. Nút cũ trả lời "hết hiệu lực" và tạo 0
+  job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi. Kênh duyệt cũ không báo được
+  `targets` đã ghim thì Dispatcher giữ hành vi chỉ-so-hash, không chặn job.
+- **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
+  không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
+  không gửi trùng tin duyệt; `card_status`/`card_comment` đã lưu nên không lặp bình luận
+  trên thẻ. Lúc khởi động, `ApprovalService` xóa các yêu cầu `pending` chưa có
+  `message_id` cũ hơn 5 phút (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin);
+  yêu cầu mới hơn được giữ nguyên.
+- **Lỗi**: giữ trạng thái, ghi `last_error` đã làm sạch, báo 🔴 một lần cho mỗi thông điệp
+  và thử lại theo backoff (xem phần đầu). Vòng 10 giây của Ops không bị giữ lâu vì bước
+  chạy trong thread nền.
+- **Dừng êm**: `Dispatcher.close()` đặt cờ dừng được kiểm giữa các bước, chờ bước đang
+  chạy xong (tối đa 60 giây) rồi mới đóng SQLite; nếu bước vẫn chạy thì **không** đóng
+  store và ghi cảnh báo để lần `close` sau đóng tiếp. Compose đặt
+  `stop_grace_period: 70s` cho service `ops` để Docker không kill trước khi close xong.
+- **Render lỗi cũng có backoff/giới hạn**: ghi yêu cầu dựng, đọc trạng thái và kết quả
+  dựng dùng chung một bộ đếm `render`; dựng lại sau lỗi **không** xóa bộ đếm, nên render
+  hỏng mãi cũng dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS` với 🔴 "cần người xử lý". Khi
+  render đang `pending`, lỗi dựng cũ được xóa nhưng bộ đếm được giữ (khóa cũ
+  `render:status`/`render:done` từ DB trước được dọn).
+- **Thời gian**: tối đa một bước nặng **thành công** mỗi nhịp 60–120 giây; duyệt và kiểm
+  tra dựng chạy trước bước nặng; job lỗi không chặn job phía sau.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test mới dùng toàn bản giả, **không mạng, không model, không key**:
+`test_dispatcher.py::StateMachineTest::test_restart_in_every_state_does_not_repeat_finished_steps`
+(khởi động lại ở mọi trạng thái), `ApprovalsIntegrationTest::test_two_owner_approvals_only_path_to_queued`
+(người lạ và chỉ ✅ kịch bản không tạo job), `StateMachineTest::test_reject_script_skips_render_and_comments_reason`,
+`StateMachineTest::test_reject_package_skips_publish_and_comments_reason`,
+`ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`, và
+`StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Phần ghim quyết định
+duyệt vào đúng yêu cầu: `ApprovalsIntegrationTest::test_script_request_pins_the_digest_and_reuses_only_a_pending_match`,
+`test_recreated_state_db_does_not_advance_on_another_lifecycles_approval`,
+`test_request_with_a_different_pinned_hash_does_not_advance`,
+`test_script_change_after_approval_posts_a_new_request`,
+`test_package_change_while_pending_expires_and_reposts`,
+`test_expired_package_request_posts_a_new_one`,
+`test_package_change_between_packaging_and_posting_is_recovered`,
+`test_approved_mismatched_package_request_does_not_queue_the_job` và
+`test_restart_in_every_state_posts_no_duplicate_requests`. Thêm test của T021 cho loại
+`script` ở `test_approvals.py::ScriptApprovalTest`.
+
+Test bổ sung cho vòng review (cùng file, bản giả):
+`StateMachineTest::test_failed_render_start_does_not_block_another_jobs_text_step`,
+`test_failed_text_step_backs_off_between_retries`, `test_failures_stop_at_the_attempt_limit`,
+`test_relabelling_the_card_ready_resumes_a_stopped_job`,
+`test_successful_step_resets_the_attempt_counter`, `test_backoff_survives_a_restart`,
+`test_card_error_hides_paths_urls_and_tokens`, `test_script_digest_change_expires_the_old_request`,
+`test_script_digest_mismatch_resets_before_approving_the_manifest`,
+`test_closed_card_rejects_the_job_without_more_steps`,
+`test_closed_card_before_package_review_creates_no_publish_job`,
+`GitHubCardAdapterTest::test_get_card_marks_a_closed_issue`,
+`test_queued_job_does_not_keep_a_stale_error_on_the_card`,
+`test_rejected_job_shows_its_reason_instead_of_a_stale_error`,
+`test_a_valid_package_request_clears_a_stale_error`,
+`test_render_done_with_a_changed_script_resets_to_text_done`,
+`test_card_problem_is_retried_after_a_failed_card_update`,
+`test_close_waits_for_the_running_step_then_closes_the_store`,
+`test_close_leaves_the_store_open_when_the_step_is_still_running`,
+`test_stop_flag_prevents_later_jobs_from_running`,
+`test_stop_set_during_a_failed_step_leaves_later_jobs_untouched`,
+`test_restart_does_not_duplicate_card_comments`, và
+`StoreTest::test_opening_an_old_database_adds_the_retry_fields`;
+`ApprovalsIntegrationTest::test_recreated_approvals_db_posts_one_new_script_request`,
+`test_expired_script_request_posts_a_new_one`, `test_unchanged_package_is_not_rehashed_every_tick`,
+`test_approved_package_with_a_changed_hash_is_not_queued`,
+`test_concurrent_service_and_dispatcher_ticks_keep_the_decision`;
+`ApprovalFlowTest::test_expire_racing_with_approve_creates_no_publish_job`;
+`ExpireTest::test_decide_after_expire_keeps_the_expired_state`,
+`test_decide_unknown_short_id_returns_none`;
+`ScriptApprovalTest::test_startup_deletes_old_unposted_requests_only`;
+`ApprovalStoreMigrationTest::test_two_processes_open_an_old_schema_database`;
+`SettingsTest::test_max_step_attempts_defaults_and_rejects_invalid_values`,
+`test_missing_repo_error_names_the_dispatcher_setting`.
+Vòng render/kịch bản sau dựng:
+`RenderStepTest::test_start_writes_a_new_request_when_the_script_digest_changes`,
+`test_reset_discards_the_request_and_old_result`;
+`StateMachineTest::test_script_reset_discards_the_old_render_result`,
+`test_new_script_digest_starts_a_new_render_request`,
+`test_render_failures_stop_after_the_attempt_limit`,
+`test_failed_render_start_backs_off_between_attempts`,
+`test_rendered_job_with_a_changed_script_is_not_packaged`,
+`test_packaged_job_with_a_changed_script_is_not_posted`,
+`test_package_approval_with_a_changed_script_is_not_queued`,
+`test_package_step_takes_the_fingerprint_before_running`,
+`test_post_package_takes_the_fingerprint_before_reading_the_hash`,
+`test_script_approval_checks_the_package_digest_without_a_callback`,
+`test_render_done_checks_the_package_digest_without_a_callback`,
+`test_package_step_checks_the_package_digest_without_a_callback`,
+`test_pending_render_clears_a_stale_failure_error`,
+`test_pending_render_clears_a_legacy_counter`;
+`ApprovalsIntegrationTest::test_old_package_button_cannot_queue_after_the_card_closes`.
+
+### Giới hạn còn lại
+
+- Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình** Ops; thiếu
+  key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
+- Bước dựng chỉ ghi `render.request`; `composition.html` do vai trò `motion` (T010) tạo
+  trước. Thiếu composition là lỗi bước, không tự dựng.
+- Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu `message_id`,
+  lần chạy sau có thể gửi thêm một tin duyệt; bản ghi mồ côi được xóa sau 5 phút nên nút
+  trên tin cũ trả lời "không còn hiệu lực". Đây là cửa sổ gửi trùng duy nhất còn lại.
+- Bình luận trạng thái có thể lặp nếu Ops chết đúng giữa lúc cập nhật thẻ và lúc ghi
+  `card_status`/`card_comment`; lặp lại vô hại.
+- Phát hiện thẻ đóng dựa trên `ContentCard.closed`: `GitHubCardSource.get_card` giữ lại
+  payload của lần đọc Issue để lấy `state` (planner hiện chưa đưa `state` vào
+  `GitHubIssue`), test dùng cả payload giả lẫn `ContentCard.closed`.
+- Fingerprint gói dựa trên `size` + `mtime_ns`; file bị sửa nội dung nhưng giữ nguyên cả
+  hai (hiếm, ví dụ khôi phục `mtime`) có thể khiến hash cũ được dùng lại. Ghi manifest qua
+  `package.write_manifest` luôn đổi `mtime` của manifest.
+- Gói đổi khi đang chờ duyệt: Dispatcher hủy yêu cầu cũ, ghi hash mới và gửi yêu cầu
+  duyệt mới trong nhịp kế tiếp; nút cũ trả lời "hết hiệu lực" và không tạo job đăng.
+- Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
+- Chưa nối `content.motion`, chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ
+  tóm tắt manifest như T021).
 
 ## Analyst và vòng tự học (`analyst/`)
 
@@ -1118,7 +1401,7 @@ Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:
 | `PLANNER_TIMEZONE` | `REPORT_TIMEZONE` rồi `Asia/Saigon` | Múi giờ tính tuần ISO |
 | `PLANNER_SLOT_BUDGET_USD` | `0` | Ngân sách ước tính mỗi slot (USD) |
 | `PLANNER_REPO` | trống | Repo nội dung `owner/repo`; bắt buộc khi `--apply` |
-| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; chỉ dùng khi `--apply` |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; dùng khi `--apply` và cho Dispatcher T033 đọc/ghi thẻ |
 | `PLANNER_RSS_FEEDS` | `STORY_RSS_FEEDS` rồi danh sách mẫu của `content` | Feed RSS cho `--fetch` |
 | `PLANNER_ALLOWED_DOMAINS` | `wikipedia.org`, `wikimedia.org`, `bbc.co.uk`, `bbc.com`, `theguardian.com`, `npr.org` | Tên miền được phép trong nguồn/nội dung trend; thêm feed riêng vào đây |
 | `PLANNER_CANDIDATES` | trống | Tệp JSON ứng viên cho dry-run offline |

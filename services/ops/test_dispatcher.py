@@ -1,0 +1,3122 @@
+"""Kiểm thử Dispatcher T033 với bản giả: không mạng, không model, không key.
+
+Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
+"""
+import hashlib
+import json
+import logging
+import os
+import pathlib
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import package  # noqa: E402
+from approvals import (  # noqa: E402
+    ACTION_APPROVE,
+    ACTION_REJECT,
+    KIND_SCRIPT,
+    ApprovalService,
+    ApprovalSettings,
+    ApprovalStore,
+    callback_data,
+)
+from dispatcher import (  # noqa: E402
+    NEW,
+    PACKAGE_REVIEW,
+    PACKAGED,
+    QUEUED,
+    REJECTED,
+    RENDERED,
+    RENDERING,
+    SCRIPT_REVIEW,
+    STATES,
+    TEXT_DONE,
+    ContentCard,
+    Dispatcher,
+    DispatcherSettings,
+    DispatcherStore,
+    GitHubCardSource,
+    GitHubCardUpdater,
+    PackageResult,
+    RenderStatus,
+    StepError,
+    TelegramApprovalChannel,
+    TextResult,
+    ThreadExecutor,
+    VideoFactoryRenderStep,
+    dispatcher_settings_from_env,
+    parse_card_brief,
+)
+from ops_queue import OpsQueue, State  # noqa: E402
+
+CONTENT_ID = "vn-0001"
+SCRIPT_DIGEST = "sha256:" + "a" * 64
+OTHER_CONTENT_ID = "vn-0002"
+CHAT_ID = "-1001234567890"
+THREAD_ID = 42
+OWNER = 111
+STRANGER = 424242
+TOKEN = "123456:fake-token-for-test"
+NOW = 1_800_000_000.0
+INTERVAL = 60
+
+
+def brief_yaml(content_id=CONTENT_ID):
+    return f"""content_id: {content_id}
+title: "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối"
+description: >-
+  Một chuyện ai cũng biết nhưng giải thưởng lớn nhất lại dành cho công trình ít được
+  nhắc tới.
+suggested_frame: su-that-dang-sau
+targets: [telegram-main]
+claims:
+  - text: "Albert Einstein sinh năm 1879."
+    sources:
+      - "https://en.wikipedia.org/wiki/Albert_Einstein"
+      - "https://www.britannica.com/biography/Albert-Einstein"
+"""
+
+
+def card(number=7, content_id=CONTENT_ID):
+    body = "## Đầu vào\n\n```yaml\n" + brief_yaml(content_id) + "\n```\n"
+    return ContentCard(
+        number=number,
+        title="Viết kịch bản VN",
+        body=body,
+        labels=("tt:ready", "nv:copywriter-vn", "kenh:vn"),
+    )
+
+
+class FakeCardSource:
+    def __init__(self, cards=None):
+        self.cards = list(cards or [card()])
+        self.ready_calls = 0
+        self.get_calls = []
+
+    def ready_cards(self):
+        self.ready_calls += 1
+        return list(self.cards)
+
+    def get_card(self, number):
+        self.get_calls.append(number)
+        for item in self.cards:
+            if item.number == number:
+                return item
+        return None
+
+
+class FakeCardUpdater:
+    def __init__(self):
+        self.updates = []
+
+    def update(self, card, *, status, comment=None):
+        self.updates.append(
+            {"number": card.number, "status": status, "comment": comment}
+        )
+
+    def statuses(self):
+        return [item["status"] for item in self.updates]
+
+    def comments(self):
+        return [item["comment"] for item in self.updates if item["comment"]]
+
+
+class FakeTextStep:
+    def __init__(self, *, fail_times=0, script_hash=None):
+        self.calls = 0
+        self.fail_times = fail_times
+        self.script_hash = script_hash or "sha256:" + "a" * 64
+        self.briefs = []
+
+    def run(self, card, brief, now):
+        self.calls += 1
+        self.briefs.append(brief)
+        if self.fail_times:
+            self.fail_times -= 1
+            raise RuntimeError("model tạm lỗi")
+        return TextResult(
+            script_hash=self.script_hash,
+            summary="Duyệt kịch bản vn-0001\n\nBrand Guard: 4/5 (ngưỡng 4) — đạt",
+        )
+
+
+class FakeRenderStep:
+    def __init__(self):
+        self.approve_calls = 0
+        self.start_calls = 0
+        self.status_calls = 0
+        self.resets = 0
+        self.start_hashes = []
+        self.state = "pending"
+        self.start_error = None
+
+    def approve_script(self, content_id):
+        self.approve_calls += 1
+
+    def start(self, content_id, script_hash, now):
+        self.start_calls += 1
+        self.start_hashes.append(script_hash)
+        if self.start_error is not None:
+            raise self.start_error
+        return f"token-{self.start_calls}"
+
+    def reset(self, content_id):
+        self.resets += 1
+
+    def status(self, content_id, token):
+        self.status_calls += 1
+        return RenderStatus(self.state)
+
+
+class FakePackageStep:
+    def __init__(self, package_hash=None):
+        self.calls = 0
+        self.package_hash = package_hash or "sha256:" + "b" * 64
+        self.fail_times = 0
+
+    def run(self, content_id, now):
+        self.calls += 1
+        if self.fail_times:
+            self.fail_times -= 1
+            raise StepError("QA trượt")
+        return PackageResult(package_hash=self.package_hash)
+
+
+class RewritingPackageStep(FakePackageStep):
+    """Mô phỏng ``PackagePipelineStep`` thật: thêm file kết quả và viết lại manifest."""
+
+    def __init__(self, root, *, content_id=CONTENT_ID):
+        super().__init__()
+        self.root = pathlib.Path(root)
+        self.content_id = content_id
+
+    def run(self, content_id, now):
+        self.calls += 1
+        if self.fail_times:
+            self.fail_times -= 1
+            raise StepError("QA trượt")
+        manifest = package.read_manifest(self.root, self.content_id)
+        files = dict(manifest["files"])
+        video = b"video-gia-" * 64
+        (self.root / self.content_id / "video.mp4").write_bytes(video)
+        files["video.mp4"] = "sha256:" + hashlib.sha256(video).hexdigest()
+        manifest["files"] = files
+        manifest["state"] = "packaged"
+        package.write_manifest(self.root, self.content_id, manifest)
+        # Như bước thật: đọc ``package_hash`` từ manifest vừa ghi, không tính lại file.
+        self.package_hash = package.read_manifest(
+            self.root, self.content_id
+        )["package_hash"]
+        return PackageResult(package_hash=self.package_hash)
+
+
+class FakeApprovals:
+    """Bản giả tối thiểu; quyết định đọc theo mã ngắn + hash như bản thật."""
+
+    def __init__(self):
+        self.requests = {}
+        self._counts = {"script": 0, "package": 0}
+        self.script_posts = 0
+        self.package_posts = 0
+        self.publish_jobs = 0
+
+    @staticmethod
+    def _default_hash(kind):
+        return "sha256:" + ("a" if kind == "script" else "b") * 64
+
+    def _new_short_id(self, kind):
+        self._counts[kind] += 1
+        return f"{kind}-{self._counts[kind]}"
+
+    def _post(self, kind, content_id, pinned_hash):
+        for short_id, request in self.requests.items():
+            if (
+                request["kind"] == kind
+                and request["content_id"] == content_id
+                and request["state"] == "pending"
+                and request["hash"] == pinned_hash
+            ):
+                return short_id
+        short_id = self._new_short_id(kind)
+        self.requests[short_id] = {
+            "kind": kind,
+            "content_id": content_id,
+            "state": "pending",
+            "hash": pinned_hash,
+        }
+        if kind == "script":
+            self.script_posts += 1
+        else:
+            self.package_posts += 1
+        return short_id
+
+    def post_script(self, content_id, summary, script_hash, now):
+        del summary, now
+        return self._post("script", content_id, script_hash)
+
+    def post_package(self, content_id, package_hash, now):
+        del now
+        return self._post("package", content_id, package_hash)
+
+    def _status(self, kind, short_id, expected_hash):
+        request = self.requests.get(short_id)
+        if request is None or request["kind"] != kind:
+            return None
+        if request["hash"] != expected_hash:
+            return None
+        return request["state"]
+
+    def script_status(self, short_id, expected_hash):
+        return self._status("script", short_id, expected_hash)
+
+    def package_status(self, short_id, expected_hash):
+        return self._status("package", short_id, expected_hash)
+
+    def expire(self, short_id):
+        request = self.requests.get(short_id)
+        if request is not None and request["state"] == "pending":
+            request["state"] = "expired"
+
+    def latest(self, kind, content_id):
+        matches = [
+            request
+            for request in self.requests.values()
+            if request["kind"] == kind and request["content_id"] == content_id
+        ]
+        return matches[-1] if matches else None
+
+    def decide(self, kind, content_id, state, *, short_id=None, pinned_hash=None):
+        if short_id is None:
+            matches = [
+                sid
+                for sid, request in self.requests.items()
+                if request["kind"] == kind and request["content_id"] == content_id
+            ]
+            short_id = matches[-1] if matches else None
+        if short_id is None:
+            short_id = self._new_short_id(kind)
+            self.requests[short_id] = {
+                "kind": kind,
+                "content_id": content_id,
+                "state": "pending",
+                "hash": pinned_hash or self._default_hash(kind),
+            }
+        self.requests[short_id]["state"] = state
+        if kind == "package" and state == "approved":
+            self.publish_jobs += 1
+
+
+def callback_update(update_id, data, *, from_id=OWNER, chat_id=CHAT_ID, message_id=1,
+                    thread_id=THREAD_ID):
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": f"callback-{update_id}",
+            "from": {"id": from_id},
+            "data": data,
+            "message": {
+                "message_id": int(message_id),
+                "chat": {"id": int(chat_id)},
+                "message_thread_id": thread_id,
+            },
+        },
+    }
+
+
+class FakeTelegram:
+    def __init__(self, updates=None):
+        self.updates = list(updates or [])
+        self.calls = []
+        self.answers = []
+        self._message_id = 100
+
+    def __call__(self, url, data, timeout):
+        method = url.rsplit("/", 1)[-1]
+        body = json.loads(data.decode("utf-8"))
+        self.calls.append({"method": method, "body": body})
+        if method == "getUpdates":
+            offset = body.get("offset", 0)
+            result = [u for u in self.updates if u["update_id"] >= offset]
+            limit = body.get("limit")
+            if isinstance(limit, int) and limit > 0:
+                result = result[:limit]
+            return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
+        if method == "sendMessage":
+            self._message_id += 1
+            return 200, json.dumps(
+                {"ok": True, "result": {"message_id": self._message_id}}
+            ).encode("utf-8")
+        if method == "answerCallbackQuery":
+            self.answers.append(body)
+            return 200, json.dumps({"ok": True, "result": True}).encode("utf-8")
+        return 200, json.dumps({"ok": True, "result": {}}).encode("utf-8")
+
+
+def write_package(
+    root, *, content_id=CONTENT_ID, text="xin chào", targets=None, state="packaged"
+):
+    directory = pathlib.Path(root) / content_id
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "caption.txt").write_text(text, encoding="utf-8")
+    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    package.write_manifest(
+        root,
+        content_id,
+        {
+            "version": 1,
+            "content_id": content_id,
+            "channel": content_id.partition("-")[0],
+            "format": "short",
+            "state": state,
+            "files": {"caption.txt": digest},
+            "ai_disclosure": {"synthetic_voice": False, "synthetic_images": False},
+            "brand_guard": {"score": 4, "passed": True},
+            "targets": list(targets or ("telegram-main",)),
+            "package_hash": "",
+        },
+    )
+    return directory
+
+
+class BaseDispatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.packages = self.root / "packages"
+        self.packages.mkdir()
+        self.db = str(self.root / "dispatcher.db")
+        self.store = DispatcherStore(self.db)
+        self.addCleanup(self.store.close)
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+        )
+        self.cards = FakeCardSource()
+        self.updater = FakeCardUpdater()
+        self.text = FakeTextStep()
+        self.render = FakeRenderStep()
+        self.package_step = FakePackageStep()
+        self.approvals = FakeApprovals()
+        self.clock = NOW
+
+    def dispatcher(self, **overrides):
+        options = {
+            "cards": self.cards,
+            "updater": self.updater,
+            "text": self.text,
+            "render": self.render,
+            "package_step": self.package_step,
+            "approvals": self.approvals,
+        }
+        options.update(overrides)
+        return Dispatcher(self.settings, self.store, **options)
+
+    def tick(self, dispatcher, offset=0):
+        self.clock = NOW + offset
+        return dispatcher.tick(self.clock)
+
+    def write_script(self, text="version: 1\n"):
+        path = self.packages / CONTENT_ID / "script.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+
+    def seed(self, state, *, content_id=CONTENT_ID, card_number=7, store=None):
+        """Đưa một job từ ``new`` tới đúng trạng thái bằng chuyển hợp lệ.
+
+        Mọi lần chuyển phải trả ``True``; nếu không, test phải hỏng ngay thay vì lặng lẽ
+        kiểm tra một trạng thái khác.
+        """
+        target_store = self.store if store is None else store
+        target_store.create(content_id=content_id, card_number=card_number, now=NOW)
+        if state == NEW:
+            return
+        if state == REJECTED:
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=NEW,
+                    new_state=REJECTED,
+                    now=NOW,
+                    reason="Giám đốc đã từ chối kịch bản trên Telegram.",
+                )
+            )
+            return
+        path = [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED, PACKAGED,
+                PACKAGE_REVIEW, QUEUED]
+        current = NEW
+        for target in path[1:]:
+            if current == state:
+                break
+            fields = {}
+            if target == TEXT_DONE:
+                fields["script_hash"] = "sha256:" + "a" * 64
+            elif target == SCRIPT_REVIEW:
+                fields["script_request"] = "script-1"
+            elif target == RENDERING:
+                fields["render_token"] = "token-1"
+                fields["render_requested_at"] = NOW
+            elif target == PACKAGED:
+                fields["package_hash"] = "sha256:" + "b" * 64
+            elif target == PACKAGE_REVIEW:
+                fields["package_request"] = "package-1"
+            self.assertTrue(
+                target_store.update(
+                    content_id,
+                    expected_state=current,
+                    new_state=target,
+                    now=NOW,
+                    **fields,
+                )
+            )
+            current = target
+        self.assertEqual(target_store.get(content_id).state, state)
+
+
+class SettingsTest(unittest.TestCase):
+    def test_disabled_by_default(self):
+        self.assertIsNone(dispatcher_settings_from_env({}))
+        self.assertIsNone(dispatcher_settings_from_env({"DISPATCHER_ENABLED": "0"}))
+
+    def test_enabled_reads_repo_and_clamps_interval(self):
+        settings = dispatcher_settings_from_env(
+            {
+                "DISPATCHER_ENABLED": "1",
+                "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+                "DISPATCHER_INTERVAL_SECONDS": "30",
+                "DISPATCHER_STATE_DB": "/tmp/dispatcher.db",
+                "PACKAGES_ROOT": "/tmp/packages",
+            }
+        )
+        self.assertEqual(settings.repo, "acme/marketing-hq")
+        self.assertEqual(settings.interval_seconds, 60)
+        self.assertEqual(settings.state_db, "/tmp/dispatcher.db")
+        self.assertEqual(settings.packages_root, "/tmp/packages")
+
+        slow = dispatcher_settings_from_env(
+            {
+                "DISPATCHER_ENABLED": "true",
+                "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+                "DISPATCHER_INTERVAL_SECONDS": "600",
+            }
+        )
+        self.assertEqual(slow.interval_seconds, 120)
+
+    def test_invalid_config_fails_closed(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        for missing in ("DISPATCHER_GITHUB_REPO",):
+            env = dict(base)
+            env.pop(missing)
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                dispatcher_settings_from_env(env)
+        with self.assertRaises(ValueError):
+            dispatcher_settings_from_env(
+                dict(base, DISPATCHER_INTERVAL_SECONDS="không-phải-số")
+            )
+
+    def test_max_step_attempts_defaults_and_rejects_invalid_values(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        self.assertEqual(dispatcher_settings_from_env(base).max_step_attempts, 5)
+        tuned = dispatcher_settings_from_env(
+            dict(base, DISPATCHER_MAX_STEP_ATTEMPTS="2")
+        )
+        self.assertEqual(tuned.max_step_attempts, 2)
+        for value in ("không-phải-số", "0", "-1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dispatcher_settings_from_env(
+                    dict(base, DISPATCHER_MAX_STEP_ATTEMPTS=value)
+                )
+
+    def test_render_timeout_defaults_and_rejects_invalid_values(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        self.assertEqual(
+            dispatcher_settings_from_env(base).render_timeout_seconds, 3600
+        )
+        tuned = dispatcher_settings_from_env(
+            dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="900")
+        )
+        self.assertEqual(tuned.render_timeout_seconds, 900)
+        with self.assertRaises(ValueError):
+            dispatcher_settings_from_env(
+                dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS="không-phải-số")
+            )
+        for value, expected in (("299", 300), ("86401", 86400), ("-5", 300)):
+            with self.subTest(value=value), self.assertLogs(
+                "dispatcher", level="WARNING"
+            ) as logs:
+                settings = dispatcher_settings_from_env(
+                    dict(base, DISPATCHER_RENDER_TIMEOUT_SECONDS=value)
+                )
+            self.assertEqual(settings.render_timeout_seconds, expected)
+            self.assertIn("DISPATCHER_RENDER_TIMEOUT_SECONDS", " ".join(logs.output))
+
+    def test_missing_repo_error_names_the_dispatcher_setting(self):
+        with self.assertRaises(ValueError) as caught:
+            dispatcher_settings_from_env(
+                {"DISPATCHER_ENABLED": "1", "DISPATCHER_GITHUB_REPO": ""}
+            )
+        message = str(caught.exception)
+        self.assertIn("DISPATCHER_GITHUB_REPO", message)
+        self.assertNotIn("PLANNER_REPO", message)
+
+
+class StateMachineTest(BaseDispatcherTest):
+    def test_full_flow_requires_both_owner_approvals(self):
+        write_package(self.packages)
+        self.package_step.package_hash = package.current_hash_of(
+            CONTENT_ID, str(self.packages)
+        )
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(self.text.calls, 1)
+
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.approvals.script_posts, 1)
+
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.approve_calls, 1)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.approvals.package_posts, 0)
+        self.assertEqual(self.approvals.publish_jobs, 0)
+
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
+        self.assertEqual(self.package_step.calls, 1)
+        self.assertEqual(self.approvals.package_posts, 0)
+
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+        self.assertEqual(self.approvals.package_posts, 1)
+        self.assertEqual(self.approvals.publish_jobs, 0)
+
+        self.approvals.decide("package", CONTENT_ID, "approved")
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.package_step.calls, 1)
+        # Chỉ ✅ gói mới "tạo job" (bản giả mô phỏng đường T021), không phải Dispatcher.
+        self.assertEqual(self.approvals.publish_jobs, 1)
+        self.assertIn("tt:cho-duyet", self.updater.statuses())
+        self.assertIn("tt:xong", self.updater.statuses())
+
+    def test_restart_in_every_state_does_not_repeat_finished_steps(self):
+        expected = {
+            NEW: (1, 0, 0, 0, 0, 0),
+            TEXT_DONE: (0, 1, 0, 0, 0, 0),
+            SCRIPT_REVIEW: (0, 0, 0, 0, 0, 0),
+            RENDERING: (0, 0, 0, 1, 0, 0),
+            RENDERED: (0, 0, 0, 0, 1, 0),
+            PACKAGED: (0, 0, 0, 0, 0, 1),
+            PACKAGE_REVIEW: (0, 0, 0, 0, 0, 0),
+            QUEUED: (0, 0, 0, 0, 0, 0),
+            REJECTED: (0, 0, 0, 0, 0, 0),
+        }
+        for state in STATES:
+            with self.subTest(state=state):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = pathlib.Path(tmp.name)
+                db = str(root / "dispatcher.db")
+                first = DispatcherStore(db)
+                self.addCleanup(first.close)
+                self.seed(state, store=first)
+
+                text = FakeTextStep()
+                render = FakeRenderStep()
+                package_step = FakePackageStep()
+                approvals = FakeApprovals()
+                updater = FakeCardUpdater()
+                settings = DispatcherSettings(
+                    repo="acme/marketing-hq",
+                    interval_seconds=INTERVAL,
+                    state_db=db,
+                    packages_root=str(root / "packages"),
+                )
+                # Mô phỏng khởi động lại: store và Dispatcher mới trên cùng DB.
+                restarted = DispatcherStore(db)
+                self.addCleanup(restarted.close)
+                dispatcher = Dispatcher(
+                    settings,
+                    restarted,
+                    cards=FakeCardSource(),
+                    updater=updater,
+                    text=text,
+                    render=render,
+                    package_step=package_step,
+                    approvals=approvals,
+                )
+                dispatcher.tick(NOW)
+
+                counts = (
+                    text.calls,
+                    approvals.script_posts,
+                    render.start_calls,
+                    render.status_calls,
+                    package_step.calls,
+                    approvals.package_posts,
+                )
+                self.assertEqual(counts, expected[state])
+                self.assertEqual(len(restarted.list_jobs()), 1)
+                if state == RENDERING:
+                    # Dựng còn chờ là bình thường: không báo 🔴 sau khi khởi động lại.
+                    self.assertIsNone(restarted.get(CONTENT_ID).last_error)
+
+    def test_reject_script_skips_render_and_comments_reason(self):
+        self.seed(SCRIPT_REVIEW)
+        self.approvals.decide("script", CONTENT_ID, "rejected")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertIn("từ chối kịch bản", job.reason)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertEqual(self.render.status_calls, 0)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertIn("tt:bi-chan", self.updater.statuses())
+        self.assertTrue(
+            any("từ chối kịch bản" in comment for comment in self.updater.comments())
+        )
+
+    def test_reject_package_skips_publish_and_comments_reason(self):
+        self.seed(PACKAGE_REVIEW)
+        self.approvals.decide("package", CONTENT_ID, "rejected")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertIn("từ chối gói", job.reason)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(self.approvals.publish_jobs, 0)
+        self.assertIn("tt:bi-chan", self.updater.statuses())
+        self.assertTrue(
+            any("từ chối gói" in comment for comment in self.updater.comments())
+        )
+
+    def test_step_error_keeps_state_and_retries_next_tick(self):
+        self.text.fail_times = 1
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, NEW)
+        self.assertIn("bước chữ", job.last_error)
+        self.assertIn("🔴", " ".join(self.updater.comments()))
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(len(self.store.list_jobs()), 1)
+
+    def test_failed_text_step_backs_off_between_retries(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.next_attempt_at, NOW + 60)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.next_attempt_at, NOW + 60 + 120)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.text.calls, 2)
+
+        self.tick(dispatcher, 180)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 3)
+        self.assertEqual(job.step_attempts, 3)
+        self.assertEqual(job.next_attempt_at, NOW + 180 + 240)
+
+    def test_failures_stop_at_the_attempt_limit(self):
+        self.text.fail_times = 100
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIn("đã thử 2 lần; cần người xử lý", job.last_error)
+
+        # Thẻ đã bị đánh 🔴 nên không còn trong danh sách Ready của GitHub thật;
+        # bản giả không tự đổi label, nên bỏ thẻ khỏi nguồn để mô phỏng.
+        self.cards.cards = []
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+
+    def test_relabelling_the_card_ready_resumes_a_stopped_job(self):
+        self.text.fail_times = 100
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.text.calls, 2)
+
+        self.text.fail_times = 0
+        self.tick(dispatcher, 180)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 3)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.last_error)
+
+    def test_successful_step_resets_the_attempt_counter(self):
+        self.text.fail_times = 1
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 1)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+
+    def test_backoff_survives_a_restart(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 2)
+
+        dispatcher.close()
+        restarted_store = DispatcherStore(self.db)
+        self.addCleanup(restarted_store.close)
+        restarted = Dispatcher(
+            self.settings,
+            restarted_store,
+            cards=self.cards,
+            updater=self.updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+        )
+        self.tick(restarted, 120)
+        self.assertEqual(self.text.calls, 2)
+
+        self.tick(restarted, 180)
+        self.assertEqual(self.text.calls, 3)
+
+    def test_script_change_after_approval_posts_a_new_request(self):
+        self.seed(SCRIPT_REVIEW)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        digest = {"value": "sha256:" + "c" * 64}
+        dispatcher = self.dispatcher(
+            script_digest_of=lambda content_id: digest["value"]
+        )
+
+        self.tick(dispatcher)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, digest["value"])
+        self.assertIsNotNone(job.script_request)
+        self.assertEqual(self.approvals.script_posts, 1)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertIsNone(job.last_error)
+        self.assertTrue(
+            any(
+                "không còn hiệu lực" in comment
+                for comment in self.updater.comments()
+            )
+        )
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(self.approvals.script_posts, 1)
+        self.assertIsNotNone(job.script_request)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.render.start_calls, 1)
+
+    def test_script_digest_mismatch_resets_before_approving_the_manifest(self):
+        self.seed(SCRIPT_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.script_hash,
+        }
+        self.approvals._counts["script"] = 1
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, changed)
+        self.assertNotEqual(job.script_request, "script-1")
+        self.assertEqual(
+            self.approvals.requests[job.script_request]["hash"], changed
+        )
+
+    def test_script_digest_change_expires_the_old_request(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_request, "script-1")
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": job.script_hash,
+        }
+        dispatcher = self.dispatcher(
+            script_digest_of=lambda content_id: "sha256:" + "c" * 64
+        )
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(self.approvals.requests["script-1"]["state"], "expired")
+        self.assertIsNone(job.script_request)
+
+    def test_render_done_with_a_changed_script_resets_to_text_done(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        self.approvals._counts["script"] = 1
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+        self.assertEqual(job.script_request, "script-2")
+        self.assertEqual(self.approvals.requests["script-2"]["hash"], changed)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(self.approvals.package_posts, 0)
+
+    def test_script_reset_discards_the_old_render_result(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.resets, 1)
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.package_step.calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+
+    def test_new_script_digest_starts_a_new_render_request(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+        self.tick(dispatcher)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.render.state = "pending"
+
+        self.tick(dispatcher, 60)
+
+        self.assertEqual(self.render.start_hashes[-1], changed)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.package_step.calls, 0)
+
+    def test_script_approval_checks_the_package_digest_without_a_callback(self):
+        self.seed(SCRIPT_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.script_hash,
+        }
+        actual = self.write_script()
+        self.assertNotEqual(actual, job.script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.resets, 1)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+
+    def test_render_done_checks_the_package_digest_without_a_callback(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        actual = self.write_script()
+        self.assertNotEqual(actual, self.store.get(CONTENT_ID).script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(self.render.resets, 1)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+
+    def test_package_step_checks_the_package_digest_without_a_callback(self):
+        self.seed(RENDERED)
+        actual = self.write_script()
+        self.assertNotEqual(actual, self.store.get(CONTENT_ID).script_hash)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.package_step.calls, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_hash, actual)
+        self.assertEqual(job.state, TEXT_DONE)
+
+    def test_pending_render_clears_a_stale_failure_error(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                last_error="dựng: StepError: lỗi cũ",
+                step_key="render",
+                step_attempts=2,
+                next_attempt_at=None,
+            )
+        )
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.step_key, "render")
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_pending_render_clears_a_legacy_counter(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                last_error="dựng: StepError: lỗi cũ",
+                step_key="render:status",
+                step_attempts=3,
+                next_attempt_at=None,
+            )
+        )
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+
+    def test_render_failure_keeps_rendering_and_retries_next_tick(self):
+        self.seed(RENDERING)
+        self.render.state = "failed"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertIsNone(job.render_token)
+        self.assertIn("dựng", job.last_error)
+
+        self.render.state = "pending"
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.step_key, "render")
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.last_error)
+
+    def test_render_failures_stop_after_the_attempt_limit(self):
+        self.seed(RENDERING)
+        self.render.state = "failed"
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertIsNone(job.render_token)
+        self.assertEqual(job.next_attempt_at, NOW + 60)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.step_key, "render")
+
+        self.tick(dispatcher, 120)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertIsNone(job.render_token)
+        self.assertIn("đã thử 2 lần; cần người xử lý", job.last_error)
+
+        # Thẻ đã bị đánh 🔴 nên không còn trong danh sách Ready của GitHub thật.
+        self.cards.cards = []
+        for offset in (180, 240, 300):
+            self.tick(dispatcher, offset)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(
+            sum(
+                "cần người xử lý" in (comment or "")
+                for comment in self.updater.comments()
+            ),
+            1,
+        )
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+    def test_failed_render_start_backs_off_between_attempts(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        self.render.start_error = StepError("thiếu composition.html")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 1)
+
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.render.start_calls, 2)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.next_attempt_at, NOW + 180)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.render.start_calls, 2)
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.render.start_calls, 3)
+
+    def test_pending_render_keeps_the_job_healthy(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertNotIn("tt:bi-chan", self.updater.statuses())
+        self.assertNotIn("🔴", " ".join(self.updater.comments()))
+
+    def test_failed_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "failed"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        failed = self.store.get(CONTENT_ID)
+        self.assertEqual(failed.state, RENDERING)
+        self.assertIsNone(failed.render_token)
+        self.assertIn("dựng", failed.last_error)
+
+    def test_pending_render_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.render.start_calls, 0)
+        pending = self.store.get(CONTENT_ID)
+        self.assertEqual(pending.state, RENDERING)
+        self.assertEqual(pending.render_token, "token-1")
+        self.assertIsNone(pending.last_error)
+
+    def test_failed_render_start_does_not_block_another_jobs_text_step(self):
+        self.seed(RENDERING)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW,
+                render_token=None,
+                render_requested_at=None,
+            )
+        )
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        self.render.start_error = StepError("thiếu composition.html")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, TEXT_DONE)
+        failed = self.store.get(CONTENT_ID)
+        self.assertEqual(failed.state, RENDERING)
+        self.assertIn("ghi yêu cầu dựng", failed.last_error)
+
+    def test_rendered_job_with_a_changed_script_is_not_packaged(self):
+        self.seed(RENDERED)
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.package_step.calls, 0)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, changed)
+        self.assertIsNone(job.package_hash)
+        self.assertEqual(self.render.resets, 1)
+        self.assertTrue(
+            any("sau khi dựng" in (c or "") for c in self.updater.comments())
+        )
+
+    def test_packaged_job_with_a_changed_script_is_not_posted(self):
+        self.seed(PACKAGED)
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.approvals.package_posts, 0)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertIsNone(job.package_request)
+        self.assertEqual(job.script_hash, changed)
+
+    def test_package_approval_with_a_changed_script_is_not_queued(self):
+        self.seed(PACKAGE_REVIEW)
+        job = self.store.get(CONTENT_ID)
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "approved",
+            "hash": job.package_hash,
+        }
+        changed = "sha256:" + "c" * 64
+        dispatcher = self.dispatcher(script_digest_of=lambda content_id: changed)
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, changed)
+        self.assertIsNone(job.package_request)
+
+    def test_stalled_render_times_out_once_without_a_new_request(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3600)
+        self.assertIsNone(self.store.get(CONTENT_ID).last_error)
+
+        self.tick(dispatcher, 3661)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.tick(dispatcher, 3721)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(
+            job.last_error, "video-factory chưa trả kết quả sau 61 phút"
+        )
+        self.assertEqual(
+            sum(
+                "chưa trả kết quả" in comment
+                for comment in self.updater.comments()
+            ),
+            1,
+        )
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_late_render_result_clears_the_timeout_error(self):
+        self.seed(RENDERING)
+        self.render.state = "pending"
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 3601)
+        self.assertIsNotNone(self.store.get(CONTENT_ID).last_error)
+
+        self.render.state = "done"
+        self.tick(dispatcher, 3661)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.state, PACKAGED)
+
+    def test_package_step_takes_the_fingerprint_after_running(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(RENDERED)
+        order = []
+
+        class CheckingPackage(FakePackageStep):
+            def run(self, content_id, now):
+                order.append("run")
+                return super().run(content_id, now)
+
+        step = CheckingPackage(package_hash=current)
+        dispatcher = self.dispatcher(package_step=step)
+        original = package.current_hash_of
+
+        def counting(content_id, root=None):
+            order.append("hash")
+            return original(content_id, root)
+
+        with mock.patch.object(
+            dispatcher, "_package_fingerprint", side_effect=lambda c: "fp-after"
+        ), mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher)
+
+        # Bước thật ghi manifest + file kết quả, nên fingerprint phải chụp sau khi
+        # chạy và hash được đọc lại giữa hai lần chụp.
+        self.assertEqual(order, ["run", "hash"])
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-after")
+
+    def test_package_step_does_not_pin_a_fingerprint_that_moved_while_hashing(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(RENDERED)
+        step = FakePackageStep(package_hash=current)
+        dispatcher = self.dispatcher(package_step=step)
+        fingerprints = iter(["fp-first", "fp-moved"])
+
+        with mock.patch.object(
+            dispatcher,
+            "_package_fingerprint",
+            side_effect=lambda content_id: next(fingerprints),
+        ):
+            self.tick(dispatcher)
+
+        # File đổi trong lúc tính hash: không ghim cặp (hash, fingerprint).
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertIsNone(job.package_fingerprint)
+
+    def test_post_package_refreshes_the_fingerprint_when_the_hash_is_unchanged(self):
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.seed(PACKAGED)
+        self.store.update(
+            CONTENT_ID,
+            expected_state=PACKAGED,
+            now=NOW,
+            package_hash=current,
+        )
+        dispatcher = self.dispatcher()
+
+        with mock.patch.object(
+            dispatcher, "_package_fingerprint", side_effect=lambda c: "fp-fresh"
+        ):
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-fresh")
+
+    def test_post_package_takes_the_fingerprint_before_reading_the_hash(self):
+        self.seed(PACKAGED)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(current, self.store.get(CONTENT_ID).package_hash)
+        dispatcher = self.dispatcher()
+        fingerprints = iter(["fp-before", "fp-after"])
+
+        with mock.patch.object(
+            dispatcher,
+            "_package_fingerprint",
+            side_effect=lambda content_id: next(fingerprints),
+        ):
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, current)
+        self.assertEqual(job.package_fingerprint, "fp-before")
+
+    def test_package_error_keeps_rendered_and_retries_next_tick(self):
+        self.seed(RENDERED)
+        self.package_step.fail_times = 1
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERED)
+        self.assertIn("đóng gói", self.store.get(CONTENT_ID).last_error)
+
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
+        self.assertEqual(self.package_step.calls, 2)
+
+    def test_card_error_hides_paths_urls_and_tokens(self):
+        class LeakyText(FakeTextStep):
+            def run(self, card, brief, now):
+                raise RuntimeError(
+                    "không đọc được /data/packages/vn-0001/script.yaml"
+                    " từ https://internal.example/api?token=abc123"
+                    " với unit-test-token-0123456789abcdef"
+                    " " + "lỗi nội bộ " * 60
+                )
+
+        self.text = LeakyText()
+        dispatcher = self.dispatcher()
+        with self.assertLogs("dispatcher", level="DEBUG") as logs:
+            self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        comment = " ".join(self.updater.comments())
+        for text in (job.last_error or "", comment):
+            self.assertNotIn("/data/packages", text)
+            self.assertNotIn("https://", text)
+            self.assertNotIn("unit-test-token-0123456789abcdef", text)
+        self.assertLessEqual(len(comment), 220)
+        self.assertIn("bước chữ", comment)
+        self.assertIn("RuntimeError", comment)
+
+        logged = " ".join(logs.output)
+        self.assertIn("RuntimeError", logged)
+        self.assertNotIn("https://internal.example", logged)
+        self.assertNotIn("unit-test-token-0123456789abcdef", logged)
+
+    def test_card_content_id_change_blocks_the_text_step(self):
+        self.seed(NEW)
+        self.cards.cards = [card(number=7, content_id=OTHER_CONTENT_ID)]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, NEW)
+        self.assertIsNone(job.script_hash)
+        self.assertEqual(self.text.calls, 0)
+        self.assertIsNotNone(job.last_error)
+        self.assertIn("content_id", job.last_error)
+        self.assertIn("🔴", " ".join(self.updater.comments()))
+
+    def test_queued_job_does_not_keep_a_stale_error_on_the_card(self):
+        self.seed(PACKAGE_REVIEW)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=current,
+            )
+        )
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": current,
+        }
+        self.store.set_error(CONTENT_ID, "🔴 lỗi cũ", NOW)
+        self.approvals.decide("package", CONTENT_ID, "approved")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, QUEUED)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.updater.updates[-1]["status"], "tt:xong")
+        self.assertNotIn("🔴", self.updater.updates[-1]["comment"] or "")
+
+    def test_rejected_job_shows_its_reason_instead_of_a_stale_error(self):
+        self.seed(SCRIPT_REVIEW)
+        self.store.set_error(CONTENT_ID, "🔴 lỗi cũ", NOW)
+        self.approvals.decide("script", CONTENT_ID, "rejected")
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.updater.updates[-1]["status"], "tt:bi-chan")
+        comment = self.updater.updates[-1]["comment"] or ""
+        self.assertIn("từ chối kịch bản", comment)
+        self.assertNotIn("🔴 lỗi cũ", comment)
+
+    def test_a_valid_package_request_clears_a_stale_error(self):
+        self.seed(PACKAGE_REVIEW)
+        write_package(self.packages)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=current,
+            )
+        )
+        self.approvals.requests["package-1"] = {
+            "kind": "package",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": current,
+        }
+        self.store.set_error(CONTENT_ID, "kiểm tra gói: lỗi cũ", NOW)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertIsNone(job.last_error)
+        self.assertEqual(job.step_attempts, 0)
+
+    def test_closed_card_rejects_the_job_without_more_steps(self):
+        self.seed(NEW)
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertEqual(self.text.calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertEqual(self.package_step.calls, 0)
+
+    def test_closed_card_before_package_review_creates_no_publish_job(self):
+        self.seed(PACKAGE_REVIEW)
+        self.approvals.decide("package", CONTENT_ID, "approved")
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertNotEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_card_problem_is_retried_after_a_failed_card_update(self):
+        class FlakyUpdater(FakeCardUpdater):
+            def __init__(self):
+                super().__init__()
+                self.fail_next = True
+
+            def update(self, card, *, status, comment=None):
+                if self.fail_next:
+                    self.fail_next = False
+                    raise RuntimeError("github tạm lỗi")
+                super().update(card, status=status, comment=comment)
+
+        self.updater = FlakyUpdater()
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="x",
+                body="không có brief",
+                labels=("tt:ready",),
+            )
+        ]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+        self.assertIsNone(self.store.card_problem(7))
+
+        self.tick(dispatcher, 60)
+        self.assertIsNotNone(self.store.card_problem(7))
+        self.assertIn("brief", self.store.card_problem(7))
+        self.assertTrue(
+            any("brief" in (comment or "") for comment in self.updater.comments())
+        )
+
+    def test_duplicate_content_id_on_another_card_does_not_create_a_job(self):
+        second = card(number=8)
+        self.cards.cards = [card(), second]
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher)
+
+        self.assertEqual(len(self.store.list_jobs()), 1)
+        self.assertTrue(
+            any(
+                update["number"] == 8 and update["status"] == "tt:bi-chan"
+                for update in self.updater.updates
+            )
+        )
+
+    def test_thread_executor_runs_step_without_sqlite_thread_error(self):
+        dispatcher = self.dispatcher(executor=ThreadExecutor())
+
+        dispatcher.tick(NOW)
+
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            job = self.store.get(CONTENT_ID)
+            if job is not None and job.state == TEXT_DONE and not dispatcher._busy:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.text.calls, 1)
+        self.assertFalse(dispatcher._busy)
+
+    def test_close_waits_for_the_running_step_then_closes_the_store(self):
+        started = threading.Event()
+
+        class SlowText(FakeTextStep):
+            def run(self, card, brief, now):
+                started.set()
+                time.sleep(0.1)
+                return super().run(card, brief, now)
+
+        self.text = SlowText()
+        dispatcher = self.dispatcher(executor=ThreadExecutor())
+        reader = DispatcherStore(self.db)
+        self.addCleanup(reader.close)
+
+        dispatcher.tick(NOW)
+        self.assertTrue(started.wait(2))
+        dispatcher.close()
+
+        self.assertEqual(reader.get(CONTENT_ID).state, TEXT_DONE)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.store.get(CONTENT_ID)
+
+    def test_close_leaves_the_store_open_when_the_step_is_still_running(self):
+        class StuckExecutor:
+            finished = False
+
+            def submit(self, function):
+                return None
+
+            def join(self, timeout=None):
+                return self.finished
+
+        self.seed(NEW)
+        executor = StuckExecutor()
+        dispatcher = self.dispatcher(executor=executor, close_timeout=0.01)
+        dispatcher.tick(NOW)
+        self.assertTrue(dispatcher._busy)
+
+        with self.assertLogs("dispatcher", level="WARNING"):
+            dispatcher.close()
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+
+        dispatcher._busy = False
+        executor.finished = True
+        dispatcher.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.store.get(CONTENT_ID)
+
+    def test_restart_does_not_duplicate_card_comments(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.assertEqual(
+            sum("bước chữ" in (c or "") for c in self.updater.comments()), 1
+        )
+        dispatcher.close()
+
+        store = DispatcherStore(self.db)
+        self.addCleanup(store.close)
+        updater = FakeCardUpdater()
+        restarted = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+        )
+
+        self.tick(restarted, 60)
+
+        self.assertEqual(updater.comments(), [])
+        self.assertEqual(store.get(CONTENT_ID).step_attempts, 2)
+
+    def test_stop_flag_prevents_later_jobs_from_running(self):
+        dispatcher = self.dispatcher()
+        dispatcher._stopping = True
+
+        self.assertEqual(self.tick(dispatcher), [])
+        self.assertEqual(self.text.calls, 0)
+
+    def test_stop_set_during_a_failed_step_leaves_later_jobs_untouched(self):
+        self.seed(NEW)
+        self.seed(NEW, content_id=OTHER_CONTENT_ID, card_number=8)
+        self.cards.cards = [
+            card(number=7),
+            card(number=8, content_id=OTHER_CONTENT_ID),
+        ]
+        dispatcher = self.dispatcher()
+        original_run = self.text.run
+
+        def stop_and_fail(card, brief, now):
+            self.text.calls += 1
+            dispatcher._stopping = True
+            raise RuntimeError("boom")
+
+        self.text.run = stop_and_fail
+        self.addCleanup(setattr, self.text, "run", original_run)
+
+        self.tick(dispatcher)
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+        self.assertEqual(self.store.get(OTHER_CONTENT_ID).state, NEW)
+        self.assertEqual(self.text.calls, 1)
+
+    def test_background_tick_logs_and_recovers_from_an_unexpected_error(self):
+        class FlakyStore(DispatcherStore):
+            fail = False
+
+            def active_jobs(self):
+                if self.fail:
+                    raise RuntimeError("boom https://internal.example/token=secret")
+                return super().active_jobs()
+
+        store = FlakyStore(self.db)
+        self.addCleanup(store.close)
+        store.fail = True
+        dispatcher = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=self.updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+            executor=ThreadExecutor(),
+        )
+
+        with self.assertLogs("dispatcher", level="ERROR") as captured:
+            dispatcher.tick(NOW)
+            deadline = time.monotonic() + 2
+            while dispatcher._busy and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(dispatcher._busy)
+
+        self.assertEqual(len(captured.records), 1)
+        message = captured.output[0]
+        self.assertIn("RuntimeError", message)
+        self.assertNotIn("internal.example", message)
+        self.assertNotIn("secret", message)
+
+        store.fail = False
+        dispatcher.tick(NOW + 60)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if (
+                self.store.get(CONTENT_ID).state == TEXT_DONE
+                and not dispatcher._busy
+            ):
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.text.calls, 1)
+
+    def test_interval_throttles_ticks(self):
+        dispatcher = self.dispatcher()
+        dispatcher.tick(NOW)
+        calls = self.text.calls
+
+        self.assertEqual(dispatcher.tick(NOW + 30), [])
+        self.assertEqual(self.text.calls, calls)
+
+        dispatcher.tick(NOW + 60)
+        self.assertEqual(self.text.calls, calls)
+
+    def test_seed_reaches_every_state(self):
+        for index, state in enumerate(STATES):
+            with self.subTest(state=state):
+                content_id = f"vn-{index + 10:04d}"
+                self.seed(
+                    state, content_id=content_id, card_number=index + 10
+                )
+                self.assertEqual(self.store.get(content_id).state, state)
+
+    def test_queued_and_rejected_are_terminal(self):
+        for state in (QUEUED, REJECTED):
+            with self.subTest(state=state):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = pathlib.Path(tmp.name)
+                store = DispatcherStore(str(root / "db.sqlite"))
+                self.addCleanup(store.close)
+                store.create(content_id=CONTENT_ID, card_number=7, now=NOW)
+                if state == QUEUED:
+                    path = [TEXT_DONE, SCRIPT_REVIEW, RENDERING, RENDERED,
+                            PACKAGED, PACKAGE_REVIEW, QUEUED]
+                    previous = NEW
+                    for target in path:
+                        store.update(
+                            CONTENT_ID,
+                            expected_state=previous,
+                            new_state=target,
+                            now=NOW,
+                        )
+                        previous = target
+                else:
+                    store.update(
+                        CONTENT_ID,
+                        expected_state=NEW,
+                        new_state=REJECTED,
+                        now=NOW,
+                        reason="từ chối",
+                    )
+                text = FakeTextStep()
+                approvals = FakeApprovals()
+                dispatcher = Dispatcher(
+                    DispatcherSettings(
+                        repo="acme/marketing-hq",
+                        interval_seconds=INTERVAL,
+                        state_db=str(root / "db.sqlite"),
+                    ),
+                    store,
+                    cards=FakeCardSource(),
+                    updater=FakeCardUpdater(),
+                    text=text,
+                    render=FakeRenderStep(),
+                    package_step=FakePackageStep(),
+                    approvals=approvals,
+                )
+                dispatcher.tick(NOW)
+                self.assertEqual(text.calls, 0)
+                self.assertEqual(approvals.script_posts, 0)
+                self.assertEqual(approvals.package_posts, 0)
+
+    def test_targets_change_keeps_old_behaviour_when_the_channel_cannot_pin(self):
+        # Kênh duyệt cũ không có ``pinned_targets``: chỉ so hash, không chặn job.
+        write_package(self.packages)
+        self.package_step.package_hash = package.current_hash_of(
+            CONTENT_ID, str(self.packages)
+        )
+        self.assertFalse(hasattr(self.approvals, "pinned_targets"))
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 120)
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        request = job.package_request
+
+        write_package(self.packages, targets=("telegram-main", "telegram-vn"))
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_request, request)
+        self.assertEqual(self.approvals.package_posts, 1)
+
+
+class ApprovalsIntegrationTest(BaseDispatcherTest):
+    def setUp(self):
+        super().setUp()
+        self.queue_path = str(self.root / "ops.db")
+        self.queue = OpsQueue(self.queue_path)
+        self.addCleanup(self.queue.close)
+        write_package(self.packages)
+        self.telegram = FakeTelegram()
+        self.approval_store = ApprovalStore(str(self.root / "approvals.db"))
+        self.addCleanup(self.approval_store.close)
+        self.approval_settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues={"telegram-main": self.queue_path},
+            state_db=str(self.root / "approvals.db"),
+        )
+        self.service = ApprovalService(
+            self.approval_settings,
+            self.approval_store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.telegram,
+            packages_root=str(self.packages),
+            clock=lambda: NOW,
+        )
+        self.approvals = TelegramApprovalChannel(self.service)
+        self.text = FakeTextStep(
+            script_hash=package.current_hash_of(CONTENT_ID, str(self.packages))
+        )
+        self.package_step = FakePackageStep(
+            package_hash=package.current_hash_of(CONTENT_ID, str(self.packages))
+        )
+
+    def press(self, request, *, action=ACTION_APPROVE, update_id=1, from_id=OWNER,
+              message_id=None):
+        data = (
+            callback_data(action, request.kind, request.short_id)
+        )
+        self.telegram.updates.append(
+            callback_update(
+                update_id,
+                data,
+                from_id=from_id,
+                message_id=request.message_id if message_id is None else message_id,
+            )
+        )
+        return self.service.tick(NOW)
+
+    def latest(self, kind):
+        request = self.approval_store.latest_request(kind, CONTENT_ID)
+        self.assertIsNotNone(request)
+        return request
+
+    def sent_messages(self):
+        return [call for call in self.telegram.calls if call["method"] == "sendMessage"]
+
+    def test_script_request_pins_the_digest_and_reuses_only_a_pending_match(self):
+        digest = "sha256:" + "d" * 64
+        other = "sha256:" + "e" * 64
+
+        first = self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", digest, NOW)
+        request = self.approval_store.get_request(first)
+        self.assertIsNotNone(request)
+        self.assertEqual(request.kind, "script")
+        self.assertEqual(request.pinned_hash, digest)
+        sent = len(self.sent_messages())
+
+        self.assertEqual(
+            self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", digest, NOW),
+            first,
+        )
+        self.assertEqual(len(self.sent_messages()), sent)
+
+        self.approval_store.decide(first, "approved", OWNER, NOW)
+        after_decision = self.approvals.post_script(
+            CONTENT_ID, "Duyệt kịch bản", digest, NOW
+        )
+        self.assertNotEqual(after_decision, first)
+        self.assertEqual(
+            self.approval_store.get_request(after_decision).state, "pending"
+        )
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        changed = self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", other, NOW)
+        self.assertNotEqual(changed, after_decision)
+        self.assertEqual(self.approval_store.get_request(changed).pinned_hash, other)
+        self.assertEqual(len(self.sent_messages()), sent + 2)
+
+        self.assertEqual(
+            self.approvals.post_script(CONTENT_ID, "Duyệt kịch bản", other, NOW),
+            changed,
+        )
+        self.assertEqual(len(self.sent_messages()), sent + 2)
+
+    def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        old_request = self.latest("script")
+        self.press(old_request, update_id=1)
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+        # DB trạng thái bị tạo lại: mất job; DB duyệt vẫn còn yêu cầu đã ✅ cũ.
+        dispatcher.close()
+        for suffix in ("", "-wal", "-shm"):
+            pathlib.Path(self.db + suffix).unlink(missing_ok=True)
+        self.store = DispatcherStore(self.db)
+        self.addCleanup(self.store.close)
+        dispatcher = self.dispatcher()
+        starts = self.render.start_calls
+
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertNotEqual(job.script_request, old_request.short_id)
+        new_request = self.approval_store.get_request(job.script_request)
+        self.assertEqual(new_request.state, "pending")
+        self.assertEqual(new_request.pinned_hash, job.script_hash)
+
+        # ✅ khác cùng content_id (post tay ở vòng đời khác) không được tiến job.
+        self.approval_store.create_request(
+            short_id="manual-approve",
+            kind="script",
+            content_id=CONTENT_ID,
+            created_at=NOW + 400,
+            package_hash=job.script_hash,
+        )
+        self.approval_store.decide("manual-approve", "approved", OWNER, NOW + 400)
+        self.approval_store.set_message_id("manual-approve", "999")
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, starts)
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def _reach_script_review_with_script(self):
+        script_path = self.packages / CONTENT_ID / "script.yaml"
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đầu\n", encoding="utf-8"
+        )
+        digest = package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+        self.text = FakeTextStep(script_hash=digest)
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        return dispatcher
+
+    def test_concurrent_service_and_dispatcher_ticks_keep_the_decision(self):
+        self._reach_script_review_with_script()
+        request = self.latest("script")
+        self.telegram.updates.append(
+            callback_update(
+                9,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+        dispatcher = self.dispatcher(executor=ThreadExecutor())
+        errors = []
+
+        def approval_loop():
+            try:
+                for _ in range(20):
+                    self.service.tick(NOW)
+                    time.sleep(0.001)
+            except Exception as exc:  # pragma: no cover - chỉ lỗi SQLite mới vào đây
+                errors.append(exc)
+
+        thread = threading.Thread(target=approval_loop)
+        thread.start()
+        dispatcher.tick(NOW + 120)
+        deadline = time.monotonic() + 2
+        while dispatcher._busy and time.monotonic() < deadline:
+            time.sleep(0.005)
+        thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            self.approval_store.get_request(request.short_id).state, "approved"
+        )
+        if self.store.get(CONTENT_ID).state != RENDERING:
+            dispatcher.tick(NOW + 180)
+            deadline = time.monotonic() + 2
+            while dispatcher._busy and time.monotonic() < deadline:
+                time.sleep(0.005)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.start_calls, 1)
+
+    def test_recreated_approvals_db_posts_one_new_script_request(self):
+        dispatcher = self._reach_script_review_with_script()
+        old = self.latest("script")
+        sent = len(self.sent_messages())
+
+        self.approval_store.close()
+        for suffix in ("", "-wal", "-shm"):
+            pathlib.Path(str(self.root / "approvals.db") + suffix).unlink(
+                missing_ok=True
+            )
+        self.approval_store = ApprovalStore(str(self.root / "approvals.db"))
+        self.addCleanup(self.approval_store.close)
+        self.service = ApprovalService(
+            self.approval_settings,
+            self.approval_store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.telegram,
+            packages_root=str(self.packages),
+            clock=lambda: NOW,
+        )
+        self.approvals = TelegramApprovalChannel(self.service)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 120)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertNotEqual(job.script_request, old.short_id)
+        new = self.approval_store.get_request(job.script_request)
+        self.assertEqual(new.state, "pending")
+        self.assertEqual(new.pinned_hash, job.script_hash)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertEqual(self.store.get(CONTENT_ID).script_request, job.script_request)
+
+    def test_expired_script_request_posts_a_new_one(self):
+        dispatcher = self._reach_script_review_with_script()
+        first = self.latest("script")
+        sent = len(self.sent_messages())
+        self.service.expire(first.short_id)
+
+        self.tick(dispatcher, 120)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        second = self.approval_store.get_request(job.script_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, job.script_hash)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+    def test_request_with_a_different_pinned_hash_does_not_advance(self):
+        stale = "sha256:" + "d" * 64
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=stale,
+            now=NOW,
+        )
+        self.seed(SCRIPT_REVIEW)
+        self.assertNotEqual(
+            request.pinned_hash, self.store.get(CONTENT_ID).script_hash
+        )
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=SCRIPT_REVIEW,
+                now=NOW,
+                script_request=request.short_id,
+            )
+        )
+        self.press(request, update_id=1)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 60)
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.approve_calls, 0)
+        self.assertEqual(self.render.start_calls, 0)
+
+    def test_script_change_after_approval_posts_a_new_request(self):
+        script_path = self.packages / CONTENT_ID / "script.yaml"
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đầu\n", encoding="utf-8"
+        )
+        current = {
+            "value": package.collect_file_hashes(
+                str(self.packages), CONTENT_ID, ["script.yaml"]
+            )["script.yaml"]
+        }
+        self.text = FakeTextStep(script_hash=current["value"])
+        dispatcher = self.dispatcher(
+            script_digest_of=lambda content_id: current["value"]
+        )
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        first = self.latest("script")
+        self.assertEqual(first.pinned_hash, current["value"])
+        self.press(first, update_id=1)
+
+        script_path.write_text(
+            "version: 1\nvideo:\n  hook: Hook đổi sau duyệt\n", encoding="utf-8"
+        )
+        current["value"] = package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+        self.tick(dispatcher, 120)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, SCRIPT_REVIEW)
+        self.assertEqual(job.script_hash, current["value"])
+        self.assertIsNone(job.last_error)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertTrue(
+            any(
+                "không còn hiệu lực" in comment
+                for comment in self.updater.comments()
+            )
+        )
+        second = self.approval_store.get_request(job.script_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, current["value"])
+        self.assertIn("Hook đổi sau duyệt", job.script_summary or "")
+        footer = "Bấm ✅ để dựng video hoặc ❌ để từ chối."
+        self.assertEqual(self.sent_messages()[-1]["body"]["text"].count(footer), 1)
+        sent = len(self.sent_messages())
+
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(len(self.sent_messages()), sent)
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.assertEqual(self.render.start_calls, 0)
+
+        self.press(second, update_id=2)
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.start_calls, 1)
+
+    def _reach_package_review(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.press(self.latest("script"), update_id=1)
+        self.tick(dispatcher, 120)
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+        return dispatcher
+
+    def test_old_package_button_cannot_queue_after_the_card_closes(self):
+        dispatcher = self._reach_package_review()
+        request = self.latest("package")
+        self.cards.cards = [
+            ContentCard(
+                number=7,
+                title="Viết kịch bản VN",
+                body=card().body,
+                labels=(),
+                closed=True,
+            )
+        ]
+
+        self.tick(dispatcher, 300)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, REJECTED)
+        self.assertEqual(job.reason, "Thẻ đã đóng")
+        self.assertEqual(
+            self.approval_store.get_request(request.short_id).state, "expired"
+        )
+
+        self.press(request, update_id=2)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.store.get(CONTENT_ID).state, REJECTED)
+
+    def test_unchanged_package_is_not_rehashed_every_tick(self):
+        dispatcher = self._reach_package_review()
+        original = package.current_hash_of
+        calls = []
+
+        def counting(content_id, root=None):
+            calls.append(content_id)
+            return original(content_id, root)
+
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 300)
+            self.tick(dispatcher, 360)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+        # Gói đổi: Dispatcher tính lại hash (T021 cũng tự tính khi ghim yêu cầu mới).
+        write_package(self.packages, text="bản đổi sau khi chờ duyệt")
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 420)
+        self.assertGreaterEqual(len(calls), 1)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+    def test_real_packaging_rewrite_is_hashed_once_then_cached(self):
+        # Bước giả no-op cũ không tái hiện lỗi: bước thật ghi manifest.json và thêm
+        # video.mp4, nên fingerprint chụp trước khi chạy không bao giờ khớp gói đã đóng.
+        step = RewritingPackageStep(self.packages)
+        dispatcher = self.dispatcher(package_step=step)
+        original = package.current_hash_of
+        calls = []
+
+        def counting(content_id, root=None):
+            calls.append(content_id)
+            return original(content_id, root)
+
+        with mock.patch.object(package, "current_hash_of", side_effect=counting):
+            self.tick(dispatcher, 0)
+            self.tick(dispatcher, 60)
+            self.press(self.latest("script"), update_id=1)
+            self.tick(dispatcher, 120)
+            self.render.state = "done"
+            self.tick(dispatcher, 180)
+            # Đóng gói xong: đọc lại hash đúng một lần để xác minh cặp (hash, fingerprint).
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+
+            self.tick(dispatcher, 240)
+            # Gửi yêu cầu duyệt: T021 tự tính hash một lần để ghim (không phải Dispatcher).
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+
+            self.tick(dispatcher, 300)
+            self.tick(dispatcher, 360)
+            self.assertEqual(calls, [])
+            self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+            # Gói đổi thật sau khi chờ duyệt vẫn được phát hiện.
+            write_package(self.packages, text="bản đổi sau khi chờ duyệt")
+            self.tick(dispatcher, 420)
+            self.assertGreaterEqual(len(calls), 1)
+
+    def test_package_change_while_pending_expires_and_reposts(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.assertEqual(
+            first.pinned_hash, self.store.get(CONTENT_ID).package_hash
+        )
+
+        write_package(self.packages, text="Bản gói đổi trong lúc chờ duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(new_hash, self.store.get(CONTENT_ID).package_hash)
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "expired"
+        )
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, new_hash)
+        self.assertTrue(
+            any("Gói đã đổi sau khi gửi duyệt" in c for c in self.updater.comments())
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        self.press(first, update_id=2)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.tick(dispatcher, 360)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+        self.press(second, update_id=3)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].approved_hash, new_hash)
+        self.tick(dispatcher, 420)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_targets_change_while_pending_expires_and_reposts(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        old_hash = self.store.get(CONTENT_ID).package_hash
+        self.assertEqual(first.targets, ("telegram-main",))
+        sent = len(self.sent_messages())
+
+        # Chỉ đổi targets: cùng file nên package_hash không đổi. Không được kẹt ở
+        # package_review với một yêu cầu mà T021 sẽ từ chối mãi.
+        write_package(self.packages, targets=("telegram-main", "telegram-vn"))
+        self.assertEqual(
+            package.current_hash_of(CONTENT_ID, str(self.packages)), old_hash
+        )
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, old_hash)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "expired"
+        )
+        self.assertNotEqual(job.package_request, first.short_id)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, old_hash)
+        self.assertEqual(second.targets, ("telegram-main", "telegram-vn"))
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertIn(
+            "Đăng lên: telegram-main, telegram-vn",
+            self.sent_messages()[-1]["body"]["text"],
+        )
+        self.assertTrue(
+            any(
+                "Danh sách tài khoản đăng đã đổi" in comment
+                for comment in self.updater.comments()
+            )
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        # Nút của yêu cầu cũ không tạo job nào cho danh sách đích cũ.
+        self.press(first, update_id=2)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+    def test_expired_package_request_posts_a_new_one(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.service.expire(first.short_id)
+
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, job.package_hash)
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_package_change_between_packaging_and_posting_is_recovered(self):
+        old_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertEqual(self.package_step.package_hash, old_hash)
+        self.seed(RENDERED)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGED)
+        self.assertEqual(job.package_hash, old_hash)
+        sent = len(self.sent_messages())
+
+        # Gói đổi sau _step_package nhưng trước _step_post_package: bước gửi duyệt
+        # tính lại hash, ghi hash mới vào job rồi mới gửi đúng một yêu cầu.
+        write_package(self.packages, text="Bản gói đổi trước khi gửi duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertNotEqual(new_hash, old_hash)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        first = self.approval_store.get_request(job.package_request)
+        self.assertEqual(first.pinned_hash, new_hash)
+        self.assertEqual(
+            self.approvals.package_status(first.short_id, job.package_hash),
+            "pending",
+        )
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertEqual(self.store.get(CONTENT_ID).package_request, first.short_id)
+
+        # Gói đứng yên: tick thêm không gửi thêm yêu cầu nào.
+        self.tick(dispatcher, 120)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        self.assertEqual(self.store.get(CONTENT_ID).package_request, first.short_id)
+
+        self.press(first, update_id=1)
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_approved_mismatched_package_request_does_not_queue_the_job(self):
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        first = self.service.post_request(CONTENT_ID, kind="package", now=NOW)
+        self.assertEqual(first.pinned_hash, current)
+        other = "sha256:" + "f" * 64
+        self.seed(PACKAGE_REVIEW)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=other,
+                package_request=first.short_id,
+            )
+        )
+        dispatcher = self.dispatcher()
+
+        # Giám đốc bấm ✅ trên yêu cầu ghim hash khác hash job đang giữ: T021 xếp
+        # hàng theo hash hiện tại, nhưng job không được sang queued.
+        self.press(first, update_id=1)
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "approved"
+        )
+        self.tick(dispatcher, 60)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, current)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, current)
+
+    def test_restart_in_every_state_posts_no_duplicate_requests(self):
+        script_digest = "sha256:" + "a" * 64
+
+        def sent(telegram):
+            return sum(
+                1 for call in telegram.calls if call["method"] == "sendMessage"
+            )
+
+        for state in STATES:
+            with self.subTest(state=state):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                root = pathlib.Path(tmp.name)
+                packages = root / "packages"
+                packages.mkdir()
+                write_package(packages)
+                queue = OpsQueue(str(root / "ops.db"))
+                self.addCleanup(queue.close)
+                approval_store = ApprovalStore(str(root / "approvals.db"))
+                self.addCleanup(approval_store.close)
+                telegram = FakeTelegram()
+                service = ApprovalService(
+                    ApprovalSettings(
+                        chat_id=CHAT_ID,
+                        message_thread_id=THREAD_ID,
+                        owner_id=OWNER,
+                        target_queues={"telegram-main": str(root / "ops.db")},
+                        state_db=str(root / "approvals.db"),
+                    ),
+                    approval_store,
+                    {"telegram-main": queue},
+                    bot_token=TOKEN,
+                    transport=telegram,
+                    packages_root=str(packages),
+                    clock=lambda: NOW,
+                )
+                channel = TelegramApprovalChannel(service)
+                job_db = str(root / "dispatcher.db")
+                jobs = DispatcherStore(job_db)
+                self.addCleanup(jobs.close)
+                self.seed(state, store=jobs)
+                package_hash = package.current_hash_of(CONTENT_ID, str(packages))
+
+                if state in (TEXT_DONE, SCRIPT_REVIEW):
+                    request = service.post_request(
+                        CONTENT_ID,
+                        kind=KIND_SCRIPT,
+                        summary="Duyệt kịch bản",
+                        pinned_hash=script_digest,
+                        now=NOW,
+                    )
+                    if state == SCRIPT_REVIEW:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=SCRIPT_REVIEW,
+                                now=NOW,
+                                script_request=request.short_id,
+                            )
+                        )
+                elif state in (PACKAGED, PACKAGE_REVIEW):
+                    request = service.post_request(
+                        CONTENT_ID, kind="package", now=NOW
+                    )
+                    if state == PACKAGE_REVIEW:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=PACKAGE_REVIEW,
+                                now=NOW,
+                                package_hash=package_hash,
+                                package_request=request.short_id,
+                            )
+                        )
+                    else:
+                        self.assertTrue(
+                            jobs.update(
+                                CONTENT_ID,
+                                expected_state=PACKAGED,
+                                now=NOW,
+                                package_hash=package_hash,
+                            )
+                        )
+
+                before = sent(telegram)
+                restarted_jobs = DispatcherStore(job_db)
+                self.addCleanup(restarted_jobs.close)
+                dispatcher = Dispatcher(
+                    DispatcherSettings(
+                        repo="acme/marketing-hq",
+                        interval_seconds=INTERVAL,
+                        state_db=job_db,
+                        packages_root=str(packages),
+                    ),
+                    restarted_jobs,
+                    cards=FakeCardSource(),
+                    updater=FakeCardUpdater(),
+                    text=FakeTextStep(script_hash=script_digest),
+                    render=FakeRenderStep(),
+                    package_step=FakePackageStep(package_hash=package_hash),
+                    approvals=channel,
+                )
+
+                dispatcher.tick(NOW + INTERVAL)
+
+                self.assertEqual(sent(telegram), before)
+                self.assertEqual(len(restarted_jobs.list_jobs()), 1)
+                expected = {
+                    NEW: TEXT_DONE,
+                    TEXT_DONE: SCRIPT_REVIEW,
+                    SCRIPT_REVIEW: SCRIPT_REVIEW,
+                    RENDERING: RENDERING,
+                    RENDERED: PACKAGED,
+                    PACKAGED: PACKAGE_REVIEW,
+                    PACKAGE_REVIEW: PACKAGE_REVIEW,
+                    QUEUED: QUEUED,
+                    REJECTED: REJECTED,
+                }
+                job = restarted_jobs.get(CONTENT_ID)
+                self.assertEqual(job.state, expected[state])
+                if state == TEXT_DONE:
+                    self.assertEqual(job.script_request, request.short_id)
+                if state == PACKAGED:
+                    self.assertEqual(job.package_request, request.short_id)
+
+    def test_two_owner_approvals_only_path_to_queued(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)      # new → text_done
+        self.tick(dispatcher, 60)     # text_done → script_review
+        script_request = self.latest("script")
+
+        stranger = self.press(script_request, from_id=STRANGER)
+        self.assertFalse(stranger[0].authorized)
+        self.assertEqual(self.approval_store.get_request(script_request.short_id).state,
+                         "pending")
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+
+        owner = self.press(script_request, update_id=2)
+        self.assertTrue(owner[0].authorized)
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIsNone(self.approval_store.latest_request("package", CONTENT_ID))
+
+        self.render.state = "done"
+        self.tick(dispatcher, 240)    # rendered + packaged
+        self.tick(dispatcher, 300)    # package_review
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+        package_request = self.latest("package")
+
+        stranger_package = self.press(package_request, update_id=3, from_id=STRANGER)
+        self.assertFalse(stranger_package[0].authorized)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.tick(dispatcher, 360)
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
+
+        owner_package = self.press(package_request, update_id=4)
+        self.assertTrue(owner_package[0].authorized)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].state, State.QUEUED)
+        self.assertEqual(
+            jobs[0].approved_hash,
+            package.current_hash_of(CONTENT_ID, str(self.packages)),
+        )
+
+        self.tick(dispatcher, 420)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+
+    def test_approved_package_with_a_changed_hash_is_not_queued(self):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        self.press(first, update_id=1)
+
+        write_package(self.packages, text="bản đổi sau khi bấm duyệt")
+        new_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertNotEqual(job.state, QUEUED)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(job.package_hash, new_hash)
+        second = self.approval_store.get_request(job.package_request)
+        self.assertNotEqual(second.short_id, first.short_id)
+        self.assertEqual(second.state, "pending")
+        self.assertEqual(second.pinned_hash, new_hash)
+        self.assertNotIn("tt:xong", self.updater.statuses())
+
+    def test_package_change_after_approval_blocks_publish(self):
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.press(self.latest("script"), update_id=1)
+        self.tick(dispatcher, 120)
+        self.render.state = "done"
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 240)
+        self.press(self.latest("package"), update_id=2)
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.store.get(CONTENT_ID).state, QUEUED)
+        self.assertEqual(len(self.queue.list_jobs()), 1)
+
+        # Đổi file gói sau khi ✅: hash lần hai của T031/ops_queue phải chặn đăng.
+        write_package(self.packages, text="bản bị đổi sau khi duyệt")
+
+        class Platform:
+            def __init__(self):
+                self.published = []
+
+            def find_by_key(self, key):
+                return None
+
+            def publish(self, key, payload):
+                self.published.append((key, payload))
+                return "remote-1"
+
+        platform = Platform()
+        self.queue.publish_due(
+            NOW + 400,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.packages)
+            ),
+        )
+        self.assertEqual(platform.published, [])
+        job = self.queue.list_jobs()[0]
+        self.assertEqual(job.state, State.FAILED)
+        self.assertIn("Hash nội dung không khớp", job.last_error)
+
+
+class GitHubCardAdapterTest(BaseDispatcherTest):
+    class _HTTP:
+        def __init__(self, issue):
+            self.issue = issue
+            self.calls = []
+
+        def __call__(self, method, url, headers, data, timeout, max_bytes):
+            self.calls.append(
+                {"method": method, "url": url, "data": data, "headers": headers}
+            )
+            if method == "GET" and url.endswith("/issues/7"):
+                return 200, json.dumps(self.issue).encode("utf-8")
+            if method == "GET":
+                return 200, json.dumps([self.issue]).encode("utf-8")
+            if method == "PUT":
+                return 200, json.dumps(
+                    [{"name": "tt:dang-lam"}, {"name": "nv:copywriter-vn"},
+                     {"name": "kenh:vn"}]
+                ).encode("utf-8")
+            if method == "POST":
+                return 201, json.dumps({"id": 99}).encode("utf-8")
+            return 200, b"[]"
+
+    def issue(self):
+        return {
+            "number": 7,
+            "title": "Viết kịch bản VN",
+            "body": card().body,
+            "labels": [
+                {"name": "tt:ready"},
+                {"name": "nv:copywriter-vn"},
+                {"name": "kenh:vn"},
+            ],
+        }
+
+    def test_source_reads_ready_cards_and_get_card_by_number(self):
+        http = self._HTTP(self.issue())
+        source = GitHubCardSource(http, repo="acme/marketing-hq", token="fake")
+
+        cards = source.ready_cards()
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].number, 7)
+        self.assertEqual(cards[0].labels, ("tt:ready", "nv:copywriter-vn", "kenh:vn"))
+        self.assertIn("labels=tt%3Aready", http.calls[0]["url"].split("?")[1])
+
+        by_number = source.get_card(7)
+        self.assertEqual(by_number.number, 7)
+        self.assertFalse(by_number.closed)
+
+    def test_get_card_marks_a_closed_issue(self):
+        issue = self.issue()
+        issue["state"] = "closed"
+        http = self._HTTP(issue)
+        source = GitHubCardSource(http, repo="acme/marketing-hq", token="fake")
+
+        card = source.get_card(7)
+
+        self.assertIsNotNone(card)
+        self.assertTrue(card.closed)
+
+    def test_updater_replaces_only_status_label_and_comments(self):
+        http = self._HTTP(self.issue())
+        updater = GitHubCardUpdater(http, repo="acme/marketing-hq", token="fake")
+
+        updater.update(card(), status="tt:dang-lam", comment="🔴 lỗi bước chữ")
+
+        put = [call for call in http.calls if call["method"] == "PUT"][0]
+        payload = json.loads(put["data"].decode("utf-8"))
+        self.assertEqual(
+            payload["labels"],
+            ["tt:dang-lam", "nv:copywriter-vn", "kenh:vn"],
+        )
+        post = [call for call in http.calls if call["method"] == "POST"][0]
+        self.assertIn("🔴", json.loads(post["data"].decode("utf-8"))["body"])
+
+
+class RenderStepTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.package = self.root / CONTENT_ID
+        self.package.mkdir(parents=True)
+        (self.package / "script.yaml").write_text("version: 1\n", encoding="utf-8")
+        self.video_factory = (
+            pathlib.Path(__file__).resolve().parents[2] / "services" / "video-factory"
+        )
+        self.step = VideoFactoryRenderStep(
+            self.root, video_factory_dir=self.video_factory
+        )
+
+    def test_approve_script_promotes_draft_idempotently(self):
+        write_package(self.root, state="draft")
+
+        self.step.approve_script(CONTENT_ID)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
+        self.step.approve_script(CONTENT_ID)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
+
+    def test_approve_script_refuses_a_packaged_package(self):
+        write_package(self.root, state="packaged")
+        with self.assertRaises(StepError):
+            self.step.approve_script(CONTENT_ID)
+
+    def test_start_requires_composition(self):
+        with self.assertRaises(StepError):
+            self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+
+    def test_start_reuses_a_pending_request_after_a_crash(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+
+        first = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        second = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW + 1)
+
+        self.assertEqual(first, second)
+        self.assertEqual(
+            self.step.status(CONTENT_ID, first).state,
+            "pending",
+        )
+
+    def test_status_reads_done_and_failed_markers(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        request_ns = int(token)
+
+        done = self.package / "render.done"
+        done.write_text("{}", encoding="utf-8")
+        os.utime(done, ns=(request_ns, request_ns + 1))
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "done")
+
+        done.unlink()
+        failed = self.package / "render.failed"
+        failed.write_text(
+            json.dumps({"status": "failed", "reason": "render_error"}),
+            encoding="utf-8",
+        )
+        os.utime(failed, ns=(request_ns, request_ns + 1))
+        status = self.step.status(CONTENT_ID, token)
+        self.assertEqual(status.state, "failed")
+        self.assertIn("render_error", status.detail)
+
+    def test_start_writes_a_new_request_when_the_script_digest_changes(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+        first_digest = "sha256:" + "a" * 64
+        second_digest = "sha256:" + "b" * 64
+        first = self.step.start(CONTENT_ID, first_digest, NOW)
+        request_ns = int(first)
+        done = self.package / "render.done"
+        done.write_text("{}", encoding="utf-8")
+        os.utime(done, ns=(request_ns, request_ns + 1))
+        self.assertEqual(self.step.status(CONTENT_ID, first).state, "done")
+
+        second = self.step.start(CONTENT_ID, second_digest, NOW + 2)
+
+        self.assertNotEqual(first, second)
+        payload = json.loads(
+            (self.package / "render.request").read_text(encoding="utf-8")
+        )
+        self.assertEqual(payload["script_hash"], second_digest)
+        self.assertEqual(self.step.status(CONTENT_ID, second).state, "pending")
+
+    def test_reset_discards_the_request_and_old_result(self):
+        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        done = self.package / "render.done"
+        done.write_text("{}", encoding="utf-8")
+
+        self.step.reset(CONTENT_ID)
+
+        self.assertFalse((self.package / "render.request").exists())
+        self.assertFalse(done.exists())
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "failed")
+
+
+class ParseCardTest(BaseDispatcherTest):
+    def test_parse_card_reads_embedded_brief(self):
+        parsed = parse_card_brief(card())
+        self.assertEqual(parsed.content_id, CONTENT_ID)
+        self.assertEqual(parsed.brief.title.startswith("Vì sao"), True)
+
+    def test_parse_card_without_brief_raises(self):
+        broken = ContentCard(number=7, title="x", body="không có khối brief")
+        with self.assertRaises(StepError):
+            parse_card_brief(broken)
+
+
+class StoreTest(unittest.TestCase):
+    OLD_SCHEMA = """
+    CREATE TABLE dispatcher_jobs (
+        content_id      TEXT PRIMARY KEY,
+        card_number     INTEGER NOT NULL UNIQUE,
+        state           TEXT NOT NULL,
+        reason          TEXT,
+        script_hash     TEXT,
+        script_summary  TEXT,
+        script_request  TEXT,
+        render_token    TEXT,
+        package_hash    TEXT,
+        package_request TEXT,
+        last_error      TEXT,
+        card_status     TEXT,
+        card_comment    TEXT,
+        created_at      REAL NOT NULL,
+        updated_at      REAL NOT NULL
+    );
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = DispatcherStore(str(pathlib.Path(self.tmp.name) / "d.db"))
+        self.addCleanup(self.store.close)
+
+    def test_opening_an_old_database_adds_the_render_request_time(self):
+        db = str(pathlib.Path(self.tmp.name) / "old.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(self.OLD_SCHEMA)
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " render_token, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, RENDERING, "token-1", NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.state, RENDERING)
+        self.assertEqual(job.render_token, "token-1")
+        self.assertIsNone(job.render_requested_at)
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=RENDERING,
+                now=NOW + 5,
+                render_requested_at=NOW,
+            )
+        )
+        self.assertEqual(store.get(CONTENT_ID).render_requested_at, NOW)
+
+    def test_opening_an_old_database_adds_the_retry_fields(self):
+        db = str(pathlib.Path(self.tmp.name) / "old-retry.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            self.OLD_SCHEMA.replace(
+                "package_request TEXT,",
+                "package_request TEXT, render_requested_at REAL,",
+            )
+        )
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, NEW, NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.package_fingerprint)
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                now=NOW + 5,
+                step_attempts=2,
+                step_key=NEW,
+                next_attempt_at=NOW + 90,
+            )
+        )
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.step_key, NEW)
+        self.assertEqual(job.next_attempt_at, NOW + 90)
+
+    def test_create_is_idempotent_per_card_and_content(self):
+        first = self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
+        second = self.store.create(content_id=CONTENT_ID, card_number=7, now=2.0)
+        self.assertEqual(first.content_id, second.content_id)
+        self.assertEqual(len(self.store.list_jobs()), 1)
+
+    def test_invalid_transition_is_refused(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
+        with self.assertRaises(ValueError):
+            self.store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                new_state=QUEUED,
+                now=2.0,
+            )
+
+    def test_update_is_gated_on_expected_state(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
+        self.store.update(
+            CONTENT_ID, expected_state=NEW, new_state=TEXT_DONE, now=2.0
+        )
+        self.assertFalse(
+            self.store.update(
+                CONTENT_ID, expected_state=NEW, new_state=TEXT_DONE, now=3.0
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

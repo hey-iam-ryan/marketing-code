@@ -6,6 +6,7 @@ Mọi thứ chạy cục bộ với transport giả và SQLite tạm; không có
 import hashlib
 import json
 import logging
+import multiprocessing
 import pathlib
 import sqlite3
 import sys
@@ -19,6 +20,7 @@ import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
     ACTION_REJECT,
+    KIND_SCRIPT,
     MAX_CALLBACK_BYTES,
     MAX_UPDATES_PER_TICK,
     ApprovalService,
@@ -37,6 +39,7 @@ THREAD_ID = 42
 OWNER = 111
 STRANGER = 424242
 CONTENT_ID = "vn-0001"
+SCRIPT_DIGEST = "sha256:" + "c" * 64
 NOW = 1_800_000_000.0
 
 
@@ -251,6 +254,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(body["chat_id"], CHAT_ID)
         self.assertEqual(body["message_thread_id"], THREAD_ID)
         self.assertIn(CONTENT_ID, body["text"])
+        self.assertIn("Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối.", body["text"])
         approve, reject = self.buttons()
         self.assertEqual(approve["text"], "✅ Duyệt")
         self.assertEqual(reject["text"], "❌ Từ chối")
@@ -395,6 +399,7 @@ class ApprovalFlowTest(unittest.TestCase):
         expected_hash = package.current_hash_of(CONTENT_ID, str(self.root))
 
         self.assertEqual(request.package_hash, expected_hash)
+        self.assertEqual(request.pinned_hash, expected_hash)
         self.press(request)
 
         jobs = self.queue.list_jobs()
@@ -434,6 +439,92 @@ class ApprovalFlowTest(unittest.TestCase):
         for job in self.queue.list_jobs():
             self.assertEqual(job.state, State.FAILED)
             self.assertIn("Hash nội dung không khớp", job.last_error)
+
+    def test_pressing_expired_package_buttons_creates_no_job_in_any_queue(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        expired = self.service.expire(request.short_id)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+
+        self.assertEqual(expired.state, "expired")
+        self.press(request, service=service, update_id=1)
+        self.assertEqual(
+            self.fake.answers[-1]["text"],
+            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
+        )
+        self.press(request, action=ACTION_REJECT, service=service, update_id=2)
+        self.assertEqual(
+            self.fake.answers[-1]["text"],
+            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
+        )
+
+        for queue in queues.values():
+            self.assertEqual(queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+
+    def test_expire_racing_with_approve_creates_no_publish_job(self):
+        write_package(self.root, targets=("telegram-main",))
+        request = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def expire_then_approve(content_id, account, approved_hash, now):
+            self.store.expire(request.short_id)
+            return original(content_id, account, approved_hash, now)
+
+        with mock.patch.object(
+            self.queue, "approve", side_effect=expire_then_approve
+        ):
+            outcomes = self.press(request)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].state, State.CANCELLED)
+        self.assertIn("hết hiệu lực", self.fake.answers[-1]["text"])
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW,
+            platform,
+            lambda content_id: package.current_hash_of(content_id, str(self.root)),
+        )
+        self.assertEqual(platform.published, [])
+
+    def test_expire_racing_with_approve_keeps_a_job_another_request_queued(self):
+        write_package(self.root, targets=("telegram-main",))
+        older = self.service.post_request(CONTENT_ID)
+        self.press(older, update_id=1)
+        self.assertEqual(self.queue.list_jobs()[0].state, State.QUEUED)
+
+        newer = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def expire_then_approve(content_id, account, approved_hash, now):
+            self.store.expire(newer.short_id)
+            return original(content_id, account, approved_hash, now)
+
+        with mock.patch.object(
+            self.queue, "approve", side_effect=expire_then_approve
+        ):
+            outcomes = self.press(newer, update_id=2, now=NOW + 10)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(newer.short_id).state, "expired")
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].state, State.QUEUED)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW + 10,
+            platform,
+            lambda content_id: package.current_hash_of(content_id, str(self.root)),
+        )
+        self.assertEqual(len(platform.published), 1)
 
     def test_post_request_shows_pinned_targets_in_the_message(self):
         write_package(self.root)
@@ -768,7 +859,477 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(len(second_queue.list_jobs()), 2)
 
 
+class ExpireTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = ApprovalStore(str(pathlib.Path(tmp.name) / "approvals.db"))
+        self.addCleanup(self.store.close)
+
+    def create(self, short_id="abcdefgh", kind=KIND_SCRIPT):
+        return self.store.create_request(
+            short_id=short_id,
+            kind=kind,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+        )
+
+    def test_expire_moves_a_pending_request_to_expired(self):
+        self.create()
+
+        expired = self.store.expire("abcdefgh")
+
+        self.assertEqual(expired.state, "expired")
+        self.assertEqual(self.store.get_request("abcdefgh").state, "expired")
+
+    def test_expire_is_idempotent(self):
+        self.create()
+
+        self.store.expire("abcdefgh")
+        again = self.store.expire("abcdefgh")
+
+        self.assertEqual(again.state, "expired")
+
+    def test_expire_is_a_noop_for_approved_and_rejected_requests(self):
+        self.create()
+        self.store.decide("abcdefgh", "approved", OWNER, NOW)
+        self.create("ijklmnop")
+        self.store.decide("ijklmnop", "rejected", OWNER, NOW)
+
+        self.assertEqual(self.store.expire("abcdefgh").state, "approved")
+        self.assertEqual(self.store.expire("ijklmnop").state, "rejected")
+
+    def test_expire_unknown_short_id_returns_none(self):
+        self.assertIsNone(self.store.expire("does-not-exist"))
+        self.assertIsNone(self.store.expire(""))
+
+    def test_decide_after_expire_keeps_the_expired_state(self):
+        self.create()
+        self.store.expire("abcdefgh")
+
+        decided = self.store.decide("abcdefgh", "approved", OWNER, NOW)
+
+        self.assertEqual(decided.state, "expired")
+        self.assertEqual(self.store.get_request("abcdefgh").state, "expired")
+
+    def test_decide_unknown_short_id_returns_none(self):
+        self.assertIsNone(self.store.decide("does-not-exist", "approved", OWNER, NOW))
+        self.assertIsNone(self.store.decide("", "approved", OWNER, NOW))
+
+
+class ScriptApprovalTest(unittest.TestCase):
+    """T033: loại ``script`` chỉ ghi quyết định, không bao giờ gọi OpsQueue.approve."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops.db"))
+        self.addCleanup(self.queue.close)
+        self.store = ApprovalStore(str(pathlib.Path(self.tmp.name) / "approvals.db"))
+        self.addCleanup(self.store.close)
+        self.fake = FakeTelegram()
+        self.settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues={"telegram-main": str(pathlib.Path(self.tmp.name) / "ops.db")},
+            state_db=str(pathlib.Path(self.tmp.name) / "approvals.db"),
+        )
+        self.service = ApprovalService(
+            self.settings,
+            self.store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            clock=lambda: NOW,
+        )
+
+    def press(self, request, *, action=ACTION_APPROVE, from_id=OWNER, update_id=1):
+        self.fake.updates.append(
+            callback_update(
+                update_id,
+                callback_data(action, request.kind, request.short_id),
+                from_id=from_id,
+                message_id=request.message_id,
+            )
+        )
+        return self.service.tick(NOW)
+
+    def post_script(self, pinned_hash=SCRIPT_DIGEST):
+        return self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản vn-0001",
+            pinned_hash=pinned_hash,
+        )
+
+    def test_post_script_request_stores_the_pinned_digest_without_a_manifest(self):
+        request = self.post_script()
+
+        self.assertEqual(request.kind, "script")
+        self.assertEqual(request.package_hash, SCRIPT_DIGEST)
+        self.assertEqual(request.pinned_hash, SCRIPT_DIGEST)
+        self.assertIsNone(request.targets)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(
+            self.store.get_request(request.short_id).pinned_hash, SCRIPT_DIGEST
+        )
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertIn("Duyệt kịch bản", body["text"])
+        self.assertNotIn("Đăng lên", body["text"])
+        self.assertIn("Bấm ✅ để dựng video hoặc ❌ để từ chối.", body["text"])
+        self.assertNotIn("xếp hàng đăng", body["text"])
+        self.assertEqual(
+            body["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+            f"approve:script:{request.short_id}",
+        )
+
+    def test_script_request_without_a_pinned_digest_is_refused(self):
+        for value in (None, "", "   "):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.post_script(pinned_hash=value)
+
+        self.assertEqual(self.fake.bodies("sendMessage"), [])
+        conn = sqlite3.connect(self.settings.state_db)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM approval_requests"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 0)
+
+    def test_owner_script_approval_records_decision_without_queueing(self):
+        request = self.post_script()
+
+        outcomes = self.press(request)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("Chưa xếp hàng đăng", self.fake.answers[-1]["text"])
+
+    def test_stranger_script_press_does_not_approve(self):
+        request = self.post_script()
+
+        with self.assertLogs(level=logging.WARNING):
+            outcomes = self.press(request, from_id=STRANGER)
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_reject_script_records_decision_without_jobs(self):
+        request = self.post_script()
+
+        self.press(request, action=ACTION_REJECT)
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_startup_deletes_old_unposted_requests_only(self):
+        self.store.create_request(
+            short_id="orphan001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        self.store.create_request(
+            short_id="recent001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 10,
+        )
+        self.store.create_request(
+            short_id="posted001",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        self.store.set_message_id("posted001", "1")
+
+        ApprovalService(
+            self.settings,
+            self.store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            clock=lambda: NOW,
+        )
+
+        self.assertIsNone(self.store.get_request("orphan001"))
+        self.assertEqual(self.store.get_request("recent001").state, "pending")
+        self.assertEqual(self.store.get_request("posted001").state, "pending")
+
+    def test_service_get_request_reads_by_short_id(self):
+        request = self.post_script()
+
+        found = self.service.get_request(request.short_id)
+
+        self.assertEqual(found.short_id, request.short_id)
+        self.assertEqual(found.pinned_hash, SCRIPT_DIGEST)
+        self.assertIsNone(self.service.get_request("does-not-exist"))
+        self.assertIsNone(self.service.get_request(""))
+
+    def test_latest_request_is_scoped_by_kind_and_content(self):
+        script = self.post_script()
+
+        self.assertEqual(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID).short_id,
+            script.short_id,
+        )
+        self.assertIsNone(self.service.latest_request("package", CONTENT_ID))
+        self.assertIsNone(self.service.latest_request(KIND_SCRIPT, "vn-9999"))
+
+    def test_sent_only_skips_a_request_without_message_id(self):
+        self.store.create_request(
+            short_id="abcdefgh",
+            kind=KIND_SCRIPT,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+        )
+
+        self.assertIsNone(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID, sent_only=True)
+        )
+        self.assertEqual(
+            self.service.latest_request(KIND_SCRIPT, CONTENT_ID).short_id,
+            "abcdefgh",
+        )
+
+
+HEAD_APPROVAL_SCHEMA = """
+CREATE TABLE approval_requests (
+    short_id    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    content_id  TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
+    message_id  TEXT,
+    package_hash TEXT,
+    targets     TEXT,
+    created_at  REAL NOT NULL,
+    decided_at  REAL,
+    decided_by  INTEGER
+);
+CREATE TABLE approval_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+REQUEST_COLUMNS = (
+    "short_id",
+    "kind",
+    "content_id",
+    "state",
+    "message_id",
+    "package_hash",
+    "targets",
+    "created_at",
+    "decided_at",
+    "decided_by",
+)
+
+
+def open_and_close_approval_store(path):
+    store = ApprovalStore(path)
+    store.close()
+
+
+def read_request_rows(path):
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT " + ", ".join(REQUEST_COLUMNS) + " FROM approval_requests"
+            " ORDER BY short_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return rows
+
+
 class ApprovalStoreMigrationTest(unittest.TestCase):
+    def test_two_processes_open_an_old_schema_database(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(HEAD_APPROVAL_SCHEMA)
+        conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("abcdefgh", "script", CONTENT_ID, "pending", 1.5),
+        )
+        conn.commit()
+        conn.close()
+
+        context = multiprocessing.get_context("spawn")
+        processes = [
+            context.Process(target=open_and_close_approval_store, args=(str(path),))
+            for _ in range(2)
+        ]
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(20)
+        try:
+            self.assertEqual([process.exitcode for process in processes], [0, 0])
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+
+        rows = read_request_rows(path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][3], "pending")
+        conn = sqlite3.connect(path)
+        try:
+            table_sql = conn.execute(
+                "SELECT sql FROM sqlite_master"
+                " WHERE type = 'table' AND name = 'approval_requests'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("expired", table_sql)
+
+    def test_head_schema_rows_survive_the_expired_state_migration(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(HEAD_APPROVAL_SCHEMA)
+        conn.executemany(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, message_id, package_hash, targets,"
+            " created_at, decided_at, decided_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "abcdefgh",
+                    "package",
+                    "vn-0001",
+                    "pending",
+                    "55",
+                    "sha256:" + "a" * 64,
+                    '["telegram-main"]',
+                    1.5,
+                    None,
+                    None,
+                ),
+                (
+                    "ijklmnop",
+                    "script",
+                    "vn-0002",
+                    "approved",
+                    "56",
+                    None,
+                    None,
+                    2.5,
+                    3.5,
+                    111,
+                ),
+                (
+                    "qrstuvwx",
+                    "package",
+                    "vn-0003",
+                    "rejected",
+                    None,
+                    "sha256:" + "b" * 64,
+                    '["telegram-main", "telegram-channel"]',
+                    4.5,
+                    5.5,
+                    111,
+                ),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO approval_meta (key, value) VALUES ('update_offset', '9')"
+        )
+        conn.commit()
+        conn.close()
+        expected = read_request_rows(path)
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+
+        self.assertEqual(read_request_rows(path), expected)
+        self.assertEqual(store.get_request("ijklmnop").state, "approved")
+        self.assertIsNone(store.get_request("qrstuvwx").message_id)
+        self.assertEqual(store.offset(), 9)
+
+        store.close()
+        reopened = ApprovalStore(str(path))
+        self.addCleanup(reopened.close)
+
+        self.assertEqual(read_request_rows(path), expected)
+
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "UPDATE approval_requests SET state = 'expired'"
+                " WHERE short_id = 'abcdefgh'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(reopened.get_request("abcdefgh").state, "expired")
+
+    def test_failed_migration_rolls_back_in_one_transaction(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE approval_requests (
+                short_id    TEXT PRIMARY KEY,
+                kind        TEXT NOT NULL,
+                content_id  TEXT NOT NULL,
+                state       TEXT NOT NULL,
+                message_id  TEXT,
+                created_at  REAL NOT NULL,
+                decided_at  REAL,
+                decided_by  INTEGER
+            );
+            CREATE TABLE approval_meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT INTO approval_requests
+                (short_id, kind, content_id, state, created_at)
+                VALUES ('abcdefgh', 'package', 'vn-0001', 'archived', 1.0);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        with self.assertRaises(sqlite3.DatabaseError):
+            ApprovalStore(str(path))
+
+        conn = sqlite3.connect(path)
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            self.assertNotIn("approval_requests_old", tables)
+            columns = [
+                row[1]
+                for row in conn.execute("PRAGMA table_info(approval_requests)")
+            ]
+            self.assertNotIn("package_hash", columns)
+            rows = conn.execute(
+                "SELECT short_id, state FROM approval_requests"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [("abcdefgh", "archived")])
+
     def test_old_database_gets_package_hash_and_targets_columns(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
