@@ -26,6 +26,7 @@ from approvals import (  # noqa: E402
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
+    RequestJob,
     approval_settings_from_env,
     callback_data,
     parse_callback_data,
@@ -221,6 +222,7 @@ class ApprovalFlowTest(unittest.TestCase):
         message_id=None,
         thread_id=None,
         service=None,
+        now=NOW,
         **kwargs,
     ):
         data = (
@@ -241,7 +243,7 @@ class ApprovalFlowTest(unittest.TestCase):
                 **kwargs,
             )
         )
-        return (service or self.service).tick(NOW)
+        return (service or self.service).tick(now)
 
     def test_post_request_does_not_enqueue_and_uses_the_duyet_topic(self):
         write_package(self.root)
@@ -603,6 +605,130 @@ class ApprovalFlowTest(unittest.TestCase):
             )
         self.assertEqual(platform.published, [])
         self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+
+    def test_stale_reject_does_not_cancel_a_job_from_a_newer_request(self):
+        write_package(self.root, text="bản đầu")
+        older = self.service.post_request(CONTENT_ID)
+        write_package(self.root, text="bản đã sửa")
+        newer = self.service.post_request(CONTENT_ID)
+        self.press(newer, update_id=1, now=NOW + 10)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.press(older, action=ACTION_REJECT, update_id=2)
+
+        self.assertEqual(self.store.get_request(older.short_id).state, "rejected")
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 2)
+        for job in jobs:
+            self.assertEqual(job.state, State.QUEUED)
+            self.assertEqual(job.approved_hash, newer.package_hash)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW + 20,
+            platform,
+            lambda content_id: package.current_hash_of(content_id, str(self.root)),
+        )
+        self.assertEqual(len(platform.published), 2)
+
+    def test_failed_rollback_keeps_a_job_another_request_queued(self):
+        write_package(self.root)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "older.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "newer.db"),
+            }
+        )
+        older = service.post_request(CONTENT_ID)
+        self.press(older, service=service, update_id=1)
+
+        newer = service.post_request(CONTENT_ID)
+        with mock.patch.object(
+            queues["telegram-channel"], "approve", side_effect=RuntimeError("boom")
+        ):
+            outcomes = self.press(newer, service=service, update_id=2, now=NOW + 10)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(newer.short_id).state, "pending")
+        job = queues["telegram-main"].get(CONTENT_ID, "telegram-main")
+        self.assertEqual(job.state, State.QUEUED)
+        self.assertEqual(
+            job.approved_hash, package.current_hash_of(CONTENT_ID, str(self.root))
+        )
+        self.assertEqual(
+            queues["telegram-channel"].get(CONTENT_ID, "telegram-channel").state,
+            State.QUEUED,
+        )
+        platform = FakePlatform()
+        for queue in queues.values():
+            queue.publish_due(
+                NOW + 20,
+                platform,
+                lambda content_id: package.current_hash_of(content_id, str(self.root)),
+            )
+        self.assertEqual(len(platform.published), 2)
+
+    def test_reject_cancels_the_job_created_by_the_same_request(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "first.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "second.db"),
+            }
+        )
+        with mock.patch.object(
+            queues["telegram-channel"], "approve", side_effect=RuntimeError("boom")
+        ), mock.patch.object(
+            queues["telegram-main"], "cancel", side_effect=RuntimeError("no rollback")
+        ):
+            self.press(request, service=service, update_id=1)
+
+        self.assertEqual(
+            queues["telegram-main"].get(CONTENT_ID, "telegram-main").state,
+            State.QUEUED,
+        )
+
+        self.press(request, action=ACTION_REJECT, service=service, update_id=2)
+
+        self.assertEqual(
+            queues["telegram-main"].get(CONTENT_ID, "telegram-main").state,
+            State.CANCELLED,
+        )
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+
+    def test_stale_reject_keeps_a_job_reapproved_at_the_same_hash(self):
+        write_package(self.root)
+        service, queues = self.service_for(
+            {
+                "telegram-main": str(pathlib.Path(self.tmp.name) / "older.db"),
+                "telegram-channel": str(pathlib.Path(self.tmp.name) / "newer.db"),
+            }
+        )
+        older = service.post_request(CONTENT_ID)
+        with mock.patch.object(
+            queues["telegram-channel"], "approve", side_effect=RuntimeError("boom")
+        ), mock.patch.object(
+            queues["telegram-main"], "cancel", side_effect=RuntimeError("no rollback")
+        ):
+            self.press(older, service=service, update_id=1, now=NOW)
+        self.assertEqual(
+            queues["telegram-main"].get(CONTENT_ID, "telegram-main").state,
+            State.QUEUED,
+        )
+
+        newer = service.post_request(CONTENT_ID)
+        self.press(newer, service=service, update_id=2, now=NOW + 10)
+
+        self.press(older, action=ACTION_REJECT, service=service, update_id=3)
+
+        job = queues["telegram-main"].get(CONTENT_ID, "telegram-main")
+        self.assertEqual(job.state, State.QUEUED)
+        self.assertEqual(job.approved_hash, older.package_hash)
+        self.assertEqual(job.run_at, NOW + 10)
+        self.assertEqual(job.approved_hash, newer.package_hash)
+        self.assertEqual(self.store.get_request(older.short_id).state, "rejected")
 
     def test_each_target_lands_only_in_its_own_queue(self):
         write_package(self.root)
@@ -1211,6 +1337,69 @@ class ApprovalStoreMigrationTest(unittest.TestCase):
         self.assertIsNotNone(request)
         self.assertIsNone(request.package_hash)
         self.assertIsNone(request.targets)
+        self.assertEqual(store.jobs_for("abcdefgh"), ())
+        store.record_job(
+            short_id="abcdefgh",
+            content_id="vn-0001",
+            account="telegram-main",
+            approved_hash="sha256:" + "a" * 64,
+            run_at=1.0,
+            created_at=1.0,
+        )
+        self.assertEqual(len(store.jobs_for("abcdefgh")), 1)
+
+    def test_recorded_jobs_are_per_request_and_keep_the_latest_identity(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = ApprovalStore(str(pathlib.Path(tmp.name) / "approvals.db"))
+        self.addCleanup(store.close)
+        first_hash = "sha256:" + "a" * 64
+        second_hash = "sha256:" + "b" * 64
+
+        self.assertEqual(store.jobs_for("abcdefgh"), ())
+        store.record_job(
+            short_id="abcdefgh",
+            content_id="vn-0001",
+            account="telegram-main",
+            approved_hash=first_hash,
+            run_at=10.0,
+            created_at=10.0,
+        )
+        store.record_job(
+            short_id="abcdefgh",
+            content_id="vn-0001",
+            account="telegram-channel",
+            approved_hash=first_hash,
+            run_at=10.0,
+            created_at=10.0,
+        )
+        store.record_job(
+            short_id="abcdefgh",
+            content_id="vn-0001",
+            account="telegram-main",
+            approved_hash=second_hash,
+            run_at=20.0,
+            created_at=20.0,
+        )
+
+        self.assertEqual(
+            store.jobs_for("abcdefgh"),
+            (
+                RequestJob(
+                    content_id="vn-0001",
+                    account="telegram-channel",
+                    approved_hash=first_hash,
+                    run_at=10.0,
+                ),
+                RequestJob(
+                    content_id="vn-0001",
+                    account="telegram-main",
+                    approved_hash=second_hash,
+                    run_at=20.0,
+                ),
+            ),
+        )
+        self.assertEqual(store.jobs_for("ijklmnop"), ())
 
     def test_new_request_round_trips_targets(self):
         tmp = tempfile.TemporaryDirectory()

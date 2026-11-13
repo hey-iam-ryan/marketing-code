@@ -11,7 +11,8 @@ khoản đích** được chốt lúc gửi yêu cầu; ✅ tính lại hash, đ
 ``OpsQueue.approve`` cho từng tài khoản khi cả hai vẫn khớp. Mỗi tài khoản đích có hàng
 đợi riêng theo nền tảng (``APPROVAL_TARGET_QUEUES``); thiếu ánh xạ thì từ chối cả lượt.
 Nếu xếp hàng lỗi giữa lượt, các job vừa tạo được hủy trước khi trả lời; ❌ cũng hủy job
-chưa gửi của các đích đã chốt. Không có đường nào gọi publisher trực tiếp: AI và người
+chưa gửi **do chính yêu cầu đó xếp hàng**, nên ❌ một yêu cầu cũ không hủy job của yêu cầu
+mới hơn cho cùng ``content_id``. Không có đường nào gọi publisher trực tiếp: AI và người
 không nằm trong đường đăng, chỉ hàng đợi đã duyệt mới được ``publish_due`` gửi (kiểm tra
 hash lần cuối trước khi gửi).
 
@@ -41,7 +42,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import package
-from ops_queue import OpsQueue, PermanentError, TransientError, parse_queue_map
+from ops_queue import Job, OpsQueue, PermanentError, State, TransientError, parse_queue_map
 from telegram_channel import (
     DEFAULT_API_BASE,
     DEFAULT_TIMEOUT_SECONDS,
@@ -124,6 +125,20 @@ class CallbackOutcome:
     content_id: str | None
     authorized: bool
     accounts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RequestJob:
+    """Job mà một yêu cầu duyệt đã xếp hàng, để ❌ chỉ hủy đúng job của mình.
+
+    ``approved_hash`` và ``run_at`` là danh tính của lần xếp hàng: lần ✅ của yêu cầu
+    khác (hoặc bấm lại sau đó) ghi đè cả hai, nên job không còn khớp thì không bị hủy.
+    """
+
+    content_id: str
+    account: str
+    approved_hash: str
+    run_at: float
 
 
 def _enabled(value: object) -> bool:
@@ -231,6 +246,16 @@ CREATE TABLE IF NOT EXISTS approval_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS approval_jobs (
+    short_id      TEXT NOT NULL,
+    content_id    TEXT NOT NULL,
+    account       TEXT NOT NULL,
+    approved_hash TEXT NOT NULL,
+    run_at        REAL NOT NULL,
+    created_at    REAL NOT NULL,
+    PRIMARY KEY (short_id, account)
+);
 """
 
 _REBUILD_REQUESTS_STATEMENTS = (
@@ -265,11 +290,12 @@ _OFFSET_KEY = "update_offset"
 
 
 class ApprovalStore:
-    """SQLite nhỏ: mã ngắn → nội dung, trạng thái quyết định và offset ``getUpdates``.
+    """SQLite nhỏ: mã ngắn → nội dung, trạng thái quyết định, job đã xếp và offset.
 
     Offset được ghi sau khi xử lý update, nên khởi động lại không xử lý lại update cũ;
     nếu tiến trình chết giữa xử lý và ghi offset, lần sau xử lý lại — ``approve`` của
-    hàng đợi vốn idempotent nên không tạo job trùng.
+    hàng đợi vốn idempotent nên không tạo job trùng. Bảng ``approval_jobs`` ghi lại job
+    do từng yêu cầu xếp hàng, để ❌ chỉ hủy job của chính yêu cầu đó.
     """
 
     def __init__(self, db_path: str) -> None:
@@ -475,6 +501,66 @@ class ApprovalStore:
                 return self._get(short_id)
             except KeyError:
                 return None
+
+    def record_job(
+        self,
+        *,
+        short_id: str,
+        content_id: str,
+        account: str,
+        approved_hash: str,
+        run_at: float,
+        created_at: float,
+    ) -> None:
+        """Ghi job do ``short_id`` xếp hàng; bấm ✅ lại thì cập nhật danh tính mới.
+
+        ``approved_hash`` + ``run_at`` là danh tính của lần xếp hàng, dùng khi ❌ để chỉ
+        hủy đúng job mà yêu cầu này đã tạo.
+        """
+        if not isinstance(short_id, str) or not _SHORT_ID_RE.fullmatch(short_id):
+            raise ValueError("short_id không hợp lệ")
+        for name, value in (
+            ("content_id", content_id),
+            ("account", account),
+            ("approved_hash", approved_hash),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} phải là chuỗi không rỗng")
+        self._conn.execute(
+            "INSERT INTO approval_jobs"
+            " (short_id, content_id, account, approved_hash, run_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(short_id, account) DO UPDATE SET"
+            " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
+            " run_at = excluded.run_at, created_at = excluded.created_at",
+            (
+                short_id,
+                content_id,
+                account,
+                approved_hash,
+                float(run_at),
+                float(created_at),
+            ),
+        )
+
+    def jobs_for(self, short_id: str) -> tuple[RequestJob, ...]:
+        """Các job do yêu cầu này xếp hàng, theo thứ tự tài khoản; rỗng nếu không có."""
+        if not isinstance(short_id, str) or not short_id:
+            return ()
+        rows = self._conn.execute(
+            "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
+            " WHERE short_id = ? ORDER BY account",
+            (short_id,),
+        ).fetchall()
+        return tuple(
+            RequestJob(
+                content_id=row["content_id"],
+                account=row["account"],
+                approved_hash=row["approved_hash"],
+                run_at=float(row["run_at"]),
+            )
+            for row in rows
+        )
 
     def offset(self) -> int | None:
         """Offset ``getUpdates`` đã lưu; ``None`` nếu chưa xử lý update nào."""
@@ -918,15 +1004,30 @@ class ApprovalService:
                 authorized=True,
             )
 
-        approved: list[tuple[OpsQueue, str]] = []
+        approved: list[tuple[OpsQueue, str, Job | None]] = []
         try:
             for account in accounts:
                 queue = self._queues[account]
-                queue.approve(request.content_id, account, current_hash, now)
-                approved.append((queue, account))
+                before = queue.get(request.content_id, account)
+                job = queue.approve(request.content_id, account, current_hash, now)
+                approved.append((queue, account, before))
+                if _click_creates_job(before):
+                    # Chỉ job do lần bấm này tạo mới thuộc yêu cầu này; ❌ sau đó sẽ
+                    # hủy đúng nó, không đụng job mà yêu cầu khác đã xếp trước.
+                    self._store.record_job(
+                        short_id=short_id,
+                        content_id=request.content_id,
+                        account=account,
+                        approved_hash=job.approved_hash,
+                        run_at=job.run_at,
+                        created_at=now,
+                    )
         except Exception:
-            # Hoàn tác các job đã xếp trong lượt này để ❌ sau đó không còn gì để đăng.
-            for queue, account in approved:
+            # Hoàn tác các job do lượt này tạo để ❌ sau đó không còn gì để đăng. Job đã
+            # có sẵn từ trước (kể cả job của yêu cầu khác) được giữ nguyên.
+            for queue, account, before in approved:
+                if not _click_creates_job(before):
+                    continue
                 try:
                     queue.cancel(request.content_id, account)
                 except Exception:
@@ -1009,18 +1110,27 @@ class ApprovalService:
         return _manifest_targets(manifest), current_hash
 
     def _cancel_pinned_jobs(self, request: ApprovalRequest) -> None:
-        """Hủy job chưa gửi của các tài khoản đã chốt trong yêu cầu (khi ❌)."""
-        for account in request.targets or ():
-            queue = self._queues.get(account)
+        """Hủy job chưa gửi do chính yêu cầu này xếp hàng (khi ❌).
+
+        Chỉ hủy khi hàng đợi vẫn còn đúng job mà lần ✅ của yêu cầu này đã tạo: trạng
+        thái chưa gửi và danh tính ``(approved_hash, run_at)`` còn khớp. Yêu cầu chưa
+        từng xếp hàng gì thì không hủy gì; job đã được yêu cầu khác duyệt lại sau đó
+        (hoặc job của yêu cầu khác) không bị đụng tới.
+        """
+        for recorded in self._store.jobs_for(request.short_id):
+            queue = self._queues.get(recorded.account)
             if queue is None:
                 continue
             try:
-                queue.cancel(request.content_id, account)
+                current = queue.get(recorded.content_id, recorded.account)
+                if current is None or not _is_recorded_job(current, recorded):
+                    continue
+                queue.cancel(recorded.content_id, recorded.account)
             except Exception:
                 logging.getLogger(__name__).error(
                     "Không hủy được job %s/%s khi từ chối",
-                    request.content_id,
-                    account,
+                    recorded.content_id,
+                    recorded.account,
                 )
 
     def _create_pending(
@@ -1088,6 +1198,25 @@ class ApprovalService:
             self._timeout,
             self._transport,
         )
+
+
+def _click_creates_job(before: Job | None) -> bool:
+    """Lượt bấm ✅ này tạo job sẽ đăng hay chỉ ghi đè job đã có sẵn.
+
+    ``None`` (chưa có job) và job đã chết (``cancelled``/``failed``) là do lượt bấm này
+    dựng lại, nên thuộc yêu cầu hiện tại. Job ``queued``/``sending``/``sent`` đã có từ
+    trước — có thể của yêu cầu khác — thì không: hoàn tác và ❌ không được đụng tới.
+    """
+    return before is None or before.state in (State.CANCELLED, State.FAILED)
+
+
+def _is_recorded_job(job: Job, recorded: RequestJob) -> bool:
+    """Hàng đợi vẫn giữ đúng job mà yêu cầu đã xếp (chưa bị duyệt lại/đã gửi)."""
+    return (
+        job.state in (State.QUEUED, State.FAILED)
+        and job.approved_hash == recorded.approved_hash
+        and job.run_at == recorded.run_at
+    )
 
 
 def _callback_chat_id(callback: Mapping[str, Any]) -> str | None:
