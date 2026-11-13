@@ -110,8 +110,8 @@ hoặc trả lời `y` khi chạy trong terminal.
 Để không tranh CPU/IO với Hermes và Ops trên cùng server, script chạy bước Python dưới
 `nice -n 19` và `ionice -c3` khi máy có hai lệnh này, đặt `OMP_NUM_THREADS`
 (`VOICE_POC_THREADS`, mặc định 2) và truyền `--threads` cho VieNeu **chỉ khi** SDK nhận
-tham số này; nếu SDK không nhận, OMP vẫn giới hạn thread và báo cáo ghi
-`threads_passed: false`.
+tham số này; nếu SDK không nhận, `OMP_NUM_THREADS` thường **không** giới hạn thread
+pool riêng của onnxruntime, script chỉ ghi `threads_passed: false` và vẫn cần theo dõi CPU.
 
 Tự thu âm: đặt WAV vào `$HOME/voice-poc/recorded/` theo đúng thứ tự câu
 (`01.wav` … `18.wav`, cùng đoạn văn mẫu), rồi chạy lại script. File `.wav`/`.WAV`
