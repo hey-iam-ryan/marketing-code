@@ -49,11 +49,13 @@ python3 -m content stories --limit 10 --top 5 --json > "$run_dir/stories.json"
 status=$?
 echo "exit=$status"
 
-# In bảng người đọc từ đúng file JSON vừa lưu (không gọi mạng/model).
+# Chỉ in bảng khi lượt chạy đạt; file JSON của lượt lỗi có thể rỗng.
+if [ "$status" -eq 0 ]; then
 python3 - "$run_dir/stories.json" <<'PY'
 import json, sys
 
-run = json.load(open(sys.argv[1], encoding="utf-8"))
+with open(sys.argv[1], encoding="utf-8") as stream:
+    run = json.load(stream)
 print(f"Ứng viên đã lấy: {run['candidates_seen']}")
 for warning in run["warnings"]:
     print(f"⚠️  {warning}", file=sys.stderr)
@@ -68,6 +70,9 @@ for story in run["stories"]:
         for source in fact["sources"]:
             print(f"     · {source}")
 PY
+else
+  echo "Không có stories.json hợp lệ để in bảng (exit=$status); xem lỗi ở stderr." >&2
+fi
 ```
 
 - Ghi stdout ra file rồi lấy `status=$?` ngay sau lệnh: không dùng `| tee` vì pipeline trả
@@ -89,9 +94,10 @@ PY
   ```
 
   `content_id` theo dạng `<kênh>-<số>` (ví dụ `vn-0001`); `--out` mặc định là
-  `PACKAGES_ROOT` hoặc `/packages`, truyền `--out <thư mục>` nếu muốn kho khác. Nếu Giám
-  đốc chọn chuyện không phải hạng 1, tách object đó từ `stories.json` thành file JSON
-  riêng rồi truyền làm `--card`.
+  `PACKAGES_ROOT` hoặc `/packages`, truyền `--out <thư mục>` nếu muốn kho khác. Lượt T032
+  cần thêm `MODEL_WRITER_VN` và `MODEL_REVIEWER` (khác hãng) trong `ops.env`; xem mục
+  "Dây chuyền chữ" của `services/ops/README.md`. Nếu Giám đốc chọn chuyện không phải hạng
+  1, tách object đó từ `stories.json` thành file JSON riêng rồi truyền làm `--card`.
 
 **Nơi xuất kết quả:** `$run_dir/stories.json` (máy đọc, đủ trường) và bảng người đọc in ở
 stdout từ chính file đó. Thư mục nằm ngoài repo, quyền 700; **không** commit, không copy
@@ -107,8 +113,8 @@ vẫn do model khai nên Giám đốc đọc lại.
 | Mã thoát của `content stories` | Nghĩa |
 |---|---|
 | `0` | Có ít nhất một chuyện đủ điều kiện |
-| `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi đọc/ghi |
-| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, hoặc `STORY_LLM_MAX_REQUESTS` sai |
+| `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
+| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, `STORY_LLM_MAX_REQUESTS` sai, hoặc tham số CLI sai (argparse) |
 
 Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
 khi không còn ứng viên nào thì mới có mã `1`.
