@@ -464,6 +464,34 @@ class ApprovalFlowTest(unittest.TestCase):
             self.assertEqual(queue.list_jobs(), [])
         self.assertEqual(self.store.get_request(request.short_id).state, "expired")
 
+    def test_expire_racing_with_approve_creates_no_publish_job(self):
+        write_package(self.root, targets=("telegram-main",))
+        request = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def expire_then_approve(content_id, account, approved_hash, now):
+            self.store.expire(request.short_id)
+            return original(content_id, account, approved_hash, now)
+
+        with mock.patch.object(
+            self.queue, "approve", side_effect=expire_then_approve
+        ):
+            outcomes = self.press(request)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].state, State.CANCELLED)
+        self.assertIn("hết hiệu lực", self.fake.answers[-1]["text"])
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW,
+            platform,
+            lambda content_id: package.current_hash_of(content_id, str(self.root)),
+        )
+        self.assertEqual(platform.published, [])
+
     def test_post_request_shows_pinned_targets_in_the_message(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)
@@ -716,6 +744,19 @@ class ExpireTest(unittest.TestCase):
     def test_expire_unknown_short_id_returns_none(self):
         self.assertIsNone(self.store.expire("does-not-exist"))
         self.assertIsNone(self.store.expire(""))
+
+    def test_decide_after_expire_keeps_the_expired_state(self):
+        self.create()
+        self.store.expire("abcdefgh")
+
+        decided = self.store.decide("abcdefgh", "approved", OWNER, NOW)
+
+        self.assertEqual(decided.state, "expired")
+        self.assertEqual(self.store.get_request("abcdefgh").state, "expired")
+
+    def test_decide_unknown_short_id_returns_none(self):
+        self.assertIsNone(self.store.decide("does-not-exist", "approved", OWNER, NOW))
+        self.assertIsNone(self.store.decide("", "approved", OWNER, NOW))
 
 
 class ScriptApprovalTest(unittest.TestCase):

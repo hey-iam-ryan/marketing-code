@@ -424,16 +424,25 @@ class ApprovalStore:
     def decide(
         self, short_id: str, state: str, decided_by: int, decided_at: float
     ) -> ApprovalRequest | None:
-        """Ghi quyết định của Giám đốc; trả yêu cầu sau khi cập nhật."""
+        """Ghi quyết định của Giám đốc; chỉ đổi yêu cầu còn ``pending``.
+
+        Trả yêu cầu sau khi xử lý (kể cả khi nó đã ở trạng thái khác do một quyết
+        định/hết hiệu lực đến trước), hoặc ``None`` nếu không có mã này. Nhờ điều
+        kiện ``state = 'pending'``, ✅ đua với ``expire`` của Dispatcher không thể
+        biến ``expired`` thành ``approved``.
+        """
         if state not in ("approved", "rejected"):
             raise ValueError("state phải là approved hoặc rejected")
         with self._lock:
             self._conn.execute(
                 "UPDATE approval_requests SET state = ?, decided_at = ?, decided_by = ?"
-                " WHERE short_id = ?",
+                " WHERE short_id = ? AND state = 'pending'",
                 (state, float(decided_at), int(decided_by), short_id),
             )
-            return self._get(short_id)
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
 
     def expire(self, short_id: str) -> ApprovalRequest | None:
         """Chuyển yêu cầu ``pending`` sang ``expired``; trạng thái khác giữ nguyên.
@@ -791,7 +800,16 @@ class ApprovalService:
             )
 
         if action == ACTION_REJECT:
-            self._store.decide(short_id, "rejected", from_id, now)
+            decided = self._store.decide(short_id, "rejected", from_id, now)
+            if decided is None or decided.state != "rejected":
+                self._answer(
+                    callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+                )
+                return CallbackOutcome(
+                    action=ACTION_REJECT,
+                    content_id=request.content_id,
+                    authorized=True,
+                )
             # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
             self._cancel_pinned_jobs(request)
             logging.getLogger(__name__).info(
@@ -807,7 +825,16 @@ class ApprovalService:
         if request.kind == KIND_SCRIPT:
             # T033: duyệt kịch bản chỉ ghi quyết định; Dispatcher đọc rồi chuyển sang
             # bước dựng. Không xếp hàng đăng, không gọi publisher.
-            self._store.decide(short_id, "approved", from_id, now)
+            decided = self._store.decide(short_id, "approved", from_id, now)
+            if decided is None or decided.state != "approved":
+                self._answer(
+                    callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+                )
+                return CallbackOutcome(
+                    action=ACTION_APPROVE,
+                    content_id=request.content_id,
+                    authorized=True,
+                )
             logging.getLogger(__name__).info(
                 "Giám đốc duyệt kịch bản %s", request.content_id
             )
@@ -903,7 +930,27 @@ class ApprovalService:
                 authorized=True,
             )
 
-        self._store.decide(short_id, "approved", from_id, now)
+        decided = self._store.decide(short_id, "approved", from_id, now)
+        if decided is None or decided.state != "approved":
+            # Yêu cầu vừa bị Dispatcher đánh dấu hết hiệu lực trong lúc xếp hàng:
+            # hủy các job vừa tạo, không để lại job đăng nào.
+            for queue, account in approved:
+                try:
+                    queue.cancel(request.content_id, account)
+                except Exception:
+                    logging.getLogger(__name__).error(
+                        "Không hủy được job %s/%s sau khi yêu cầu hết hiệu lực",
+                        request.content_id,
+                        account,
+                    )
+            self._answer(
+                callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
         logging.getLogger(__name__).info(
             "Giám đốc duyệt %s (%s): %d tài khoản",
             request.content_id,
