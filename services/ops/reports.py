@@ -2,8 +2,8 @@
 
 Chỉ dùng thư viện chuẩn. Mô-đun này **không** đọc tệp key và không giữ token: nơi gọi
 truyền hàm ``send(text)`` (client Telegram thật nằm ở ``telegram_channel.TelegramSender``)
-và nguồn số liệu (các hàng đợi ``OpsQueue``). Ở đây không có client mạng và không đọc
-biến môi trường ngoài hàm ``report_settings_from_env`` (hàm thuần nhận mapping).
+và nguồn số liệu (các hàng đợi ``OpsQueue``). Ở đây không có client mạng; biến môi trường
+chỉ được đọc trong hàm thuần ``report_settings_from_env`` và CLI xem trước ``main``.
 
 Định dạng số liệu đầu ra là dict JSON-able, version 1; hợp đồng được mô tả trong
 ``services/ops/README.md`` (mục "Báo cáo sáng và báo cáo tuần"). T023 (Analyst) đọc
@@ -18,6 +18,14 @@ Ví dụ::
     state = ReportStateStore(settings.state_db)
     runner = ReportRunner(settings, state, send=telegram_send, source=jobs_by_platform)
     runner.tick(time.time())
+
+Xem trước báo cáo mà không gửi Telegram (không cần token, không ghi mốc)::
+
+    python3 -m reports morning
+    python3 -m reports weekly
+
+Lệnh xem trước chỉ đọc ``REPORT_TIMEZONE``/``OPS_REPORT_QUEUES``, mở DB hàng đợi ở
+chế độ chỉ đọc và không có đường gửi Telegram.
 """
 from __future__ import annotations
 
@@ -27,11 +35,13 @@ import math
 import os
 import re
 import sqlite3
+import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ops_queue import Job, PermanentError, State, TransientError
@@ -249,6 +259,46 @@ def format_message(report: Mapping[str, Any]) -> str:
     else:
         lines.append("Chưa có nền tảng nào được cấu hình.")
     return _fit_message(lines)
+
+
+# --------------------------------------------------------------------- dry-run
+
+
+def deliver_report(
+    message: str,
+    send: Callable[[str], object],
+    *,
+    dry_run: bool = False,
+    out: Callable[[str], object] = print,
+) -> None:
+    """Gửi hoặc in tin nhắn; ``send`` không được gọi khi ``dry_run``."""
+    if dry_run:
+        out(message)
+        return
+    send(message)
+
+
+def read_queue_jobs(db_path: str) -> list[Job]:
+    """Đọc job ở chế độ chỉ đọc; DB/bảng chưa có thì trả danh sách rỗng."""
+    path = db_path.strip()
+    if path == ":memory:":
+        return []
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"không tìm thấy DB hàng đợi: {path}")
+    conn = sqlite3.connect(
+        f"file:{quote(path, safe='/')}?mode=ro", uri=True, timeout=5.0
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        has_jobs = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+        ).fetchone()
+        if has_jobs is None:  # DB mới, Ops chưa từng đăng bài
+            return []
+        rows = conn.execute("SELECT * FROM jobs").fetchall()
+    finally:
+        conn.close()
+    return [Job(**{**row, "state": State(row["state"])}) for row in rows]
 
 
 # --------------------------------------------------------------------- lịch chạy
@@ -861,3 +911,62 @@ def _env_text(env: Mapping[str, str], name: str) -> str:
     if not isinstance(value, str):
         raise TypeError(f"{name} phải là chuỗi")
     return value.strip()
+
+
+# --------------------------------------------------------------------- CLI xem trước
+
+
+def _no_send(_text: str) -> None:
+    """Chốt an toàn: lệnh xem trước không có đường gửi Telegram."""
+    raise RuntimeError("lệnh xem trước không gửi Telegram")
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    clock: Callable[[], float] = time.time,
+    stdout: Any = None,
+    stderr: Any = None,
+) -> int:
+    """In thử báo cáo ``morning``/``weekly``; trả 0 hoặc 2.
+
+    Không đọc token, không mở ``REPORT_STATE_DB`` và không có đường gửi Telegram.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    kind = args[0].strip().lower() if args else ReportKind.MORNING.value
+    out = sys.stdout if stdout is None else stdout
+    err = sys.stderr if stderr is None else stderr
+    if kind not in {value.value for value in ReportKind}:
+        print("Dùng: python3 -m reports [morning|weekly]", file=err)
+        return 2
+
+    environment = dict(os.environ) if env is None else env
+    try:
+        queues = _parse_queues(
+            _env_text(environment, "OPS_REPORT_QUEUES") or DEFAULT_QUEUES
+        )
+        jobs = {name: read_queue_jobs(path) for name, path in queues.items()}
+        message = format_message(
+            build_report(
+                ReportKind(kind),
+                jobs,
+                float(clock()),
+                timezone=_env_text(environment, "REPORT_TIMEZONE") or DEFAULT_TIMEZONE,
+            )
+        )
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        print(f"Không dựng được báo cáo: {exc}", file=err)
+        return 2
+
+    deliver_report(
+        message,
+        _no_send,
+        dry_run=True,
+        out=lambda text: print(text, file=out),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

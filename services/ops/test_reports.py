@@ -4,16 +4,24 @@ Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 Mọi thứ chạy cục bộ với thời gian, hàm gửi và SQLite tạm; không có mạng, không có token.
 """
 import datetime as dt
+import io
 import json
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from ops_queue import Job, PermanentError, State, TransientError  # noqa: E402
+from ops_queue import (  # noqa: E402
+    Job,
+    OpsQueue,
+    PermanentError,
+    State,
+    TransientError,
+)
 from reports import (  # noqa: E402
     MAX_MESSAGE_LENGTH,
     MORNING_WINDOW_SECONDS,
@@ -26,11 +34,38 @@ from reports import (  # noqa: E402
     WEEKLY_WINDOW_SECONDS,
     aggregate,
     build_report,
+    deliver_report,
     format_message,
     parse_time_of_day,
     parse_weekday,
+    read_queue_jobs,
     report_settings_from_env,
 )
+from reports import main as reports_main  # noqa: E402
+from telegram_channel import TelegramSender  # noqa: E402
+
+TOKEN = "123456:fake-token-for-test"
+
+
+class FakeTelegramTransport:
+    """Telegram giả: ghi lại request; dry-run không được tạo request nào."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, data, timeout):
+        self.calls.append({"url": url, "data": data, "timeout": timeout})
+        return 200, b'{"ok": true, "result": {"message_id": 1}}'
+
+
+class PublishingPlatform:
+    """Nền tảng giả để đưa một job qua trạng thái ``sent`` trong DB tạm."""
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        return "remote-1"
 
 TZ = ZoneInfo("Asia/Saigon")
 
@@ -618,6 +653,125 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(calls, [])
         runner.tick(at(2026, 11, 11, 7, 30))
         self.assertEqual(len(calls), 1)
+
+
+class DryRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(pathlib.Path(self.tmp.name) / "ops.db")
+        self.state_db = str(pathlib.Path(self.tmp.name) / "reports.db")
+
+    def make_queue(self):
+        """Tạo DB hàng đợi tạm với đúng một job đã gửi, rồi đóng kết nối."""
+        queue = OpsQueue(self.db)
+        try:
+            queue.approve("c1", "telegram-main", "hash", run_at=0.0)
+            queue.publish_due(time.time(), PublishingPlatform(), lambda _id: "hash")
+        finally:
+            queue.close()
+
+    def db_bytes(self):
+        # SQLite có thể tạo tệp phụ -shm khi đọc DB WAL; nội dung .db phải nguyên vẹn.
+        return pathlib.Path(self.db).read_bytes()
+
+    def test_dry_run_prints_instead_of_calling_fake_telegram(self):
+        transport = FakeTelegramTransport()
+        sender = TelegramSender(
+            TOKEN, "-100123", message_thread_id=7, transport=transport
+        )
+        printed = []
+
+        deliver_report(
+            "Báo cáo sáng Ops", sender.send, dry_run=True, out=printed.append
+        )
+
+        self.assertEqual(printed, ["Báo cáo sáng Ops"])
+        self.assertEqual(transport.calls, [])
+
+    def test_deliver_report_without_dry_run_sends(self):
+        sent = []
+
+        deliver_report("Báo cáo sáng Ops", sent.append)
+
+        self.assertEqual(sent, ["Báo cáo sáng Ops"])
+
+    def test_read_queue_jobs_reads_sent_job_without_writing(self):
+        self.make_queue()
+        before = self.db_bytes()
+
+        jobs = read_queue_jobs(self.db)
+
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].content_id, "c1")
+        self.assertEqual(jobs[0].account, "telegram-main")
+        self.assertEqual(jobs[0].state, State.SENT)
+        self.assertEqual(jobs[0].remote_id, "remote-1")
+        self.assertEqual(self.db_bytes(), before)
+
+    def test_cli_dry_run_prints_from_env_queues_and_writes_nothing(self):
+        self.make_queue()
+        before = self.db_bytes()
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env={
+                "REPORT_TIMEZONE": "Asia/Saigon",
+                "OPS_REPORT_QUEUES": f"telegram={self.db}",
+                "REPORT_STATE_DB": self.state_db,
+            },
+            clock=time.time,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("Báo cáo sáng Ops (24 giờ)", out.getvalue())
+        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", out.getvalue())
+        self.assertEqual(self.db_bytes(), before)
+        self.assertFalse(pathlib.Path(self.state_db).exists())
+
+    def test_cli_weekly_dry_run_uses_the_weekly_window(self):
+        self.make_queue()
+        out = io.StringIO()
+
+        code = reports_main(
+            ["weekly"],
+            env={"OPS_REPORT_QUEUES": f"telegram={self.db}"},
+            clock=time.time,
+            stdout=out,
+            stderr=io.StringIO(),
+        )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Báo cáo tuần Ops (7 ngày)", out.getvalue())
+
+    def test_cli_rejects_unknown_kind(self):
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(["hourly"], env={}, stdout=out, stderr=err)
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("Dùng: python3 -m reports", err.getvalue())
+
+    def test_cli_reports_missing_queue_without_creating_it(self):
+        missing = str(pathlib.Path(self.tmp.name) / "missing.db")
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            [],
+            env={"OPS_REPORT_QUEUES": f"telegram={missing}"},
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("không tìm thấy DB hàng đợi", err.getvalue())
+        self.assertFalse(pathlib.Path(missing).exists())
 
 
 if __name__ == "__main__":
