@@ -430,6 +430,38 @@ class BuildDispatcherTest(unittest.TestCase):
         self.assertIn('ffprobe', logs.output[0])
         self.assertNotIn(str(video_factory), logs.output[0])
 
+    def test_shallow_file_without_defaults_disables_with_one_warning(self):
+        with mock.patch.object(
+                runner_module, '__file__', '/app/runner.py'
+        ), mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('DISPATCHER_REPO_ROOT', logs.output[0])
+        self.assertNotIn('/app/runner.py', logs.output[0])
+
+    def test_shallow_file_without_video_factory_dir_disables_with_one_warning(self):
+        with mock.patch.object(
+                runner_module, '__file__', '/app/runner.py'
+        ), mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(DISPATCHER_REPO_ROOT=str(self.root)),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('VIDEO_FACTORY_DIR', logs.output[0])
+        self.assertNotIn('/app/runner.py', logs.output[0])
+
     def test_complete_config_builds_the_optional_tick(self):
         video_factory = self.root / 'video-factory'
         video_factory.mkdir()

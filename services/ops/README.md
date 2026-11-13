@@ -778,9 +778,10 @@ Các tệp repo nằm ngoài build context được compose mount **chỉ đọc
 | `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `render.request`, đọc kết quả dựng |
 
 `DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
-trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, hoặc
-thiếu `content.brief`/PyYAML, `build_dispatcher` ghi **một** cảnh báo nêu tên thành phần
-(không nêu giá trị/đường dẫn) rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
+trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
+`content.brief`/PyYAML, hoặc không suy ra được repo root (`DISPATCHER_REPO_ROOT`),
+`build_dispatcher` ghi **một** cảnh báo nêu tên thành phần (không nêu giá trị/đường dẫn)
+rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
 
 ### Thẻ nguồn
 
