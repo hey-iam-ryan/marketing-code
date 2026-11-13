@@ -639,7 +639,7 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
-| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, trạng thái, offset `getUpdates` |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
@@ -675,12 +675,17 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 - Mỗi tài khoản đích ánh xạ tới hàng đợi của nền tảng mình qua `APPROVAL_TARGET_QUEUES`.
   Thiếu ánh xạ cho **bất kỳ** tài khoản nào trong danh sách đã chốt thì cả lượt bị từ chối
   (không job ở bất kỳ DB nào) và câu trả lời nêu tên tài khoản chưa có hàng đợi.
-- Nếu `approve` lỗi giữa lượt nhiều tài khoản, các job **vừa tạo/cập nhật trong lượt này**
-  được chuyển `cancelled` trước khi trả lời lỗi, nên không còn job nửa vời chờ đăng.
-- ❌ ghi trạng thái `rejected` và hủy mọi job `queued`/`failed` chưa gửi của các tài khoản
-  đã chốt trong yêu cầu (kể cả job còn sót sau một lần ✅ lỗi giữa lượt); job `sending`
-  hoặc `sent` không bao giờ bị đổi. Gói không đọc được, không có `targets` hoặc callback
-  không còn hiệu lực thì trả lời lỗi và không xếp hàng.
+- Nếu `approve` lỗi giữa lượt nhiều tài khoản, các job **do chính lượt bấm này tạo** được
+  chuyển `cancelled` trước khi trả lời lỗi, nên không còn job nửa vời chờ đăng; job đã có
+  sẵn trong hàng đợi (kể cả job của một yêu cầu khác cho cùng `content_id`) được giữ nguyên.
+- Mỗi yêu cầu ghi lại job mình đã xếp (hash + mốc `run_at`) trong `APPROVAL_STATE_DB`.
+  ❌ chỉ hủy job `queued`/`failed` còn khớp đúng danh tính đó, tức job do **chính yêu cầu
+  này** tạo và chưa bị yêu cầu khác duyệt lại; yêu cầu chưa từng xếp hàng gì thì không hủy
+  gì. Vì vậy ❌ một yêu cầu cũ (còn `pending`) không hủy job của yêu cầu mới hơn cho cùng
+  `content_id` — kể cả khi hai yêu cầu chốt cùng một hash — và job còn sót sau một lần ✅
+  lỗi giữa lượt (khi bước hoàn tác cũng lỗi) vẫn bị ❌ của chính yêu cầu đó hủy. Job
+  `sending` hoặc `sent` không bao giờ bị đổi. Gói không đọc được, không có `targets` hoặc
+  callback không còn hiệu lực thì trả lời lỗi và không xếp hàng.
 - Bấm ✅ nhiều lần vẫn chỉ một job cho mỗi cặp `(content_id, account)` nhờ khóa chống
   trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
   bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
@@ -702,10 +707,13 @@ Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm �
 lưu lúc gửi; bấm lại → vẫn một job và hash không đổi; gói đổi giữa lúc gửi và lúc bấm →
 0 job + từ chối; danh sách đích đổi giữa lúc gửi và lúc bấm → 0 job + từ chối; gói đổi
 sau lần bấm đầu → lần bấm sau bị từ chối, hash trong hàng đợi giữ nguyên; người lạ/chat
-khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job và hủy job chưa gửi còn sót;
-tài khoản thứ hai lỗi khi xếp hàng → job của tài khoản thứ nhất bị hủy, không job nào
-đăng; hai đích ánh xạ hai DB → mỗi job chỉ nằm trong DB của nó; một đích không có hàng
-đợi → 0 job ở mọi DB + câu trả lời nêu tên; khởi động lại không xử lý lại update; mỗi
+khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job và chỉ hủy job do chính yêu
+cầu đó xếp hàng; ❌ một yêu cầu cũ sau khi yêu cầu mới hơn đã duyệt (kể cả cùng hash) →
+job của yêu cầu mới vẫn `queued` và vẫn đăng được; tài khoản thứ hai lỗi khi xếp hàng →
+job vừa tạo của tài khoản thứ nhất bị hủy, job do yêu cầu khác đã xếp được giữ nguyên và
+vẫn đăng; hoàn tác lỗi + ❌ sau đó → job còn sót của chính yêu cầu bị hủy; hai đích ánh xạ
+hai DB → mỗi job chỉ nằm trong DB của nó; một đích không có hàng đợi → 0 job ở mọi DB +
+câu trả lời nêu tên; khởi động lại không xử lý lại update; mỗi
 lượt chỉ đọc tối đa 10 update và offset chỉ tăng qua update đã xử lý; gói thiếu hash/manifest
 → từ chối gửi yêu cầu, không lưu hàng nào; gói đổi sau khi duyệt → `publish_due` chặn do
 lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets khi mở.
@@ -1082,7 +1090,7 @@ queue = OpsQueue("ops.db")
 queue.approve("content-1", "telegram-main", approved_hash, run_at=time.time())
 
 channel = TelegramChannel(
-    bot_token=ops_env["TELEGRAM_BOT_TOKEN"],
+    bot_token=ops_env["TELEGRAM_CHANNEL_BOT_TOKEN"],
     chat_id="@kenh_thu_nghiem",
     load_text=lambda content_id: store.read(content_id)["text"],
 )
