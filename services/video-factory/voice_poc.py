@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import inspect
 import json
 import os
 import platform
@@ -84,6 +85,17 @@ class UnsafeOutputError(PocError):
 
 class EngineSkipped(PocError):
     """Engine bị bỏ qua có chủ đích (không hỗ trợ tiếng Việt, thiếu dữ liệu)."""
+
+
+def _accepts_kwarg(callable_obj: object, name: str) -> bool:
+    """True nếu constructor nhận tham số ``name`` (kể cả qua **kwargs)."""
+    try:
+        parameters = inspect.signature(callable_obj).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters):
+        return True
+    return name in inspect.signature(callable_obj).parameters
 
 
 def split_sample_sentences(text: str = SAMPLE_TEXT) -> list[str]:
@@ -256,10 +268,13 @@ class VieNeuEngine:
         *,
         model_id: str | None = None,
         device: str = "cpu",
+        threads: int | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
         self.model_id = model_id or None
         self.device = device
+        self.threads = threads
+        self.threads_passed = False
         self._backend: object | None = None
         self._counter = 0
 
@@ -279,6 +294,10 @@ class VieNeuEngine:
         kwargs: dict[str, object] = {"backend": "onnx"}
         if self.model_id:
             kwargs["backbone_repo"] = self.model_id
+        self.threads_passed = False
+        if self.threads is not None and _accepts_kwarg(Vieneu, "threads"):
+            kwargs["threads"] = int(self.threads)
+            self.threads_passed = True
         try:
             self._backend = Vieneu(**kwargs)
         except TypeError as exc:
@@ -323,6 +342,7 @@ class VieNeuEngine:
 class CliOptions:
     model_id: str | None = None
     device: str = "cpu"
+    threads: int | None = None
     recorded_dir: Path | None = None
 
 
@@ -335,6 +355,7 @@ def _engine_factories() -> dict[str, Factory]:
             run_dir / "vieneu" / "raw",
             model_id=options.model_id,
             device=options.device,
+            threads=options.threads,
         ),
         "kokoro": lambda run_dir, options: KokoroEngine(run_dir / "kokoro" / "raw"),
         "recorded": lambda run_dir, options: RecordedEngine(
@@ -351,6 +372,8 @@ def _engine_entry(label: str, engine: object, voice: str) -> dict[str, object]:
         "engine": getattr(engine, "name", type(engine).__name__),
         "voice": voice or "(mặc định của engine)",
         "model_id": getattr(engine, "model_id", None),
+        "threads": getattr(engine, "threads", None),
+        "threads_passed": getattr(engine, "threads_passed", None),
         "status": "ok",
         "reason": "",
         "sentences": 0,
@@ -570,6 +593,15 @@ def write_reports(report: Mapping[str, object], out_dir: Path) -> None:
     (out_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
 
 
+def _default_threads() -> int:
+    raw = os.environ.get("VOICE_POC_THREADS", "2")
+    try:
+        value = int(raw)
+    except ValueError:
+        return 2
+    return value if value > 0 else 2
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="voice_poc",
@@ -605,6 +637,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", choices=("cpu",), default="cpu")
     parser.add_argument(
+        "--threads",
+        type=int,
+        default=_default_threads(),
+        help="số thread truyền cho VieNeu nếu SDK hỗ trợ (mặc định VOICE_POC_THREADS hoặc 2)",
+    )
+    parser.add_argument(
         "--sample-text",
         default=None,
         help="chỉ dùng để thử kit; mặc định dùng đoạn văn cố định của T008",
@@ -618,6 +656,8 @@ def main(argv: Sequence[str] | None = None, *, factories: Mapping[str, Factory] 
     labels = [label.strip() for label in args.engines.split(",") if label.strip()]
     if not labels:
         parser.error("--engines phải có ít nhất một engine")
+    if args.threads < 1:
+        parser.error("--threads phải >= 1")
     registry = dict(factories) if factories is not None else _engine_factories()
     unknown = [label for label in labels if label not in registry]
     if unknown:
@@ -636,6 +676,7 @@ def main(argv: Sequence[str] | None = None, *, factories: Mapping[str, Factory] 
     options = CliOptions(
         model_id=(args.model_id or "").strip() or None,
         device=args.device,
+        threads=args.threads,
         recorded_dir=Path(args.recorded_dir).expanduser() if args.recorded_dir else None,
     )
     engines: list[tuple[str, object]] = [(label, registry[label](out, options)) for label in labels]

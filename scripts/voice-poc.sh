@@ -12,6 +12,7 @@ OUT_DIR="${VOICE_POC_OUT:-$BASE_DIR/out}"
 RECORDED_DIR="${VOICE_POC_RECORDED_DIR:-$BASE_DIR/recorded}"
 ENGINES="${VOICE_POC_ENGINES:-vieneu,kokoro,recorded}"
 VIENEU_VERSION="${VIENEU_VERSION:-3.8.4}"
+THREADS="${VOICE_POC_THREADS:-2}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 note() {
@@ -28,6 +29,13 @@ case "$BASE_DIR" in
     die "VOICE_POC_HOME=$BASE_DIR nằm trong repo; chọn thư mục ngoài repo (mặc định \$HOME/voice-poc)"
     ;;
 esac
+
+case "$THREADS" in
+  "" | *[!0-9]*) die "VOICE_POC_THREADS phải là số nguyên >= 1 (đang là '$THREADS')" ;;
+esac
+if [ "$THREADS" -lt 1 ]; then
+  die "VOICE_POC_THREADS phải >= 1"
+fi
 
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || die "không thấy $PYTHON_BIN; cài Python >= 3.10 rồi chạy lại"
 if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
@@ -93,15 +101,24 @@ export TORCH_HOME="$CACHE_DIR/torch"
 export XDG_CACHE_HOME="$CACHE_DIR/xdg"
 export PIP_CACHE_DIR="$CACHE_DIR/pip"
 export PYTHONUNBUFFERED=1
+export OMP_NUM_THREADS="$THREADS"
 mkdir -p "$HF_HOME" "$HUGGINGFACE_HUB_CACHE" "$TORCH_HOME" "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
 
-note "chạy POC (engine: $ENGINES)"
+RUNNER=()
+if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then
+  RUNNER+=(ionice -c3)
+fi
+if command -v nice >/dev/null 2>&1; then
+  RUNNER+=(nice -n 19)
+fi
+note "chạy POC (engine: $ENGINES, threads: $THREADS, nice/ionice: ${RUNNER[*]:-không có})"
 cd "$REPO_ROOT/services/video-factory"
-"$VENV_DIR/bin/python" -m voice_poc \
+"${RUNNER[@]}" "$VENV_DIR/bin/python" -m voice_poc \
   --engines "$ENGINES" \
   --out "$OUT_DIR" \
   --recorded-dir "$RECORDED_DIR" \
   --device cpu \
+  --threads "$THREADS" \
   "$@"
 
 note "WAV từng engine: $OUT_DIR/<engine>/full.wav và sentence-NN.wav"

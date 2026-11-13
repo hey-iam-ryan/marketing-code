@@ -98,6 +98,12 @@ chỉ cài `vieneu==3.8.4` (bản pin; đổi bằng `VIENEU_VERSION=...`), rồ
 chạy Docker, không chạm container Hermes/Ops, không đọc/ghi key. Trước khi tải, script
 in yêu cầu đĩa/RAM và cảnh báo nếu máy không đủ.
 
+Để không tranh CPU/IO với Hermes và Ops trên cùng server, script chạy bước Python dưới
+`nice -n 19` và `ionice -c3` khi máy có hai lệnh này, đặt `OMP_NUM_THREADS`
+(`VOICE_POC_THREADS`, mặc định 2) và truyền `--threads` cho VieNeu **chỉ khi** SDK nhận
+tham số này; nếu SDK không nhận, OMP vẫn giới hạn thread và báo cáo ghi
+`threads_passed: false`.
+
 Tự thu âm: đặt WAV vào `$HOME/voice-poc/recorded/` theo đúng thứ tự câu
 (`01.wav` … `18.wav`, cùng đoạn văn mẫu), rồi chạy lại script. Có thể truyền thêm
 tham số CLI, ví dụ:

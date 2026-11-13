@@ -252,6 +252,21 @@ class VoicePocTest(unittest.TestCase):
             FakeVieneuNoThreads.calls[0]["backbone_repo"], "vi-du/model-v3-turbo"
         )
 
+    def test_vieneu_passes_threads_only_if_sdk_accepts_it(self) -> None:
+        FakeVieneuWithThreads.calls.clear()
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuWithThreads)}):
+            engine = voice_poc.VieNeuEngine(self.out / "raw", threads=3)
+            engine.tts("Một câu.", "")
+        self.assertEqual(FakeVieneuWithThreads.calls[0]["threads"], 3)
+        self.assertTrue(engine.threads_passed)
+
+        FakeVieneuNoThreads.calls.clear()
+        with mock.patch.dict(sys.modules, {"vieneu": vieneu_module(FakeVieneuNoThreads)}):
+            engine = voice_poc.VieNeuEngine(self.out / "raw", threads=3)
+            engine.tts("Một câu.", "")
+        self.assertNotIn("threads", FakeVieneuNoThreads.calls[0])
+        self.assertFalse(engine.threads_passed)
+
     def test_cli_fake_end_to_end(self) -> None:
         code = voice_poc.main(["--engines", "fake", "--out", str(self.out)])
         self.assertEqual(code, 0)
