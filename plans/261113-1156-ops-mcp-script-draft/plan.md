@@ -50,8 +50,8 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 - [x] Test từ chối: `brief_id`/`content_id` có ký tự đường dẫn hoặc symlink thoát thư mục; job
       thứ hai khi job đầu đang chạy; vượt trần ngày; thiếu cấu hình đích gửi hoặc token.
 - [x] Test: CLI `content.run_text` giữ nguyên đầu ra và mã thoát.
-- [ ] `docker compose config -q` đạt với cấu hình giả; `scripts/test-verify-hermes.sh` đạt.
-- [ ] Các kiểm tra bắt buộc của `AGENTS.md` đạt.
+- [x] `docker compose config -q` đạt với cấu hình giả; `scripts/test-verify-hermes.sh` đạt.
+- [x] Các kiểm tra bắt buộc của `AGENTS.md` đạt.
 - [ ] Chạy thật một lần trên server (cần master chạy thật sau khi Giám đốc cho phép).
 
 ## Thiết kế

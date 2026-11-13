@@ -89,8 +89,6 @@ của SSH (quyền 600, không in giá trị).
 | `TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN` |
 | `TELEGRAM_OWNER_ID` | `TELEGRAM_OWNER_ID` |
 | `TELEGRAM_ALLOWED_USERS` | `TELEGRAM_ALLOWED_USERS` |
-| `OPENCODE_API_KEY` | `mkt-ops` | Model OpenCode Go cho dây chuyền chữ | Chỉ khi chọn `TEXT_LLM_PROVIDER=opencode-go` | Khi nghi lộ | Nhà cung cấp OpenCode |
-| `TELEGRAM_BOT_TOKEN` | `mkt-ops` | Gửi bản nháp kịch bản vào topic duyệt | Bot Hermes là thành viên group | Theo bot Hermes | BotFather |
 | `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` |
 | `GITHUB_TOKEN` | `HERMES_GITHUB_TOKEN` (GitHub cấm tên secret bắt đầu bằng `GITHUB_`) |
 
@@ -201,6 +199,8 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | Tên secret | Project | Dùng để | Phạm vi quyền tối thiểu | Hết hạn / xoay | Thu hồi ở đâu |
 |---|---|---|---|---|---|
 | `TELEGRAM_BOT_TOKEN` | `mkt-hermes` | Bot Hermes | — | Khi nghi lộ | BotFather → `/revoke` |
+| `TELEGRAM_BOT_TOKEN` | `mkt-ops` | Gửi bản nháp kịch bản vào topic duyệt | Bot Hermes là thành viên group | Theo bot Hermes | BotFather |
+| `OPENCODE_API_KEY` | `mkt-ops` | Model OpenCode Go cho dây chuyền chữ | Chỉ khi chọn `TEXT_LLM_PROVIDER=opencode-go` | Khi nghi lộ | Nhà cung cấp OpenCode |
 | `OPENROUTER_API_KEY` | `mkt-hermes`, `mkt-ops` | Model cho Hermes; chấm ứng viên chuyện của `content` (vai trò `cheap`, T030) và dây chuyền chữ (vai trò `writer-vn`, `reviewer`, T032) | Đặt **trần chi tiêu** trên key; chỉ dùng model `:free` | 90 ngày | openrouter.ai → Keys |
 | `GITHUB_TOKEN` | `mkt-hermes` | Hermes tạo/sửa Issue, label | Fine-grained, chỉ `marketing-hq` + `marketing-code`, Issues R/W, Contents R | 90 ngày (GitHub bắt buộc có hạn) | GitHub → Settings → Developer settings |
 | `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | `mkt-hermes` | Tên đăng nhập dashboard dùng chung cho nhóm quản trị viên | Không phải bí mật; nằm cùng file key để nhập một lần | Khi đổi người vận hành | `init-secrets.sh dashboard` |
