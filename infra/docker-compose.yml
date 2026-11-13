@@ -82,6 +82,7 @@ services:
       # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
       DISPATCHER_RENDER_TIMEOUT_SECONDS: ${DISPATCHER_RENDER_TIMEOUT_SECONDS:-3600}
+      DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
     volumes:
       - ops-data:/data
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.

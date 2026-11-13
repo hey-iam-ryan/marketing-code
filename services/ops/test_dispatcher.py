@@ -484,6 +484,22 @@ class SettingsTest(unittest.TestCase):
                 dict(base, DISPATCHER_INTERVAL_SECONDS="không-phải-số")
             )
 
+    def test_max_step_attempts_defaults_and_rejects_invalid_values(self):
+        base = {
+            "DISPATCHER_ENABLED": "1",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+        }
+        self.assertEqual(dispatcher_settings_from_env(base).max_step_attempts, 5)
+        tuned = dispatcher_settings_from_env(
+            dict(base, DISPATCHER_MAX_STEP_ATTEMPTS="2")
+        )
+        self.assertEqual(tuned.max_step_attempts, 2)
+        for value in ("không-phải-số", "0", "-1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dispatcher_settings_from_env(
+                    dict(base, DISPATCHER_MAX_STEP_ATTEMPTS=value)
+                )
+
     def test_render_timeout_defaults_and_rejects_invalid_values(self):
         base = {
             "DISPATCHER_ENABLED": "1",
@@ -659,6 +675,123 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIsNone(job.last_error)
         self.assertEqual(self.text.calls, 2)
         self.assertEqual(len(self.store.list_jobs()), 1)
+
+    def test_failed_text_step_backs_off_between_retries(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(job.step_attempts, 1)
+        self.assertEqual(job.next_attempt_at, NOW + 60)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.next_attempt_at, NOW + 60 + 120)
+
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.text.calls, 2)
+
+        self.tick(dispatcher, 180)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 3)
+        self.assertEqual(job.step_attempts, 3)
+        self.assertEqual(job.next_attempt_at, NOW + 180 + 240)
+
+    def test_failures_stop_at_the_attempt_limit(self):
+        self.text.fail_times = 100
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIn("đã thử 2 lần; cần người xử lý", job.last_error)
+
+        # Thẻ đã bị đánh 🔴 nên không còn trong danh sách Ready của GitHub thật;
+        # bản giả không tự đổi label, nên bỏ thẻ khỏi nguồn để mô phỏng.
+        self.cards.cards = []
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 300)
+        self.assertEqual(self.text.calls, 2)
+        self.assertEqual(self.store.get(CONTENT_ID).state, NEW)
+
+    def test_relabelling_the_card_ready_resumes_a_stopped_job(self):
+        self.text.fail_times = 100
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-hq",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.text.calls, 2)
+
+        self.text.fail_times = 0
+        self.tick(dispatcher, 180)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(self.text.calls, 3)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertIsNone(job.last_error)
+
+    def test_successful_step_resets_the_attempt_counter(self):
+        self.text.fail_times = 1
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 1)
+
+        self.tick(dispatcher, 60)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+
+    def test_backoff_survives_a_restart(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).step_attempts, 2)
+
+        dispatcher.close()
+        restarted_store = DispatcherStore(self.db)
+        self.addCleanup(restarted_store.close)
+        restarted = Dispatcher(
+            self.settings,
+            restarted_store,
+            cards=self.cards,
+            updater=self.updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+        )
+        self.tick(restarted, 120)
+        self.assertEqual(self.text.calls, 2)
+
+        self.tick(restarted, 180)
+        self.assertEqual(self.text.calls, 3)
 
     def test_script_change_after_approval_posts_a_new_request(self):
         self.seed(SCRIPT_REVIEW)
@@ -1811,6 +1944,45 @@ class StoreTest(unittest.TestCase):
             )
         )
         self.assertEqual(store.get(CONTENT_ID).render_requested_at, NOW)
+
+    def test_opening_an_old_database_adds_the_retry_fields(self):
+        db = str(pathlib.Path(self.tmp.name) / "old-retry.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            self.OLD_SCHEMA.replace(
+                "package_request TEXT,",
+                "package_request TEXT, render_requested_at REAL,",
+            )
+        )
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, NEW, NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertIsNone(job.step_key)
+        self.assertIsNone(job.next_attempt_at)
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                now=NOW + 5,
+                step_attempts=2,
+                step_key=NEW,
+                next_attempt_at=NOW + 90,
+            )
+        )
+        job = store.get(CONTENT_ID)
+        self.assertEqual(job.step_attempts, 2)
+        self.assertEqual(job.step_key, NEW)
+        self.assertEqual(job.next_attempt_at, NOW + 90)
 
     def test_create_is_idempotent_per_card_and_content(self):
         first = self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
