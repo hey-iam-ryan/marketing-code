@@ -1427,11 +1427,14 @@ duyệt và Dispatcher.
 - **`current_hash_of`**: `package.current_hash_of(content_id, PACKAGES_ROOT)`, tức
   `package_hash` tính lại từ file thật; gói đổi sau khi duyệt thì job `failed` và không
   gọi mạng (kiểm tra hash lần hai của `publish_due`).
-- **Khởi động lại**: job còn `sending` được `recover_inflight` hỏi `find_by_key` trước.
-  Telegram Bot API không tra cứu được theo khóa nên mặc định `lookup=None`; khi đó job
-  `sending` được xếp lại và có thể đăng lặp nếu lần trước Telegram đã nhận bài. Truyền
-  `lookup(key) -> message_id | None` (chỉ mục do nơi gọi duy trì) để chặn hẳn; test
-  `test_restart_while_sending_with_lookup_does_not_post_twice` chứng minh đường này.
+- **Khởi động lại (at-most-once, fail closed)**: job còn `sending` được
+  `recover_inflight` hỏi `find_by_key` trước. Telegram Bot API không tra cứu được theo
+  khóa, nên **production không truyền `lookup`**: binding gắn lookup mặc định ném
+  `PermanentError`, `recover_inflight` đánh job `failed` và **không** tự đăng lại. Người
+  vận hành kiểm tra kênh và đăng tay nếu cần. Truyền `lookup(key) -> message_id | None`
+  thật (chỉ mục do nơi gọi duy trì) thì job tự về `sent` khi bài đã có; test
+  `test_restart_while_sending_without_lookup_fails_closed` và
+  `test_restart_while_sending_with_lookup_does_not_post_twice` chứng minh cả hai đường.
 
 ### Cấu hình (biến môi trường)
 
@@ -1474,13 +1477,13 @@ chạy tiếp. Log lúc khởi động ghi rõ đã gắn Telegram Channel hay c
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
-`test_runner_telegram.py` (18 test, transport giả, SQLite/temp dir) phủ: đủ cấu hình →
+`test_runner_telegram.py` (19 test, transport giả, SQLite/temp dir) phủ: đủ cấu hình →
 đúng một binding dùng lại `OpsQueue` của phần duyệt; thiếu token/chat id → không binding
 + đúng một dòng log + `main` vẫn gọi vòng lặp; job đã duyệt đăng đúng một lần; hash gói
 lệch → `failed` và transport không được gọi; caption thật do `package.py` dựng, hash tính
 từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `PermanentError`; khởi
-động lại khi `sending` có `lookup` → `sent`, không đăng lại; token không xuất hiện trong
-log.
+động lại khi `sending` không có lookup → `failed`, không đăng lại; có `lookup` thật →
+`sent`, không đăng lại; token không xuất hiện trong log.
 
 ### Giới hạn còn lại
 
@@ -1489,8 +1492,11 @@ log.
 - **Một hàng đợi một nền tảng**: `publish_due` không lọc theo tài khoản, nên DB gắn
   Telegram chỉ được chứa tài khoản Telegram. YouTube (T014), X Web Intent (T016) và
   Facebook Page (T015) **chưa** gắn vào vòng lặp; tiếp tục chạy tay theo mục của chúng.
-- Telegram không có tra cứu theo khóa: mặc định tiến trình chết đúng lúc đang gửi có thể
-  đăng lặp một tin; muốn chặn hẳn phải truyền `lookup`.
+- **Không tra cứu được, nên fail closed**: Telegram Bot API không có khóa tra cứu. Job
+  còn `sending` sau khi tiến trình chết giữa lúc gửi bị đánh `failed` (không tự đăng lại);
+  người vận hành kiểm tra kênh và đăng tay nếu cần. Vì cùng lý do, một job đã lỗi tạm
+  thời cũng **không tự thử lại** khi chưa có `lookup` thật — `publish_due` hỏi khóa trước
+  khi thử lại và dừng hẳn thay vì có thể đăng trùng. Muốn tự động: truyền `lookup`.
 - **Chưa đăng thử lên kênh thật trong repo này**; cần kênh thử + bot token + một lượt
   duyệt của Giám đốc. Gói không có `captions/telegram.txt` (ví dụ gói chỉ có text và
   chưa chạy `content.run_package`) sẽ `failed` thay vì đăng nội dung khác.

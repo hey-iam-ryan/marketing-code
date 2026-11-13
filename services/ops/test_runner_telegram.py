@@ -330,6 +330,10 @@ class PublishTest(TelegramEnvTest):
             built.queue.publish_due(2.0, built.platform, built.current_hash_of), []
         )
         self.assertEqual(len(transport.calls), 1)
+        # Wiring production (không truyền lookup) là fail closed, nhưng job `queued` bình
+        # thường không bị hỏi khoá: bài vẫn đăng một lần như trên.
+        with self.assertRaises(PermanentError):
+            built.platform.find_by_key(job_key(CONTENT_ID, ACCOUNT))
 
     def test_hash_mismatch_fails_the_job_without_calling_the_network(self):
         transport = FakeTransport()
@@ -348,6 +352,35 @@ class PublishTest(TelegramEnvTest):
         self.assertIn('Hash', job.last_error)
         self.assertEqual(processed[0].state, State.FAILED)
         self.assertEqual(transport.calls, [])
+
+    def test_restart_while_sending_without_lookup_fails_closed(self):
+        """Production không có chỉ mục: job `sending` -> `failed`, không đăng lại."""
+        remote: dict = {}
+        crash = CrashAfterPostTransport(remote)
+        built = self.build(transport=crash)  # không truyền lookup
+        built.queue.approve(
+            CONTENT_ID, ACCOUNT, self.manifest['package_hash'], run_at=0
+        )
+
+        with self.assertRaises(RuntimeError):
+            built.queue.publish_due(1.0, built.platform, built.current_hash_of)
+        self.assertEqual(built.queue.get(CONTENT_ID, ACCOUNT).state, State.SENDING)
+        with self.assertRaises(PermanentError):
+            built.platform.find_by_key(job_key(CONTENT_ID, ACCOUNT))
+
+        # "Khởi động lại": mở lại đúng DB đó, cùng kênh không có lookup.
+        built.queue.close()
+        restarted = OpsQueue(str(self.root / 'telegram.db'))
+        self.addCleanup(restarted.close)
+
+        processed = restarted.publish_due(2.0, built.platform, built.current_hash_of)
+
+        job = restarted.get(CONTENT_ID, ACCOUNT)
+        self.assertEqual(job.state, State.FAILED)
+        self.assertIsNone(job.remote_id)
+        self.assertIn('khong the xac minh', job.last_error)
+        self.assertEqual(processed, [])
+        self.assertEqual(crash.calls, 1)  # không đăng lần hai
 
     def test_restart_while_sending_with_lookup_does_not_post_twice(self):
         remote: dict = {}

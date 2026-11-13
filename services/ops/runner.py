@@ -55,6 +55,11 @@ TELEGRAM_TARGET_ENV = 'TELEGRAM_CHANNEL_TARGET'
 DEFAULT_TELEGRAM_TARGET = 'telegram-main'
 # Tệp caption do content.run_package ghi; đọc thẳng, không import content.captions.
 TELEGRAM_CAPTION_RELPATH = 'captions/telegram.txt'
+# Telegram Bot API không có tra cứu theo khóa. Không có chỉ mục thật thì phải fail closed:
+# không đăng lại mù quáng một job có thể đã được Telegram nhận.
+UNVERIFIABLE_LOOKUP_MESSAGE = (
+    'khong the xac minh bai da dang chua; kiem tra kenh va dang tay neu can'
+)
 
 
 class StopCondition(Protocol):
@@ -381,6 +386,18 @@ class _Telegram:
         return (self.queue, self.platform, self.current_hash_of)
 
 
+def _unverifiable_lookup(_key: str) -> str | None:
+    """Lookup mặc định khi chưa có chỉ mục thật: fail closed, không đăng lại.
+
+    ``OpsQueue.recover_inflight`` gọi ``find_by_key`` cho job còn ``sending`` và biến
+    ``PermanentError`` thành ``failed`` (không xếp lại ``queued``). Nhờ vậy tiến trình
+    chết giữa lúc gửi không đăng lặp; người vận hành kiểm tra kênh và đăng tay nếu cần.
+    Hàm cũng được ``publish_due`` dùng trước khi thử lại job đã lỗi tạm thời, nên không
+    có chỉ mục thật thì lần thử lại cũng dừng hẳn thay vì có thể đăng trùng.
+    """
+    raise PermanentError(UNVERIFIABLE_LOOKUP_MESSAGE)
+
+
 def build_telegram_channel(
     env: Mapping[str, str],
     *,
@@ -399,8 +416,10 @@ def build_telegram_channel(
 
     Thiếu token/chat id thì ghi **một dòng log** nêu tên biến thiếu rồi trả ``None``;
     hàng đợi, báo cáo, duyệt Telegram và Dispatcher vẫn chạy. ``lookup`` chỉ dùng khi
-    nơi gọi có chỉ mục ``khóa -> message_id`` (Telegram Bot API không tra cứu được);
-    ``current_hash_of`` luôn tính ``package_hash`` từ file thật trong ``PACKAGES_ROOT``.
+    nơi gọi có chỉ mục ``khóa -> message_id`` thật; bỏ trống thì binding gắn lookup
+    **fail closed** (``PermanentError``) để job còn ``sending`` sau khi chết giữa lúc gửi
+    thành ``failed``, không tự đăng lại. ``current_hash_of`` luôn tính ``package_hash``
+    từ file thật trong ``PACKAGES_ROOT``.
     """
     def configured(name: str) -> str:
         value = env.get(name)
@@ -442,7 +461,8 @@ def build_telegram_channel(
         values[TELEGRAM_CHAT_ID_ENV].strip(),
         telegram_load_text(root),
         transport=transport,
-        lookup=lookup,
+        # Không có chỉ mục thật thì fail closed thay vì đăng lại sau khi chết giữa lúc gửi.
+        lookup=lookup if lookup is not None else _unverifiable_lookup,
     )
     return _Telegram(
         account=target,
