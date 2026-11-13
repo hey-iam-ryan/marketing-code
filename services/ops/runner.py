@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import signal
 import sqlite3
 import time
@@ -338,6 +339,20 @@ def build_dispatcher(
         )
         return None
 
+    video_factory_dir = env.get(VIDEO_FACTORY_DIR_ENV) or str(
+        Path(__file__).resolve().parents[2] / 'services' / 'video-factory'
+    )
+    if not (Path(video_factory_dir) / 'protocol.py').is_file():
+        logging.warning(
+            'Dispatcher tắt: thiếu protocol.py của Video Factory (VIDEO_FACTORY_DIR)'
+        )
+        return None
+    if shutil.which('ffprobe') is None:
+        logging.warning(
+            'Dispatcher tắt: thiếu ffprobe trên PATH (QA gói cần để đọc video)'
+        )
+        return None
+
     http_transport = transport if transport is not None else default_transport()
     configured_root = (
         packages_root
@@ -349,7 +364,6 @@ def build_dispatcher(
         env.get(REPO_ROOT_ENV)
         or str(Path(__file__).resolve().parents[2])
     )
-    video_factory_dir = env.get(VIDEO_FACTORY_DIR_ENV) or None
 
     def script_digest_of(content_id: str) -> str | None:
         try:
