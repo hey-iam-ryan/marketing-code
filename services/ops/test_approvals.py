@@ -251,6 +251,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(body["chat_id"], CHAT_ID)
         self.assertEqual(body["message_thread_id"], THREAD_ID)
         self.assertIn(CONTENT_ID, body["text"])
+        self.assertIn("Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối.", body["text"])
         approve, reject = self.buttons()
         self.assertEqual(approve["text"], "✅ Duyệt")
         self.assertEqual(reject["text"], "❌ Từ chối")
@@ -777,6 +778,8 @@ class ScriptApprovalTest(unittest.TestCase):
         body = self.fake.bodies("sendMessage")[0]
         self.assertIn("Duyệt kịch bản", body["text"])
         self.assertNotIn("Đăng lên", body["text"])
+        self.assertIn("Bấm ✅ để dựng video hoặc ❌ để từ chối.", body["text"])
+        self.assertNotIn("xếp hàng đăng", body["text"])
         self.assertEqual(
             body["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
             f"approve:script:{request.short_id}",

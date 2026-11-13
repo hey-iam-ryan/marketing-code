@@ -620,7 +620,9 @@ class ApprovalService:
         text_parts = [summary.strip()]
         if targets:
             text_parts.append("Đăng lên: " + ", ".join(targets))
-        text_parts.append("Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chối.")
+        text_parts.append(
+            FOOTER_SCRIPT if kind == KIND_SCRIPT else FOOTER_PACKAGE
+        )
         text = "\n\n".join(text_parts)
         try:
             data = self._call(
