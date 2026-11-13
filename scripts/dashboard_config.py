@@ -23,9 +23,8 @@ import sys
 from pathlib import Path
 
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
-# Đúng tập truthy của s6 dashboard (docker/s6-rc.d/dashboard/run): sau lower() là 1/true/yes.
-# "on" không được s6 hiểu là bật nên cũng bị từ chối ở đây.
-TRUTHY = {"1", "true", "yes"}
+# Đúng tập truthy của s6 dashboard (docker/s6-rc.d/dashboard/run):
+# 1|true|TRUE|True|yes|YES|Yes. "on" không được s6 hiểu là bật nên bị từ chối.
 FALSY = {"", "0", "false", "no", "off"}
 DASHBOARD_PROFILE = "dashboard"
 
@@ -47,8 +46,9 @@ def parse_env_file(path: Path) -> dict[str, str]:
     """Đọc file dạng KEY=VALUE, không thực thi, không nội suy."""
     values: dict[str, str] = {}
     text = path.read_text(encoding="utf-8")
-    for raw in text.splitlines():
-        line = raw.strip()
+    # Chỉ tách theo \n như Compose; str.splitlines() còn tách \v, \f, U+2028...
+    for raw in text.split("\n"):
+        line = raw.rstrip("\r").strip()
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
@@ -75,13 +75,16 @@ def parse_secret_file(path: Path) -> dict[str, str]:
     """
     values: dict[str, str] = {}
     text = path.read_text(encoding="utf-8")
-    for raw in text.splitlines():
-        line = raw.rstrip("\r\n")
+    # Chỉ tách theo \n như Compose; str.splitlines() còn tách \v, \f, U+2028...
+    for raw in text.split("\n"):
+        line = raw.rstrip("\r")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if "=" not in line:
             continue
         key, value = line.split("=", 1)
+        # Compose trim khoảng trắng của key nhưng giữ nguyên văn value.
+        key = key.strip()
         if not KEY_RE.match(key):
             continue
         values[key] = value
@@ -89,10 +92,12 @@ def parse_secret_file(path: Path) -> dict[str, str]:
 
 
 def parse_bool(raw: str) -> bool | None:
-    value = raw.strip().lower()
-    if value in TRUTHY:
+    # Khớp đúng tập truthy của s6 dashboard; không lower() để "tRuE"/"yEs" bị từ chối
+    # thay vì deploy rồi rollback. strip() khớp cách .env/Compose trim hai đầu.
+    value = raw.strip()
+    if value in {"1", "true", "TRUE", "True", "yes", "YES", "Yes"}:
         return True
-    if value in FALSY:
+    if value.lower() in FALSY:
         return False
     return None
 

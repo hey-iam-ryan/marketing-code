@@ -143,7 +143,7 @@ Issue, chat hay GitHub Secrets.
   suy `$`/`${VAR}`, không cắt phần sau `#`, không bỏ nháy, không trim khoảng trắng. Vì vậy
   mật khẩu hoặc hash `scrypt$...` nhập đúng như giá trị thật, **không** cần nhân đôi `$` và
   **không** thêm nháy; khoảng trắng đầu/cuối dòng là một phần của giá trị. Không dùng tiền tố
-  `export`, không đặt dấu cách quanh `=` (Compose từ chối key có khoảng trắng).
+  `export`; key có thể thụt lề (Compose trim key), còn value vẫn nguyên văn.
 - `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` là mật khẩu đăng nhập. Có thể thay bằng
   `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` (scrypt của Hermes) nếu tự tạo hash an toàn;
   không bắt buộc và không cần cài thêm công cụ.

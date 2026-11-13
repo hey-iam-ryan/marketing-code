@@ -491,7 +491,9 @@ COMPOSE_PROFILES=
 - Service Caddy (profile `dashboard`, image ghim `v2.10.2`) là cổng vào duy nhất:
   publish TCP **9119 trên đúng IPv4 Tailscale của server**, nghe 8080 bên trong và
   chuyển tới `hermes:9119`. Caddy không mở admin API, không có Docker socket,
-  root filesystem chỉ đọc, `cap_drop: ALL`, `no-new-privileges`.
+  root filesystem chỉ đọc, `cap_drop: ALL` cộng `cap_add: NET_BIND_SERVICE`
+  (bắt buộc vì binary Caddy có file capability; đã kiểm bằng container thật),
+  `no-new-privileges`.
 - Caddy chỉ cho 1–4 peer IPv4 trong `100.64.0.0/10` đi qua; peer khác nhận 403.
   `remote_ip` dùng địa chỉ kết nối thật, không đọc `X-Forwarded-For` do trình duyệt gửi.
   Caddy tự đặt lại header này từ peer thật.

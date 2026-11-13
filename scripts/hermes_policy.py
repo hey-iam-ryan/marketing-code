@@ -53,6 +53,7 @@ def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None]:
     section = ""
     active_list: list[str] | None = None
     active_kind = ""
+    seen_sections: set[str] = set()
 
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = _strip_comment(raw)
@@ -61,7 +62,16 @@ def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None]:
         indent = len(line) - len(line.lstrip(" "))
         content = line.strip()
         if indent == 0:
-            section = content[:-1] if content.endswith(":") else ""
+            if content.endswith(":"):
+                name = content[:-1].strip()
+                # PyYAML/Hermes lấy bản cuối khi khoá top-level bị lặp; parser tối giản
+                # sẽ cộng dồn trạng thái nên phải từ chối thay vì báo OK sai.
+                if name in seen_sections:
+                    raise ValueError(f"khoá top-level bị lặp: {name}")
+                seen_sections.add(name)
+                section = name
+            else:
+                section = ""
             active_list = None
             active_kind = ""
             continue

@@ -9,6 +9,7 @@ daemon, không đọc file secrets thật. Nếu môi trường không có Compo
 kiểm soát (được ghi rõ trong báo cáo).
 """
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ SYNTHETIC_ENV = (
     "SCRYPT=scrypt$16384$8$1$salt$hash\n"
     "QUOTES=a'b\"c\n"
     "EMPTY=\n"
+    "  INDENTED=indented-value\n"
+    "CONTROL=a\x0bb\x0cc\n"
 )
 EXPECTED = {
     "LOWER": "simple-value",
@@ -51,6 +54,8 @@ EXPECTED = {
     "SCRYPT": "scrypt$16384$8$1$salt$hash",
     "QUOTES": "a'b\"c",
     "EMPTY": "",
+    "INDENTED": "indented-value",
+    "CONTROL": "a\x0bb\x0cc",
 }
 
 
@@ -67,6 +72,10 @@ def _compose_available() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return result.returncode == 0
+
+
+if os.environ.get("CI") and not _compose_available():
+    raise RuntimeError("CI cần Docker Compose CLI để kiểm hợp đồng env_file format: raw")
 
 
 @unittest.skipUnless(_compose_available(), "không có Docker Compose CLI để làm oracle")
@@ -133,6 +142,11 @@ class ComposeRawContractTest(unittest.TestCase):
         helper = dashboard_config.parse_secret_file(self.secret_file)
         self.assertEqual("winvalue", helper["KEY"])
         self.assertEqual("ok", helper["NEXT"])
+
+    def test_control_chars_are_not_line_breaks(self):
+        self.secret_file.write_bytes(b"KEY=a\x0bb\x0cc\n")
+        helper = dashboard_config.parse_secret_file(self.secret_file)
+        self.assertEqual("a\x0bb\x0cc", helper["KEY"])
 
 
 if __name__ == "__main__":

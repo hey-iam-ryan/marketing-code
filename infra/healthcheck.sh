@@ -39,23 +39,21 @@ elif [ -f secrets/hermes.env ]; then
 fi
 
 # ---- Dashboard (chỉ kiểm khi HERMES_DASHBOARD bật hoặc profile dashboard có trong .env) ----
-# Không dùng `grep` trần: với `set -euo pipefail`, khoá không tồn tại (settings.env cũ)
-# sẽ làm cả script thoát 1 im lặng. Hàm này trả chuỗi rỗng khi không khớp.
-env_value() {
-  { grep -E "^$1=" .env 2>/dev/null || true; } | tail -n1 | cut -d= -f2- | tr -d '\r' \
-    | sed -E 's/^["'\'']//; s/["'\'']$//' | tr -d '[:space:]'
-}
-
-dash_flag="$(env_value HERMES_DASHBOARD)"
-dash_profiles="$(env_value COMPOSE_PROFILES)"
+# Dùng chung validator với deploy/verify thay vì tự grep .env: Compose chấp nhận
+# `export KEY=...` và khoảng trắng thụt lề, nên grep "^KEY=" có thể coi dashboard
+# là tắt và bỏ qua toàn bộ kiểm runtime (đạt giả).
+DASHBOARD_CONFIG="$(cd "$(dirname "$0")/.." && pwd)/scripts/dashboard_config.py"
 dash_enabled=false
-# Đúng tập truthy của s6 dashboard; giá trị lạ (kể cả "on") được validator chặn trước deploy.
-case "$dash_flag" in
-  1|true|TRUE|True|yes|YES|Yes) dash_enabled=true ;;
-esac
-if printf ',%s,' "$dash_profiles" | grep -q ',dashboard,'; then
-  dash_enabled=true
+dash_bind=""
+if [ ! -f "$DASHBOARD_CONFIG" ]; then
+  echo "❌ Thiếu scripts/dashboard_config.py để xác định cấu hình dashboard"; exit 1
 fi
+if ! dash_info="$(python3 "$DASHBOARD_CONFIG" --settings .env --runtime 2>/dev/null)"; then
+  echo "❌ Không đọc được cấu hình dashboard từ .env"; exit 1
+fi
+dash_enabled_value="$(printf '%s\n' "$dash_info" | sed -n 's/^enabled=//p')"
+dash_bind="$(printf '%s\n' "$dash_info" | sed -n 's/^bind_ip=//p')"
+[ "$dash_enabled_value" = "1" ] && dash_enabled=true
 
 dashboard_status_ok() {
   local raw
@@ -73,7 +71,18 @@ sys.exit(0 if data.get("auth_required") is True and "basic" in (data.get("auth_p
 }
 
 if [ "$dash_enabled" = true ]; then
-  dash_bind="$(env_value HERMES_DASHBOARD_BIND_IP)"
+  if ! python3 -c '
+import ipaddress
+import sys
+
+try:
+    address = ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if address in ipaddress.ip_network("100.64.0.0/10") else 1)
+' "$dash_bind"; then
+    echo "❌ HERMES_DASHBOARD_BIND_IP không phải IPv4 Tailscale"; exit 1
+  fi
   dash_ready=false
   for _ in $(seq 1 12); do
     if docker compose ps --status running --services | grep -qx caddy && dashboard_status_ok; then
@@ -87,8 +96,11 @@ if [ "$dash_enabled" = true ]; then
   fi
 
   caddy_id="$(docker compose ps -q caddy)" || caddy_id=""
-  caddy_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$caddy_id" 2>/dev/null)" || caddy_ports=""
-  map_status="$(python3 -c '
+  caddy_ports=""
+  if [ -z "$caddy_id" ]; then
+    map_status="unknown"
+  elif caddy_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$caddy_id" 2>/dev/null)"; then
+    map_status="$(python3 -c '
 import json
 import sys
 
@@ -96,8 +108,11 @@ bind, raw = sys.argv[1], sys.argv[2]
 if not bind:
     print("nobind")
     sys.exit(0)
+if not raw:
+    print("unknown")
+    sys.exit(0)
 try:
-    ports = json.loads(raw) if raw else {}
+    ports = json.loads(raw)
 except Exception:
     print("error")
     sys.exit(0)
@@ -109,9 +124,15 @@ elif bindings[0].get("HostIp") != bind or str(bindings[0].get("HostPort")) != "9
 else:
     print("ok")
 ' "$dash_bind" "$caddy_ports")" || map_status="error"
-  if [ "$map_status" != ok ]; then
-    echo "❌ Caddy không publish đúng 9119 trên HERMES_DASHBOARD_BIND_IP"; exit 1
+  else
+    map_status="unknown"
   fi
+  case "$map_status" in
+    ok) ;;
+    nobind) echo "❌ Thiếu HERMES_DASHBOARD_BIND_IP"; exit 1 ;;
+    unknown|error) echo "❌ Không đọc được thông tin cổng của container Caddy"; exit 1 ;;
+    *) echo "❌ Caddy không publish đúng 9119 trên HERMES_DASHBOARD_BIND_IP"; exit 1 ;;
+  esac
 
   hermes_id="$(docker compose ps -q hermes)" || hermes_id=""
   port_status="unknown"

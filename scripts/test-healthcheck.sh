@@ -25,6 +25,7 @@ if [ "${1:-}" = "compose" ]; then
       case "${3:-}" in
         --status)
           printf '%s\n' "${STUB_RUNNING_SERVICES-hermes}"
+          exit "${STUB_PS_RC:-0}"
           ;;
         -q)
           case "${4:-}" in
@@ -91,8 +92,9 @@ chmod +x "$STUB_BIN/sleep"
 # settings.env kiểu CŨ: không có HERMES_DASHBOARD/COMPOSE_PROFILES/các IP.
 make_fixture() {
   local dir="$1"
-  mkdir -p "$dir/infra/secrets"
+  mkdir -p "$dir/infra/secrets" "$dir/scripts"
   cp "$ROOT/infra/healthcheck.sh" "$dir/infra/healthcheck.sh"
+  cp "$ROOT/scripts/dashboard_config.py" "$dir/scripts/dashboard_config.py"
   printf '%s\n' \
     'SECRETS_MODE=file' \
     'HERMES_INFERENCE_MODEL=openrouter/auto' \
@@ -170,6 +172,47 @@ printf '%s\n' 'HERMES_DASHBOARD=0' >>"$CASE/infra/.env"
 run_case "settings.env cũ chỉ có HERMES_DASHBOARD=0: rc 0" 0 \
   "✅ Bot Telegram phản hồi" "$CASE" "STUB_RUNNING_SERVICES=$RUNNING_BASE"
 
+# P2-1: .env dùng export/thụt lề (Compose và validator vẫn hiểu) phải được kiểm dashboard,
+# không được coi là tắt rồi bỏ qua Caddy/auth.
+CASE="$TMP/case-export-indent"
+make_fixture "$CASE"
+enable_dashboard "$CASE"
+sed -i \
+  -e 's/^HERMES_DASHBOARD=/export HERMES_DASHBOARD=/' \
+  -e 's/^COMPOSE_PROFILES=/export COMPOSE_PROFILES=/' \
+  -e 's/^HERMES_DASHBOARD_BIND_IP=/  HERMES_DASHBOARD_BIND_IP=/' \
+  -e 's/^HERMES_DASHBOARD_ALLOWED_IP_1=/  HERMES_DASHBOARD_ALLOWED_IP_1=/' \
+  "$CASE/infra/.env"
+run_case "dashboard bật với export/thụt lề: rc 0 và kiểm Caddy" 0 \
+  "✅ Caddy chạy, chỉ publish 9119 trên IP Tailscale" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
+  "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
+
+# P2-1: nếu export/thụt lề mà dashboard thật không an toàn, healthcheck phải fail.
+CASE="$TMP/case-export-wildcard"
+make_fixture "$CASE"
+enable_dashboard "$CASE"
+sed -i \
+  -e 's/^HERMES_DASHBOARD=/export HERMES_DASHBOARD=/' \
+  -e 's/^COMPOSE_PROFILES=/export COMPOSE_PROFILES=/' \
+  -e 's/^HERMES_DASHBOARD_BIND_IP=/export HERMES_DASHBOARD_BIND_IP=/' \
+  -e 's/^HERMES_DASHBOARD_ALLOWED_IP_1=/export HERMES_DASHBOARD_ALLOWED_IP_1=/' \
+  "$CASE/infra/.env"
+run_case "dashboard export + Caddy wildcard: rc != 0" 1 \
+  "❌ Caddy không publish đúng 9119" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_WILDCARD" \
+  "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
+
+# P3-6: docker compose ps lỗi không được coi là môi trường chưa sẵn sàng rồi treo/đạt.
+CASE="$TMP/case-compose-ps-error"
+make_fixture "$CASE"
+enable_dashboard "$CASE"
+run_case "docker compose ps lỗi: rc != 0" 1 \
+  "❌ Hermes hoặc Ops chưa chạy" "$CASE" \
+  "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_PS_RC=1" \
+  "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
+  "STUB_DASHBOARD_STATUS=$STATUS_OK"
+
 # Dashboard bật + đủ cấu hình runtime: rc 0.
 CASE="$TMP/case-dashboard-ok"
 make_fixture "$CASE"
@@ -184,7 +227,7 @@ CASE="$TMP/case-dashboard-nobind"
 make_fixture "$CASE"
 enable_dashboard "$CASE" ""
 run_case "dashboard thiếu bind IP: rc != 0" 1 \
-  "❌ Caddy không publish đúng 9119" "$CASE" \
+  "❌ HERMES_DASHBOARD_BIND_IP không phải IPv4 Tailscale" "$CASE" \
   "STUB_RUNNING_SERVICES=$RUNNING_DASH" "STUB_CADDY_PORTS_JSON=$CADDY_PORTS_OK" \
   "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" "STUB_DASHBOARD_STATUS=$STATUS_OK"
 

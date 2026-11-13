@@ -155,6 +155,12 @@ class DashboardConfigTest(unittest.TestCase):
         self.assertIn("HERMES_DASHBOARD", self.reasons(results))
         self.assertIn("on", self.reasons(results))
 
+    def test_mixed_case_truthy_is_rejected(self):
+        self.write_secrets()
+        lines = [line.replace("HERMES_DASHBOARD=1", "HERMES_DASHBOARD=tRuE") for line in VALID_SETTINGS]
+        results = self.check(lines)
+        self.assertIn("HERMES_DASHBOARD", self.reasons(results))
+
     def test_profiles_split_on_comma_only(self):
         cases = {
             "video dashboard": {"video dashboard"},

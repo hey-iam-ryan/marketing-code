@@ -91,6 +91,14 @@ class HermesPolicyTest(unittest.TestCase):
         results = self.check(GOOD.replace("cli: [skills, todo, mcp-github]", "cli: []"))
         self.assertIn("Toolset CLI chỉ gồm allowlist an toàn", self.failed(results))
 
+    def test_duplicate_top_level_agent_rejected(self):
+        results = self.check(GOOD + "agent:\n  max_turns: 5\n")
+        self.assertEqual(3, len(self.failed(results)))
+
+    def test_duplicate_top_level_platform_toolsets_rejected(self):
+        results = self.check(GOOD + "platform_toolsets:\n  cli: [skills]\n")
+        self.assertEqual(3, len(self.failed(results)))
+
 
 if __name__ == "__main__":
     unittest.main()

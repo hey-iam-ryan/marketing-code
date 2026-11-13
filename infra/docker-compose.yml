@@ -135,6 +135,12 @@ services:
       - /tmp:size=16m
     cap_drop:
       - ALL
+    # Binary Caddy có file capability cap_net_bind_service=ep. Với cap_drop: ALL,
+    # capability này không nằm trong bounding set nên exec /usr/bin/caddy lỗi
+    # "operation not permitted" (đã tái hiện bằng container thật). Chỉ thêm lại quyền
+    # bind cổng <1024; Caddy vẫn nghe 8080, không cần quyền nào khác.
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
     mem_limit: ${CADDY_MEM_LIMIT:-128m}
