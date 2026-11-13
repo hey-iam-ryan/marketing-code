@@ -6,6 +6,7 @@ Mọi thứ chạy cục bộ với transport giả và SQLite tạm; không có
 import hashlib
 import json
 import logging
+import multiprocessing
 import pathlib
 import sqlite3
 import sys
@@ -974,6 +975,11 @@ REQUEST_COLUMNS = (
 )
 
 
+def open_and_close_approval_store(path):
+    store = ApprovalStore(path)
+    store.close()
+
+
 def read_request_rows(path):
     conn = sqlite3.connect(path)
     try:
@@ -987,6 +993,51 @@ def read_request_rows(path):
 
 
 class ApprovalStoreMigrationTest(unittest.TestCase):
+    def test_two_processes_open_an_old_schema_database(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(HEAD_APPROVAL_SCHEMA)
+        conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("abcdefgh", "script", CONTENT_ID, "pending", 1.5),
+        )
+        conn.commit()
+        conn.close()
+
+        context = multiprocessing.get_context("spawn")
+        processes = [
+            context.Process(target=open_and_close_approval_store, args=(str(path),))
+            for _ in range(2)
+        ]
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(20)
+        try:
+            self.assertEqual([process.exitcode for process in processes], [0, 0])
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+
+        rows = read_request_rows(path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][3], "pending")
+        conn = sqlite3.connect(path)
+        try:
+            table_sql = conn.execute(
+                "SELECT sql FROM sqlite_master"
+                " WHERE type = 'table' AND name = 'approval_requests'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("expired", table_sql)
+
     def test_head_schema_rows_survive_the_expired_state_migration(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

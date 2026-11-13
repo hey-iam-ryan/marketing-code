@@ -1356,6 +1356,34 @@ class StateMachineTest(BaseDispatcherTest):
         with self.assertRaises(sqlite3.ProgrammingError):
             self.store.get(CONTENT_ID)
 
+    def test_restart_does_not_duplicate_card_comments(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.assertEqual(
+            sum("bước chữ" in (c or "") for c in self.updater.comments()), 1
+        )
+        dispatcher.close()
+
+        store = DispatcherStore(self.db)
+        self.addCleanup(store.close)
+        updater = FakeCardUpdater()
+        restarted = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=updater,
+            text=self.text,
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+        )
+
+        self.tick(restarted, 60)
+
+        self.assertEqual(updater.comments(), [])
+        self.assertEqual(store.get(CONTENT_ID).step_attempts, 2)
+
     def test_stop_flag_prevents_later_jobs_from_running(self):
         dispatcher = self.dispatcher()
         dispatcher._stopping = True
@@ -1659,6 +1687,47 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.tick(dispatcher, 60)
         self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
         return dispatcher
+
+    def test_concurrent_service_and_dispatcher_ticks_keep_the_decision(self):
+        self._reach_script_review_with_script()
+        request = self.latest("script")
+        self.telegram.updates.append(
+            callback_update(
+                9,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+        dispatcher = self.dispatcher(executor=ThreadExecutor())
+        errors = []
+
+        def approval_loop():
+            try:
+                for _ in range(20):
+                    self.service.tick(NOW)
+                    time.sleep(0.001)
+            except Exception as exc:  # pragma: no cover - chỉ lỗi SQLite mới vào đây
+                errors.append(exc)
+
+        thread = threading.Thread(target=approval_loop)
+        thread.start()
+        dispatcher.tick(NOW + 120)
+        deadline = time.monotonic() + 2
+        while dispatcher._busy and time.monotonic() < deadline:
+            time.sleep(0.005)
+        thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            self.approval_store.get_request(request.short_id).state, "approved"
+        )
+        if self.store.get(CONTENT_ID).state != RENDERING:
+            dispatcher.tick(NOW + 180)
+            deadline = time.monotonic() + 2
+            while dispatcher._busy and time.monotonic() < deadline:
+                time.sleep(0.005)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.start_calls, 1)
 
     def test_recreated_approvals_db_posts_one_new_script_request(self):
         dispatcher = self._reach_script_review_with_script()
