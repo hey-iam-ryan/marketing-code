@@ -297,46 +297,56 @@ class RenderWorker:
             voice = str(request.get("voice") or "vieneu-default")
             durations: dict[str, list[float]] = {}
             wavs: list[Path] = []
-            for scene in scenes:
-                scene_id = str(scene.get("id") or "").strip()
-                if not scene_id:
-                    raise ScriptError("cảnh thiếu id")
-                sentences = timing.split_sentences(str(scene.get("narration") or ""))
-                if not sentences:
-                    raise ScriptError(f"cảnh '{scene_id}' không có câu nào trong narration")
-                scene_durations: list[float] = []
-                for sentence in sentences:
-                    result = self.tts.tts(sentence, voice)
-                    if not isinstance(result.path, Path) and not isinstance(result.path, (str, os.PathLike)):
-                        raise TTSError("TTS phải trả path tới file WAV")
-                    path = Path(result.path)
-                    if not path.is_file():
-                        raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
-                    # Đo độ dài thật của WAV; không tin duration do engine tự báo.
-                    length = wav_duration(path)
-                    scene_durations.append(length)
-                    wavs.append(path)
-                durations[scene_id] = scene_durations
-            timeline = timing.build_timeline(scenes, durations)
-            protocol.atomic_write_json(directory / protocol.TIMING_NAME, timing.timeline_report(timeline))
+            try:
+                for scene in scenes:
+                    scene_id = str(scene.get("id") or "").strip()
+                    if not scene_id:
+                        raise ScriptError("cảnh thiếu id")
+                    sentences = timing.split_sentences(str(scene.get("narration") or ""))
+                    if not sentences:
+                        raise ScriptError(f"cảnh '{scene_id}' không có câu nào trong narration")
+                    scene_durations: list[float] = []
+                    for sentence in sentences:
+                        result = self.tts.tts(sentence, voice)
+                        if not isinstance(result.path, Path) and not isinstance(result.path, (str, os.PathLike)):
+                            raise TTSError("TTS phải trả path tới file WAV")
+                        path = Path(result.path)
+                        if not path.is_file():
+                            raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
+                        # Đưa vào danh sách xóa trước khi đo để file hỏng cũng được dọn.
+                        wavs.append(path)
+                        # Đo độ dài thật của WAV; không tin duration do engine tự báo.
+                        length = wav_duration(path)
+                        scene_durations.append(length)
+                    durations[scene_id] = scene_durations
+                timeline = timing.build_timeline(scenes, durations)
+                protocol.atomic_write_json(directory / protocol.TIMING_NAME, timing.timeline_report(timeline))
 
-            drifts = timeline.drifts()
-            if drifts:
-                raise TimingDriftError(
-                    "thời lượng TTS lệch kịch bản quá dung sai; dừng trước khi dựng",
-                    drifts=drifts,
-                )
+                drifts = timeline.drifts()
+                if drifts:
+                    raise TimingDriftError(
+                        "thời lượng TTS lệch kịch bản quá dung sai; dừng trước khi dựng",
+                        drifts=drifts,
+                    )
 
-            expected = [(scene.scene_id, scene.duration_s) for scene in timeline.scenes]
-            static_findings = static_check.check_html(composition_text, expected)
-            if static_findings:
-                raise StaticCheckError(
-                    "composition không qua kiểm tra tĩnh; không gọi renderer",
-                    failing_scenes=static_check.failing_scene_ids(static_findings),
-                    details=[finding.as_dict() for finding in static_findings],
-                )
+                expected = [(scene.scene_id, scene.duration_s) for scene in timeline.scenes]
+                static_findings = static_check.check_html(composition_text, expected)
+                if static_findings:
+                    raise StaticCheckError(
+                        "composition không qua kiểm tra tĩnh; không gọi renderer",
+                        failing_scenes=static_check.failing_scene_ids(static_findings),
+                        details=[finding.as_dict() for finding in static_findings],
+                    )
 
-            narration = concat_wavs(wavs, workdir / "narration.wav")
+                narration = concat_wavs(wavs, workdir / "narration.wav")
+            finally:
+                # WAV từng câu chỉ cần tới lúc ghép narration; xóa ngay để tmpfs /tmp
+                # không tích lũy qua nhiều lần dựng (thành công hay lỗi).
+                for path in wavs:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
                 self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")

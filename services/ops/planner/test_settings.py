@@ -9,12 +9,18 @@ from planner.settings import (  # noqa: E402
     BibleFrame,
     BibleProfile,
     DEFAULT_BIBLE,
+    DEFAULT_BIBLE_PATH,
     DEFAULT_SLOTS,
     MAX_SLOTS,
     PlannerSettings,
+    load_bible_profile,
     planner_settings_from_env,
     token_from_env,
 )
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+BIBLE_PATH = REPO_ROOT / "templates" / "channel-bible.vn.md"
+NOT_A_BIBLE_PATH = REPO_ROOT / "README.md"
 
 
 class PlannerSettingsTest(unittest.TestCase):
@@ -87,6 +93,10 @@ class BibleTest(unittest.TestCase):
         self.assertEqual(DEFAULT_BIBLE.recurring.name, "Tội phạm ngớ ngẩn nhất tuần")
         self.assertIn(DEFAULT_BIBLE.recurring.frame, DEFAULT_BIBLE.frame_codes)
 
+    def test_default_source_path_is_the_single_bible_file(self):
+        self.assertEqual(DEFAULT_BIBLE.source_path, DEFAULT_BIBLE_PATH)
+        self.assertEqual(DEFAULT_BIBLE_PATH, "templates/channel-bible.vn.md")
+
     def test_bible_requires_at_least_three_frames(self):
         with self.assertRaises(ValueError):
             BibleProfile(
@@ -118,6 +128,45 @@ class BibleTest(unittest.TestCase):
         frame, hits = DEFAULT_BIBLE.match("Một vụ lừa đảo và gian lận")
         self.assertEqual(frame, "cu-lua")
         self.assertGreaterEqual(len(hits), 2)
+
+
+class BibleFileTest(unittest.TestCase):
+    def test_load_bible_profile_reads_version_frames_and_segment(self):
+        bible = load_bible_profile(BIBLE_PATH)
+        self.assertEqual(bible.version, "1.0")
+        self.assertEqual(
+            bible.frame_codes,
+            ("chuyen-la", "cu-lua", "doi-doi", "cai-ket-bat-ngo", "su-that-dang-sau"),
+        )
+        self.assertIsNotNone(bible.recurring)
+        self.assertEqual(bible.recurring.name, "Tội phạm ngớ ngẩn nhất tuần")
+        self.assertEqual(bible.recurring.weekday, 4)
+        self.assertEqual(bible.recurring.frame, "cu-lua")
+        self.assertTrue(all(frame.keywords for frame in bible.frames))
+
+    def test_default_settings_read_the_bible_file(self):
+        settings = planner_settings_from_env({})
+        self.assertEqual(settings.bible.version, "1.0")
+        self.assertEqual(settings.bible.source_path, "templates/channel-bible.vn.md")
+
+    def test_missing_bible_falls_back_with_one_warning_naming_only_the_file(self):
+        missing = str(BIBLE_PATH.parent / "khong-co" / BIBLE_PATH.name)
+        with self.assertLogs("planner.settings", level="WARNING") as captured:
+            settings = planner_settings_from_env({}, bible_path=missing)
+        self.assertEqual(settings.bible.version, DEFAULT_BIBLE.version)
+        self.assertEqual(settings.bible.frame_codes, DEFAULT_BIBLE.frame_codes)
+        self.assertEqual(len(captured.records), 1)
+        message = captured.output[0]
+        self.assertIn(BIBLE_PATH.name, message)
+        self.assertNotIn("khong-co", message)
+
+    def test_unparseable_bible_falls_back_with_one_warning(self):
+        with self.assertLogs("planner.settings", level="WARNING") as captured:
+            settings = planner_settings_from_env({}, bible_path=NOT_A_BIBLE_PATH)
+        self.assertEqual(settings.bible.version, DEFAULT_BIBLE.version)
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn(NOT_A_BIBLE_PATH.name, captured.output[0])
+        self.assertNotIn(str(NOT_A_BIBLE_PATH), captured.output[0])
 
 
 if __name__ == "__main__":

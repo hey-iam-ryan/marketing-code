@@ -122,7 +122,8 @@ services:
     build:
       context: ..
       dockerfile: services/video-factory/Dockerfile
-    # Không tự khởi động lại: worker thoát có chủ đích (ví dụ thiếu model VieNeu) không được lặp vô hạn.
+    # Worker chạy vòng lặp; nếu tiến trình thoát vì lỗi không xử lý được thì không tự
+    # khởi động lại. Thiếu model VieNeu không làm worker thoát: mỗi request ghi render.failed.
     restart: "no"
     network_mode: none
     mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
@@ -146,8 +147,14 @@ services:
       # Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
       - content-data:/packages
       # Cache model VieNeu tải sẵn trên server; chỉ đọc vì container không có mạng
-      # và không được sửa model.
-      - ${VIENEU_MODEL_HOST_DIR:-/srv/marketing/models/vieneu}:${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}:ro
+      # và không được sửa model. create_host_path: false để thiếu thư mục host thì
+      # compose báo lỗi thay vì tạo thư mục rỗng thuộc root.
+      - type: bind
+        source: ${VIENEU_MODEL_HOST_DIR:-/srv/marketing/models/vieneu}
+        target: ${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}
+        read_only: true
+        bind:
+          create_host_path: false
     # Không ports, không docker socket, không env key (chỉ đường dẫn/giới hạn CPU ở trên).
     security_opt:
       - no-new-privileges:true

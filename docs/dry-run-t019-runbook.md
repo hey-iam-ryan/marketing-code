@@ -43,6 +43,40 @@ bước 3.1 trước khi gửi duyệt.
 1. Tạo gói và caption bằng `content.run_package`; mở `captions/telegram.txt` kiểm tra nội dung.
 2. Nếu bước này lỗi vì thiếu `video.mp4`, **dừng và ghi lại** (đó là khoảng trống cần task riêng).
 
+#### Cách thay thế khi chưa có gói và chưa có `MODEL_*`
+
+Khi chưa có gói thật (chưa chạy `content.run_text`) và máy chưa có `MODEL_CHEAP` /
+`OPENROUTER_API_KEY` (hoặc đã hết hạn mức), dựng **một gói thử chỉ có chữ** bằng công cụ
+không LLM, không gọi Telegram:
+
+1. Kiểm tra trước (mặc định, không ghi gì — in `package_hash` sẽ có):
+   `python3 scripts/ops-package-trial.py --root <PACKAGES_ROOT> --content-id vn-9001 --text "<caption>"`
+   (hoặc `--text-file <tệp UTF-8>` khi caption nhiều dòng).
+2. Đối chiếu caption trong bản in rồi thêm `--yes` để ghi `captions/telegram.txt` và
+   `manifest.json` (`state: packaged`, `targets: telegram-main`). Công cụ **từ chối** ghi
+   đè: thư mục gói đã có (kể cả rỗng) hoặc là symlink thì báo lỗi; xóa gói thử bằng tay nếu
+   muốn dựng lại.
+3. `ApprovalService.post_request("<content_id>")` nhận gói này: manifest hợp lệ,
+   `current_hash_of` khớp `package_hash`, và `targets` không rỗng — đúng các điều kiện
+   `approvals.py` kiểm tra. Caption bị giới hạn 4096 đơn vị UTF-16 như `telegram_channel`.
+
+Chạy trên server: image Ops chỉ có file lõi, không có `scripts/`, nên copy script vào
+container rồi chạy với `PYTHONPATH=/app` (kho gói trong container là `/packages`):
+
+```sh
+cd ~/marketing-deploy/current/infra
+docker compose cp ../scripts/ops-package-trial.py ops:/tmp/ops-package-trial.py
+docker compose exec -e PYTHONPATH=/app ops python3 /tmp/ops-package-trial.py \
+  --root /packages --content-id vn-9001 --text "<caption>"          # kiểm tra, không ghi
+docker compose exec -e PYTHONPATH=/app ops python3 /tmp/ops-package-trial.py \
+  --root /packages --content-id vn-9001 --text "<caption>" --yes    # ghi thật
+```
+
+Giới hạn: công cụ **bỏ qua** caption + QA của `content.run_package` và không tạo
+`script.yaml`/`report.json`/media. Vì vậy nó **không** xác minh mục "gói chỉ có chữ đi qua
+`run_package` mà không cần `video.mp4`" ở mục 2 — mục đó vẫn phải thử bằng `run_package`
+khi có model. Nó chỉ dựng đầu vào cho mục 3.2–3.3, không thay bước duyệt.
+
 ### 3.2. Gửi yêu cầu duyệt và duyệt
 
 1. Đường chính: Dispatcher tạo yêu cầu từ thẻ nguồn (`tt:ready` có khối brief YAML) và

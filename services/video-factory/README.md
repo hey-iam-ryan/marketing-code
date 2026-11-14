@@ -269,15 +269,16 @@ container không có mạng nên model + tokenizer phải có sẵn và được
 Trước khi import SDK, adapter đặt `HF_HUB_OFFLINE=1` và trỏ `HF_HOME` / `HF_HUB_CACHE`
 (`HUGGINGFACE_HUB_CACHE` cho bản cũ) vào `VIENEU_MODEL_DIR`. Thiếu thư mục hay package thì worker dừng
 với `TTSUnavailableError` nêu rõ setting/package (reason `tts_unavailable`), không tạo
-video không tiếng. `render.request.voice` được truyền nguyên làm tên giọng preset của SDK;
-`vieneu-default`/`default`/rỗng dùng giọng mặc định.
+video không tiếng. Lỗi SDK được ghi một dòng đã làm sạch ra stderr (loại exception +
+basename, không full path) để còn chẩn đoán. `render.request.voice` được truyền nguyên làm
+tên giọng preset của SDK; `vieneu-default`/`default`/rỗng dùng giọng mặc định.
 
 Tải model một lần trên server (có mạng), ngoài repo. Cách gọn là dùng lại cache của POC
 (`$HOME/voice-poc/cache/huggingface`), hoặc tải bằng `huggingface-cli` với cùng `HF_HOME`:
 
 ```sh
-export VIENEU_MODEL_HOST_DIR="$HOME/marketing-deploy/shared/models/vieneu"
-mkdir -p "$VIENEU_MODEL_HOST_DIR"
+export VIENEU_MODEL_HOST_DIR="/srv/marketing/models/vieneu"
+mkdir -p "$VIENEU_MODEL_HOST_DIR"   # có thể cần sudo rồi chown cho user chạy compose
 HF_HOME="$VIENEU_MODEL_HOST_DIR" HF_HUB_OFFLINE=0 huggingface-cli download pnnbao-ump/VieNeu-TTS-v3-Turbo
 HF_HOME="$VIENEU_MODEL_HOST_DIR" HF_HUB_OFFLINE=0 huggingface-cli download OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX
 ```
@@ -287,14 +288,17 @@ Cache phải giữ đúng layout `hub/` do Hugging Face tạo (adapter trỏ `HF
 `VIENEU_MODEL_HOST_DIR="$HOME/voice-poc/cache/huggingface"`. Đặt trong `settings.env` (xem `infra/settings.env.example`):
 
 ```sh
-VIENEU_MODEL_HOST_DIR=/duong/dan/tuyet/doi/models/vieneu
+VIENEU_MODEL_HOST_DIR=/srv/marketing/models/vieneu
 VIENEU_MODEL_DIR=/opt/video-factory/models/vieneu
 VIENEU_THREADS=2
 ```
 
-Compose mount `${VIENEU_MODEL_HOST_DIR}` vào `${VIENEU_MODEL_DIR}` với `:ro`. Nếu SDK cố
-ghi lock/cache vào thư mục read-only, lỗi sẽ dừng worker với `tts_unavailable`; cần xác
-minh trên server (T028) và có thể phải chuyển cache ghi được sang tmpfs.
+Compose mount `${VIENEU_MODEL_HOST_DIR}` vào `${VIENEU_MODEL_DIR}` với `:ro` và
+`create_host_path: false`: thiếu thư mục host thì compose báo lỗi thay vì tự tạo thư mục
+rỗng thuộc root. Dockerfile cũng đặt sẵn `HF_HOME`, `HF_HUB_CACHE`, `HF_HUB_OFFLINE` để
+thứ tự import không quan trọng. Hugging Face có thể vẫn cố tạo thư mục con/lock dưới cache
+ngay cả khi model đã tải đủ; mount read-only sẽ chặn việc đó, nên cần xác minh trên server
+(T028) và có thể phải chuyển cache ghi được sang tmpfs.
 
 **SDK trong image:** `vieneu==3.8.4` (đúng bản D3) cài trong venv `/opt/video-factory/venv`
 qua `requirements-vieneu.txt` + `constraints-vieneu.txt`; bước build kiểm tra đúng phiên bản,

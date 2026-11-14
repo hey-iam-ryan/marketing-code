@@ -10,6 +10,7 @@ from unittest import mock
 
 from tests import support  # noqa: F401  (thêm services/video-factory vào sys.path)
 
+import tts as tts_module
 from tts import (
     SilentTTS,
     TTSError,
@@ -37,7 +38,8 @@ def write_wav(path: pathlib.Path, seconds: float = FAKE_WAV_SECONDS) -> pathlib.
 def fake_vieneu_module(
     *,
     accept_threads: bool = True,
-    reject_threads: bool = False,
+    threads_error: str | None = None,
+    load_error: Exception | None = None,
     infer_error: Exception | None = None,
     write_file: bool = True,
 ) -> tuple[types.ModuleType, list[dict[str, object]], list[dict[str, object]]]:
@@ -49,12 +51,16 @@ def fake_vieneu_module(
         class FakeVieneu:
             def __init__(self, backend=None, threads=None) -> None:  # noqa: ANN001
                 calls.append({"backend": backend, "threads": threads})
-                if reject_threads and threads is not None:
-                    raise TypeError("unexpected keyword argument 'threads'")
+                if load_error is not None:
+                    raise load_error
+                if threads_error is not None and threads is not None:
+                    raise TypeError(threads_error)
     else:
         class FakeVieneu:  # type: ignore[no-redef]
             def __init__(self, backend=None) -> None:  # noqa: ANN001
                 calls.append({"backend": backend, "threads": None})
+                if load_error is not None:
+                    raise load_error
 
     def infer(self, text, voice=None):  # noqa: ANN001 - giả lập SDK
         infer_calls.append({"text": text, "voice": voice})
@@ -80,6 +86,17 @@ class SilentTTSTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_wav_duration_error_uses_basename_only(self):
+        path = self.dir / "sub" / "khong-doc-duoc.wav"
+        with mock.patch.object(
+            tts_module, "_wave_params", return_value=(1, 2, SAMPLE_RATE)
+        ), mock.patch.object(tts_module.wave, "open", side_effect=OSError("boom")):
+            with self.assertRaises(TTSError) as raised:
+                wav_duration(path)
+        message = str(raised.exception)
+        self.assertIn(path.name, message)
+        self.assertNotIn(str(path), message)
 
     def test_writes_silent_wav_with_expected_duration(self):
         engine = SilentTTS(self.dir, seconds_per_char=0.1, min_seconds=0.2)
@@ -148,7 +165,8 @@ class VieNeuTTSTest(unittest.TestCase):
     def test_writes_wav_into_workdir_and_measures_the_file(self):
         module, calls, infer_calls = fake_vieneu_module()
         with mock.patch.dict(sys.modules, {"vieneu": module}):
-            result = self.engine().tts("Xin chào", "vieneu-default")
+            engine = self.engine()
+            result = engine.tts("Xin chào", "vieneu-default")
         self.assertTrue(result.path.is_file())
         self.assertEqual(result.path.parent, self.workdir)
         self.assertAlmostEqual(result.duration, FAKE_WAV_SECONDS, places=3)
@@ -156,12 +174,29 @@ class VieNeuTTSTest(unittest.TestCase):
         self.assertEqual(calls[0]["backend"], "onnx")
         self.assertEqual(calls[0]["threads"], 2)
         self.assertIsNone(infer_calls[0]["voice"])
+        self.assertTrue(engine.threads_passed)
+
+    def test_reuses_backend_and_writes_unique_wavs(self):
+        module, calls, infer_calls = fake_vieneu_module()
+        with mock.patch.dict(sys.modules, {"vieneu": module}):
+            engine = self.engine()
+            first = engine.tts("Câu một.", "vieneu-default")
+            second = engine.tts("Câu hai.", "vieneu-default")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(infer_calls), 2)
+        self.assertNotEqual(first.path, second.path)
+        self.assertTrue(first.path.is_file())
+        self.assertTrue(second.path.is_file())
+        self.assertEqual(first.path.parent, second.path.parent)
 
     def test_missing_model_dir_names_the_setting(self):
         engine = VieNeuTTS(self.workdir, model_dir=self.root / "khong-co")
-        with self.assertRaises(TTSUnavailableError) as raised:
-            engine.tts("Xin chào", "vieneu-default")
+        with self.assertLogs("tts", level="ERROR") as logs:
+            with self.assertRaises(TTSUnavailableError) as raised:
+                engine.tts("Xin chào", "vieneu-default")
         self.assertIn("VIENEU_MODEL_DIR", str(raised.exception))
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn(str(self.root), logs.records[0].getMessage())
 
     def test_unset_model_dir_names_the_setting(self):
         with mock.patch.dict(os.environ, {"VIENEU_MODEL_DIR": ""}, clear=False):
@@ -172,9 +207,12 @@ class VieNeuTTSTest(unittest.TestCase):
 
     def test_missing_package_names_vieneu(self):
         with mock.patch.dict(sys.modules, {"vieneu": None}):
-            with self.assertRaises(TTSUnavailableError) as raised:
-                self.engine().tts("Xin chào", "vieneu-default")
+            with self.assertLogs("tts", level="ERROR") as logs:
+                with self.assertRaises(TTSUnavailableError) as raised:
+                    self.engine().tts("Xin chào", "vieneu-default")
         self.assertIn("vieneu", str(raised.exception))
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("vieneu", logs.records[0].getMessage())
 
     def test_model_dir_env_is_used_when_no_argument(self):
         module, _, _ = fake_vieneu_module()
@@ -221,17 +259,43 @@ class VieNeuTTSTest(unittest.TestCase):
     def test_threads_are_omitted_when_sdk_does_not_accept_them(self):
         module, calls, _ = fake_vieneu_module(accept_threads=False)
         with mock.patch.dict(sys.modules, {"vieneu": module}):
-            self.engine(threads=3).tts("Xin chào", "vieneu-default")
+            with self.assertLogs("tts", level="WARNING") as logs:
+                engine = self.engine(threads=3)
+                engine.tts("Xin chào", "vieneu-default")
         self.assertEqual(len(calls), 1)
         self.assertIsNone(calls[0]["threads"])
+        self.assertFalse(engine.threads_passed)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("không được áp dụng", logs.records[0].getMessage())
 
     def test_retries_without_threads_if_sdk_rejects_the_kwarg(self):
-        module, calls, _ = fake_vieneu_module(reject_threads=True)
+        module, calls, _ = fake_vieneu_module(
+            threads_error="unexpected keyword argument 'threads'"
+        )
         with mock.patch.dict(sys.modules, {"vieneu": module}):
-            self.engine(threads=3).tts("Xin chào", "vieneu-default")
+            with self.assertLogs("tts", level="WARNING") as logs:
+                engine = self.engine(threads=3)
+                engine.tts("Xin chào", "vieneu-default")
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["threads"], 3)
         self.assertIsNone(calls[1]["threads"])
+        self.assertFalse(engine.threads_passed)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("không được áp dụng", logs.records[0].getMessage())
+
+    def test_unrelated_type_error_is_not_retried_and_is_tts_error(self):
+        module, calls, _ = fake_vieneu_module(
+            threads_error="unexpected keyword argument 'backend'"
+        )
+        with mock.patch.dict(sys.modules, {"vieneu": module}):
+            with self.assertLogs("tts", level="ERROR") as logs:
+                with self.assertRaises(TTSError) as raised:
+                    self.engine(threads=3).tts("Xin chào", "vieneu-default")
+        self.assertNotIsInstance(raised.exception, TTSUnavailableError)
+        self.assertIn("log worker", str(raised.exception))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("TypeError", logs.records[0].getMessage())
 
     def test_voice_preset_is_passed_through(self):
         module, _, infer_calls = fake_vieneu_module()
@@ -245,37 +309,49 @@ class VieNeuTTSTest(unittest.TestCase):
             self.engine(voice="Giọng mặc định").tts("Xin chào", "vieneu-default")
         self.assertEqual(infer_calls[0]["voice"], "Giọng mặc định")
 
-    def test_sdk_load_error_is_unavailable_without_outside_paths(self):
-        class BrokenVieneu:
-            def __init__(self, backend=None, threads=None) -> None:  # noqa: ANN001
-                raise RuntimeError(
-                    "không mở được /opt/video-factory/models/vieneu/model.onnx"
-                )
-
-        module = types.ModuleType("vieneu")
-        module.Vieneu = BrokenVieneu
+    def test_sdk_load_error_is_unavailable_and_logs_sanitized(self):
+        module, _, _ = fake_vieneu_module(
+            load_error=RuntimeError(
+                "không mở được /opt/video-factory/models/vieneu/model.onnx"
+            )
+        )
         with mock.patch.dict(sys.modules, {"vieneu": module}):
-            with self.assertRaises(TTSUnavailableError) as raised:
-                self.engine().tts("Xin chào", "vieneu-default")
+            with self.assertLogs("tts", level="ERROR") as logs:
+                with self.assertRaises(TTSUnavailableError) as raised:
+                    self.engine().tts("Xin chào", "vieneu-default")
         message = str(raised.exception)
         self.assertIn("VIENEU_MODEL_DIR", message)
+        self.assertIn("log worker", message)
         self.assertNotIn("/opt/video-factory", message)
         self.assertNotIn("model.onnx", message)
+        self.assertEqual(len(logs.records), 1)
+        log_text = logs.records[0].getMessage()
+        self.assertIn("RuntimeError", log_text)
+        self.assertIn("model.onnx", log_text)
+        self.assertNotIn("/opt/video-factory", log_text)
 
     def test_sdk_error_becomes_a_short_tts_error_without_outside_paths(self):
         module, _, _ = fake_vieneu_module(
             infer_error=RuntimeError(
-                "không đọc được /opt/video-factory/models/vieneu/model.onnx"
+                "không đọc được /opt/video-factory/models/vieneu/model.onnx\nchi tiết"
             )
         )
         with mock.patch.dict(sys.modules, {"vieneu": module}):
-            with self.assertRaises(TTSError) as raised:
-                self.engine().tts("Xin chào", "vieneu-default")
+            with self.assertLogs("tts", level="ERROR") as logs:
+                with self.assertRaises(TTSError) as raised:
+                    self.engine().tts("Xin chào", "vieneu-default")
         message = str(raised.exception)
         self.assertNotIsInstance(raised.exception, TTSUnavailableError)
         self.assertIn("RuntimeError", message)
+        self.assertIn("log worker", message)
         self.assertNotIn("/opt/video-factory", message)
         self.assertNotIn("model.onnx", message)
+        self.assertEqual(len(logs.records), 1)
+        log_text = logs.records[0].getMessage()
+        self.assertIn("RuntimeError", log_text)
+        self.assertIn("model.onnx", log_text)
+        self.assertNotIn("/opt/video-factory", log_text)
+        self.assertNotIn("\n", log_text)
 
     def test_missing_output_file_becomes_tts_error(self):
         module, _, _ = fake_vieneu_module(write_file=False)
