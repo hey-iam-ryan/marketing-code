@@ -76,6 +76,17 @@ class FactCheckTest(unittest.TestCase):
             is_verified(fact, candidate_url="https://example.org/article")
         )
 
+    def test_subdomains_are_counted_by_registrable_domain(self):
+        wiki = "https://en.wikipedia.org/a"
+        wiki_sibling = "https://vi.wikipedia.org/b"
+        bbc = "https://bbc.co.uk/a"
+        self.assertFalse(is_verified(Fact("A", (wiki, wiki_sibling))))
+        self.assertTrue(is_verified(Fact("B", (wiki, bbc))))
+        self.assertFalse(is_verified(Fact("C", ("https://news.bbc.co.uk/a", bbc))))
+        self.assertTrue(
+            is_verified(Fact("D", (wiki_sibling, bbc)), candidate_url=wiki)
+        )
+
     def test_check_facts_preserves_order_and_summary(self):
         first = Fact("A", ("https://a.example/x", "https://b.example/y"))
         second = Fact("B", ("https://a.example/z",))

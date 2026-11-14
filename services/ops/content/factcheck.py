@@ -5,9 +5,10 @@ scheme-less vẫn lấy host, bỏ ``www.``, bỏ cổng, chữ thường. Ngu�
 có dấu chấm trong host) không được tính là một nguồn độc lập; đây là quy tắc **chặt hơn**
 scene_script, vốn vẫn đếm chuỗi tên không phải URL như một "nguồn".
 
-Ngoài quy tắc cấu trúc ≥ 2 host, fact chỉ được giữ khi **ít nhất một host khai báo trùng
-host của chính ứng viên đã lấy về** (``candidate_url``), tránh fact có hai host bịa hoàn
-toàn. Nguồn thứ hai vẫn do model khai; Giám đốc kiểm lại khi duyệt kịch bản.
+Tên miền con cùng một tên miền đăng ký được tính là một nguồn, theo quy tắc ước lượng
+trong ``domains.source_host``. Ngoài quy tắc cấu trúc ≥ 2 tên miền, fact chỉ được giữ khi
+**ít nhất một tên miền khai báo trùng tên miền của ứng viên** (``candidate_url``), tránh
+fact có hai host bịa hoàn toàn. Nguồn thứ hai vẫn do model khai; Giám đốc kiểm lại khi duyệt kịch bản.
 """
 from __future__ import annotations
 
@@ -28,9 +29,9 @@ class Fact:
 
 
 def is_verified(fact: Fact, *, candidate_url: str | None = None) -> bool:
-    """Fact đủ điều kiện vào kịch bản khi có ≥ 2 host và không phải hai host bịa.
+    """Fact đủ điều kiện vào kịch bản khi có ≥ 2 tên miền và không phải hai host bịa.
 
-    Khi truyền ``candidate_url``, fact phải có ít nhất một host trùng host của ứng viên;
+    Khi truyền ``candidate_url``, fact phải có ít nhất một tên miền trùng ứng viên;
     nhờ vậy fact chỉ có hai tên miền do model tự nghĩ ra sẽ bị loại.
     """
     hosts = distinct_hosts(fact.sources)

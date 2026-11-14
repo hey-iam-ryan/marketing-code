@@ -10,6 +10,7 @@ from content.http import MAX_RESPONSE_BYTES  # noqa: E402
 from content.scoring import (  # noqa: E402
     ENV_API_KEY,
     ENV_MAX_REQUESTS,
+    ENV_MAX_TOKENS,
     ENV_MODEL,
     BudgetExceeded,
     ModelConfigError,
@@ -217,6 +218,26 @@ class ClientTest(unittest.TestCase):
 
 
 class EnvTest(unittest.TestCase):
+    def test_score_uses_default_and_configured_token_budget(self):
+        for value, expected in ((None, 8000), ("1000", 1000), ("32000", 32000)):
+            with self.subTest(value=value):
+                env = {ENV_API_KEY: API_KEY, ENV_MODEL: MODEL}
+                if value is not None:
+                    env[ENV_MAX_TOKENS] = value
+                transport = FakeTransport().add(
+                    API_URL, 200, openrouter_envelope(json.dumps(VALID))
+                )
+                client_from_env(transport, environ=env).score([ITEM])
+                request = json.loads(transport.calls[0]["body"])
+                self.assertEqual(request["max_tokens"], expected)
+
+    def test_invalid_token_budget_rejected(self):
+        for value in ("not-an-integer", "999", "32001"):
+            with self.subTest(value=value):
+                env = {ENV_API_KEY: API_KEY, ENV_MODEL: MODEL, ENV_MAX_TOKENS: value}
+                with self.assertRaises(ModelConfigError):
+                    client_from_env(FakeTransport(), environ=env)
+
     def test_reads_only_named_env_vars(self):
         transport = FakeTransport()
         env = {

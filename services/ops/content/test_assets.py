@@ -103,6 +103,11 @@ class BlocklistTest(unittest.TestCase):
         with self.assertRaises(assets.AssetError):
             assets.require_downloadable("   ")
 
+    def test_download_requires_https(self):
+        with self.assertRaises(assets.AssetError):
+            assets.require_downloadable(UPLOAD_URL.replace("https:", "http:"))
+        self.assertEqual(assets.require_downloadable(UPLOAD_URL), "upload.wikimedia.org")
+
 
 class CommonsTest(unittest.TestCase):
     def setUp(self):
@@ -137,6 +142,13 @@ class CommonsTest(unittest.TestCase):
         transport.add(COMMONS_QUERY, 200, commons_json("CC BY 4.0", url="https://example.org/a.jpg"))
         with self.assertRaises(assets.LicenseError):
             assets.fetch_commons_asset(transport, self.destination, "Example")
+
+    def test_refuses_insecure_commons_download_without_fetching_it(self):
+        url = UPLOAD_URL.replace("https:", "http:")
+        transport = FakeTransport().add(COMMONS_QUERY, 200, commons_json("CC BY 4.0", url=url))
+        with self.assertRaises(assets.AssetError):
+            assets.fetch_commons_asset(transport, self.destination, "Example")
+        self.assertFalse(any(call["url"] == url for call in transport.calls))
 
     def test_size_check_uses_actual_download_not_original_size(self):
         transport = FakeTransport()
