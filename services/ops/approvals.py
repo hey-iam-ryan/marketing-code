@@ -803,6 +803,7 @@ class ApprovalService:
         package_hash: str | None = None
         targets: tuple[str, ...] | None = None
         video_bytes: bytes | None = None
+        video_relpath: str | None = None
         manifest: dict[str, Any] | None = None
         captions: tuple[tuple[str, str], ...] = ()
         if kind == KIND_PACKAGE:
@@ -820,7 +821,7 @@ class ApprovalService:
                     f"Gói {content_id} không có 'targets'; chưa gửi yêu cầu duyệt"
                 )
             if package_requires_video_preview(manifest):
-                video_bytes = _package_video_bytes(
+                video_relpath, video_bytes = _package_video(
                     self._root,
                     content_id,
                     manifest,
@@ -860,8 +861,16 @@ class ApprovalService:
                 kind == KIND_PACKAGE
                 and package_hash is not None
                 and video_bytes is not None
+                and video_relpath is not None
+                and manifest is not None
             ):
-                self._ensure_package_hash(content_id, package_hash)
+                self._ensure_package_hash(
+                    content_id,
+                    package_hash,
+                    manifest,
+                    video_relpath,
+                    video_bytes,
+                )
                 video_message_id = self._send_video(
                     content_id,
                     video_bytes if video_bytes is not None else b"",
@@ -1236,13 +1245,27 @@ class ApprovalService:
             accounts=accounts,
         )
 
-    def _ensure_package_hash(self, content_id: str, pinned_hash: str) -> None:
-        """Tính lại hash ngay trước khi tải video; gói đổi thì từ chối gửi.
+    def _ensure_package_hash(
+        self,
+        content_id: str,
+        pinned_hash: str,
+        manifest: Mapping[str, Any],
+        video_relpath: str,
+        video_bytes: bytes,
+    ) -> None:
+        """Tính lại hash ngay trước khi tải, dùng chính digest của byte đã đọc.
 
-        File video đã được đọc và đối chiếu digest trong manifest trước đó; lần kiểm
-        này chặn trường hợp file khác trong gói đổi giữa lúc đọc manifest và lúc tải.
+        Nhờ lấy digest video từ ``video_bytes`` trong bộ nhớ, hash tính lại khớp hash
+        đã chốt khi và chỉ khi byte sắp tải lên là byte thuộc hash đó; file khác trong
+        gói đổi giữa lúc đọc và lúc tải cũng bị phát hiện.
         """
-        current = package.current_hash_of(content_id, self._root)
+        current = package.package_hash_with_bytes(
+            self._root,
+            content_id,
+            _declared_files(manifest),
+            video_relpath,
+            video_bytes,
+        )
         if current != pinned_hash:
             raise package.PackageError(
                 f"Gói {content_id} đã thay đổi trong lúc gửi yêu cầu duyệt;"
@@ -1458,18 +1481,20 @@ def _declared_video_relpaths(manifest: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _package_video_bytes(
+def _package_video(
     root: str | None,
     content_id: str,
     manifest: Mapping[str, Any],
     *,
     required_targets: tuple[str, ...] = (),
-) -> bytes:
+) -> tuple[str, bytes]:
     """Đọc đúng byte video đã khai trong manifest và khớp digest đã chốt.
 
-    Chỉ nhận file có basename ``video.mp4`` trong ``files``; thiếu video, khai nhiều
-    video, vượt giới hạn tải lên của Telegram hoặc byte không khớp digest đều từ chối
-    gửi yêu cầu duyệt (không có phê duyệt chữ suông cho gói video).
+    Trả ``(relpath, byte)`` để lần tính hash ngay trước upload dùng chính digest của
+    byte trong bộ nhớ (không đọc lại đĩa). Chỉ nhận file có basename ``video.mp4``
+    trong ``files``; thiếu video, khai nhiều video, vượt giới hạn tải lên của Telegram
+    hoặc byte không khớp digest đều từ chối gửi yêu cầu duyệt (không có phê duyệt chữ
+    suông cho gói video).
     """
     files = _declared_files(manifest)
     candidates = _declared_video_relpaths(manifest)
@@ -1503,7 +1528,7 @@ def _package_video_bytes(
             f"Video của gói {content_id} không khớp hash trong manifest;"
             " chưa gửi yêu cầu duyệt"
         )
-    return data
+    return relpath, data
 
 
 def _package_captions(

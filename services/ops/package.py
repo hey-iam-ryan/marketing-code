@@ -417,6 +417,33 @@ def package_hash_from_disk(
     return compute_package_hash(actual)
 
 
+def package_hash_with_bytes(
+    root: str | os.PathLike[str] | None,
+    content_id: str,
+    files: Mapping[str, str],
+    relpath: str,
+    data: bytes,
+) -> str:
+    """Tính ``package_hash`` với digest của ``relpath`` lấy từ ``data`` trong bộ nhớ.
+
+    Dùng khi nơi gọi đã đọc một file (ví dụ video trước khi tải lên): hash phản ánh
+    đúng byte sẽ dùng chứ không phải byte đang trên đĩa ở thời điểm khác. Các file
+    còn lại vẫn đọc từ đĩa. ``relpath`` phải đã được khai trong ``files``.
+    """
+    if not isinstance(files, Mapping):
+        raise ManifestError("'files' phải là object JSON {đường dẫn: 'sha256:...'}")
+    key = _validate_relpath(relpath)
+    if key not in files:
+        raise ManifestError(f"file chưa được khai trong manifest: {key}")
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError("data phải là bytes")
+    actual = collect_file_hashes(
+        root, content_id, (path for path in files if path != key)
+    )
+    actual[key] = "sha256:" + hashlib.sha256(bytes(data)).hexdigest()
+    return compute_package_hash(actual)
+
+
 def read_manifest(
     root: str | os.PathLike[str] | None, content_id: str
 ) -> dict[str, Any]:

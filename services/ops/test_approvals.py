@@ -428,13 +428,33 @@ class ApprovalFlowTest(unittest.TestCase):
             video_upload_timeout(60.0, 50 * 1024 * 1024), 60.0
         )
 
+    def test_upload_recheck_hashes_the_in_memory_video_bytes(self):
+        video_bytes = b"\x00pinned-video"
+        write_package(self.root, video=video_bytes)
+        seen = {}
+        original = package.package_hash_with_bytes
+
+        def capture(root, content_id, files, relpath, data):
+            seen["content_id"] = content_id
+            seen["relpath"] = relpath
+            seen["data"] = data
+            return original(root, content_id, files, relpath, data)
+
+        with mock.patch.object(
+            package, "package_hash_with_bytes", side_effect=capture
+        ):
+            self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(seen["content_id"], CONTENT_ID)
+        self.assertEqual(seen["relpath"], "video.mp4")
+        self.assertEqual(seen["data"], video_bytes)
+
     def test_package_changing_before_the_upload_refuses_to_post_and_stores_nothing(self):
         write_package(self.root)
-        real_hash = package.current_hash_of(CONTENT_ID, str(self.root))
         other_hash = "sha256:" + "0" * 64
 
         with mock.patch.object(
-            package, "current_hash_of", side_effect=[real_hash, other_hash]
+            package, "package_hash_with_bytes", return_value=other_hash
         ), self.assertRaises(package.PackageError):
             self.service.post_request(CONTENT_ID)
 

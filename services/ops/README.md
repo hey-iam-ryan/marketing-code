@@ -917,7 +917,8 @@ lượt chỉ đọc tối đa 10 update và offset chỉ tăng qua update đã 
 → từ chối gửi yêu cầu, không lưu hàng nào; gói đổi sau khi duyệt → `publish_due` chặn do
 lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets/video khi mở.
 Video: gửi trước tin nút và tin nút trả lời đúng `message_id` của video; byte tải lên đúng
-file đã khai và khớp hash đã chốt; gói không có video, video quá giới hạn, video là symlink
+file đã khai, digest trong manifest và hash đã chốt (hash tính lại từ chính byte trong bộ
+nhớ); gói không có video, video quá giới hạn, video là symlink
 hoặc hash đổi ngay trước upload → không gửi gì và không lưu yêu cầu; upload lỗi 5xx → không
 lưu yêu cầu, lỗi ném lại cho Dispatcher thử lại; `sendMessage` lỗi sau khi video đã lên →
 `deleteMessage` video đó và không lưu yêu cầu, kể cả khi chính `deleteMessage` lỗi; khởi

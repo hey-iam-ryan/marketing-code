@@ -2519,9 +2519,10 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             calls.clear()
 
             self.tick(dispatcher, 240)
-            # Gửi yêu cầu duyệt: T021 tính hash một lần để ghim rồi tính lại ngay
-            # trước khi tải video (không phải Dispatcher đọc lại gói mỗi nhịp).
-            self.assertEqual(len(calls), 2)
+            # Gửi yêu cầu duyệt: T021 tính hash một lần để ghim; lần kiểm ngay trước
+            # upload dùng chính byte video đã đọc qua package_hash_with_bytes, không
+            # đọc lại cả gói bằng current_hash_of (và không phải Dispatcher đọc mỗi nhịp).
+            self.assertEqual(len(calls), 1)
             calls.clear()
 
             self.tick(dispatcher, 300)

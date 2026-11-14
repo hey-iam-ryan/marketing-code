@@ -139,6 +139,28 @@ class HashTest(PackageTest):
         self.assertNotEqual(before, after)
         self.assertNotEqual(self.current_hash(CONTENT_ID), before)
 
+    def test_package_hash_with_bytes_uses_the_in_memory_digest(self):
+        manifest = self.make_package()
+        video_bytes = (self.root / CONTENT_ID / "video.mp4").read_bytes()
+
+        same = package.package_hash_with_bytes(
+            self.root, CONTENT_ID, manifest["files"], "video.mp4", video_bytes
+        )
+        changed = package.package_hash_with_bytes(
+            self.root, CONTENT_ID, manifest["files"], "video.mp4", b"byte-khac"
+        )
+
+        self.assertEqual(same, manifest["package_hash"])
+        self.assertNotEqual(changed, manifest["package_hash"])
+
+    def test_package_hash_with_bytes_rejects_an_undeclared_path(self):
+        manifest = self.make_package()
+
+        with self.assertRaises(package.ManifestError):
+            package.package_hash_with_bytes(
+                self.root, CONTENT_ID, manifest["files"], "extra.bin", b"x"
+            )
+
     def test_missing_file_raises_clear_error(self):
         manifest = self.make_package()
         (self.root / CONTENT_ID / "captions.srt").unlink()
