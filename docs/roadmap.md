@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 21/41 task xong.
+Tiến độ chung: 22/41 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -20,7 +20,7 @@ Tiến độ: 5/8
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 7/14
+Tiến độ: 8/14
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -31,7 +31,7 @@ Tiến độ: 7/14
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
 | T027 | Điền Channel Bible VN cho kênh kể chuyện | dang-lam | T026 | #82 |
-| T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | dang-lam | — | #80 |
+| T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | xong | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | xong | T027, T029, T031 | #86 |

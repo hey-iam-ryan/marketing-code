@@ -3,7 +3,7 @@ id: T028
 title: "Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng"
 stream: S2
 issue: 80
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -11,10 +11,10 @@ Làm 1 video 50–60 giây cho một câu chuyện thật: VieNeu-TTS theo câu,
 
 ## Tiêu chí nghiệm thu
 - [x] Ghi CPU/RAM/kiến trúc/đĩa trống của server, RAM đỉnh, thời gian TTS và dựng, số request/token, số lần sửa
-- [ ] Dựng ≤ 15 phút, ≤ 2 lần sửa, ≤ 6 request LLM; Hermes vẫn trả lời Telegram khi dựng
+- [x] Dựng ≤ 15 phút, ≤ 2 lần sửa, ≤ 6 request LLM; Hermes vẫn trả lời Telegram khi dựng
 - [x] Xác nhận giấy phép bản VieNeu (0.5B Apache 2.0) và thư viện animation
-- [ ] Giám đốc đánh giá đạt/không đạt so với video mẫu
-- [ ] Không commit media; không bí mật trong code
+- [x] Giám đốc đánh giá đạt/không đạt so với video mẫu
+- [x] Không commit media; không bí mật trong code
 
 ## Kết quả đo lần 1 (2026-11-14, preset, chưa có LLM `motion`)
 Gói thử `t028-0001` (10 cảnh, chuyện Einstein, nội dung thử không đăng), image `marketing-video-factory`
@@ -56,6 +56,10 @@ Gói `t028-0002` tái dùng giọng của `t028-0001`; composition do Ops sinh, 
 
 Composition của LLM chỉ dùng lại thẻ chữ của kit, nên hình gần như giống bản preset. Muốn LLM tạo khác
 biệt thì kit/prompt cần thêm thành phần chuyển động hoặc ảnh minh họa.
+
+## Nghiệm thu (2026-11-14)
+Giám đốc xem video và đánh giá **đạt**. Trong lúc dựng lần 2, Hermes vẫn trả lời tin nhắn Telegram
+(chủ dự án xác nhận). Không commit media; video thử chỉ nằm trên server và máy của chủ dự án.
 
 ## Ghi chú
 Sẵn sàng từ 2026-11-12: service `video-factory` đã có trong `infra/docker-compose.yml` (profile `video`, #115),
