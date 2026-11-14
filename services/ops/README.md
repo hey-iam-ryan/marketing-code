@@ -816,12 +816,19 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 
 ### Hành vi
 
-- Với gói nội dung, Ops tải `video.mp4` lên **đúng chat và topic** `#duyệt` bằng
+- Với **gói video**, Ops tải `video.mp4` lên **đúng chat và topic** `#duyệt` bằng
   `sendVideo` (multipart, `supports_streaming`) trước khi gửi tin nhắn duyệt; caption
   của video có tiêu đề ngắn, `content_id` và tiền tố hash đã chốt. Tin video không có
   nút. Tin nhắn duyệt được gửi dạng **trả lời tin video** (`reply_parameters` với
   `message_id` của video), nên hai tin luôn nằm cạnh nhau. ID tin video được lưu cùng
   yêu cầu (`video_message_id`); DB cũ được thêm cột bằng migration khi mở.
+- Gói được coi là **gói video** khi manifest khai `video.mp4` hoặc có ít nhất một đích
+  là nền tảng video (ví dụ `youtube-main`; mọi tiền tố không nằm trong danh sách nền
+  tảng chữ đều bị coi là video để fail closed). Gói **chỉ có chữ** — không khai video và
+  đích toàn nền tảng chữ như Telegram Channel (`telegram-main`) hoặc X (`x-main`) — vẫn
+  gửi tin duyệt như trước, không gọi `sendVideo`: phù hợp gói thử T040 dùng cho dry-run
+  Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
+  suông.
 - Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
   `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
   `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra
@@ -909,8 +916,9 @@ Video: gửi trước tin nút và tin nút trả lời đúng `message_id` củ
 file đã khai và khớp hash đã chốt; gói không có video, video quá giới hạn, video là symlink
 hoặc hash đổi ngay trước upload → không gửi gì và không lưu yêu cầu; upload lỗi 5xx → không
 lưu yêu cầu, lỗi ném lại cho Dispatcher thử lại; caption từng nền tảng hiện trong tin nhắn
-và bị cắt vừa 4096 UTF-16; callback gắn `message_id` của tin video bị từ chối; yêu cầu
-`script` không tải video.
+và bị cắt vừa 4096 UTF-16; gói chỉ có chữ với đích Telegram/X gửi tin duyệt như cũ, không
+`sendVideo`, trong khi đích YouTube mà thiếu video vẫn bị từ chối; callback gắn `message_id`
+của tin video bị từ chối; yêu cầu `script` không tải video.
 
 ### Giới hạn
 

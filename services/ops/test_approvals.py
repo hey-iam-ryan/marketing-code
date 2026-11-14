@@ -417,8 +417,42 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
         self.assert_no_requests_stored()
 
-    def test_package_without_a_declared_video_is_refused_and_nothing_is_stored(self):
-        write_package(self.root, include_video=False)
+    def test_text_only_package_with_text_targets_posts_without_a_video(self):
+        write_package(
+            self.root,
+            include_video=False,
+            targets=("telegram-main", "telegram-channel"),
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertIsNone(request.video_message_id)
+        self.assertEqual(self.fake.video_calls(), [])
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertNotIn("reply_parameters", body)
+        self.assertIn("telegram-main", body["text"])
+        self.assertIn("telegram-channel", body["text"])
+        self.assertIn("YouTube", body["text"])
+        self.assertIn("Caption Telegram mẫu", body["text"])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+
+    def test_text_only_package_targeting_x_posts_without_a_video(self):
+        write_package(
+            self.root, include_video=False, targets=("x-main", "telegram-main")
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertIsNone(request.video_message_id)
+        self.assertEqual(self.fake.video_calls(), [])
+        self.assertNotIn(
+            "reply_parameters", self.fake.bodies("sendMessage")[0]
+        )
+
+    def test_video_target_without_a_declared_video_is_refused_and_stores_nothing(self):
+        write_package(
+            self.root, include_video=False, targets=("youtube-main",)
+        )
 
         with self.assertRaises(package.PackageError) as caught:
             self.service.post_request(CONTENT_ID)
@@ -426,8 +460,22 @@ class ApprovalFlowTest(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("video", message)
         self.assertIn(CONTENT_ID, message)
+        self.assertIn("youtube-main", message)
         self.assertEqual(self.fake.calls, [])
         self.assert_no_requests_stored()
+
+    def test_video_target_with_a_declared_video_still_sends_the_preview(self):
+        write_package(self.root, targets=("youtube-main", "telegram-main"))
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(len(self.fake.video_calls()), 1)
+        self.assertIsNotNone(request.video_message_id)
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(
+            body["reply_parameters"],
+            {"message_id": int(request.video_message_id)},
+        )
 
     def test_symlinked_video_is_refused_and_nothing_is_stored(self):
         directory = write_package(self.root)

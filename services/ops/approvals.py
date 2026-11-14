@@ -90,6 +90,21 @@ CAPTION_DIR = "captions/"
 CAPTION_SUFFIX = ".txt"
 CAPTION_PREVIEW_CHARS = 700
 CAPTION_HEADER = "Caption:"
+# Tài khoản đích của nền tảng chữ: không cần xem video trước khi duyệt. Đích lạ
+# được coi là nền tảng video để không bao giờ phê duyệt chữ suông cho video.
+_TEXT_TARGET_PREFIXES = frozenset(
+    {
+        "telegram",
+        "x",
+        "twitter",
+        "facebook",
+        "fb",
+        "meta",
+        "instagram",
+        "threads",
+        "linkedin",
+    }
+)
 _SHORT_ID_BYTES = 9
 _SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$", re.ASCII)
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$", re.ASCII)
@@ -752,7 +767,17 @@ class ApprovalService:
                 raise package.ManifestError(
                     f"Gói {content_id} không có 'targets'; chưa gửi yêu cầu duyệt"
                 )
-            video_bytes = _package_video_bytes(self._root, content_id, manifest)
+            if package_requires_video_preview(manifest):
+                video_bytes = _package_video_bytes(
+                    self._root,
+                    content_id,
+                    manifest,
+                    required_targets=tuple(
+                        target
+                        for target in targets
+                        if target_needs_video_preview(target)
+                    ),
+                )
             captions = _package_captions(self._root, content_id, manifest)
             if summary is None:
                 summary = _package_summary(manifest)
@@ -779,7 +804,11 @@ class ApprovalService:
         )
         video_message_id: str | None = None
         try:
-            if kind == KIND_PACKAGE and package_hash is not None:
+            if (
+                kind == KIND_PACKAGE
+                and package_hash is not None
+                and video_bytes is not None
+            ):
                 self._ensure_package_hash(content_id, package_hash)
                 video_message_id = self._send_video(
                     content_id,
@@ -838,6 +867,16 @@ class ApprovalService:
     ) -> ApprovalRequest | None:
         """Yêu cầu duyệt mới nhất của ``(loại, nội dung)``; dùng cho Dispatcher T033."""
         return self._store.latest_request(kind, content_id, sent_only=sent_only)
+
+    def package_needs_video(self, content_id: str) -> bool:
+        """Gói cần video trước khi duyệt hay chỉ là gói chữ.
+
+        Dispatcher dùng để chỉ tái dùng yêu cầu ``pending`` cũ khi yêu cầu đó đã có
+        video, tránh tái dùng yêu cầu chữ cho gói video sau khi nâng cấp.
+        """
+        content_id = package.validate_content_id(content_id)
+        manifest = package.read_manifest(self._root, content_id)
+        return package_requires_video_preview(manifest)
 
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
@@ -1308,25 +1347,66 @@ def _declared_files(manifest: Mapping[str, Any]) -> Mapping[str, str]:
     return files
 
 
+def target_needs_video_preview(account: str) -> bool:
+    """Đích có phải nền tảng video (không nằm trong danh sách nền tảng chữ)."""
+    if not isinstance(account, str) or not account.strip():
+        return False
+    prefix = account.strip().split("-", 1)[0].casefold()
+    return prefix not in _TEXT_TARGET_PREFIXES
+
+
+def targets_need_video_preview(targets: Iterable[str] | None) -> bool:
+    """Có ít nhất một tài khoản đích cần xem video trước khi duyệt."""
+    if targets is None:
+        return False
+    return any(target_needs_video_preview(target) for target in targets)
+
+
+def package_requires_video_preview(manifest: Mapping[str, Any]) -> bool:
+    """Gói cần tải video trước khi duyệt: khai ``video.mp4`` hoặc có đích video.
+
+    Gói chỉ có chữ (không khai video, đích toàn nền tảng chữ như Telegram Channel
+    hoặc X) vẫn duyệt bằng tin nhắn như trước; gói khai video hoặc đích YouTube luôn
+    phải có video để Giám đốc xem.
+    """
+    return bool(_declared_video_relpaths(manifest)) or targets_need_video_preview(
+        _manifest_targets(manifest)
+    )
+
+
+def _declared_video_relpaths(manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    files = _declared_files(manifest)
+    return tuple(
+        sorted(
+            relpath
+            for relpath in files
+            if PurePosixPath(relpath).name == VIDEO_BASENAME
+        )
+    )
+
+
 def _package_video_bytes(
-    root: str | None, content_id: str, manifest: Mapping[str, Any]
+    root: str | None,
+    content_id: str,
+    manifest: Mapping[str, Any],
+    *,
+    required_targets: tuple[str, ...] = (),
 ) -> bytes:
     """Đọc đúng byte video đã khai trong manifest và khớp digest đã chốt.
 
     Chỉ nhận file có basename ``video.mp4`` trong ``files``; thiếu video, khai nhiều
     video, vượt giới hạn tải lên của Telegram hoặc byte không khớp digest đều từ chối
-    gửi yêu cầu duyệt (không có phê duyệt chữ suông).
+    gửi yêu cầu duyệt (không có phê duyệt chữ suông cho gói video).
     """
     files = _declared_files(manifest)
-    candidates = sorted(
-        relpath
-        for relpath in files
-        if PurePosixPath(relpath).name == VIDEO_BASENAME
-    )
+    candidates = _declared_video_relpaths(manifest)
     if not candidates:
+        target_hint = (
+            f" cho đích {', '.join(required_targets)}" if required_targets else ""
+        )
         raise package.ManifestError(
-            f"Gói {content_id} không khai {VIDEO_BASENAME} trong manifest;"
-            " chưa gửi yêu cầu duyệt"
+            f"Gói {content_id}{target_hint} cần video nhưng manifest không khai"
+            f" {VIDEO_BASENAME}; chưa gửi yêu cầu duyệt"
         )
     if len(candidates) > 1:
         raise package.ManifestError(

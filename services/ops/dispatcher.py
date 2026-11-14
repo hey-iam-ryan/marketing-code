@@ -2574,14 +2574,16 @@ class TelegramApprovalChannel:
         if not isinstance(package_hash, str) or not package_hash.strip():
             raise ValueError("yêu cầu duyệt gói phải có hash không rỗng")
         existing = self._latest(KIND_PACKAGE, content_id)
+        needs_video = self._service.package_needs_video(content_id)
         if (
             existing is not None
             and existing.state == "pending"
             and existing.pinned_hash == package_hash
-            and existing.video_message_id is not None
+            and (existing.video_message_id is not None or not needs_video)
         ):
-            # Yêu cầu cũ chưa từng có video (DB trước bản này) không được tái dùng:
-            # Giám đốc phải xem được video trước khi duyệt.
+            # Gói video mà yêu cầu cũ chưa có video (DB trước bản này) thì không tái
+            # dùng: Giám đốc phải xem được video trước khi duyệt. Gói chữ tái dùng
+            # bình thường vì không có video để xem.
             return existing.short_id
         request = self._service.post_request(
             content_id, kind=KIND_PACKAGE, now=now

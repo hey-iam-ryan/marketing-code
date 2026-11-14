@@ -2169,6 +2169,24 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         )
         self.assertEqual(len(self.sent_messages()), sent + 2)
 
+    def test_text_only_package_request_is_reused_without_a_video(self):
+        (self.packages / CONTENT_ID / "video.mp4").unlink()
+        write_package(self.packages, include_video=False)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertIsNotNone(current)
+        sent = len(self.sent_messages())
+
+        first = self.approvals.post_package(CONTENT_ID, current, NOW)
+        second = self.approvals.post_package(CONTENT_ID, current, NOW)
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        request = self.approval_store.get_request(first)
+        self.assertIsNone(request.video_message_id)
+        self.assertFalse(
+            [call for call in self.telegram.calls if call["method"] == "sendVideo"]
+        )
+
     def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
         dispatcher = self.dispatcher()
         self.tick(dispatcher, 0)
