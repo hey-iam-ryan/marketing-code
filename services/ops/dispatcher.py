@@ -749,17 +749,26 @@ class DispatcherStore:
         return 0 if row is None else int(row["attempts"] or 0)
 
     def record_motion_attempt(
-        self, content_id: str, script_hash: str, voice_digest: str, now: float
+        self,
+        content_id: str,
+        script_hash: str,
+        voice_digest: str,
+        now: float,
+        *,
+        count: int = 1,
     ) -> int:
-        """Ghi một lần gọi model ``motion`` trước khi gọi; trả tổng sau khi tăng."""
+        """Ghi ``count`` request model ``motion`` đã dùng; trả tổng sau khi tăng."""
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ValueError("count phải là số nguyên >= 1")
         with self._lock, self._tx() as conn:
             conn.execute(
                 "INSERT INTO dispatcher_motion_requests"
                 " (content_id, script_hash, voice_digest, attempts, updated_at)"
-                " VALUES (?, ?, ?, 1, ?)"
+                " VALUES (?, ?, ?, ?, ?)"
                 " ON CONFLICT(content_id, script_hash, voice_digest) DO UPDATE SET"
-                " attempts = attempts + 1, updated_at = excluded.updated_at",
-                (content_id, script_hash, voice_digest, float(now)),
+                " attempts = attempts + excluded.attempts,"
+                " updated_at = excluded.updated_at",
+                (content_id, script_hash, voice_digest, count, float(now)),
             )
             row = conn.execute(
                 "SELECT attempts FROM dispatcher_motion_requests"
@@ -3137,15 +3146,23 @@ class VideoFactoryRenderStep:
             except Exception as exc:
                 reason = f"không có client motion: {exc}"
             else:
-                # Ghi trước khi gọi: Ops chết giữa request vẫn tính vào hạn mức.
-                self._record_motion_attempt(
-                    directory.name, pinned, voice_digest
-                )
+                # Ghi trước request đầu: Ops chết giữa lượt vẫn tính vào hạn mức.
+                self._record_motion_attempt(directory.name, pinned, voice_digest)
+                used_before = int(getattr(client, "requests_used", 0))
                 try:
                     motion.run_motion(client=client, **common)
                     return
                 except Exception as exc:
                     reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
+                finally:
+                    used = int(getattr(client, "requests_used", used_before)) - used_before
+                    if used > 1:
+                        self._record_motion_attempt(
+                            directory.name,
+                            pinned,
+                            voice_digest,
+                            count=min(used - 1, MAX_MOTION_ATTEMPTS),
+                        )
         logging.warning("Dựng %s bằng preset: %s", directory.name, reason)
         motion.run_preset(reason=reason, **common)
 
@@ -3177,16 +3194,21 @@ class VideoFactoryRenderStep:
         )
 
     def _record_motion_attempt(
-        self, content_id: str, script_hash: str, voice_digest: str
+        self,
+        content_id: str,
+        script_hash: str,
+        voice_digest: str,
+        *,
+        count: int = 1,
     ) -> None:
         if self._store is not None:
             self._store.record_motion_attempt(
-                content_id, script_hash, voice_digest, time.time()
+                content_id, script_hash, voice_digest, time.time(), count=count
             )
             return
         key = (content_id, script_hash, voice_digest)
         self._local_motion_attempts[key] = (
-            self._local_motion_attempts.get(key, 0) + 1
+            self._local_motion_attempts.get(key, 0) + count
         )
 
     @staticmethod
@@ -3380,6 +3402,7 @@ __all__ = [
     "GitHubCardUpdater",
     "InlineExecutor",
     "MAX_INTERVAL_SECONDS",
+    "MAX_MOTION_ATTEMPTS",
     "MAX_RENDER_TIMEOUT_SECONDS",
     "MIN_INTERVAL_SECONDS",
     "MIN_RENDER_TIMEOUT_SECONDS",

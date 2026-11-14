@@ -57,6 +57,14 @@ class FakeMotionClient:
         return presets.build_preset_composition(support.script_doc(), self.durations, ASSETS)
 
 
+class RepairingMotionClient(FakeMotionClient):
+    """Mỗi lượt motion tốn 3 request (1 lần viết + 2 lần sửa) dù trả composition đúng."""
+
+    def reply(self, messages, *, max_tokens=1000, temperature=0.0):  # noqa: ANN001
+        self.requests_used += 3
+        return presets.build_preset_composition(support.script_doc(), self.durations, ASSETS)
+
+
 class VoiceFirstFlowTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -260,6 +268,26 @@ class VoiceFirstFlowTest(unittest.TestCase):
         self.assertEqual(request["motion"]["role"], "preset")
         self.assertIn("motion", request["motion"]["reason"])
         self.assertEqual(client.requests_used, 3)
+
+    def test_motion_attempts_count_every_model_request(self):
+        voice = voice_script(s1=6.0)
+        client = RepairingMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client)
+        worker, _tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertEqual(client.requests_used, 3)
+        request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+        self.mark_failed("static_check", after=request_ns)
+        self.assertEqual(step.status(self.content_id, token).state, "failed")
+        step.start(self.content_id, self.digest, NOW + 5)
+
+        # Một lượt đã dùng đủ 3 request của cặp (kịch bản, giọng): lần sau dùng preset.
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertEqual(client.requests_used, 3)
+        self.assertEqual(self.request()["motion"]["role"], "preset")
 
     def test_motion_attempts_persist_across_step_restarts(self):
         store = DispatcherStore(str(pathlib.Path(self.tmp.name) / "dispatcher.db"))
