@@ -17,7 +17,6 @@ RUN apt-get update \
         ffmpeg \
         fonts-dejavu-core \
         fontconfig \
-        curl \
         ca-certificates \
         libnss3 \
         libnspr4 \
@@ -61,8 +60,12 @@ RUN groupadd --gid 10010 content \
 # Fontconfig chỉ để `fc-list`/Chrome thấy family "Be Vietnam Pro"; kit/styles.css
 # vẫn trỏ trực tiếp file trong fonts/ (worker copy sang thư mục dựng). Cache font
 # bake lúc build để `fc-list` chạy được trên rootfs chỉ đọc.
+# `curl` chỉ cài trong đúng layer này để tải font rồi purge ngay, nên runtime không
+# có curl; checksum vẫn kiểm trước khi purge nên lệch là build fail.
 ARG BE_VIETNAM_PRO_COMMIT=c13390277dfb1fcc7415d84ef7ef9cfc1e52f8c1
 RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
     base="https://raw.githubusercontent.com/google/fonts/${BE_VIETNAM_PRO_COMMIT}/ofl/bevietnampro"; \
     cd /opt/video-factory/fonts; \
     curl -fsSL --retry 3 --retry-delay 2 -o BeVietnamPro-Regular.ttf "${base}/BeVietnamPro-Regular.ttf"; \
@@ -81,7 +84,9 @@ RUN set -eu; \
         '</fontconfig>' \
         > /etc/fonts/conf.d/99-video-factory-fonts.conf; \
     fc-cache -f /opt/video-factory/fonts >/dev/null; \
-    chown -R vf:vf /opt/video-factory/fonts
+    chown -R vf:vf /opt/video-factory/fonts; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/*
 
 # Python runtime trong venv riêng. Debian bookworm đánh dấu system Python là
 # externally managed nên không cài package vào đó và không dùng

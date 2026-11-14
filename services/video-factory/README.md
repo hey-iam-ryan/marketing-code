@@ -208,7 +208,8 @@ Image cài sẵn **Be Vietnam Pro** Regular (400) và Bold (700) tại
 `/opt/video-factory/fonts/` theo Channel Bible mục 8 (giấy phép SIL OFL 1.1). Hai file
 `.ttf` và `OFL.txt` được tải **lúc build** từ Google Fonts ở đúng commit
 `c13390277dfb1fcc7415d84ef7ef9cfc1e52f8c1`; `Dockerfile` ghi sha256 từng file và
-`sha256sum -c` làm build fail nếu lệch. Font **không** commit vào repo và runtime không
+`sha256sum -c` làm build fail nếu lệch. `curl` chỉ được cài trong đúng layer tải font rồi
+purge ngay nên runtime không có `curl`. Font **không** commit vào repo và runtime không
 tải mạng. `kit/styles.css` dùng `font-family: "Be Vietnam Pro", "DejaVu Sans"`; worker
 copy thư mục font vào `fonts/` của thư mục dựng nên Chrome nạp qua `@font-face`.
 Fontconfig cũng nhận family này (`fc-list` thấy trong image), nhưng đường dựng chính vẫn
