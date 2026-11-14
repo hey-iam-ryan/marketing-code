@@ -1380,6 +1380,20 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
 - Mỗi slot có `frame`, `trend` (tiêu đề/nguồn), `budget_usd`, `dependencies`. Slot thiếu
   ứng viên vẫn được giữ và ghi cảnh báo để Giám đốc thấy tuần còn thiếu gì.
 
+### Nguồn Channel Bible
+
+- Planner đọc trực tiếp `templates/channel-bible.vn.md` của repo `hey-iam-ryan/marketing-code`
+  — cùng file Hermes đọc, không còn bản sao trong `marketing-hq`. Đường dẫn mặc định tính
+  theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
+  tự thử thêm gốc repo khi chạy từ `services/ops`.
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.0`), mã khung ở mục 6
+  (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
+  có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
+  `scripts/test_bible_single_source.py` ràng buộc với file.
+- Thiếu hoặc hỏng file: Planner fail closed, dùng `DEFAULT_BIBLE` và ghi đúng **một** cảnh
+  báo chỉ nêu tên file; kế hoạch vẫn chạy. Khung mới trong Bible mà Planner chưa có từ khóa
+  cũng được coi là file không đọc được.
+
 ### Label và trạng thái thẻ
 
 Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:*`, **đúng một**
@@ -1460,8 +1474,8 @@ không in token.
 ### Giới hạn
 
 - Chưa nối vào `runner.py`/Dockerfile; chạy tay như `content/`, không tự chạy định kỳ.
-- Chưa đọc trực tiếp Channel Bible trong `marketing-hq`: `BibleProfile` mặc định là bản
-  rút gọn từ `templates/channel-bible.vn.md`; đổi Bible phải sửa code có kiểm soát.
+- Bible đọc từ một file `templates/channel-bible.vn.md`; từ khóa ghép trend vẫn ở code và
+  bị test CI ràng buộc với mục 6 của file.
 - Chưa có kho trạng thái/khử trùng tự động giữa các tuần; truyền `--recent` từ kế hoạch cũ.
   Idempotency của `--apply` chỉ dựa trên marker trong Issue **đang mở**; Issue đã đóng sẽ
   không được tính.
