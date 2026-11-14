@@ -66,9 +66,10 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - "id": đúng một id có trong dữ liệu; mỗi id xuất hiện tối đa một lần.
 - "score": số nguyên 1–5 (5 = rất đáng kể, có twist, hợp kênh; 1 = nhạt/không phù hợp).
 - "reason": chuỗi ngắn gọn vì sao điểm đó, tối đa 240 ký tự.
-- "facts": danh sách tình tiết cụ thể, mỗi tình tiết là một câu khẳng định và "sources" là
-  các URL công khai độc lập. Chỉ ghi nguồn có thật trong dữ liệu hoặc nguồn công khai đáng tin;
-  không bịa URL. Tình tiết chỉ có một nguồn vẫn được trả về (bộ lọc sau sẽ loại).
+- "facts": danh sách tình tiết cụ thể, mỗi tình tiết là một câu khẳng định và "sources"
+  chỉ được chứa URL của ứng viên hoặc URL trong evidence của chính ứng viên đó; không ghi URL khác.
+  Chỉ trích dẫn evidence khi tiêu đề, snippet hoặc nội dung đã biết hỗ trợ tình tiết. Ưu tiên tình tiết
+  có ít nhất 2 nguồn; tình tiết chỉ có một nguồn vẫn được trả về (bộ lọc sau sẽ loại).
 - Không nêu tên người thường, nạn nhân hoặc trẻ em; hạ điểm các chuyện nhạy cảm.
 """
 
@@ -77,7 +78,7 @@ def build_prompt(items: Sequence[Mapping[str, object]]) -> tuple[str, str]:
     """Trả ``(system, user)``; mọi trường ứng viên nằm trong khối dữ liệu đã escape."""
     if not items:
         raise ValueError("cần ít nhất một ứng viên để chấm")
-    data: list[dict[str, str]] = []
+    data: list[dict[str, object]] = []
     seen: set[str] = set()
     for item in items:
         identifier = item.get("id")
@@ -93,6 +94,10 @@ def build_prompt(items: Sequence[Mapping[str, object]]) -> tuple[str, str]:
                 "summary": clean_text(str(item.get("summary", ""))),
                 "url": clean_text(str(item.get("url", ""))),
                 "publisher": clean_text(str(item.get("publisher", ""))),
+                "evidence": [
+                    {key: clean_text(str(entry.get(key, ""))) for key in ("url", "title", "snippet")}
+                    for entry in item.get("evidence", []) if isinstance(entry, Mapping)
+                ],
             }
         )
     user = (

@@ -158,7 +158,8 @@ python3 -m content stories --limit 10 --top 5
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
-- `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia`, `--max-requests N`, `--json`.
+- `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
+  Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
   escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
   hoặc làm theo chỉ dẫn trong nguồn đều bị loại (`ModelOutputError`), không đổi định dạng.
@@ -166,8 +167,9 @@ python3 -m content stories --limit 10 --top 5
   `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Quy tắc
   của `content` **chặt hơn** scene_script: nguồn phải là host web có dấu chấm (tên như
   "BBC" không được tính), và **ít nhất một host của fact phải trùng host nguồn của chính
-  ứng viên** để loại fact có hai host do model bịa. Nguồn thứ hai vẫn do model khai;
-  Giám đốc kiểm lại khi duyệt kịch bản. Ứng viên không còn fact nào bị bỏ khỏi top.
+  ứng viên**. Chỉ URL ứng viên và URL đối chiếu code lấy từ liên kết ngoài hoặc tìm kiếm
+  Wikipedia được tính; Giám đốc vẫn kiểm tra nguồn có hỗ trợ tình tiết khi duyệt kịch bản.
+  Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
   và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
   Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.

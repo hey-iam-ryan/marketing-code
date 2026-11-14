@@ -83,8 +83,13 @@ fi
 - **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
 - Nguồn mặc định: Wikipedia ("On this day", "Featured", "Random") và RSS BBC World,
   Guardian World, NPR World. Đổi bằng `--rss <url>` (lặp lại được) hoặc
-  `STORY_RSS_FEEDS`; giới hạn nguồn bằng `--no-wikipedia`; chọn ngày bằng
+  `STORY_RSS_FEEDS`; bỏ ứng viên Wikipedia bằng `--no-wikipedia` (vẫn tra Wikipedia
+  API để lấy nguồn đối chiếu cho tin RSS); chọn ngày bằng
   `--today YYYY-MM-DD`.
+- Với ứng viên Wikipedia, code lấy liên kết ngoài qua Action API; với ứng viên khác,
+  code tìm bài Wikipedia liên quan và đưa tiêu đề, đoạn trích vào dữ liệu chấm. Mỗi ứng
+  viên có tối đa 8 URL đối chiếu, mỗi tên miền một URL; không tải nội dung trang đích.
+  Ứng viên không có URL đối chiếu nào được báo trong cảnh báo `ứng viên không có URL đối chiếu`.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
 - Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
@@ -122,8 +127,10 @@ vào repo, không đính kèm media.
 
 `stories.json` giữ đủ trường; bảng in ở mục 2 dựng từ đúng file đó: hạng, điểm 1–5, tiêu
 đề, URL nguồn, lý do chấm và "Tình tiết đã kiểm chứng" kèm từng nguồn. CLI chỉ giữ tình
-tiết có ≥ 2 host khác nhau và ít nhất một host trùng nguồn của ứng viên; nguồn thứ hai
-vẫn do model khai nên Giám đốc đọc lại.
+tiết có ≥ 2 tên miền khác nhau, gồm tên miền ứng viên, và chỉ tính URL ứng viên hoặc URL
+đối chiếu đã lấy bằng code. URL model tự thêm, kể cả đường dẫn khác trên host được phép,
+không được tính. Kết quả tìm kiếm hoặc liên kết ngoài có thể không hỗ trợ tình tiết: Giám đốc
+vẫn phải mở nguồn và kiểm tra nội dung khi duyệt.
 
 | Mã thoát của `content stories` | Nghĩa |
 |---|---|
@@ -132,7 +139,10 @@ vẫn do model khai nên Giám đốc đọc lại.
 | `2` | Cấu hình model sai: `STORY_LLM_PROVIDER` không hợp lệ, thiếu key của provider hoặc `MODEL_CHEAP`, model OpenRouter không có hậu tố `:free`, model OpenCode Go không được phép, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
 
 Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
-khi không còn ứng viên nào thì mới có mã `1`.
+khi không còn ứng viên nào thì mới có mã `1`. Cảnh báo `nguồn đối chiếu cho c<ID>`
+nghĩa là không lấy được nguồn đối chiếu của ứng viên đó; ứng viên vẫn được chấm. Cảnh báo
+`đủ 2 nguồn khác tên miền trong danh sách nguồn đã lấy` cho biết ứng viên bị loại vì không
+còn tình tiết đạt điều kiện nguồn.
 
 Nếu top ra **ít hơn 5** và không đủ để duyệt: ghi nhận đúng số thật, rồi chạy **một lượt
 mới** với `--today` khác hoặc thêm `--rss`; lượt mới là file mới và phải duyệt lại từ đầu.

@@ -83,7 +83,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="feed RSS/Atom (lặp lại được); mặc định đọc STORY_RSS_FEEDS hoặc danh sách mẫu")
     stories.add_argument("--language", default="en", help="mã ngôn ngữ Wikipedia (mặc định en)")
     stories.add_argument("--today", type=_iso_date, help="ngày cho Wikipedia (YYYY-MM-DD)")
-    stories.add_argument("--no-wikipedia", action="store_true", help="chỉ dùng RSS")
+    stories.add_argument("--no-wikipedia", action="store_true", help="không lấy ứng viên từ Wikipedia (vẫn tra Wikipedia API để lấy nguồn đối chiếu)")
     stories.add_argument("--max-requests", type=_positive_int, default=None,
                          help=f"trần request LLM của lượt chạy (mặc định đọc {ENV_MAX_REQUESTS})")
     stories.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)

@@ -87,6 +87,24 @@ class FactCheckTest(unittest.TestCase):
             is_verified(Fact("D", (wiki_sibling, bbc)), candidate_url=wiki)
         )
 
+    def test_allowlist_is_per_url_and_returns_canonical_urls(self):
+        candidate = "https://www.a.example/story"
+        evidence = "https://b.example/reference"
+        invented = Fact("invented", (candidate, "https://b.example/another"))
+        self.assertFalse(is_verified(invented, candidate_url=candidate, allowed_sources=[candidate, evidence]))
+        valid = Fact("valid", ("http://a.example/story/#part", "//WWW.b.example/reference/#section", "https://evil.example/x"))
+        expected = Fact("valid", (candidate, evidence))
+        self.assertEqual(verified_facts([valid], candidate_url=candidate, allowed_sources=[candidate, evidence]), (expected,))
+        self.assertEqual(check_facts([valid], candidate_url=candidate, allowed_sources=[candidate, evidence]), (expected,))
+        self.assertTrue(is_verified(invented, candidate_url=candidate))
+
+    def test_explicit_none_preserves_original_sources_and_legacy_matching(self):
+        candidate = "https://a.example/original"
+        fact = Fact("legacy", ("a.example/another", "https://b.example/other"))
+        self.assertTrue(is_verified(fact, candidate_url=candidate, allowed_sources=None))
+        self.assertEqual(verified_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
+        self.assertEqual(check_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
+
     def test_check_facts_preserves_order_and_summary(self):
         first = Fact("A", ("https://a.example/x", "https://b.example/y"))
         second = Fact("B", ("https://a.example/z",))
