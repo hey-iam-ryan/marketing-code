@@ -18,10 +18,19 @@ fallback_model:
   provider: "${HERMES_FALLBACK_PROVIDER}"
   model: "${HERMES_FALLBACK_MODEL}"
 
-# Chỉ Telegram được bật; không gồm terminal, file, execute_code hay preset mặc định.
+# Chỉ allowlist an toàn được bật cho cả Telegram và CLI (CLI gồm `hermes chat`,
+# `hermes --tui` và tab Chat của dashboard). Không dùng preset hermes-telegram/hermes-cli
+# vì chúng chứa terminal, file và code_execution.
 # MCP tạo toolset mcp-github: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
 platform_toolsets:
+  cli: [skills, todo, mcp-github]
   telegram: [skills, todo, mcp-github]
+
+# Tắt toàn cục, áp dụng sau platform_toolsets nên có hiệu lực cả Telegram và CLI.
+# execute_code của Hermes nằm trong toolset code_execution:
+# https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/reference/toolsets-reference.md
+agent:
+  disabled_toolsets: [terminal, file, code_execution]
 
 # GitHub remote MCP: https://github.com/github/github-mcp-server#remote-github-mcp-server
 # Chỉ Issue, comment và đọc label; issue_write gán label cho Issue.

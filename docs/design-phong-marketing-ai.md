@@ -441,11 +441,13 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `.github/workflows/ci.yml` | CI cho mọi PR và push lên `main` |
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
 | `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
+| `scripts/dashboard_config.py` | Kiểm tra cấu hình dashboard trước deploy và trong verify: flag/profile, IPv4 Tailscale, 1–4 IP riêng biệt, credentials, quyền file |
 | `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up`, healthcheck, giữ 5 bản, tự rollback |
 | `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`). Không có thì GitHub vẫn gửi email khi deploy lỗi |
 | `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
-| `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
-| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`file`) hoặc Hermes kéo được key từ Bitwarden (`bitwarden`) |
+| `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3, Caddy khi bật profile `dashboard`). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
+| `infra/caddy/Caddyfile` | Cổng vào duy nhất của dashboard: allowlist 1–4 peer IPv4, fallback 403, không tin X-Forwarded-For của client |
+| `infra/healthcheck.sh` | Mọi container đang chạy + bot Telegram phản hồi (`file`) hoặc Hermes kéo được key từ Bitwarden (`bitwarden`); khi bật dashboard kiểm thêm Caddy, listener 9119 và `/api/status` |
 
 ### 12.3 Skill đi qua pipeline
 Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Hermes đọc bản mới qua mount **chỉ đọc**. Đây chính là cơ chế "Hermes không tự sửa skill, mọi thay đổi qua PR" (D15), được thực thi bằng pipeline.
@@ -464,6 +466,112 @@ Sửa skill `truong-phong` = mở PR, CI kiểm tra, bạn merge, CD deploy. Her
   - (b) Giữ gói Free, cấp cộng tác viên quyền **`triage`/`read`** cho tới khi cần, và chỉ deploy khi **chính bạn** push (điều kiện `github.actor == repository_owner` đã có trong `deploy.yml`, nhưng không chặn được người có quyền ghi sửa chính workflow).
 - Runner chạy bằng **user riêng không có sudo**, chỉ thuộc nhóm `docker` (trên Linux). Không cài runner bằng tài khoản root.
 - Hermes chạy trong container **không có Docker socket** và **tắt công cụ terminal** ở Phase 1–2.
+
+### 12.6 Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt)
+
+Dashboard có sẵn của Hermes v0.22.5 cho phép các quản trị viên (allowlist 1–4 thiết bị) xem
+trạng thái, phiên, cấu hình, MCP, skill và chat qua trình duyệt. Repo chỉ mở nó trong tailnet,
+không mở Internet, không thêm TLS/domain và không đổi Tailscale ACL/DNS.
+
+**Nâng cấp từ bản cũ**
+
+`shared/settings.env` tạo trước bản này không có `HERMES_DASHBOARD` và `COMPOSE_PROFILES`.
+Healthcheck đã được sửa để chịu được khoá thiếu (coi là dashboard tắt, không thoát im lặng),
+nên deploy revision này vẫn chạy được với file cũ. Vẫn khuyến nghị thêm hai dòng dưới đây vào
+`settings.env` trước khi deploy để cấu hình rõ ràng:
+
+```sh
+HERMES_DASHBOARD=0
+COMPOSE_PROFILES=
+```
+
+**Kiến trúc**
+
+- Dashboard chạy trong container Hermes ở cổng 9119, chỉ nghe trong mạng Docker;
+  **không publish 9119 của Hermes ra host**. Hermes ở bridge network nội bộ với địa chỉ
+  cố định `10.250.0.10`.
+- Service Caddy (profile `dashboard`, image ghim `v2.10.2`) là cổng vào duy nhất:
+  chạy **host network**, chỉ bind TCP **9119 trên đúng IPv4 Tailscale của server** bằng
+  directive `bind`, rồi chuyển tới `10.250.0.10:9119`. Caddy không mở admin API, không có
+  Docker socket, root filesystem chỉ đọc, `cap_drop: ALL` cộng `cap_add: NET_BIND_SERVICE`
+  (bắt buộc vì binary Caddy có file capability; đã kiểm bằng container thật),
+  `no-new-privileges`. Host network là có chủ đích: nếu publish qua Docker bridge,
+  `docker-proxy` che IP peer thành IP gateway và allowlist `remote_ip` không bao giờ khớp.
+- Caddy chỉ cho 1–4 mục allowlist (IPv4 hoặc CIDR trong `100.64.0.0/10`) đi qua; peer khác nhận 403.
+  `remote_ip` dùng địa chỉ kết nối thật, không đọc `X-Forwarded-For` do trình duyệt gửi.
+  Caddy tự đặt lại header này từ peer thật.
+- Dashboard vẫn bắt đăng nhập bằng basic auth. Đây là **một tài khoản chung** cho cả
+  nhóm quản trị viên, không phải tài khoản riêng từng người; không có audit theo từng người.
+- `HERMES_DASHBOARD_PUBLIC_URL` được Compose dựng từ `HERMES_DASHBOARD_BIND_IP` để link,
+  redirect và auth gate dùng đúng địa chỉ `http://<IP Tailscale>:9119`. Lưu ý: khi dashboard
+  bind `0.0.0.0`, Hermes chấp nhận **mọi** Host header, nên `public_url` **không phải** ranh
+  giới Host/Origin. Ranh giới thật là allowlist `remote_ip` của Caddy cộng basic auth.
+  Không dùng origin wildcard, không đặt `HERMES_DASHBOARD_INSECURE` (đã là no-op trong v0.22.5).
+
+**Bật (trên server, không commit giá trị thật)**
+
+1. Trong `~/marketing-deploy/shared/settings.env`:
+   - `HERMES_DASHBOARD=1`
+   - `COMPOSE_PROFILES=dashboard` (giữ profile khác nếu có, ví dụ `video,dashboard`)
+   - `HERMES_DASHBOARD_BIND_IP`: IPv4 Tailscale **của server**, dạng `100.x.y.z`
+   - `HERMES_DASHBOARD_ALLOWED_IP_1..4`: IPv4 Tailscale của quản trị viên; điền **1–4**
+     giá trị riêng biệt, không bắt buộc đủ bốn hay điền liên tiếp. Bắt đầu bằng IP của
+     chủ dự án ở `_1`, thêm người khác vào `_2.._4` sau; khoá còn trống được bỏ qua.
+     Mỗi giá trị là một IPv4 hoặc một CIDR nằm trọn trong `100.64.0.0/10`; đặt
+     `HERMES_DASHBOARD_ALLOWED_IP_1=100.64.0.0/10` để cho **mọi thiết bị trong tailnet** vào
+     (khi đó ranh giới còn lại là basic auth của dashboard). Không dùng wildcard, localhost,
+     `0.0.0.0/0` hay dải ngoài `100.64.0.0/10`. `BIND_IP` luôn là một IP, không phải CIDR.
+     Khi tắt, không cần điền IP hay tạo key dashboard.
+2. Tạo credentials một lần, nhập ẩn:
+   ```sh
+   ./scripts/init-secrets.sh dashboard
+   ```
+   Gồm `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `..._PASSWORD` (hoặc `..._PASSWORD_HASH`)
+   và `..._SECRET` (32+ byte ngẫu nhiên, ví dụ `openssl rand -base64 48`). File thật nằm
+   ở `shared/secrets/dashboard.env`, quyền 600, ngoài repo. Không ghi đè file đang dùng.
+   Compose đọc file này với `format: raw`: giá trị lấy **nguyên văn**, không nội suy `$`,
+   không cắt `#`, không cần nháy và không nhân đôi `$` (kể cả hash `scrypt$...`). Khoảng
+   trắng đầu/cuối dòng là một phần của giá trị.
+3. Deploy như bình thường. `deploy.sh` kiểm tra flag/profile, bind, 1–4 IP, credentials
+   và quyền file **trước** rsync/symlink/up; sai thì dừng, container đang chạy không đổi.
+4. Mở `http://<HERMES_DASHBOARD_BIND_IP>:9119`, đăng nhập bằng tài khoản chung.
+
+**Kiểm tra sau deploy**
+
+- Thiết bị trong allowlist: mở được trang đăng nhập, đăng nhập đúng thì xem Status và
+  Chat được; `scripts/verify-hermes.sh` báo Caddy chạy, chỉ listen 9119 trên IP bind,
+  Hermes không publish 9119, `/api/status` trả `auth_required: true` với provider `basic`.
+- Thiết bị Tailscale ngoài allowlist: nhận **403** ở mọi đường dẫn.
+- Gửi thêm header `X-Forwarded-For: <IP trong allowlist>` từ thiết bị ngoài allowlist:
+  vẫn **403** (header của client không được tin).
+- Sai mật khẩu: không vào được; không có truy cập ẩn danh vào chat hay API quản trị.
+- Kiểm tra Telegram vẫn chạy và chat qua dashboard dùng đúng model/skill hiện tại.
+
+**Giới hạn cần biết**
+
+- Dashboard là **giao diện quản trị tin cậy**, không phải sandbox chống chính quản trị
+  viên. Người đăng nhập có thể đổi cấu hình qua UI, quản lý key, session, MCP và chat.
+  Vì vậy tài khoản chung phải được bảo vệ như quyền admin server.
+- `config.yaml`, `SOUL.md` và skill gốc vẫn mount **chỉ đọc**; thay đổi policy phải qua PR.
+  Dashboard không thể sửa các file này, nhưng không hứa chặn mọi hành động admin khác.
+- Agent ở Telegram và CLI (kể cả tab Chat của dashboard) chỉ có allowlist toolset
+  `skills`, `todo`, `mcp-github`; `agent.disabled_toolsets` tắt toàn cục `terminal`,
+  `file`, `code_execution`. Không có Docker socket. Caddy dùng host network có chủ đích
+  để giữ IP peer thật, nhưng chỉ bind đúng IPv4 Tailscale ở cổng 9119; đây là proxy tin cậy,
+  không phải sandbox chống admin.
+- Không suy đoán địa chỉ IP thật trong repo/log. IP allowlist và credentials chỉ nằm trên server.
+
+**Đổi IP, tắt và rollback**
+
+- Đổi người dùng: sửa một trong `HERMES_DASHBOARD_ALLOWED_IP_1..4` (hoặc để trống khoá
+  không dùng), deploy lại; IP cũ bị chặn ngay sau khi Caddy restart.
+- Tắt: sao lưu `settings.env` và `shared/secrets/dashboard.env`, đặt `HERMES_DASHBOARD=0`,
+  bỏ `dashboard` khỏi `COMPOSE_PROFILES`, deploy lại. Cách khác: dùng cơ chế trỏ
+  `current` về release trước của `deploy.sh`.
+- Không xoá volume `hermes-home`, `ops-data` hay `content-data` khi rollback dashboard.
+- Nếu nghi lộ credentials: đổi mật khẩu và `..._SECRET` bằng `init-secrets.sh dashboard`,
+  deploy lại, rồi thu hồi bản cũ trong trình quản lý mật khẩu.
+
 
 ---
 

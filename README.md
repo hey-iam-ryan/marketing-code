@@ -33,7 +33,8 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 3. Review + merge vào `main`.
 4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên máy chạy Hermes, lỗi thì tự rollback.
 
-Chi tiết: mục 12 trong tài liệu thiết kế.
+Chi tiết: mục 12 trong tài liệu thiết kế. Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt):
+mục 12.6 cùng `docs/credentials.md`.
 
 ## Coding agent
 

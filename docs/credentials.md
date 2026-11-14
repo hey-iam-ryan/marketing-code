@@ -16,7 +16,7 @@
 Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `settings.env`, rồi deploy.
 
 ## Nguyên tắc
-1. **Mỗi service chỉ nhận đúng key của mình.** Hermes ← `hermes.env` (không có token đăng bài). Ops ← `ops.env`.
+1. **Mỗi service chỉ nhận đúng key của mình.** Hermes ← `hermes.env` (không có token đăng bài). Dashboard (khi bật) ← `dashboard.env`. Ops ← `ops.env`.
 2. **Key không bao giờ nằm trong repo, chat hay Issue.** `.gitignore` chặn `*.env` (trừ file mẫu `*.env.example`).
 3. `settings.env` chỉ chứa **cấu hình không bí mật**. `deploy.sh` từ chối chạy nếu thấy dạng `…TOKEN=`, `…_KEY=`, `…SECRET…=`.
 4. **Đăng nhập của đội dev** (Claude Code, Codex, Kiro, `gh`) do từng CLI tự lưu trong keychain của máy dev.
@@ -28,6 +28,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 | File trên máy | Mẫu trong repo | Từ phase | Key cần có |
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
+| `shared/secrets/dashboard.env` | `infra/secrets/dashboard.env.example` | 1 (tùy chọn, chỉ khi bật dashboard) | `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` (hoặc `..._PASSWORD_HASH`), `HERMES_DASHBOARD_BASIC_AUTH_SECRET` (deploy kiểm tra khi bật) |
 | `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `META_APP_ID`, `META_APP_SECRET`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` cùng tên model `MODEL_CHEAP`/`MODEL_WRITER_VN`/`MODEL_REVIEWER`/`MODEL_MOTION` khi chạy `content` (T030/T032/T010); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020) và Dispatcher đọc/ghi thẻ nội dung (T033) — chỉ quyền Issues: write trên repo nội dung |
 
 Các key của `ops.env` và các key cấu hình Ops trong `settings.env` có thể do CI nạp/merge khi deploy
@@ -66,6 +67,9 @@ của SSH (quyền 600, không in giá trị).
 - Nhập thiếu một phần: deploy dừng, báo tên secret còn thiếu, không ghi đè file cũ.
 - Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Deploy qua SSH" của `deploy.yml`,
   nếu không deploy sẽ dừng vì thiếu biến.
+- `dashboard.env` **không** được tạo từ GitHub Secrets: đây là credentials dashboard dùng chung,
+  chỉ nhập một lần trên server bằng `./scripts/init-secrets.sh dashboard` (quyền 600, ngoài repo).
+  Deploy chỉ kiểm tra file này khi `HERMES_DASHBOARD=1`.
 
 ## CI nạp `ops.env` và `settings.env` khi deploy (merge, không ghi đè)
 
@@ -156,6 +160,8 @@ nguyên dòng đang có trên server.
 | `mkt-deploy` | `mkt-deploy` | `scripts/notify.sh` trên máy deploy (tùy chọn) | 1 | `bws run` chỉ trong lúc gửi thông báo |
 
 Tên secret trong Bitwarden = **tên biến môi trường** (Hermes dùng đúng tên này).
+Nếu bật dashboard ở chế độ `bitwarden`, thêm ba tên `HERMES_DASHBOARD_BASIC_AUTH_*` vào project
+`mkt-hermes`; Hermes tự kéo khi khởi động, không cần `dashboard.env`.
 
 ## Bảng kê
 
@@ -166,6 +172,9 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `TELEGRAM_BOT_TOKEN` | `mkt-hermes` | Bot Hermes | — | Khi nghi lộ | BotFather → `/revoke` |
 | `OPENROUTER_API_KEY` | `mkt-hermes`, `mkt-ops` | Model cho Hermes; chấm ứng viên chuyện của `content` (vai trò `cheap`, T030) và dây chuyền chữ (vai trò `writer-vn`, `reviewer`, T032) | Đặt **trần chi tiêu** trên key; chỉ dùng model `:free` | 90 ngày | openrouter.ai → Keys |
 | `GITHUB_TOKEN` | `mkt-hermes` | Hermes tạo/sửa Issue, label | Fine-grained, chỉ `marketing-hq` + `marketing-code`, Issues R/W, Contents R | 90 ngày (GitHub bắt buộc có hạn) | GitHub → Settings → Developer settings |
+| `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | `mkt-hermes` | Tên đăng nhập dashboard dùng chung cho nhóm quản trị viên | Không phải bí mật; nằm cùng file key để nhập một lần | Khi đổi người vận hành | `init-secrets.sh dashboard` |
+| `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` | `mkt-hermes` | Mật khẩu dashboard (một tài khoản chung) | Chỉ dùng cho dashboard nội bộ trong tailnet | Khi nghi lộ hoặc đổi người | `init-secrets.sh dashboard`, lưu bản mới trong trình quản lý mật khẩu |
+| `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `mkt-hermes` | Ký session cookie của dashboard | 32+ byte ngẫu nhiên, không dùng lại khóa service khác | Khi nghi lộ (mọi phiên đăng nhập bị đăng xuất) | `init-secrets.sh dashboard` |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID` | `mkt-deploy` | Báo kết quả deploy | Bản sao của bot Hermes | Theo bot Hermes | Như trên |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | `mkt-ops` | OAuth YouTube | Scope `youtube.upload` (+ `youtube.readonly` và `yt-analytics.readonly` cho Analyst) | Khi nghi lộ | Google Cloud Console → Credentials |
 | `YOUTUBE_ANALYST_ACCESS_TOKEN` | `mkt-ops` | Analyst đọc số liệu video/kênh/CTR (T023); chỉ đọc, không đăng | `youtube.readonly` + `yt-analytics.readonly`; không cấp quyền upload | Access token ngắn hạn, cấp lại từ OAuth; thu hồi quyền ở Google Cloud Console | Google Cloud Console → Credentials (thu hồi refresh token đã cấp) |
@@ -218,6 +227,29 @@ Hermes.
 - Tài liệu Hermes ghi tích hợp Bitwarden **phù hợp nhất cho nhiều máy / xoay key tập trung**, nên Phase 1–2 dùng chế độ `file`.
 - Hermes cần kết nối tới Bitwarden khi khởi động. Nếu lỗi mạng, Hermes vẫn chạy với key có sẵn và in cảnh báo. `healthcheck.sh` sẽ phát hiện và deploy sẽ rollback.
 - Giới hạn gói Free có thể thay đổi, cần kiểm tra lại trên trang Bitwarden lúc đăng ký.
+
+## Dashboard Hermes (tùy chọn, mặc định tắt)
+
+Dashboard dùng **một tài khoản basic auth chung** cho nhóm quản trị viên (allowlist 1–4
+thiết bị), không phải tài khoản riêng từng người. Chỉ nhập trên server; không đưa vào repo,
+Issue, chat hay GitHub Secrets.
+
+- Tạo/đổi: `./scripts/init-secrets.sh dashboard` (nhập ẩn từng key, file 600 ngoài repo).
+- Compose đọc `dashboard.env` với `format: raw`: giá trị được lấy **nguyên văn**. Không nội
+  suy `$`/`${VAR}`, không cắt phần sau `#`, không bỏ nháy, không trim khoảng trắng. Vì vậy
+  mật khẩu hoặc hash `scrypt$...` nhập đúng như giá trị thật, **không** cần nhân đôi `$` và
+  **không** thêm nháy; khoảng trắng đầu/cuối dòng là một phần của giá trị. Không dùng tiền tố
+  `export`; key có thể thụt lề (Compose trim key), còn value vẫn nguyên văn.
+- `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` là mật khẩu đăng nhập. Có thể thay bằng
+  `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` (scrypt của Hermes) nếu tự tạo hash an toàn;
+  không bắt buộc và không cần cài thêm công cụ.
+- `HERMES_DASHBOARD_BASIC_AUTH_SECRET` ký session cookie; dùng 32+ byte ngẫu nhiên
+  (`openssl rand -base64 48`). Đổi secret sẽ đăng xuất mọi phiên.
+- Chế độ `bitwarden`: thêm ba tên trên vào project `mkt-hermes`; không tạo `dashboard.env`.
+- Sao lưu `settings.env` và `dashboard.env` trước khi bật/đổi IP. Rollback: tắt
+  `HERMES_DASHBOARD=0`, bỏ `dashboard` khỏi `COMPOSE_PROFILES`, deploy lại.
+- 1–4 IPv4 Tailscale (thêm dần, không bắt buộc đủ bốn) và cách kiểm allow/deny nằm ở mục 12.6
+  của `docs/design-phong-marketing-ai.md`. Không ghi IP thật vào repo.
 
 ## Hermes Phase 1
 

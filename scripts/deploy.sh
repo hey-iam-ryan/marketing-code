@@ -67,9 +67,26 @@ if [ "$SECRETS_MODE" = "file" ]; then
       echo "❌ TELEGRAM_OWNER_ID trong ops.env phải trùng TELEGRAM_OWNER_ID của hermes.env (không in giá trị)."; exit 1
     fi
   fi
+  # dashboard.env (nếu có) cũng phải 600 như các file khác; validator kiểm tra nội dung sau.
+  if [ -f "$SHARED/secrets/dashboard.env" ]; then chmod 600 "$SHARED/secrets/dashboard.env"; fi
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then
   echo "❌ SECRETS_MODE phải là 'file' hoặc 'bitwarden' (đang là '$SECRETS_MODE')"; exit 1
 fi
+
+# ---- Dashboard Hermes (tùy chọn): kiểm tra trước khi rsync/đổi symlink/up ----
+# Không source settings.env; validator đọc file bằng Python và chỉ in tên biến/lý do.
+dash_rc=0
+dash_out="$(python3 "$SRC/scripts/dashboard_config.py" --settings "$SHARED/settings.env" \
+  --secrets-dir "$SHARED/secrets" --mode "$SECRETS_MODE")" || dash_rc=$?
+printf '%s\n' "$dash_out" | while IFS=$'\t' read -r status label reason; do
+  [ -n "$status" ] || continue
+  if [ "$status" = "OK" ]; then
+    echo "✅ $label"
+  else
+    echo "❌ $label: $reason"
+  fi
+done
+[ "$dash_rc" -eq 0 ] || { echo "❌ Cấu hình dashboard chưa đạt; dừng trước khi đổi runtime."; exit 1; }
 
 echo "▶ Chuẩn bị release $SHORT (bí mật: $SECRETS_MODE)"
 rsync -a --delete --exclude .git --exclude 'infra/secrets/*.env' "$SRC/" "$REL/"

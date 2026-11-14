@@ -20,11 +20,30 @@ services:
     env_file:
       - path: ./secrets/hermes.env
         required: false
+      # Tùy chọn: chỉ dùng khi dashboard bật (profile dashboard). Không có file thì Hermes
+      # vẫn chạy Telegram bình thường; dashboard tự đóng vì thiếu auth provider.
+      # format: raw (Compose ≥ 2.24): giá trị lấy NGUYÊN VĂN, không nội suy $, không cắt #,
+      # không bỏ nháy/trim khoảng trắng. Nhờ vậy mật khẩu/hash scrypt không bị Compose biến đổi.
+      - path: ./secrets/dashboard.env
+        required: false
+        format: raw
     environment:
       HERMES_INFERENCE_PROVIDER: ${HERMES_INFERENCE_PROVIDER:-openrouter}
       HERMES_INFERENCE_MODEL: ${HERMES_INFERENCE_MODEL:-}
       HERMES_FALLBACK_PROVIDER: ${HERMES_FALLBACK_PROVIDER:-openrouter}
       HERMES_FALLBACK_MODEL: ${HERMES_FALLBACK_MODEL:-}
+      # Dashboard là service riêng trong container, mặc định TẮT. Chỉ bind trong mạng
+      # Docker; Caddy (profile dashboard) là cổng vào duy nhất. Dashboard không publish
+      # cổng 9119 của Hermes ra host.
+      HERMES_DASHBOARD: ${HERMES_DASHBOARD:-0}
+      HERMES_DASHBOARD_HOST: 0.0.0.0
+      HERMES_DASHBOARD_PORT: "9119"
+      # Dùng cho link/redirect/auth gate của dashboard. Khi bind 0.0.0.0, Hermes chấp nhận
+      # MỌI Host header (web_server_boundary.py), nên đây KHÔNG phải ranh giới Host/Origin;
+      # ranh giới thật là allowlist remote_ip của Caddy + basic auth. Khi tắt, giá trị
+      # loopback không mở thêm bề mặt nào. Không dùng origin wildcard hay
+      # HERMES_DASHBOARD_INSECURE (đã là no-op trong Hermes v0.22.5).
+      HERMES_DASHBOARD_PUBLIC_URL: "http://${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}:9119"
       # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
       HERMES_SKIP_CONFIG_MIGRATION: "1"
     volumes:
@@ -38,6 +57,12 @@ services:
       # Mount ngoài HERMES_HOME (đọc qua skills.external_dirs) để Docker không tạo
       # $HERMES_HOME/skills thuộc root, khiến Hermes không ghi được skill của nó.
       - ../skills/truong-phong:/opt/skills/truong-phong:ro
+    # Hermes ở bridge network nội bộ; Caddy host network chuyển tiếp tới địa chỉ cố định
+    # 10.250.0.10:9119. Không publish 9119 của Hermes ra host.
+    networks:
+      default:
+      dashboard:
+        ipv4_address: 10.250.0.10
     # KHÔNG mount /var/run/docker.sock: tương đương quyền root trên máy chủ.
     # Phase 1–2 tắt công cụ terminal của Hermes (không cần để chat + quản lý Issue).
     mem_limit: ${HERMES_MEM_LIMIT:-2g}
@@ -116,6 +141,54 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # Cổng vào duy nhất cho dashboard Hermes, chỉ chạy khi bật profile "dashboard".
+  # Chạy host network để TCP peer giữ nguyên IP Tailscale thật (Docker port publish qua
+  # docker-proxy sẽ che IP nguồn thành IP gateway, làm allowlist remote_ip luôn 403).
+  # Caddy chỉ bind đúng IPv4 Tailscale của server ở cổng 9119 bằng directive `bind`;
+  # chuyển tiếp tới Hermes trong bridge network tại địa chỉ nội bộ cố định.
+  # Không mở cổng admin Caddy, không Docker socket, không dùng cho việc khác.
+  # Image ghim v2.10.2: https://github.com/caddyserver/caddy/releases/tag/v2.10.2
+  caddy:
+    profiles: ["dashboard"]
+    image: ${CADDY_IMAGE:-caddy:2.10.2}
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - hermes
+    environment:
+      # `bind` trong Caddyfile dùng biến này; thiếu thì chỉ loopback, không wildcard.
+      HERMES_DASHBOARD_BIND_IP: ${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}
+      # 1–4 peer IPv4 hoặc CIDR trong tailnet được phép (điền dần, không bắt buộc đủ bốn). Khoá nào thiếu/còn trống
+      # dùng giá trị mặc định thuộc TEST-NET-1 (không định tuyến), nên nếu profile bị bật
+      # mà chưa cấu hình thì mọi client đều nhận 403.
+      HERMES_DASHBOARD_ALLOWED_IP_1: ${HERMES_DASHBOARD_ALLOWED_IP_1:-192.0.2.10}
+      HERMES_DASHBOARD_ALLOWED_IP_2: ${HERMES_DASHBOARD_ALLOWED_IP_2:-192.0.2.11}
+      HERMES_DASHBOARD_ALLOWED_IP_3: ${HERMES_DASHBOARD_ALLOWED_IP_3:-192.0.2.12}
+      HERMES_DASHBOARD_ALLOWED_IP_4: ${HERMES_DASHBOARD_ALLOWED_IP_4:-192.0.2.13}
+    volumes:
+      # Chỉ đọc; sửa allowlist/config bằng PR.
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs:
+      - /config:size=16m
+      - /data:size=16m
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    # Binary Caddy có file capability cap_net_bind_service=ep. Với cap_drop: ALL,
+    # capability này không nằm trong bounding set nên exec /usr/bin/caddy lỗi
+    # "operation not permitted" (đã tái hiện bằng container thật). Chỉ thêm lại quyền
+    # bind cổng <1024; Caddy vẫn nghe 9119, không cần quyền nào khác.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${CADDY_MEM_LIMIT:-128m}
+    cpus: ${CADDY_CPUS:-0.5}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
   # Video Factory (T010/T028): dựng video không mạng. Chỉ chạy khi bật profile "video": gọi rõ
   # `--profile video`, hoặc đặt COMPOSE_PROFILES có `video` trong settings.env (infra/.env) thì
   # `docker compose up -d --build` của deploy.sh build và khởi động nó. Thử trên server:
@@ -169,6 +242,13 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+networks:
+  # Mạng nội bộ cố định cho Hermes; Caddy host network chuyển tiếp tới 10.250.0.10.
+  dashboard:
+    ipam:
+      config:
+        - subnet: 10.250.0.0/24
 
 volumes:
   hermes-home:

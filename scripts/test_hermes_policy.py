@@ -1,0 +1,104 @@
+"""Kiểm thử scripts/hermes_policy.py: allowlist toolset Telegram/CLI và tắt toàn cục.
+
+Chạy: python3 -m unittest discover -s scripts -p 'test_*.py'
+"""
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import hermes_policy  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+EXAMPLE = ROOT / "infra" / "hermes" / "config.example.yaml"
+
+GOOD = """\
+skills:
+  external_dirs: [/opt/skills]
+platform_toolsets:
+  cli: [skills, todo, mcp-github]
+  telegram: [skills, todo, mcp-github, mcp-ops]
+mcp_servers:
+  github:
+    url: https://example.invalid/mcp/
+agent:
+  disabled_toolsets: [terminal, file, code_execution]
+"""
+
+
+class HermesPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = pathlib.Path(self.tmp.name) / "config.yaml"
+
+    def check(self, text):
+        self.path.write_text(text, encoding="utf-8")
+        return hermes_policy.check_config(self.path)
+
+    def failed(self, results):
+        return [label for status, label, _ in results if status == "FAIL"]
+
+    def test_repo_config_is_safe(self):
+        results = hermes_policy.check_config(EXAMPLE)
+        self.assertEqual([], self.failed(results))
+        self.assertEqual(3, len(results))
+
+    def test_good_minimal_config(self):
+        results = self.check(GOOD)
+        self.assertEqual([], self.failed(results))
+
+    def test_telegram_terminal_rejected(self):
+        results = self.check(GOOD.replace("telegram: [skills, todo, mcp-github, mcp-ops]",
+                                          "telegram: [skills, todo, terminal]"))
+        self.assertIn("Toolset Telegram chỉ gồm allowlist an toàn", self.failed(results))
+
+    def test_cli_preset_rejected(self):
+        results = self.check(GOOD.replace("cli: [skills, todo, mcp-github]", "cli: [hermes-cli]"))
+        self.assertIn("Toolset CLI chỉ gồm allowlist an toàn", self.failed(results))
+
+    def test_block_list_is_parsed(self):
+        text = GOOD.replace("  telegram: [skills, todo, mcp-github, mcp-ops]",
+                            "  telegram:\n    - skills\n    - todo\n    - mcp-github")
+        results = self.check(text)
+        self.assertEqual([], self.failed(results))
+
+    def test_block_list_with_bad_tool_rejected(self):
+        text = GOOD.replace("  telegram: [skills, todo, mcp-github, mcp-ops]",
+                            "  telegram:\n    - skills\n    - file")
+        results = self.check(text)
+        self.assertIn("Toolset Telegram chỉ gồm allowlist an toàn", self.failed(results))
+
+    def test_missing_cli_rejected(self):
+        text = GOOD.replace("  cli: [skills, todo, mcp-github]\n", "")
+        results = self.check(text)
+        self.assertIn("Toolset CLI chỉ gồm allowlist an toàn", self.failed(results))
+
+    def test_missing_global_disable_rejected(self):
+        text = GOOD.replace("agent:\n  disabled_toolsets: [terminal, file, code_execution]\n", "")
+        results = self.check(text)
+        self.assertIn("Agent tắt terminal/file/execute_code toàn cục", self.failed(results))
+
+    def test_partial_global_disable_rejected(self):
+        text = GOOD.replace("disabled_toolsets: [terminal, file, code_execution]",
+                            "disabled_toolsets: [terminal, file]")
+        results = self.check(text)
+        self.assertIn("Agent tắt terminal/file/execute_code toàn cục", self.failed(results))
+
+    def test_empty_lists_rejected(self):
+        results = self.check(GOOD.replace("cli: [skills, todo, mcp-github]", "cli: []"))
+        self.assertIn("Toolset CLI chỉ gồm allowlist an toàn", self.failed(results))
+
+    def test_duplicate_top_level_agent_rejected(self):
+        results = self.check(GOOD + "agent:\n  max_turns: 5\n")
+        self.assertEqual(3, len(self.failed(results)))
+
+    def test_duplicate_top_level_platform_toolsets_rejected(self):
+        results = self.check(GOOD + "platform_toolsets:\n  cli: [skills]\n")
+        self.assertEqual(3, len(self.failed(results)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,11 +2,13 @@
 # Tạo file key cho một service, MỘT LẦN, không cần mở editor.
 # Hỏi từng key theo mẫu infra/secrets/<service>.env.example, nhập ẩn (không hiện trên màn hình),
 # ghi vào ~/marketing-deploy/shared/secrets/<service>.env với quyền 600.
-# Dùng: ./scripts/init-secrets.sh hermes        (hoặc: ops)
+# Dùng: ./scripts/init-secrets.sh hermes        (hoặc: ops, dashboard)
 #       printf '%s\n' ... | ./scripts/init-secrets.sh hermes   (không tương tác: mỗi dòng 1 giá trị, theo thứ tự mẫu)
 #       ./scripts/init-secrets.sh hermes OPENROUTER_API_KEY   (chỉ cập nhật 1 key)
+# Giá trị được ghi nguyên văn (dashboard.env đọc bằng format: raw của Compose):
+# không thêm nháy, không nhân đôi $, không thêm khoảng trắng hai đầu.
 set -euo pipefail
-SVC="${1:?Dùng: $0 <hermes|ops> [TÊN_KEY]}"; ONLY="${2:-}"
+SVC="${1:?Dùng: $0 <hermes|ops|dashboard> [TÊN_KEY]}"; ONLY="${2:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATE="$ROOT/infra/secrets/$SVC.env.example"
 DEPLOY_DIR="${DEPLOY_DIR:-$HOME/marketing-deploy}"
