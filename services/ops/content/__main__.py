@@ -193,12 +193,15 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
 
     try:
         stories = card_builder.load_saved_stories(args.source)
-        picks = card_builder.parse_picks(args.pick, len(stories))
+        picks = card_builder.parse_picks(
+            args.pick, [story.index for story in stories]
+        )
     except (ValueError, OSError) as exc:
         print(f"❌ {exc}", file=err)
         return 1
 
-    selected = [stories[index - 1] for index in picks]
+    by_index = {story.index: story for story in stories}
+    selected = [by_index[index] for index in picks]
     if not args.apply:
         try:
             built = card_builder.build_content_cards(

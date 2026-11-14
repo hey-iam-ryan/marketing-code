@@ -251,11 +251,20 @@ def load_saved_stories(path: str | Path) -> tuple[SavedStory, ...]:
     return stories
 
 
-def parse_picks(raw: str, total: int) -> tuple[int, ...]:
-    """Đọc ``--pick 1,3,4``: index dương, không trùng, trong phạm vi file."""
+def parse_picks(raw: str, available_indexes: Iterable[int]) -> tuple[int, ...]:
+    """Đọc ``--pick 1,3,4`` theo ``index`` của chuyện, không theo thứ tự trong file.
+
+    File lưu có thể đã bị lọc hoặc sắp xếp lại; ``SavedStory.index`` mới là danh tính
+    Giám đốc đã duyệt. Index không có trong file hoặc bị lặp bị từ chối.
+    """
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("--pick phải có ít nhất một index, ví dụ 1,3,4")
-    if isinstance(total, bool) or not isinstance(total, int) or total < 1:
+    available = {
+        index
+        for index in available_indexes
+        if isinstance(index, int) and not isinstance(index, bool) and index >= 1
+    }
+    if not available:
         raise ValueError("file chuyện không có chuyện nào để chọn")
     picks: list[int] = []
     for part in raw.split(","):
@@ -266,8 +275,11 @@ def parse_picks(raw: str, total: int) -> tuple[int, ...]:
             number = int(value)
         except ValueError:
             raise ValueError(f"--pick phải là số nguyên, nhận {value!r}") from None
-        if number < 1 or number > total:
-            raise ValueError(f"--pick {number} ngoài phạm vi 1–{total}")
+        if number < 1 or number not in available:
+            listed = ", ".join(str(index) for index in sorted(available))
+            raise ValueError(
+                f"--pick {number} không có trong file đã lưu (index: {listed})"
+            )
         if number in picks:
             raise ValueError(f"--pick {number} bị lặp")
         picks.append(number)

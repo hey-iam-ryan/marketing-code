@@ -284,13 +284,17 @@ class StoriesSaveTest(unittest.TestCase):
 
 
 class PicksTest(unittest.TestCase):
-    def test_parse_picks_orders_and_validates(self):
-        self.assertEqual(parse_picks("1,3,4", 5), (1, 3, 4))
-        self.assertEqual(parse_picks("4, 1", 4), (1, 4))
-        for raw in ("", "0", "6", "a", "1,1", "1,,2"):
+    def test_parse_picks_uses_saved_indexes_not_list_positions(self):
+        available = {1, 3, 5}
+        self.assertEqual(parse_picks("1,3,5", available), (1, 3, 5))
+        self.assertEqual(parse_picks("5, 1", available), (1, 5))
+        self.assertEqual(parse_picks("3", available), (3,))
+        for raw in ("", "0", "2", "4", "a", "1,1", "1,,2"):
             with self.subTest(raw=raw):
                 with self.assertRaises(ValueError):
-                    parse_picks(raw, 5)
+                    parse_picks(raw, available)
+        with self.assertRaises(ValueError):
+            parse_picks("1", set())
 
     def test_next_free_content_id_uses_max_plus_one(self):
         self.assertEqual(next_free_content_id(set()), "vn-0001")
@@ -350,6 +354,36 @@ class BuildCardsTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         return directory.name
+
+
+class IndexPickTest(unittest.TestCase):
+    def test_filtered_file_picks_by_story_index(self):
+        payload = saved_payload()
+        payload["stories"] = [payload["stories"][0], payload["stories"][2]]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_saved(tmp, payload)
+            code, out, err = run_cli(
+                ["cards", "--from", str(path), "--pick", "3", "--start-id", "vn-0007"]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("index 3", out)
+            self.assertNotIn("index 2", out)
+            code, out, err = run_cli(["cards", "--from", str(path), "--pick", "2"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("không có", err)
+        self.assertEqual(out, "")
+
+    def test_reordered_file_picks_by_story_index(self):
+        payload = saved_payload()
+        payload["stories"] = [payload["stories"][2], payload["stories"][0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_saved(tmp, payload)
+            code, out, err = run_cli(
+                ["cards", "--from", str(path), "--pick", "1", "--start-id", "vn-0007"]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Chuyện lạ", out)
+        self.assertNotIn("Chuyện ba", out)
 
 
 class CardsDryRunTest(unittest.TestCase):
