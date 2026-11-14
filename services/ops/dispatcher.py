@@ -133,6 +133,39 @@ _STATUS_BY_STATE = {
     REJECTED: TT_BI_CHAN,
 }
 
+PACKAGE_RESET_PACKAGE_CHANGED = "package_changed"
+PACKAGE_RESET_TARGETS_CHANGED = "targets_changed"
+PACKAGE_RESET_REQUEST_EXPIRED = "request_expired"
+PACKAGE_RESET_REQUEST_MISSING = "request_missing"
+PACKAGE_RESET_NEEDS_VIDEO = "needs_video_preview"
+
+# Lý do hủy yêu cầu duyệt gói cũ → (event, bình luận thẻ) để Giám đốc thấy
+# đúng nguyên nhân thay vì luôn báo "gói đã đổi".
+_PACKAGE_RESET_MESSAGES: Mapping[str, tuple[str, str]] = {
+    PACKAGE_RESET_PACKAGE_CHANGED: (
+        "gói đổi sau khi gửi duyệt; duyệt lại",
+        "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
+    ),
+    PACKAGE_RESET_TARGETS_CHANGED: (
+        "danh sách tài khoản đăng đổi sau khi gửi duyệt; duyệt lại",
+        "Danh sách tài khoản đăng đã đổi sau khi gửi duyệt;"
+        " gửi yêu cầu duyệt mới.",
+    ),
+    PACKAGE_RESET_REQUEST_EXPIRED: (
+        "yêu cầu duyệt gói đã hết hiệu lực; duyệt lại",
+        "Yêu cầu duyệt cũ đã hết hiệu lực; gửi yêu cầu duyệt mới.",
+    ),
+    PACKAGE_RESET_REQUEST_MISSING: (
+        "không còn bản ghi yêu cầu duyệt gói; duyệt lại",
+        "Yêu cầu duyệt cũ đã hết hiệu lực; gửi yêu cầu duyệt mới.",
+    ),
+    PACKAGE_RESET_NEEDS_VIDEO: (
+        "yêu cầu duyệt gói chưa có video xem trước; duyệt lại",
+        "Yêu cầu duyệt cũ chưa có video xem trước;"
+        " gửi yêu cầu mới kèm video.",
+    ),
+}
+
 _JOB_FIELDS = frozenset(
     {
         "reason",
@@ -1180,7 +1213,12 @@ class Dispatcher:
                     if current != job.package_hash:
                         # Gói đổi sau khi bấm ✅: chưa xếp hàng, duyệt lại bản mới.
                         self._reset_package_request(
-                            job, now, events, current, fingerprint
+                            job,
+                            now,
+                            events,
+                            current,
+                            fingerprint,
+                            reason=PACKAGE_RESET_PACKAGE_CHANGED,
                         )
                         continue
                     if self._store.update(
@@ -1373,15 +1411,21 @@ class Dispatcher:
         cũ, ghi hash mới và để bước sau gửi yêu cầu mới. Lỗi đọc tạm thời không vào đây.
         """
         if status == "expired":
-            return self._reset_package_request(job, now, events)
+            return self._reset_package_request(
+                job, now, events, reason=PACKAGE_RESET_REQUEST_EXPIRED
+            )
         if status is None and job.package_request:
-            return self._reset_package_request(job, now, events)
+            return self._reset_package_request(
+                job, now, events, reason=PACKAGE_RESET_REQUEST_MISSING
+            )
         if status != "pending":
             return False
         if self._package_request_needs_video(job):
             # Yêu cầu tạo trước bản có video: Giám đốc chưa xem video nên không thể
             # duyệt yêu cầu này; expire và về packaged để gửi yêu cầu mới kèm video.
-            return self._reset_package_request(job, now, events)
+            return self._reset_package_request(
+                job, now, events, reason=PACKAGE_RESET_NEEDS_VIDEO
+            )
         fingerprint = self._package_fingerprint(job.content_id)
         current = self._current_package_hash(job)
         if current is None:
@@ -1396,11 +1440,23 @@ class Dispatcher:
         if current == job.package_hash:
             if self._package_targets_changed(job):
                 return self._reset_package_request(
-                    job, now, events, current, fingerprint, targets_changed=True
+                    job,
+                    now,
+                    events,
+                    current,
+                    fingerprint,
+                    reason=PACKAGE_RESET_TARGETS_CHANGED,
                 )
             self._clear_step_hold(job, now)
             return False
-        return self._reset_package_request(job, now, events, current, fingerprint)
+        return self._reset_package_request(
+            job,
+            now,
+            events,
+            current,
+            fingerprint,
+            reason=PACKAGE_RESET_PACKAGE_CHANGED,
+        )
 
     def _package_request_needs_video(self, job: DispatcherJob) -> bool:
         """Yêu cầu đang chờ là gói video nhưng chưa có tin video (tạo trước bản này)."""
@@ -1479,8 +1535,13 @@ class Dispatcher:
         current: str | None = None,
         fingerprint: str | None = None,
         *,
-        targets_changed: bool = False,
+        reason: str,
     ) -> bool:
+        """Hủy yêu cầu duyệt gói cũ và về ``packaged`` với hash hiện tại.
+
+        ``reason`` là một trong các hằng ``PACKAGE_RESET_*`` do nơi gọi xác định;
+        thẻ và event nêu đúng nguyên nhân thay vì luôn báo gói đổi.
+        """
         if fingerprint is None:
             fingerprint = self._package_fingerprint(job.content_id)
         if current is None:
@@ -1519,24 +1580,9 @@ class Dispatcher:
             next_attempt_at=None,
         ):
             return True
-        if targets_changed:
-            events.append(
-                f"{job.content_id}: danh sách tài khoản đăng đổi sau khi gửi duyệt;"
-                " duyệt lại"
-            )
-            self._comment_card(
-                job,
-                "Danh sách tài khoản đăng đã đổi sau khi gửi duyệt;"
-                " gửi yêu cầu duyệt mới.",
-                PACKAGED,
-            )
-        else:
-            events.append(f"{job.content_id}: gói đổi sau khi gửi duyệt; duyệt lại")
-            self._comment_card(
-                job,
-                "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
-                PACKAGED,
-            )
+        event_text, comment = _PACKAGE_RESET_MESSAGES[reason]
+        events.append(f"{job.content_id}: {event_text}")
+        self._comment_card(job, comment, PACKAGED)
         return True
 
     def _current_package_hash(self, job: DispatcherJob) -> str | None:

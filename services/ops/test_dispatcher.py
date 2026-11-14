@@ -2656,7 +2656,7 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         first = self.latest("package")
         self.service.expire(first.short_id)
 
-        self.tick(dispatcher, 300)
+        events = self.tick(dispatcher, 300)
 
         job = self.store.get(CONTENT_ID)
         self.assertEqual(job.state, PACKAGE_REVIEW)
@@ -2665,6 +2665,47 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(second.state, "pending")
         self.assertEqual(second.pinned_hash, job.package_hash)
         self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            "Yêu cầu duyệt cũ đã hết hiệu lực; gửi yêu cầu duyệt mới.",
+            self.updater.comments(),
+        )
+        self.assertIn(
+            f"{CONTENT_ID}: yêu cầu duyệt gói đã hết hiệu lực; duyệt lại",
+            events,
+        )
+
+    def test_missing_package_request_record_posts_a_new_one_with_the_real_reason(
+        self,
+    ):
+        dispatcher = self._reach_package_review()
+        first = self.latest("package")
+        # Bản ghi duyệt mất (DB bị dựng lại) nhưng job vẫn trỏ mã cũ: không có
+        # yêu cầu nào để đọc quyết định, và yêu cầu cũ đã bị expire trước đó.
+        self.service.expire(first.short_id)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW + 1,
+                package_request="missing01",
+            )
+        )
+
+        events = self.tick(dispatcher, 300)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertNotEqual(job.package_request, "missing01")
+        second = self.approval_store.get_request(job.package_request)
+        self.assertEqual(second.state, "pending")
+        self.assertIn(
+            "Yêu cầu duyệt cũ đã hết hiệu lực; gửi yêu cầu duyệt mới.",
+            self.updater.comments(),
+        )
+        self.assertIn(
+            f"{CONTENT_ID}: không còn bản ghi yêu cầu duyệt gói; duyệt lại",
+            events,
+        )
 
     def test_package_change_between_packaging_and_posting_is_recovered(self):
         old_hash = package.current_hash_of(CONTENT_ID, str(self.packages))
@@ -2928,6 +2969,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(second.state, "pending")
         self.assertEqual(second.pinned_hash, new_hash)
         self.assertNotIn("tt:xong", self.updater.statuses())
+        self.assertTrue(
+            any("Gói đã đổi sau khi gửi duyệt" in c for c in self.updater.comments())
+        )
 
     def test_package_change_after_approval_blocks_publish(self):
         dispatcher = self.dispatcher()
@@ -3057,7 +3101,7 @@ class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
     def test_legacy_video_request_is_replaced_by_one_request_with_video(self):
         dispatcher = self.dispatcher(approvals=self.approvals)
 
-        self.tick(dispatcher, 0)
+        events = self.tick(dispatcher, 0)
 
         job = self.store.get(CONTENT_ID)
         self.assertEqual(job.state, PACKAGE_REVIEW)
@@ -3071,6 +3115,15 @@ class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
         self.assertIsNotNone(new.video_message_id)
         self.assertEqual(len(self.sent("sendVideo")), 1)
         self.assertEqual(len(self.sent("sendMessage")), 1)
+        self.assertIn(
+            "Yêu cầu duyệt cũ chưa có video xem trước;"
+            " gửi yêu cầu mới kèm video.",
+            self.updater.comments(),
+        )
+        self.assertIn(
+            f"{CONTENT_ID}: yêu cầu duyệt gói chưa có video xem trước; duyệt lại",
+            events,
+        )
 
         self.tick(dispatcher, 60)
 
