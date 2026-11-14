@@ -92,6 +92,13 @@ class StoriesCliTest(unittest.TestCase):
         )
         return code, out.getvalue(), err.getvalue()
 
+    def test_unknown_story_provider_exits_2_without_network(self):
+        transport = FakeTransport()
+        code, _, err = self.run_cli(["stories"], transport=transport, environ={"STORY_LLM_PROVIDER": "unknown"})
+        self.assertEqual(code, 2)
+        self.assertIn("STORY_LLM_PROVIDER", err)
+        self.assertEqual(transport.calls, [])
+
     def test_prints_top_stories_with_facts_and_sources(self):
         transport = transport_for_stories()
         code, out, err = self.run_cli(

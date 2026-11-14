@@ -137,8 +137,8 @@ queue.publish_due(time.time(), platform, package.current_hash_of)
 ## Tìm chuyện và kiểm chứng nguồn (`content/`)
 
 T030 (plan `261110-2211` phase 02): lấy ứng viên chuyện từ API Wikipedia và feed RSS, chấm
-bằng vai trò `cheap` qua OpenRouter, chỉ giữ tình tiết có ≥ 2 nguồn khác tên miền, và quản
-lý tài nguyên có giấy phép. Gói này chạy **thủ công trên máy Giám đốc**; nó không nằm trong
+bằng vai trò `cheap` qua OpenRouter hoặc OpenCode Go, chỉ giữ tình tiết có ≥ 2 nguồn khác
+tên miền, và quản lý tài nguyên có giấy phép. Gói này chạy **thủ công trên máy Giám đốc**; nó không nằm trong
 vòng lặp `runner.py`, không tự đăng bài và không đọc file key.
 
 ### Chạy thử (nghiệm thu thật)
@@ -150,7 +150,9 @@ export MODEL_CHEAP='openrouter/<model>:free'
 python3 -m content stories --limit 10 --top 5
 ```
 
-- Chỉ nhận model có hậu tố `:free` (ngân sách 0 USD). `STORY_LLM_MAX_REQUESTS` (mặc định 2,
+- `STORY_LLM_PROVIDER` chọn `openrouter` (mặc định, model `:free` hỗ trợ JSON mode) hoặc
+  `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`).
+  `STORY_LLM_MAX_REQUESTS` (mặc định 2,
   tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 8000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.

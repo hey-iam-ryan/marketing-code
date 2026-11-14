@@ -1,8 +1,7 @@
-"""Chấm ứng viên chuyện bằng vai trò ``cheap`` qua OpenRouter (T030, phase 02 mục 2–3).
+"""Chấm ứng viên chuyện bằng vai trò ``cheap`` qua OpenRouter hoặc OpenCode Go.
 
-Ngân sách 0 USD: chỉ nhận model có hậu tố ``:free`` và giới hạn số request mỗi lượt chạy.
-Key và tên model chỉ đọc từ **tên biến môi trường** ``OPENROUTER_API_KEY`` và
-``MODEL_CHEAP``; key chỉ đi trong header, không vào prompt, log hay thông điệp lỗi.
+OpenRouter chỉ nhận model ``:free``; OpenCode Go dùng danh sách model được phép.
+Key và tên model chỉ đọc từ môi trường; key chỉ đi trong header, không vào prompt hay log.
 
 Nội dung nguồn là **dữ liệu**: prompt bọc JSON ứng viên trong khối ``<untrusted_data>``
 (đã escape ``<``/``>`` nên không thể đóng khối), và đầu ra phải là một object JSON đúng
@@ -17,7 +16,7 @@ from typing import Any
 from content.factcheck import Fact
 from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
 from content.llm import (
-    DEFAULT_API_URL,
+    PROVIDERS,
     BudgetExceeded,
     ChatClient,
     LLMError,
@@ -32,6 +31,7 @@ from content.textutil import clean_text
 
 ENV_API_KEY = "OPENROUTER_API_KEY"
 ENV_MODEL = "MODEL_CHEAP"
+ENV_PROVIDER = "STORY_LLM_PROVIDER"
 ENV_MAX_REQUESTS = "STORY_LLM_MAX_REQUESTS"
 ENV_MAX_TOKENS = "STORY_LLM_MAX_TOKENS"
 
@@ -206,7 +206,7 @@ def parse_scores(
 
 
 class OpenRouterClient(ChatClient):
-    """Client vai trò ``cheap``: chat completion, chỉ model ``:free`` và có trần request."""
+    """Client vai trò ``cheap`` với lựa chọn provider và trần request."""
 
     def __init__(
         self,
@@ -214,10 +214,11 @@ class OpenRouterClient(ChatClient):
         *,
         api_key: str,
         model: str,
-        api_url: str = DEFAULT_API_URL,
+        api_url: str | None = None,
         max_requests: int = DEFAULT_MAX_REQUESTS,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        provider: str = "openrouter",
     ) -> None:
         if isinstance(max_requests, bool) or not isinstance(max_requests, int):
             raise ModelConfigError(f"{ENV_MAX_REQUESTS} phải là số nguyên")
@@ -239,6 +240,7 @@ class OpenRouterClient(ChatClient):
             max_requests=max_requests,
             timeout=timeout,
             role="cheap",
+            provider=provider,
         )
         self.max_tokens = max_tokens
 
@@ -247,7 +249,9 @@ class OpenRouterClient(ChatClient):
     ) -> tuple[tuple[str, int, str, tuple[Fact, ...]], ...]:
         """Chấm một lượt; request được đếm ngay trước khi gọi mạng."""
         system, user = build_prompt(items)
-        content = self.complete(system, user, max_tokens=self.max_tokens)
+        content = self.complete(
+            system, user, max_tokens=self.max_tokens, response_format={"type": "json_object"}
+        )
         return parse_scores(
             extract_json_text(content), [str(item["id"]) for item in items]
         )
@@ -260,12 +264,20 @@ def client_from_env(
 ) -> OpenRouterClient:
     """Dựng client từ **tên biến môi trường**; không đọc file key, không in giá trị."""
     env = os.environ if environ is None else environ
-    api_key = str(env.get(ENV_API_KEY) or "").strip()
+    provider = str(env.get(ENV_PROVIDER) or "").strip() or "openrouter"
+    if provider not in PROVIDERS:
+        raise ModelConfigError(f"{ENV_PROVIDER} phải là openrouter hoặc opencode-go")
+    key_env = PROVIDERS[provider]["key_env"]
+    api_key = str(env.get(key_env) or "").strip()
     model = str(env.get(ENV_MODEL) or "").strip()
     if not api_key:
-        raise ModelConfigError(f"thiếu {ENV_API_KEY} (đặt trong ops.env ngoài repo, quyền 600)")
+        raise ModelConfigError(f"thiếu {key_env} (đặt trong ops.env ngoài repo, quyền 600)")
     if not model:
-        raise ModelConfigError(f"thiếu {ENV_MODEL} (ví dụ openrouter/<model>:free)")
+        hint = (
+            "model OpenRouter dạng <hãng>/<model>:free"
+            if provider == "openrouter" else "model OpenCode Go"
+        )
+        raise ModelConfigError(f"thiếu {ENV_MODEL} ({hint})")
     raw_max = str(env.get(ENV_MAX_REQUESTS) or "").strip()
     max_requests = DEFAULT_MAX_REQUESTS
     if raw_max:
@@ -286,6 +298,7 @@ def client_from_env(
         model=model,
         max_requests=max_requests,
         max_tokens=max_tokens,
+        provider=provider,
     )
 
 
