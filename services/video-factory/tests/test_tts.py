@@ -10,6 +10,7 @@ from unittest import mock
 
 from tests import support  # noqa: F401  (thêm services/video-factory vào sys.path)
 
+import tts as tts_module
 from tts import (
     SilentTTS,
     TTSError,
@@ -85,6 +86,17 @@ class SilentTTSTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_wav_duration_error_uses_basename_only(self):
+        path = self.dir / "sub" / "khong-doc-duoc.wav"
+        with mock.patch.object(
+            tts_module, "_wave_params", return_value=(1, 2, SAMPLE_RATE)
+        ), mock.patch.object(tts_module.wave, "open", side_effect=OSError("boom")):
+            with self.assertRaises(TTSError) as raised:
+                wav_duration(path)
+        message = str(raised.exception)
+        self.assertIn(path.name, message)
+        self.assertNotIn(str(path), message)
 
     def test_writes_silent_wav_with_expected_duration(self):
         engine = SilentTTS(self.dir, seconds_per_char=0.1, min_seconds=0.2)

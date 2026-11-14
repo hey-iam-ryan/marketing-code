@@ -345,7 +345,7 @@ def wav_duration(path: str | Path) -> float:
         with wave.open(str(path), "rb") as handle:
             frames = handle.getnframes()
     except (OSError, wave.Error) as exc:
-        raise TTSError(f"không đọc được WAV {path}: {exc}") from None
+        raise TTSError(f"không đọc được WAV {Path(path).name}: {exc}") from None
     if channels <= 0 or sample_width <= 0 or rate <= 0 or frames <= 0:
         raise TTSError("WAV không hợp lệ hoặc rỗng")
     duration = frames / float(rate)
