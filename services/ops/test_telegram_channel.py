@@ -8,6 +8,8 @@ import pathlib
 import sys
 import unittest
 import urllib.error
+import urllib.request
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -16,6 +18,10 @@ from telegram_channel import (  # noqa: E402
     MAX_TEXT_LENGTH,
     TelegramChannel,
     TelegramSender,
+    _encode_multipart,
+    _urllib_transport,
+    truncate_utf16,
+    utf16_length,
 )
 
 TOKEN = "123456:fake-token-for-test"
@@ -192,6 +198,106 @@ class ErrorClassificationTest(unittest.TestCase):
 
         with self.assertRaises(PermanentError):
             channel.publish("k", {"content_id": "c"})
+
+
+class _FakeResponse:
+    status = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class TransportTest(unittest.TestCase):
+    def test_multipart_body_sets_multipart_content_type_with_boundary(self):
+        body = _encode_multipart(
+            {"chat_id": "-100", "supports_streaming": True},
+            {"video": ("video.mp4", b"\x00video-bytes", "video/mp4")},
+        )
+        boundary = body.split(b"\r\n", 1)[0][2:].decode("ascii")
+        captured = {}
+
+        def fake_urlopen(request, timeout=None):
+            captured["request"] = request
+            captured["timeout"] = timeout
+            return _FakeResponse(
+                json.dumps({"ok": True, "result": {"message_id": 3}}).encode()
+            )
+
+        with mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_urlopen
+        ):
+            status, raw = _urllib_transport(
+                "https://api.telegram.org/bot%s/sendVideo" % TOKEN, body, 12.5
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw.decode())["result"]["message_id"], 3)
+        request = captured["request"]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.data, body)
+        self.assertEqual(
+            request.get_header("Content-type"),
+            f"multipart/form-data; boundary={boundary}",
+        )
+        self.assertEqual(captured["timeout"], 12.5)
+
+    def test_json_body_keeps_application_json(self):
+        captured = {}
+
+        def fake_urlopen(request, timeout=None):
+            captured["request"] = request
+            return _FakeResponse(b'{"ok": true, "result": {}}')
+
+        with mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_urlopen
+        ):
+            _urllib_transport(
+                "https://api.telegram.org/bot%s/sendMessage" % TOKEN,
+                b'{"text": "xin ch\xc3\xa0o"}',
+                5.0,
+            )
+
+        self.assertEqual(
+            captured["request"].get_header("Content-type"), "application/json"
+        )
+
+
+class TruncateUtf16Test(unittest.TestCase):
+    def test_does_not_split_a_surrogate_pair(self):
+        text = "a😀b"
+        self.assertEqual(utf16_length(text), 4)
+
+        self.assertEqual(truncate_utf16(text, 4), text)
+        self.assertEqual(truncate_utf16(text, 3), "a…")
+        self.assertEqual(truncate_utf16(text, 2), "a…")
+        self.assertEqual(truncate_utf16(text, 1), "…")
+
+    def test_emoji_at_the_cut_is_kept_or_dropped_whole(self):
+        self.assertEqual(truncate_utf16("😀abc", 5), "😀abc")
+        self.assertEqual(truncate_utf16("😀abc", 3), "😀…")
+        self.assertEqual(truncate_utf16("😀abc", 2), "…")
+        self.assertEqual(truncate_utf16("😀abc", 1), "…")
+        self.assertEqual(truncate_utf16("😀abc", 0), "")
+
+    def test_result_never_contains_a_lone_surrogate(self):
+        text = "😀a😀b🚀"
+        for limit in range(0, 9):
+            with self.subTest(limit=limit):
+                result = truncate_utf16(text, limit)
+                self.assertLessEqual(utf16_length(result), limit)
+                result.encode("utf-16-le")
+
+    def test_short_text_is_unchanged(self):
+        self.assertEqual(truncate_utf16("xin chào", 9), "xin chào")
 
 
 class SecretHygieneTest(unittest.TestCase):
