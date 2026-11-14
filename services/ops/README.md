@@ -201,9 +201,10 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
   (hash của URL + tiêu đề) làm chạy lại không tạo thẻ trùng.
 - Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập theo đúng luật `content.factcheck`
   (kể cả khi file lưu bị sửa tay); chuyện vi phạm bị từ chối, không dựng thẻ.
-- Tiêu đề/mô tả/tình tiết là **dữ liệu**: phần văn xuôi được escape backtick và `<`/`>`,
-  brief nằm trong khối mã nên GitHub không phân tích link/mention bên trong. `cards` cần
-  PyYAML để ghi khối YAML; `stories --save` không cần.
+- Tiêu đề/mô tả/nguồn là **dữ liệu**: chúng chỉ nằm trong khối mã `text` có hàng rào
+  (backtick bị vô hiệu hoá, `<`/`>` bị thay), nên GitHub không render ảnh, @mention, `#ref`
+  hay heading từ nội dung nguồn; brief nằm trong khối YAML ở cuối thẻ. `cards` cần PyYAML
+  để ghi khối YAML; `stories --save` không cần.
 
 ### Tài nguyên
 
