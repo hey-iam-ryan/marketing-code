@@ -13,10 +13,16 @@ chạy lại không tạo Issue trùng.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Sequence
 
 from content.textutil import clean_text
+from planner.card_types import (
+    MAX_ISSUE_TITLE_CHARS,
+    PLANNER_MARKER_RE,
+    VALID_CHANNEL_LABELS,
+    VALID_NV_CODES,
+    KanbanCard,
+    validate_labels,
+)
 from planner.labels import (
     TT_BI_CHAN,
     TT_CHO_DUYET,
@@ -38,70 +44,11 @@ from planner.trends import (
     normalise_security_text,
     trend_unsafe_reason,
 )
-VALID_NV_CODES = frozenset(
-    {
-        "trend-scout",
-        "strategist",
-        "copywriter-vn",
-        "copywriter-en",
-        "social-editor",
-        "designer",
-        "brand-guard",
-        "video-factory",
-        "analyst",
-        "kiro",
-        "claude-code",
-        "codex",
-    }
-)
-VALID_CHANNEL_LABELS = frozenset({"kenh:vn", "kenh:en", "kenh:ca-hai"})
 
 DEFAULT_NV_CODE = "copywriter-vn"
 DEFAULT_CHANNEL = "kenh:vn"
 
-PLANNER_MARKER_RE = re.compile(
-    r"^<!-- planner:\d{4}-W\d{2}:slot[1-9][0-9]* -->$"
-)
 _WEEK_KEY_RE = re.compile(r"^\d{4}-W\d{2}$")
-MAX_ISSUE_TITLE_CHARS = 256
-
-
-@dataclass(frozen=True)
-class KanbanCard:
-    """Thẻ Issue đã dựng; ``labels`` được kiểm tra bất biến ngay khi tạo."""
-
-    title: str
-    body: str
-    labels: tuple[str, ...]
-    marker: str = ""
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.title, str) or not self.title.strip():
-            raise ValueError("tiêu đề thẻ phải là chuỗi không rỗng")
-        if len(self.title) > MAX_ISSUE_TITLE_CHARS:
-            raise ValueError(
-                f"tiêu đề thẻ vượt {MAX_ISSUE_TITLE_CHARS} ký tự"
-            )
-        if not isinstance(self.body, str) or not self.body.strip():
-            raise ValueError("thân thẻ phải là chuỗi không rỗng")
-        if not isinstance(self.labels, tuple):
-            raise ValueError("labels phải là tuple")
-        validate_labels(self.labels)
-        if self.marker:
-            if not isinstance(self.marker, str) or not PLANNER_MARKER_RE.fullmatch(
-                self.marker
-            ):
-                raise ValueError("marker Planner sai định dạng")
-            if self.marker not in self.body:
-                raise ValueError("marker Planner phải nằm trong thân thẻ")
-
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "title": self.title,
-            "body": self.body,
-            "labels": list(self.labels),
-            "marker": self.marker,
-        }
 
 
 def planner_marker(week_key: str, slot_index: int) -> str:
@@ -115,33 +62,6 @@ def planner_marker(week_key: str, slot_index: int) -> str:
     ):
         raise ValueError("slot_index phải là số nguyên >= 1")
     return f"<!-- planner:{week_key.strip()}:slot{slot_index} -->"
-
-
-def validate_labels(labels: Sequence[str]) -> None:
-    """Kiểm tra bất biến label: đúng 1 ``tt:*``, 1 ``nv:<mã>``, 1 ``kenh:*``."""
-    if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence):
-        raise ValueError("labels phải là danh sách chuỗi")
-    values = list(labels)
-    if not all(isinstance(label, str) and label.strip() for label in values):
-        raise ValueError("mỗi label phải là chuỗi không rỗng")
-
-    status = [label for label in values if label.startswith("tt:")]
-    staff = [label for label in values if label.startswith("nv:")]
-    channels = [label for label in values if label.startswith("kenh:")]
-    if len(status) != 1:
-        raise ValueError("mỗi thẻ phải có đúng 1 label tt:*")
-    if len(staff) != 1:
-        raise ValueError("mỗi thẻ phải có đúng 1 label nv:*")
-    if len(channels) != 1:
-        raise ValueError("mỗi thẻ phải có đúng 1 label kenh:*")
-
-    if status[0] not in TT_LABELS:
-        raise ValueError(f"label trạng thái không hợp lệ: {status[0]!r}")
-    code = staff[0][3:]
-    if code not in VALID_NV_CODES:
-        raise ValueError(f"mã nhân viên không có trong bang-giao-viec.md: {code!r}")
-    if channels[0] not in VALID_CHANNEL_LABELS:
-        raise ValueError(f"label kênh không hợp lệ: {channels[0]!r}")
 
 
 def build_card(

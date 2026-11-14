@@ -33,7 +33,7 @@ import package
 from content.domains import distinct_hosts, source_host
 from content.factcheck import MIN_SOURCES, Fact, is_verified
 from content.textutil import clean_text
-from planner.cards import KanbanCard
+from planner.card_types import KanbanCard
 from planner.labels import TT_INBOX
 
 DEFAULT_FRAME = "chuyen-la"

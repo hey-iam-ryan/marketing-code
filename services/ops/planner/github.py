@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from content.http import DEFAULT_TIMEOUT_SECONDS, HttpError, Transport, fetch_bytes
 
 if TYPE_CHECKING:  # pragma: no cover - chỉ để type checker, tránh nạp chuỗi nặng
-    from planner.cards import KanbanCard
+    from planner.card_types import KanbanCard
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
@@ -152,7 +152,7 @@ def create_issue(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> CreatedIssue:
     """Tạo một Issue trong repo nội dung; trả số Issue vừa tạo."""
-    from planner.cards import KanbanCard, validate_labels
+    from planner.card_types import KanbanCard, validate_labels
 
     if not callable(transport):
         raise TypeError("transport phải là hàm gọi được")
@@ -189,7 +189,7 @@ def find_existing_markers(
     Trả mapping ``marker -> số Issue``. Không đọc PR. Nếu chạm giới hạn trang mà chưa
     kiểm tra hết thì ném lỗi hẳn: thà không tạo còn hơn tạo trùng.
     """
-    from planner.cards import PLANNER_MARKER_RE
+    from planner.card_types import PLANNER_MARKER_RE
 
     target = validate_repo(repo)
     _require_token(token)
@@ -453,7 +453,7 @@ def apply_cards(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> ApplyReport:
     """Tạo các thẻ còn thiếu, bỏ qua marker đã có, báo cáo created/skipped/failed."""
-    from planner.cards import KanbanCard
+    from planner.card_types import KanbanCard
 
     if not callable(transport):
         raise TypeError("transport phải là hàm gọi được")
@@ -533,7 +533,7 @@ def create_issues(
 
 def issue_payload(card: KanbanCard) -> dict[str, Any]:
     """Payload JSON của một thẻ; tách riêng để test không cần mạng."""
-    from planner.cards import KanbanCard, validate_labels
+    from planner.card_types import KanbanCard, validate_labels
 
     if not isinstance(card, KanbanCard):
         raise TypeError("card phải là KanbanCard")

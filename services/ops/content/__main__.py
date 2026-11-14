@@ -34,6 +34,9 @@ from content.scoring import (
 )
 from content.sources import DEFAULT_RSS_FEEDS
 
+ENV_PLANNER_REPO = "PLANNER_REPO"
+ENV_PLANNER_TOKEN = "PLANNER_GITHUB_TOKEN"
+
 
 def _positive_int(value: str) -> int:
     try:
@@ -220,18 +223,17 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
         return 0
 
     from planner import github as planner_github
-    from planner.settings import ENV_REPO, token_from_env
 
-    repo = (environ.get(ENV_REPO) or "").strip()
+    repo = (environ.get(ENV_PLANNER_REPO) or "").strip()
     if not repo:
-        print(f"Từ chối --apply: thiếu {ENV_REPO}.", file=err)
+        print(f"Từ chối --apply: thiếu {ENV_PLANNER_REPO}.", file=err)
         return 2
     try:
         repo = planner_github.validate_repo(repo)
     except ValueError as exc:
         print(f"Từ chối --apply: {exc}", file=err)
         return 2
-    token = token_from_env(environ)
+    token = (environ.get(ENV_PLANNER_TOKEN) or "").strip()
     if not token:
         print(
             "Từ chối --apply: thiếu PLANNER_GITHUB_TOKEN"
