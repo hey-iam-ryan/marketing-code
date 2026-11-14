@@ -22,7 +22,8 @@
 # - Variables (Settings → Secrets and variables → Actions → Variables):
 #     DEPLOY_ENABLED=true để bật (tắt mặc định), SSH_PORT (mặc định 22), DEPLOY_DIR (mặc định
 #     ~/marketing-deploy của SSH_USER).
-#     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION.
+#     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION,
+#       TEXT_LLM_PROVIDER (openrouter mặc định hoặc opencode-go).
 #     settings.env (đúng allowlist infra/settings.env.managed): TELEGRAM_CHANNEL_CHAT_ID,
 #       TELEGRAM_CHANNEL_TARGET, APPROVAL_ENABLED, APPROVAL_TELEGRAM_CHAT_ID,
 #       APPROVAL_TELEGRAM_THREAD_ID, APPROVAL_STATE_DB, APPROVAL_TARGET_QUEUES, PACKAGES_ROOT,
@@ -145,6 +146,7 @@ jobs:
           MODEL_WRITER_VN: ${{ vars.MODEL_WRITER_VN }}
           MODEL_REVIEWER: ${{ vars.MODEL_REVIEWER }}
           MODEL_MOTION: ${{ vars.MODEL_MOTION }}
+          TEXT_LLM_PROVIDER: ${{ vars.TEXT_LLM_PROVIDER }}
           # settings.env — allowlist infra/settings.env.managed (cấu hình không bí mật)
           TELEGRAM_CHANNEL_CHAT_ID: ${{ vars.TELEGRAM_CHANNEL_CHAT_ID }}
           TELEGRAM_CHANNEL_TARGET: ${{ vars.TELEGRAM_CHANNEL_TARGET }}
