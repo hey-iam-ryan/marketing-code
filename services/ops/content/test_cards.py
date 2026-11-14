@@ -5,6 +5,7 @@ Không mạng, không key thật: GitHub đi qua transport giả, ``create_issue
 """
 import io
 import json
+import os
 import pathlib
 import re
 import sys
@@ -20,11 +21,14 @@ from content.cards import (  # noqa: E402
     DATA_BLOCK_START,
     CardBuildError,
     StoryDataError,
+    StoryPathError,
     build_content_cards,
     collect_content_ids,
     load_saved_stories,
     next_free_content_id,
     parse_picks,
+    repository_root,
+    save_story_run,
     story_marker,
 )
 from dispatcher import ContentCard, parse_card_brief  # noqa: E402
@@ -300,9 +304,20 @@ class StoriesSaveTest(unittest.TestCase):
         self.assertEqual(first["claims"], first["facts"])
         self.assertEqual(first["claims"][0]["sources"], [NEWS_A, SECOND_A])
 
-    def test_save_refuses_path_inside_repo(self):
-        from content.cards import repository_root
+    def test_save_refuses_case_variant_path_inside_repo(self):
+        root = repository_root()
+        variant = case_variant_of(root)
+        if variant is None:
+            self.skipTest("hệ tệp phân biệt chữ hoa/thường")
+        target = variant / "stories-case-guard-must-not-exist.json"
+        real_target = root / target.name
+        self.addCleanup(lambda: real_target.unlink(missing_ok=True))
+        with self.assertRaises(StoryPathError) as ctx:
+            save_story_run(EmptyRun(), target)
+        self.assertIn("trong repo", str(ctx.exception))
+        self.assertFalse(real_target.exists())
 
+    def test_save_refuses_path_inside_repo(self):
         target = repository_root() / "stories-save-must-not-exist.json"
         self.addCleanup(lambda: target.unlink(missing_ok=True))
         code, _, err = run_cli(
@@ -332,6 +347,28 @@ class StoriesSaveTest(unittest.TestCase):
             stories = load_saved_stories(path)
         self.assertEqual([story.index for story in stories], [1, 2, 3])
         self.assertEqual(stories[0].claims[0].sources, (WIKI_A, SECOND_A))
+
+
+class EmptyRun:
+    def as_dict(self):
+        return {"candidates_seen": 0, "warnings": [], "stories": []}
+
+
+def case_variant_of(path):
+    """Đường dẫn cùng inode nhưng khác chữ hoa/thường, nếu hệ tệp không phân biệt."""
+    parts = list(path.parts)
+    for index in range(len(parts) - 1, 0, -1):
+        original = parts[index]
+        for alternative in {original.lower(), original.upper()}:
+            if alternative == original:
+                continue
+            candidate = pathlib.Path(*(parts[:index] + [alternative] + parts[index + 1 :]))
+            try:
+                if candidate.exists() and os.path.samefile(candidate, path):
+                    return candidate
+            except OSError:
+                continue
+    return None
 
 
 class PicksTest(unittest.TestCase):

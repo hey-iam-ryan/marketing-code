@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -105,9 +106,22 @@ def repository_root() -> Path:
 
 
 def _inside_repo(path: Path, root: Path) -> bool:
+    """So theo inode của các thư mục cha, không chỉ so chuỗi đường dẫn.
+
+    macOS/APFS mặc định không phân biệt chữ hoa/thường, nên ``/Users/Repo`` và
+    ``/Users/repo`` có thể là cùng một thư mục dù chuỗi khác nhau. ``os.path.samefile``
+    bắt được trường hợp đó; trên hệ tệp phân biệt chữ hoa/thường thì đường dẫn khác
+    trường thật sự không tồn tại nên được phép.
+    """
     resolved = path.resolve()
     base = root.resolve()
-    return resolved == base or base in resolved.parents
+    for candidate in (resolved, *resolved.parents):
+        try:
+            if os.path.samefile(candidate, base):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def save_story_run(
