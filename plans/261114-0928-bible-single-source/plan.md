@@ -40,9 +40,9 @@ Lý do (so với chọn `marketing-hq`):
 |---|---|---|---|
 | [01](phase-01-point-everything-to-one-file.md) | Trỏ skill, tài liệu và Planner về một file; Planner đọc version + khung từ file | marketing-code | xong |
 | [02](phase-02-consistency-guard.md) | Test chặn lệch: không còn tham chiếu `marketing-hq/channel-bible`, khung Planner ⊆ khung Bible | marketing-code | xong |
-| [03](phase-03-retire-marketing-hq-copy.md) | Thay `marketing-hq/channel-bible/vn.md` bằng README trỏ sang file chính | marketing-hq | pending |
+| [03](phase-03-retire-marketing-hq-copy.md) | Thay `marketing-hq/channel-bible/vn.md` bằng README trỏ sang file chính | marketing-hq | done (marketing-hq#2, 2026-11-14) |
 
-Thứ tự: 01 + 02 cùng một PR trong `marketing-code`; 03 là PR riêng trong `marketing-hq`, merge sau khi PR kia merge và Hermes đã deploy skill mới.
+Thứ tự: 01 + 02 cùng một PR trong `marketing-code` (#143); 03 là PR riêng trong `marketing-hq` (#2). Giám đốc chốt merge 03 ngay (2026-11-14) thay vì chờ deploy Hermes: Hermes chạy skill cũ đang đọc khung trống, nên README trỏ sang bản 1.0 tốt hơn. Còn lại: Hậu deploy lại Hermes và xác nhận Hermes đọc Bible 1.0.
 
 ## Done means
 
