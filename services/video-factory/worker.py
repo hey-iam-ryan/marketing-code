@@ -21,7 +21,6 @@ lần chạy sau dọn tệp/thư mục tạm còn sót. ``render.done`` cũ kh�
 from __future__ import annotations
 
 import argparse
-import grp
 import hashlib
 import json
 import logging
@@ -37,6 +36,11 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import yaml
+
+try:
+    import grp
+except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
+    grp = None  # type: ignore[assignment]
 
 import protocol
 import scene_gate
@@ -731,7 +735,7 @@ class RenderWorker:
                 entry_stat = entry.lstat()
             except OSError:
                 continue
-            if entry_stat.st_uid != os.geteuid():
+            if not _owned_by_current_user(entry_stat):
                 continue
             try:
                 if name.startswith(VF_DIR_PREFIXES):
@@ -750,8 +754,16 @@ class RenderWorker:
                 continue
 
 
+def _owned_by_current_user(st: os.stat_result) -> bool:
+    """Mục do user hiện tại sở hữu; hệ không có uid POSIX (Windows) coi là của mình."""
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is None or st.st_uid == geteuid()
+
+
 def _shared_gid() -> int | None:
     """GID nhóm dùng chung nếu host có nhóm; ``None`` để bỏ qua ``chgrp``."""
+    if grp is None:
+        return None
     try:
         grp.getgrgid(SHARED_GID)
     except (KeyError, OverflowError, ValueError, OSError):
@@ -792,8 +804,11 @@ def ensure_shared_store(root: str | os.PathLike[str]) -> None:
     Video Factory là bên thứ hai ghi volume ``content-data``: với volume đã tồn tại, tự
     chgrp (nếu host có nhóm ``SHARED_GID``) và bật group rwx + setgid trên kho gói và
     các thư mục gói cấp 1 do ``vf`` sở hữu. Không đi theo symlink, không đệ quy ra ngoài
-    ``root``; lỗi từng mục được log và bỏ qua, không làm worker dừng.
+    ``root``; lỗi từng mục được log và bỏ qua, không làm worker dừng. Trên hệ không có
+    quyền sở hữu POSIX (Windows, khi chạy thử cục bộ) hàm không làm gì.
     """
+    if not hasattr(os, "geteuid"):
+        return
     try:
         base = Path(root)
         try:
