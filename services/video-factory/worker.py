@@ -130,6 +130,17 @@ class TooLongError(WorkerError):
 
     reason = "too_long"
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        total_s: float | None = None,
+        limit_s: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.total_s = total_s
+        self.limit_s = limit_s
+
 
 class VoiceStaleError(WorkerError):
     """Giọng đã lưu không thuộc kịch bản/giọng hiện tại hoặc thiếu file; cần lượt giọng mới."""
@@ -361,10 +372,10 @@ class RenderWorker:
             interrupted = True
             raise
         except Exception as exc:  # noqa: BLE001 - mọi lỗi thành voice.failed, worker sống tiếp
-            reason, failing, details = _failure(exc)
+            reason, failing, details, extra = _failure(exc)
             self._write_failed(
                 content_id, directory, reason, failing, details, resumed, timeline,
-                failed_name=protocol.VOICE_FAILED_NAME,
+                failed_name=protocol.VOICE_FAILED_NAME, extra=extra,
             )
             return RenderOutcome(content_id, False, reason, tuple(failing), resumed)
         finally:
@@ -474,13 +485,21 @@ class RenderWorker:
         return durations, wavs
 
     def _check_length(self, doc: Mapping[str, Any], total_s: float) -> None:
+        """Chặn giọng vượt giới hạn định dạng; thiếu hàm giới hạn là lỗi, không bỏ qua."""
         video = doc.get("video") if isinstance(doc, Mapping) else None
         video_format = video.get("format") if isinstance(video, Mapping) else None
         limit_for = getattr(self.scene_script, "max_total_seconds", None)
-        limit = limit_for(video_format) if callable(limit_for) else None
+        if not callable(limit_for):
+            raise WorkerError(
+                "scene_script thiếu max_total_seconds; không kiểm tra được giới hạn"
+                " thời lượng của định dạng"
+            )
+        limit = limit_for(video_format)
         if limit is not None and total_s > limit + 1e-9:
             raise TooLongError(
-                f"giọng dài {total_s:.1f} giây, định dạng {video_format} tối đa {limit:g} giây"
+                f"giọng dài {total_s:.1f} giây, định dạng {video_format} tối đa {limit:g} giây",
+                total_s=total_s,
+                limit_s=float(limit),
             )
 
     # -- dựng một gói -----------------------------------------------------
@@ -608,8 +627,11 @@ class RenderWorker:
             interrupted = True
             raise
         except Exception as exc:  # noqa: BLE001 - báo lỗi rõ, không làm chết worker
-            reason, failing, details = _failure(exc)
-            self._write_failed(content_id, directory, reason, failing, details, resumed, timeline)
+            reason, failing, details, extra = _failure(exc)
+            self._write_failed(
+                content_id, directory, reason, failing, details, resumed, timeline,
+                extra=extra,
+            )
             return RenderOutcome(content_id, False, reason, tuple(failing), resumed)
         finally:
             if workdir is not None:
@@ -854,6 +876,7 @@ class RenderWorker:
         timeline: timing.Timeline | None,
         *,
         failed_name: str = protocol.FAILED_NAME,
+        extra: Mapping[str, object] | None = None,
     ) -> None:
         if directory is None:
             return
@@ -870,6 +893,8 @@ class RenderWorker:
             "resumed": resumed,
             "generated_at": self._now(),
         }
+        if extra:
+            payload.update(extra)
         if timeline is not None:
             payload["scene_durations"] = {
                 scene.scene_id: round(scene.duration_s, 3) for scene in timeline.scenes
@@ -932,21 +957,28 @@ class RenderWorker:
                 continue
 
 
-def _failure(exc: Exception) -> tuple[str, list[str], list[object]]:
-    """``(reason, cảnh lỗi, chi tiết)`` để ghi ``render.failed``/``voice.failed``."""
+def _failure(exc: Exception) -> tuple[str, list[str], list[object], dict[str, object]]:
+    """``(reason, cảnh lỗi, chi tiết, trường thêm)`` để ghi ``render.failed``/``voice.failed``."""
     if isinstance(exc, (ScriptGateError, StaticCheckError)):
-        return exc.reason, list(exc.failing_scenes), list(exc.details)
+        return exc.reason, list(exc.failing_scenes), list(exc.details), {}
     if isinstance(exc, TTSUnavailableError):
-        return "tts_unavailable", [], [str(exc)]
+        return "tts_unavailable", [], [str(exc)], {}
     if isinstance(exc, TTSError):
-        return "tts_error", [], [str(exc)]
+        return "tts_error", [], [str(exc)], {}
+    if isinstance(exc, TooLongError):
+        extra: dict[str, object] = {}
+        if exc.total_s is not None:
+            extra["total_s"] = round(float(exc.total_s), 3)
+        if exc.limit_s is not None:
+            extra["limit_s"] = round(float(exc.limit_s), 3)
+        return exc.reason, [], [str(exc)], extra
     if isinstance(exc, WorkerError):
-        return exc.reason, [], [str(exc)]
+        return exc.reason, [], [str(exc)], {}
     if isinstance(exc, RenderError):
-        return "render_error", [], [str(exc)]
+        return "render_error", [], [str(exc)], {}
     if isinstance(exc, protocol.ProtocolError):
-        return "bad_request", [], [str(exc)]
-    return "worker_error", [], [f"{type(exc).__name__}: {exc}"]
+        return "bad_request", [], [str(exc)], {}
+    return "worker_error", [], [f"{type(exc).__name__}: {exc}"], {}
 
 
 def _remove_files(paths: Iterable[Path]) -> None:

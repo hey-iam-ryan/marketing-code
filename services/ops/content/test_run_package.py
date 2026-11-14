@@ -207,6 +207,33 @@ class PromoteTest(PackageFixture):
         self.assertEqual(payload["requests"]["cheap"], 1)
         self.assertTrue(payload["package_hash"].startswith("sha256:"))
 
+    def test_voice_artifacts_are_not_declared_or_hashed(self):
+        with_voice_root = pathlib.Path(self.tmp.name) / "packages-a"
+        self.root = with_voice_root
+        directory = self.make_package()
+        for name in ("voice.request", "voice.done", "voice.failed", "voice.json"):
+            (directory / name).write_text("{}", encoding="utf-8")
+        (directory / "voice").mkdir()
+        (directory / "voice" / "sentence-01.wav").write_bytes(b"RIFF")
+        (directory / ".voice-work-123").mkdir()
+        (directory / ".voice-work-123" / "sentence-01.wav").write_bytes(b"RIFF")
+
+        code, _out, err = self.run_cli()
+        self.assertEqual(code, EXIT_OK, err)
+        with_voice = package.read_manifest(with_voice_root, CONTENT_ID)
+        for name in with_voice["files"]:
+            self.assertFalse(name.startswith(("voice", ".")), name)
+
+        clean_root = pathlib.Path(self.tmp.name) / "packages-b"
+        self.root = clean_root
+        self.make_package()
+        code, _out, err = self.run_cli()
+        self.assertEqual(code, EXIT_OK, err)
+        clean = package.read_manifest(clean_root, CONTENT_ID)
+
+        self.assertEqual(with_voice["files"], clean["files"])
+        self.assertEqual(with_voice["package_hash"], clean["package_hash"])
+
 
 class StateGuardTest(PackageFixture):
     def test_draft_is_not_promoted(self):

@@ -626,6 +626,7 @@ def build_dispatcher(
                 video_factory_dir=video_factory_dir,
                 environ=env,
                 transport=http_transport,
+                store=store,
             ),
             package_step=PackagePipelineStep(
                 out_root=root or '/packages',

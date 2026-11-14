@@ -174,6 +174,7 @@ def build_writer_messages(
     prior_script: object | str | None = None,
     findings: Sequence[str] = (),
     reviewer_notes: Sequence[Mapping[str, object]] = (),
+    revision_hint: str | None = None,
 ) -> list[dict[str, str]]:
     """Tin nhắn system + user; mọi nội dung ngoài đều là dữ liệu đã escape."""
     parts = [
@@ -190,6 +191,14 @@ def build_writer_messages(
     ]
     if prior_script is not None:
         parts.append(f"<kich-ban-nhap>\n{_data_block(prior_script)}\n</kich-ban-nhap>")
+    if revision_hint:
+        parts.append(
+            f"<ghi-chu-viet-lai>\n{_data_block(revision_hint)}\n</ghi-chu-viet-lai>"
+        )
+        parts.append(
+            "Viết kịch bản mới ngắn hơn theo <ghi-chu-viet-lai>, giữ đúng schema và "
+            "Brand Guard; không sửa kịch bản cũ."
+        )
     if reviewer_notes:
         parts.append(
             f"<nhan-xet-brand-guard>\n{_data_block(list(reviewer_notes))}\n</nhan-xet-brand-guard>"
@@ -336,11 +345,19 @@ def _write_script(
     brief: Brief,
     bible: str,
     history: Sequence[object] | None,
+    *,
+    revision_hint: str | None = None,
 ) -> tuple[dict[str, Any], str, int]:
     findings: tuple[str, ...] = ()
     prior: object | str | None = None
     for attempt in range(1, WRITER_MAX_ATTEMPTS + 1):
-        messages = build_writer_messages(brief, bible, prior_script=prior, findings=findings)
+        messages = build_writer_messages(
+            brief,
+            bible,
+            prior_script=prior,
+            findings=findings,
+            revision_hint=revision_hint,
+        )
         raw = writer.reply(messages, max_tokens=SCRIPT_OUTPUT_MAX_TOKENS)
         prior = raw
         try:
@@ -470,10 +487,18 @@ def write_package(
     bible: Mapping[str, Any],
     targets: Sequence[str],
     previous_status: str | None = None,
+    allow_approved_revision: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
-    """Ghi gói draft nguyên tử và trả ``(thư mục, manifest)``; không ghi đè gói đã duyệt."""
+    """Ghi gói draft nguyên tử và trả ``(thư mục, manifest)``; không ghi đè gói đã duyệt.
+
+    ``allow_approved_revision`` chỉ dùng khi Dispatcher yêu cầu viết lại vì giọng thật
+    vượt giới hạn: bản ``script_approved`` được thay bằng draft mới và phải được duyệt
+    lại; mọi trạng thái khác vẫn bị từ chối.
+    """
     state = _existing_state(out_root, brief.content_id)
-    if state is not None and state != "draft":
+    if state is not None and state != "draft" and not (
+        allow_approved_revision and state == "script_approved"
+    ):
         raise package.PackageError(
             f"gói {brief.content_id} đang ở state '{state}', không ghi đè bằng bản nháp mới; "
             "tạo content_id khác hoặc xử lý gói cũ trước"
@@ -575,8 +600,13 @@ def run_text_pipeline(
     out_root: str | Path,
     threshold: int = PASS_THRESHOLD,
     now: datetime | None = None,
+    revision_hint: str | None = None,
 ) -> TextRunResult:
-    """Chạy trọn dây chuyền; chỉ ghi gói ở cuối khi không còn lời gọi model nào."""
+    """Chạy trọn dây chuyền; chỉ ghi gói ở cuối khi không còn lời gọi model nào.
+
+    ``revision_hint`` là dữ liệu ghi chú (ví dụ giọng thật quá dài) đưa vào prompt để
+    writer viết bản mới ngắn hơn; không sửa ``script.yaml`` đã duyệt tại chỗ.
+    """
     if not 1 <= threshold <= 5:
         raise ValueError("threshold phải trong khoảng 1–5")
     ensure_distinct_vendors(writer.model, reviewer.model)
@@ -588,14 +618,15 @@ def run_text_pipeline(
 
     generated_at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     previous_status = _existing_state(out_root, brief.content_id)
-    if previous_status is not None and previous_status != "draft":
+    revision_allowed = revision_hint is not None and previous_status == "script_approved"
+    if previous_status is not None and previous_status != "draft" and not revision_allowed:
         raise package.PackageError(
             f"gói {brief.content_id} đang ở state '{previous_status}', không ghi đè bằng "
             "bản nháp mới; tạo content_id khác hoặc xử lý gói cũ trước"
         )
 
     doc, script_text, writer_attempts = _write_script(
-        tools, writer, brief, bible_text, history
+        tools, writer, brief, bible_text, history, revision_hint=revision_hint
     )
     report = _grade(
         tools, reviewer, doc, bible_text, history, threshold, attempts=writer_attempts
@@ -680,6 +711,7 @@ def run_text_pipeline(
         bible=bible,
         targets=brief.targets,
         previous_status=previous_status,
+        allow_approved_revision=revision_allowed,
     )
     return TextRunResult(
         content_id=brief.content_id,

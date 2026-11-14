@@ -485,6 +485,7 @@ def run_motion(
     max_repairs: int = MAX_REPAIRS,
     voice: str = DEFAULT_VOICE,
     script_hash: str | None = None,
+    voice_digest: str | None = None,
     now: str | None = None,
 ) -> MotionResult:
     """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì.
@@ -511,7 +512,7 @@ def run_motion(
     return _write_render_request(
         package, html, durations, asset_list,
         voice=voice, motion=motion, repairs=repairs, preset_scenes=preset_scenes,
-        script_hash=script_hash, now=now,
+        script_hash=script_hash, voice_digest=voice_digest, now=now,
     )
 
 
@@ -524,6 +525,7 @@ def run_preset(
     assets: Sequence[str] | None = None,
     voice: str = DEFAULT_VOICE,
     script_hash: str | None = None,
+    voice_digest: str | None = None,
     now: str | None = None,
 ) -> MotionResult:
     """Composition toàn preset khớp thời lượng giọng, không gọi model (D4: 0 USD).
@@ -542,7 +544,7 @@ def run_preset(
         package, html, durations, asset_list,
         voice=voice, motion=motion, repairs=0,
         preset_scenes=tuple(str(item["id"]) for item in timeline),
-        script_hash=script_hash, now=now,
+        script_hash=script_hash, voice_digest=voice_digest, now=now,
     )
 
 
@@ -557,6 +559,7 @@ def _write_render_request(
     repairs: int,
     preset_scenes: Sequence[str],
     script_hash: str | None,
+    voice_digest: str | None,
     now: str | None,
 ) -> MotionResult:
     protocol = _load_tool("protocol")
@@ -576,6 +579,8 @@ def _write_render_request(
     }
     if script_hash:
         request["script_hash"] = script_hash
+    if voice_digest:
+        request["voice_digest"] = voice_digest
 
     # Chỉ chạm đĩa sau khi mọi lời gọi model xong (QuotaExhausted không để file dở).
     _remove_marker(package, protocol.DONE_NAME)
