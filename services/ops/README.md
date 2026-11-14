@@ -2168,7 +2168,8 @@ Nội dung in ra:
   Yêu cầu còn `pending`/`expired` hiện `chưa có số liệu`.
 - **Đăng**: mỗi job của `content_id` trong các hàng đợi (`OPS_REPORT_QUEUES` và DB chỉ
   có trong `APPROVAL_TARGET_QUEUES`) kèm thời gian từ `run_at` đến lúc `sent`; job chưa
-  gửi hiện trạng thái và `chưa có số liệu`.
+  gửi hiện trạng thái và `chưa có số liệu`. `remote_id` được làm sạch và giới hạn độ dài
+  như các trường lỗi khác (bỏ URL, đường dẫn tuyệt đối, chuỗi giống token).
 - **Nhật ký thời gian**: tổng theo mã `kich-ban`, `giong-doc+dung`, `caption`,
   `duyet-sua` (tổng hai lần chờ duyệt), `dang` (tổng thời gian đăng của các job `sent`),
   rồi **Tổng** thời gian thực từ đầu chuỗi sự kiện liền mạch cuối cùng đến mốc cuối cùng

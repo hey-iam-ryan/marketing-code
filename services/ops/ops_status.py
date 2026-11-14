@@ -564,7 +564,7 @@ def _read_timeline_publishes(
                 "duration_seconds": (
                     None if sent_at is None else max(0.0, sent_at - run_at)
                 ),
-                "remote_id": row["remote_id"],
+                "remote_id": _clean_error(row["remote_id"]),
             }
         )
     return publishes

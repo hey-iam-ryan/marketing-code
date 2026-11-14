@@ -797,6 +797,61 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(code, 0, self.err.getvalue())
         self.assertIn("chưa có số liệu", self.out.getvalue())
 
+    def test_publish_remote_id_is_sanitized_and_capped(self):
+        self.dispatcher_clock["now"] = self.t0
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: self.dispatcher_clock["now"]
+        )
+        try:
+            store.create(
+                content_id=self.CONTENT_ID, card_number=7, now=self.t0
+            )
+        finally:
+            store.close()
+
+        raw_remote_id = (
+            "https://api.example.test/x /srv/ops/secret.db"
+            " token=abcdefghijklmnopqrstuvwxyz0123456789 " + "ghi-chu " * 200
+        )
+
+        class UnsafePlatform:
+            def find_by_key(self, key):
+                return None
+
+            def publish(self, key, payload):
+                return raw_remote_id
+
+        with mock.patch("ops_queue.time.time", return_value=self.t0 + 60):
+            queue = OpsQueue(self.queue_db)
+            try:
+                queue.approve(
+                    self.CONTENT_ID,
+                    "telegram-main",
+                    "hash-vn-0001",
+                    run_at=self.t0,
+                )
+                queue.publish_due(
+                    self.t0 + 60,
+                    UnsafePlatform(),
+                    lambda content_id: "hash-vn-0001",
+                )
+            finally:
+                queue.close()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        remote_id = json.loads(self.out.getvalue())["publishes"][0]["remote_id"]
+        self.assertIn("[url]", remote_id)
+        self.assertIn("[path]", remote_id)
+        self.assertIn("[token]", remote_id)
+        self.assertNotIn("https://", remote_id)
+        self.assertNotIn("/srv/", remote_id)
+        self.assertNotIn(
+            "abcdefghijklmnopqrstuvwxyz0123456789", remote_id
+        )
+        self.assertLessEqual(len(remote_id), dispatcher.MAX_ERROR_CHARS)
+
     def test_timeline_command_does_not_modify_the_databases(self):
         self.build_lifecycle()
         paths = (self.dispatcher_db, self.approvals_db, self.queue_db)
