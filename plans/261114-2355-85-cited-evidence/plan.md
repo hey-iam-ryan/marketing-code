@@ -120,3 +120,75 @@ Một lượt chạy thật `python3 -m content stories --limit 10 --top 5` có 
 - Wikitext lớn: giới hạn 2 MB của `fetch_bytes` và tối đa 500 ref giữ thời gian xử lý thấp.
 - Khớp tiêu đề sai sự kiện: model vẫn phải đọc tiêu đề/snippet trước khi trích; bộ lọc chỉ cho
   URL do code lấy. Ngưỡng ≥2 token + danh từ riêng giảm khớp nhầm.
+
+## Vòng 2 (sau lượt chạy thử code nhánh và review OpenCode)
+
+Lượt chạy thử code nhánh trong container: 4/10 chuyện đạt (trước 2). Chẩn đoán cùng cấu hình:
+
+- Ứng viên Wikipedia có tham chiếu kèm tiêu đề và câu trích; model trích URL tham chiếu nhưng
+  thường **chỉ** URL đó (vd fact "Time 100" chỉ có time.com), dù câu trích nằm trong chính bài
+  Wikipedia của ứng viên. Fact vì vậy chỉ có 1 tên miền.
+- Không ứng viên RSS nào nhận evidence chéo. Pool 50 mục có cặp cùng sự kiện rõ ràng (Microsoft
+  outage BBC/Guardian 3 từ chung; Nvidia BBC/Guardian 4 từ chung) nhưng quy tắc "danh từ riêng
+  không tính từ đầu tiên" loại chúng. 5 ứng viên RSS chọn theo thứ tự feed không có tin chéo.
+- Câu trích lộ markup `[[File:...|thumb|...]]`; ref đứng liền sau ref khác có câu trích rỗng.
+
+Review OpenCode (đã xác minh trong code):
+
+- ReDoS: regex link `[url title]` trong `_ref_target` là O(n²) khi body ref có nhiều `[http://`
+  không đóng (22 KB 1,7 s; 90 KB 30 s).
+- Khớp sai: feed Title Case làm mọi từ thành "danh từ riêng"; ngưỡng 2 token khớp hai sự kiện
+  khác nhau cùng chủ đề ("Paris climate"); bỏ từ đầu ở cả hai tiêu đề làm mất cặp đúng.
+- `<ref>` không đóng làm bỏ mọi ref phía sau; test hiệu năng phụ thuộc đồng hồ thực.
+- Chấp nhận, ghi runbook: bài Wikipedia > 2 MB mất evidence; heuristic chỉ cho tiếng Anh.
+
+Sửa:
+
+1. `content/corroborate.py::_ref_target`: chặn độ dài mọi quantifier (URL tối đa 500 ký tự,
+   tiêu đề link tối đa 300 ký tự, không vượt dòng) và chỉ phân tích 4000 ký tự đầu của body ref,
+   để thời gian tuyến tính. `_wikitext_references`: gặp `<ref>` không đóng thì bỏ ref đó và tiếp
+   tục tìm từ `<ref` kế tiếp, không dừng cả bài.
+2. `content/corroborate.py::_plain_context`: bỏ link file/ảnh `[[File:...]]`/`[[Image:...]]`
+   (kể cả link lồng bên trong). Ref đứng liền sau ref khác (đoạn giữa chỉ có khoảng trắng/dấu
+   câu) dùng lại câu trích của ref trước.
+3. Hàm khớp tiêu đề dùng chung `same_event(a: str, b: str) -> bool` đặt trong `content/sources.py`
+   (không thêm module mới: Dockerfile và test cấu hình liệt kê module `content/`); `corroborate`
+   dùng lại. Quy tắc:
+   - token: từ casefold ≥3 ký tự, bỏ stopword; thêm nhãn tin vào stopword (`analysis`, `opinion`,
+     `live`, `explainer`, `watch`, `video`, `review`, `interview`, `comment`, `update`, `updates`,
+     `breaking`, `exclusive`, `letters`, `editorial`).
+   - tiêu đề Title Case: có ≥3 từ nội dung ngoài từ đầu và mọi từ đó viết hoa. Hai tiêu đề đều
+     Title Case thì không khớp (không phân biệt được danh từ riêng).
+   - token thực thể: token chung viết hoa ở vị trí không phải đầu trong một tiêu đề **không** Title
+     Case, hoặc là từ đầu của cả hai tiêu đề.
+   - khớp khi: ≥3 token chung, có ≥1 token thực thể, và số token chung / số token của tiêu đề
+     ngắn hơn ≥ 0,4.
+   `_rss_evidence` dùng `same_event`, giữ: khác tên miền ứng viên, tối đa 3, mỗi tên miền một mục,
+   xếp theo số token chung giảm dần.
+4. `content/sources.py::fetch_candidates`: trong mỗi nhóm feed RSS, đưa mục có tin `same_event`
+   ở feed **khác tên miền** (trong pool) lên trước, giữ thứ tự ổn định trong từng phần; nhóm
+   Wikipedia không đổi; `pool` giữ thứ tự gốc. Không thêm request.
+5. `content/scoring.py`: thêm quy tắc prompt: với ứng viên Wikipedia, snippet evidence là câu
+   trong chính bài của ứng viên, nên tình tiết lấy từ snippet đó ghi **cả** URL ứng viên và URL
+   evidence.
+6. Runbook/README: cập nhật mô tả quy tắc khớp và các giới hạn đã chấp nhận (bài > 2 MB, chỉ
+   tiếng Anh).
+
+Acceptance bổ sung:
+
+- Test ReDoS: body ref ~200 KB dạng `"[http://a" * n` (có `</ref>`) và cite template nhiều `|`
+  chạy qua `_wikitext_references` < 2 s (bản cũ mất hàng phút với cùng input).
+- Test `<ref>` không đóng ở giữa bài: ref hợp lệ phía sau vẫn được trả.
+- Test `_plain_context` bỏ `[[File:a.jpg|thumb|[[Link]] text]]`; hai ref liền nhau có cùng câu trích.
+- Test `same_event` khớp: "Microsoft says services fully restored after day-long global outage" /
+  "Microsoft outage: company scrambles to fix global issue"; "Paris climate deal signed by
+  leaders" / "Leaders sign Paris climate deal".
+- Test `same_event` không khớp: "Trump Signs Executive Order On Tariffs" / "Biden Signs Executive
+  Order On Immigration"; "Apple Reports Record Quarterly Profit" / "Microsoft Reports Record
+  Quarterly Profit"; "Leaders hail Paris climate deal" / "Analysis: Paris climate accord splits
+  allies"; "Zelensky meets Trump in Paris" / "Analysis: Trump Paris visit ends abruptly";
+  "Biden signs executive order on immigration" / "Trump Signs Executive Order On Tariffs".
+- Test `fetch_candidates`: mục RSS có tin cùng sự kiện ở feed khác được chọn trước mục không có;
+  thứ tự Wikipedia và `pool` không đổi.
+- Test prompt có quy tắc mục 5.
+- Toàn bộ test Ops, `check_repo.py`, `roadmap.py check`, `git diff --check` đạt.
