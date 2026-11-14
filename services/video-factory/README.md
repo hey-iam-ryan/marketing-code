@@ -24,11 +24,21 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
-| `worker.py` | Vòng lặp một video/lần: cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, chặn drift > 0,2 giây, copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
+| `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
 | `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 6 cảnh mẫu |
 
 ## Giao thức file
+
+Ba lượt trên cùng thư mục gói (chi tiết: `docs/video-factory-spec.md` mục 3.1):
+
+1. **Giọng:** Ops ghi `voice.request` (version 1, ghim `script_hash`). Worker TTS từng câu, lưu
+   `voice/sentence-NN.wav` + `voice.json` (thời lượng thật từng câu/cảnh), rồi ghi `voice.done` hoặc
+   `voice.failed`. Yêu cầu giọng được xử lý trước yêu cầu dựng.
+2. **Motion (Ops):** đọc `voice.json`, LLM `motion` viết `composition.html` theo thời lượng thật (preset nếu
+   lỗi/hết hạn mức/thiếu key), rồi ghi `render.request` ghim cùng digest.
+3. **Dựng:** worker dùng lại WAV đã lưu (không khớp digest/giọng → `voice_stale`); gói không có lượt giọng
+   thì TTS ngay trong lượt dựng.
 
 `render.request` (Ops ghi, version 1):
 
@@ -38,6 +48,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
   "content_id": "vn-0001",
   "composition": "composition.html",
   "script": "script.yaml",
+  "script_hash": "sha256:<hex>",
   "voice": "vieneu-default",
   "scene_durations": {"s1": 4.0},
   "motion": {"model": "<model>:free", "requests": 1, "tokens": 1200, "tokens_estimated": true},
@@ -48,15 +59,17 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 
 Worker ghi, theo thứ tự: `timing.json` (chẩn đoán), `video.mp4`, `captions.srt`,
 `report.json` (mỗi file qua tên tạm rồi `os.replace`), cuối cùng `render.done`.
-`render.failed` có `reason` (`script_gate`, `static_check`, `timing_drift`, ...),
+`render.failed`/`voice.failed` có `reason` (`script_gate`, `static_check`, `too_long`, `voice_stale`, ...),
 `failing_scenes`, `errors`; Ops dùng để sửa cảnh (tối đa 2 lần) rồi ghi request mới.
 Chỉ `render.done` là hoàn tất: file dở dang không bao giờ được tính; request mới hơn
 `render.done` cũ vẫn được dựng lại. Container bị tắt giữa chừng để lại
 `.render.inprogress`; lần chạy sau dọn tệp tạm còn sót và **dựng lại**, không dùng file cũ.
 
-Thời lượng: Ops phải truyền `scene_durations` đo từ WAV thật của đúng engine TTS vào
-`content/motion.py` (không fallback `duration_s` trong kịch bản); worker đo lại WAV,
-dựng timeline và dừng với `timing_drift` nếu lệch quá 0,2 giây. Composition được copy
+Thời lượng: Ops truyền `scene_durations` từ `voice.json` (WAV thật của đúng engine TTS) vào
+`content/motion.py` (không fallback `duration_s` trong kịch bản). `duration_s` của kịch bản chỉ
+là kế hoạch: lệch được ghi vào `report.json`, không dừng dựng. Ngưỡng 0,2 giây áp cho
+composition so với giọng đã lưu (kiểm tra tĩnh, `static_check`); giọng thật quá giới hạn của
+định dạng (`short` ≤ 60 giây) dừng với `too_long`. Composition được copy
 cùng `assets/`/`kit/` vào thư mục dựng riêng, kiểm tra và dựng trên bản copy (chống
 TOCTOU khi Ops ghi đè file).
 
@@ -322,8 +335,8 @@ Compose mount `${VIENEU_MODEL_HOST_DIR}` vào `${VIENEU_MODEL_DIR}` với `:ro` 
 `create_host_path: false`: thiếu thư mục host thì compose báo lỗi thay vì tự tạo thư mục
 rỗng thuộc root. Dockerfile cũng đặt sẵn `HF_HOME`, `HF_HUB_CACHE`, `HF_HUB_OFFLINE` để
 thứ tự import không quan trọng. Hugging Face có thể vẫn cố tạo thư mục con/lock dưới cache
-ngay cả khi model đã tải đủ; mount read-only sẽ chặn việc đó, nên cần xác minh trên server
-(T028) và có thể phải chuyển cache ghi được sang tmpfs.
+ngay cả khi model đã tải đủ; mount read-only sẽ chặn việc đó. Đã xác minh trên server
+(T037, 2026-11-14): lượt giọng xong, không file nào bị ghi vào thư mục model.
 
 **SDK trong image:** `vieneu==3.8.4` (đúng bản D3) cài trong venv `/opt/video-factory/venv`
 qua `requirements-vieneu.txt` + `constraints-vieneu.txt`; bước build kiểm tra đúng phiên bản,
@@ -339,9 +352,10 @@ Ví dụ đường dẫn trên server (2026-11-14; đường dẫn, không phả
 VieNeu rev `61b85e3`, tokenizer rev `ceff0d0`. Đường dẫn thật đặt trong `settings.env` của từng
 server, không commit.
 
-Chưa chạy model thật trong image (T028): còn phải đo RAM/thời gian và xác minh SDK không ghi
-vào thư mục model read-only. Nếu lần chạy thật báo lỗi phiên âm thiếu `espeak-ng`, bổ sung gói
-đó vào apt list của Dockerfile (như hướng dẫn POC ở trên).
+Model thật đã chạy trong image trên server (T037, #155, workflow Server check): RAM đỉnh
+container 1359 MiB, 7 câu trong 40 s gồm nạp model (hệ số thời gian thực ~2), không ghi vào
+thư mục model; video đầy đủ đã dựng ở T028 (#80). Nếu sau này báo lỗi phiên âm thiếu
+`espeak-ng`, bổ sung gói đó vào apt list của Dockerfile (như hướng dẫn POC ở trên).
 
 ## Kiểm tra cách ly mạng (thủ công, cần Docker)
 
@@ -373,10 +387,10 @@ hình, không đọc `settings.env`; dùng chung concurrency group với deploy 
 
 ## Giới hạn còn lại
 
-- VieNeu-TTS đã có adapter và SDK `vieneu==3.8.4` trong image, nhưng **chưa chạy model thật** trong container trên server (T028: RAM, thời gian, quyền ghi cache); xem mục “Model VieNeu trên server”.
-- Chưa đo HyperFrames/RAM/thời gian trên server (T028); `mem_limit` tạm.
-- Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
-  Workflow `.github/workflows/video-factory-image.yml` build image khi Dockerfile, requirements/
+- `mem_limit` vẫn là giá trị khởi đầu; số đo T028 (dựng RAM đỉnh 650 MB) và T037 (lượt giọng
+  1359 MiB) cho thấy 4 GB đủ, chưa chốt giới hạn nhỏ hơn.
+- Service chỉ chạy khi profile `video` được bật (server đặt `COMPOSE_PROFILES` trong `settings.env`,
+  nên deploy build và khởi động nó). Workflow `.github/workflows/video-factory-image.yml` build image khi Dockerfile, requirements/
   constraints `*-vieneu.txt`, `*.py`, `kit/**` hoặc `scripts/scene_script.py` đổi, rồi chạy smoke
   check SDK và font Be Vietnam Pro trong image, nên lỗi wheel native/thiếu lib/checksum font lộ
   ngay ở PR thay vì lúc build tay/deploy.
