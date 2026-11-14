@@ -4,16 +4,21 @@ Planner là phần chuẩn bị cho T020 (thiết kế Phase 4): phát hiện tr
 tuần và dựng thẻ Kanban. Mọi giá trị bí mật chỉ được đọc theo tên biến trong
 ``planner.github``/CLI; ``PlannerSettings`` không giữ token và không in giá trị key.
 
-Bible mặc định bám theo ``templates/channel-bible.vn.md`` (khung kịch bản + mục định kỳ
-thứ Sáu). Đây là bản sao nhỏ, có thể thay bằng ``BibleProfile`` khác khi nơi gọi có
-Channel Bible đã được Giám đốc duyệt.
+Channel Bible có **một nguồn duy nhất** là ``templates/channel-bible.vn.md`` trong
+``marketing-code``. ``load_bible_profile`` đọc ``Phiên bản`` ở bảng đầu file, mã khung ở
+mục 6 và mục định kỳ ở mục 7; từ khóa ghép trend không có trong Bible nên nằm trong code
+(``FRAME_KEYWORDS``) và bị ``scripts/test_bible_single_source.py`` ràng buộc với file.
+Thiếu hoặc hỏng file thì Planner fail closed: dùng ``DEFAULT_BIBLE`` và ghi đúng một
+cảnh báo chỉ nêu tên file.
 """
 from __future__ import annotations
 
+import logging
+import pathlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from content.policy import hostname
@@ -22,6 +27,7 @@ DEFAULT_TIMEZONE = "Asia/Saigon"
 DEFAULT_SLOTS = 3
 MAX_SLOTS = 5
 DEFAULT_SLOT_BUDGET_USD = 0.0
+DEFAULT_BIBLE_PATH = "templates/channel-bible.vn.md"
 
 ENV_SLOTS = "PLANNER_SLOTS"
 ENV_TIMEZONE = "PLANNER_TIMEZONE"
@@ -31,6 +37,16 @@ ENV_RSS_FEEDS = "PLANNER_RSS_FEEDS"
 ENV_ALLOWED_DOMAINS = "PLANNER_ALLOWED_DOMAINS"
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SECTION_HEADING_RE = re.compile(r"^##\s+(\d+)\.\s")
+_FIRST_SECTION_RE = re.compile(r"^##\s+1\.", re.MULTILINE)
+_VERSION_ROW_RE = re.compile(r"^\|\s*Phiên bản\s*\|\s*([^|]+?)\s*\|", re.MULTILINE)
+_FRAME_ROW_RE = re.compile(r"^\|\s*`?([a-z0-9]+(?:-[a-z0-9]+)*)`?\s*\|")
+_RECURRING_LINE_RE = re.compile(
+    r"^-\s*[\"“](?P<name>[^\"”]+)[\"”]\s*:\s*thứ\s*(?P<weekday>[2-7]|chủ\s*nhật)\b",
+    re.IGNORECASE,
+)
+_WEEKDAYS = {"2": 0, "3": 1, "4": 2, "5": 3, "6": 4, "7": 5, "chủ nhật": 6}
+_RECURRING_FRAMES = {"tội phạm ngớ ngẩn nhất tuần": "cu-lua"}
 
 DEFAULT_ALLOWED_DOMAINS = (
     "wikipedia.org",
@@ -87,7 +103,7 @@ class BibleProfile:
     version: str
     frames: tuple[BibleFrame, ...]
     recurring: Optional[RecurringSegment] = None
-    source_path: str = "marketing-hq/channel-bible/vn.md"
+    source_path: str = DEFAULT_BIBLE_PATH
 
     def __post_init__(self) -> None:
         if not isinstance(self.version, str) or not self.version.strip():
@@ -137,69 +153,69 @@ class BibleProfile:
         return best_code, best_hits
 
 
+FRAME_KEYWORDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "chuyen-la": (
+        "Chuyện lạ có thật",
+        (
+            "chuyện lạ",
+            "kỳ lạ",
+            "kì lạ",
+            "kỳ quặc",
+            "bí ẩn",
+            "lạ thường",
+            "unbelievable",
+            "strange",
+            "mystery",
+        ),
+    ),
+    "cu-lua": (
+        "Cú lừa",
+        (
+            "lừa đảo",
+            "lừa",
+            "gian lận",
+            "tội phạm",
+            "bịp",
+            "scam",
+            "fraud",
+            "crime",
+        ),
+    ),
+    "doi-doi": (
+        "Đổi đời",
+        (
+            "đổi đời",
+            "đổi vận",
+            "trúng số",
+            "thoát nghèo",
+            "cảm động",
+            "cứu sống",
+            "life-changing",
+            "lottery",
+        ),
+    ),
+    "cai-ket-bat-ngo": (
+        "Cái kết bất ngờ",
+        ("bất ngờ", "kết ngược", "twist", "hóa ra", "hoá ra"),
+    ),
+    "su-that-dang-sau": (
+        "Sự thật đằng sau",
+        (
+            "sự thật",
+            "đằng sau",
+            "tiết lộ",
+            "đối chiếu",
+            "secret",
+            "revealed",
+        ),
+    ),
+}
+
 DEFAULT_BIBLE = BibleProfile(
-    version="0.1",
-    frames=(
-        BibleFrame(
-            code="chuyen-la",
-            label="Chuyện lạ có thật",
-            keywords=(
-                "chuyện lạ",
-                "kỳ lạ",
-                "kì lạ",
-                "kỳ quặc",
-                "bí ẩn",
-                "lạ thường",
-                "unbelievable",
-                "strange",
-                "mystery",
-            ),
-        ),
-        BibleFrame(
-            code="cu-lua",
-            label="Cú lừa",
-            keywords=(
-                "lừa đảo",
-                "lừa",
-                "gian lận",
-                "tội phạm",
-                "bịp",
-                "scam",
-                "fraud",
-                "crime",
-            ),
-        ),
-        BibleFrame(
-            code="doi-doi",
-            label="Đổi đời",
-            keywords=(
-                "đổi đời",
-                "đổi vận",
-                "trúng số",
-                "thoát nghèo",
-                "cảm động",
-                "cứu sống",
-                "life-changing",
-                "lottery",
-            ),
-        ),
-        BibleFrame(
-            code="cai-ket-bat-ngo",
-            label="Cái kết bất ngờ",
-            keywords=("bất ngờ", "kết ngược", "twist", "hóa ra", "hoá ra"),
-        ),
-        BibleFrame(
-            code="su-that-dang-sau",
-            label="Sự thật đằng sau",
-            keywords=(
-                "sự thật",
-                "đằng sau",
-                "tiết lộ",
-                "đối chiếu",
-                "secret",
-                "revealed",
-            ),
-        ),
+    version="1.0",
+    frames=tuple(
+        BibleFrame(code=code, label=label, keywords=keywords)
+        for code, (label, keywords) in FRAME_KEYWORDS.items()
     ),
     recurring=RecurringSegment(
         name="Tội phạm ngớ ngẩn nhất tuần",
@@ -207,6 +223,128 @@ DEFAULT_BIBLE = BibleProfile(
         frame="cu-lua",
     ),
 )
+
+
+def split_bible_sections(text: str) -> dict[int, str]:
+    """Tách thân các mục ``## N.`` của Bible; khóa là số mục."""
+    if not isinstance(text, str):
+        raise TypeError("Bible phải là chuỗi")
+    sections: dict[int, list[str]] = {}
+    current: Optional[int] = None
+    for line in text.splitlines():
+        heading = _SECTION_HEADING_RE.match(line)
+        if heading is not None:
+            current = int(heading.group(1))
+            sections[current] = []
+            continue
+        if current is not None:
+            sections[current].append(line)
+    return {number: "\n".join(lines) for number, lines in sections.items()}
+
+
+def parse_bible_version(text: str) -> str:
+    """Đọc ``Phiên bản`` trong bảng đầu file (trước mục 1)."""
+    if not isinstance(text, str):
+        raise TypeError("Bible phải là chuỗi")
+    first_section = _FIRST_SECTION_RE.search(text)
+    preamble = text[: first_section.start()] if first_section else text
+    match = _VERSION_ROW_RE.search(preamble)
+    if match is None:
+        raise ValueError("Bible thiếu dòng 'Phiên bản' trong bảng đầu file")
+    version = match.group(1).strip().strip("`*").strip()
+    if not version:
+        raise ValueError("Bible có dòng 'Phiên bản' rỗng")
+    return version
+
+
+def parse_bible_frame_codes(text: str) -> tuple[str, ...]:
+    """Đọc mã khung ở mục 6, giữ đúng thứ tự trong bảng."""
+    body = split_bible_sections(text).get(6)
+    if body is None:
+        raise ValueError("Bible thiếu mục 6 (khung kịch bản)")
+    codes: list[str] = []
+    for line in body.splitlines():
+        row = _FRAME_ROW_RE.match(line.strip())
+        if row is None:
+            continue
+        code = row.group(1)
+        if code in codes:
+            raise ValueError(f"mã khung {code!r} bị trùng ở mục 6")
+        codes.append(code)
+    if len(codes) < 3:
+        raise ValueError("Bible phải có ít nhất 3 khung ở mục 6")
+    return tuple(codes)
+
+
+def parse_bible_recurring_segment(text: str) -> Optional[RecurringSegment]:
+    """Đọc tên và thứ trong tuần của mục định kỳ ở mục 7.
+
+    Khung gợi ý cho mục định kỳ không có trong Bible nên Planner giữ ở
+    ``_RECURRING_FRAMES``; tên lạ chưa có khung thì coi là file không parse được.
+    """
+    body = split_bible_sections(text).get(7)
+    if body is None:
+        raise ValueError("Bible thiếu mục 7 (mục định kỳ)")
+    matches = [
+        match
+        for match in (_RECURRING_LINE_RE.match(line.strip()) for line in body.splitlines())
+        if match is not None
+    ]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        raise ValueError("Planner chỉ hỗ trợ một mục định kỳ trong Bible")
+    name = " ".join(matches[0].group("name").split())
+    weekday_key = " ".join(matches[0].group("weekday").split()).casefold()
+    weekday = _WEEKDAYS.get(weekday_key)
+    if weekday is None:
+        raise ValueError(f"mục định kỳ {name!r} có thứ không hợp lệ")
+    frame = _RECURRING_FRAMES.get(name.casefold())
+    if frame is None:
+        raise ValueError(f"chưa có khung Planner cho mục định kỳ {name!r}")
+    return RecurringSegment(name=name, weekday=weekday, frame=frame)
+
+
+def load_bible_profile(
+    path: Union[str, pathlib.Path] = DEFAULT_BIBLE_PATH,
+) -> BibleProfile:
+    """Đọc Bible từ ``path``; thiếu/hỏng file hoặc thiếu từ khóa thì ném lỗi.
+
+    Đường dẫn mặc định được hiểu theo thư mục làm việc (``/app`` trong container có
+    mount ``templates/``); nếu chạy từ ``services/ops`` thì thử thêm gốc repo.
+    """
+    bible_path = _resolve_bible_path(path)
+    try:
+        text = bible_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{bible_path.name} không phải UTF-8") from exc
+    codes = parse_bible_frame_codes(text)
+    frames: list[BibleFrame] = []
+    for code in codes:
+        definition = FRAME_KEYWORDS.get(code)
+        if definition is None:
+            raise ValueError(f"khung {code!r} trong Bible chưa có từ khóa trong Planner")
+        label, keywords = definition
+        frames.append(BibleFrame(code=code, label=label, keywords=keywords))
+    return BibleProfile(
+        version=parse_bible_version(text),
+        frames=tuple(frames),
+        recurring=parse_bible_recurring_segment(text),
+        source_path=str(path),
+    )
+
+
+def _resolve_bible_path(path: Union[str, pathlib.Path]) -> pathlib.Path:
+    candidate = pathlib.Path(path)
+    if candidate.is_file():
+        return candidate
+    if str(path) == DEFAULT_BIBLE_PATH:
+        parents = pathlib.Path(__file__).resolve().parents
+        if len(parents) > 3:
+            from_repo = parents[3] / candidate
+            if from_repo.is_file():
+                return from_repo
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -254,14 +392,29 @@ class PlannerSettings:
             raise ValueError("bible phải là BibleProfile")
 
 
-def planner_settings_from_env(env: Mapping[str, str]) -> PlannerSettings:
+def planner_settings_from_env(
+    env: Mapping[str, str],
+    *,
+    bible_path: Union[str, pathlib.Path] = DEFAULT_BIBLE_PATH,
+) -> PlannerSettings:
     """Đọc cấu hình Planner; cấu hình sai ném ``ValueError`` để nơi gọi fail closed.
 
     ``PLANNER_REPO`` và token ``PLANNER_GITHUB_TOKEN`` chỉ bắt buộc khi chạy
     ``--apply``; chế độ dry-run không cần. Token không bao giờ nằm trong đối tượng này.
+    Bible đọc từ ``bible_path``; thiếu hoặc hỏng file thì dùng ``DEFAULT_BIBLE`` và ghi
+    đúng một cảnh báo chỉ nêu tên file (không nêu đường dẫn hay nội dung).
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
+
+    bible = DEFAULT_BIBLE
+    try:
+        bible = load_bible_profile(bible_path)
+    except (OSError, ValueError, UnicodeError):
+        logging.getLogger(__name__).warning(
+            "Không đọc được Channel Bible %s; dùng profile mặc định",
+            pathlib.Path(bible_path).name,
+        )
 
     slots_raw = _env_text(env, ENV_SLOTS)
     slots = DEFAULT_SLOTS
@@ -300,7 +453,7 @@ def planner_settings_from_env(env: Mapping[str, str]) -> PlannerSettings:
         slot_budget_usd=budget,
         rss_feeds=rss_feeds,
         allowed_domains=allowed_domains,
-        bible=DEFAULT_BIBLE,
+        bible=bible,
     )
 
 
