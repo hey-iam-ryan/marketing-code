@@ -829,7 +829,9 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   đích toàn nền tảng chữ như Telegram Channel (`telegram-main`) hoặc X (`x-main`) — vẫn
   gửi tin duyệt như trước, không gọi `sendVideo`: phù hợp gói thử T040 dùng cho dry-run
   Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
-  suông.
+  suông. Yêu cầu `pending` cũ không có `video_message_id` (tạo trước bản này) không được
+  tái dùng: Dispatcher gửi yêu cầu thay thế kèm video và đánh dấu yêu cầu cũ `expired`,
+  nên nút cũ trả lời "hết hiệu lực".
 - Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
   `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
   `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra

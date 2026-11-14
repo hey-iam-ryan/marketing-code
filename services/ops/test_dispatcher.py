@@ -2183,9 +2183,40 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(len(self.sent_messages()), sent + 1)
         request = self.approval_store.get_request(first)
         self.assertIsNone(request.video_message_id)
+        self.assertEqual(request.state, "pending")
         self.assertFalse(
             [call for call in self.telegram.calls if call["method"] == "sendVideo"]
         )
+
+    def test_replacement_request_expires_an_old_pending_request_without_video(self):
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertIsNotNone(current)
+        self.approval_store.create_request(
+            short_id="oldvid001",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW - 10,
+            package_hash=current,
+            targets=("telegram-main",),
+        )
+        self.approval_store.set_message_id("oldvid001", "55")
+        old = self.approval_store.get_request("oldvid001")
+        sent = len(self.sent_messages())
+
+        new_id = self.approvals.post_package(CONTENT_ID, current, NOW)
+
+        self.assertNotEqual(new_id, "oldvid001")
+        self.assertEqual(
+            self.approval_store.get_request("oldvid001").state, "expired"
+        )
+        new = self.approval_store.get_request(new_id)
+        self.assertEqual(new.state, "pending")
+        self.assertIsNotNone(new.video_message_id)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.press(old, update_id=1)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
 
     def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
         dispatcher = self.dispatcher()
