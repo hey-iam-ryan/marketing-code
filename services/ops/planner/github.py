@@ -269,24 +269,27 @@ def _issue_url(repo: str, number: int) -> str:
     return f"{GITHUB_API_URL}/repos/{repo}/issues/{number}"
 
 
-def list_issues_by_label(
+def list_issues(
     transport: Transport,
     *,
     repo: str,
     token: str,
-    label: str,
+    state: str = "open",
+    label: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[GitHubIssue, ...]:
-    """Liệt kê Issue **đang mở** có label, bỏ qua PR; dùng cho thẻ Ready của Dispatcher.
+    """Liệt kê Issue theo trạng thái, bỏ qua PR; dùng để quét thẻ và marker.
 
-    Chạm giới hạn trang thì ném lỗi hẳn thay vì trả danh sách thiếu: Dispatcher thà bỏ
-    lượt còn hơn bỏ sót thẻ.
+    ``state`` nhận ``open``/``closed``/``all``. Đọc ``all`` khi cần chống tạo trùng với
+    thẻ đã đóng. Chạm giới hạn trang thì ném lỗi hẳn thay vì trả danh sách thiếu.
     """
     if not callable(transport):
         raise TypeError("transport phải là hàm gọi được")
     target = validate_repo(repo)
     _require_token(token)
-    if not isinstance(label, str) or not label.strip():
+    if state not in ("open", "closed", "all"):
+        raise ValueError("state phải là 'open', 'closed' hoặc 'all'")
+    if label is not None and (not isinstance(label, str) or not label.strip()):
         raise ValueError("label phải là chuỗi không rỗng")
 
     issues: list[GitHubIssue] = []
@@ -294,16 +297,16 @@ def list_issues_by_label(
     while True:
         if page > MAX_ISSUE_PAGES:
             raise PlannerGitHubError(
-                "đã chạm giới hạn trang Issue; không thể đọc hết thẻ Ready an toàn"
+                "đã chạm giới hạn trang Issue; không thể đọc hết Issue an toàn"
             )
-        query = urllib.parse.urlencode(
-            {
-                "state": "open",
-                "labels": label.strip(),
-                "per_page": ISSUE_PAGE_SIZE,
-                "page": page,
-            }
-        )
+        params = {
+            "state": state,
+            "per_page": ISSUE_PAGE_SIZE,
+            "page": page,
+        }
+        if label is not None:
+            params["labels"] = label.strip()
+        query = urllib.parse.urlencode(params)
         url = f"{GITHUB_API_URL}/repos/{target}/issues?{query}"
         payload = _request_json(transport, "GET", url, token=token, timeout=timeout)
         if not isinstance(payload, list):
@@ -315,6 +318,27 @@ def list_issues_by_label(
         if len(payload) < ISSUE_PAGE_SIZE:
             return tuple(issues)
         page += 1
+
+
+def list_issues_by_label(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    label: str,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[GitHubIssue, ...]:
+    """Liệt kê Issue **đang mở** có label, bỏ qua PR; dùng cho thẻ Ready của Dispatcher."""
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("label phải là chuỗi không rỗng")
+    return list_issues(
+        transport,
+        repo=repo,
+        token=token,
+        state="open",
+        label=label,
+        timeout=timeout,
+    )
 
 
 def get_issue(
@@ -536,6 +560,7 @@ __all__ = [
     "find_existing_markers",
     "get_issue",
     "issue_payload",
+    "list_issues",
     "list_issues_by_label",
     "replace_issue_labels",
     "validate_issue_number",

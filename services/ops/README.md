@@ -170,6 +170,39 @@ python3 -m content stories --limit 10 --top 5
   và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
   Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.
 
+### Từ chuyện đã chọn tới thẻ nội dung (`content cards`)
+
+Sau khi Giám đốc đọc top và chấp nhận một số index, lệnh `cards` dựng thẻ trong repo
+`marketing-hq` đúng định dạng brief mà Dispatcher đọc, thay cho việc chép tay:
+
+```sh
+cd services/ops
+python3 -m content stories --limit 10 --top 5 --save "$HOME/marketing-runs/stories.json"
+python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
+python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4 --apply
+```
+
+- `--save` ghi JSON ngoài repo (từ chối đường dẫn trong repo). Mỗi chuyện có `index`,
+  `title`, `frame`, `claims` kèm nguồn, giữ cả `rank`/`facts` như `--json`; file này là
+  đầu vào của `cards` và có thể dùng lại cho `content.run_text`.
+- Dry-run mặc định **không gọi GitHub**: in các thẻ sẽ tạo và dùng `--start-id` (mặc định
+  `vn-0001`) để xem trước `content_id`. `--apply` cần `PLANNER_REPO` và
+  `PLANNER_GITHUB_TOKEN` trong `ops.env` ngoài repo; token chỉ đọc theo **tên** biến và
+  không xuất hiện trong output/lỗi.
+- Mỗi thẻ có đúng `tt:inbox`, `nv:copywriter-vn`, `kenh:vn` và một khối mã **YAML** ở
+  cuối thân thẻ (`content_id`, `title`, `description`, `suggested_frame`, `claims`).
+  **Không** tự đặt `tt:ready`: Hermes/Giám đốc chuyển thẻ sang Ready khi muốn Dispatcher
+  nhận. Thẻ chỉ được tạo, không tự dựng hay đăng.
+- `content_id` (`--apply`): quét `content_id` trong **mọi** Issue của repo (`state=all`,
+  bỏ PR), lấy số lớn nhất của kênh `vn` + 1, bắt đầu `vn-0001`; số của Issue đã đóng
+  cũng không tái dùng. Marker ẩn `<!-- content-card:<hash> -->` (hash của URL + tiêu đề)
+  làm chạy lại không tạo thẻ trùng.
+- Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập theo đúng luật `content.factcheck`
+  (kể cả khi file lưu bị sửa tay); chuyện vi phạm bị từ chối, không dựng thẻ.
+- Tiêu đề/mô tả/tình tiết là **dữ liệu**: phần văn xuôi được escape backtick và `<`/`>`,
+  brief nằm trong khối mã nên GitHub không phân tích link/mention bên trong. `cards` cần
+  PyYAML để ghi khối YAML; `stories --save` không cần.
+
 ### Tài nguyên
 
 ```sh

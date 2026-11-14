@@ -2,13 +2,17 @@
 
 Chạy từ ``services/ops``::
 
-    python3 -m content stories --limit 10 --top 5
+    python3 -m content stories --limit 10 --top 5 [--save <file ngoài repo>]
+    python3 -m content cards --from <file> --pick 1,3,4 [--apply]
     python3 -m content assets-check /packages/vn-0001
     python3 -m content assets-fetch --package /packages/vn-0001 --query "Tên sự kiện"
 
 ``stories`` là lệnh nghiệm thu thật của Giám đốc: lấy 10 ứng viên và in top 5 kèm
-tình tiết đã kiểm chứng. Không in key; key/model chỉ đọc theo **tên** biến môi trường
-``OPENROUTER_API_KEY`` và ``MODEL_CHEAP``.
+tình tiết đã kiểm chứng. ``cards`` dựng thẻ ``tt:inbox`` trong repo nội dung từ đúng
+file ``stories --save``; mặc định chỉ in, ``--apply`` mới tạo Issue và tự tính
+``content_id`` từ các thẻ hiện có (marker ẩn chống tạo trùng). Không lệnh nào tự đặt
+``tt:ready`` hay tự đăng. Không in key; key/model chỉ đọc theo **tên** biến môi trường
+``OPENROUTER_API_KEY``, ``MODEL_CHEAP``, ``PLANNER_GITHUB_TOKEN``.
 """
 from __future__ import annotations
 
@@ -88,6 +92,20 @@ def _build_parser() -> argparse.ArgumentParser:
                          help=f"trần request LLM của lượt chạy (mặc định đọc {ENV_MAX_REQUESTS})")
     stories.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)
     stories.add_argument("--json", action="store_true", help="in JSON cho máy đọc")
+    stories.add_argument("--save", metavar="PATH",
+                         help="ghi kết quả JSON ra PATH ngoài repo (để Giám đốc chọn)")
+
+    cards = sub.add_parser("cards", help="dựng thẻ nội dung marketing-hq từ chuyện đã chọn")
+    cards.add_argument("--from", dest="source", type=Path, required=True, metavar="PATH",
+                       help="tệp JSON của `stories --save` (hoặc `stories --json`)")
+    cards.add_argument("--pick", required=True, metavar="1,3,4",
+                       help="index chuyện Giám đốc chấp nhận, cách nhau dấu phẩy")
+    cards.add_argument("--start-id", metavar="vn-0001",
+                       help="content_id đầu cho dry-run (mặc định vn-0001);"
+                       " --apply tự tính từ GitHub")
+    cards.add_argument("--apply", action="store_true",
+                       help="tạo Issue thật trong PLANNER_REPO (mặc định chỉ in)")
+    cards.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)
 
     check = sub.add_parser("assets-check", help="kiểm tra sidecar tài nguyên thủ công của một gói")
     check.add_argument("package", type=Path, help="thư mục gói, ví dụ /packages/vn-0001")
@@ -155,7 +173,125 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
         print(json.dumps(run.as_dict(), ensure_ascii=False, indent=2), file=out)
     else:
         _print_stories(run, out)
+    if args.save:
+        from content.cards import StoryPathError, save_story_run
+
+        try:
+            saved = save_story_run(run, args.save)
+        except StoryPathError as exc:
+            print(f"❌ {exc}", file=err)
+            return 2
+        except (OSError, ValueError) as exc:
+            print(f"❌ Không ghi được file chuyện: {exc}", file=err)
+            return 1
+        print(f"💾 Đã lưu {len(run.stories)} chuyện vào {saved}", file=err)
     return 0 if run.stories else 1
+
+
+def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err) -> int:
+    from content import cards as card_builder
+
+    try:
+        stories = card_builder.load_saved_stories(args.source)
+        picks = card_builder.parse_picks(args.pick, len(stories))
+    except (ValueError, OSError) as exc:
+        print(f"❌ {exc}", file=err)
+        return 1
+
+    selected = [stories[index - 1] for index in picks]
+    if not args.apply:
+        try:
+            built = card_builder.build_content_cards(
+                selected, start_id=args.start_id or "vn-0001"
+            )
+        except (ValueError, TypeError) as exc:
+            print(f"❌ {exc}", file=err)
+            return 1
+        if not args.start_id:
+            print(
+                "ℹ️  Dry-run dùng --start-id vn-0001;"
+                " --apply tự tính content_id kế tiếp từ GitHub.",
+                file=err,
+            )
+        _print_content_cards(built, out)
+        return 0
+
+    from planner import github as planner_github
+    from planner.settings import ENV_REPO, token_from_env
+
+    repo = (environ.get(ENV_REPO) or "").strip()
+    if not repo:
+        print(f"Từ chối --apply: thiếu {ENV_REPO}.", file=err)
+        return 2
+    try:
+        repo = planner_github.validate_repo(repo)
+    except ValueError as exc:
+        print(f"Từ chối --apply: {exc}", file=err)
+        return 2
+    token = token_from_env(environ)
+    if not token:
+        print(
+            "Từ chối --apply: thiếu PLANNER_GITHUB_TOKEN"
+            " (đặt trong ops.env ngoài repo, quyền 600).",
+            file=err,
+        )
+        return 2
+
+    try:
+        issues = planner_github.list_issues(
+            transport, repo=repo, token=token, state="all", timeout=args.timeout
+        )
+    except (planner_github.PlannerGitHubError, ValueError, TypeError) as exc:
+        print(f"❌ Không đọc được thẻ hiện có: {exc}", file=err)
+        return 1
+
+    existing_markers = card_builder.find_story_markers(issues)
+    skipped: list[tuple[int, int]] = []
+    fresh = []
+    for story in selected:
+        number = existing_markers.get(card_builder.story_marker(story))
+        if number is None:
+            fresh.append(story)
+        else:
+            skipped.append((story.index, number))
+
+    try:
+        built = card_builder.build_content_cards(
+            fresh, start_id=card_builder.next_free_content_id(
+                card_builder.collect_content_ids(issues)
+            )
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"❌ {exc}", file=err)
+        return 1
+
+    failures = 0
+    for card in built:
+        try:
+            issue = planner_github.create_issue(
+                transport, repo=repo, token=token, card=card, timeout=args.timeout
+            )
+        except (planner_github.PlannerGitHubError, ValueError, TypeError) as exc:
+            failures += 1
+            print(f"❌ {card.title}: {exc}", file=err)
+            continue
+        print(f"Đã tạo Issue #{issue.number}: {issue.title}", file=out)
+    for index, number in skipped:
+        print(f"Bỏ qua chuyện {index} (đã có Issue #{number}).", file=out)
+    print(
+        f"Đã tạo: {len(built) - failures} · Bỏ qua: {len(skipped)}"
+        f" · Lỗi: {failures}",
+        file=out,
+    )
+    return 0 if failures == 0 else 1
+
+
+def _print_content_cards(cards, out) -> None:
+    print(f"=== Thẻ nội dung sẽ tạo ({len(cards)}) ===", file=out)
+    for card in cards:
+        print(f"\n--- {card.title}", file=out)
+        print(f"Labels: {', '.join(card.labels)}", file=out)
+        print(card.body, file=out)
 
 
 def _run_assets_check(args, *, out, err) -> int:
@@ -219,6 +355,10 @@ def main(
 
     if args.command == "stories":
         return _run_stories(
+            args, transport=real_transport, environ=environment, out=output, err=errors
+        )
+    if args.command == "cards":
+        return _run_cards(
             args, transport=real_transport, environ=environment, out=output, err=errors
         )
     if args.command == "assets-check":
