@@ -122,7 +122,8 @@ services:
     build:
       context: ..
       dockerfile: services/video-factory/Dockerfile
-    # Không tự khởi động lại: worker thoát có chủ đích (ví dụ thiếu model VieNeu) không được lặp vô hạn.
+    # Worker chạy vòng lặp; nếu tiến trình thoát vì lỗi không xử lý được thì không tự
+    # khởi động lại. Thiếu model VieNeu không làm worker thoát: mỗi request ghi render.failed.
     restart: "no"
     network_mode: none
     mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
