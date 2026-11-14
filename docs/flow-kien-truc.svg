@@ -219,7 +219,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <rect x="40" y="1068" width="240" height="100" rx="10" class="box live"/>
 <text x="52" y="1090" class="t" text-anchor="start">Orchestrator + worker</text>
 <text x="52" y="1110" class="l" text-anchor="start">Claude điều phối qua Orca</text>
-<text x="52" y="1126" class="l" text-anchor="start">Worker/reviewer OpenCode (DeepSeek)</text>
+<text x="52" y="1126" class="l" text-anchor="start">Worker Codex, reviewer OpenCode</text>
 <text x="52" y="1142" class="l" text-anchor="start">Kiro: reviewer thứ hai, chỉ đọc</text>
 <text x="52" y="1158" class="tag live-t" text-anchor="start">Nhánh &lt;type&gt;/&lt;mô tả&gt;</text>
 <rect x="320" y="1068" width="240" height="100" rx="10" class="box live"/>

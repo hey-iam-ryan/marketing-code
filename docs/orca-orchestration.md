@@ -8,10 +8,10 @@ hướng dẫn thao tác nhanh.
 | Vai trò | Agent | Model / chế độ |
 |---|---|---|
 | Orchestrator (master node) | Claude (`claude`) | `claude-opus-5-5` |
-| Worker | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
-| Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
+| Worker | Codex (`codex`) | Model từ `~/.codex/config.toml` |
+| Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash`, chỉ review diff |
 
-Cả ba chạy ở auto mode, bật cho Claude và OpenCode trong Settings > Agents của Orca desktop
+Cả ba chạy ở auto mode, bật cho Claude, Codex và OpenCode trong Settings > Agents của Orca desktop
 (cài đặt theo máy chủ Orca, không commit vào repo). Không tự đổi agent/model
 khi gặp lỗi quyền truy cập hoặc hết quota; báo lỗi cụ thể và chờ quyết định.
 
@@ -22,7 +22,7 @@ Tạo nhánh đúng quy ước `<type>/<short-description>` (xem `AGENTS.md`), r
 ```sh
 orca orchestration worker-start --spec "<task cụ thể, có tiêu chí hoàn thành>" \
   --worktree current \
-  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --agent codex \
   --task-title "<tên ngắn>"
 ```
 
@@ -42,7 +42,7 @@ kèm quyền merge, deploy hoặc đăng nội dung.
 
 ## Review và giao việc sang repo khác
 
-Khi worker xong, giao một worker OpenCode khác review trên cùng worktree (dùng `current`
+Khi worker xong, giao một worker OpenCode review trên cùng worktree (dùng `current`
 hoặc `path:` của worktree đó), rồi Claude đọc kết quả và review lần cuối:
 
 ```sh
@@ -61,7 +61,7 @@ orca worktree create --repo name:dmp-api --name feat-driver-search \
   --branch feat/driver-search --base-branch origin/main --json
 orca orchestration worker-start \
   --worktree path:/home/haukun/orca/workspaces/dmp-api/feat-driver-search \
-  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --agent codex \
   --task-title "driver search API" \
   --spec "<task, file phụ trách, tiêu chí hoàn thành, kiểm tra cần chạy>"
 ```
