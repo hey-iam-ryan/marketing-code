@@ -246,9 +246,10 @@ class VieNeuTTS:
         except ImportError:
             logger.error("không nạp được VieNeu: thiếu package 'vieneu'")
             raise TTSUnavailableError(
-                "chưa cài package 'vieneu' trong môi trường Video Factory; cài "
-                "vieneu==3.8.4 trong image (follow-up, xem README) và mount model "
-                f"qua {VIENEU_MODEL_DIR_ENV}"
+                "chưa cài package 'vieneu' trong môi trường Python này; image "
+                "Video Factory có vieneu==3.8.4 trong /opt/video-factory/venv — chạy "
+                "worker bằng python của venv và mount model "
+                f"qua {VIENEU_MODEL_DIR_ENV} (xem README)"
             ) from None
         kwargs: dict[str, object] = {"backend": "onnx"}
         if _accepts_kwarg(Vieneu, "threads"):

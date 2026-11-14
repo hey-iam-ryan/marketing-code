@@ -2,6 +2,8 @@
 # Loại mọi thứ còn lại, đặc biệt file môi trường và thư mục bí mật.
 *
 !services/video-factory/*.py
+!services/video-factory/requirements-vieneu.txt
+!services/video-factory/constraints-vieneu.txt
 !services/video-factory/kit
 !scripts/scene_script.py
 **/__pycache__
