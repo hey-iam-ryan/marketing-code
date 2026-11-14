@@ -24,6 +24,7 @@ Ví dụ::
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import urllib.error
 import urllib.request
@@ -34,17 +35,34 @@ from ops_queue import PermanentError, TransientError
 DEFAULT_API_BASE = "https://api.telegram.org"
 DEFAULT_TIMEOUT_SECONDS = 15.0
 MAX_TEXT_LENGTH = 4096
+MAX_MEDIA_CAPTION_LENGTH = 1024
 
 # transport(url, data, timeout) -> (http_status, body). Cho phép test không gọi mạng.
 Transport = Callable[[str, bytes, float], tuple[int, bytes]]
 
 
+def _multipart_content_type(data: bytes) -> str | None:
+    """Content-Type cho body multipart do ``_encode_multipart`` tạo; ``None`` nếu JSON."""
+    if not data.startswith(b"--"):
+        return None
+    first_line = data.split(b"\r\n", 1)[0]
+    boundary = first_line[2:]
+    if not boundary or b"\r" in boundary or b"\n" in boundary:
+        return None
+    return "multipart/form-data; boundary=" + boundary.decode("ascii", "replace")
+
+
 def _urllib_transport(url: str, data: bytes, timeout: float) -> tuple[int, bytes]:
-    """Gửi POST JSON bằng urllib; trả cả mã lỗi HTTP thay vì ném để phân loại."""
+    """Gửi POST bằng urllib; trả cả mã lỗi HTTP thay vì ném để phân loại.
+
+    Body JSON dùng ``application/json``; body multipart (bắt đầu bằng ``--``) tự khai
+    boundary của nó trong Content-Type.
+    """
+    content_type = _multipart_content_type(data) or "application/json"
     request = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": content_type},
         method="POST",
     )
     try:
@@ -67,25 +85,37 @@ def utf16_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _post_bot_api(
-    api_base: str,
-    bot_token: str,
-    method: str,
-    params: Mapping[str, object],
-    timeout: float,
-    transport: Transport,
-) -> dict:
-    """Gọi một phương thức Bot API; phân loại lỗi và không để lộ token."""
-    url = f"{api_base.rstrip('/')}/bot{bot_token}/{method}"
-    body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+def truncate_utf16(text: str, limit: int) -> str:
+    """Cắt ``text`` còn tối đa ``limit`` đơn vị UTF-16, thêm dấu ``…`` khi bị cắt.
 
-    try:
-        status, raw = transport(url, body, timeout)
-    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
-        raise TransientError(
-            _redact(f"{method}: lỗi mạng ({type(exc).__name__})", bot_token)
-        ) from exc
+    Không tách đôi cặp surrogate: ký tự ngoài BMP (emoji) tính 2 đơn vị và được giữ
+    nguyên hoặc bỏ cả ký tự.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text phải là chuỗi")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError("limit phải là số nguyên >= 0")
+    if utf16_length(text) <= limit:
+        return text
+    marker = "…"
+    budget = limit - utf16_length(marker)
+    if budget < 0:
+        return ""
+    kept: list[str] = []
+    used = 0
+    for char in text:
+        width = 2 if ord(char) > 0xFFFF else 1
+        if used + width > budget:
+            break
+        kept.append(char)
+        used += width
+    return "".join(kept) + marker
 
+
+def _response_error(
+    method: str, status: int, raw: bytes, bot_token: str
+) -> None:
+    """Phân loại mã HTTP/phản hồi Bot API thành ``TransientError``/``PermanentError``."""
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -114,7 +144,101 @@ def _post_bot_api(
         raise PermanentError(_redact(f"{method}: HTTP {status}{detail}", bot_token))
     if not isinstance(data, dict) or not data.get("ok"):
         raise PermanentError(_redact(f"{method}: phản hồi không ok{detail}", bot_token))
-    return data
+
+
+def _post_bot_api(
+    api_base: str,
+    bot_token: str,
+    method: str,
+    params: Mapping[str, object],
+    timeout: float,
+    transport: Transport,
+) -> dict:
+    """Gọi một phương thức Bot API; phân loại lỗi và không để lộ token."""
+    url = f"{api_base.rstrip('/')}/bot{bot_token}/{method}"
+    body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+
+    try:
+        status, raw = transport(url, body, timeout)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+        raise TransientError(
+            _redact(f"{method}: lỗi mạng ({type(exc).__name__})", bot_token)
+        ) from exc
+
+    _response_error(method, status, raw, bot_token)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise PermanentError(_redact(f"{method}: phản hồi không phải JSON", bot_token)) from None
+
+
+def _form_value(value: object) -> bytes:
+    if isinstance(value, bool):
+        return b"true" if value else b"false"
+    return str(value).encode("utf-8")
+
+
+def _encode_multipart(
+    fields: Mapping[str, object],
+    files: Mapping[str, tuple[str, bytes, str]],
+) -> bytes:
+    """Dựng body multipart/form-data với boundary ngẫu nhiên.
+
+    ``files`` ánh xạ tên field → ``(tên file, byte, content type)``; tên file được lấy
+    từ nơi gọi (chỉ basename) và không bao giờ chứa đường dẫn kho.
+    """
+    boundary = "----marketing-ops-" + secrets.token_hex(16)
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+        )
+        chunks.append(_form_value(value))
+        chunks.append(b"\r\n")
+    for name, (filename, payload, content_type) in files.items():
+        if not isinstance(payload, bytes):
+            raise TypeError("nội dung file tải lên phải là bytes")
+        safe_name = str(filename).replace("\\", "_").replace('"', "_")
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(
+            (
+                f'Content-Disposition: form-data; name="{name}";'
+                f' filename="{safe_name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        chunks.append(payload)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(chunks)
+
+
+def _post_bot_api_multipart(
+    api_base: str,
+    bot_token: str,
+    method: str,
+    fields: Mapping[str, object],
+    files: Mapping[str, tuple[str, bytes, str]],
+    timeout: float,
+    transport: Transport,
+) -> dict:
+    """Gọi Bot API bằng multipart/form-data (``sendVideo``); không để lộ token."""
+    url = f"{api_base.rstrip('/')}/bot{bot_token}/{method}"
+    body = _encode_multipart(fields, files)
+
+    try:
+        status, raw = transport(url, body, timeout)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+        raise TransientError(
+            _redact(f"{method}: lỗi mạng ({type(exc).__name__})", bot_token)
+        ) from exc
+
+    _response_error(method, status, raw, bot_token)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise PermanentError(_redact(f"{method}: phản hồi không phải JSON", bot_token)) from None
 
 
 class TelegramChannel:

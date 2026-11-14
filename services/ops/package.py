@@ -83,6 +83,10 @@ class UnsafePathError(PackageError):
     """Khóa trong ``files`` không phải đường dẫn tương đối an toàn trong gói."""
 
 
+class FileTooLargeError(PackageError):
+    """File trong gói vượt giới hạn kích thước mà nơi dùng cho phép."""
+
+
 def packages_root(root: str | os.PathLike[str] | None = None) -> Path:
     """Trả thư mục kho gói: tham số truyền vào, hoặc ``PACKAGES_ROOT``, mặc định ``/packages``."""
     if root is None:
@@ -441,6 +445,64 @@ def read_manifest(
             f"thư mục ({content_id!r})"
         )
     return manifest
+
+
+def _reject_symlink_path(package_dir: Path, relpath: str) -> None:
+    """Từ chối nếu file hoặc thư mục cha nào trên ``relpath`` là symlink."""
+    current = package_dir
+    for part in PurePosixPath(relpath).parts:
+        current = current / part
+        if current.is_symlink():
+            raise UnsafePathError(
+                f"đường dẫn file đi qua symlink, từ chối: {relpath}"
+            )
+
+
+def read_declared_file(
+    root: str | os.PathLike[str] | None,
+    content_id: str,
+    relpath: str,
+    *,
+    max_bytes: int | None = None,
+) -> bytes:
+    """Đọc byte của một file đã khai trong gói, qua kiểm tra đường dẫn an toàn.
+
+    Từ chối symlink (kể cả thư mục cha) và mọi đường dẫn thoát khỏi gói bằng
+    ``_safe_file``; chỉ nhận file thường. Vượt ``max_bytes`` (nếu có) thì ném
+    ``FileTooLargeError`` trước khi đọc để không nạp file quá lớn vào bộ nhớ. Thông
+    điệp lỗi chỉ chứa ``relpath`` tương đối, không chứa đường dẫn kho trên đĩa.
+    """
+    if max_bytes is not None and (
+        isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0
+    ):
+        raise ValueError("max_bytes phải là số nguyên >= 0 hoặc None")
+    package_dir = _package_dir(root, content_id)
+    path = _safe_file(package_dir, relpath)
+    _reject_symlink_path(package_dir, relpath)
+    try:
+        status = path.stat()
+    except FileNotFoundError as exc:
+        raise MissingFileError(f"thiếu file trong gói: {relpath}") from exc
+    except OSError as exc:
+        raise MissingFileError(
+            f"không đọc được file trong gói: {relpath} ({exc.strerror or 'lỗi hệ thống'})"
+        ) from exc
+    if not stat.S_ISREG(status.st_mode):
+        raise MissingFileError(f"đường dẫn phải là file thường: {relpath}")
+    if max_bytes is not None and status.st_size > max_bytes:
+        raise FileTooLargeError(
+            f"file {relpath} của gói {content_id} lớn {status.st_size} byte,"
+            f" vượt giới hạn {max_bytes} byte"
+        )
+    try:
+        with path.open("rb") as handle:
+            return handle.read()
+    except FileNotFoundError as exc:
+        raise MissingFileError(f"thiếu file trong gói: {relpath}") from exc
+    except OSError as exc:
+        raise MissingFileError(
+            f"không đọc được file trong gói: {relpath} ({exc.strerror or 'lỗi hệ thống'})"
+        ) from exc
 
 
 def write_manifest(

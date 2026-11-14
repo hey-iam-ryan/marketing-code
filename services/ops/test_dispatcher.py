@@ -373,16 +373,16 @@ class FakeTelegram:
 
     def __call__(self, url, data, timeout):
         method = url.rsplit("/", 1)[-1]
-        body = json.loads(data.decode("utf-8"))
+        body = None if data.startswith(b"--") else json.loads(data.decode("utf-8"))
         self.calls.append({"method": method, "body": body})
         if method == "getUpdates":
             offset = body.get("offset", 0)
             result = [u for u in self.updates if u["update_id"] >= offset]
             limit = body.get("limit")
-            if isinstance(limit, int) and limit > 0:
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
                 result = result[:limit]
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendVideo"):
             self._message_id += 1
             return 200, json.dumps(
                 {"ok": True, "result": {"message_id": self._message_id}}
@@ -394,12 +394,24 @@ class FakeTelegram:
 
 
 def write_package(
-    root, *, content_id=CONTENT_ID, text="xin chào", targets=None, state="packaged"
+    root,
+    *,
+    content_id=CONTENT_ID,
+    text="xin chào",
+    targets=None,
+    state="packaged",
+    video=b"fake-video-bytes",
+    include_video=True,
 ):
     directory = pathlib.Path(root) / content_id
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "caption.txt").write_text(text, encoding="utf-8")
-    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    files = {
+        "caption.txt": "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    }
+    if include_video:
+        (directory / "video.mp4").write_bytes(video)
+        files["video.mp4"] = "sha256:" + hashlib.sha256(video).hexdigest()
     package.write_manifest(
         root,
         content_id,
@@ -409,7 +421,7 @@ def write_package(
             "channel": content_id.partition("-")[0],
             "format": "short",
             "state": state,
-            "files": {"caption.txt": digest},
+            "files": files,
             "ai_disclosure": {"synthetic_voice": False, "synthetic_images": False},
             "brand_guard": {"score": 4, "passed": True},
             "targets": list(targets or ("telegram-main",)),
@@ -2489,8 +2501,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             calls.clear()
 
             self.tick(dispatcher, 240)
-            # Gửi yêu cầu duyệt: T021 tự tính hash một lần để ghim (không phải Dispatcher).
-            self.assertEqual(len(calls), 1)
+            # Gửi yêu cầu duyệt: T021 tính hash một lần để ghim rồi tính lại ngay
+            # trước khi tải video (không phải Dispatcher đọc lại gói mỗi nhịp).
+            self.assertEqual(len(calls), 2)
             calls.clear()
 
             self.tick(dispatcher, 300)

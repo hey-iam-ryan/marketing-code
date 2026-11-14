@@ -8,6 +8,7 @@ import json
 import logging
 import multiprocessing
 import pathlib
+import re
 import sqlite3
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import approvals  # noqa: E402
 import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
@@ -31,7 +33,8 @@ from approvals import (  # noqa: E402
     callback_data,
     parse_callback_data,
 )
-from ops_queue import OpsQueue, State  # noqa: E402
+from ops_queue import OpsQueue, State, TransientError  # noqa: E402
+from telegram_channel import MAX_TEXT_LENGTH, utf16_length  # noqa: E402
 
 TOKEN = "123456:fake-token-for-test"
 CHAT_ID = "-1001234567890"
@@ -43,19 +46,71 @@ SCRIPT_DIGEST = "sha256:" + "c" * 64
 NOW = 1_800_000_000.0
 
 
+def parse_multipart(data):
+    """Đọc body multipart/form-data do ``telegram_channel`` dựng; đủ cho test."""
+    delimiter, rest = data.split(b"\r\n", 1)
+    boundary = b"--" + delimiter[2:]
+    fields, files = {}, {}
+    for part in rest.split(boundary):
+        part = part.lstrip(b"\r\n")
+        if not part or part.startswith(b"--"):
+            continue
+        head, separator, payload = part.partition(b"\r\n\r\n")
+        if not separator:
+            continue
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        text = head.decode("utf-8", "replace")
+        name_match = re.search(r'name="([^"]*)"', text)
+        if not name_match:
+            continue
+        name = name_match.group(1)
+        filename_match = re.search(r'filename="([^"]*)"', text)
+        if filename_match:
+            content_type = re.search(r"Content-Type:\s*([^\r\n]+)", text)
+            files[name] = {
+                "filename": filename_match.group(1),
+                "bytes": payload,
+                "content_type": content_type.group(1).strip() if content_type else "",
+            }
+        else:
+            fields[name] = payload.decode("utf-8")
+    return fields, files
+
+
 class FakeTelegram:
-    """Transport giả: ghi lời gọi, trả update theo offset như ``getUpdates``."""
+    """Transport giả: ghi lời gọi, trả update theo offset như ``getUpdates``.
+
+    ``sendVideo`` đi qua multipart/form-data; test đọc lại đúng byte đã tải lên.
+    ``failures`` ép một phương thức trả mã lỗi để kiểm nhánh lỗi.
+    """
 
     def __init__(self, updates=None):
         self.updates = list(updates or [])
         self.calls = []
         self.answers = []
+        self.failures = {}
         self._message_id = 100
 
     def __call__(self, url, data, timeout):
         method = url.rsplit("/", 1)[-1]
-        body = json.loads(data.decode("utf-8"))
-        self.calls.append({"method": method, "url": url, "body": body, "timeout": timeout})
+        call = {
+            "method": method,
+            "url": url,
+            "timeout": timeout,
+            "raw": data,
+            "body": None,
+            "files": {},
+        }
+        if data.startswith(b"--"):
+            call["body"], call["files"] = parse_multipart(data)
+        else:
+            call["body"] = json.loads(data.decode("utf-8"))
+        self.calls.append(call)
+        body = call["body"]
+        failure = self.failures.get(method)
+        if failure is not None:
+            return failure
         if method == "getUpdates":
             offset = body.get("offset", 0)
             result = [u for u in self.updates if u["update_id"] >= offset]
@@ -63,7 +118,7 @@ class FakeTelegram:
             if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
                 result = result[:limit]
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendVideo"):
             self._message_id += 1
             return 200, json.dumps(
                 {"ok": True, "result": {"message_id": self._message_id}}
@@ -75,6 +130,9 @@ class FakeTelegram:
 
     def bodies(self, method):
         return [call["body"] for call in self.calls if call["method"] == method]
+
+    def video_calls(self):
+        return [call for call in self.calls if call["method"] == "sendVideo"]
 
 
 class FakePlatform:
@@ -113,11 +171,42 @@ def callback_update(
     }
 
 
-def write_package(root, *, content_id=CONTENT_ID, text="xin chào", targets=None):
+DEFAULT_VIDEO = b"fake-video-bytes"
+DEFAULT_CAPTIONS = {
+    "captions/youtube.txt": "Caption YouTube mẫu",
+    "captions/telegram.txt": "Caption Telegram mẫu",
+    "captions/x.txt": "Caption X mẫu",
+}
+
+
+def digest_of(data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def write_package(
+    root,
+    *,
+    content_id=CONTENT_ID,
+    text="xin chào",
+    targets=None,
+    video=DEFAULT_VIDEO,
+    captions=None,
+    include_video=True,
+):
     directory = pathlib.Path(root) / content_id
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "caption.txt").write_text(text, encoding="utf-8")
-    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    files = {"caption.txt": digest_of(text)}
+    if include_video:
+        (directory / "video.mp4").write_bytes(video)
+        files["video.mp4"] = digest_of(video)
+    for name, caption in (DEFAULT_CAPTIONS if captions is None else captions).items():
+        target = directory / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(caption, encoding="utf-8")
+        files[name] = digest_of(caption)
     package.write_manifest(
         root,
         content_id,
@@ -127,7 +216,7 @@ def write_package(root, *, content_id=CONTENT_ID, text="xin chào", targets=None
             "channel": content_id.partition("-")[0],
             "format": "short",
             "state": "packaged",
-            "files": {"caption.txt": digest},
+            "files": files,
             "ai_disclosure": {"synthetic_voice": False, "synthetic_images": False},
             "brand_guard": {"score": 4, "passed": True},
             "targets": list(targets or ("telegram-main", "telegram-channel")),
@@ -262,6 +351,142 @@ class ApprovalFlowTest(unittest.TestCase):
         for button in (approve, reject):
             self.assertLessEqual(len(button["callback_data"].encode("utf-8")), MAX_CALLBACK_BYTES)
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+
+    def test_package_video_is_sent_before_the_buttons_and_buttons_reply_to_it(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        methods = [call["method"] for call in self.fake.calls]
+        self.assertIn("sendVideo", methods)
+        self.assertLess(methods.index("sendVideo"), methods.index("sendMessage"))
+        video = self.fake.video_calls()[0]["body"]
+        self.assertEqual(video["chat_id"], CHAT_ID)
+        self.assertEqual(video["message_thread_id"], str(THREAD_ID))
+        self.assertEqual(video["supports_streaming"], "true")
+        self.assertIn(CONTENT_ID, video["caption"])
+        self.assertIn(request.package_hash[:19], video["caption"])
+        self.assertNotIn("reply_markup", video)
+        self.assertIsNotNone(request.video_message_id)
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": int(request.video_message_id)},
+        )
+
+    def test_video_upload_sends_exactly_the_declared_bytes_under_the_pinned_hash(self):
+        video_bytes = b"\x00\x01pinned-video-bytes"
+        write_package(self.root, video=video_bytes)
+        request = self.service.post_request(CONTENT_ID)
+
+        uploaded = self.fake.video_calls()[0]["files"]["video"]
+        self.assertEqual(uploaded["bytes"], video_bytes)
+        self.assertEqual(uploaded["filename"], "video.mp4")
+        self.assertEqual(uploaded["content_type"], "video/mp4")
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(
+            digest_of(uploaded["bytes"]), manifest["files"]["video.mp4"]
+        )
+        self.assertEqual(request.package_hash, manifest["package_hash"])
+
+    def test_package_changing_before_the_upload_refuses_to_post_and_stores_nothing(self):
+        write_package(self.root)
+        real_hash = package.current_hash_of(CONTENT_ID, str(self.root))
+        other_hash = "sha256:" + "0" * 64
+
+        with mock.patch.object(
+            package, "current_hash_of", side_effect=[real_hash, other_hash]
+        ), self.assertRaises(package.PackageError):
+            self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_requests_stored()
+
+    def test_oversize_video_is_refused_and_nothing_is_stored(self):
+        write_package(self.root, video=b"0123456789")
+
+        with mock.patch.object(approvals, "MAX_VIDEO_BYTES", 8), self.assertRaises(
+            package.PackageError
+        ) as caught:
+            self.service.post_request(CONTENT_ID)
+
+        message = str(caught.exception)
+        self.assertIn(CONTENT_ID, message)
+        self.assertIn("vượt", message)
+        self.assertNotIn(str(self.root), message)
+        self.assertNotIn(TOKEN, message)
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_requests_stored()
+
+    def test_package_without_a_declared_video_is_refused_and_nothing_is_stored(self):
+        write_package(self.root, include_video=False)
+
+        with self.assertRaises(package.PackageError) as caught:
+            self.service.post_request(CONTENT_ID)
+
+        message = str(caught.exception)
+        self.assertIn("video", message)
+        self.assertIn(CONTENT_ID, message)
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_requests_stored()
+
+    def test_symlinked_video_is_refused_and_nothing_is_stored(self):
+        directory = write_package(self.root)
+        outside = pathlib.Path(self.tmp.name) / "outside.mp4"
+        outside.write_bytes(DEFAULT_VIDEO)
+        (directory / "video.mp4").unlink()
+        (directory / "video.mp4").symlink_to(outside)
+
+        with self.assertRaises(package.PackageError):
+            self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(self.fake.calls, [])
+        self.assert_no_requests_stored()
+
+    def test_video_upload_failure_stores_nothing_and_raises_for_retry(self):
+        write_package(self.root)
+        self.fake.failures["sendVideo"] = (
+            503,
+            json.dumps({"ok": False, "description": "tạm lỗi"}).encode("utf-8"),
+        )
+
+        with self.assertRaises(TransientError) as caught:
+            self.service.post_request(CONTENT_ID)
+
+        self.assertNotIn(TOKEN, str(caught.exception))
+        self.assertEqual(self.fake.bodies("sendMessage"), [])
+        self.assert_no_requests_stored()
+
+    def test_button_message_lists_the_platform_captions_within_the_limit(self):
+        long_caption = "Nội dung YouTube " * 400
+        write_package(
+            self.root,
+            captions={
+                "captions/youtube.txt": long_caption,
+                "captions/telegram.txt": "Bản Telegram",
+                "captions/x.txt": "Bản X",
+            },
+        )
+        self.service.post_request(CONTENT_ID)
+
+        text = self.fake.bodies("sendMessage")[0]["text"]
+        self.assertIn("YouTube", text)
+        self.assertIn("Telegram", text)
+        self.assertIn("Bản Telegram", text)
+        self.assertIn("…", text)
+        self.assertLessEqual(utf16_length(text), MAX_TEXT_LENGTH)
+
+    def test_callback_on_the_video_message_is_refused(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.assertIsNotNone(request.video_message_id)
+
+        outcomes = self.press(request, message_id=int(request.video_message_id))
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertIsNone(outcomes[0].action)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIn("không hợp lệ", self.fake.answers[-1]["text"])
 
     def test_owner_approves_and_enqueues_each_target_with_press_time_hash(self):
         write_package(self.root)
@@ -984,6 +1209,14 @@ class ScriptApprovalTest(unittest.TestCase):
             f"approve:script:{request.short_id}",
         )
 
+    def test_script_request_does_not_upload_a_video(self):
+        request = self.post_script()
+
+        self.assertEqual(self.fake.video_calls(), [])
+        self.assertIsNone(request.video_message_id)
+        body = self.fake.bodies("sendMessage")[0]
+        self.assertNotIn("reply_parameters", body)
+
     def test_script_request_without_a_pinned_digest_is_refused(self):
         for value in (None, "", "   "):
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -1448,6 +1681,47 @@ class ApprovalStoreMigrationTest(unittest.TestCase):
         )
 
         self.assertEqual(request.targets, ("telegram-main", "telegram-channel"))
+
+    def test_old_database_gets_the_video_message_column(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(HEAD_APPROVAL_SCHEMA)
+        conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, message_id, package_hash, targets,"
+            " created_at)"
+            " VALUES ('abcdefgh', 'package', 'vn-0001', 'pending', '55', ?, ?, 1.5)",
+            ("sha256:" + "a" * 64, '["telegram-main"]'),
+        )
+        conn.commit()
+        conn.close()
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+
+        request = store.get_request("abcdefgh")
+        self.assertIsNotNone(request)
+        self.assertIsNone(request.video_message_id)
+        self.assertEqual(request.message_id, "55")
+        store.set_video_message_id("abcdefgh", "77")
+        self.assertEqual(store.get_request("abcdefgh").video_message_id, "77")
+
+        conn = sqlite3.connect(path)
+        try:
+            columns = [
+                row[1]
+                for row in conn.execute("PRAGMA table_info(approval_requests)")
+            ]
+            self.assertIn("video_message_id", columns)
+            state_sql = conn.execute(
+                "SELECT sql FROM sqlite_master"
+                " WHERE type = 'table' AND name = 'approval_requests'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn("expired", state_sql)
 
 
 class SettingsTest(unittest.TestCase):

@@ -2578,7 +2578,10 @@ class TelegramApprovalChannel:
             existing is not None
             and existing.state == "pending"
             and existing.pinned_hash == package_hash
+            and existing.video_message_id is not None
         ):
+            # Yêu cầu cũ chưa từng có video (DB trước bản này) không được tái dùng:
+            # Giám đốc phải xem được video trước khi duyệt.
             return existing.short_id
         request = self._service.post_request(
             content_id, kind=KIND_PACKAGE, now=now
