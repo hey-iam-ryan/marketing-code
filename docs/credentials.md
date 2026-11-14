@@ -55,10 +55,15 @@ IP LAN/public của server có thể đổi sau mỗi lần reboot, khiến `SSH
 `Host key verification failed` và dừng, không gửi mật khẩu). Server đã chạy Tailscale nên dùng IP
 Tailscale của nó làm `SSH_HOST`; IP này không đổi khi reboot hay đổi mạng.
 
+0. Server: đã join tailnet (`tailscale status`), và `sshd` nghe trên mọi interface hoặc có IP
+   Tailscale ở cổng `SSH_PORT`. Nếu `sshd` chỉ bind IP public, `tailscale ping` vẫn OK nhưng SSH
+   hết thời gian chờ.
 1. Tailscale admin console:
-   - Trong ACL/policy, khai báo `tag:ci` (`tagOwners`) và chỉ cho `tag:ci` vào cổng `22` của server.
+   - Trong ACL/policy, khai báo `tag:ci` (`tagOwners`) và chỉ cho `tag:ci` vào cổng `SSH_PORT`
+     của server.
    - Tạo OAuth client scope `auth_keys` (ghi), gắn tag `tag:ci`.
-   - Tắt key expiry cho máy server, nếu không đến hạn server sẽ rời tailnet.
+   - Nếu máy server không gắn tag, tắt key expiry cho nó (máy có tag mặc định không hết hạn);
+     nếu không, đến hạn server sẽ rời tailnet.
 2. GitHub Secrets: thêm `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`; đổi `SSH_HOST` thành IP Tailscale
    của server (`tailscale ip -4` trên server).
 3. `SSH_KNOWN_HOSTS`: từ một máy trong tailnet chạy `ssh-keyscan -p <port> <ip-tailscale>`, đối chiếu
@@ -66,8 +71,11 @@ Tailscale của nó làm `SSH_HOST`; IP này không đổi khi reboot hay đổi
    khi khớp.
 
 Bước "Kết nối Tailscale" của `deploy.yml` chỉ chạy khi có đủ hai secret OAuth; runner là node
-ephemeral, tự rời tailnet khi job kết thúc, và `tailscale ping` tới `SSH_HOST` trước khi SSH. Sau khi
-deploy qua Tailscale chạy ổn định có thể đóng cổng SSH ra Internet trên router.
+ephemeral, tự rời tailnet khi job kết thúc, và `tailscale ping` tới `SSH_HOST` trước khi SSH. Lỗi ở
+bước này không chặn job; bước deploy mới là nơi báo lỗi kết nối. Sau khi deploy qua Tailscale chạy
+ổn định có thể đóng cổng SSH ra Internet trên router; giữ một đường vào dự phòng (console tại chỗ
+hoặc máy khác trong tailnet) vì lúc đó deploy chỉ còn đi qua OAuth client. Khi lộ hoặc thu hồi
+OAuth client, tạo client mới và thay hai secret `TS_OAUTH_*`.
 
 ## Nạp `hermes.env` từ GitHub Secrets khi deploy (chế độ `file`)
 
