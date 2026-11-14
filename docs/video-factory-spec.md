@@ -149,7 +149,7 @@ runtime và SDK VieNeu `vieneu==3.8.4` nằm trong venv riêng của image. Phas
 trong container riêng**, không chạy trên máy người vận hành:
 
 ```sh
-# image (build từ repo root; chưa nối vào infra/docker-compose.yml ở PR này)
+# image (build từ repo root; compose service nằm sau profile "video")
 docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1.0 .
 
 # worker: một yêu cầu mỗi lần hoặc vòng lặp
@@ -159,8 +159,9 @@ python3 services/video-factory/worker.py --packages /packages --tts vieneu
 Compose service (network_mode none, mem_limit, read-only, không cổng, không socket, không key) nằm
 trong `services/video-factory/README.md` và `infra/docker-compose.yml` sau profile `video`. Adapter
 `VieNeuTTS` và SDK `vieneu==3.8.4` đã có trong image (venv `/opt/video-factory/venv`, pin ở
-`services/video-factory/requirements-vieneu.txt`); model phải tải sẵn trên server và mount chỉ đọc
-(xem README mục “Model VieNeu trên server”). Chạy model thật trong container vẫn là T028.
+`services/video-factory/requirements-vieneu.txt` + `constraints-vieneu.txt`); model phải tải sẵn
+trên server và mount chỉ đọc (xem README mục “Model VieNeu trên server”). Chạy model thật trong
+container vẫn là T028.
 
 ## 7. Cách kiểm thử
 
