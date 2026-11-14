@@ -10,9 +10,16 @@ Chạy trong thư mục ``services/ops`` (hoặc trong container Ops)::
 
     python3 -m ops_status
     python3 -m ops_status --json
+    python3 -m ops_status timeline <content_id> [--json]
 
-Mã thoát: ``0`` bình thường; ``1`` khi có job lỗi hoặc đã dừng sau số lần thử tối đa
-(dùng cho script); ``2`` khi cấu hình hoặc DB không đọc được.
+``timeline`` dựng lại thời gian từng bước của một video từ bảng append-only
+``job_events`` của Dispatcher, hai lần chờ Giám đốc duyệt (``approval_requests``) và
+thời gian đăng theo từng nền tảng (``jobs``), rồi cộng theo mã bước của
+``skills/truong-phong/nhat-ky-thoi-gian.md`` (T036).
+
+Mã thoát: ``0`` bình thường (kể cả timeline thiếu số liệu); ``1`` khi có job lỗi hoặc
+đã dừng sau số lần thử tối đa (dùng cho script); ``2`` khi cấu hình hoặc DB không đọc
+được.
 
 Tham chiếu: ``docs/dry-run-t019.md`` mục 5.5 và ``services/ops/README.md`` mục
 "Trạng thái đường đăng".
@@ -36,8 +43,26 @@ import dispatcher
 from dispatcher import _sanitize_error_detail
 from ops_queue import State, parse_queue_map
 
-USAGE = "Dùng: python3 -m ops_status [--json]"
+USAGE = (
+    "Dùng: python3 -m ops_status [--json]"
+    " | python3 -m ops_status timeline <content_id> [--json]"
+)
 STATUS_FORMAT_VERSION = 1
+TIMELINE_FORMAT_VERSION = 1
+MISSING_DATA = "chưa có số liệu"
+APPROVAL_WAIT_LABEL = "Giám đốc chờ duyệt"
+_TIMELINE_STEP_CODES = {
+    (dispatcher.NEW, dispatcher.TEXT_DONE): "kich-ban",
+    (dispatcher.RENDERING, dispatcher.RENDERED): "giong-doc+dung",
+    (dispatcher.RENDERED, dispatcher.PACKAGED): "caption",
+}
+_TIMELINE_CODES = (
+    "kich-ban",
+    "giong-doc+dung",
+    "caption",
+    "duyet-sua",
+    "dang",
+)
 QUEUES_ENV = "OPS_REPORT_QUEUES"
 DEFAULT_QUEUES = "ops=/data/ops.db"
 TIMEZONE_ENV = "REPORT_TIMEZONE"
@@ -62,6 +87,26 @@ _QUEUE_COLUMNS = frozenset(
         "last_error",
         "updated_at",
     }
+)
+_TIMELINE_JOB_COLUMNS = frozenset(
+    {
+        "content_id",
+        "card_number",
+        "state",
+        "script_request",
+        "package_request",
+        "created_at",
+        "updated_at",
+    }
+)
+_TIMELINE_EVENT_COLUMNS = frozenset(
+    {"content_id", "at", "from_state", "to_state", "note"}
+)
+_TIMELINE_APPROVAL_COLUMNS = frozenset(
+    {"short_id", "kind", "content_id", "state", "created_at", "decided_at"}
+)
+_TIMELINE_QUEUE_COLUMNS = frozenset(
+    {"content_id", "account", "state", "run_at", "updated_at", "remote_id"}
 )
 
 
@@ -371,6 +416,311 @@ def collect_status(
     }
 
 
+# ---------------------------------------------------------------------- dòng thời gian
+
+
+def _read_timeline_job(
+    conn: sqlite3.Connection | None, content_id: str
+) -> dict[str, Any]:
+    """Job hiện tại và sự kiện bước của nó; bảng sự kiện thiếu thì coi như rỗng."""
+    result: dict[str, Any] = {
+        "present": False,
+        "state": None,
+        "card_number": None,
+        "created_at": None,
+        "updated_at": None,
+        "script_request": None,
+        "package_request": None,
+        "events": [],
+    }
+    if conn is None:
+        return result
+    if not _require_columns(conn, "dispatcher_jobs", _TIMELINE_JOB_COLUMNS):
+        return result
+
+    row = conn.execute(
+        "SELECT content_id, card_number, state, script_request, package_request,"
+        " created_at, updated_at FROM dispatcher_jobs WHERE content_id = ?",
+        (content_id,),
+    ).fetchone()
+    if row is None:
+        return result
+    result.update(
+        present=True,
+        state=str(row["state"]),
+        card_number=int(row["card_number"]),
+        created_at=float(row["created_at"]),
+        updated_at=float(row["updated_at"]),
+        script_request=row["script_request"],
+        package_request=row["package_request"],
+    )
+
+    if not _require_columns(conn, "job_events", _TIMELINE_EVENT_COLUMNS):
+        return result
+    rows = conn.execute(
+        "SELECT at, from_state, to_state, note FROM job_events"
+        " WHERE content_id = ? ORDER BY id",
+        (content_id,),
+    ).fetchall()
+    result["events"] = [
+        {
+            "at": float(event["at"]),
+            "from_state": event["from_state"],
+            "to_state": str(event["to_state"]),
+            "note": _clean_error(event["note"]),
+        }
+        for event in rows
+    ]
+    return result
+
+
+def _read_timeline_approvals(
+    conn: sqlite3.Connection | None,
+    content_id: str,
+    script_request: str | None,
+    package_request: str | None,
+) -> list[dict[str, Any]]:
+    """Hai lần chờ duyệt (script, package): yêu cầu ghim trên job, không có thì mới nhất.
+
+    Thời gian chờ là ``created_at → decided_at`` của đúng yêu cầu đó. Yêu cầu còn
+    ``pending``/``expired`` không có ``decided_at`` nên thời gian là ``None``.
+    """
+    rows: list[sqlite3.Row] = []
+    if conn is not None and _require_columns(
+        conn, "approval_requests", _TIMELINE_APPROVAL_COLUMNS
+    ):
+        rows = conn.execute(
+            "SELECT short_id, kind, state, created_at, decided_at"
+            " FROM approval_requests WHERE content_id = ?"
+            " ORDER BY created_at, rowid",
+            (content_id,),
+        ).fetchall()
+
+    waits: list[dict[str, Any]] = []
+    for kind, pinned in (
+        (approvals.KIND_SCRIPT, script_request),
+        (approvals.KIND_PACKAGE, package_request),
+    ):
+        chosen = None
+        if isinstance(pinned, str) and pinned:
+            chosen = next(
+                (
+                    row
+                    for row in rows
+                    if row["short_id"] == pinned and row["kind"] == kind
+                ),
+                None,
+            )
+        if chosen is None:
+            same_kind = [row for row in rows if row["kind"] == kind]
+            chosen = same_kind[-1] if same_kind else None
+        created_at = None if chosen is None else float(chosen["created_at"])
+        decided_at = None
+        if chosen is not None and chosen["decided_at"] is not None:
+            decided_at = float(chosen["decided_at"])
+        waits.append(
+            {
+                "kind": kind,
+                "label": APPROVAL_WAIT_LABEL,
+                "short_id": None if chosen is None else str(chosen["short_id"]),
+                "state": None if chosen is None else str(chosen["state"]),
+                "created_at": created_at,
+                "decided_at": decided_at,
+                "duration_seconds": (
+                    None
+                    if created_at is None or decided_at is None
+                    else max(0.0, decided_at - created_at)
+                ),
+            }
+        )
+    return waits
+
+
+def _read_timeline_publishes(
+    conn: sqlite3.Connection | None, content_id: str, queue: str
+) -> list[dict[str, Any]]:
+    """Job đăng của nội dung trong một hàng đợi, kèm thời gian đăng khi đã ``sent``."""
+    if conn is None or not _require_columns(
+        conn, "jobs", _TIMELINE_QUEUE_COLUMNS
+    ):
+        return []
+    rows = conn.execute(
+        "SELECT account, state, run_at, updated_at, remote_id FROM jobs"
+        " WHERE content_id = ? ORDER BY account",
+        (content_id,),
+    ).fetchall()
+    publishes: list[dict[str, Any]] = []
+    for row in rows:
+        state = str(row["state"])
+        run_at = float(row["run_at"])
+        sent_at = float(row["updated_at"]) if state == "sent" else None
+        publishes.append(
+            {
+                "queue": queue,
+                "account": str(row["account"]),
+                "state": state,
+                "run_at": run_at,
+                "sent_at": sent_at,
+                "duration_seconds": (
+                    None if sent_at is None else max(0.0, sent_at - run_at)
+                ),
+                "remote_id": row["remote_id"],
+            }
+        )
+    return publishes
+
+
+def _timeline_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mỗi bước là một chuyển trạng thái, từ lúc vào trạng thái trước đến lúc chuyển.
+
+    Sự kiện đầu tiên (tạo job) mở trạng thái ``new``; bước ``new → text_done`` bắt
+    đầu từ mốc tạo job và kết thúc ở sự kiện chuyển sang ``text_done``, nên thời
+    gian viết kịch bản không bị tính thiếu một nhịp. Trạng thái cuối chưa có chuyển
+    tiếp thì không có bước; thời gian chờ sau đó (nếu có) nằm ở mục đăng và tổng.
+    """
+    steps: list[dict[str, Any]] = []
+    for index in range(1, len(events)):
+        event = events[index]
+        start_at = float(events[index - 1]["at"])
+        end_at = float(event["at"])
+        steps.append(
+            {
+                "from_state": event["from_state"],
+                "to_state": event["to_state"],
+                "start_at": start_at,
+                "end_at": end_at,
+                "duration_seconds": max(0.0, end_at - start_at),
+                "code": _TIMELINE_STEP_CODES.get(
+                    (event["from_state"], event["to_state"])
+                ),
+                "note": event["note"],
+            }
+        )
+    return steps
+
+
+def _timeline_codes(
+    steps: list[dict[str, Any]],
+    waits: list[dict[str, Any]],
+    publishes: list[dict[str, Any]],
+) -> dict[str, float | None]:
+    """Tổng theo mã bước của ``nhat-ky-thoi-gian.md``; ``None`` khi chưa có số liệu."""
+    codes: dict[str, float | None] = {code: None for code in _TIMELINE_CODES}
+    for step in steps:
+        code = step["code"]
+        if code is None or step["duration_seconds"] is None:
+            continue
+        codes[code] = (codes[code] or 0.0) + step["duration_seconds"]
+
+    waits_total = [
+        wait["duration_seconds"]
+        for wait in waits
+        if wait["duration_seconds"] is not None
+    ]
+    if waits_total:
+        codes["duyet-sua"] = sum(waits_total)
+
+    sent_total = [
+        publish["duration_seconds"]
+        for publish in publishes
+        if publish["state"] == "sent" and publish["duration_seconds"] is not None
+    ]
+    if sent_total:
+        codes["dang"] = sum(sent_total)
+    return codes
+
+
+def _timeline_total(
+    events: list[dict[str, Any]],
+    waits: list[dict[str, Any]],
+    publishes: list[dict[str, Any]],
+) -> tuple[float | None, float | None, float | None]:
+    """Tổng thời gian thực từ sự kiện đầu tiên đến mốc cuối cùng có số liệu."""
+    if not events:
+        return None, None, None
+    start = min(float(event["at"]) for event in events)
+    end = max(float(event["at"]) for event in events)
+    for wait in waits:
+        if wait["created_at"] is not None:
+            start = min(start, float(wait["created_at"]))
+        if wait["decided_at"] is not None:
+            end = max(end, float(wait["decided_at"]))
+    for publish in publishes:
+        start = min(start, float(publish["run_at"]))
+        if publish["sent_at"] is not None:
+            end = max(end, float(publish["sent_at"]))
+    return max(0.0, end - start), start, end
+
+
+def collect_timeline(
+    env: Mapping[str, str], content_id: str, now: float
+) -> dict[str, Any]:
+    """Đọc dòng thời gian một video; DB/bảng thiếu là ``chưa có số liệu``, không lỗi."""
+    now = _require_epoch("now", now)
+    if not isinstance(content_id, str) or not content_id.strip():
+        raise ValueError("content_id phải là chuỗi không rỗng")
+    content_id = content_id.strip()
+    tz_name = _env_text(env, TIMEZONE_ENV) or DEFAULT_TIMEZONE
+    _timezone(tz_name)
+    queues = configured_queues(env)
+
+    dispatcher_path = (
+        _env_text(env, DISPATCHER_DB_ENV) or dispatcher.DEFAULT_STATE_DB
+    )
+    approval_path = _env_text(env, APPROVAL_DB_ENV) or approvals.DEFAULT_STATE_DB
+
+    conn = open_readonly(dispatcher_path)
+    try:
+        job = _read_timeline_job(conn, content_id)
+    finally:
+        if conn is not None:
+            conn.close()
+
+    conn = open_readonly(approval_path)
+    try:
+        waits = _read_timeline_approvals(
+            conn,
+            content_id,
+            job["script_request"],
+            job["package_request"],
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+    publishes: list[dict[str, Any]] = []
+    for name in sorted(queues):
+        conn = open_readonly(queues[name])
+        try:
+            publishes.extend(
+                _read_timeline_publishes(conn, content_id, name)
+            )
+        finally:
+            if conn is not None:
+                conn.close()
+
+    steps = _timeline_steps(job["events"])
+    total, total_start, total_end = _timeline_total(job["events"], waits, publishes)
+    return {
+        "version": TIMELINE_FORMAT_VERSION,
+        "content_id": content_id,
+        "generated_at": now,
+        "timezone": tz_name,
+        "present": job["present"],
+        "state": job["state"],
+        "card_number": job["card_number"],
+        "created_at": job["created_at"],
+        "updated_at": job["updated_at"],
+        "steps": steps,
+        "approval_waits": waits,
+        "publishes": publishes,
+        "codes": _timeline_codes(steps, waits, publishes),
+        "total_seconds": total,
+        "total_start": total_start,
+        "total_end": total_end,
+    }
+
+
 def _format_age(seconds: float | None) -> str:
     if seconds is None:
         return "không rõ"
@@ -393,6 +743,88 @@ def _format_time(epoch: float, tz: ZoneInfo) -> str:
 
 def _counts_line(counts: Mapping[str, int]) -> str:
     return " · ".join(f"{name}: {value}" for name, value in counts.items())
+
+
+def _timeline_duration(seconds: float | None) -> str:
+    return MISSING_DATA if seconds is None else _format_age(seconds)
+
+
+def format_timeline(timeline: Mapping[str, Any]) -> str:
+    """Văn bản dễ dán vào comment "Nhật ký thời gian" của Issue T036."""
+    tz = ZoneInfo(str(timeline["timezone"]))
+    lines = [
+        f"Dòng thời gian {timeline['content_id']} —"
+        f" {_format_time(float(timeline['generated_at']), tz)}"
+        f" ({timeline['timezone']})"
+    ]
+    if timeline["present"]:
+        parts = [f"trạng thái: {timeline['state']}"]
+        if timeline["card_number"] is not None:
+            parts.append(f"thẻ #{timeline['card_number']}")
+        if timeline["created_at"] is not None:
+            parts.append(
+                "tạo job " + _format_time(float(timeline["created_at"]), tz)
+            )
+        lines.append(" · ".join(parts))
+    else:
+        lines.append(f"Dispatcher: {MISSING_DATA}")
+
+    lines.extend(["", "Bước:"])
+    if timeline["steps"]:
+        for step in timeline["steps"]:
+            line = (
+                f"- {step['from_state'] or 'tạo job'} → {step['to_state']}"
+                f" · bắt đầu {_format_time(float(step['start_at']), tz)}"
+                f" · {_timeline_duration(step['duration_seconds'])}"
+            )
+            if step["code"]:
+                line += f" · {step['code']}"
+            lines.append(line)
+    else:
+        lines.append(f"- {MISSING_DATA}")
+
+    lines.extend(["", "Chờ duyệt:"])
+    for wait in timeline["approval_waits"]:
+        if wait["short_id"] is None:
+            lines.append(f"- {wait['label']} · {wait['kind']}: {MISSING_DATA}")
+            continue
+        line = (
+            f"- {wait['label']} · {wait['kind']} ({wait['short_id']}):"
+            f" gửi {_format_time(float(wait['created_at']), tz)}"
+        )
+        if wait["decided_at"] is not None:
+            line += (
+                f" → duyệt {_format_time(float(wait['decided_at']), tz)}"
+                f" · {_timeline_duration(wait['duration_seconds'])}"
+            )
+        else:
+            line += f" · {MISSING_DATA}"
+        if wait["state"]:
+            line += f" · {wait['state']}"
+        lines.append(line)
+
+    lines.extend(["", "Đăng:"])
+    if timeline["publishes"]:
+        for publish in timeline["publishes"]:
+            line = f"- {publish['queue']} · {publish['account']}:"
+            if publish["sent_at"] is not None:
+                line += (
+                    f" đã đăng {_format_time(float(publish['sent_at']), tz)}"
+                    f" · {_timeline_duration(publish['duration_seconds'])}"
+                )
+                if publish["remote_id"]:
+                    line += f" · {publish['remote_id']}"
+            else:
+                line += f" {publish['state']} · {MISSING_DATA}"
+            lines.append(line)
+    else:
+        lines.append(f"- {MISSING_DATA}")
+
+    lines.extend(["", "Nhật ký thời gian:"])
+    for code, seconds in timeline["codes"].items():
+        lines.append(f"- {code}: {_timeline_duration(seconds)}")
+    lines.append(f"Tổng: {_timeline_duration(timeline['total_seconds'])}")
+    return "\n".join(lines)
 
 
 def format_human(status: Mapping[str, Any]) -> str:
@@ -488,6 +920,35 @@ def format_human(status: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _parse_args(
+    args: list[str], out: Any, err: Any
+) -> tuple[str, str | None, bool] | None:
+    """Trả ``(chế độ, content_id, --json)``; ``None`` khi đã in lỗi/trợ giúp."""
+    if args and args[0] == "timeline":
+        rest = args[1:]
+        if any(arg in ("-h", "--help") for arg in rest):
+            print(USAGE, file=out)
+            return "help", None, False
+        positional = [arg for arg in rest if not arg.startswith("-")]
+        flags = [arg for arg in rest if arg.startswith("-")]
+        if len(positional) != 1 or any(flag != "--json" for flag in flags):
+            print(USAGE, file=err)
+            return None
+        return "timeline", positional[0], "--json" in flags
+
+    as_json = False
+    for arg in args:
+        if arg == "--json":
+            as_json = True
+        elif arg in ("-h", "--help"):
+            print(USAGE, file=out)
+            return "help", None, False
+        else:
+            print(USAGE, file=err)
+            return None
+    return "status", None, as_json
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -496,27 +957,41 @@ def main(
     stdout: Any = None,
     stderr: Any = None,
 ) -> int:
-    """In trạng thái; trả 0 bình thường, 1 có job lỗi/đã dừng, 2 cấu hình sai."""
+    """In trạng thái hoặc dòng thời gian; trả 0 bình thường, 1 có job lỗi, 2 lỗi cấu hình.
+
+    ``timeline`` luôn trả 0 khi đọc được DB, kể cả job cũ chưa có ``job_events``:
+    phần thiếu hiện ``chưa có số liệu``.
+    """
     args = list(sys.argv[1:] if argv is None else argv)
     out = sys.stdout if stdout is None else stdout
     err = sys.stderr if stderr is None else stderr
-    as_json = False
-    for arg in args:
-        if arg == "--json":
-            as_json = True
-        elif arg in ("-h", "--help"):
-            print(USAGE, file=out)
-            return 0
-        else:
-            print(USAGE, file=err)
-            return 2
+    parsed = _parse_args(args, out, err)
+    if parsed is None:
+        return 2
+    mode, content_id, as_json = parsed
+    if mode == "help":
+        return 0
 
     environment = dict(os.environ) if env is None else env
     try:
-        status = collect_status(environment, float(clock()))
+        if mode == "timeline":
+            assert content_id is not None
+            timeline = collect_timeline(
+                environment, content_id, float(clock())
+            )
+        else:
+            status = collect_status(environment, float(clock()))
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-        print(f"Không đọc được trạng thái Ops: {exc}", file=err)
+        label = "dòng thời gian" if mode == "timeline" else "trạng thái Ops"
+        print(f"Không đọc được {label}: {exc}", file=err)
         return 2
+
+    if mode == "timeline":
+        if as_json:
+            print(json.dumps(timeline, ensure_ascii=False, indent=2), file=out)
+        else:
+            print(format_timeline(timeline), file=out)
+        return 0
 
     if as_json:
         print(json.dumps(status, ensure_ascii=False, indent=2), file=out)

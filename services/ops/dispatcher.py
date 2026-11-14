@@ -24,6 +24,10 @@ lên thẻ; lượt sau thử lại. Khởi động lại ở bất kỳ trạng
 kết quả/id của bước được ghi trước khi chuyển trạng thái, và quyết định duyệt được đọc
 theo **mã ngắn đã lưu trên job** cùng hash đã chốt — không tra "yêu cầu mới nhất theo
 content_id".
+
+Bảng ``job_events`` chỉ ghi thêm (append-only) mỗi lần tạo job hoặc chuyển trạng thái,
+trong **cùng giao dịch** với UPDATE job; lệnh chỉ đọc ``ops_status timeline`` dùng bảng
+này để dựng thời gian từng bước của video (T036).
 """
 from __future__ import annotations
 
@@ -447,6 +451,21 @@ def dispatcher_settings_from_env(
 
 
 @dataclass(frozen=True)
+class JobEvent:
+    """Một dòng append-only của ``job_events``: mốc chuyển trạng thái của job.
+
+    ``from_state`` là ``None`` khi job được tạo. Bảng chỉ ghi thêm, không sửa/xóa,
+    để lệnh ``ops_status timeline`` dựng lại thời gian từng bước của video (T036).
+    """
+
+    content_id: str
+    at: float
+    from_state: str | None
+    to_state: str
+    note: str | None = None
+
+
+@dataclass(frozen=True)
 class DispatcherJob:
     content_id: str
     card_number: int
@@ -514,7 +533,18 @@ CREATE TABLE IF NOT EXISTS dispatcher_motion_requests (
     PRIMARY KEY (content_id, script_hash, voice_digest)
 );
 
+CREATE TABLE IF NOT EXISTS job_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_id  TEXT NOT NULL,
+    at          REAL NOT NULL,
+    from_state  TEXT,
+    to_state    TEXT NOT NULL,
+    note        TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_state ON dispatcher_jobs(state);
+
+CREATE INDEX IF NOT EXISTS idx_job_events_content ON job_events(content_id, id);
 """
 
 _LAST_TICK_KEY = "last_tick"
@@ -606,13 +636,20 @@ class DispatcherStore:
         if isinstance(card_number, bool) or not isinstance(card_number, int) or card_number < 1:
             raise ValueError("card_number phải là số nguyên >= 1")
         with self._lock, self._tx() as conn:
-            conn.execute(
+            inserted = conn.execute(
                 "INSERT INTO dispatcher_jobs"
                 " (content_id, card_number, state, created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?)"
                 " ON CONFLICT DO NOTHING",
                 (content_id, card_number, NEW, float(now), float(now)),
-            )
+            ).rowcount
+            if inserted == 1:
+                conn.execute(
+                    "INSERT INTO job_events"
+                    " (content_id, at, from_state, to_state, note)"
+                    " VALUES (?, ?, NULL, ?, ?)",
+                    (content_id, float(now), NEW, "tạo job"),
+                )
             row = conn.execute(
                 "SELECT * FROM dispatcher_jobs WHERE content_id = ? OR card_number = ?",
                 (content_id, card_number),
@@ -690,7 +727,37 @@ class DispatcherStore:
                 " WHERE content_id = ? AND state = ?",
                 tuple(values),
             )
-            return cur.rowcount == 1
+            changed = cur.rowcount == 1
+            if changed and new_state is not None and new_state != expected_state:
+                # Cùng giao dịch với UPDATE job: trạng thái và sự kiện không lệch nhau.
+                conn.execute(
+                    "INSERT INTO job_events"
+                    " (content_id, at, from_state, to_state, note)"
+                    " VALUES (?, ?, ?, ?, NULL)",
+                    (content_id, float(now), expected_state, new_state),
+                )
+            return changed
+
+    def events(self, content_id: str) -> list[JobEvent]:
+        """Sự kiện của một job theo thứ tự ghi (append-only, cũ → mới)."""
+        if not isinstance(content_id, str) or not content_id:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT content_id, at, from_state, to_state, note"
+                " FROM job_events WHERE content_id = ? ORDER BY id",
+                (content_id,),
+            ).fetchall()
+        return [
+            JobEvent(
+                content_id=row["content_id"],
+                at=float(row["at"]),
+                from_state=row["from_state"],
+                to_state=row["to_state"],
+                note=row["note"],
+            )
+            for row in rows
+        ]
 
     def set_error(self, content_id: str, message: str, now: float) -> None:
         text = _truncate(message, MAX_ERROR_CHARS)

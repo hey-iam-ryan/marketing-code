@@ -3590,6 +3590,115 @@ class StoreTest(unittest.TestCase):
             )
         )
 
+    def test_creation_and_each_transition_append_exactly_one_event(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
+        # Tạo lại cùng thẻ/nội dung không ghi thêm sự kiện.
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=2.0)
+        chain = (
+            (NEW, TEXT_DONE, 3.0),
+            (TEXT_DONE, SCRIPT_REVIEW, 4.0),
+            (SCRIPT_REVIEW, RENDERING, 5.0),
+            (RENDERING, RENDERED, 6.0),
+            (RENDERED, PACKAGED, 7.0),
+            (PACKAGED, PACKAGE_REVIEW, 8.0),
+            (PACKAGE_REVIEW, QUEUED, 9.0),
+        )
+        for expected, new_state, at in chain:
+            self.assertTrue(
+                self.store.update(
+                    CONTENT_ID,
+                    expected_state=expected,
+                    new_state=new_state,
+                    now=at,
+                )
+            )
+        # Ghi kết quả không đổi trạng thái và lượt cập nhật thất bại không sinh sự kiện.
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=QUEUED,
+                new_state=QUEUED,
+                now=10.0,
+                last_error="ghi chú",
+            )
+        )
+        self.assertFalse(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                new_state=TEXT_DONE,
+                now=11.0,
+            )
+        )
+
+        events = self.store.events(CONTENT_ID)
+        self.assertEqual(
+            [(event.from_state, event.to_state) for event in events],
+            [(None, NEW)] + [(old, new) for old, new, _ in chain],
+        )
+        self.assertEqual([event.at for event in events], [1.0] + [at for _, _, at in chain])
+
+    def test_events_are_scoped_to_their_content(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
+        self.store.create(content_id=OTHER_CONTENT_ID, card_number=8, now=2.0)
+        self.store.update(
+            CONTENT_ID, expected_state=NEW, new_state=TEXT_DONE, now=3.0
+        )
+
+        self.assertEqual(
+            [(event.from_state, event.to_state) for event in self.store.events(CONTENT_ID)],
+            [(None, NEW), (NEW, TEXT_DONE)],
+        )
+        self.assertEqual(
+            [(event.from_state, event.to_state) for event in self.store.events(OTHER_CONTENT_ID)],
+            [(None, NEW)],
+        )
+
+    def test_opening_a_current_database_adds_the_events_table_without_touching_jobs(self):
+        db = str(pathlib.Path(self.tmp.name) / "old-events.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(self.OLD_SCHEMA)
+        conn.execute(
+            "INSERT INTO dispatcher_jobs (content_id, card_number, state,"
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (CONTENT_ID, 7, TEXT_DONE, NOW, NOW),
+        )
+        conn.commit()
+        conn.close()
+
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+
+        before = store.get(CONTENT_ID)
+        self.assertEqual(before.state, TEXT_DONE)
+        self.assertEqual(before.created_at, NOW)
+        self.assertEqual(before.updated_at, NOW)
+        self.assertEqual(store.events(CONTENT_ID), [])
+        conn = sqlite3.connect(db)
+        try:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(job_events)")
+            }
+        finally:
+            conn.close()
+        self.assertEqual(
+            columns, {"id", "content_id", "at", "from_state", "to_state", "note"}
+        )
+        # Hàng cũ vẫn nguyên; chuyển trạng thái sau đó mới ghi sự kiện.
+        self.assertTrue(
+            store.update(
+                CONTENT_ID,
+                expected_state=TEXT_DONE,
+                new_state=SCRIPT_REVIEW,
+                now=NOW + 5,
+            )
+        )
+        self.assertEqual(store.get(CONTENT_ID).created_at, NOW)
+        self.assertEqual(
+            [(event.from_state, event.to_state) for event in store.events(CONTENT_ID)],
+            [(TEXT_DONE, SCRIPT_REVIEW)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
