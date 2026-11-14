@@ -10,7 +10,7 @@ wait: []
 Làm 1 video 50–60 giây cho một câu chuyện thật: VieNeu-TTS theo câu, LLM vai trò `motion` (model free) viết composition HTML từ bộ đồ nghề tối thiểu, HyperFrames dựng trong container `network_mode: none` trên server, trong lúc Hermes + Ops đang chạy. Đo và ghi kết quả vào Issue.
 
 ## Tiêu chí nghiệm thu
-- [ ] Ghi CPU/RAM/kiến trúc/đĩa trống của server, RAM đỉnh, thời gian TTS và dựng, số request/token, số lần sửa
+- [x] Ghi CPU/RAM/kiến trúc/đĩa trống của server, RAM đỉnh, thời gian TTS và dựng, số request/token, số lần sửa
 - [ ] Dựng ≤ 15 phút, ≤ 2 lần sửa, ≤ 6 request LLM; Hermes vẫn trả lời Telegram khi dựng
 - [x] Xác nhận giấy phép bản VieNeu (0.5B Apache 2.0) và thư viện animation
 - [ ] Giám đốc đánh giá đạt/không đạt so với video mẫu
@@ -39,6 +39,23 @@ viện animation khác. Lưu ý: bản đang dùng là v3 Turbo, không phải b
 
 Còn lại: đặt `MODEL_MOTION` rồi đo lại số request/token/lần sửa; nhắn Hermes qua Telegram trong lúc dựng;
 Giám đốc xem video và đánh giá. Font BeVietnamPro chưa có trong image (đang rơi về DejaVu).
+
+## Kết quả đo lần 2 (2026-11-14, LLM `motion`)
+`MODEL_MOTION=nvidia/nemotron-3-ultra-550b-a55b:free` (GitHub Variable, vào `ops.env` qua deploy). Chọn sau khi
+cho 3 model free viết composition cho cùng kịch bản: Nemotron 3 Ultra đạt ngay lần đầu;
+`cohere/north-mini-code:free` hết `max_tokens`; `google/gemma-4-31b-it:free` trả 429 (hết hạn mức free).
+
+Gói `t028-0002` tái dùng giọng của `t028-0001`; composition do Ops sinh, Video Factory dựng như lần 1.
+
+| Hạng mục | Kết quả |
+|---|---|
+| LLM `motion` | 1 request, ~8.045 token (ước lượng), 0 lần sửa, 0 cảnh phải dùng preset, 22 s |
+| Dựng | 321 s cho video 53,87 s; CPU TB 115%, RAM đỉnh 650 MB |
+| Tổng (giọng 93 s + LLM 22 s + dựng 321 s) | khoảng 7,3 phút, trong giới hạn 15 phút, ≤ 2 lần sửa, ≤ 6 request |
+| Hermes khi dựng | CPU TB 16% (đỉnh 102%), RAM 599 MB |
+
+Composition của LLM chỉ dùng lại thẻ chữ của kit, nên hình gần như giống bản preset. Muốn LLM tạo khác
+biệt thì kit/prompt cần thêm thành phần chuyển động hoặc ảnh minh họa.
 
 ## Ghi chú
 Sẵn sàng từ 2026-11-12: service `video-factory` đã có trong `infra/docker-compose.yml` (profile `video`, #115),
