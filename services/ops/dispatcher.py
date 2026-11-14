@@ -1686,6 +1686,17 @@ class Dispatcher:
                     self._voice_too_long(job, status, now, events)
                     failed.add(job.content_id)
                     continue
+                if status.reason == "script_changed":
+                    actual = self._current_script_digest(job.content_id)
+                    if actual is not None and actual != job.script_hash:
+                        try:
+                            self._reset_script_request(job, actual, now, events)
+                        except Exception as exc:
+                            self._hold(
+                                job, "dựng", exc, now, step_key="render"
+                            )
+                        failed.add(job.content_id)
+                        continue
                 # Giữ bước hiện tại và xoá token để lượt sau ghi yêu cầu dựng mới.
                 self._store.update(
                     job.content_id,
@@ -2812,6 +2823,15 @@ MAX_MOTION_ATTEMPTS = 3
 _STALE_COMPOSITION_REASONS = frozenset({"static_check", "bad_script", "voice_stale"})
 
 
+class _ScriptChangedError(StepError):
+    """``script.yaml`` đổi giữa lúc ghim digest và lúc viết composition."""
+
+    def __init__(self, expected: str, actual: str) -> None:
+        super().__init__("kịch bản đã đổi trong lúc chờ giọng; bỏ kết quả cũ")
+        self.expected = expected
+        self.actual = actual
+
+
 class VideoFactoryRenderStep:
     """Bước dựng ba lượt qua file với worker Video Factory: giọng → motion → dựng.
 
@@ -3045,7 +3065,12 @@ class VideoFactoryRenderStep:
                     limit_s=_seconds_value(payload, "limit_s"),
                 )
             if voice_done_ns is not None and voice_done_ns >= voice_ns:
-                self._compose(directory, pinned)
+                try:
+                    self._compose(directory, pinned)
+                except _ScriptChangedError as exc:
+                    return RenderStatus(
+                        "failed", str(exc), reason="script_changed"
+                    )
             return RenderStatus("pending")
         except Exception as exc:
             return RenderStatus("failed", f"không đọc được kết quả dựng: {exc}")
@@ -3073,6 +3098,11 @@ class VideoFactoryRenderStep:
         durations = manifest.get("scene_durations")
         if not isinstance(durations, Mapping) or not durations:
             raise StepError("voice.json thiếu thời lượng từng cảnh")
+        current_digest = _script_digest(self._root, directory.name)
+        if current_digest is None:
+            raise StepError("không đọc được digest script.yaml hiện tại")
+        if current_digest != pinned:
+            raise _ScriptChangedError(pinned, current_digest)
         voice_digest = _file_digest(directory / protocol.VOICE_MANIFEST_NAME)
         if voice_digest is None:
             raise StepError("không đọc được digest voice.json")

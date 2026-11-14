@@ -177,6 +177,18 @@ class FakeRenderStep:
         return RenderStatus(self.state)
 
 
+class ScriptChangedRenderStep(FakeRenderStep):
+    """Kịch bản đổi trong lúc chờ giọng; bước dựng báo đường reset."""
+
+    def status(self, content_id, token):
+        self.status_calls += 1
+        return RenderStatus(
+            "failed",
+            "kịch bản đã đổi trong lúc chờ giọng",
+            reason="script_changed",
+        )
+
+
 class TooLongRenderStep(FakeRenderStep):
     """Worker báo giọng thật vượt giới hạn định dạng; không được dựng lại tự động."""
 
@@ -1238,6 +1250,20 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(again.reason, expected)
         self.assertEqual(self.render.start_calls, 1)
         self.assertEqual(again.step_attempts, 0)
+
+    def test_render_status_script_changed_resets_to_text_done_with_the_new_digest(self):
+        digest = self.write_script("version: 1\n")
+        self.seed(RENDERING)
+        self.render = ScriptChangedRenderStep()
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, digest)
+        self.assertEqual(self.render.resets, 1)
+        self.assertEqual(self.render.start_calls, 0)
 
     def test_failed_render_start_backs_off_between_attempts(self):
         self.seed(RENDERING)
@@ -3044,6 +3070,25 @@ class RenderStepTest(unittest.TestCase):
         status = self.step.status(CONTENT_ID, token)
         self.assertEqual(status.state, "failed")
         self.assertIn("render_error", status.detail)
+
+    def test_status_rejects_a_script_changed_after_the_voice_pass(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        self._mark("voice.done", int(token) + 1)
+        (self.package / "voice.json").write_text(
+            json.dumps(
+                {
+                    "script_hash": SCRIPT_DIGEST,
+                    "scene_durations": {"s1": 1.0},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.package / "script.yaml").write_text("version: 2\n", encoding="utf-8")
+
+        status = self.step.status(CONTENT_ID, token)
+
+        self.assertEqual(status.state, "failed")
+        self.assertEqual(status.reason, "script_changed")
 
     def test_status_reports_a_failed_voice_pass(self):
         token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
