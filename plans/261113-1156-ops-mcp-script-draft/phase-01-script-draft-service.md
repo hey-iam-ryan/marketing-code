@@ -42,7 +42,7 @@ nếu phải sửa thì nêu lý do trong báo cáo.
 
 - Cấu hình đọc từ một `Mapping` môi trường truyền vào (không đọc `os.environ` trực tiếp trong
   logic): `PACKAGES_ROOT`, `BRIEFS_DIR` (mặc định `/briefs`), `OPS_REPO_ROOT` (mặc định `/app`),
-  `SCRIPT_REVIEW_TELEGRAM_CHAT_ID`, `SCRIPT_REVIEW_TELEGRAM_THREAD_ID`, `TELEGRAM_BOT_TOKEN`,
+  `SCRIPT_REVIEW_TELEGRAM_CHAT_ID`, `SCRIPT_REVIEW_TELEGRAM_THREAD_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`,
   `SCRIPT_DRAFT_DAILY_LIMIT` (số nguyên 1–50, mặc định 5), `SCRIPT_DRAFT_STATE_DB`,
   `REPORT_TIMEZONE` (mặc định `Asia/Saigon`).
 - `brief_id` khớp `^[a-z0-9][a-z0-9._-]{0,63}$`, không chứa `..`; file thật sau `resolve()` phải
@@ -63,7 +63,8 @@ nếu phải sửa thì nêu lý do trong báo cáo.
   6. trả `content_id`, `status`, điểm, `passed`, số request theo vai trò, số tin đã gửi, số lượt
      còn lại trong ngày.
   Gói `needs_director` (điểm dưới ngưỡng) vẫn được gửi để Giám đốc đọc.
-- `send_script_draft(content_id)`: không gọi model, không đếm trần ngày.
+- `send_script_draft(content_id)`: không gọi model, dùng trần gửi lại riêng (mặc định 10,
+  1–50); hoàn lượt khi gửi lỗi. Gửi khi tạo không tính vào trần gửi lại.
 - Lỗi trả cho tầng MCP là thông điệp tiếng Việt ngắn, không chứa token, chat id, prompt hay đầu
   ra model. Phân biệt được: sai tham số, thiếu cấu hình, đang bận, hết lượt ngày, hết hạn mức
   model (`QuotaExhausted`), kịch bản không hợp lệ, lỗi Telegram.
@@ -74,7 +75,7 @@ nếu phải sửa thì nêu lý do trong báo cáo.
   đoán API theo trí nhớ). Streamable HTTP, đường dẫn `/mcp`, host `0.0.0.0`, cổng `OPS_MCP_PORT`
   (mặc định 8765). Nếu SDK có chế độ stateless/JSON response thì bật để server không giữ phiên.
 - Nếu SDK bật chống DNS rebinding, cho phép host `ops-mcp:8765` và `localhost:8765`.
-- 4 tool, mô tả tiếng Việt ngắn nêu rõ tác dụng phụ. Hai tool đọc gắn `readOnlyHint: true`;
+- 5 tool, mô tả tiếng Việt ngắn nêu rõ tác dụng phụ. Ba tool đọc gắn `readOnlyHint: true`;
   `create_script_draft` mô tả rõ "gọi model trả phí, không tự gọi lại khi lỗi".
 - Tool ghi chạy logic đồng bộ trong thread (không chặn event loop) để server vẫn trả lời
   `list_*` và ping khi job đang chạy.

@@ -23,23 +23,23 @@ Phụ thuộc: Phase 01 đã xong và test đạt.
 
 ### Dockerfile
 
-- Build context là gốc repo (`context: ..`, `dockerfile: services/ops/Dockerfile`).
+- Build context là `services/ops`; các file ngoài context được mount chỉ đọc qua Compose.
 - Cài phụ thuộc từ `services/ops/requirements.txt` bằng `pip install --no-cache-dir`.
 - Bố cục trong image: `/app/*.py` (các module Ops hiện có + `script_review.py`,
-  `script_drafts.py`, `mcp_server.py`), `/app/content/`, `/app/scripts/scene_script.py`,
-  `/app/scripts/brand_guard.py`, `/app/templates/channel-bible.vn.md`. Không copy file test.
+  `script_drafts.py`, `mcp_server.py`), `/app/content/`; các script và Channel Bible được mount
+  chỉ đọc tại `/app/scripts/` và `/app/templates/`. Không copy file test.
 - `CMD` mặc định giữ `python -u runner.py`; user `ops`, nhóm `content` (gid 10010) như cũ.
 
 ### Compose
 
 - Service `ops`: chỉ đổi `build`; còn lại giữ nguyên.
 - Service `ops-mcp`: cùng `build`, `command: ["python", "-u", "mcp_server.py"]`,
-  `restart: unless-stopped`, `env_file` `./secrets/ops.env` (`required: false`), không `ports`,
+  `restart: unless-stopped`, `env_file` `./secrets/ops-mcp.env` (`required: false`), không `ports`,
   `mem_limit: 512m`, `security_opt: no-new-privileges:true`, logging như `ops`.
   - `environment`: `PACKAGES_ROOT`, `BRIEFS_DIR=/briefs`, `OPS_REPO_ROOT=/app`,
     `SCRIPT_REVIEW_TELEGRAM_CHAT_ID`, `SCRIPT_REVIEW_TELEGRAM_THREAD_ID`,
-    `SCRIPT_DRAFT_DAILY_LIMIT`, `SCRIPT_DRAFT_STATE_DB`, `REPORT_TIMEZONE`, `TEXT_LLM_PROVIDER`.
-  - `volumes`: `ops-data:/data`, `content-data:${PACKAGES_ROOT:-/packages}`,
+    `SCRIPT_DRAFT_DAILY_LIMIT`, `SCRIPT_DRAFT_DAILY_SEND_LIMIT`, `SCRIPT_DRAFT_STATE_DB`, `REPORT_TIMEZONE`, `TEXT_LLM_PROVIDER`.
+  - `volumes`: `script-drafts-data:/data`, `content-data:${PACKAGES_ROOT:-/packages}`,
     `${BRIEFS_HOST_DIR:-../templates}:/briefs:ro`.
   - `healthcheck`: kết nối TCP tới `127.0.0.1:8765` bằng `python -c`.
 - Service `hermes`: thêm `depends_on: ops-mcp: condition: service_healthy` để toolset có sẵn khi
@@ -66,7 +66,7 @@ Phụ thuộc: Phase 01 đã xong và test đạt.
       url: http://ops-mcp:8765/mcp
       timeout: 900
       tools:
-        include: [list_briefs, list_script_drafts, create_script_draft, send_script_draft]
+        include: [list_briefs, list_script_drafts, get_bot_info, create_script_draft, send_script_draft]
         prompts: false
         resources: false
   ```
@@ -78,9 +78,9 @@ Phụ thuộc: Phase 01 đã xong và test đạt.
 
 ### Tài liệu và thẻ
 
-- `services/ops/README.md`: mục mới mô tả 4 tool, biến môi trường, cách thêm brief, cách chạy
+- `services/ops/README.md`: mục mới mô tả 5 tool, biến môi trường, cách thêm brief, cách chạy
   test, giới hạn (chưa có nút duyệt, trần ngày, một job).
-- `docs/credentials.md`: bảng kê thêm `OPENCODE_API_KEY` của Ops và vai trò `TELEGRAM_BOT_TOKEN`
+- `docs/credentials.md`: bảng kê thêm `OPENCODE_API_KEY` của Ops và vai trò `TELEGRAM_CHANNEL_BOT_TOKEN`
   trong `ops.env`; chỉ ghi tên key.
 - Thẻ `tasks/T041-...md`: `stream: S4`, `status: dang-lam` (đối chiếu giá trị hợp lệ trong
   `docs/issue-tracking.md`), tiêu chí nghiệm thu lấy từ `plan.md`. Chạy `roadmap.py render`.

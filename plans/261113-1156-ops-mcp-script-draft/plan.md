@@ -36,7 +36,7 @@ chỉ nhận lại tóm tắt (id gói, điểm, số request, số tin đã g�
 - Hermes không truyền chat id, token hay nội dung kịch bản. Đích gửi cố định trong cấu hình.
 - Lệnh gọi LLM trả phí do LLM khác kích hoạt, nên: một job tại một thời điểm, trần request mỗi
   vai trò (`TEXT_LLM_MAX_REQUESTS` sẵn có), trần số lần tạo mỗi ngày.
-- Key chỉ nằm trong `ops.env` ngoài repo; repo chỉ ghi tên biến. Không in token, chat id, prompt
+- Key nằm trong `ops.env` và file `ops-mcp.env` được lọc ngoài repo; repo chỉ ghi tên biến. Không in token, chat id, prompt
   hay toàn bộ đầu ra model ra log hoặc kết quả tool.
 - Hermes vẫn tắt terminal, không mount Docker socket. `ops-mcp` không mở cổng ra host.
 - Service `ops` (runner) đang chạy phải giữ nguyên hành vi.
@@ -52,6 +52,9 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 - [x] Test: CLI `content.run_text` giữ nguyên đầu ra và mã thoát.
 - [x] `docker compose config -q` đạt với cấu hình giả; `scripts/test-verify-hermes.sh` đạt.
 - [x] Các kiểm tra bắt buộc của `AGENTS.md` đạt.
+- [x] Giới hạn gửi lại theo ngày riêng; gửi lỗi được hoàn lượt, gửi kèm khi tạo không tính.
+- [x] Tách volume và file môi trường của `ops-mcp`; có test allowlist và quyền file.
+- [ ] Cập nhật `docs/credentials.md`: bộ bảo vệ riêng tư từ chối chỉnh file, cần điều phối viên xử lý.
 - [ ] Chạy thật một lần trên server (cần master chạy thật sau khi Giám đốc cho phép).
 
 ## Thiết kế
@@ -64,7 +67,7 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 | Tool ghi | `create_script_draft(brief_id)` tạo gói rồi gửi; `send_script_draft(content_id)` gửi lại gói đã có |
 | Brief | File `<BRIEFS_DIR>/<brief_id>.yaml` (hoặc `.yml`), thư mục mount chỉ đọc tại `/briefs`. Compose: `${BRIEFS_HOST_DIR:-../templates}:/briefs:ro`, nên mặc định có sẵn brief `brief.example` |
 | Đích gửi | `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` (bắt buộc), `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` (tùy chọn) trong `settings.env`; token `TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` (bot của Ops). Cập nhật 2026-11-14 sau khi rebase lên main: để trống `SCRIPT_REVIEW_*` thì dùng `APPROVAL_TELEGRAM_*`; image giữ build context `services/ops`, file ngoài context mount chỉ đọc như service `ops` |
-| Trần ngày | `SCRIPT_DRAFT_DAILY_LIMIT` (mặc định 5), đếm trong SQLite `SCRIPT_DRAFT_STATE_DB` (mặc định `/data/script-drafts.db`), ngày tính theo `REPORT_TIMEZONE` |
+| Trần ngày | `SCRIPT_DRAFT_DAILY_LIMIT` (mặc định 5) và `SCRIPT_DRAFT_DAILY_SEND_LIMIT` (mặc định 10), đếm riêng trong SQLite `SCRIPT_DRAFT_STATE_DB` (mặc định `/data/script-drafts.db`), ngày tính theo `REPORT_TIMEZONE` |
 | Hermes | `mcp_servers.ops.url: http://ops-mcp:8765/mcp`, `timeout: 900`, `tools.include` đúng 5 tool, toolset `mcp-ops` trong `platform_toolsets.telegram` |
 
 Ranh giới mã:
@@ -91,7 +94,7 @@ Hai phase chạy nối tiếp bởi một worker cook; sau đó một worker tes
 
 ## Trade-offs
 
-- **Image Ops có phụ thuộc ngoài lần đầu** và build context chuyển lên gốc repo. Giả định: cài
+- **Image Ops có phụ thuộc ngoài lần đầu** và file ngoài build context được mount chỉ đọc. Giả định: cài
   `mcp` không làm hỏng runner. Hỏng đầu tiên khi build image lỗi, lúc đó `deploy.sh` rollback.
 - **Hermes chờ tool tối đa 900 giây.** Nếu quá hạn, gói vẫn được gửi vào `#duyệt`; khóa một job
   và trần ngày chặn việc Hermes gọi lại liên tục.
@@ -100,6 +103,7 @@ Hai phase chạy nối tiếp bởi một worker cook; sau đó một worker tes
 
 ## Rủi ro và rollback
 
-- Không sửa dữ liệu hay schema hiện có; DB trần ngày là file mới.
+- Volume mới bắt đầu với DB hạn mức mới; bộ đếm tạo cũ trong `ops-data` không tự chuyển và
+  hạn mức tạo có thể bắt đầu lại trong ngày deploy. DB publish/duyệt không được mount vào MCP.
 - Rollback: `deploy.sh` trỏ lại release trước; Hermes khi đó không còn toolset `mcp-ops`.
 - Chưa kiểm chứng được trong CI: Hermes thật kết nối `ops-mcp`. Bước này thuộc lần chạy thật.

@@ -2128,11 +2128,17 @@ ngang hoặc gạch dưới; không có `..`. Brief cần các trường như `t
 Đích gửi là topic duyệt của thẻ duyệt (`APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`);
 đặt `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` và `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` trong `settings.env`
 nếu cần topic khác. Tin gửi bằng bot của Ops (`TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` ngoài
-repo), không dùng bot của Hermes. Link topic dạng
+repo), không dùng bot của Hermes. Khi deploy chế độ file, `deploy.sh` tạo `ops-mcp.env` quyền
+600 từ các biến cần thiết trong `ops.env`; container MCP chỉ nhận file riêng này và dùng volume
+`script-drafts-data` riêng cho DB hạn mức. Link topic dạng
 `t.me/c/<A>/<B>/<C>` cho chat id `-100<A>` và thread id `<B>`. Chọn `TEXT_LLM_PROVIDER`,
 cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
-(1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon);
-`SCRIPT_DRAFT_STATE_DB` lưu bộ đếm (mặc định `/data/script-drafts.db`). Mỗi lần chỉ chạy một
+(1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon).
+`SCRIPT_DRAFT_DAILY_SEND_LIMIT` (1–50, mặc định 10) giới hạn lượt gọi gửi lại thành công mỗi ngày;
+gửi kèm khi tạo không tính vào hạn mức gửi lại, lỗi gửi được hoàn lượt. Nếu một lượt lỗi sau khi
+gửi được một phần, các tin đã gửi vẫn tồn tại. `SCRIPT_DRAFT_STATE_DB` lưu các bộ đếm (mặc định
+`/data/script-drafts.db`). Mỗi lần chỉ chạy một
 job, `TEXT_LLM_MAX_REQUESTS` vẫn giới hạn request từng vai trò; không tự gọi lại khi lỗi.
+Khi chuyển sang volume riêng lần đầu, bộ đếm tạo cũ không được chuyển và có thể bắt đầu lại trong ngày.
 Gói dưới ngưỡng vẫn gửi để Giám đốc đọc. Để kiểm thử không mạng, cài phụ thuộc trong venv
 rồi chạy `python3 -m unittest discover -s services/ops -p 'test_*.py'`.
