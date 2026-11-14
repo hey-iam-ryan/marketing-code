@@ -146,8 +146,14 @@ services:
       # Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
       - content-data:/packages
       # Cache model VieNeu tải sẵn trên server; chỉ đọc vì container không có mạng
-      # và không được sửa model.
-      - ${VIENEU_MODEL_HOST_DIR:-/srv/marketing/models/vieneu}:${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}:ro
+      # và không được sửa model. create_host_path: false để thiếu thư mục host thì
+      # compose báo lỗi thay vì tạo thư mục rỗng thuộc root.
+      - type: bind
+        source: ${VIENEU_MODEL_HOST_DIR:-/srv/marketing/models/vieneu}
+        target: ${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}
+        read_only: true
+        bind:
+          create_host_path: false
     # Không ports, không docker socket, không env key (chỉ đường dẫn/giới hạn CPU ở trên).
     security_opt:
       - no-new-privileges:true
