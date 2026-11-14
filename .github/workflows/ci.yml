@@ -51,6 +51,7 @@ jobs:
           bash scripts/test-roadmap-pr.sh
           bash scripts/test-roadmap-add-to-project.sh
           bash scripts/test-verify-hermes.sh
+          bash scripts/test-ops-preflight.sh
           bash scripts/test-write-hermes-env.sh
           bash scripts/test-deploy-ssh.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
