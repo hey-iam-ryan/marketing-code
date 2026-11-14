@@ -3,7 +3,7 @@
 Nguồn hỗ trợ:
 - Wikipedia "On this day" (Wikimedia Feed API).
 - Wikipedia "Featured" (bài nổi bật + tin trong ngày).
-- Wikipedia "Random" (REST summary).
+- Wikipedia "Random" (Action API).
 - RSS/Atom của báo, danh sách feed do nơi gọi cấu hình.
 
 Mọi văn bản lấy về được **làm sạch** (bỏ HTML, gộp khoảng trắng, cắt độ dài) và chỉ được
@@ -32,7 +32,7 @@ from content.policy import is_blocked_domain
 from content.textutil import clean_text
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
-WIKIPEDIA_REST_BASE = "https://{language}.wikipedia.org/api/rest_v1"
+WIKIPEDIA_API_BASE = "https://{language}.wikipedia.org/w/api.php"
 
 TITLE_MAX = 300
 SUMMARY_MAX = 1200
@@ -251,17 +251,35 @@ def fetch_wikipedia_random(
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> list[Candidate]:
-    """Một bài Wikipedia ngẫu nhiên (REST summary)."""
-    url = f"{WIKIPEDIA_REST_BASE.format(language=language)}/page/random/summary"
+    """Một bài Wikipedia ngẫu nhiên qua Action API, không theo redirect."""
+    params = {
+        "action": "query", "format": "json", "formatversion": "2",
+        "generator": "random", "grnnamespace": "0", "grnlimit": "1",
+        "prop": "extracts|info", "exintro": "1", "explaintext": "1",
+        "exsentences": "3", "inprop": "url",
+    }
+    url = f"{WIKIPEDIA_API_BASE.format(language=language)}?{urllib.parse.urlencode(params)}"
     try:
         payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
     except HttpError as exc:
         raise SourceError(f"Wikipedia Random: {exc}") from None
     if not isinstance(payload, dict):
         raise SourceError("Wikipedia Random: phản hồi không phải object JSON")
-    candidate = _candidate(
-        payload.get("title"), payload.get("extract"), _page_url(payload, language), "Wikipedia"
-    )
+    query = payload.get("query", {})
+    if not isinstance(query, dict):
+        raise SourceError("Wikipedia Random: query không hợp lệ")
+    pages = query.get("pages", [])
+    if not isinstance(pages, list):
+        raise SourceError("Wikipedia Random: pages không hợp lệ")
+    if not pages:
+        return []
+    page = pages[0]
+    if not isinstance(page, dict):
+        raise SourceError("Wikipedia Random: trang không hợp lệ")
+    page_url = _safe_url(page.get("fullurl")) or _safe_url(page.get("canonicalurl"))
+    if urllib.parse.urlparse(page_url).scheme.casefold() != "https":
+        return []
+    candidate = _candidate(page.get("title"), page.get("extract"), page_url, "Wikipedia")
     return [candidate] if candidate is not None else []
 
 

@@ -20,7 +20,7 @@ from content.test_support import FakeTransport  # noqa: E402
 DAY = date(2026, 11, 11)
 ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
 FEATURED_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/2026/11/11"
-RANDOM_URL = "https://en.wikipedia.org/api/rest_v1/page/random/summary"
+RANDOM_URL = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=random"
 FEED_URL = "https://news.example.org/rss"
 
 ONTHISDAY = {
@@ -58,11 +58,7 @@ FEATURED = {
     ],
 }
 
-RANDOM = {
-    "title": "Bài ngẫu nhiên",
-    "extract": "Mô tả ngẫu nhiên.",
-    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Bai_ngau_nhien"}},
-}
+RANDOM = {"query": {"pages": [{"title": "Bài ngẫu nhiên", "extract": "Mô tả ngẫu nhiên.", "fullurl": "https://en.wikipedia.org/wiki/Bai_ngau_nhien"}]}}
 
 RSS = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
@@ -110,6 +106,18 @@ class WikipediaTest(unittest.TestCase):
         transport = FakeTransport().add(RANDOM_URL, 200, RANDOM)
         items = fetch_wikipedia_random(transport)
         self.assertEqual(items[0].title, "Bài ngẫu nhiên")
+        self.assertEqual(items[0].summary, "Mô tả ngẫu nhiên.")
+        self.assertEqual(items[0].url, "https://en.wikipedia.org/wiki/Bai_ngau_nhien")
+        self.assertEqual(transport.calls[0]["headers"]["User-Agent"], USER_AGENT)
+
+    def test_random_shape_and_https(self):
+        for payload in ([], {"query": {"pages": "bad"}}, {"query": {"pages": [None]}}):
+            with self.subTest(payload=payload), self.assertRaises(SourceError):
+                fetch_wikipedia_random(FakeTransport().add(RANDOM_URL, 200, payload))
+        self.assertEqual(fetch_wikipedia_random(FakeTransport().add(RANDOM_URL, 200, {})), [])
+        self.assertEqual(fetch_wikipedia_random(FakeTransport().add(RANDOM_URL, 200, {"query": {"pages": [{"title": "x", "fullurl": "http://en.wikipedia.org/wiki/X"}]}})), [])
+        result = fetch_wikipedia_random(FakeTransport().add(RANDOM_URL, 200, {"query": {"pages": [{"title": "x", "canonicalurl": "https://en.wikipedia.org/wiki/X"}]}}))
+        self.assertEqual(result[0].url, "https://en.wikipedia.org/wiki/X")
 
     def test_onthisday_bad_shape_raises_source_error(self):
         transport = FakeTransport().add(ONTHISDAY_URL, 200, {"selected": "sai"})

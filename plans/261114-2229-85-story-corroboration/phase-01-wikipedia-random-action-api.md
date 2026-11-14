@@ -1,6 +1,6 @@
 ---
 phase: 1
-status: pending
+status: completed
 ---
 
 # Phase 1 — Wikipedia Random via the Action API

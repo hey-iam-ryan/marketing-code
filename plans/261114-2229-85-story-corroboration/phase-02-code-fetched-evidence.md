@@ -1,6 +1,6 @@
 ---
 phase: 2
-status: pending
+status: completed
 ---
 
 # Phase 2 — Code-fetched evidence and an allow-list fact check
