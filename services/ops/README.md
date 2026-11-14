@@ -160,8 +160,14 @@ python3 -m content stories --limit 10 --top 5
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
   Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
-- Ứng viên RSS có tối đa 3 bài Wikipedia khác URL để đối chiếu; ứng viên Wikipedia có
-  tối đa 8 liên kết ngoài, mỗi tên miền một URL. Request Wikimedia API cách nhau tối thiểu
+- Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc và
+  tối đa 3 kết quả tìm kiếm Wikipedia. Ứng viên Wikipedia có tối đa 8 tham chiếu khác tên
+  miền, kèm tiêu đề nguồn và câu chứa tham chiếu từ wikitext. Code không tải trang đích;
+  các kết quả cần được kiểm tra nội dung khi duyệt. Tin RSS có đối chiếu được ưu tiên chọn
+  trong từng feed, và danh sách ứng viên bỏ tin trùng sự kiện với tin đã chọn (bản ở báo kia
+  chỉ làm nguồn đối chiếu); heuristic chỉ dành cho tiếng Anh, cần ≥ 3 từ chung, ≥ 40% từ nội dung
+  của tiêu đề ngắn hơn và tín hiệu tên riêng, không khớp hai tiêu đề Title Case. Phản hồi
+  bài Wikipedia vượt 2 MB không có evidence tham chiếu. Request Wikimedia API cách nhau tối thiểu
   6,5 giây (lượt `--limit 10` có thể thêm khoảng 1,5 phút); HTTP 429 được thử lại tối đa
   2 lần sau 20 và 60 giây.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
@@ -171,8 +177,8 @@ python3 -m content stories --limit 10 --top 5
   `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Quy tắc
   của `content` **chặt hơn** scene_script: nguồn phải là host web có dấu chấm (tên như
   "BBC" không được tính), và **ít nhất một host của fact phải trùng host nguồn của chính
-  ứng viên**. Chỉ URL ứng viên và URL đối chiếu code lấy từ liên kết ngoài hoặc tìm kiếm
-  Wikipedia được tính; Giám đốc vẫn kiểm tra nguồn có hỗ trợ tình tiết khi duyệt kịch bản.
+  ứng viên**. Chỉ URL ứng viên và URL đối chiếu code lấy từ tham chiếu Wikipedia, tin RSS khác
+  hoặc tìm kiếm Wikipedia được tính; Giám đốc vẫn kiểm tra nguồn có hỗ trợ tình tiết khi duyệt kịch bản.
   Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
   và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng

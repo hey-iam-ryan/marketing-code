@@ -86,9 +86,16 @@ fi
   `STORY_RSS_FEEDS`; bỏ ứng viên Wikipedia bằng `--no-wikipedia` (vẫn tra Wikipedia
   API để lấy nguồn đối chiếu cho tin RSS); chọn ngày bằng
   `--today YYYY-MM-DD`.
-- Với ứng viên Wikipedia, code lấy tối đa 8 liên kết ngoài qua Action API, mỗi tên miền
-  một URL. Với ứng viên RSS, code tìm tối đa 3 bài Wikipedia khác URL và đưa tiêu đề,
-  đoạn trích vào dữ liệu chấm; không tải nội dung trang đích.
+- Với ứng viên Wikipedia, code lấy wikitext qua Action API, chọn tối đa 8 tham chiếu
+  khác tên miền và đưa tiêu đề nguồn cùng câu chứa tham chiếu vào dữ liệu chấm. Với ứng viên
+  RSS, code đối chiếu tối đa 3 tin cùng sự kiện từ các feed khác tên miền đã đọc, rồi thêm
+  tối đa 3 kết quả tìm kiếm Wikipedia. Không tải nội dung trang đích; trùng khớp tiêu đề
+  không bảo đảm các nguồn xác nhận cùng tình tiết.
+  Trong mỗi feed, tin có đối chiếu được ưu tiên chọn trước; thứ tự pool không đổi. Danh sách
+  ứng viên bỏ tin trùng sự kiện với tin đã chọn; bản ở báo kia chỉ làm nguồn đối chiếu. Heuristic
+  tiêu đề chỉ dành cho tiếng Anh: cần ít nhất 3 từ chung, chiếm ≥ 40% số từ nội dung của
+  tiêu đề ngắn hơn, và có tín hiệu tên riêng; hai tiêu đề viết hoa kiểu Title Case không khớp.
+  Phản hồi bài Wikipedia vượt giới hạn 2 MB không có evidence tham chiếu.
   Ứng viên không có URL đối chiếu nào được báo trong cảnh báo `ứng viên không có URL đối chiếu`.
 - Các request Wikimedia API cách nhau tối thiểu 6,5 giây, nên lượt `--limit 10` có thể
   mất thêm khoảng 1,5 phút. Khi gặp HTTP 429, code thử lại tối đa 2 lần sau 20 và 60 giây.

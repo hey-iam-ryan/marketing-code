@@ -111,7 +111,7 @@ def source_stories(
     evidence = []
     for index, candidate in enumerate(candidates):
         try:
-            evidence.append(evidence_for(transport, candidate, language=language, timeout=timeout))
+            evidence.append(evidence_for(transport, candidate, language=language, timeout=timeout, pool=fetched.pool))
         except SourceError as exc:
             warnings.append(f"nguồn đối chiếu cho c{index + 1}: {exc}")
             evidence.append(())
