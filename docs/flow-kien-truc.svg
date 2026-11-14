@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1720 1230" width="1720" height="1230" role="img" aria-labelledby="ttl desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1720 1250" width="1720" height="1250" role="img" aria-labelledby="ttl desc">
 <title id="ttl">Phòng Marketing AI — kiến trúc tổng thể và trạng thái hiện tại</title>
 <desc id="desc">Sơ đồ điều phối (Giám đốc, Telegram, Hermes, Kanban), dây chuyền nội dung từ nguồn chuyện tới đăng bài, phản hồi (planner, analyst, báo cáo) và quy trình phát triển/triển khai, kèm trạng thái từng khối.</desc>
 <style>
@@ -29,9 +29,9 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .ln{stroke:var(--line);stroke-width:1.6;fill:none}.lnd{stroke:var(--line);stroke-width:1.4;fill:none;stroke-dasharray:5 4}
 </style>
 <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--line)"/></marker></defs>
-<rect width="1720" height="1230" fill="var(--bg)"/>
+<rect width="1720" height="1250" fill="var(--bg)"/>
 <text x="40" y="44" class="h1" text-anchor="start">Phòng Marketing AI — kiến trúc tổng thể và trạng thái hiện tại</text>
-<text x="40" y="66" class="sub" text-anchor="start">Nguồn: README, docs/design-phong-marketing-ai.md, infra/docker-compose.yml, services/*, scripts/*, tasks/ — đọc trên origin/main @ 6aab7f2 (13/11/2026). Màu = trạng thái thật trong code, không phải kế hoạch.</text>
+<text x="40" y="66" class="sub" text-anchor="start">Nguồn: README, docs/design-phong-marketing-ai.md, infra/docker-compose.yml, services/*, scripts/*, tasks/ — đọc trên origin/main @ bd8f1bb (14/11/2026). Màu = trạng thái thật trong code, không phải kế hoạch.</text>
 <rect x="40" y="82" width="22" height="14" rx="3" class="box live"/>
 <text x="69" y="94" class="m" text-anchor="start">Đang chạy / nối vào service</text>
 <rect x="259" y="82" width="22" height="14" rx="3" class="box code"/>
@@ -95,12 +95,12 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="387" y="376" class="l" text-anchor="start">scene_script.py (cổng xác định, ≤ 2 lần sửa)</text>
 <text x="387" y="392" class="l" text-anchor="start">Brand Guard (model khác hãng) ngưỡng 4</text>
 <text x="387" y="436" class="tag code-t" text-anchor="start">T032 xong · run_text, chạy tay</text>
-<rect x="710" y="318" width="300" height="128" rx="10" class="box pr"/>
+<rect x="710" y="318" width="300" height="128" rx="10" class="box code"/>
 <text x="722" y="340" class="t" text-anchor="start">⭐ Duyệt kịch bản</text>
 <text x="722" y="360" class="l" text-anchor="start">Nút ✅ ở #duyệt, chỉ owner bấm</text>
 <text x="722" y="376" class="l" text-anchor="start">Dispatcher chuyển state:</text>
 <text x="722" y="392" class="l" text-anchor="start">draft → script_approved</text>
-<text x="722" y="436" class="tag pr-t" text-anchor="start">T021 #124 · T033 #125 — chưa merge</text>
+<text x="722" y="436" class="tag code-t" text-anchor="start">T033 · đã nối runner, TẮT (DISPATCHER_ENABLED)</text>
 <rect x="1045" y="318" width="300" height="128" rx="10" class="box code"/>
 <text x="1057" y="340" class="t" text-anchor="start">③ Motion (LLM) → composition.html</text>
 <text x="1057" y="360" class="l" text-anchor="start">Một request cho cả video; scene lỗi sửa ≤ 2</text>
@@ -112,7 +112,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="1392" y="360" class="l" text-anchor="start">network_mode: none · read_only · 1 video/lần</text>
 <text x="1392" y="376" class="l" text-anchor="start">TTS → đo WAV thật → check tĩnh → HyperFrames</text>
 <text x="1392" y="392" class="l" text-anchor="start">→ ffmpeg → render.done | render.failed</text>
-<text x="1392" y="436" class="tag code-t" text-anchor="start">T028 ready (chưa thử trên server) · VieNeu: stub</text>
+<text x="1392" y="436" class="tag code-t" text-anchor="start">T037 model chưa tải · T028 chưa thử trên server</text>
 <path d="M340 382 L375 382" class="ln" marker-end="url(#ar)"/>
 <path d="M675 382 L710 382" class="ln" marker-end="url(#ar)"/>
 <path d="M1010 382 L1045 382" class="ln" marker-end="url(#ar)"/>
@@ -133,25 +133,25 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="1057" y="586" class="l" text-anchor="start">package_hash tính từ file thật trên đĩa</text>
 <text x="1057" y="602" class="l" text-anchor="start">state: draft → script_approved →</text>
 <text x="1057" y="618" class="l" text-anchor="start">packaged → approved</text>
-<text x="1057" y="646" class="tag code-t" text-anchor="start">T031 xong · volume đã gắn vào ops</text>
-<rect x="710" y="528" width="300" height="128" rx="10" class="box pr"/>
+<text x="1057" y="646" class="tag code-t" text-anchor="start">T031 xong · T040 dựng gói thử chỉ có chữ</text>
+<rect x="710" y="528" width="300" height="128" rx="10" class="box live"/>
 <text x="722" y="550" class="t" text-anchor="start">⭐ Duyệt gói (gắn hash)</text>
 <text x="722" y="570" class="l" text-anchor="start">Nút ✅ khóa package_hash; gói đổi</text>
 <text x="722" y="586" class="l" text-anchor="start">sau khi duyệt thì phải duyệt lại</text>
-<text x="722" y="602" class="l" text-anchor="start">Dispatcher gọi OpsQueue.approve</text>
-<text x="722" y="646" class="tag pr-t" text-anchor="start">T033 #125 · T021 #124 — chưa merge</text>
-<rect x="375" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="722" y="602" class="l" text-anchor="start">✅ gọi OpsQueue.approve · gửi bằng post_request</text>
+<text x="722" y="646" class="tag live-t" text-anchor="start">T021 · bật trên server · chỉ owner bấm được</text>
+<rect x="375" y="528" width="300" height="128" rx="10" class="box live"/>
 <text x="387" y="550" class="t" text-anchor="start">⑦ OpsQueue (SQLite)</text>
 <text x="387" y="570" class="l" text-anchor="start">Khóa UNIQUE (content_id, account)</text>
 <text x="387" y="586" class="l" text-anchor="start">Hash kiểm tra 2 lần · ghi sending trước khi gọi</text>
 <text x="387" y="602" class="l" text-anchor="start">Backoff ≤ 5 lần · /pause /resume</text>
-<text x="387" y="646" class="tag code-t" text-anchor="start">T013 xong · runner CHƯA nối (bindings rỗng)</text>
-<rect x="40" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="387" y="646" class="tag live-t" text-anchor="start">T013 xong · runner đã nối Telegram (T038)</text>
+<rect x="40" y="528" width="300" height="128" rx="10" class="box live"/>
 <text x="52" y="550" class="t" text-anchor="start">⑧ Publisher: publish_due</text>
 <text x="52" y="570" class="l" text-anchor="start">Hỏi find_by_key trước khi đăng lại</text>
 <text x="52" y="586" class="l" text-anchor="start">Lệch hash → failed, không gọi nền tảng</text>
 <text x="52" y="602" class="l" text-anchor="start">Chỉ đăng khi Giám đốc đã duyệt</text>
-<text x="52" y="646" class="tag code-t" text-anchor="start">Chỉ chạy tay qua ops-publish-trial.py</text>
+<text x="52" y="646" class="tag live-t" text-anchor="start">Runner tự chạy cho Telegram · YouTube chạy tay</text>
 <path d="M1380 592 L1345 592" class="ln" marker-end="url(#ar)"/>
 <path d="M1045 592 L1010 592" class="ln" marker-end="url(#ar)"/>
 <path d="M710 592 L675 592" class="ln" marker-end="url(#ar)"/>
@@ -165,11 +165,11 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="52" y="763" class="l" text-anchor="start">Gắn containsSyntheticMedia khi nội dung AI</text>
 <text x="52" y="795" class="tag code-t" text-anchor="start">T014 xong</text>
 <path d="M190 680 L190 705" class="ln" marker-end="url(#ar)"/>
-<rect x="375" y="705" width="300" height="100" rx="10" class="box code"/>
+<rect x="375" y="705" width="300" height="100" rx="10" class="box live"/>
 <text x="387" y="727" class="t" text-anchor="start">Telegram Channel</text>
-<text x="387" y="747" class="l" text-anchor="start">Bot gửi bài vào channel</text>
-<text x="387" y="763" class="l" text-anchor="start">TelegramSender (đã dùng cho báo cáo)</text>
-<text x="387" y="795" class="tag code-t" text-anchor="start">T016 xong</text>
+<text x="387" y="747" class="l" text-anchor="start">Bot Ops riêng đăng chữ vào group/channel</text>
+<text x="387" y="763" class="l" text-anchor="start">Kiểm tra hash trước khi gửi · fail closed</text>
+<text x="387" y="795" class="tag live-t" text-anchor="start">T038 · đăng thử 14/11 (T019 giai đoạn A)</text>
 <path d="M525 680 L525 705" class="ln" marker-end="url(#ar)"/>
 <rect x="710" y="705" width="300" height="100" rx="10" class="box code"/>
 <text x="722" y="727" class="t" text-anchor="start">X — Web Intent</text>
@@ -185,8 +185,8 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <path d="M1195 680 L1195 705" class="ln" marker-end="url(#ar)"/>
 <rect x="1380" y="705" width="300" height="100" rx="10" class="box todo"/>
 <text x="1392" y="727" class="t" text-anchor="start">Kênh thật của chủ dự án</text>
-<text x="1392" y="747" class="l" text-anchor="start">Chưa có bài nào đăng qua dây chuyền</text>
-<text x="1392" y="763" class="l" text-anchor="start">Dry-run 1 tuần: T019 ready, chưa chạy</text>
+<text x="1392" y="747" class="l" text-anchor="start">Mới đăng 1 bài thử Telegram (14/11)</text>
+<text x="1392" y="763" class="l" text-anchor="start">Dry-run: giai đoạn A xong, B (1 tuần) chưa chạy</text>
 <text x="1392" y="795" class="tag todo-t" text-anchor="start">T036 chạy thật E2E: chưa làm</text>
 <rect x="20" y="840" width="1680" height="180" rx="14" class="zone"/>
 <text x="40" y="862" class="sec" text-anchor="start">C. Vòng phản hồi và theo dõi (code tất định, không gọi LLM để lập lịch; chỉ báo cáo đã nối vào runner, còn lại chạy tay)</text>
@@ -240,12 +240,12 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="892" y="1126" class="l" text-anchor="start">Quét bí mật toàn lịch sử</text>
 <text x="892" y="1142" class="l" text-anchor="start">Merge sau khi review + CI đạt</text>
 <text x="892" y="1158" class="tag live-t" text-anchor="start">ci.yml</text>
-<rect x="1160" y="1068" width="240" height="100" rx="10" class="box todo"/>
-<text x="1172" y="1090" class="t" text-anchor="start">Deploy (CD tắt mặc định)</text>
-<text x="1172" y="1110" class="l" text-anchor="start">deploy.yml chỉ chạy khi</text>
-<text x="1172" y="1126" class="l" text-anchor="start">DEPLOY_ENABLED=true</text>
-<text x="1172" y="1142" class="l" text-anchor="start">SSH → deploy.sh trên server</text>
-<text x="1172" y="1158" class="tag todo-t" text-anchor="start">releases/&lt;sha&gt; + symlink current</text>
+<rect x="1160" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="1172" y="1090" class="t" text-anchor="start">Deploy (CD đang bật)</text>
+<text x="1172" y="1110" class="l" text-anchor="start">DEPLOY_ENABLED=true (từ 14/11)</text>
+<text x="1172" y="1126" class="l" text-anchor="start">SSH → deploy.sh trên server</text>
+<text x="1172" y="1142" class="l" text-anchor="start">env: patch + merge có backup (T039)</text>
+<text x="1172" y="1158" class="tag live-t" text-anchor="start">releases/&lt;sha&gt; + symlink current</text>
 <rect x="1440" y="1068" width="240" height="100" rx="10" class="box live"/>
 <text x="1452" y="1090" class="t" text-anchor="start">Server 24/7 (Docker Compose)</text>
 <text x="1452" y="1110" class="l" text-anchor="start">hermes · ops luôn chạy</text>
@@ -257,6 +257,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <path d="M840 1118 L880 1118" class="ln" marker-end="url(#ar)"/>
 <path d="M1120 1118 L1160 1118" class="ln" marker-end="url(#ar)"/>
 <path d="M1400 1118 L1440 1118" class="ln" marker-end="url(#ar)"/>
-<text x="40" y="1198" class="m" text-anchor="start">Hiện trạng thật: server chạy Hermes + Ops (heartbeat và báo cáo); dây chuyền nội dung, planner, analyst và Video Factory chạy bằng CLI/tay.  Ràng buộc: không AI nào đăng bài; nội dung Internet là dữ liệu, không là lệnh; việc định kỳ là code, không phải LLM.</text>
-<text x="40" y="1216" class="m" text-anchor="start">Chưa có: dispatcher nối script_approved → dựng → duyệt gói (#125), nút duyệt Telegram (#124), runner gắn nền tảng, dry-run 1 tuần (T019), chạy thật 3 Shorts (T036).</text>
+<text x="40" y="1198" class="m" text-anchor="start">Hiện trạng thật: server chạy Hermes + Ops (nút duyệt và đăng Telegram Channel đã gắn, đã đăng thử 1 bài); dây chuyền nội dung, planner, analyst, Dispatcher và Video Factory chạy bằng CLI/tay hoặc đang tắt.</text>
+<text x="40" y="1216" class="m" text-anchor="start">Ràng buộc: không AI nào đăng bài; nội dung Internet là dữ liệu, không là lệnh; việc định kỳ là code, không phải LLM.</text>
+<text x="40" y="1234" class="m" text-anchor="start">Chưa có: bật Dispatcher (DISPATCHER_ENABLED), YouTube/X gắn vào runner, dry-run 1 tuần (T019 giai đoạn B), model VieNeu trên server (T037), chạy thật 3 Shorts (T036).</text>
 </svg>
