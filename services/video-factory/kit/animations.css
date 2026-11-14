@@ -1,6 +1,9 @@
 /* Animation helper thuần CSS keyframes, không JavaScript, không CDN.
-   Mỗi scene chạy đúng cửa sổ [--start, --start + --d] của composition.
-   Phần tử con dùng biến --start của scene và cộng thêm độ trễ nhỏ. */
+   HyperFrames chạy từng cảnh trong cửa sổ [data-start, data-start + data-duration]
+   và tự đặt currentTime của animation bằng thời gian tính từ ĐẦU CẢNH. Vì vậy độ
+   trễ ở đây là tương đối so với đầu cảnh: không cộng --start vào animation-delay,
+   nếu không cảnh thứ hai trở đi sẽ trễ gấp đôi và gần như không hiện.
+   Biến --d (độ dài cảnh) vẫn dùng được cho animation chạy hết cửa sổ cảnh. */
 
 @keyframes scene-show {
   0% { opacity: 0; }
@@ -58,54 +61,50 @@
 
 .anim-scene {
   animation: scene-show var(--d, 4s) linear both;
-  animation-delay: var(--start, 0s);
 }
 
 .anim-fade-up {
   animation: fade-up 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: calc(var(--start, 0s) + 0.25s);
+  animation-delay: 0.25s;
 }
 
 .anim-fade-in {
   animation: fade-in 1.1s ease-out both;
-  animation-delay: calc(var(--start, 0s) + 0.15s);
+  animation-delay: 0.15s;
 }
 
 .anim-fly-left {
   animation: fly-left 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: calc(var(--start, 0s) + 0.2s);
+  animation-delay: 0.2s;
 }
 
 .anim-zoom {
   animation: zoom-in 1.2s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: calc(var(--start, 0s) + 0.1s);
+  animation-delay: 0.1s;
 }
 
 .anim-slow-zoom {
   animation: slow-zoom var(--d, 4s) linear both;
-  animation-delay: var(--start, 0s);
 }
 
 .anim-pop {
   animation: pop 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  animation-delay: calc(var(--start, 0s) + 0.35s);
+  animation-delay: 0.35s;
 }
 
 .anim-pulse {
   animation: pulse-ring 1.8s ease-out infinite;
-  animation-delay: calc(var(--start, 0s) + 0.4s);
+  animation-delay: 0.4s;
 }
 
 .anim-wipe {
   animation: wipe-right 1s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: var(--start, 0s);
 }
 
 .anim-drift {
   animation: drift-pan var(--d, 4s) ease-in-out both;
-  animation-delay: var(--start, 0s);
 }
 
-.delay-1 { animation-delay: calc(var(--start, 0s) + 0.55s); }
-.delay-2 { animation-delay: calc(var(--start, 0s) + 0.85s); }
-.delay-3 { animation-delay: calc(var(--start, 0s) + 1.15s); }
+.delay-1 { animation-delay: 0.55s; }
+.delay-2 { animation-delay: 0.85s; }
+.delay-3 { animation-delay: 1.15s; }

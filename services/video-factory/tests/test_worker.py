@@ -14,6 +14,7 @@ from tts import TTSUnavailableError, VieNeuTTS
 
 import protocol
 import scene_gate
+import static_check
 import worker as worker_module
 
 
@@ -341,9 +342,12 @@ class SwappingRenderer:
         self.calls.append(
             {
                 "composition": str(copied),
+                "name": copied.name,
                 "body": body,
+                "bytes": copied.read_bytes(),
                 "asset": (copied.parent / "assets" / "s2-news.jpg").is_file(),
                 "kit": (copied.parent / "kit" / "styles.css").is_file(),
+                "fonts": (copied.parent / "fonts" / "BeVietnamPro-Regular.ttf").is_file(),
             }
         )
         pathlib.Path(out).write_bytes(b"MP4")
@@ -578,6 +582,7 @@ class PassiveSafetyTest(unittest.TestCase):
         call = renderer.calls[0]
         self.assertNotEqual(call["composition"], str(directory / protocol.COMPOSITION_NAME))
         self.assertIn(".render-work-", call["composition"])
+        self.assertEqual(call["name"], "index.html")
         self.assertNotIn("TAMPERED", call["body"])
         self.assertIn(original.strip().splitlines()[-1], call["body"])
         self.assertTrue(call["asset"])
@@ -586,6 +591,47 @@ class PassiveSafetyTest(unittest.TestCase):
             (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8"),
             "TAMPERED-AFTER-CHECK",
         )
+
+    def test_render_copy_is_index_html_with_kit_fonts_and_relative_urls(self):
+        durations = support.planned_durations(support.script_doc())
+        legacy = support.composition(list(durations.items()))
+        legacy = legacy.replace("kit/styles.css", "/opt/video-factory/kit/styles.css")
+        legacy = legacy.replace("kit/animations.css", "/opt/video-factory/kit/animations.css")
+        legacy = legacy.replace(
+            "</head>",
+            '  <style>@font-face { font-family: "Video Factory Sans"; '
+            'src: url("/opt/video-factory/fonts/BeVietnamPro-Regular.ttf"); }</style>\n</head>',
+        )
+        directory = support.make_package(self.root, html=legacy)
+        fonts = pathlib.Path(self.tmp.name) / "brand-fonts"
+        fonts.mkdir()
+        (fonts / "BeVietnamPro-Regular.ttf").write_bytes(b"TTF")
+        renderer = SwappingRenderer(directory / protocol.COMPOSITION_NAME)
+
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": str(fonts)}):
+            _, outcome = run_worker(self.root, directory, renderer=renderer)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        call = renderer.calls[0]
+        self.assertEqual(call["name"], "index.html")
+        self.assertTrue(call["kit"])
+        self.assertTrue(call["fonts"])
+        self.assertIn('href="kit/styles.css"', call["body"])
+        self.assertIn('href="kit/animations.css"', call["body"])
+        self.assertIn('src: url("fonts/BeVietnamPro-Regular.ttf")', call["body"])
+        self.assertNotIn("/opt/video-factory", call["body"])
+        # Checker chạy trên đúng chuỗi byte được renderer dựng.
+        self.assertEqual(static_check.check_html(call["body"], list(durations.items())), [])
+        # Composition gốc vẫn là dữ liệu của Ops (đường dẫn tuyệt đối) — chỉ bản copy đổi.
+        self.assertIn("/opt/video-factory/kit/styles.css", legacy)
+
+    def test_render_copy_skips_a_missing_fonts_directory(self):
+        directory = support.make_package(self.root)
+        renderer = SwappingRenderer(directory / protocol.COMPOSITION_NAME)
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": str(self.root / "nope")}):
+            _, outcome = run_worker(self.root, directory, renderer=renderer)
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertFalse(renderer.calls[0]["fonts"])
 
     def test_missing_synthetic_voice_is_gated_before_tts_and_renderer(self):
         script = support.script_doc()

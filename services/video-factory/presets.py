@@ -16,8 +16,13 @@ from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
 PLACEHOLDER_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
-SHARED_STYLESHEET = "/opt/video-factory/kit/styles.css"
-ANIMATIONS_STYLESHEET = "/opt/video-factory/kit/animations.css"
+# HyperFrames phục vụ đúng thư mục dựng (chứa index.html), nên CSS của kit phải là
+# đường dẫn tương đối; đường dẫn tuyệt đối /opt/... chỉ còn để đọc composition cũ.
+SHARED_STYLESHEET = "kit/styles.css"
+ANIMATIONS_STYLESHEET = "kit/animations.css"
+COMPOSITION_ID = "main"
+STAGE_WIDTH = 1080
+STAGE_HEIGHT = 1920
 DEFAULT_KIT_DIR = Path(__file__).resolve().parent / "kit"
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 CLIP_EXTENSIONS = (".mp4", ".webm", ".mov")
@@ -161,6 +166,11 @@ def _scene_duration(scene: Mapping[str, object], index: int) -> float:
 
 
 def build_shell(sections: str, total_s: float) -> str:
+    """Khung HTML chuẩn của HyperFrames: ``<main>`` gốc giữ id, khung hình và độ dài video.
+
+    ``data-duration`` trên ``<main>`` là tổng độ dài video; ``data-total-duration``
+    được giữ lại để composition/kit cũ vẫn đọc được.
+    """
     return (
         "<!DOCTYPE html>\n"
         '<html lang="vi">\n'
@@ -170,7 +180,9 @@ def build_shell(sections: str, total_s: float) -> str:
         "  <title>Video Factory preset</title>\n"
         "</head>\n"
         "<body>\n"
-        f'  <main id="composition" data-total-duration="{total_s:.3f}">\n'
+        f'  <main id="composition" data-composition-id="{COMPOSITION_ID}"'
+        f' data-width="{STAGE_WIDTH}" data-height="{STAGE_HEIGHT}"'
+        f' data-duration="{total_s:.3f}" data-total-duration="{total_s:.3f}">\n'
         f"{sections}\n"
         "  </main>\n"
         "</body>\n"

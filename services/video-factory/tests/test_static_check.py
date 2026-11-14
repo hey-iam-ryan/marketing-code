@@ -168,6 +168,15 @@ class AllowlistTest(unittest.TestCase):
         findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
         self.assertEqual(findings, [])
 
+    def test_font_paths_are_allowed_relative_and_legacy_absolute(self):
+        body = (
+            '<style>@font-face { font-family: "X"; '
+            'src: url("fonts/BeVietnamPro-Regular.ttf"); }</style>'
+            '<div style="background: url(/opt/video-factory/fonts/BeVietnamPro-Bold.ttf)">x</div>'
+        )
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+
 
 class CssEscapeTest(unittest.TestCase):
     def assert_blocked(self, body: str, code: str) -> None:
@@ -326,6 +335,75 @@ class DurationTest(unittest.TestCase):
         findings = static_check.check_html(html, [("s1", 4)])
         self.assertIn("SCENE_UNKNOWN", codes(findings))
         self.assertEqual(static_check.failing_scene_ids(findings), ["s9"])
+
+
+class CompositionShellTest(unittest.TestCase):
+    """Khung bắt buộc của HyperFrames 0.9.26: <main> gốc + cảnh có clip/data-start."""
+
+    def test_shell_carries_hyperframes_root_attributes(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        self.assertIn('data-composition-id="main"', html)
+        self.assertIn('data-width="1080"', html)
+        self.assertIn('data-height="1920"', html)
+        self.assertIn('data-duration="4.000"', html)
+        self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
+
+    def test_missing_root_data_duration_is_reported(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4).replace(
+            ' data-duration="4.000"', ""
+        )
+        findings = static_check.check_html(html, [("s1", 4)])
+        self.assertIn("DURATION_ROOT", codes(findings))
+
+    def test_root_data_duration_must_match_the_scenes(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 9)
+        findings = static_check.check_html(html, [("s1", 4)])
+        self.assertIn("DURATION_ROOT", codes(findings))
+        # Lỗi toàn composition: không gán cho cảnh nào để Ops dựng lại bằng preset.
+        self.assertEqual(static_check.failing_scene_ids(findings), [])
+
+    def test_missing_composition_id_is_reported(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4).replace(
+            'data-composition-id="main" ', ""
+        )
+        self.assertIn("COMPOSITION_ROOT", codes(static_check.check_html(html, [("s1", 4)])))
+
+    def test_missing_frame_size_is_reported(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4).replace(
+            ' data-height="1920"', ""
+        )
+        self.assertIn("COMPOSITION_SIZE", codes(static_check.check_html(html, [("s1", 4)])))
+
+    def test_scene_data_start_must_match_the_timeline(self):
+        sections = support.scene_section("s1", 4, 0) + support.scene_section("s2", 5, 4)
+        broken = sections.replace('data-start="4"', 'data-start="5"')
+        findings = static_check.check_html(presets.build_shell(broken, 9), [("s1", 4), ("s2", 5)])
+        self.assertIn("SCENE_TIMING", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), ["s2"])
+
+    def test_scene_data_start_must_match_the_css_start(self):
+        section = support.scene_section("s1", 4, 0).replace(
+            'data-start="0"', 'data-start="0.6"'
+        )
+        findings = static_check.check_html(presets.build_shell(section, 4), [("s1", 4)])
+        self.assertIn("SCENE_TIMING", codes(findings))
+
+    def test_missing_scene_data_start_is_reported(self):
+        section = support.scene_section("s1", 4, 0).replace('data-start="0" ', "")
+        findings = static_check.check_html(presets.build_shell(section, 4), [("s1", 4)])
+        self.assertIn("SCENE_TIMING", codes(findings))
+
+    def test_scene_needs_the_clip_class(self):
+        section = support.scene_section("s1", 4, 0).replace(
+            'class="scene clip"', 'class="scene"'
+        )
+        findings = static_check.check_html(presets.build_shell(section, 4), [("s1", 4)])
+        self.assertIn("SCENE_CLIP", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), ["s1"])
+
+    def test_empty_base_template_is_accepted(self):
+        text = (KIT / "base.html").read_text(encoding="utf-8")
+        self.assertEqual(static_check.check_html(text, []), [])
 
 
 class KitSamplesTest(unittest.TestCase):

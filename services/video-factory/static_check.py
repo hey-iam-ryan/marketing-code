@@ -17,17 +17,25 @@ gửi lại đúng đoạn HTML của cảnh lỗi.
 - CSS trong ``<style>`` và ``style=`` được giải mã escape CSS (``\\HH..`` và ``\\char``)
   trước khi chặn ``@import``, ``url()``/``image-set()`` và mọi scheme lạ.
 - Đường dẫn được percent-decode lặp tới ổn định, từ chối ký tự điều khiển/khoảng trắng,
-  chuẩn hóa bằng ``posixpath.normpath`` và phải nằm dưới ``assets/``, ``kit/`` (tương đối)
-  hoặc ``/opt/video-factory/kit/``, ``/opt/video-factory/fonts/`` (tuyệt đối).
-- Mỗi cảnh phải có ``data-duration`` hữu hạn > 0, ``--start``/``--d`` khớp timeline
-  (dung sai ``DEFAULT_TOLERANCE_SECONDS``), không trùng ``data-scene-id``.
+  chuẩn hóa bằng ``posixpath.normpath`` và phải nằm dưới ``assets/``, ``kit/``, ``fonts/``
+  (tương đối) hoặc ``/opt/video-factory/kit/``, ``/opt/video-factory/fonts/`` (tuyệt đối,
+  composition cũ; worker đổi về tương đối trong bản copy).
+- Mỗi cảnh phải có ``data-start``/``data-duration`` hữu hạn, ``--start``/``--d`` khớp
+  timeline (dung sai ``DEFAULT_TOLERANCE_SECONDS``), ``class`` chứa ``clip``, không trùng
+  ``data-scene-id``.
 
-Quy ước composition:
+Quy ước composition (HyperFrames 0.9.26):
 
-- Mỗi cảnh là một phần tử có ``data-scene-id="<id>"`` và ``data-duration="<giây>"``.
-- Tổng ``data-duration`` phải khớp tổng thời lượng TTS trong dung sai cho phép.
-- ``--start`` là mốc bắt đầu cộng dồn của cảnh, ``--d`` là thời lượng cảnh; kit dùng
-  hai biến này để chạy animation.
+- ``<main>`` gốc có ``data-composition-id``, ``data-width``/``data-height`` và
+  ``data-duration`` bằng tổng độ dài video; thiếu ``data-duration`` thì HyperFrames coi
+  composition không có thời lượng và không dựng được.
+- Mỗi cảnh là ``<section class="scene clip" data-scene-id="<id>" data-start="<giây>"
+  data-duration="<giây>">``; ``clip`` là thứ HyperFrames dùng để đặt cảnh vào timeline.
+- Tổng ``data-duration`` của các cảnh phải khớp ``data-duration`` của ``<main>`` và tổng
+  thời lượng TTS trong dung sai cho phép.
+- ``data-start``/``--start`` là mốc bắt đầu cộng dồn của cảnh, ``data-duration``/``--d``
+  là thời lượng cảnh. HyperFrames tự quy đổi animation CSS của cảnh về mốc ``data-start``,
+  nên độ trễ trong CSS là **tương đối so với đầu cảnh**.
 
 Không dùng meta charset: worker thêm BOM UTF-8 khi copy composition vào thư mục dựng
 riêng để tiếng Việt vẫn đúng. Chỉ dùng thư viện chuẩn. Không đọc mạng, không đọc bí mật.
@@ -46,12 +54,18 @@ from typing import Iterable, Sequence
 DEFAULT_TOLERANCE_SECONDS = 0.2
 SCENE_ATTR = "data-scene-id"
 DURATION_ATTR = "data-duration"
+START_ATTR = "data-start"
+COMPOSITION_ATTR = "data-composition-id"
+WIDTH_ATTR = "data-width"
+HEIGHT_ATTR = "data-height"
+CLIP_CLASS = "clip"
 
 TRUSTED_ABSOLUTE_KIT = "/opt/video-factory/kit/"
 TRUSTED_ABSOLUTE_FONTS = "/opt/video-factory/fonts/"
 TRUSTED_ABSOLUTE_PREFIXES = (TRUSTED_ABSOLUTE_KIT, TRUSTED_ABSOLUTE_FONTS)
 TRUSTED_RELATIVE_ASSETS = "assets/"
 TRUSTED_RELATIVE_KIT = "kit/"
+TRUSTED_RELATIVE_FONTS = "fonts/"
 
 URL_ATTRS = frozenset(
     {"src", "href", "srcset", "imagesrcset", "poster", "background", "action", "data"}
@@ -66,8 +80,16 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
     "head": frozenset(),
     "title": frozenset(),
     "body": frozenset(),
-    "main": frozenset({"data-total-duration"}),
-    "section": frozenset({"data-scene-id", "data-duration"}),
+    "main": frozenset(
+        {
+            "data-total-duration",
+            "data-composition-id",
+            "data-width",
+            "data-height",
+            "data-duration",
+        }
+    ),
+    "section": frozenset({"data-scene-id", "data-duration", "data-start"}),
     "div": frozenset(),
     "p": frozenset(),
     "h1": frozenset(),
@@ -214,6 +236,8 @@ class SceneRange:
     end: int
     fragment: str
     style: str = ""
+    start_attr: str = ""
+    css_class: str = ""
 
 
 class _Parser(html.parser.HTMLParser):
@@ -283,6 +307,17 @@ def _parse_duration(raw: str) -> float | None:
     return value
 
 
+def _parse_size(raw: str) -> float | None:
+    """Kích thước pixel của khung dựng: số hữu hạn > 0."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return value
+
+
 def extract_scenes(html_text: str) -> list[SceneRange]:
     """Trả **mọi** cảnh theo thứ tự xuất hiện (kể cả trùng id), kèm vùng để sửa."""
     parser = _parse(html_text)
@@ -300,6 +335,8 @@ def extract_scenes(html_text: str) -> list[SceneRange]:
                 end=end,
                 fragment=html_text[tag.start:end],
                 style=tag.attrs.get("style", ""),
+                start_attr=tag.attrs.get(START_ATTR, "").strip(),
+                css_class=tag.attrs.get("class", ""),
             )
         )
     return found
@@ -376,6 +413,8 @@ def normalize_reference(raw: str, *, allow_relative_kit: bool = True) -> tuple[s
     if normalized.startswith(TRUSTED_RELATIVE_ASSETS):
         return normalized, ""
     if allow_relative_kit and normalized.startswith(TRUSTED_RELATIVE_KIT):
+        return normalized, ""
+    if normalized.startswith(TRUSTED_RELATIVE_FONTS):
         return normalized, ""
     return None, "EXTERNAL_REF"
 
@@ -787,6 +826,225 @@ def _check_code_blocks(
             )
 
 
+def _check_scene_shell(
+    scene: SceneRange,
+    *,
+    expected_start: float,
+    tolerance: float,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    """Kiểm tra ``class="... clip"``, ``data-start`` và ``--start``/``--d`` của một cảnh."""
+    if CLIP_CLASS not in scene.css_class.split():
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_CLIP",
+                scene.scene_id,
+                'cảnh phải có class="scene clip" để HyperFrames đặt vào timeline',
+                scene.start,
+            ),
+        )
+
+    data_start: float | None = None
+    if not scene.start_attr:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_TIMING",
+                scene.scene_id,
+                f"thiếu {START_ATTR} trên cảnh",
+                scene.start,
+            ),
+        )
+    else:
+        try:
+            data_start = float(scene.start_attr)
+        except ValueError:
+            data_start = None
+        if data_start is None or not math.isfinite(data_start) or data_start < 0:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene.scene_id,
+                    f"{START_ATTR}={scene.start_attr!r} phải là số giây hữu hạn >= 0",
+                    scene.start,
+                ),
+            )
+            data_start = None
+
+    values = _parse_scene_style(scene.style)
+    if data_start is not None:
+        if abs(data_start - expected_start) > tolerance + 1e-9:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene.scene_id,
+                    f"{START_ATTR} {data_start:.2f}s lệch mốc {expected_start:.2f}s "
+                    f"quá {tolerance:.2f}s",
+                    scene.start,
+                ),
+            )
+        elif "--start" in values and abs(data_start - values["--start"]) > tolerance + 1e-9:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "SCENE_TIMING",
+                    scene.scene_id,
+                    f"{START_ATTR} {data_start:.2f}s lệch --start {values['--start']:.2f}s "
+                    f"quá {tolerance:.2f}s",
+                    scene.start,
+                ),
+            )
+
+    if "--start" not in values:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_TIMING",
+                scene.scene_id,
+                "thiếu biến CSS --start trong style của cảnh",
+                scene.start,
+            ),
+        )
+    elif abs(values["--start"] - expected_start) > tolerance + 1e-9:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_TIMING",
+                scene.scene_id,
+                f"--start {values['--start']:.2f}s lệch mốc {expected_start:.2f}s "
+                f"quá {tolerance:.2f}s",
+                scene.start,
+            ),
+        )
+    if "--d" not in values:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_TIMING",
+                scene.scene_id,
+                "thiếu biến CSS --d trong style của cảnh",
+                scene.start,
+            ),
+        )
+    elif scene.duration is not None and abs(values["--d"] - scene.duration) > tolerance + 1e-9:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCENE_TIMING",
+                scene.scene_id,
+                f"--d {values['--d']:.2f}s lệch data-duration {scene.duration:.2f}s "
+                f"quá {tolerance:.2f}s",
+                scene.start,
+            ),
+        )
+
+
+def _check_composition_root(
+    parser: _Parser,
+    *,
+    scene_total: float | None,
+    has_scenes: bool,
+    tolerance: float,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    """Kiểm tra ``<main>`` gốc: id composition, khung hình và tổng độ dài video.
+
+    HyperFrames lấy độ dài video từ ``data-duration`` của phần tử gốc mang
+    ``data-composition-id``; thiếu hoặc lệch tổng cảnh thì video bị cắt, trôi hoặc
+    báo "zero duration" thay vì dựng đúng.
+    """
+    root = next((tag for tag in parser.tags if tag.name == "main"), None)
+    if root is None:
+        _add(
+            findings,
+            seen,
+            Finding("COMPOSITION_ROOT", "", "thiếu thẻ <main> gốc của composition", 0),
+        )
+        return
+    if not root.attrs.get(COMPOSITION_ATTR, "").strip():
+        _add(
+            findings,
+            seen,
+            Finding(
+                "COMPOSITION_ROOT",
+                "",
+                f"<main> gốc thiếu {COMPOSITION_ATTR}; HyperFrames cần id này cho timeline gốc",
+                root.start,
+            ),
+        )
+    for attr in (WIDTH_ATTR, HEIGHT_ATTR):
+        raw_size = root.attrs.get(attr, "").strip()
+        if not raw_size:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "COMPOSITION_SIZE",
+                    "",
+                    f"<main> gốc thiếu {attr} (khung dựng 1080x1920)",
+                    root.start,
+                ),
+            )
+        elif _parse_size(raw_size) is None:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "COMPOSITION_SIZE",
+                    "",
+                    f"{attr}={raw_size!r} trên <main> gốc phải là số pixel hữu hạn > 0",
+                    root.start,
+                ),
+            )
+
+    raw_total = root.attrs.get(DURATION_ATTR, "").strip()
+    total = _parse_duration(raw_total)
+    if total is None and not has_scenes:
+        # Template rỗng của kit (base.html): chưa có cảnh nên độ dài bằng 0 hợp lệ.
+        try:
+            empty_template = raw_total != "" and float(raw_total) == 0.0
+        except ValueError:
+            empty_template = False
+        if empty_template:
+            return
+    if total is None:
+        message = (
+            f"<main> gốc thiếu {DURATION_ATTR}; HyperFrames lấy độ dài video từ đây"
+            if not raw_total
+            else f"{DURATION_ATTR}={raw_total!r} trên <main> gốc phải là số giây hữu hạn > 0"
+        )
+        _add(findings, seen, Finding("DURATION_ROOT", "", message, root.start))
+        return
+    if scene_total is None:
+        return
+    if abs(total - scene_total) > tolerance + 1e-9:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "DURATION_ROOT",
+                "",
+                f"{DURATION_ATTR} {total:.2f}s trên <main> gốc lệch tổng "
+                f"{scene_total:.2f}s của các cảnh quá {tolerance:.2f}s",
+                root.start,
+            ),
+        )
+
+
 def check_html(
     html_text: str,
     expected_scenes: Iterable[tuple[str, float]] = (),
@@ -828,9 +1086,11 @@ def check_html(
 
     actual: dict[str, float] = {}
     cursor = 0.0
-    timing: list[tuple[str, str, float, float, float]] = []
+    scene_total = 0.0
+    invalid_duration = False
     for scene in scenes:
         if scene.duration is None:
+            invalid_duration = True
             _add(
                 findings,
                 seen,
@@ -842,6 +1102,7 @@ def check_html(
                 ),
             )
             continue
+        scene_total += scene.duration
         if scene.scene_id in actual:
             _add(
                 findings,
@@ -855,57 +1116,23 @@ def check_html(
             )
         else:
             actual[scene.scene_id] = scene.duration
-        timing.append((scene.scene_id, scene.style, cursor, scene.duration, scene.start))
+        _check_scene_shell(
+            scene,
+            expected_start=cursor,
+            tolerance=tolerance,
+            findings=findings,
+            seen=seen,
+        )
         cursor += scene.duration
 
-    for scene_id, style, expected_start, duration, offset in timing:
-        values = _parse_scene_style(style)
-        if "--start" not in values:
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "SCENE_TIMING",
-                    scene_id,
-                    "thiếu biến CSS --start trong style của cảnh",
-                    offset,
-                ),
-            )
-        elif abs(values["--start"] - expected_start) > tolerance + 1e-9:
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "SCENE_TIMING",
-                    scene_id,
-                    f"--start {values['--start']:.2f}s lệch mốc {expected_start:.2f}s "
-                    f"quá {tolerance:.2f}s",
-                    offset,
-                ),
-            )
-        if "--d" not in values:
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "SCENE_TIMING",
-                    scene_id,
-                    "thiếu biến CSS --d trong style của cảnh",
-                    offset,
-                ),
-            )
-        elif abs(values["--d"] - duration) > tolerance + 1e-9:
-            _add(
-                findings,
-                seen,
-                Finding(
-                    "SCENE_TIMING",
-                    scene_id,
-                    f"--d {values['--d']:.2f}s lệch data-duration {duration:.2f}s "
-                    f"quá {tolerance:.2f}s",
-                    offset,
-                ),
-            )
+    _check_composition_root(
+        parser,
+        scene_total=None if invalid_duration else scene_total,
+        has_scenes=bool(scenes),
+        tolerance=tolerance,
+        findings=findings,
+        seen=seen,
+    )
 
     expected = [(str(scene_id), float(duration)) for scene_id, duration in expected_scenes]
     for scene_id, duration in expected:

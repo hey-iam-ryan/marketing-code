@@ -1,4 +1,5 @@
-"""Test renderer: lệnh dạng danh sách (không shell), timeout, lỗi và mux lời kể."""
+"""Test renderer: lệnh dạng danh sách (không shell), thư mục dựng + index.html, TMPDIR
+trên volume gói, render lock tắt, timeout, lỗi và mux lời kể."""
 import os
 import pathlib
 import subprocess
@@ -10,11 +11,13 @@ from unittest import mock
 from tests import support  # noqa: F401
 
 from renderer import (
+    RENDER_ENTRY_NAME,
     HyperFramesRenderer,
     RenderError,
     RenderFailed,
     RenderTimeout,
     minimal_environment,
+    render_environment,
 )
 
 BASE_ENV = {"PATH", "HOME", "LANG"}
@@ -41,7 +44,11 @@ class Runner:
         self.calls = []
 
     def __call__(self, command, **kwargs):
-        self.calls.append({"command": list(command), **kwargs})
+        call = {"command": list(command), **kwargs}
+        env = dict(call.get("env") or {})
+        tmpdir = env.get("TMPDIR")
+        call["tmpdir_exists"] = bool(tmpdir) and pathlib.Path(tmpdir).is_dir()
+        self.calls.append(call)
         if self.create:
             output = pathlib.Path(
                 command[command.index("-o") + 1] if "-o" in command else command[-1]
@@ -55,29 +62,55 @@ class HyperFramesRendererTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = pathlib.Path(self.tmp.name)
-        self.composition = self.dir / "composition.html"
+        self.project = self.dir / "work"
+        self.project.mkdir()
+        self.composition = self.project / RENDER_ENTRY_NAME
         self.composition.write_text("<html></html>", encoding="utf-8")
         self.out = self.dir / "video.mp4"
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_uses_argument_list_without_shell(self):
+    def test_uses_project_directory_without_shell(self):
         runner = Runner()
         renderer = HyperFramesRenderer(runner=runner)
         renderer.render(self.composition, self.out)
         call = runner.calls[0]
         self.assertIsInstance(call["command"], list)
-        self.assertEqual(
-            call["command"],
-            ["hyperframes", "render", "-c", str(self.composition), "-o", str(self.out)],
-        )
+        self.assertEqual(call["command"][:3], ["hyperframes", "render", str(self.project)])
+        self.assertTrue((pathlib.Path(call["command"][2]) / RENDER_ENTRY_NAME).is_file())
+        self.assertNotIn("-c", call["command"])
+        self.assertEqual(call["command"].index("-o"), 3)
+        self.assertTrue(call["command"][-1].endswith("silent.mp4"))
         self.assertNotIn("shell", call)
         self.assertEqual(call["timeout"], 900.0)
-        self.assertEqual(call["cwd"], str(self.dir))
+        self.assertEqual(call["cwd"], str(self.project))
         self.assertEqual(call["stdin"], subprocess.DEVNULL)
         self.assertTrue(BASE_ENV <= set(call["env"]))
         self.assertTrue(self.out.is_file())
+
+    def test_render_lock_is_disabled_for_hyperframes(self):
+        runner = Runner()
+        HyperFramesRenderer(runner=runner).render(self.composition, self.out)
+        self.assertEqual(runner.calls[0]["env"]["HYPERFRAMES_RENDER_LOCK"], "off")
+
+    def test_tmpdir_is_created_inside_the_project_and_removed(self):
+        runner = Runner()
+        HyperFramesRenderer(runner=runner).render(self.composition, self.out)
+        call = runner.calls[0]
+        tmpdir = pathlib.Path(call["env"]["TMPDIR"])
+        self.assertNotEqual(tmpdir, pathlib.Path("/tmp"))
+        self.assertEqual(tmpdir.parent, self.project)
+        self.assertTrue(call["tmpdir_exists"])
+        self.assertFalse(tmpdir.exists())
+
+    def test_tmpdir_is_removed_when_render_fails(self):
+        runner = Runner(code=2, stderr=b"boom")
+        renderer = HyperFramesRenderer(runner=runner)
+        with self.assertRaises(RenderFailed):
+            renderer.render(self.composition, self.out)
+        tmpdir = pathlib.Path(runner.calls[0]["env"]["TMPDIR"])
+        self.assertFalse(tmpdir.exists())
 
     @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_subprocess_gets_no_secret_environment(self):
@@ -100,14 +133,23 @@ class HyperFramesRendererTest(unittest.TestCase):
         ):
             HyperFramesRenderer(runner=runner).render(self.composition, self.out, audio=audio)
         self.assertEqual(len(runner.calls), 2)
+        render_call, mux_call = runner.calls
         for call in runner.calls:
-            self.assertEqual(
-                call["env"]["HYPERFRAMES_CACHE_DIR"],
-                ALLOWLISTED_ENV["HYPERFRAMES_CACHE_DIR"],
-            )
-            self.assertEqual(call["env"]["HYPERFRAMES_NO_TELEMETRY"], "1")
-            self.assertEqual(call["env"]["TZ"], ALLOWLISTED_ENV["TZ"])
             self.assertNotIn("OPENROUTER_API_KEY", call["env"])
+        self.assertEqual(
+            render_call["env"]["HYPERFRAMES_CACHE_DIR"],
+            ALLOWLISTED_ENV["HYPERFRAMES_CACHE_DIR"],
+        )
+        self.assertEqual(render_call["env"]["HYPERFRAMES_NO_TELEMETRY"], "1")
+        self.assertEqual(render_call["env"]["TZ"], ALLOWLISTED_ENV["TZ"])
+        # TMPDIR của container (/tmp tmpfs 1 GB) không được lọt vào hyperframes.
+        self.assertEqual(
+            pathlib.Path(render_call["env"]["TMPDIR"]).parent, self.project
+        )
+        self.assertEqual(render_call["env"]["HYPERFRAMES_RENDER_LOCK"], "off")
+        # ffmpeg chỉ ghép; không cần lock và giữ TMPDIR của container.
+        self.assertEqual(mux_call["env"]["TMPDIR"], ALLOWLISTED_ENV["TMPDIR"])
+        self.assertNotEqual(mux_call["env"].get("HYPERFRAMES_RENDER_LOCK"), "off")
 
     def test_muxes_narration_with_ffmpeg_after_render(self):
         runner = Runner()
@@ -120,6 +162,9 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertEqual(mux[0], "ffmpeg")
         self.assertIn(str(audio), mux)
         self.assertIn("-shortest", mux)
+        self.assertIn("-c:v", mux)
+        # Đích là file tạm .tmp nên ffmpeg phải được chỉ rõ container.
+        self.assertEqual(mux[-3:], ["-f", "mp4", str(self.out)])
         self.assertTrue(self.out.is_file())
 
     def test_timeout_is_explicit(self):
@@ -143,6 +188,14 @@ class HyperFramesRendererTest(unittest.TestCase):
     def test_missing_composition_is_error(self):
         with self.assertRaises(RenderError):
             HyperFramesRenderer(runner=Runner()).render(self.dir / "missing.html", self.out)
+
+    def test_renders_only_index_html_from_the_project_directory(self):
+        other = self.project / "composition.html"
+        other.write_text("<html></html>", encoding="utf-8")
+        runner = Runner()
+        with self.assertRaises(RenderError):
+            HyperFramesRenderer(runner=runner).render(other, self.out)
+        self.assertEqual(runner.calls, [])
 
 
 @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
@@ -191,6 +244,17 @@ class MinimalEnvironmentTest(unittest.TestCase):
             self.assertNotIn(name, env)
         self.assertEqual(env["PATH"], "/usr/local/bin:/usr/bin:/bin")
         self.assertEqual(env["LANG"], "C.UTF-8")
+
+    def test_render_environment_overrides_tmpdir_and_disables_the_lock(self):
+        with mock.patch.dict(
+            os.environ,
+            {"TMPDIR": "/tmp", "HYPERFRAMES_RENDER_LOCK": "on", "TZ": "UTC"},
+            clear=True,
+        ):
+            env = render_environment("/packages/vn-0001/.render-work-x/hf-tmp")
+        self.assertEqual(env["TMPDIR"], "/packages/vn-0001/.render-work-x/hf-tmp")
+        self.assertEqual(env["HYPERFRAMES_RENDER_LOCK"], "off")
+        self.assertEqual(env["TZ"], "UTC")
 
 
 if __name__ == "__main__":
