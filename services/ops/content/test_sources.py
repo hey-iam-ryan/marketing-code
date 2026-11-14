@@ -228,6 +228,13 @@ class FetchCandidatesTest(unittest.TestCase):
         ])
         self.assertEqual(result.warnings, ())
 
+    def test_pool_contains_unselected_rss_items(self):
+        transport = FakeTransport().add(FEED_URL, 200, RSS)
+        result = fetch_candidates(transport, limit=1, rss_feeds=[FEED_URL], include_wikipedia=False)
+        self.assertEqual(len(result.candidates), 1)
+        self.assertEqual([item.url for item in result.pool], ["https://news.example.org/a", "https://news.example.org/b"])
+        self.assertEqual(len(transport.calls), 1)
+
     def test_continues_when_some_sources_fail(self):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)

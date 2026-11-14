@@ -66,6 +66,7 @@ class FetchResult:
 
     candidates: tuple[Candidate, ...]
     warnings: tuple[str, ...]
+    pool: tuple[Candidate, ...] = ()
 
 
 class _TextOnly(HTMLParser):
@@ -432,6 +433,7 @@ def fetch_candidates(
     feeds = list(DEFAULT_RSS_FEEDS if rss_feeds is None else rss_feeds)
     groups: list[list[Candidate]] = []
     warnings: list[str] = []
+    pool: list[Candidate] = []
 
     if include_wikipedia:
         wikipedia_fetches = (
@@ -460,8 +462,10 @@ def fetch_candidates(
             continue
         if items:
             groups.append(items)
+            pool.extend(items)
 
     return FetchResult(
         candidates=tuple(_interleave(groups, limit)),
         warnings=tuple(warnings),
+        pool=tuple(pool),
     )

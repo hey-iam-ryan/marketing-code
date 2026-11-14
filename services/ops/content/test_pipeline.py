@@ -43,7 +43,7 @@ class PipelineTest(unittest.TestCase):
     def fake_fetch(self):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
-        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"extlinks": [{"url": "https://b.example/y"}]}]}})
+        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "Fact<ref>[https://b.example/y source]</ref>"}}}]}]}})
         return transport
 
     def test_drops_single_source_and_same_domain_facts(self):
@@ -136,7 +136,7 @@ class PipelineTest(unittest.TestCase):
             ]
         }
         transport.add(ONTHISDAY_URL, 200, evil)
-        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"extlinks": [{"url": "https://b.example/y"}]}]}})
+        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "Fact<ref>[https://b.example/y source]</ref>"}}}]}]}})
         valid_fact = {
             "text": "tình tiết",
             "sources": ["https://en.wikipedia.org/wiki/Evil", "https://b.example/y"],
@@ -173,9 +173,7 @@ class PipelineTest(unittest.TestCase):
                     title = parse_qs(urlsplit(call["url"]).query)["titles"][0]
                     if title == "A":
                         return status, body
-                    return 200, json.dumps({"query": {"pages": [{"extlinks": [
-                        {"url": "https://b.example/y"}
-                    ]}]}}).encode()
+                    return 200, json.dumps({"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "Fact<ref>[https://b.example/y source]</ref>"}}}]}]}}).encode()
 
                 transport.add_callable("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", evidence_route)
                 facts = lambda title: [{"text": "fact", "sources": [
@@ -189,7 +187,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_candidates_without_evidence_get_their_own_warning(self):
         transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY)
-        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"extlinks": []}]}})
+        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "No references."}}}]}]}})
         client = make_client(transport, scores(row("c1", 5, [{"text": "fact", "sources": ["https://en.wikipedia.org/wiki/A"]}])))
         run = source_stories(transport, client, limit=1, rss_feeds=[], day=DAY)
         self.assertEqual(run.stories, ())
@@ -209,6 +207,20 @@ class PipelineTest(unittest.TestCase):
             "text": "verified", "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"]
         }])
         self.assertEqual(sum(call["url"] == API_URL for call in transport.calls), 1)
+
+    def test_cross_feed_evidence_is_allowed_for_facts(self):
+        bbc_feed, guardian_feed = "https://bbc.example/feed", "https://guardian.example/feed"
+        transport = FakeTransport()
+        for feed, title, url in ((bbc_feed, "Government signs Paris climate deal", "https://bbc.example/a"),
+                                 (guardian_feed, "Leaders sign Paris climate deal", "https://guardian.example/a")):
+            transport.add(feed, 200, f"<rss><channel><title>News</title><item><title>{title}</title><link>{url}</link><description>Climate agreement</description></item></channel></rss>")
+        transport.add("https://en.wikipedia.org/w/api.php", 200, {"query": {"search": []}})
+        client = make_client(transport, scores(row("c1", 5, [{"text": "Climate deal", "sources": ["https://bbc.example/a", "https://guardian.example/a"]}])))
+        run = source_stories(transport, client, limit=1, rss_feeds=[bbc_feed, guardian_feed], include_wikipedia=False)
+        self.assertEqual(len(run.stories), 1)
+        self.assertEqual(run.stories[0].facts[0].sources, ("https://bbc.example/a", "https://guardian.example/a"))
+        model_call = next(call for call in transport.calls if call["url"] == API_URL)
+        self.assertIn("https://guardian.example/a", model_call["body"].decode())
 
     def test_no_candidates_returns_empty_run_with_warnings(self):
         transport = FakeTransport()

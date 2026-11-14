@@ -68,7 +68,8 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - "reason": chuỗi ngắn gọn vì sao điểm đó, tối đa 240 ký tự.
 - "facts": danh sách tình tiết cụ thể, mỗi tình tiết là một câu khẳng định và "sources"
   chỉ được chứa URL của ứng viên hoặc URL trong evidence của chính ứng viên đó; không ghi URL khác.
-  Chỉ trích dẫn evidence khi tiêu đề, snippet hoặc nội dung đã biết hỗ trợ tình tiết. Ưu tiên tình tiết
+  Evidence có thể là tin báo khác hoặc câu Wikipedia kèm tiêu đề nguồn; trích URL evidence khi
+  tiêu đề hoặc snippet nói cùng tình tiết. Ưu tiên tình tiết
   có ít nhất 2 nguồn; tình tiết chỉ có một nguồn vẫn được trả về (bộ lọc sau sẽ loại).
 - Không nêu tên người thường, nạn nhân hoặc trẻ em; hạ điểm các chuyện nhạy cảm.
 """

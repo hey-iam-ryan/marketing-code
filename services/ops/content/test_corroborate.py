@@ -1,103 +1,99 @@
 """Đối chiếu chỉ dùng phản hồi API qua transport giả."""
+import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from content.corroborate import evidence_for
+from content.corroborate import _wikitext_references, evidence_for
 from content.http import USER_AGENT
 from content.sources import Candidate, SourceError
 from content.test_support import FakeTransport
 
 API = "https://en.wikipedia.org/w/api.php"
+WIKI = Candidate("Apollo mission", "Moon landing", "https://en.wikipedia.org/wiki/A_B", "Wiki")
+
+
+def page(content):
+    return {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": content}}}]}]}}
 
 
 class EvidenceTest(unittest.TestCase):
-    def test_extlinks_filter_each_domain_and_length_boundary(self):
-        at_limit = "https://limit.example/" + "x" * (500 - len("https://limit.example/"))
-        urls = [
-            "//first.example/a", "https://sub.first.example/other",
-            "https://en.wikipedia.org/wiki/A", "https://commons.wikimedia.org/x",
-            "https://www.wikidata.org/x", "https://en.wiktionary.org/x",
-            "https://www.mediawiki.org/x", "https://www.youtube.com/x",
-            "https://long.example/" + "x" * 501, at_limit,
-            "https://second.example/b",
-        ]
-        transport = FakeTransport().add(API, 200, {"query": {"pages": [
-            {"extlinks": [{"url": url} for url in urls]}
-        ]}})
-        evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), language="en", timeout=7)
-        self.assertEqual([item.url for item in evidence], [
-            "https://first.example/a", at_limit, "https://second.example/b",
-        ])
-        self.assertEqual(len(transport.calls), 1)
+    def test_reference_forms_names_and_context(self):
+        text = ("Earlier sentence. '''Apollo''' [[Moon|landing]] {{ignored|x={{nested}}}} "
+                "<ref name='x'>{{Cite web |url=https://a.example/a |title=First source}}</ref> "
+                "Another claim<ref>[https://b.example/b Second source]</ref>\n"
+                "Third claim<ref>https://c.example/c</ref> "
+                "Reuse claim<ref name=x /> No link<ref>nothing</ref>")
+        refs = _wikitext_references(text)
+        self.assertEqual([(url, title) for url, title, _ in refs], [
+            ("https://a.example/a", "First source"), ("https://b.example/b", "Second source"),
+            ("https://c.example/c", ""), ("https://a.example/a", "First source")])
+        self.assertEqual(refs[0][2], "Apollo landing")
+        self.assertEqual(refs[-1][2], "Reuse claim")
+        self.assertEqual(len(_wikitext_references("x" * 400 + "<ref>https://x.example</ref>")[0][2]), 300)
 
-    def test_extlinks_filter_and_limit(self):
-        urls = ["//one.example/a", "https://sub.one.example/b", "https://en.wikipedia.org/wiki/X",
-                "https://commons.wikimedia.org/x", "https://www.youtube.com/x", "javascript:alert(1)",
-                "https://long.example/" + "x" * 501]
-        urls += [f"https://site{i}.example/a" for i in range(10)]
-        transport = FakeTransport().add(API, 200, {"query": {"pages": [{"extlinks": [{"url": u} for u in urls]}]}})
-        evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A_B", "Wiki"), language="en", timeout=7)
-        self.assertEqual(len(evidence), 8)
-        self.assertEqual([item.url for item in evidence], [
-            "https://one.example/a", *[f"https://site{i}.example/a" for i in range(7)]
-        ])
+    def test_large_nested_wikitext_is_bounded(self):
+        text = "{{outer|" + "x" * 1_000_000 + "{{nested}}}} Claim<ref>https://a.example</ref>"
+        start = time.monotonic()
+        self.assertEqual(len(_wikitext_references(text)), 1)
+        self.assertLess(time.monotonic() - start, 1.0)
+        self.assertEqual(len(_wikitext_references("Fact<ref>https://a.example</ref>" * 600)), 500)
+
+    def test_wikipedia_ranks_and_filters_references(self):
+        text = ("Unrelated history<ref>{{cite web|url=https://first.example/a|title=First}}</ref> "
+                "Apollo Moon landing<ref>{{cite web|url=https://best.example/a|title=Best}}</ref> "
+                "Apollo Moon landing<ref>[https://sub.best.example/b duplicate]</ref> "
+                "Apollo Moon landing<ref>[https://en.wikipedia.org/wiki/X wiki]</ref> "
+                "Apollo Moon landing<ref>[https://www.youtube.com/x blocked]</ref> "
+                "Apollo Moon landing<ref>{{cite web|url=javascript:alert(1)|title=bad}}</ref> "
+                "Apollo Moon landing<ref>[https://long.example/" + "x" * 501 + " long]</ref>")
+        transport = FakeTransport().add(API, 200, page(text))
+        result = evidence_for(transport, WIKI, language="en", timeout=7)
+        self.assertEqual([item.url for item in result], ["https://best.example/a", "https://first.example/a"])
+        self.assertEqual((result[0].title, result[0].snippet), ("Best", "Apollo Moon landing"))
         call = transport.calls[0]
-        self.assertEqual(parse_qs(urlsplit(call["url"]).query)["titles"], ["A B"])
+        query = parse_qs(urlsplit(call["url"]).query)
+        self.assertEqual(query["titles"], ["A B"])
+        self.assertEqual((query["prop"], query["rvprop"], query["rvslots"]), (["revisions"], ["content"], ["main"]))
+        self.assertNotIn("extlinks", query)
         self.assertEqual(call["headers"]["User-Agent"], USER_AGENT)
         self.assertEqual(call["timeout"], 7)
+        self.assertEqual(len(transport.calls), 1)
 
-    def test_search_builds_escaped_article_and_strips_html(self):
-        transport = FakeTransport().add(API, 200, {"query": {"search": [{"title": "Some topic/é", "snippet": '<span>One</span> &amp; two ' + 'x' * 400}]}})
-        evidence = evidence_for(transport, Candidate("News", "", "https://news.example/a", "News"), language="en", timeout=20)
-        self.assertEqual(evidence[0].url, "https://en.wikipedia.org/wiki/Some_topic%2F%C3%A9")
-        self.assertTrue(evidence[0].snippet.startswith("One & two"))
-        self.assertLessEqual(len(evidence[0].snippet), 300)
-        self.assertNotIn("<", evidence[0].snippet)
-        self.assertNotIn(">", evidence[0].snippet)
-        query = parse_qs(urlsplit(transport.calls[0]["url"]).query)
-        self.assertEqual(query["srsearch"], ["News"])
-        self.assertEqual(query["srlimit"], ["3"])
-
-    def test_search_keeps_distinct_articles_and_skips_bad_results(self):
-        results = [
-            {"title": "First", "snippet": "<b>One</b>"},
-            None, {"title": " "}, {"title": 42},
-            {"title": "Second", "snippet": "Two"},
-            {"title": "First", "snippet": "Duplicate"},
-            {"title": "Third", "snippet": "Three"},
-        ]
-        transport = FakeTransport().add(API, 200, {"query": {"search": results}})
-        evidence = evidence_for(transport, Candidate("News", "", "https://news.example/a", "News"), language="en", timeout=20)
-        self.assertEqual([(item.url, item.snippet) for item in evidence], [
-            ("https://en.wikipedia.org/wiki/First", "One"),
-            ("https://en.wikipedia.org/wiki/Second", "Two"),
-            ("https://en.wikipedia.org/wiki/Third", "Three"),
-        ])
-
-    def test_empty_results_return_no_evidence(self):
-        cases = (
-            (Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), {"query": {"pages": [{"extlinks": []}]}}),
-            (Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), {"query": {"pages": [{}]}}),
-            (Candidate("News", "", "https://news.example/a", "News"), {"query": {"search": []}}),
-        )
-        for candidate, body in cases:
-            with self.subTest(body=body):
-                self.assertEqual(evidence_for(FakeTransport().add(API, 200, body), candidate, language="en", timeout=20), ())
-
-    def test_extlinks_drop_other_wikimedia_projects(self):
-        urls = ["https://en.wikinews.org/x", "https://en.wikisource.org/x", "https://en.wikiquote.org/x",
-                "https://wikimediafoundation.org/x", "https://kept.example/a"]
-        transport = FakeTransport().add(API, 200, {"query": {"pages": [{"extlinks": [{"url": u} for u in urls]}]}})
-        evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), language="en", timeout=20)
-        self.assertEqual([item.url for item in evidence], ["https://kept.example/a"])
-
-    def test_wikipedia_url_without_page_title_is_an_error(self):
-        candidate = Candidate("A", "", "https://en.wikipedia.org/w/index.php?title=A", "Wiki")
+    def test_wikipedia_limit_missing_and_invalid_payloads(self):
+        refs = " ".join(f"Fact<ref>[https://site{i}.example/a title]</ref>" for i in range(10))
+        self.assertEqual(len(evidence_for(FakeTransport().add(API, 200, page(refs)), WIKI, language="en", timeout=1)), 8)
+        self.assertEqual(evidence_for(FakeTransport().add(API, 200, {"query": {"pages": [{"missing": True}]}}), WIKI, language="en", timeout=1), ())
+        for body in ({}, {"query": {"pages": []}}, {"query": {"pages": [{}]}}, page(None), {"query": {"pages": [{"revisions": {}}]}}):
+            with self.subTest(body=body), self.assertRaises(SourceError):
+                evidence_for(FakeTransport().add(API, 200, body), WIKI, language="en", timeout=1)
         with self.assertRaises(SourceError):
-            evidence_for(FakeTransport(), candidate, language="en", timeout=20)
+            evidence_for(FakeTransport(), Candidate("A", "", "https://en.wikipedia.org/w/index.php", "Wiki"), language="en", timeout=1)
 
-    def test_fetch_and_shape_failures(self):
-        candidate = Candidate("A", "", "https://news.example/a", "News")
+    def test_rss_matches_proper_names_and_deduplicates_domains(self):
+        candidate = Candidate("Government signs Paris climate deal", "", "https://bbc.example/a", "BBC")
+        pool = [candidate,
+                Candidate("Leaders sign Paris climate deal", "Guardian summary", "https://guardian.example/a", "Guardian"),
+                Candidate("Officials sign Paris climate deal", "", "https://sub.guardian.example/b", "Guardian"),
+                Candidate("Officials sign Paris climate deal", "", "https://bbc.example/b", "BBC"),
+                Candidate("Officials sign climate deal", "", "https://ordinary.example/a", "Other"),
+                *[Candidate("Officials sign Paris climate deal", "s" * 400, f"https://site{i}.example/a", "Other") for i in range(5)]]
+        transport = FakeTransport().add(API, 200, {"query": {"search": [{"title": "Paris", "snippet": "<b>Wiki</b>"}]}})
+        result = evidence_for(transport, candidate, language="en", timeout=1, pool=pool)
+        self.assertEqual([e.url for e in result], ["https://guardian.example/a", "https://site0.example/a", "https://site1.example/a", "https://en.wikipedia.org/wiki/Paris"])
+        self.assertEqual(result[0].snippet, "Guardian summary")
+        self.assertEqual(len(result[1].snippet), 300)
+        query = parse_qs(urlsplit(transport.calls[0]["url"]).query)
+        self.assertEqual(query["srlimit"], ["3"])
+        self.assertEqual(query["srsearch"], [candidate.title])
+
+    def test_search_filters_bad_results_and_fetch_errors(self):
+        candidate = Candidate("News", "", "https://news.example/a", "News")
+        results = [{"title": "Some topic/é", "snippet": '<span>One</span> &amp; two ' + 'x' * 400}, None, {"title": " "}, {"title": 42}, {"title": "Some topic/é"}]
+        result = evidence_for(FakeTransport().add(API, 200, {"query": {"search": results}}), candidate, language="en", timeout=20)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].url, "https://en.wikipedia.org/wiki/Some_topic%2F%C3%A9")
+        self.assertTrue(result[0].snippet.startswith("One & two"))
+        self.assertLessEqual(len(result[0].snippet), 300)
         for status, body in ((500, b""), (200, b"invalid"), (200, {}), (200, {"query": {"search": {}}})):
             with self.subTest(body=body), self.assertRaises(SourceError):
                 evidence_for(FakeTransport().add(API, status, body), candidate, language="en", timeout=20)

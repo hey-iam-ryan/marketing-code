@@ -68,7 +68,7 @@ def transport_for_stories():
     transport = FakeTransport()
     transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
     transport.add(FEED_URL, 200, RSS)
-    transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"extlinks": [{"url": "https://b.example/y"}]}]}})
+    transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "Fact<ref>[https://b.example/y source]</ref>"}}}]}]}})
     transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&list=search", 200, {"query": {"search": [{"title": "News", "snippet": "Mô tả"}]}})
     transport.add(API_URL, 200, openrouter_envelope(json.dumps(SCORES)))
     return transport
@@ -170,7 +170,7 @@ class StoriesCliTest(unittest.TestCase):
         def evidence_route(call):
             title = parse_qs(urlsplit(call["url"]).query)["titles"][0]
             index = int(title[1:])
-            return 200, json.dumps({"query": {"pages": [{"extlinks": [{"url": f"https://nguon-{index}.example/bai"}]}]}}).encode()
+            return 200, json.dumps({"query": {"pages": [{"revisions": [{"slots": {"main": {"content": f"Fact<ref>[https://nguon-{index}.example/bai source]</ref>"}}}]}]}}).encode()
         transport.add_callable("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", evidence_route)
         transport.add(FEED_URL, 200, empty_feed)
         transport.add(API_URL, 200, openrouter_envelope(json.dumps(scores)))
