@@ -1,10 +1,11 @@
 /* Bộ nhận diện mặc định của Video Factory (1080x1920).
    Màu và font lấy từ Channel Bible khi Giám đốc chốt; đây là giá trị tạm.
-   Font không nằm trong repo: image cài file tại /opt/video-factory/fonts/.
+   Font không nằm trong repo: worker copy /opt/video-factory/fonts/ vào thư mục dựng
+   cạnh kit (fonts/), và styles.css này nằm trong kit/ nên trỏ tương đối ../fonts/.
    Fallback DejaVu Sans có sẵn trong image và đủ dấu tiếng Việt. */
 @font-face {
   font-family: "Video Factory Sans";
-  src: url("/opt/video-factory/fonts/BeVietnamPro-Regular.ttf") format("truetype");
+  src: url("../fonts/BeVietnamPro-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -12,7 +13,7 @@
 
 @font-face {
   font-family: "Video Factory Sans";
-  src: url("/opt/video-factory/fonts/BeVietnamPro-Bold.ttf") format("truetype");
+  src: url("../fonts/BeVietnamPro-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -60,12 +61,15 @@ body {
     var(--brand-bg);
 }
 
+/* Mỗi cảnh phủ toàn khung. HyperFrames tự quy đổi animation CSS của cảnh về mốc
+   data-start của chính cảnh đó (runtime đặt currentTime = thời gian trong cửa sổ
+   cảnh), nên animation-delay ở đây KHÔNG được cộng --start lần nữa; --start chỉ là
+   mốc timeline cho checker/kit. --d là độ dài cửa sổ cảnh. */
 .scene {
   position: absolute;
   inset: 0;
   opacity: 0;
   animation: scene-show var(--d, 4s) linear both;
-  animation-delay: var(--start, 0s);
   display: flex;
   align-items: center;
   justify-content: center;

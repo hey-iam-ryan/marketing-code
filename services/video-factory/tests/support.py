@@ -23,7 +23,8 @@ SAMPLE_RATE = 24_000
 
 def scene_section(scene_id: str, duration: float, start: float, body: str = "") -> str:
     return (
-        f'<section class="scene" data-scene-id="{scene_id}" data-duration="{duration}" '
+        f'<section class="scene clip" data-scene-id="{scene_id}" data-start="{start}" '
+        f'data-duration="{duration}" '
         f'style="--start: {start}s; --d: {duration}s;">{body}</section>'
     )
 

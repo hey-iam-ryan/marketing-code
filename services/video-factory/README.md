@@ -22,7 +22,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
-| `renderer.py` | `hyperframes render -c ... -o ...` qua subprocess danh sách tham số, timeout 900 giây; ffmpeg ghép narration; injectable cho test |
+| `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một video/lần: cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, chặn drift > 0,2 giây, copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |

@@ -18,6 +18,35 @@ class PresetTest(unittest.TestCase):
         self.assertIn("assets/s2-news.jpg", html)
         self.assertIn("preset-card", html)
 
+    def test_shell_has_hyperframes_attributes_and_relative_kit_paths(self):
+        script = support.script_doc()
+        durations = support.planned_durations(script)
+        html = presets.build_preset_composition(script, durations, ["assets/s2-news.jpg"])
+        total = sum(durations.values())
+        self.assertIn('data-composition-id="main"', html)
+        self.assertIn('data-width="1080"', html)
+        self.assertIn('data-height="1920"', html)
+        self.assertIn(f'data-duration="{total:.3f}"', html)
+        self.assertIn(f'data-total-duration="{total:.3f}"', html)
+        self.assertIn('data-start="0" data-no-timeline', html)
+        self.assertIn('href="kit/styles.css"', html)
+        self.assertIn('href="kit/animations.css"', html)
+        self.assertNotIn("/opt/video-factory", html)
+        self.assertIn('class="scene clip"', html)
+        self.assertIn('data-start="0.000"', html)
+        self.assertIn('data-start="4.000"', html)
+
+    def test_shell_declares_no_gsap_timeline(self):
+        """Thiếu data-start="0"/data-no-timeline, HyperFrames chờ timeline 45 giây."""
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        self.assertIn(
+            '<main id="composition" data-composition-id="main" data-start="0" '
+            'data-no-timeline ',
+            html,
+        )
+        self.assertNotIn('data-no-timeline="', html)
+        self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
+
     def test_fragment_alone_is_valid_scene(self):
         script = support.script_doc()
         section = presets.build_scene_section(

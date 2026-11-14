@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Renderer HyperFrames: gọi CLI bằng subprocess với danh sách tham số, không shell.
 
-HyperFrames nhận composition HTML và xuất MP4 (Node >= 22, ffmpeg). Lời gọi có timeout
-và injectable để test dùng fake renderer, không cần Node/Chrome/ffmpeg trong CI.
+HyperFrames nhận **thư mục dự án** (phải có ``index.html``) và xuất MP4 (Node >= 22,
+ffmpeg). Lời gọi có timeout và injectable để test dùng fake renderer, không cần
+Node/Chrome/ffmpeg trong CI.
+
+Container chạy ``--read-only``: cache HyperFrames nằm trong image (chỉ đọc) nên render
+lock của HyperFrames phải tắt (``HYPERFRAMES_RENDER_LOCK=off``; worker dựng một video
+một lúc). Bộ kiểm tra dung lượng của HyperFrames nhìn ``TMPDIR``; ``/tmp`` trong container
+là tmpfs 1 GB nên renderer tạo thư mục tạm trên volume gói và chỉ truyền ``TMPDIR`` đó
+cho subprocess ``hyperframes``, rồi dọn sạch.
 
 Narration WAV được ghép bằng ffmpeg sau khi HyperFrames dựng video câm; cũng là
 subprocess danh sách tham số, không shell.
@@ -10,6 +17,7 @@ subprocess danh sách tham số, không shell.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,6 +25,13 @@ from typing import Sequence
 
 DEFAULT_TIMEOUT_SECONDS = 900.0
 MAX_STDERR_CHARS = 2_000
+# HyperFrames luôn dựng <DIR>/index.html; entry khác tên sẽ render nội dung cũ/không có.
+RENDER_ENTRY_NAME = "index.html"
+# Render lock cần ghi vào HYPERFRAMES_CACHE_DIR (baked, chỉ đọc trong container).
+RENDER_LOCK_ENV = "HYPERFRAMES_RENDER_LOCK"
+RENDER_LOCK_OFF = "off"
+TMPDIR_ENV = "TMPDIR"
+RENDER_TEMPDIR_PREFIX = ".hyperframes-tmp-"
 
 # Biến môi trường được truyền thêm cho subprocess ngoài PATH/HOME/LANG. Mọi tên
 # bắt đầu bằng HYPERFRAMES_ đều qua (cache/config/telemetry của image), cùng các
@@ -76,6 +91,21 @@ def minimal_environment() -> dict[str, str]:
     return environment
 
 
+def render_environment(tmpdir: str | Path) -> dict[str, str]:
+    """Môi trường cho subprocess ``hyperframes``: TMPDIR trên volume gói, lock tắt.
+
+    ``minimal_environment`` vẫn truyền ``TMPDIR`` của container (``/tmp`` tmpfs nhỏ), nên
+    ở đây ghi đè bằng thư mục tạm nằm trong thư mục dựng để bộ kiểm tra dung lượng và
+    Chrome ghi file tạm trên volume gói. Render lock của HyperFrames tạo file trong
+    ``HYPERFRAMES_CACHE_DIR`` (baked, chỉ đọc) nên phải tắt: worker chỉ dựng một job
+    một lúc, lock không bảo vệ thêm gì.
+    """
+    environment = minimal_environment()
+    environment[TMPDIR_ENV] = str(tmpdir)
+    environment[RENDER_LOCK_ENV] = RENDER_LOCK_OFF
+    return environment
+
+
 def _tail(raw: object) -> str:
     if isinstance(raw, bytes):
         text = raw.decode("utf-8", "replace")
@@ -86,7 +116,7 @@ def _tail(raw: object) -> str:
 
 
 class HyperFramesRenderer:
-    """``hyperframes render -c <composition> -o <out>`` + ffmpeg mux lời kể."""
+    """``hyperframes render <thư mục dựng> -o <out>`` + ffmpeg ghép lời kể."""
 
     name = "hyperframes"
 
@@ -105,8 +135,9 @@ class HyperFramesRenderer:
         self._timeout = float(timeout)
         self._runner = runner or subprocess.run
 
-    def build_render_command(self, composition: Path, out: Path) -> list[str]:
-        return [self._binary, "render", "-c", str(composition), "-o", str(out)]
+    def build_render_command(self, project_dir: Path, out: Path) -> list[str]:
+        """Lệnh HyperFrames: DIR dạng positional (chứa ``index.html``) + ``-o``."""
+        return [self._binary, "render", str(project_dir), "-o", str(out)]
 
     def build_mux_command(self, video: Path, audio: Path, out: Path) -> list[str]:
         return [
@@ -125,10 +156,14 @@ class HyperFramesRenderer:
             "-b:a",
             "128k",
             "-shortest",
+            # Đích là file tạm ".video.mp4.<rand>.tmp" (os.replace sau đó); ffmpeg đoán
+            # container theo đuôi file nên phải nói rõ MP4, không thì ".tmp" bị từ chối.
+            "-f",
+            "mp4",
             str(out),
         ]
 
-    def _run(self, command: Sequence[str], *, cwd: Path) -> None:
+    def _run(self, command: Sequence[str], *, cwd: Path, env: dict[str, str]) -> None:
         try:
             completed = self._runner(
                 list(command),
@@ -136,7 +171,7 @@ class HyperFramesRenderer:
                 capture_output=True,
                 timeout=self._timeout,
                 check=False,
-                env=minimal_environment(),
+                env=env,
                 stdin=subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired:
@@ -152,6 +187,23 @@ class HyperFramesRenderer:
                 + (f": {detail}" if detail else "")
             )
 
+    def _render_silent(self, project_dir: Path, target: Path) -> None:
+        """Dựng video câm từ ``project_dir``; TMPDIR tạm nằm trong thư mục dựng, dọn sau."""
+        try:
+            tmpdir = Path(
+                tempfile.mkdtemp(prefix=RENDER_TEMPDIR_PREFIX, dir=str(project_dir))
+            )
+        except OSError as exc:
+            raise RenderError(f"không tạo được thư mục tạm trong thư mục dựng: {exc}") from None
+        try:
+            self._run(
+                self.build_render_command(project_dir, target),
+                cwd=project_dir,
+                env=render_environment(tmpdir),
+            )
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     @staticmethod
     def _require_output(path: Path) -> None:
         try:
@@ -162,25 +214,40 @@ class HyperFramesRenderer:
             raise RenderFailed(f"file đầu ra rỗng: {path.name}")
 
     def render(self, composition: str | Path, out: str | Path, *, audio: str | Path | None = None) -> None:
-        """Dựng composition; nếu có ``audio`` thì ghép lời kể vào video."""
+        """Dựng composition; nếu có ``audio`` thì ghép lời kể vào video.
+
+        ``composition`` là ``index.html`` trong thư mục dựng; HyperFrames nhận cả thư mục
+        nên kit/assets/fonts cạnh nó được phục vụ qua FileServer nội bộ.
+        """
         source = Path(composition)
         target = Path(out)
         if not source.is_file():
             raise RenderError(f"không thấy composition: {source}")
+        if source.name != RENDER_ENTRY_NAME:
+            raise RenderError(
+                f"composition phải là {RENDER_ENTRY_NAME} trong thư mục dựng, không phải {source.name!r}"
+            )
+        project_dir = source.parent
         target.parent.mkdir(parents=True, exist_ok=True)
-        cwd = source.parent
 
-        if audio is None:
-            self._run(self.build_render_command(source, target), cwd=cwd)
-            self._require_output(target)
-            return
+        narration: Path | None = None
+        if audio is not None:
+            narration = Path(audio)
+            if not narration.is_file():
+                raise RenderError(f"không thấy file lời kể: {narration}")
 
-        narration = Path(audio)
-        if not narration.is_file():
-            raise RenderError(f"không thấy file lời kể: {narration}")
+        # HyperFrames đoán container theo đuôi file, mà đích thật của worker là
+        # ".video.mp4.<rand>.tmp"; dựng vào silent.mp4 rồi thay thế.
         with tempfile.TemporaryDirectory(prefix=".render-video-", dir=str(target.parent)) as tmp:
             silent = Path(tmp) / "silent.mp4"
-            self._run(self.build_render_command(source, silent), cwd=cwd)
+            self._render_silent(project_dir, silent)
             self._require_output(silent)
-            self._run(self.build_mux_command(silent, narration, target), cwd=target.parent)
+            if narration is None:
+                os.replace(silent, target)
+            else:
+                self._run(
+                    self.build_mux_command(silent, narration, target),
+                    cwd=target.parent,
+                    env=minimal_environment(),
+                )
         self._require_output(target)

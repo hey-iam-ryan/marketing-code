@@ -169,6 +169,25 @@ class MotionTest(unittest.TestCase):
         self.assertIn("NETWORK_FETCH", user)
         self.assertEqual(client.requests_used, 3)
 
+    def test_repair_message_keeps_the_whole_scene_shell(self):
+        client = FakeMotionClient([invalid_html(), invalid_html(), valid_html()])
+        self.run_motion(client)
+        user = "\n".join(
+            message["content"] for message in client.messages[1] if message["role"] == "user"
+        )
+        instruction = user.split("<canh-loi>", 1)[0]
+        self.assertIn('class="scene clip"', instruction)
+        self.assertIn("data-scene-id", instruction)
+        self.assertIn("data-start", instruction)
+        self.assertIn("data-duration", instruction)
+        self.assertIn("--start/--d", instruction)
+
+    def test_system_prompt_requires_the_no_timeline_root(self):
+        messages = build_motion_messages(SCRIPT, DURATIONS, ASSETS, {"styles.css": "body{}"})
+        system = messages[0]["content"]
+        self.assertIn('data-start="0"', system)
+        self.assertIn("data-no-timeline", system)
+
     def test_quota_exhausted_leaves_no_partial_files(self):
         client = FakeMotionClient([invalid_html(), QuotaExhausted("hết quota")])
         with self.assertRaises(QuotaExhausted):

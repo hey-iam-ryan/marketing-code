@@ -2,16 +2,22 @@
 <html lang="vi">
 <head>
   <title>Video Factory base 1080x1920</title>
-  <link rel="stylesheet" href="/opt/video-factory/kit/styles.css">
-  <link rel="stylesheet" href="/opt/video-factory/kit/animations.css">
+  <link rel="stylesheet" href="kit/styles.css">
+  <link rel="stylesheet" href="kit/animations.css">
 </head>
 <body>
   <!--
-    Khung gốc 1080x1920. Mỗi cảnh là một <section class="scene">
-    có data-scene-id, data-duration và biến CSS --start/--d.
+    Khung gốc 1080x1920 của HyperFrames. <main> giữ data-composition-id (timeline
+    gốc), data-width/data-height (khung dựng), data-duration (tổng độ dài video),
+    data-start="0" và data-no-timeline (thuộc tính boolean, không có giá trị) để
+    HyperFrames biết composition không có timeline GSAP: thiếu chúng, lint báo lỗi
+    và bước dựng chờ window.__timelines tới 45 giây.
+    Mỗi cảnh là một <section class="scene clip"> có data-scene-id, data-start,
+    data-duration và biến CSS --start/--d. data-start/data-duration là giây trên
+    timeline; --start/--d chỉ để CSS/checker đọc lại.
     Không dùng script, URL mạng, font ngoài hay thư viện bên thứ ba.
   -->
-  <main id="composition" data-total-duration="0">
+  <main id="composition" data-composition-id="main" data-start="0" data-no-timeline data-width="1080" data-height="1920" data-duration="0" data-total-duration="0">
     <!-- Các section cảnh đặt ở đây. Xem kit/scenes/ cho mẫu. -->
   </main>
 </body>

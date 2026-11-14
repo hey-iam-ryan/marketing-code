@@ -9,8 +9,9 @@ Mỗi lần một việc, lượt giọng trước lượt dựng:
   composition khớp giọng.
 - **Lượt dựng** (``render.request``):
 
-1. Copy ``script.yaml``/``composition.html``/``assets``/``kit`` vào thư mục dựng riêng
-   trong gói; chạy cổng ``scripts/scene_script.py`` + nhãn AI trước khi TTS (clip > 5 giây
+1. Copy ``script.yaml``/``composition.html``/``assets``/``kit``/``fonts`` vào thư mục
+   dựng riêng trong gói (``index.html`` + ``kit/`` + ``fonts/`` là những gì HyperFrames
+   phục vụ); chạy cổng ``scripts/scene_script.py`` + nhãn AI trước khi TTS (clip > 5 giây
    hoặc bên thứ ba quá ngưỡng thì dừng ngay).
 2. Dùng lại giọng đã lưu nếu ``voice.json`` thuộc đúng kịch bản và giọng (khác thì
    ``voice_stale``); gói không có lượt giọng thì TTS ngay. Tính timeline, ghi
@@ -56,7 +57,7 @@ import protocol
 import scene_gate
 import static_check
 import timing
-from renderer import HyperFramesRenderer, RenderError
+from renderer import RENDER_ENTRY_NAME, HyperFramesRenderer, RenderError
 from tts import (
     SilentTTS,
     TTSEngine,
@@ -90,6 +91,15 @@ VF_TEMP_PREFIXES = (
 )
 VF_DIR_PREFIXES = (".render-work-", ".render-video-", ".voice-work-")
 DEFAULT_VOICE = "vieneu-default"
+# Font thương hiệu nằm ngoài repo: image cài sẵn, hoặc mount read-only cùng đường dẫn.
+DEFAULT_FONTS_DIR = Path("/opt/video-factory/fonts")
+FONTS_ENV = "VIDEO_FACTORY_FONTS"
+# Composition cũ trỏ tuyệt đối vào /opt; HyperFrames chỉ phục vụ thư mục dựng nên bản
+# copy dùng cho renderer phải đổi về đường dẫn tương đối (kit/styles.css, fonts/...).
+LEGACY_KIT_PREFIX = "/opt/video-factory/kit/"
+LEGACY_FONTS_PREFIX = "/opt/video-factory/fonts/"
+RELATIVE_KIT_PREFIX = "kit/"
+RELATIVE_FONTS_PREFIX = "fonts/"
 VOICE_FILE_RE = re.compile(r"^sentence-[0-9]{2,4}\.wav$", re.ASCII)
 
 
@@ -176,6 +186,18 @@ def _digest(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return "sha256:" + digest.hexdigest()
+
+
+def _normalize_render_paths(text: str) -> str:
+    """Đổi URL tuyệt đối ``/opt/video-factory/{kit,fonts}/`` sang tương đối.
+
+    HyperFrames phục vụ đúng thư mục dựng qua FileServer nội bộ, nên URL tuyệt đối
+    không tải được trong lúc render. Composition mới đã dùng ``kit/...``; hàm này giữ
+    composition cũ (và output LLM cũ) vẫn dựng được.
+    """
+    return text.replace(LEGACY_KIT_PREFIX, RELATIVE_KIT_PREFIX).replace(
+        LEGACY_FONTS_PREFIX, RELATIVE_FONTS_PREFIX
+    )
 
 
 def _as_int(value: object, default: int = 0) -> int:
@@ -532,7 +554,8 @@ class RenderWorker:
 
             self._copy_assets(directory, workdir)
             self._copy_kit(workdir)
-            composition_copy = workdir / protocol.COMPOSITION_NAME
+            self._copy_fonts(workdir)
+            composition_copy = workdir / RENDER_ENTRY_NAME
             composition_text = self._copy_composition(composition_src, composition_copy)
 
             voice = str(request.get("voice") or DEFAULT_VOICE)
@@ -786,14 +809,22 @@ class RenderWorker:
             return Path(configured)
         return Path(__file__).resolve().parent / "kit"
 
-    def _copy_tree(self, source: Path, target: Path) -> None:
+    def _copy_tree(self, source: Path, target: Path, *, strict: bool = True) -> None:
+        """Copy cây file; ``strict`` từ chối symlink, ngược lại bỏ qua symlink.
+
+        Kit là file của repo nên phải chặt. Font do người vận hành mount có thể chứa
+        symlink; bản copy bỏ qua chúng và DejaVu dự phòng vẫn dùng được.
+        """
         for root, dirs, files in os.walk(source, followlinks=False):
             root_path = Path(root)
             for name in list(dirs):
-                if (root_path / name).is_symlink():
+                if not (root_path / name).is_symlink():
+                    continue
+                if strict:
                     raise protocol.UnsafePathError(
                         f"thư mục tài nguyên là symlink, từ chối: {name}"
                     )
+                dirs.remove(name)
             relative = root_path.relative_to(source)
             destination = target / relative
             try:
@@ -803,9 +834,11 @@ class RenderWorker:
             for name in files:
                 item = root_path / name
                 if item.is_symlink() or not item.is_file():
-                    raise protocol.UnsafePathError(
-                        f"file tài nguyên là symlink/không phải file, từ chối: {name}"
-                    )
+                    if strict:
+                        raise protocol.UnsafePathError(
+                            f"file tài nguyên là symlink/không phải file, từ chối: {name}"
+                        )
+                    continue
                 try:
                     shutil.copyfile(item, destination / name)
                 except OSError as exc:
@@ -818,18 +851,24 @@ class RenderWorker:
             raise RequestError(f"không copy được {source.name}: {exc}") from None
 
     def _copy_composition(self, source: Path, target: Path) -> str:
+        """Ghi ``index.html`` cho HyperFrames và trả đúng nội dung đã ghi.
+
+        Đường dẫn tuyệt đối ``/opt/video-factory/...`` của composition cũ được đổi sang
+        tương đối trong **bản copy** (kit/ và fonts/ nằm cạnh index.html), nên checker
+        tĩnh và renderer chạy trên cùng một chuỗi byte.
+        """
         try:
             data = source.read_bytes()
         except OSError as exc:
             raise RequestError(f"không đọc được composition: {exc}") from None
-        if not data.startswith(b"\xef\xbb\xbf"):
-            data = b"\xef\xbb\xbf" + data
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise RequestError("composition không phải UTF-8 hợp lệ") from None
+        text = _normalize_render_paths(text)
         try:
-            target.write_bytes(data)
+            # BOM UTF-8 để tiếng Việt vẫn đúng khi không có <meta charset>.
+            target.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
         except OSError as exc:
             raise RequestError(f"không copy được composition: {exc}") from None
         return text
@@ -859,6 +898,25 @@ class RenderWorker:
         except OSError as exc:
             raise RequestError(f"không tạo được thư mục kit tạm: {exc}") from None
         self._copy_tree(source, target)
+
+    def _fonts_directory(self) -> Path:
+        configured = os.environ.get(FONTS_ENV)
+        return Path(configured) if configured else DEFAULT_FONTS_DIR
+
+    def _copy_fonts(self, workdir: Path) -> None:
+        """Copy font thương hiệu vào ``<workdir>/fonts`` để ``kit/styles.css`` trỏ tới.
+
+        Không có font (máy dev, image không mount) thì bỏ qua: CSS fallback DejaVu Sans.
+        """
+        source = self._fonts_directory()
+        if source.is_symlink() or not source.is_dir():
+            return
+        target = workdir / "fonts"
+        try:
+            target.mkdir()
+        except OSError as exc:
+            raise RequestError(f"không tạo được thư mục fonts tạm: {exc}") from None
+        self._copy_tree(source, target, strict=False)
 
     def _temp_path(self, directory: Path, final_name: str) -> Path:
         fd, tmp_name = tempfile.mkstemp(prefix=f".{final_name}.", suffix=".tmp", dir=str(directory))

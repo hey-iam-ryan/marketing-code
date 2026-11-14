@@ -5,7 +5,7 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 
 | File | Dùng để |
 |---|---|
-| `base.html` | Khung HTML gốc; scene là `<section class="scene" data-scene-id=... data-duration=...>` |
+| `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
 | `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker |
 | `animations.css` | Helper animation thuần CSS keyframes (`anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`...) |
 | `scenes/*.html` | 6 mẫu cảnh đầy đủ: ảnh tin tức zoom + chữ bay, clip trong khung, bản đồ, timeline, sticker, chuyển cảnh |
@@ -13,13 +13,29 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 
 ## Quy ước composition
 
-- Mỗi cảnh: `<section class="scene" data-scene-id="s1" data-duration="4.0" style="--start: 0s; --d: 4.0s;">`.
-  `--start` là mốc cộng dồn, `--d` bằng `data-duration`; checker chặn nếu lệch quá 0,2 giây.
-- Tổng `data-duration` khớp tổng thời lượng **WAV thật** của TTS (dung sai 0,2 giây);
-  worker đo lại WAV và dừng với `timing_drift` nếu lệch.
+- Khung gốc: `<main id="composition" data-composition-id="main" data-start="0"
+  data-no-timeline data-width="1080" data-height="1920" data-duration="<tổng>"
+  data-total-duration="<tổng>">`.
+  `data-duration` trên `<main>` là độ dài video mà HyperFrames dựng; thiếu nó video
+  bị coi là 0 giây. `data-total-duration` là bản sao tương thích cho kit cũ.
+  `data-start="0"` và `data-no-timeline` (thuộc tính boolean, viết trống giá trị) khai
+  báo composition **không có timeline GSAP**: thiếu chúng, lint của HyperFrames 0.9.26
+  báo lỗi và bước dựng chờ `window.__timelines` tới 45 giây trước khi tiếp tục (video
+  11,5 giây đã mất 66 giây để dựng trên server).
+- Mỗi cảnh: `<section class="scene clip" data-scene-id="s1" data-start="0"
+  data-duration="4.0" style="--start: 0s; --d: 4.0s;">`. `clip` là class HyperFrames
+  dùng để đặt cảnh vào timeline; `data-start` là mốc bắt đầu cộng dồn, `data-duration`
+  bằng `--d`; checker chặn nếu lệch quá 0,2 giây.
+- Tổng `data-duration` của các cảnh khớp `data-duration` của `<main>` và tổng thời lượng
+  **WAV thật** của TTS (dung sai 0,2 giây); worker đo lại WAV và dừng với
+  `timing_drift` nếu lệch.
+- HyperFrames tự quy đổi animation CSS của từng cảnh về mốc `data-start` của cảnh đó,
+  nên `animation-delay` trong kit là tương đối so với đầu cảnh, **không** cộng
+  `--start` lần nữa.
 - Đường dẫn được phép: `assets/...` (file trong `/packages/<id>/assets/`),
-  `kit/...` (được copy vào thư mục dựng riêng), `/opt/video-factory/kit/...`,
-  `/opt/video-factory/fonts/...`, `data:` URI và neo `#`.
+  `kit/...` và `fonts/...` (tương đối; worker copy kit và font thương hiệu vào thư mục
+  dựng), `/opt/video-factory/kit/...` và `/opt/video-factory/fonts/...` (composition cũ),
+  `data:` URI và neo `#`.
 - Đường dẫn được percent-decode lặp, từ chối ký tự điều khiển/khoảng trắng, chuẩn hóa
   `posixpath.normpath`; `%2e%2e`, `../` và đường dẫn ra ngoài kit/gói bị từ chối.
 
@@ -40,6 +56,7 @@ dựng riêng nên tiếng Việt vẫn đúng. Animation chỉ bằng CSS keyfr
 
 File font **không commit vào repo**. Image Video Factory cài font đủ dấu tiếng Việt tại
 `/opt/video-factory/fonts/` (mặc định `BeVietnamPro-Regular.ttf` và
-`BeVietnamPro-Bold.ttf`); `styles.css` trỏ tới đường dẫn đó và fallback `DejaVu Sans`
-đã có trong image. Khi Giám đốc chốt Channel Bible, thay file font trong image hoặc
-mount read-only tại cùng đường dẫn.
+`BeVietnamPro-Bold.ttf`); worker copy thư mục đó vào `fonts/` trong thư mục dựng và
+`styles.css` trỏ tương đối `../fonts/...` (file CSS nằm trong `kit/`). Fallback
+`DejaVu Sans` có sẵn trong image. Khi Giám đốc chốt Channel Bible, thay file font trong
+image hoặc mount read-only tại cùng đường dẫn.

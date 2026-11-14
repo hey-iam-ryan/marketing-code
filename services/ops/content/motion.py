@@ -219,11 +219,24 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - Không thêm script, không gọi mạng, không tải font/thư viện ngoài.
 
 QUY TẮC KỸ THUẬT:
-- Mỗi cảnh là một <section class="scene" data-scene-id="<id>" data-duration="<giây>"
-  style="--start: <giây>s; --d: <giây>s;">...</section>.
-- Dùng đúng id và đúng thời lượng trong <thoi-luong>; tổng thời lượng phải khớp.
-- Chỉ dùng CSS và file trong kit: /opt/video-factory/kit/styles.css,
-  /opt/video-factory/kit/animations.css. Animation bằng CSS keyframes của kit.
+- Khung gốc bắt buộc: <main id="composition" data-composition-id="main" data-start="0"
+  data-no-timeline data-width="1080" data-height="1920" data-duration="<tổng>"
+  data-total-duration="<tổng>">.
+  data-duration của <main> là độ dài video; thiếu hoặc sai thì renderer không dựng được.
+  data-start="0" và data-no-timeline (thuộc tính boolean, viết trống giá trị) khai báo
+  video không có timeline GSAP; thiếu chúng, lint báo lỗi và bước dựng chờ timeline
+  45 giây trước khi tiếp tục.
+- Mỗi cảnh là một <section class="scene clip" data-scene-id="<id>"
+  data-start="<bắt đầu>" data-duration="<giây>"
+  style="--start: <bắt đầu>s; --d: <giây>s;">...</section>.
+  class "clip" là bắt buộc để HyperFrames đặt cảnh vào timeline; data-start là mốc
+  cộng dồn từ 0, data-duration là độ dài cảnh.
+- Dùng đúng id và đúng thời lượng trong <thoi-luong>; tổng data-duration các cảnh phải
+  bằng data-duration của <main> và khớp tổng thời lượng giọng.
+- Chỉ dùng CSS và file trong kit: kit/styles.css, kit/animations.css (đường dẫn tương
+  đối; HyperFrames phục vụ thư mục dựng, không dùng /opt/...). Animation bằng CSS
+  keyframes của kit; độ trễ trong animation là tương đối so với đầu cảnh (không cộng
+  --start vào animation-delay).
 - Ảnh/clip chỉ dùng đúng đường dẫn trong danh sách <tai-nguyen> (dạng assets/...).
 - Chữ trên hình là chữ thật trong HTML, không nhờ AI vẽ; tiếng Việt đủ dấu.
 - Không dùng http(s)://, //host, fetch, XMLHttpRequest, WebSocket, EventSource,
@@ -273,7 +286,8 @@ def build_repair_messages(
     user = "\n".join(
         [
             f"Chỉ sửa cảnh '{scene_id}'. Trả về đúng một thẻ <section> thay thế, "
-            "giữ nguyên data-scene-id và data-duration, không trả cả tài liệu.",
+            'giữ nguyên class="scene clip", data-scene-id, data-start, data-duration '
+            "và style --start/--d đúng như trong <thoi-luong>, không trả cả tài liệu.",
             f"<canh-loi>\n{json_data_text(scene_html)}\n</canh-loi>",
             f"<loi-kiem-tra>\n{json_data_text(list(findings))}\n</loi-kiem-tra>",
             f"<thoi-luong>\n{json_data_text(expected)}\n</thoi-luong>",
