@@ -32,7 +32,9 @@ import hashlib
 import importlib.util
 import json
 import logging
+import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -2665,11 +2667,14 @@ def _tail(text: str) -> str:
 
 
 class VideoFactoryRenderStep:
-    """Ghi ``render.request`` theo ``services/video-factory/protocol.py`` và đọc kết quả.
+    """Bước dựng ba lượt qua file với worker Video Factory: giọng → motion → dựng.
 
-    Nạp ``protocol.py`` động (không import package Video Factory) để Ops không phụ thuộc
-    vào mã container. Thiếu ``composition.html`` là lỗi bước: Dispatcher giữ trạng thái
-    ``rendering`` và báo 🔴, không tự dựng video.
+    ``start`` ghi ``voice.request`` ghim digest kịch bản đã duyệt. ``status`` theo dõi:
+    khi worker ghi ``voice.done``, bước này đọc thời lượng giọng thật trong ``voice.json``,
+    gọi vai trò LLM ``motion`` viết ``composition.html`` (lỗi, hết hạn mức hoặc thiếu
+    key thì dùng preset, D4) rồi ghi ``render.request``; sau đó đọc ``render.done`` /
+    ``render.failed`` như trước. Nạp ``protocol.py`` động (không import package Video
+    Factory) để Ops không phụ thuộc vào mã container.
     """
 
     def __init__(
@@ -2678,12 +2683,18 @@ class VideoFactoryRenderStep:
         *,
         video_factory_dir: str | Path | None = None,
         voice: str = "vieneu-default",
+        environ: Mapping[str, str] | None = None,
+        transport=None,
+        motion_client_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._root = package.packages_root(root)
         self._video_factory_dir = (
             Path(video_factory_dir) if video_factory_dir is not None else None
         )
         self._voice = voice
+        self._environ = dict(environ) if environ is not None else None
+        self._transport = transport
+        self._motion_client_factory = motion_client_factory
         self._protocol: ModuleType | None = None
 
     def _load_protocol(self) -> ModuleType:
@@ -2730,50 +2741,56 @@ class VideoFactoryRenderStep:
             raise StepError(f"không ghi được manifest: {exc}") from None
 
     def start(self, content_id: str, script_hash: str, now: float) -> str:
+        """Ghi ``voice.request`` ghim digest; trả token là mtime của yêu cầu giọng.
+
+        Dùng lại yêu cầu giọng **cùng digest** đang chờ hoặc đã xong (Ops chết trước khi
+        lưu token, hoặc thử lại sau khi lượt dựng lỗi). Khi dùng lại giọng mà lượt dựng
+        trước đã lỗi/không còn, bỏ yêu cầu dựng cũ để ``status`` viết composition mới.
+        """
         if not isinstance(script_hash, str) or not script_hash.strip():
             raise StepError("yêu cầu dựng phải có digest kịch bản")
+        pinned = script_hash.strip()
         protocol = self._load_protocol()
         try:
             directory = protocol.package_dir(self._root, content_id)
-            request = directory / protocol.REQUEST_NAME
-            if request.is_file() and not request.is_symlink():
-                # Chết sau khi ghi yêu cầu nhưng trước khi lưu token: dùng lại yêu cầu
-                # đang chờ (hoặc đã xong) **cùng digest** thay vì ghi bản mới.
-                request_ns = request.stat().st_mtime_ns
-                if _request_script_hash(request) == script_hash.strip():
-                    done_ns = _mtime_ns(directory / protocol.DONE_NAME)
-                    if protocol.request_is_pending(directory) or (
-                        done_ns is not None and done_ns >= request_ns
-                    ):
-                        return str(request_ns)
-                # Yêu cầu cũ của kịch bản khác: bỏ kết quả dựng cũ để token mới
-                # không thể được coi là đã xong.
-                _unlink_quietly(directory / protocol.DONE_NAME)
-                _unlink_quietly(directory / protocol.FAILED_NAME)
-            protocol.safe_file(
-                self._root, content_id, protocol.COMPOSITION_NAME, must_exist=True
-            )
+            voice_request = directory / protocol.VOICE_REQUEST_NAME
+            if (
+                voice_request.is_file()
+                and not voice_request.is_symlink()
+                and _request_script_hash(voice_request) == pinned
+            ):
+                voice_ns = voice_request.stat().st_mtime_ns
+                voice_done_ns = _mtime_ns(directory / protocol.VOICE_DONE_NAME)
+                if protocol.voice_request_is_pending(directory) or (
+                    voice_done_ns is not None and voice_done_ns >= voice_ns
+                ):
+                    if not self._render_reusable(protocol, directory, pinned):
+                        self._drop_render(protocol, directory)
+                    return str(voice_ns)
             protocol.safe_file(
                 self._root, content_id, protocol.SCRIPT_NAME, must_exist=True
             )
+            # Giọng/dựng của kịch bản khác hoặc đã lỗi: bỏ để token mới không bị coi là xong.
+            self._drop_render(protocol, directory)
+            for name in (protocol.VOICE_DONE_NAME, protocol.VOICE_FAILED_NAME):
+                _unlink_quietly(directory / name)
             payload = {
                 "version": protocol.REQUEST_VERSION,
                 "content_id": content_id,
-                "composition": protocol.COMPOSITION_NAME,
                 "script": protocol.SCRIPT_NAME,
-                "script_hash": script_hash.strip(),
+                "script_hash": pinned,
                 "voice": self._voice,
                 "created_at": datetime.now(timezone.utc).isoformat(
                     timespec="seconds"
                 ),
                 "dispatcher": {"requested_at": float(now)},
             }
-            path = protocol.atomic_write_json(directory / protocol.REQUEST_NAME, payload)
+            path = protocol.atomic_write_json(voice_request, payload)
             return str(path.stat().st_mtime_ns)
         except StepError:
             raise
         except Exception as exc:
-            raise StepError(f"không ghi được render.request: {exc}") from None
+            raise StepError(f"không ghi được voice.request: {exc}") from None
 
     def reset(self, content_id: str) -> None:
         protocol = self._load_protocol()
@@ -2783,8 +2800,17 @@ class VideoFactoryRenderStep:
                 protocol.REQUEST_NAME,
                 protocol.DONE_NAME,
                 protocol.FAILED_NAME,
+                protocol.VOICE_REQUEST_NAME,
+                protocol.VOICE_DONE_NAME,
+                protocol.VOICE_FAILED_NAME,
+                protocol.VOICE_MANIFEST_NAME,
             ):
                 _unlink_quietly(directory / name)
+            voice_dir = directory / protocol.VOICE_DIR_NAME
+            if voice_dir.is_symlink():
+                voice_dir.unlink()
+            elif voice_dir.is_dir():
+                shutil.rmtree(voice_dir, ignore_errors=True)
         except StepError:
             raise
         except Exception as exc:
@@ -2793,23 +2819,124 @@ class VideoFactoryRenderStep:
     def status(self, content_id: str, token: str) -> RenderStatus:
         protocol = self._load_protocol()
         try:
-            request_ns = int(token)
+            voice_ns = int(token)
         except (TypeError, ValueError):
             return RenderStatus("failed", "token yêu cầu dựng không hợp lệ")
         try:
             directory = protocol.package_dir(self._root, content_id)
+            voice_request = directory / protocol.VOICE_REQUEST_NAME
+            if voice_request.is_symlink() or not voice_request.is_file():
+                return RenderStatus("failed", "voice.request bị xóa")
+            pinned = _request_script_hash(voice_request)
+            if pinned is None:
+                return RenderStatus("failed", "voice.request thiếu digest kịch bản")
+
             request = directory / protocol.REQUEST_NAME
-            if not request.is_file():
-                return RenderStatus("failed", "render.request bị xóa")
-            done_ns = _mtime_ns(directory / protocol.DONE_NAME)
-            if done_ns is not None and done_ns >= request_ns:
-                return RenderStatus("done")
-            failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
-            if failed_ns is not None and failed_ns >= request_ns:
-                return RenderStatus("failed", _render_failure(directory / protocol.FAILED_NAME))
+            request_ns = _mtime_ns(request)
+            if (
+                request_ns is not None
+                and request_ns >= voice_ns
+                and not request.is_symlink()
+                and _request_script_hash(request) == pinned
+            ):
+                done_ns = _mtime_ns(directory / protocol.DONE_NAME)
+                if done_ns is not None and done_ns >= request_ns:
+                    return RenderStatus("done")
+                failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
+                if failed_ns is not None and failed_ns >= request_ns:
+                    return RenderStatus("failed", _render_failure(directory / protocol.FAILED_NAME))
+                return RenderStatus("pending")
+
+            voice_done_ns = _mtime_ns(directory / protocol.VOICE_DONE_NAME)
+            voice_failed_ns = _mtime_ns(directory / protocol.VOICE_FAILED_NAME)
+            if voice_failed_ns is not None and voice_failed_ns >= voice_ns and (
+                voice_done_ns is None or voice_failed_ns >= voice_done_ns
+            ):
+                return RenderStatus(
+                    "failed",
+                    "giọng: " + _render_failure(directory / protocol.VOICE_FAILED_NAME),
+                )
+            if voice_done_ns is not None and voice_done_ns >= voice_ns:
+                self._compose(directory, pinned)
             return RenderStatus("pending")
         except Exception as exc:
             return RenderStatus("failed", f"không đọc được kết quả dựng: {exc}")
+
+    # -- lượt motion -------------------------------------------------------
+    def _compose(self, directory: Path, pinned: str) -> None:
+        """Viết composition khớp giọng đã lưu và ghi ``render.request`` ghim ``pinned``.
+
+        Model ``motion`` lỗi, hết hạn mức hoặc không dựng được client (thiếu key/model)
+        thì dùng preset cho mọi cảnh để video vẫn xong (D4, 0 USD); lý do ghi trong yêu cầu.
+        """
+        import yaml
+
+        from content import motion
+
+        protocol = self._load_protocol()
+        manifest = _read_json_object(directory / protocol.VOICE_MANIFEST_NAME)
+        if manifest is None:
+            raise StepError("voice.done có nhưng thiếu voice.json hợp lệ")
+        # Digest Ops và worker cùng dạng ``sha256:`` trên byte của script.yaml.
+        if manifest.get("script_hash") != pinned:
+            raise StepError("giọng đã lưu không thuộc bản kịch bản đã duyệt")
+        durations = manifest.get("scene_durations")
+        if not isinstance(durations, Mapping) or not durations:
+            raise StepError("voice.json thiếu thời lượng từng cảnh")
+        script_path = protocol.safe_file(
+            self._root, directory.name, protocol.SCRIPT_NAME, must_exist=True
+        )
+        script = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+        common = {
+            "package_dir": directory,
+            "script": script,
+            "scene_durations": durations,
+            "voice": self._voice,
+            "script_hash": pinned,
+        }
+        try:
+            client = self._motion_client()
+        except Exception as exc:
+            reason = f"không có client motion: {exc}"
+        else:
+            try:
+                motion.run_motion(client=client, **common)
+                return
+            except Exception as exc:
+                reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
+        logging.warning("Dựng %s bằng preset: %s", directory.name, reason)
+        motion.run_preset(reason=reason, **common)
+
+    def _motion_client(self):
+        if self._motion_client_factory is not None:
+            return self._motion_client_factory()
+        from content.http import default_transport
+        from content.llm import role_client_from_env
+
+        # Client mới cho mỗi video: hạn mức request ``motion`` tính theo một lần chạy.
+        return role_client_from_env(
+            "motion",
+            self._transport or default_transport(),
+            environ=self._environ if self._environ is not None else os.environ,
+        )
+
+    @staticmethod
+    def _render_reusable(protocol: ModuleType, directory: Path, pinned: str) -> bool:
+        request = directory / protocol.REQUEST_NAME
+        if request.is_symlink() or not request.is_file():
+            return False
+        if _request_script_hash(request) != pinned:
+            return False
+        request_ns = request.stat().st_mtime_ns
+        done_ns = _mtime_ns(directory / protocol.DONE_NAME)
+        return protocol.request_is_pending(directory) or (
+            done_ns is not None and done_ns >= request_ns
+        )
+
+    @staticmethod
+    def _drop_render(protocol: ModuleType, directory: Path) -> None:
+        for name in (protocol.REQUEST_NAME, protocol.DONE_NAME, protocol.FAILED_NAME):
+            _unlink_quietly(directory / name)
 
 
 def _mtime_ns(path: Path) -> int | None:
@@ -2817,6 +2944,17 @@ def _mtime_ns(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def _read_json_object(path: Path) -> Mapping[str, Any] | None:
+    """Object JSON trong file gói; ``None`` nếu thiếu, là symlink hoặc hỏng."""
+    if path.is_symlink():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, Mapping) else None
 
 
 def _request_script_hash(path: Path) -> str | None:

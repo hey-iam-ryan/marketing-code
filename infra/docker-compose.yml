@@ -96,6 +96,11 @@ services:
       - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
       - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
       - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
+      # Vai trò motion viết composition trong Ops: cần kit, preset và checker tĩnh của
+      # Video Factory (chỉ thư viện chuẩn), mount chỉ đọc cạnh protocol.py.
+      - ../services/video-factory/presets.py:/app/video-factory/presets.py:ro
+      - ../services/video-factory/static_check.py:/app/video-factory/static_check.py:ro
+      - ../services/video-factory/kit:/app/video-factory/kit:ro
     mem_limit: 512m
     # Dispatcher.close() chờ bước đang chạy tối đa 60 giây trước khi đóng SQLite.
     stop_grace_period: 70s

@@ -58,7 +58,7 @@ Kịch bản đã duyệt
 |---|---|---|---|
 | [01](phase-01-protocol-and-spec.md) | Hợp đồng file lượt giọng + đổi quy tắc thời lượng trong spec | Vuong | code xong; spec/README chờ #153 |
 | [02](phase-02-worker-voice-pass.md) | Worker: lượt giọng, lượt dựng dùng lại WAV, kiểm tra hình–tiếng | Vuong | xong |
-| [03](phase-03-ops-voice-motion-render.md) | Ops: bước dựng chạy giọng → motion (preset dự phòng) → dựng | Vuong | pending |
+| [03](phase-03-ops-voice-motion-render.md) | Ops: bước dựng chạy giọng → motion (preset dự phòng) → dựng | Vuong | xong |
 | [04](phase-04-server-run.md) | Chạy thật trên server với VieNeu (T028) | Hậu + Vuong | pending |
 
 Thứ tự: PR #144 (adapter VieNeu) đã merge 14/11. Phase 01 sửa `docs/video-factory-spec.md` và README Video Factory,
