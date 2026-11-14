@@ -14,11 +14,11 @@ Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>`. Labe
 | Soát nội dung, nghiệm thu | `brand-guard` | — | **Phải khác hãng model với người viết** |
 | Dựng video từ kịch bản (kể cả thiết kế hiệu ứng) | `video-factory` | — | Trên server: giọng trước → motion → dựng; hiệu ứng do vai trò `motion` trong Ops viết, bạn không viết |
 | Số liệu, báo cáo tuần, bảng điểm nền tảng | `analyst` | `strategist` | X: chỉ đọc số liệu một lần sau 7 ngày |
-| Tính năng lớn cần spec | `kiro` | `claude-code` | Kiro viết spec, rồi tạo thẻ code cho Claude Code / Codex |
+| Tính năng lớn cần spec | `claude-code` | `codex` | Claude Code viết spec, rồi tạo thẻ code cho Claude Code / Codex |
 | Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |
 | Script, tự động hóa, sửa lỗi, Dispatcher | `codex` | `claude-code` | Bình luận `@codex` trên Issue |
 
-Thẻ của `kiro`, `claude-code`, `codex` nằm trong repo **`marketing-code`**. Mọi thẻ khác nằm trong **`marketing-hq`**.
+Thẻ của `claude-code`, `codex` nằm trong repo **`marketing-code`**. Mọi thẻ khác nằm trong **`marketing-hq`**.
 
 ## Quy tắc chọn
 1. Chọn **nhân viên chính**. Chỉ dùng dự phòng khi xử lý sự cố (xem `xu-ly-su-co.md`).

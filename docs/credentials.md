@@ -19,7 +19,7 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 1. **Mỗi service chỉ nhận đúng key của mình.** Hermes ← `hermes.env` (không có token đăng bài). Dashboard (khi bật) ← `dashboard.env`. Ops ← `ops.env`.
 2. **Key không bao giờ nằm trong repo, chat hay Issue.** `.gitignore` chặn `*.env` (trừ file mẫu `*.env.example`).
 3. `settings.env` chỉ chứa **cấu hình không bí mật**. `deploy.sh` từ chối chạy nếu thấy dạng `…TOKEN=`, `…_KEY=`, `…SECRET…=`.
-4. **Đăng nhập của đội dev** (Claude Code, Codex, Kiro, `gh`) do từng CLI tự lưu trong keychain của máy dev.
+4. **Đăng nhập của đội dev** (Claude Code, Codex, `gh`) do từng CLI tự lưu trong keychain của máy dev.
 5. Tài khoản quản trị (GitHub, Google, Meta, Oracle, Cloudflare) dùng **trình quản lý mật khẩu** + bật **2FA**.
 6. Chế độ `file`: nên lưu thêm một bản key trong trình quản lý mật khẩu để không mất key khi hỏng máy.
 

@@ -1,6 +1,6 @@
 # Phòng Marketing AI
 
-Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent** làm Trưởng phòng, giao việc trên GitHub Projects cho các nhân viên AI (Claude Code, Codex, Kiro, các model qua API). Mục tiêu: doanh thu quảng cáo trên YouTube và các nền tảng khác.
+Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent** làm Trưởng phòng, giao việc trên GitHub Projects cho các nhân viên AI (Claude Code, Codex, các model qua API). Mục tiêu: doanh thu quảng cáo trên YouTube và các nền tảng khác.
 
 ## Cấu trúc
 

@@ -16,7 +16,7 @@
 | Chủ sở hữu | Bạn (Giám đốc) |
 | Liên quan | `requirements.md` (Agent2Mkt, bản sản phẩm để bán, là hướng đi sau này) |
 
-Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục vụ kênh của chính bạn. Bạn ra lệnh qua Telegram, Hermes Agent làm Trưởng phòng chia việc trên Kanban, và các AI khác (Claude Code, Codex, Kiro, các model qua API) làm nhân viên. Mục tiêu là **doanh thu quảng cáo của nền tảng**.
+Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục vụ kênh của chính bạn. Bạn ra lệnh qua Telegram, Hermes Agent làm Trưởng phòng chia việc trên Kanban, và các AI khác (Claude Code, Codex, các model qua API) làm nhân viên. Mục tiêu là **doanh thu quảng cáo của nền tảng**.
 
 ---
 
@@ -67,7 +67,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
  NHÂN VIÊN NỘI DUNG (API)        ĐỘI DEV (gói thuê bao)          VẬN HÀNH (code thường)
  Trend Scout · Strategist        Claude Code (@claude)           Dispatcher
  Copywriter · Social Editor      Codex (@codex)                  Video Factory
- Brand Guard · Analyst           Kiro (CLI qua Dispatcher)       Publisher → Postiz
+ Brand Guard · Analyst                                           Publisher → Postiz
                                                                        │
                                      YouTube · Facebook · Instagram · Threads · Telegram Channel · X
 ```
@@ -93,8 +93,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | | 🔀 Social Editor | Model siêu rẻ | Chuyển một gói nội dung thành caption, carousel, thread cho từng nền tảng |
 | | 🎨 Designer | Template + biểu đồ bằng code (ảnh AI chỉ khi nâng cấp) | Thumbnail, slide carousel |
 | Kiểm duyệt | 🛡️ Brand Guard | **Model khác hãng với Copywriter** + mô hình thị giác | Soát theo tiêu chí, Channel Bible, độ nguyên bản |
-| Dev | 📐 Kiro | Gói Kiro | Viết spec cho tính năng lớn |
-| | 💻 Claude Code | Gói Claude | Template video (Remotion), giao diện |
+| Dev | 💻 Claude Code | Gói Claude | Spec cho tính năng lớn, template video (Remotion), giao diện |
 | | ⚙️ Codex | Gói ChatGPT | Script, tự động hóa, sửa lỗi |
 | Vận hành | 🏭 Video Factory | Code | Dựng video từ kịch bản |
 | | 📤 Publisher | Code + Postiz | Gác cổng và đăng bài |
@@ -148,7 +147,7 @@ Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra 
 | Nhân viên | Cơ chế |
 |---|---|
 | Claude Code, Codex | Hermes bình luận `@claude ...` hoặc `@codex ...` vào Issue trong `marketing-code`. Agent chạy trên hạ tầng GitHub/OpenAI và mở Pull Request. ⚠️ **POC Phase 1 (Q10):** GitHub Action của Claude Code cần API key hoặc token gắn với gói, tiêu phút GitHub Actions (repo private có hạn mức free), và việc dùng gói cá nhân cho tự động hóa cần xem lại điều khoản. **Dự phòng:** Hermes chuẩn bị thẻ, bạn mở Claude Code / Codex trên máy mình và giao thẻ đó |
-| Kiro, nhân viên nội dung | **Phase 1–2:** chưa có Dispatcher. Hermes tự đóng các vai nội dung. Kiro / Claude Code / Codex do người vận hành kỹ thuật **tự chạy trên máy** theo thẻ. **Từ Phase 3:** **Dispatcher** (trong service Ops) trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
+| Đội dev, nhân viên nội dung | **Phase 1–2:** chưa có Dispatcher. Hermes tự đóng các vai nội dung. Claude Code / Codex do người vận hành kỹ thuật **tự chạy trên máy** theo thẻ. **Từ Phase 3:** **Dispatcher** (trong service Ops) trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
 | Việc định kỳ | **Dispatcher** (code, không dùng LLM): báo cáo sáng, nhắc thẻ đứng yên, đếm chi phí và hạn mức, nhắc token sắp hết hạn. Gửi Telegram bằng bot token của Hermes |
 
 ---
@@ -327,7 +326,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Caption cho từng nền tảng.
 - **2b. Media:**
   - POC giọng đọc (VieNeu vs Kokoro, hoặc tự thu âm).
-  - **Video Factory v1:** HyperFrames + hình ảnh tin tức có giấy phép + đồ họa dựng bằng code + thẻ chữ + TTS + phụ đề. Nội dung bên thứ ba tối đa ~50% thời lượng, mỗi clip ≤ 5 giây (mục 6.1). **Đội dev chạy thủ công:** người vận hành kỹ thuật (Q13, **phải chốt trước Phase 2**) mở Kiro viết spec, rồi Claude Code / Codex code trên máy, theo thẻ do Hermes tạo trong `marketing-code`. Nếu POC #5 đạt thì giao qua `@claude` / `@codex` trên GitHub.
+  - **Video Factory v1:** HyperFrames + hình ảnh tin tức có giấy phép + đồ họa dựng bằng code + thẻ chữ + TTS + phụ đề. Nội dung bên thứ ba tối đa ~50% thời lượng, mỗi clip ≤ 5 giây (mục 6.1). **Đội dev chạy thủ công:** người vận hành kỹ thuật (Q13, **phải chốt trước Phase 2**) dùng Claude Code viết spec, rồi Claude Code / Codex code trên máy, theo thẻ do Hermes tạo trong `marketing-code`. Nếu POC #5 đạt thì giao qua `@claude` / `@codex` trên GitHub.
 - **Bạn đăng tay** mọi output, ngay từ những video đầu tiên (bản dựng tay bằng CapCut/Canva vẫn được, trong lúc chờ Video Factory).
 - **Nhật ký thời gian:** sau mỗi video, Hermes hỏi bạn từng bước mất bao lâu, rồi ghi vào Issue.
 - **Xong khi:**
@@ -603,7 +602,7 @@ deploy.sh (mỗi lần deploy, tự động)
 | Mất key khi hỏng máy (chế độ `file`) | Lưu một bản trong trình quản lý mật khẩu (Bitwarden Password Manager free) hoặc chuyển sang chế độ `bitwarden` |
 
 - **Refresh token OAuth** (YouTube, Meta) không nằm trong file hay Bitwarden vì tự đổi khi làm mới: Ops lưu trong database, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`.
-- **Đăng nhập đội dev** (Claude Code, Codex, Kiro, `gh`) nằm trong keychain của máy dev. **Tài khoản quản trị** (GitHub, Google, Meta, Oracle, Cloudflare) dùng trình quản lý mật khẩu và bật 2FA.
+- **Đăng nhập đội dev** (Claude Code, Codex, `gh`) nằm trong keychain của máy dev. **Tài khoản quản trị** (GitHub, Google, Meta, Oracle, Cloudflare) dùng trình quản lý mật khẩu và bật 2FA.
 
 ---
 
@@ -619,7 +618,7 @@ deploy.sh (mỗi lần deploy, tự động)
 | HTTPS cho link media | Cloudflare Tunnel (miễn phí) | Cần một tên miền, hoặc dùng địa chỉ do tunnel cấp | Nginx + Let's Encrypt trên VPS |
 | LLM: Trưởng phòng (cần ngữ cảnh dài + function calling) | **Gemini Flash free tier** | Theo báo cáo, từ 4/2026 còn khoảng **5 request/phút, ~100 request/ngày**, chỉ có Flash / Flash-Lite. Google có thể dùng dữ liệu free tier để cải thiện sản phẩm, nên **không gửi bí mật** | OpenRouter `:free` → model trả phí rẻ |
 | LLM: nhân viên (prompt ngắn) | **Groq free** (ví dụ gpt-oss-120b), **OpenRouter `:free`** | Groq: khoảng 30 request/phút, 1K request/ngày, nhưng **chỉ ~8K token/phút**, nên không hợp prompt dài và **không dùng được cho Hermes**. OpenRouter `:free`: 50 request/ngày, **lên 1.000/ngày sau khi nạp tổng cộng 10 USD** (khoản nạp vẫn còn để dùng). Nhiều model `:free` **có thể lưu prompt** | Gemini Flash-Lite / DeepSeek trả phí |
-| Đội dev | Gói Claude, ChatGPT (Codex), Kiro **đã trả** | Giới hạn theo gói | — |
+| Đội dev | Gói Claude, ChatGPT (Codex) **đã trả** | Giới hạn theo gói | — |
 | Kanban | GitHub Projects | Free | — |
 | TTS VN (giọng clone) | **VieNeu-TTS** (Apache-2.0) chạy trên máy | Chạy CPU thì chậm, chất lượng cần POC | FPT.AI / ElevenLabs |
 | TTS EN | **Kokoro** (mã nguồn mở) chạy trên máy | Như trên | OpenAI TTS |
