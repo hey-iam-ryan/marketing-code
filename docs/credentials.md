@@ -137,6 +137,7 @@ Bí mật (Settings → Secrets and variables → Actions → **Secrets**), cùn
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | cùng tên |
 | `OPS_DB_ENCRYPTION_KEY` | cùng tên |
 | `PLANNER_GITHUB_TOKEN` | cùng tên |
+| `OPENCODE_API_KEY` | cùng tên — tùy chọn, chỉ khi `TEXT_LLM_PROVIDER=opencode-go` (khác `OPENCODE_GO_API_KEY` của `hermes.env`) |
 
 Không phải bí mật, nhập là **Variable** cùng tên: `MODEL_CHEAP`, `MODEL_WRITER_VN`, `MODEL_REVIEWER`,
 `MODEL_MOTION` (tên model OpenRouter, xem T030/T032/T010).

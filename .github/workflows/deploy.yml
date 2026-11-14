@@ -15,7 +15,8 @@
 #       GITHUB_), OPENCODE_GO_API_KEY (tùy chọn).
 #     Ops (ops.env): TELEGRAM_CHANNEL_BOT_TOKEN, YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET,
 #       YOUTUBE_REFRESH_TOKEN, YOUTUBE_ANALYST_ACCESS_TOKEN, META_APP_ID, META_APP_SECRET,
-#       FB_PAGE_ID, FB_PAGE_TOKEN, OPS_DB_ENCRYPTION_KEY, PLANNER_GITHUB_TOKEN.
+#       FB_PAGE_ID, FB_PAGE_TOKEN, OPS_DB_ENCRYPTION_KEY, PLANNER_GITHUB_TOKEN, OPENCODE_API_KEY
+#       (tùy chọn, chỉ khi TEXT_LLM_PROVIDER=opencode-go).
 #     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
 #     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
 # - Variables (Settings → Secrets and variables → Actions → Variables):
@@ -138,6 +139,7 @@ jobs:
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           OPS_DB_ENCRYPTION_KEY: ${{ secrets.OPS_DB_ENCRYPTION_KEY }}
           PLANNER_GITHUB_TOKEN: ${{ secrets.PLANNER_GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           # Ops (ops.env) — tên model, không phải bí mật
           MODEL_CHEAP: ${{ vars.MODEL_CHEAP }}
           MODEL_WRITER_VN: ${{ vars.MODEL_WRITER_VN }}
