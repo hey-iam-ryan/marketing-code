@@ -214,7 +214,6 @@ services:
       SCRIPT_DRAFT_DAILY_SEND_LIMIT: ${SCRIPT_DRAFT_DAILY_SEND_LIMIT:-10}
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
-      TEXT_LLM_PROVIDER: ${TEXT_LLM_PROVIDER:-openrouter}
     volumes:
       - script-drafts-data:/data
       - content-data:${PACKAGES_ROOT:-/packages}
