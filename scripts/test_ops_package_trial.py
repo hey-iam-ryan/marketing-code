@@ -399,6 +399,13 @@ class PackageTrialTestCase(unittest.TestCase):
         request = service.post_request(CONTENT_ID, now=NOW)
         self.assertEqual(request.package_hash, expected_hash)
         self.assertEqual(request.targets, ("telegram-main",))
+        # Gói thử chỉ có chữ: không có video để xem, nhưng tin duyệt vẫn gửi như cũ.
+        self.assertIsNone(request.video_message_id)
+        self.assertEqual(
+            [call["method"] for call in fake.calls if call["method"] == "sendVideo"],
+            [],
+        )
+        self.assertNotIn("reply_parameters", fake.calls[-1]["body"])
 
         fake.updates.append(
             callback_update(

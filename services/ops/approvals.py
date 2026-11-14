@@ -4,7 +4,11 @@ Chỉ dùng thư viện chuẩn. Mô-đun **không** đọc tệp key: nơi gọ
 Ops (``TELEGRAM_CHANNEL_BOT_TOKEN``) và cấu hình không bí mật. Token không xuất hiện
 trong ``repr``/log/thông điệp lỗi; khi từ chối chỉ log ID số của người bấm.
 
-Luồng: Ops gửi tin nhắn kèm inline keyboard vào topic ``#duyệt``. ``callback_data``
+Luồng: với gói nội dung, Ops tải ``video.mp4`` lên đúng topic ``#duyệt`` bằng
+``sendVideo`` (multipart, chỉ để xem) rồi gửi tin nhắn kèm inline keyboard trả lời tin
+video đó; tin nhắn liệt kê caption từng nền tảng. Video phải đúng byte đã chốt trong
+``package_hash``, không quá 50 MB và không phải symlink; gói thiếu video thì không gửi
+phê duyệt chữ suông. ``callback_data``
 chỉ chứa hành động + loại + mã ngắn (≤ 64 byte); nội dung thật tra trong SQLite, không
 đưa đường dẫn vào nút. Chỉ ``TELEGRAM_OWNER_ID`` bấm được. Hash gói **và danh sách tài
 khoản đích** được chốt lúc gửi yêu cầu; ✅ tính lại hash, đọc lại ``targets`` và chỉ gọi
@@ -30,8 +34,10 @@ Ví dụ::
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -39,6 +45,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 import package
@@ -46,9 +53,14 @@ from ops_queue import Job, OpsQueue, PermanentError, State, TransientError, pars
 from telegram_channel import (
     DEFAULT_API_BASE,
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_MEDIA_CAPTION_LENGTH,
+    MAX_TEXT_LENGTH,
     Transport,
     _post_bot_api,
+    _post_bot_api_multipart,
     _urllib_transport,
+    truncate_utf16,
+    utf16_length,
 )
 
 ENABLED_ENV = "APPROVAL_ENABLED"
@@ -57,6 +69,7 @@ THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
 OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
 TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
+VIDEO_UPLOAD_TIMEOUT_ENV = "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS"
 DEFAULT_STATE_DB = "/data/ops-approvals.db"
 
 KIND_SCRIPT = "script"
@@ -71,6 +84,33 @@ MAX_CALLBACK_BYTES = 64
 MAX_CONTENT_ID_CHARS = 128
 MAX_UPDATES_PER_TICK = 10
 ORPHAN_PENDING_SECONDS = 300.0
+# Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
+MAX_VIDEO_BYTES = 50 * 1024 * 1024
+# Upload media lâu hơn tin nhắn chữ: chờ cơ bản + dung lượng/tốc độ tối thiểu, có trần.
+DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS = 60.0
+MIN_VIDEO_UPLOAD_BYTES_PER_SECOND = 128 * 1024
+MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS = 600.0
+VIDEO_BASENAME = "video.mp4"
+VIDEO_MIME_TYPE = "video/mp4"
+CAPTION_DIR = "captions/"
+CAPTION_SUFFIX = ".txt"
+CAPTION_PREVIEW_CHARS = 700
+CAPTION_HEADER = "Caption:"
+# Tài khoản đích của nền tảng chữ: không cần xem video trước khi duyệt. Đích lạ
+# được coi là nền tảng video để không bao giờ phê duyệt chữ suông cho video.
+_TEXT_TARGET_PREFIXES = frozenset(
+    {
+        "telegram",
+        "x",
+        "twitter",
+        "facebook",
+        "fb",
+        "meta",
+        "instagram",
+        "threads",
+        "linkedin",
+    }
+)
 _SHORT_ID_BYTES = 9
 _SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$", re.ASCII)
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$", re.ASCII)
@@ -92,6 +132,7 @@ class ApprovalSettings:
     owner_id: int
     target_queues: Mapping[str, str]
     state_db: str = DEFAULT_STATE_DB
+    video_upload_timeout_seconds: float = DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -100,6 +141,8 @@ class ApprovalRequest:
 
     ``package_hash`` là hash đã chốt lúc gửi: hash gói với loại ``package`` hoặc digest
     ``script.yaml`` với loại ``script`` (cùng một cột, đọc qua ``pinned_hash``).
+    ``video_message_id`` là tin nhắn video đã tải lên trước tin nút (chỉ loại
+    ``package``); nó chỉ để hiển thị, callback chỉ hợp lệ từ ``message_id`` của nút.
     """
 
     short_id: str
@@ -110,6 +153,7 @@ class ApprovalRequest:
     created_at: float
     package_hash: str | None = None
     targets: tuple[str, ...] | None = None
+    video_message_id: str | None = None
 
     @property
     def pinned_hash(self) -> str | None:
@@ -160,13 +204,36 @@ def _positive_int(name: str, value: str) -> int:
     return int(value)
 
 
+def _positive_float(name: str, value: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} phải là số giây > 0") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{name} phải là số giây > 0")
+    return parsed
+
+
+def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
+    """Thời gian chờ upload video: chờ cơ bản cộng dung lượng/tốc độ tối thiểu, có trần.
+
+    Upload 40–50 MB không bị cắt ở timeout 15 giây của tin nhắn chữ; trần tránh treo
+    vòng lặp Ops nếu mạng chậm bất thường.
+    """
+    seconds = float(base_seconds) + max(int(size_bytes), 0) / (
+        MIN_VIDEO_UPLOAD_BYTES_PER_SECOND
+    )
+    return min(seconds, MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS)
+
+
 def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
     """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
 
     Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
     ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
     ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng.
+    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`` là tùy chọn (giây chờ
+    cơ bản cho ``sendVideo``); bỏ trống dùng mặc định.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -190,12 +257,18 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
             f"{TARGET_QUEUES_ENV} phải được đặt khi bật duyệt Telegram"
             " (dạng tài_khoản=đường_dẫn_db, cách nhau bằng dấu phẩy)"
         )
+    upload_timeout_raw = _env_text(env, VIDEO_UPLOAD_TIMEOUT_ENV)
     return ApprovalSettings(
         chat_id=chat_id,
         message_thread_id=thread_id,
         owner_id=owner_id,
         target_queues=parse_queue_map(TARGET_QUEUES_ENV, targets_raw),
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+        video_upload_timeout_seconds=(
+            _positive_float(VIDEO_UPLOAD_TIMEOUT_ENV, upload_timeout_raw)
+            if upload_timeout_raw
+            else DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
+        ),
     )
 
 
@@ -237,6 +310,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     message_id  TEXT,
     package_hash TEXT,
     targets     TEXT,
+    video_message_id TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -269,6 +343,7 @@ CREATE TABLE approval_requests (
     message_id  TEXT,
     package_hash TEXT,
     targets     TEXT,
+    video_message_id TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -277,10 +352,10 @@ CREATE TABLE approval_requests (
     """
 INSERT INTO approval_requests
     (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-     created_at, decided_at, decided_by)
+     video_message_id, created_at, decided_at, decided_by)
 SELECT
     rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-    created_at, decided_at, decided_by
+    video_message_id, created_at, decided_at, decided_by
 FROM approval_requests_old
 """,
     "DROP TABLE approval_requests_old",
@@ -344,6 +419,10 @@ class ApprovalStore:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN targets TEXT"
                 )
+            if "video_message_id" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN video_message_id TEXT"
+                )
             row = self._conn.execute(
                 "SELECT sql FROM sqlite_master"
                 " WHERE type = 'table' AND name = 'approval_requests'"
@@ -405,6 +484,14 @@ class ApprovalStore:
                 (message_id, short_id),
             )
 
+    def set_video_message_id(self, short_id: str, message_id: str) -> None:
+        """Ghi ID tin nhắn video đã tải lên trước tin nút (chỉ để hiển thị)."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_requests SET video_message_id = ? WHERE short_id = ?",
+                (message_id, short_id),
+            )
+
     def delete_request(self, short_id: str) -> None:
         """Bỏ yêu cầu chưa gửi được (gửi tin nhắn lỗi); không đụng yêu cầu đã có."""
         with self._lock:
@@ -414,20 +501,32 @@ class ApprovalStore:
                 (short_id,),
             )
 
-    def delete_orphan_pending(self, before: float) -> int:
+    def delete_orphan_pending(self, before: float) -> tuple[str, ...]:
         """Xóa yêu cầu ``pending`` chưa từng gửi, tạo trước ``before`` (epoch giây).
 
         Chỉ dùng lúc khởi động: tiến trình chết giữa lúc tạo yêu cầu và gửi tin để
         lại bản ghi không có ``message_id``; bản ghi mới hơn có thể đang được gửi.
+        Trả các ``video_message_id`` đã biết của bản ghi bị xóa để nơi gọi xóa luôn
+        tin video mồ côi trên Telegram (bản ghi không có video trả rỗng).
         """
         with self._lock:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
+                "SELECT video_message_id FROM approval_requests"
+                " WHERE state = 'pending' AND message_id IS NULL"
+                " AND created_at < ?",
+                (float(before),),
+            ).fetchall()
+            self._conn.execute(
                 "DELETE FROM approval_requests"
                 " WHERE state = 'pending' AND message_id IS NULL"
                 " AND created_at < ?",
                 (float(before),),
             )
-            return cursor.rowcount
+        return tuple(
+            row["video_message_id"]
+            for row in rows
+            if row["video_message_id"] is not None
+        )
 
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         if not isinstance(short_id, str) or not short_id:
@@ -609,6 +708,7 @@ class ApprovalStore:
             created_at=float(row["created_at"]),
             package_hash=row["package_hash"],
             targets=_targets_from_db(row["targets"]),
+            video_message_id=row["video_message_id"],
         )
 
 
@@ -660,8 +760,12 @@ class ApprovalService:
         self._transport = transport or _urllib_transport
         self._root = packages_root
         self._clock = clock
-        # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin.
-        self._store.delete_orphan_pending(self._clock() - ORPHAN_PENDING_SECONDS)
+        # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin; xóa
+        # luôn tin video đã biết để không để lại video không có nút duyệt.
+        for video_message_id in self._store.delete_orphan_pending(
+            self._clock() - ORPHAN_PENDING_SECONDS
+        ):
+            self._delete_message(video_message_id)
 
     def __repr__(self) -> str:
         return (
@@ -684,10 +788,13 @@ class ApprovalService:
         cùng mã ngắn; callback ✅ chỉ xếp hàng khi hash hiện tại và ``targets`` hiện tại
         vẫn khớp, nên nội dung/đích đổi sau khi gửi không thể được duyệt nhầm. Gói tự
         tính hash; kịch bản do nơi gọi truyền ``pinned_hash`` (digest ``script.yaml``),
-        thiếu thì từ chối gửi. Không đọc được manifest hoặc không tính được hash thì
-        từ chối gửi, không lưu gì. Ghi mã ngắn vào SQLite **trước** khi gửi để callback
-        đến ngay sau đó vẫn tra được; gửi lỗi thì xóa yêu cầu và ném lại ngoại lệ đã
-        được che token.
+        thiếu thì từ chối gửi. Với gói, video đã khai trong manifest được đọc qua kiểm
+        tra đường dẫn an toàn, đối chiếu digest, rồi tải lên trước tin nút; gói thiếu
+        video, video quá 50 MB, symlink, hash đổi trong lúc gửi hoặc upload lỗi đều
+        không để lại yêu cầu ``pending`` nào. Không đọc được manifest hoặc không tính
+        được hash thì từ chối gửi, không lưu gì. Ghi mã ngắn vào SQLite **trước** khi
+        gửi để callback đến ngay sau đó vẫn tra được; gửi lỗi thì xóa yêu cầu và ném
+        lại ngoại lệ đã được che token.
         """
         if not isinstance(content_id, str) or not content_id.strip():
             raise ValueError("content_id phải là chuỗi không rỗng")
@@ -695,6 +802,10 @@ class ApprovalService:
             raise ValueError("kind không hợp lệ")
         package_hash: str | None = None
         targets: tuple[str, ...] | None = None
+        video_bytes: bytes | None = None
+        video_relpath: str | None = None
+        manifest: dict[str, Any] | None = None
+        captions: tuple[tuple[str, str], ...] = ()
         if kind == KIND_PACKAGE:
             content_id = package.validate_content_id(content_id)
             manifest = package.read_manifest(self._root, content_id)
@@ -709,6 +820,18 @@ class ApprovalService:
                 raise package.ManifestError(
                     f"Gói {content_id} không có 'targets'; chưa gửi yêu cầu duyệt"
                 )
+            if package_requires_video_preview(manifest):
+                video_relpath, video_bytes = _package_video(
+                    self._root,
+                    content_id,
+                    manifest,
+                    required_targets=tuple(
+                        target
+                        for target in targets
+                        if target_needs_video_preview(target)
+                    ),
+                )
+            captions = _package_captions(self._root, content_id, manifest)
             if summary is None:
                 summary = _package_summary(manifest)
         else:
@@ -726,46 +849,68 @@ class ApprovalService:
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("summary phải là chuỗi không rỗng")
 
+        footer = FOOTER_SCRIPT if kind == KIND_SCRIPT else FOOTER_PACKAGE
+        text = _approval_message(summary, targets, captions, footer)
         created_at = self._clock() if now is None else _require_epoch("now", now)
         short_id = self._create_pending(
             kind, content_id, created_at, package_hash, targets
         )
-        text_parts = [summary.strip()]
-        if targets:
-            text_parts.append("Đăng lên: " + ", ".join(targets))
-        text_parts.append(
-            FOOTER_SCRIPT if kind == KIND_SCRIPT else FOOTER_PACKAGE
-        )
-        text = "\n\n".join(text_parts)
+        video_message_id: str | None = None
         try:
-            data = self._call(
-                "sendMessage",
-                {
-                    "chat_id": self._settings.chat_id,
-                    "message_thread_id": self._settings.message_thread_id,
-                    "text": text,
-                    "disable_web_page_preview": True,
-                    "reply_markup": {
-                        "inline_keyboard": [
-                            [
-                                {
-                                    "text": "✅ Duyệt",
-                                    "callback_data": callback_data(
-                                        ACTION_APPROVE, kind, short_id
-                                    ),
-                                },
-                                {
-                                    "text": "❌ Từ chối",
-                                    "callback_data": callback_data(
-                                        ACTION_REJECT, kind, short_id
-                                    ),
-                                },
-                            ]
+            if (
+                kind == KIND_PACKAGE
+                and package_hash is not None
+                and video_bytes is not None
+                and video_relpath is not None
+                and manifest is not None
+            ):
+                self._ensure_package_hash(
+                    content_id,
+                    package_hash,
+                    manifest,
+                    video_relpath,
+                    video_bytes,
+                )
+                video_message_id = self._send_video(
+                    content_id,
+                    video_bytes if video_bytes is not None else b"",
+                    package_hash,
+                    manifest or {},
+                )
+                self._store.set_video_message_id(short_id, video_message_id)
+            params: dict[str, object] = {
+                "chat_id": self._settings.chat_id,
+                "message_thread_id": self._settings.message_thread_id,
+                "text": text,
+                "disable_web_page_preview": True,
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✅ Duyệt",
+                                "callback_data": callback_data(
+                                    ACTION_APPROVE, kind, short_id
+                                ),
+                            },
+                            {
+                                "text": "❌ Từ chối",
+                                "callback_data": callback_data(
+                                    ACTION_REJECT, kind, short_id
+                                ),
+                            },
                         ]
-                    },
+                    ]
                 },
-            )
+            }
+            if video_message_id is not None:
+                # Nút nằm ngay dưới video để Giám đốc xem rồi bấm, không lạc mất.
+                params["reply_parameters"] = {"message_id": int(video_message_id)}
+            data = self._call("sendMessage", params)
         except BaseException:
+            if video_message_id is not None:
+                # Tin nút không gửi được: xóa video vừa tải để lần thử lại không
+                # để lại video mồ côi và không tải chồng thêm video nữa.
+                self._delete_message(video_message_id)
             self._store.delete_request(short_id)
             raise
 
@@ -787,6 +932,16 @@ class ApprovalService:
     ) -> ApprovalRequest | None:
         """Yêu cầu duyệt mới nhất của ``(loại, nội dung)``; dùng cho Dispatcher T033."""
         return self._store.latest_request(kind, content_id, sent_only=sent_only)
+
+    def package_needs_video(self, content_id: str) -> bool:
+        """Gói cần video trước khi duyệt hay chỉ là gói chữ.
+
+        Dispatcher dùng để chỉ tái dùng yêu cầu ``pending`` cũ khi yêu cầu đó đã có
+        video, tránh tái dùng yêu cầu chữ cho gói video sau khi nâng cấp.
+        """
+        content_id = package.validate_content_id(content_id)
+        manifest = package.read_manifest(self._root, content_id)
+        return package_requires_video_preview(manifest)
 
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
@@ -1090,6 +1245,67 @@ class ApprovalService:
             accounts=accounts,
         )
 
+    def _ensure_package_hash(
+        self,
+        content_id: str,
+        pinned_hash: str,
+        manifest: Mapping[str, Any],
+        video_relpath: str,
+        video_bytes: bytes,
+    ) -> None:
+        """Tính lại hash ngay trước khi tải, dùng chính digest của byte đã đọc.
+
+        Nhờ lấy digest video từ ``video_bytes`` trong bộ nhớ, hash tính lại khớp hash
+        đã chốt khi và chỉ khi byte sắp tải lên là byte thuộc hash đó; file khác trong
+        gói đổi giữa lúc đọc và lúc tải cũng bị phát hiện.
+        """
+        current = package.package_hash_with_bytes(
+            self._root,
+            content_id,
+            _declared_files(manifest),
+            video_relpath,
+            video_bytes,
+        )
+        if current != pinned_hash:
+            raise package.PackageError(
+                f"Gói {content_id} đã thay đổi trong lúc gửi yêu cầu duyệt;"
+                " chưa gửi yêu cầu duyệt"
+            )
+
+    def _send_video(
+        self,
+        content_id: str,
+        video_bytes: bytes,
+        package_hash: str,
+        manifest: Mapping[str, Any],
+    ) -> str:
+        """Tải ``video_bytes`` lên đúng chat/topic bằng multipart; trả message_id.
+
+        Không gắn nút và không dùng ``reply_markup``: tin video chỉ để Giám đốc xem
+        trước khi bấm nút ở tin nhắn duyệt bên dưới.
+        """
+        data = _post_bot_api_multipart(
+            self._api_base,
+            self._token,
+            "sendVideo",
+            {
+                "chat_id": self._settings.chat_id,
+                "message_thread_id": self._settings.message_thread_id,
+                "caption": _video_caption(manifest, content_id, package_hash),
+                "supports_streaming": True,
+            },
+            {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
+            video_upload_timeout(
+                self._settings.video_upload_timeout_seconds, len(video_bytes)
+            ),
+            self._transport,
+        )
+        result = data.get("result")
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if message_id is None:
+            raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
+        return str(message_id)
+
     def _current_targets_and_hash(
         self, request: ApprovalRequest
     ) -> tuple[tuple[str, ...], str | None]:
@@ -1179,6 +1395,21 @@ class ApprovalService:
             return False
         return request.message_id is not None and str(message_id) == request.message_id
 
+    def _delete_message(self, message_id: str) -> None:
+        """Xóa tin video mồ côi; lỗi mạng/API được bỏ qua, không che lỗi gốc."""
+        try:
+            self._call(
+                "deleteMessage",
+                {
+                    "chat_id": self._settings.chat_id,
+                    "message_id": int(message_id),
+                },
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không xóa được tin video mồ côi %s; bỏ qua", message_id
+            )
+
     def _answer(self, callback_id: object, text: str) -> None:
         if not isinstance(callback_id, str) or not callback_id:
             return
@@ -1201,6 +1432,202 @@ class ApprovalService:
             self._timeout,
             self._transport,
         )
+
+
+def _declared_files(manifest: Mapping[str, Any]) -> Mapping[str, str]:
+    files = manifest.get("files")
+    if not isinstance(files, Mapping):
+        raise package.ManifestError(
+            "manifest thiếu 'files'; chưa gửi yêu cầu duyệt"
+        )
+    return files
+
+
+def target_needs_video_preview(account: str) -> bool:
+    """Đích có phải nền tảng video (không nằm trong danh sách nền tảng chữ)."""
+    if not isinstance(account, str) or not account.strip():
+        return False
+    prefix = account.strip().split("-", 1)[0].casefold()
+    return prefix not in _TEXT_TARGET_PREFIXES
+
+
+def targets_need_video_preview(targets: Iterable[str] | None) -> bool:
+    """Có ít nhất một tài khoản đích cần xem video trước khi duyệt."""
+    if targets is None:
+        return False
+    return any(target_needs_video_preview(target) for target in targets)
+
+
+def package_requires_video_preview(manifest: Mapping[str, Any]) -> bool:
+    """Gói cần tải video trước khi duyệt: khai ``video.mp4`` hoặc có đích video.
+
+    Gói chỉ có chữ (không khai video, đích toàn nền tảng chữ như Telegram Channel
+    hoặc X) vẫn duyệt bằng tin nhắn như trước; gói khai video hoặc đích YouTube luôn
+    phải có video để Giám đốc xem.
+    """
+    return bool(_declared_video_relpaths(manifest)) or targets_need_video_preview(
+        _manifest_targets(manifest)
+    )
+
+
+def _declared_video_relpaths(manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    files = _declared_files(manifest)
+    return tuple(
+        sorted(
+            relpath
+            for relpath in files
+            if PurePosixPath(relpath).name == VIDEO_BASENAME
+        )
+    )
+
+
+def _package_video(
+    root: str | None,
+    content_id: str,
+    manifest: Mapping[str, Any],
+    *,
+    required_targets: tuple[str, ...] = (),
+) -> tuple[str, bytes]:
+    """Đọc đúng byte video đã khai trong manifest và khớp digest đã chốt.
+
+    Trả ``(relpath, byte)`` để lần tính hash ngay trước upload dùng chính digest của
+    byte trong bộ nhớ (không đọc lại đĩa). Chỉ nhận file có basename ``video.mp4``
+    trong ``files``; thiếu video, khai nhiều video, vượt giới hạn tải lên của Telegram
+    hoặc byte không khớp digest đều từ chối gửi yêu cầu duyệt (không có phê duyệt chữ
+    suông cho gói video).
+    """
+    files = _declared_files(manifest)
+    candidates = _declared_video_relpaths(manifest)
+    if not candidates:
+        target_hint = (
+            f" cho đích {', '.join(required_targets)}" if required_targets else ""
+        )
+        raise package.ManifestError(
+            f"Gói {content_id}{target_hint} cần video nhưng manifest không khai"
+            f" {VIDEO_BASENAME}; chưa gửi yêu cầu duyệt"
+        )
+    if len(candidates) > 1:
+        raise package.ManifestError(
+            f"Gói {content_id} khai nhiều {VIDEO_BASENAME} trong manifest;"
+            " chưa gửi yêu cầu duyệt"
+        )
+    relpath = candidates[0]
+    try:
+        data = package.read_declared_file(
+            root, content_id, relpath, max_bytes=MAX_VIDEO_BYTES
+        )
+    except package.FileTooLargeError:
+        limit_mb = max(1, MAX_VIDEO_BYTES // (1024 * 1024))
+        raise package.PackageError(
+            f"Video của gói {content_id} vượt giới hạn {limit_mb} MB tải lên"
+            " của Telegram; chưa gửi yêu cầu duyệt"
+        ) from None
+    actual = "sha256:" + hashlib.sha256(data).hexdigest()
+    if actual != files[relpath]:
+        raise package.ManifestError(
+            f"Video của gói {content_id} không khớp hash trong manifest;"
+            " chưa gửi yêu cầu duyệt"
+        )
+    return relpath, data
+
+
+def _package_captions(
+    root: str | None, content_id: str, manifest: Mapping[str, Any]
+) -> tuple[tuple[str, str], ...]:
+    """Đọc caption từng nền tảng đã khai trong ``captions/*.txt``.
+
+    Caption chỉ để Giám đốc đọc trong tin nhắn duyệt; file hỏng/không đọc được thì bỏ
+    qua chứ không chặn gửi yêu cầu (hash gói đã kiểm tra các file này trước đó).
+    """
+    files = _declared_files(manifest)
+    relpaths = sorted(
+        (relpath for relpath in files if _is_caption_relpath(relpath)),
+        key=_caption_order,
+    )
+    captions: list[tuple[str, str]] = []
+    for relpath in relpaths:
+        try:
+            raw = package.read_declared_file(
+                root, content_id, relpath, max_bytes=1024 * 1024
+            )
+        except (package.PackageError, OSError):
+            continue
+        text = raw.decode("utf-8", "replace").strip()
+        if text:
+            captions.append((_caption_label(relpath), text))
+    return tuple(captions)
+
+
+def _is_caption_relpath(relpath: str) -> bool:
+    return (
+        relpath.startswith(CAPTION_DIR)
+        and relpath.endswith(CAPTION_SUFFIX)
+        and relpath != CAPTION_DIR
+    )
+
+
+def _caption_order(relpath: str) -> tuple[int, str]:
+    preferred = ("youtube", "telegram", "x")
+    stem = PurePosixPath(relpath).stem
+    if stem in preferred:
+        return preferred.index(stem), relpath
+    return len(preferred), relpath
+
+
+def _caption_label(relpath: str) -> str:
+    stem = PurePosixPath(relpath).stem
+    return {"youtube": "YouTube", "telegram": "Telegram", "x": "X"}.get(
+        stem, stem.capitalize()
+    )
+
+
+def _video_caption(
+    manifest: Mapping[str, Any], content_id: str, pinned_hash: str
+) -> str:
+    """Caption ngắn của tin video: tiêu đề + content_id + tiền tố hash đã chốt."""
+    title = manifest.get("title")
+    title = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Video"
+    lines = [f"{title} · {content_id}", f"Hash: {pinned_hash[:19]}…"]
+    return truncate_utf16("\n".join(lines), MAX_MEDIA_CAPTION_LENGTH)
+
+
+def _approval_message(
+    summary: str,
+    targets: Iterable[str] | None,
+    captions: tuple[tuple[str, str], ...],
+    footer: str,
+) -> str:
+    """Nội dung tin nhắn duyệt, có caption từng nền tảng và luôn ≤ 4096 UTF-16."""
+    parts = [summary.strip()]
+    if targets:
+        parts.append("Đăng lên: " + ", ".join(targets))
+    body = "\n\n".join(parts)
+    caption_block = _caption_block(captions)
+    text = body + "\n\n" + footer
+    if caption_block:
+        room = (
+            MAX_TEXT_LENGTH
+            - utf16_length(body)
+            - utf16_length(footer)
+            - 4  # hai lần xuống dòng đôi
+        )
+        if room > 0:
+            block = truncate_utf16(caption_block, room)
+            if block:
+                text = body + "\n\n" + block + "\n\n" + footer
+    if utf16_length(text) > MAX_TEXT_LENGTH:
+        text = truncate_utf16(text, MAX_TEXT_LENGTH)
+    return text
+
+
+def _caption_block(captions: tuple[tuple[str, str], ...]) -> str:
+    if not captions:
+        return ""
+    lines = [CAPTION_HEADER]
+    for platform, text in captions:
+        preview = truncate_utf16(" ".join(text.split()), CAPTION_PREVIEW_CHARS)
+        lines.append(f"• {platform}: {preview}")
+    return "\n".join(lines)
 
 
 def _click_creates_job(before: Job | None) -> bool:

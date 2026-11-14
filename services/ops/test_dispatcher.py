@@ -373,16 +373,16 @@ class FakeTelegram:
 
     def __call__(self, url, data, timeout):
         method = url.rsplit("/", 1)[-1]
-        body = json.loads(data.decode("utf-8"))
+        body = None if data.startswith(b"--") else json.loads(data.decode("utf-8"))
         self.calls.append({"method": method, "body": body})
         if method == "getUpdates":
             offset = body.get("offset", 0)
             result = [u for u in self.updates if u["update_id"] >= offset]
             limit = body.get("limit")
-            if isinstance(limit, int) and limit > 0:
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
                 result = result[:limit]
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendVideo"):
             self._message_id += 1
             return 200, json.dumps(
                 {"ok": True, "result": {"message_id": self._message_id}}
@@ -394,12 +394,24 @@ class FakeTelegram:
 
 
 def write_package(
-    root, *, content_id=CONTENT_ID, text="xin chào", targets=None, state="packaged"
+    root,
+    *,
+    content_id=CONTENT_ID,
+    text="xin chào",
+    targets=None,
+    state="packaged",
+    video=b"fake-video-bytes",
+    include_video=True,
 ):
     directory = pathlib.Path(root) / content_id
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "caption.txt").write_text(text, encoding="utf-8")
-    digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    files = {
+        "caption.txt": "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    }
+    if include_video:
+        (directory / "video.mp4").write_bytes(video)
+        files["video.mp4"] = "sha256:" + hashlib.sha256(video).hexdigest()
     package.write_manifest(
         root,
         content_id,
@@ -409,7 +421,7 @@ def write_package(
             "channel": content_id.partition("-")[0],
             "format": "short",
             "state": state,
-            "files": {"caption.txt": digest},
+            "files": files,
             "ai_disclosure": {"synthetic_voice": False, "synthetic_images": False},
             "brand_guard": {"score": 4, "passed": True},
             "targets": list(targets or ("telegram-main",)),
@@ -2157,6 +2169,55 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         )
         self.assertEqual(len(self.sent_messages()), sent + 2)
 
+    def test_text_only_package_request_is_reused_without_a_video(self):
+        (self.packages / CONTENT_ID / "video.mp4").unlink()
+        write_package(self.packages, include_video=False)
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertIsNotNone(current)
+        sent = len(self.sent_messages())
+
+        first = self.approvals.post_package(CONTENT_ID, current, NOW)
+        second = self.approvals.post_package(CONTENT_ID, current, NOW)
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+        request = self.approval_store.get_request(first)
+        self.assertIsNone(request.video_message_id)
+        self.assertEqual(request.state, "pending")
+        self.assertFalse(
+            [call for call in self.telegram.calls if call["method"] == "sendVideo"]
+        )
+
+    def test_replacement_request_expires_an_old_pending_request_without_video(self):
+        current = package.current_hash_of(CONTENT_ID, str(self.packages))
+        self.assertIsNotNone(current)
+        self.approval_store.create_request(
+            short_id="oldvid001",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW - 10,
+            package_hash=current,
+            targets=("telegram-main",),
+        )
+        self.approval_store.set_message_id("oldvid001", "55")
+        old = self.approval_store.get_request("oldvid001")
+        sent = len(self.sent_messages())
+
+        new_id = self.approvals.post_package(CONTENT_ID, current, NOW)
+
+        self.assertNotEqual(new_id, "oldvid001")
+        self.assertEqual(
+            self.approval_store.get_request("oldvid001").state, "expired"
+        )
+        new = self.approval_store.get_request(new_id)
+        self.assertEqual(new.state, "pending")
+        self.assertIsNotNone(new.video_message_id)
+        self.assertEqual(len(self.sent_messages()), sent + 1)
+
+        self.press(old, update_id=1)
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+
     def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
         dispatcher = self.dispatcher()
         self.tick(dispatcher, 0)
@@ -2489,7 +2550,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             calls.clear()
 
             self.tick(dispatcher, 240)
-            # Gửi yêu cầu duyệt: T021 tự tính hash một lần để ghim (không phải Dispatcher).
+            # Gửi yêu cầu duyệt: T021 tính hash một lần để ghim; lần kiểm ngay trước
+            # upload dùng chính byte video đã đọc qua package_hash_with_bytes, không
+            # đọc lại cả gói bằng current_hash_of (và không phải Dispatcher đọc mỗi nhịp).
             self.assertEqual(len(calls), 1)
             calls.clear()
 

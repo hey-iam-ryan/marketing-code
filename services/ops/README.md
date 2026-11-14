@@ -801,8 +801,9 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
-| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
+| `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
@@ -816,11 +817,42 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 
 ### Hành vi
 
+- Với **gói video**, Ops tải `video.mp4` lên **đúng chat và topic** `#duyệt` bằng
+  `sendVideo` (multipart, `supports_streaming`) trước khi gửi tin nhắn duyệt; caption
+  của video có tiêu đề ngắn, `content_id` và tiền tố hash đã chốt. Tin video không có
+  nút. Tin nhắn duyệt được gửi dạng **trả lời tin video** (`reply_parameters` với
+  `message_id` của video), nên hai tin luôn nằm cạnh nhau. ID tin video được lưu cùng
+  yêu cầu (`video_message_id`); DB cũ được thêm cột bằng migration khi mở.
+- Gói được coi là **gói video** khi manifest khai `video.mp4` hoặc có ít nhất một đích
+  là nền tảng video (ví dụ `youtube-main`; mọi tiền tố không nằm trong danh sách nền
+  tảng chữ đều bị coi là video để fail closed). Gói **chỉ có chữ** — không khai video và
+  đích toàn nền tảng chữ như Telegram Channel (`telegram-main`) hoặc X (`x-main`) — vẫn
+  gửi tin duyệt như trước, không gọi `sendVideo`: phù hợp gói thử T040 dùng cho dry-run
+  Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
+  suông. Yêu cầu `pending` cũ không có `video_message_id` (tạo trước bản này) không được
+  tái dùng: Dispatcher gửi yêu cầu thay thế kèm video và đánh dấu yêu cầu cũ `expired`,
+  nên nút cũ trả lời "hết hiệu lực".
 - Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
   `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
   `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra
   trong `APPROVAL_STATE_DB`. Loại `package` hiện tại; T033 thêm `script` mà không đổi
   định dạng nút.
+- Tin nhắn duyệt của gói liệt kê caption từng nền tảng đã đóng gói (`captions/*.txt`),
+  rút gọn và cắt theo giới hạn 4096 đơn vị UTF-16 của Telegram; ⚠️ cắt chỉ ảnh hưởng
+  phần hiển thị, nội dung đăng thật vẫn là file trong gói.
+- Video phải là file **đã khai trong `manifest.json`**, đọc qua kiểm tra đường dẫn an
+  toàn (từ chối symlink và đường dẫn thoát khỏi gói), đúng digest đã khai và không quá
+  **50 MB** (giới hạn tải lên của bot Telegram). `sendVideo` dùng timeout riêng, lớn hơn
+  tin nhắn chữ: `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` (mặc định 60 giây) cộng dung
+  lượng video / 128 KiB mỗi giây, trần 600 giây, để upload 40–50 MB không bị cắt oan.
+  Ops tính lại `package_hash` ngay trước khi tải, dùng chính digest của byte đã đọc;
+  gói đổi giữa lúc đọc manifest và lúc tải thì không gửi yêu cầu nào. Gói thiếu
+  `video.mp4`, video quá lớn hoặc upload lỗi (mạng/5xx/429) thì **không** gửi phê
+  duyệt chữ suông: không lưu yêu cầu `pending` nào và lỗi được ném lại để Dispatcher
+  giữ job kèm thẻ đỏ và thử lại theo backoff.
+- Tin video chỉ để xem: callback chỉ hợp lệ từ đúng tin nhắn nút (`message_id` đã lưu)
+  trong đúng topic; bấm trên tin video không tạo callback và callback giả có
+  `message_id` của video bị từ chối như nút không hợp lệ.
 - Mỗi callback đều được `answerCallbackQuery`: người lạ nhận câu từ chối, chủ nhận kết
   quả. Log khi từ chối chỉ có **ID số** của người bấm; token không bao giờ được log.
 - Callback phải đến từ **đúng tin nhắn duyệt** trong topic `#duyệt`: `message_thread_id`
@@ -885,7 +917,18 @@ hai DB → mỗi job chỉ nằm trong DB của nó; một đích không có hà
 câu trả lời nêu tên; khởi động lại không xử lý lại update; mỗi
 lượt chỉ đọc tối đa 10 update và offset chỉ tăng qua update đã xử lý; gói thiếu hash/manifest
 → từ chối gửi yêu cầu, không lưu hàng nào; gói đổi sau khi duyệt → `publish_due` chặn do
-lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets khi mở.
+lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets/video khi mở.
+Video: gửi trước tin nút và tin nút trả lời đúng `message_id` của video; byte tải lên đúng
+file đã khai, digest trong manifest và hash đã chốt (hash tính lại từ chính byte trong bộ
+nhớ); gói không có video, video quá giới hạn, video là symlink
+hoặc hash đổi ngay trước upload → không gửi gì và không lưu yêu cầu; upload lỗi 5xx → không
+lưu yêu cầu, lỗi ném lại cho Dispatcher thử lại; `sendMessage` lỗi sau khi video đã lên →
+`deleteMessage` video đó và không lưu yêu cầu, kể cả khi chính `deleteMessage` lỗi; khởi
+động lại → xóa yêu cầu mồ côi và `deleteMessage` các `video_message_id` đã biết; caption
+từng nền tảng hiện trong tin nhắn và bị cắt vừa 4096 UTF-16; gói chỉ có chữ với đích
+Telegram/X gửi tin duyệt như cũ, không `sendVideo`, trong khi đích YouTube mà thiếu video
+vẫn bị từ chối; callback gắn `message_id` của tin video bị từ chối; yêu cầu `script` không
+tải video; timeout upload video tăng theo dung lượng và có trần.
 
 ### Giới hạn
 
@@ -895,7 +938,15 @@ lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột
   24 giờ nếu Ops tắt lâu hơn.
 - Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
 - Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
-  để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve`.
+  để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve` và mới tải video.
+- Video được tải lên nguyên file (không nén/transcode); quá 50 MB hoặc Telegram từ chối
+  thì không có phê duyệt thay thế bằng chữ. Nếu `sendMessage` của tin nút lỗi (5xx/429),
+  Ops gọi `deleteMessage` xóa video vừa tải (best effort, lỗi xóa chỉ ghi log không có
+  token) trước khi xóa yêu cầu, nên lần thử lại của Dispatcher không tải chồng video.
+  Tiến trình chết sau khi lưu `video_message_id` nhưng trước khi gửi tin nút: lúc khởi
+  động, `ApprovalService` xóa yêu cầu mồ côi và `deleteMessage` luôn tin video đã biết.
+  Chỉ trường hợp chết đúng giữa lúc Telegram nhận video và lúc lưu ID mới để lại một
+  video không có ID trong DB (không thể xóa tự động).
 
 ## Dispatcher và hai nút duyệt (`dispatcher.py`)
 
