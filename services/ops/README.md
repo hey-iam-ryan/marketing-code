@@ -919,10 +919,13 @@ lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột
 Video: gửi trước tin nút và tin nút trả lời đúng `message_id` của video; byte tải lên đúng
 file đã khai và khớp hash đã chốt; gói không có video, video quá giới hạn, video là symlink
 hoặc hash đổi ngay trước upload → không gửi gì và không lưu yêu cầu; upload lỗi 5xx → không
-lưu yêu cầu, lỗi ném lại cho Dispatcher thử lại; caption từng nền tảng hiện trong tin nhắn
-và bị cắt vừa 4096 UTF-16; gói chỉ có chữ với đích Telegram/X gửi tin duyệt như cũ, không
-`sendVideo`, trong khi đích YouTube mà thiếu video vẫn bị từ chối; callback gắn `message_id`
-của tin video bị từ chối; yêu cầu `script` không tải video.
+lưu yêu cầu, lỗi ném lại cho Dispatcher thử lại; `sendMessage` lỗi sau khi video đã lên →
+`deleteMessage` video đó và không lưu yêu cầu, kể cả khi chính `deleteMessage` lỗi; khởi
+động lại → xóa yêu cầu mồ côi và `deleteMessage` các `video_message_id` đã biết; caption
+từng nền tảng hiện trong tin nhắn và bị cắt vừa 4096 UTF-16; gói chỉ có chữ với đích
+Telegram/X gửi tin duyệt như cũ, không `sendVideo`, trong khi đích YouTube mà thiếu video
+vẫn bị từ chối; callback gắn `message_id` của tin video bị từ chối; yêu cầu `script` không
+tải video; timeout upload video tăng theo dung lượng và có trần.
 
 ### Giới hạn
 
@@ -934,9 +937,13 @@ của tin video bị từ chối; yêu cầu `script` không tải video.
 - Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
   để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve` và mới tải video.
 - Video được tải lên nguyên file (không nén/transcode); quá 50 MB hoặc Telegram từ chối
-  thì không có phê duyệt thay thế bằng chữ. Nếu tiến trình chết sau khi video đã lên nhưng
-  trước khi lưu ID tin nhắn, lần thử lại của Dispatcher sẽ tải lại video (một video mồ côi
-  trong topic, không có yêu cầu `pending` thiếu tin nhắn).
+  thì không có phê duyệt thay thế bằng chữ. Nếu `sendMessage` của tin nút lỗi (5xx/429),
+  Ops gọi `deleteMessage` xóa video vừa tải (best effort, lỗi xóa chỉ ghi log không có
+  token) trước khi xóa yêu cầu, nên lần thử lại của Dispatcher không tải chồng video.
+  Tiến trình chết sau khi lưu `video_message_id` nhưng trước khi gửi tin nút: lúc khởi
+  động, `ApprovalService` xóa yêu cầu mồ côi và `deleteMessage` luôn tin video đã biết.
+  Chỉ trường hợp chết đúng giữa lúc Telegram nhận video và lúc lưu ID mới để lại một
+  video không có ID trong DB (không thể xóa tự động).
 
 ## Dispatcher và hai nút duyệt (`dispatcher.py`)
 

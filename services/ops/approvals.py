@@ -501,20 +501,32 @@ class ApprovalStore:
                 (short_id,),
             )
 
-    def delete_orphan_pending(self, before: float) -> int:
+    def delete_orphan_pending(self, before: float) -> tuple[str, ...]:
         """Xóa yêu cầu ``pending`` chưa từng gửi, tạo trước ``before`` (epoch giây).
 
         Chỉ dùng lúc khởi động: tiến trình chết giữa lúc tạo yêu cầu và gửi tin để
         lại bản ghi không có ``message_id``; bản ghi mới hơn có thể đang được gửi.
+        Trả các ``video_message_id`` đã biết của bản ghi bị xóa để nơi gọi xóa luôn
+        tin video mồ côi trên Telegram (bản ghi không có video trả rỗng).
         """
         with self._lock:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
+                "SELECT video_message_id FROM approval_requests"
+                " WHERE state = 'pending' AND message_id IS NULL"
+                " AND created_at < ?",
+                (float(before),),
+            ).fetchall()
+            self._conn.execute(
                 "DELETE FROM approval_requests"
                 " WHERE state = 'pending' AND message_id IS NULL"
                 " AND created_at < ?",
                 (float(before),),
             )
-            return cursor.rowcount
+        return tuple(
+            row["video_message_id"]
+            for row in rows
+            if row["video_message_id"] is not None
+        )
 
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         if not isinstance(short_id, str) or not short_id:
@@ -748,8 +760,12 @@ class ApprovalService:
         self._transport = transport or _urllib_transport
         self._root = packages_root
         self._clock = clock
-        # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin.
-        self._store.delete_orphan_pending(self._clock() - ORPHAN_PENDING_SECONDS)
+        # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin; xóa
+        # luôn tin video đã biết để không để lại video không có nút duyệt.
+        for video_message_id in self._store.delete_orphan_pending(
+            self._clock() - ORPHAN_PENDING_SECONDS
+        ):
+            self._delete_message(video_message_id)
 
     def __repr__(self) -> str:
         return (
@@ -882,6 +898,10 @@ class ApprovalService:
                 params["reply_parameters"] = {"message_id": int(video_message_id)}
             data = self._call("sendMessage", params)
         except BaseException:
+            if video_message_id is not None:
+                # Tin nút không gửi được: xóa video vừa tải để lần thử lại không
+                # để lại video mồ côi và không tải chồng thêm video nữa.
+                self._delete_message(video_message_id)
             self._store.delete_request(short_id)
             raise
 
@@ -1351,6 +1371,21 @@ class ApprovalService:
         if isinstance(message_id, bool) or not isinstance(message_id, int):
             return False
         return request.message_id is not None and str(message_id) == request.message_id
+
+    def _delete_message(self, message_id: str) -> None:
+        """Xóa tin video mồ côi; lỗi mạng/API được bỏ qua, không che lỗi gốc."""
+        try:
+            self._call(
+                "deleteMessage",
+                {
+                    "chat_id": self._settings.chat_id,
+                    "message_id": int(message_id),
+                },
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không xóa được tin video mồ côi %s; bỏ qua", message_id
+            )
 
     def _answer(self, callback_id: object, text: str) -> None:
         if not isinstance(callback_id, str) or not callback_id:

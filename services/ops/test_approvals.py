@@ -94,6 +94,7 @@ class FakeTelegram:
         self.calls = []
         self.answers = []
         self.failures = {}
+        self.sent_message_ids = {"sendMessage": [], "sendVideo": []}
         self._message_id = 100
 
     def __call__(self, url, data, timeout):
@@ -124,6 +125,7 @@ class FakeTelegram:
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
         if method in ("sendMessage", "sendVideo"):
             self._message_id += 1
+            self.sent_message_ids[method].append(self._message_id)
             return 200, json.dumps(
                 {"ok": True, "result": {"message_id": self._message_id}}
             ).encode("utf-8")
@@ -541,6 +543,83 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(self.fake.bodies("sendMessage"), [])
         self.assert_no_requests_stored()
+
+    def test_send_message_failure_deletes_the_uploaded_video(self):
+        write_package(self.root)
+        self.fake.failures["sendMessage"] = (
+            503,
+            json.dumps({"ok": False, "description": "tạm lỗi"}).encode("utf-8"),
+        )
+
+        with self.assertRaises(TransientError):
+            self.service.post_request(CONTENT_ID)
+
+        video_id = self.fake.sent_message_ids["sendVideo"][0]
+        deleted = self.fake.bodies("deleteMessage")
+        self.assertEqual(len(deleted), 1)
+        self.assertEqual(deleted[0]["chat_id"], CHAT_ID)
+        self.assertEqual(deleted[0]["message_id"], video_id)
+        self.assert_no_requests_stored()
+
+    def test_send_message_failure_keeps_the_original_error_when_cleanup_fails(self):
+        write_package(self.root)
+        self.fake.failures["sendMessage"] = (
+            503,
+            json.dumps({"ok": False, "description": "tạm lỗi"}).encode("utf-8"),
+        )
+        self.fake.failures["deleteMessage"] = (
+            500,
+            json.dumps({"ok": False, "description": "lỗi xóa"}).encode("utf-8"),
+        )
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            with self.assertRaises(TransientError) as caught:
+                self.service.post_request(CONTENT_ID)
+
+        self.assertIn("sendMessage", str(caught.exception))
+        self.assertNotIn(TOKEN, str(logs.output))
+        self.assert_no_requests_stored()
+
+    def test_startup_deletes_orphan_video_messages_it_knows(self):
+        self.store.create_request(
+            short_id="orphan001",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        self.store.set_video_message_id("orphan001", "555")
+        self.store.create_request(
+            short_id="recent001",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW - 10,
+        )
+        self.store.set_video_message_id("recent001", "556")
+        self.store.create_request(
+            short_id="orphan002",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW - 600,
+        )
+        fake = FakeTelegram()
+        service = ApprovalService(
+            self.settings,
+            self.store,
+            {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=fake,
+            packages_root=str(self.root),
+            clock=lambda: NOW,
+        )
+        self.addCleanup(service.close)
+
+        self.assertIsNone(self.store.get_request("orphan001"))
+        self.assertIsNone(self.store.get_request("orphan002"))
+        self.assertIsNotNone(self.store.get_request("recent001"))
+        self.assertEqual(
+            fake.bodies("deleteMessage"),
+            [{"chat_id": CHAT_ID, "message_id": 555}],
+        )
 
     def test_button_message_lists_the_platform_captions_within_the_limit(self):
         long_caption = "Nội dung YouTube " * 400
