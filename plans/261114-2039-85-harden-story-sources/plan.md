@@ -48,7 +48,7 @@ without changing the output contract of `python3 -m content stories`.
    `infra/secrets/ops.env.example` only if `STORY_LLM_MAX_REQUESTS` is already listed there.
 
 ## Acceptance criteria
-- Test: a feed with `<!DOCTYPE` or `<!ENTITY` produces zero candidates and does not raise.
+- Test: a feed with `<!DOCTYPE` or `<!ENTITY` raises `SourceError`, which the run reports as a ⚠️ warning while the other sources continue.
 - Test: `http://upload.wikimedia.org/...` is refused; the https form is accepted.
 - Test: a fact sourced only from `en.wikipedia.org` + `vi.wikipedia.org` is dropped; one from
   `en.wikipedia.org` + `bbc.co.uk` is kept; `news.bbc.co.uk` + `bbc.co.uk` is dropped.
