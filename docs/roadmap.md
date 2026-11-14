@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 22/41 task xong.
+Tiến độ chung: 23/41 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -20,11 +20,11 @@ Tiến độ: 5/8
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 8/14
+Tiến độ: 9/14
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | dang-lam | — | #16 |
+| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | xong | — | #16 |
 | T009 | Viết spec Video Factory v1 | xong | — | #17 |
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031, T037 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
