@@ -209,11 +209,15 @@ class ChatClient:
         model = model.strip()
         if config["require_free"] and not model.casefold().endswith(":free"):
             raise ModelConfigError(
-                f"model của vai trò {role} phải là model miễn phí có hậu tố ':free' "
+                f"model của vai trò {role} ({ROLE_MODEL_ENVS.get(role, role)}) "
+                "phải là model miễn phí có hậu tố ':free' "
                 "(ngân sách 0 USD, không có dự phòng trả phí)"
             )
         if config["models"] is not None and model not in config["models"]:
-            raise ModelConfigError(f"model của vai trò {role} không được OpenCode Go cho phép")
+            raise ModelConfigError(
+                f"model của vai trò {role} ({ROLE_MODEL_ENVS.get(role, role)}) "
+                "không được OpenCode Go cho phép"
+            )
         self._max_requests = _validate_max_requests(max_requests, name="max_requests")
         if api_url is None:
             api_url = config["url"]
@@ -272,6 +276,7 @@ class ChatClient:
         *,
         max_tokens: int = 2000,
         temperature: float = 0.0,
+        response_format: Mapping[str, object] | None = None,
     ) -> str:
         """Gọi một lượt với system + user; trả nội dung chữ của model."""
         return self.reply(
@@ -281,6 +286,7 @@ class ChatClient:
             ],
             max_tokens=max_tokens,
             temperature=temperature,
+            response_format=response_format,
         )
 
     def reply(
@@ -289,6 +295,7 @@ class ChatClient:
         *,
         max_tokens: int = 2000,
         temperature: float = 0.0,
+        response_format: Mapping[str, object] | None = None,
     ) -> str:
         """Gọi một lượt chat; tăng bộ đếm ngay trước khi gọi mạng."""
         if not messages:
@@ -308,6 +315,10 @@ class ChatClient:
         }
         if self._send_reasoning and self._reasoning_effort is not None:
             payload["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
+        if response_format is not None:
+            payload["response_format"] = dict(response_format)
+            if self._provider == "openrouter":
+                payload["provider"] = {"require_parameters": True}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -340,6 +351,11 @@ class ChatClient:
             if _raw_quota_hint(raw):
                 raise QuotaExhausted(
                     f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức {quota}; dừng, {stop}"
+                )
+            if status == 404 and response_format is not None:
+                raise ModelError(
+                    f"{self._provider_name} trả HTTP 404; model có thể không hỗ trợ "
+                    "response_format (JSON mode)"
                 )
             raise ModelError(f"{self._provider_name} trả HTTP {status}")
         if not isinstance(raw, (bytes, bytearray)):

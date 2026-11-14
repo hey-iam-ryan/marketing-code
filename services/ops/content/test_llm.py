@@ -107,6 +107,22 @@ class QuotaTest(unittest.TestCase):
 
 
 class KeyTest(unittest.TestCase):
+    def test_text_roles_do_not_request_json_mode(self):
+        for role, model in (("writer-vn", WRITER), ("reviewer", REVIEWER)):
+            with self.subTest(role=role):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                client = role_client_from_env(role, transport, environ={ENV_API_KEY: API_KEY, ROLE_MODEL_ENVS[role]: model})
+                client.reply([{"role": "user", "content": "hello"}])
+                body = json.loads(transport.calls[0]["body"])
+                self.assertNotIn("response_format", body)
+                self.assertNotIn("provider", body)
+
+    def test_ordinary_404_keeps_original_error(self):
+        transport = FakeTransport().add(API_URL, 404, b"")
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertNotIn("response_format", str(ctx.exception))
+
     def test_key_only_in_authorization_header_and_never_in_errors(self):
         transport = FakeTransport().add(API_URL, 401, b'{"error": "bad key"}')
         client = make_client(transport)
