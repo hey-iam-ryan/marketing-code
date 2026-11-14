@@ -66,7 +66,7 @@ for story in run["stories"]:
     print(f"\n{story['rank']}. [{story['score']}/5] {story['title']}")
     print(f"   Nguồn: {story['url']}")
     print(f"   Vì sao: {story['reason']}")
-    print("   Tình tiết đã kiểm chứng:")
+    print("   Tình tiết có ≥ 2 nguồn (URL có thật; Giám đốc mở nguồn để xác nhận):")
     for fact in story["facts"]:
         print(f"   - {fact['text']}")
         for source in fact["sources"]:
@@ -86,14 +86,17 @@ fi
   `STORY_RSS_FEEDS`; giới hạn nguồn bằng `--no-wikipedia`; chọn ngày bằng
   `--today YYYY-MM-DD`.
 - Với mỗi ứng viên Wikipedia được chọn, code tạo thêm 1 request MediaWiki Action API
-  `prop=extlinks`; lượt mặc định `--limit 10` có tối đa 10 request bổ sung (ít hơn nếu ít
-  ứng viên Wikipedia được chọn, bằng 0 với `--no-wikipedia`). Mỗi response tối đa 2 MiB và
-  timeout theo cấu hình HTTP chung. Code lọc references còn tối đa 8 URL HTTPS mỗi ứng viên,
-  mỗi domain đăng ký một URL; loại URL cùng domain ứng viên, Wikipedia/Wikimedia/Wikidata
-  và domain bị chặn. Lỗi từng request là cảnh báo, không dừng lượt.
+  `prop=extlinks` với `redirects=1` (để tiêu đề chuyển hướng vẫn ra extlinks); lượt mặc định
+  `--limit 10` có tối đa 10 request bổ sung (ít hơn nếu ít ứng viên Wikipedia được chọn, bằng
+  0 với `--no-wikipedia`). Mỗi response tối đa 2 MiB và timeout theo cấu hình HTTP chung.
+  Code lọc references còn tối đa 8 URL HTTPS mỗi ứng viên, mỗi domain đăng ký một URL; loại
+  URL cùng domain ứng viên, Wikipedia/Wikimedia/Wikidata, domain bị chặn, URL chứa ký tự
+  điều khiển/xuống dòng và URL dài quá 500 ký tự. Lỗi từng request là cảnh báo, không dừng lượt.
 - Với RSS, code chỉ dùng các ứng viên đã lấy trong cùng lượt: ghép nếu feed và domain bài viết
   khác nhau, Jaccard trên token chữ thường/bỏ dấu đạt ≥ 0,25 và có ≥ 3 token chung. Không có
-  request mạng bổ sung cho bước ghép; không đủ ngưỡng thì references rỗng.
+  request mạng bổ sung cho bước ghép; không đủ ngưỡng thì references rỗng. Vì vậy ứng viên RSS
+  chỉ qua được fact check khi **cùng chuyện đã có ở một feed khác**; lượt `--no-wikipedia`
+  hoặc chỉ một feed có thể ra 0 chuyện. Đường chính để có nguồn thứ hai là Wikipedia.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
 - Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
@@ -130,12 +133,14 @@ vào repo, không đính kèm media.
 ## 3. Đọc kết quả
 
 `stories.json` giữ đủ trường; bảng in ở mục 2 dựng từ đúng file đó: hạng, điểm 1–5, tiêu
-đề, URL nguồn, lý do chấm và "Tình tiết đã kiểm chứng" kèm từng nguồn. CLI chỉ giữ tình
-tiết có ≥ 2 host khác nhau và ít nhất một host trùng nguồn của ứng viên. Trước khi đếm host,
-code chỉ giữ source trùng (sau chuẩn hóa www, cổng mặc định, slash cuối và fragment) với
-`url` hoặc `references` đã cấp cho chính ứng viên; source ngoài danh sách bị loại. Vì vậy
-nguồn thứ hai là URL thật do code lấy từ Wikipedia hoặc ghép từ RSS, không thể do model tự bịa.
-Giám đốc vẫn đọc lại các URL và tình tiết trước khi duyệt kịch bản.
+đề, URL nguồn, lý do chấm và "Tình tiết có ≥ 2 nguồn (URL có thật; Giám đốc mở nguồn để xác
+nhận)" kèm từng nguồn. CLI chỉ giữ tình tiết có ≥ 2 host khác nhau và ít nhất một host trùng
+nguồn của ứng viên. Trước khi đếm host, code chỉ giữ source trùng (sau chuẩn hóa www, cổng
+mặc định, slash cuối và fragment) với `url` hoặc `references` đã cấp cho chính ứng viên;
+source ngoài danh sách bị loại. Vì vậy nguồn thứ hai là URL thật do code lấy từ Wikipedia
+hoặc ghép từ RSS, không thể do model tự bịa. **Reference chỉ chứng minh URL có thật, không
+chứng minh nội dung trang ủng hộ tình tiết**; Giám đốc vẫn mở từng URL và đọc lại tình tiết
+trước khi duyệt kịch bản.
 
 | Mã thoát của `content stories` | Nghĩa |
 |---|---|

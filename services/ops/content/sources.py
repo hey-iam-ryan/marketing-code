@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from html.parser import HTMLParser
 
+from content.domains import source_host
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_RESPONSE_BYTES,
@@ -31,7 +32,6 @@ from content.http import (
     fetch_text,
 )
 from content.policy import is_blocked_domain
-from content.domains import source_host
 from content.textutil import clean_text
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
@@ -41,6 +41,7 @@ TITLE_MAX = 300
 SUMMARY_MAX = 1200
 MAX_ITEMS_PER_SOURCE = 20
 MAX_REFERENCES_PER_CANDIDATE = 8
+MAX_REFERENCE_URL_LENGTH = 500
 WIKIPEDIA_REFERENCE_FETCH_LIMIT = 50
 RSS_REFERENCE_MIN_JACCARD = 0.25
 RSS_REFERENCE_MIN_SHARED_TOKENS = 3
@@ -61,7 +62,11 @@ class SourceError(Exception):
 
 @dataclass(frozen=True)
 class Candidate:
-    """Một ứng viên chuyện; ``summary`` và ``title`` là dữ liệu không đáng tin."""
+    """Một ứng viên chuyện; ``summary``, ``title`` và ``references`` là dữ liệu không đáng tin.
+
+    ``references`` do code lấy từ nguồn (Wikipedia hoặc ghép RSS), nên chỉ chứng minh URL
+    có thật; nó **không** chứng minh nội dung trang ủng hộ tình tiết mà model khai.
+    """
 
     title: str
     summary: str
@@ -176,13 +181,24 @@ def _candidate(
     )
 
 
+def _has_control_characters(value: str) -> bool:
+    """True nếu chuỗi chứa ký tự điều khiển (``\\n``, ``\\r``, ``\\t``, NUL, DEL…)."""
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
 def filter_reference_urls(
     urls: Iterable[object],
     candidate_url: str,
     *,
     limit: int = MAX_REFERENCES_PER_CANDIDATE,
 ) -> tuple[str, ...]:
-    """Chỉ giữ tham chiếu HTTPS an toàn, tối đa một URL mỗi domain đăng ký."""
+    """Chỉ giữ tham chiếu HTTPS an toàn, tối đa một URL mỗi domain đăng ký.
+
+    Loại URL không phải HTTPS tuyệt đối, có credentials, chứa ký tự điều khiển/xuống dòng,
+    dài quá ``MAX_REFERENCE_URL_LENGTH`` ký tự, trùng domain ứng viên, thuộc
+    Wikipedia/Wikimedia/Wikidata hoặc domain bị chặn. URL giữ lại chỉ chứng minh URL có
+    thật, không chứng minh nội dung ủng hộ tình tiết.
+    """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
         raise ValueError("limit phải là số nguyên >= 0")
     if limit == 0:
@@ -193,7 +209,11 @@ def filter_reference_urls(
     accepted: list[str] = []
     for value in urls:
         safe = _safe_url(value)
-        if not safe:
+        if (
+            not safe
+            or len(safe) > MAX_REFERENCE_URL_LENGTH
+            or _has_control_characters(safe)
+        ):
             continue
         try:
             parsed = urllib.parse.urlsplit(safe)
@@ -234,7 +254,10 @@ def fetch_wikipedia_references(
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[str, ...]:
-    """Lấy external links của đúng một bài bằng một Action API request giới hạn."""
+    """Lấy external links của đúng một bài bằng một Action API request giới hạn.
+
+    Gửi ``redirects=1`` để tiêu đề chuyển hướng vẫn trả extlinks của bài đích.
+    """
     language = _wikipedia_language(language)
     page_url = urllib.parse.urlsplit(candidate.url)
     if (
@@ -254,6 +277,7 @@ def fetch_wikipedia_references(
             "titles": page_title,
             "ellimit": WIKIPEDIA_REFERENCE_FETCH_LIMIT,
             "elprotocol": "https",
+            "redirects": 1,
             "format": "json",
             "formatversion": 2,
         }
@@ -323,7 +347,13 @@ def _feed_identity(feed_url: str) -> tuple[str, str, int | None, str, str]:
 def _add_rss_references(
     candidates: Sequence[Candidate], *, pool: Sequence[Candidate] | None = None
 ) -> list[Candidate]:
-    """Ghép RSS cùng chuyện từ feed/domain khác, chỉ bằng nội dung đã lấy trong lượt."""
+    """Ghép RSS cùng chuyện từ feed/domain khác, chỉ bằng nội dung đã lấy trong lượt.
+
+    Không gọi mạng thêm. Chỉ ứng viên RSS có *cùng chuyện* ở một feed khác mới có
+    references, nên ứng viên RSS chỉ qua được fact check khi báo khác đưa tin cùng chuyện;
+    lượt ``--no-wikipedia`` hoặc một feed duy nhất có thể ra 0 chuyện. Đường chính để có
+    nguồn thứ hai là Wikipedia.
+    """
     source_pool = pool if pool is not None else candidates
     rss_candidates = [item for item in source_pool if item.feed_url]
     result: list[Candidate] = []
@@ -622,6 +652,7 @@ def fetch_candidates(
     limit: int = 10,
     rss_feeds: Sequence[str] | None = None,
     include_wikipedia: bool = True,
+    with_references: bool = False,
     day: date | None = None,
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
@@ -630,6 +661,11 @@ def fetch_candidates(
 
     Nguồn lỗi được ghi vào ``warnings`` và bỏ qua; chỉ khi **không nguồn nào** trả ứng
     viên thì kết quả rỗng (nơi gọi tự báo cho Giám đốc).
+
+    ``with_references=False`` (mặc định) không gọi thêm request và trả ``references`` rỗng,
+    để Planner và caller khác giữ nguyên số request. Chỉ pipeline T030 bật ``True``: mỗi
+    ứng viên Wikipedia được chọn tốn thêm một request Action API ``prop=extlinks``; ứng viên
+    RSS được ghép trong cùng dữ liệu đã lấy, không tốn request.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("limit phải là số nguyên >= 1")
@@ -667,11 +703,14 @@ def fetch_candidates(
             groups.append(items)
 
     selected = _interleave(groups, limit)
+    if not with_references:
+        return FetchResult(candidates=tuple(selected), warnings=tuple(warnings))
+
     fetched_rss_candidates = [item for group in groups for item in group if item.feed_url]
-    with_references: list[Candidate] = []
+    grounded: list[Candidate] = []
     for index, candidate in enumerate(selected, start=1):
         if candidate.publisher.casefold() != "wikipedia":
-            with_references.append(candidate)
+            grounded.append(candidate)
             continue
         try:
             references = fetch_wikipedia_references(
@@ -679,13 +718,11 @@ def fetch_candidates(
             )
         except SourceError as exc:
             warnings.append(f"Wikipedia references cho ứng viên {index}: {exc}")
-            with_references.append(candidate)
+            grounded.append(candidate)
             continue
-        with_references.append(replace(candidate, references=references))
+        grounded.append(replace(candidate, references=references))
 
     return FetchResult(
-        candidates=tuple(
-            _add_rss_references(with_references, pool=fetched_rss_candidates)
-        ),
+        candidates=tuple(_add_rss_references(grounded, pool=fetched_rss_candidates)),
         warnings=tuple(warnings),
     )

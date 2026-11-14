@@ -124,6 +124,10 @@ class StoriesCliTest(unittest.TestCase):
         self.assertIn("Top 2", out)
         self.assertIn("Chuyện một", out)
         self.assertIn("Tình tiết một", out)
+        self.assertIn(
+            "Tình tiết có ≥ 2 nguồn (URL có thật; Giám đốc mở nguồn để xác nhận)", out
+        )
+        self.assertNotIn("Tình tiết đã kiểm chứng", out)
         self.assertIn("https://en.wikipedia.org/wiki/A", out)
         self.assertNotIn(KEY, out)
         self.assertNotIn(KEY, err)

@@ -9,9 +9,81 @@ from content.factcheck import (  # noqa: E402
     Fact,
     check_facts,
     is_verified,
+    normalize_source_url,
+    restrict_fact_sources,
     source_summary,
     verified_facts,
 )
+
+
+class NormalizeSourceUrlTest(unittest.TestCase):
+    def test_equivalent_urls_share_one_normal_form(self):
+        cases = {
+            "https://www.example.org/a": "https://example.org/a",
+            "https://example.org:443/a": "https://example.org/a",
+            "https://example.org/a/": "https://example.org/a",
+            "https://example.org/a#section": "https://example.org/a",
+            "https://example.org": "https://example.org/",
+            "http://example.org:80/": "http://example.org/",
+            "https://example.org:8443/a": "https://example.org:8443/a",
+            "https://münchen.example/a": "https://xn--mnchen-3ya.example/a",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_source_url(raw), expected)
+
+    def test_credentials_and_non_web_schemes_are_rejected(self):
+        for raw in (
+            "https://user:secret@example.org/a",
+            "https://user@example.org/a",
+            "ftp://example.org/a",
+            "javascript:alert(1)",
+            "mailto:ai@example.org",
+            "//example.org/a",
+            "https://example.org:99999/a",
+            "",
+            "   ",
+            123,
+        ):
+            with self.subTest(raw=raw):
+                self.assertIsNone(normalize_source_url(raw))
+
+
+class RestrictFactSourcesTest(unittest.TestCase):
+    def test_keeps_only_fetched_urls_after_normalization(self):
+        fact = Fact(
+            "Tình tiết",
+            (
+                "https://www.example.org/a/",
+                "https://www.example.org/a#duplicate",
+                "https://invented.example/x",
+                "nguồn không phải URL",
+            ),
+        )
+        restricted = restrict_fact_sources(
+            fact, ("https://example.org/a", "https://second.example/b")
+        )
+        self.assertEqual(restricted.text, "Tình tiết")
+        self.assertEqual(restricted.sources, ("https://example.org/a",))
+
+    def test_credentials_cannot_match_even_when_declared(self):
+        restricted = restrict_fact_sources(
+            Fact("x", ("https://user:secret@example.org/a",)),
+            ("https://user:secret@example.org/a",),
+        )
+        self.assertEqual(restricted.sources, ())
+
+    def test_preserves_order_and_original_allowed_form(self):
+        restricted = restrict_fact_sources(
+            Fact(
+                "x",
+                ("https://b.example/y", "https://a.example/x"),
+            ),
+            ("https://www.a.example/x/", "https://b.example/y"),
+        )
+        self.assertEqual(
+            restricted.sources, ("https://b.example/y", "https://www.a.example/x/")
+        )
 
 
 class FactCheckTest(unittest.TestCase):

@@ -31,7 +31,11 @@ class Fact:
 
 
 def normalize_source_url(source: str) -> str | None:
-    """Canonicalize harmless URL differences before checking a candidate allowlist."""
+    """Chuẩn hóa khác biệt URL vô hại trước khi so với allowlist của ứng viên.
+
+    Bỏ ``www.``, cổng mặc định, dấu ``/`` cuối và fragment; host về IDNA chữ thường.
+    Trả ``None`` cho URL không phải http/https, có credentials hoặc host/cổng không hợp lệ.
+    """
     if not isinstance(source, str) or not source.strip():
         return None
     try:
@@ -52,7 +56,7 @@ def normalize_source_url(source: str) -> str | None:
     except (UnicodeError, ValueError):
         return None
 
-    if ":" in host:  # IPv6 literals require brackets in an authority.
+    if ":" in host:  # IPv6 trong authority phải có ngoặc vuông.
         host = f"[{host}]"
     if port is not None and port != (443 if scheme == "https" else 80):
         host = f"{host}:{port}"
@@ -61,7 +65,7 @@ def normalize_source_url(source: str) -> str | None:
 
 
 def restrict_fact_sources(fact: Fact, allowed_sources: Sequence[str]) -> Fact:
-    """Drop model-claimed URLs outside this candidate's fetched URL set."""
+    """Bỏ URL do model khai không nằm trong tập URL code đã lấy cho chính ứng viên."""
     allowed: dict[str, str] = {}
     for source in allowed_sources:
         normalized = normalize_source_url(source)

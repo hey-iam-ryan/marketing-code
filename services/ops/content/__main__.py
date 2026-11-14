@@ -7,8 +7,8 @@ Chạy từ ``services/ops``::
     python3 -m content assets-fetch --package /packages/vn-0001 --query "Tên sự kiện"
 
 ``stories`` là lệnh nghiệm thu thật của Giám đốc: lấy 10 ứng viên và in top 5 kèm
-tình tiết đã kiểm chứng. Không in key; key/model chỉ đọc theo **tên** biến môi trường
-``OPENROUTER_API_KEY`` và ``MODEL_CHEAP``.
+tình tiết có ≥ 2 nguồn (URL có thật; Giám đốc mở nguồn để xác nhận). Không in key;
+key/model chỉ đọc theo **tên** biến môi trường ``OPENROUTER_API_KEY`` và ``MODEL_CHEAP``.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import os
 import sys
 from datetime import date
 from pathlib import Path
+
 from content import assets
 from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
 from content.pipeline import DEFAULT_CANDIDATES, DEFAULT_TOP, StoryRun, source_stories
@@ -74,7 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    stories = sub.add_parser("stories", help="lấy ứng viên và in top chuyện đã kiểm chứng")
+    stories = sub.add_parser("stories", help="lấy ứng viên và in top chuyện có ≥ 2 nguồn")
     stories.add_argument("--limit", type=_positive_int, default=DEFAULT_CANDIDATES,
                          help=f"số ứng viên cần lấy (mặc định {DEFAULT_CANDIDATES})")
     stories.add_argument("--top", type=_positive_int, default=DEFAULT_TOP,
@@ -118,7 +119,10 @@ def _print_stories(run: StoryRun, out) -> None:
         print(f"\n{rank}. [{story.score}/5] {story.candidate.title}", file=out)
         print(f"   Nguồn: {story.candidate.url}", file=out)
         print(f"   Vì sao: {story.reason}", file=out)
-        print("   Tình tiết đã kiểm chứng:", file=out)
+        print(
+            "   Tình tiết có ≥ 2 nguồn (URL có thật; Giám đốc mở nguồn để xác nhận):",
+            file=out,
+        )
         for fact in story.facts:
             print(f"   - {fact.text}", file=out)
             for source in fact.sources:

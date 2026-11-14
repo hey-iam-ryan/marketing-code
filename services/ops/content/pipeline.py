@@ -93,6 +93,7 @@ def source_stories(
         limit=limit,
         rss_feeds=rss_feeds,
         include_wikipedia=include_wikipedia,
+        with_references=True,
         day=day,
         language=language,
         timeout=timeout,

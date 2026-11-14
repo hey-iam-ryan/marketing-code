@@ -30,6 +30,25 @@ class FakeTransport:
         return 500, b"transport must not be called"
 
 
+class RoutedTransport:
+    """Transport trả theo tiền tố URL; tuyến lạ trả 500 để test không chạm mạng."""
+
+    def __init__(self):
+        self.calls = []
+        self._routes = []
+
+    def add(self, prefix, status, body):
+        self._routes.append((prefix, status, body))
+        return self
+
+    def __call__(self, method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
+        self.calls.append(url)
+        for prefix, status, body in self._routes:
+            if url.startswith(prefix):
+                return status, body
+        return 500, b"unrouted"
+
+
 def run_cli(argv, *, env=None, transport=None, clock=None):
     out, err = io.StringIO(), io.StringIO()
     merged = dict(ENV)
@@ -133,6 +152,36 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.transport.calls, [])
         self.assertIn("PLANNER_SLOTS", err)
+
+
+class FetchReferencesTest(unittest.TestCase):
+    def test_fetch_does_not_request_story_references(self):
+        payload = {
+            "selected": [
+                {
+                    "text": "Chuyện thử",
+                    "year": 1900,
+                    "pages": [
+                        {
+                            "content_urls": {
+                                "desktop": {"page": "https://en.wikipedia.org/wiki/Thu"}
+                            }
+                        }
+                    ],
+                }
+            ]
+        }
+        transport = RoutedTransport().add(
+            "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/",
+            200,
+            json.dumps(payload).encode("utf-8"),
+        )
+        code, out, err = run_cli(["--fetch"], transport=transport)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out)
+        self.assertEqual(
+            [url for url in transport.calls if "prop=extlinks" in url], []
+        )
 
 
 class ApplyGuardTest(unittest.TestCase):

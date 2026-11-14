@@ -155,7 +155,59 @@ class WikipediaTest(unittest.TestCase):
         self.assertEqual(params["titles"], ["Test"])
         self.assertEqual(params["ellimit"], ["50"])
         self.assertEqual(params["elprotocol"], ["https"])
+        self.assertEqual(params["redirects"], ["1"])
         self.assertEqual(transport.calls[0]["max_bytes"], 2 * 1024 * 1024)
+
+    def test_wikipedia_references_follow_redirect_to_target_extlinks(self):
+        candidate = Candidate(
+            "Bài cũ", "Tóm tắt", "https://en.wikipedia.org/wiki/Old_title", "Wikipedia"
+        )
+        payload = {
+            "query": {
+                "redirects": [{"from": "Old title", "to": "New title"}],
+                "pages": [
+                    {
+                        "title": "New title",
+                        "extlinks": [{"*": "https://ref.example/a"}],
+                    }
+                ],
+            }
+        }
+        transport = FakeTransport().add(WIKIPEDIA_REFS_URL, 200, payload)
+        references = fetch_wikipedia_references(transport, candidate)
+        self.assertEqual(references, ("https://ref.example/a",))
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+        self.assertEqual(params["redirects"], ["1"])
+        self.assertEqual(params["titles"], ["Old title"])
+
+    def test_reference_filter_drops_control_characters_and_overlong_urls(self):
+        overlong = "https://long.example/" + "a" * 520
+        references = filter_reference_urls(
+            [
+                "https://safe.example/a\nhttps://evil.example/b",
+                "https://safe.example/a\r\nSet-Cookie: pwned=1",
+                "https://safe.example/a\tb",
+                overlong,
+                "https://ok.example/a",
+            ],
+            "https://en.wikipedia.org/wiki/Candidate",
+        )
+        self.assertEqual(references, ("https://ok.example/a",))
+
+    def test_reference_filter_honours_explicit_limit(self):
+        urls = [f"https://source{index}.example/a" for index in range(5)]
+        self.assertEqual(
+            filter_reference_urls(
+                urls, "https://en.wikipedia.org/wiki/Candidate", limit=2
+            ),
+            ("https://source0.example/a", "https://source1.example/a"),
+        )
+        self.assertEqual(
+            filter_reference_urls(
+                urls, "https://en.wikipedia.org/wiki/Candidate", limit=0
+            ),
+            (),
+        )
 
     def test_reference_filter_requires_https_blocks_dedupes_and_caps(self):
         urls = [
@@ -295,6 +347,7 @@ class RssTest(unittest.TestCase):
             limit=1,
             rss_feeds=[first_feed, second_feed],
             include_wikipedia=False,
+            with_references=True,
         )
         self.assertEqual(len(transport.calls), 2)
         self.assertEqual(
@@ -308,7 +361,6 @@ class FetchCandidatesTest(unittest.TestCase):
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
         transport.add(FEATURED_URL, 500, b"down")
         transport.add(RANDOM_URL, 500, b"down")
-        transport.add(WIKIPEDIA_REFS_URL, 200, {"query": {"pages": [{"extlinks": []}]}})
         transport.add("https://bad.example.org/rss", 500, b"down")
         transport.add(FEED_URL, 200, RSS)
 
@@ -335,6 +387,7 @@ class FetchCandidatesTest(unittest.TestCase):
             limit=3,
             rss_feeds=[FEED_URL],
             include_wikipedia=True,
+            with_references=True,
             day=DAY,
         )
         self.assertEqual(len(result.candidates), 3)
@@ -351,6 +404,16 @@ class FetchCandidatesTest(unittest.TestCase):
             transport, limit=1, rss_feeds=[], include_wikipedia=True, day=DAY
         )
         self.assertEqual(len(result.candidates), 1)
+
+    def test_fetch_candidates_skips_references_by_default(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEED_URL, 200, RSS)
+        result = fetch_candidates(transport, limit=2, rss_feeds=[FEED_URL], day=DAY)
+        urls = [call["url"] for call in transport.calls]
+        self.assertEqual(len(urls), 4)
+        self.assertFalse(any("prop=extlinks" in url for url in urls))
+        self.assertTrue(all(item.references == () for item in result.candidates))
 
 
 if __name__ == "__main__":

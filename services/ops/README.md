@@ -159,18 +159,27 @@ python3 -m content stories --limit 10 --top 5
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
 - Với mỗi ứng viên Wikipedia được chọn, code gọi thêm đúng 1 request MediaWiki Action API
-  `prop=extlinks` (tối đa `--limit`, mặc định 10 request/lượt); thân phản hồi bị giới hạn
-  2 MiB và request có timeout như các nguồn khác. Chỉ tối đa 8 URL HTTPS/ứng viên được giữ,
-  mỗi domain đăng ký một URL; bỏ domain của ứng viên, Wikipedia/Wikimedia/Wikidata và domain
-  bị chặn. Lỗi một request references chỉ thêm cảnh báo và giữ lượt chạy.
+  `prop=extlinks` với `redirects=1` (tối đa `--limit`, mặc định 10 request/lượt); thân phản
+  hồi bị giới hạn 2 MiB và request có timeout như các nguồn khác. Chỉ tối đa 8 URL HTTPS/ứng
+  viên được giữ, mỗi domain đăng ký một URL; bỏ domain của ứng viên, Wikipedia/Wikimedia/
+  Wikidata, domain bị chặn, URL chứa ký tự điều khiển/xuống dòng và URL dài quá 500 ký tự.
+  Lỗi một request references chỉ thêm cảnh báo và giữ lượt chạy.
 - Ứng viên RSS được ghép với chuyện tương tự từ feed khác và domain khác nếu Jaccard token
   (chữ thường, bỏ dấu, token dài từ 3 ký tự) đạt ≥ 0,25 và có ≥ 3 token chung. Ghép từ dữ liệu
-  RSS đã lấy, không gọi mạng thêm; không ghép được thì references rỗng.
+  RSS đã lấy, không gọi mạng thêm; không ghép được thì references rỗng. Vì vậy ứng viên RSS
+  chỉ qua được fact check khi **cùng chuyện đã có ở một feed khác**; lượt `--no-wikipedia`
+  hoặc một feed duy nhất có thể ra 0 chuyện. Đường chính để có nguồn thứ hai là Wikipedia.
 - Fact check chỉ đếm URL thuộc `url` hoặc `references` đã cấp cho đúng ứng viên, sau khi
   chuẩn hóa www/cổng mặc định/dấu `/` cuối/fragment. Fact cần ≥ 2 domain đăng ký khác nhau,
   trong đó có domain của URL ứng viên; nguồn thứ hai do code lấy từ Wikipedia hoặc RSS, không
   phải URL do model tự khai. Wikipedia Random cũng dùng Action API `generator=random` kèm
   `prop=extracts`, tránh endpoint REST trả HTTP 303.
+- `fetch_candidates` mặc định `with_references=False`, nên Planner và caller khác không phát
+  sinh request references; chỉ pipeline của `content stories` bật `with_references=True`.
+- **Reference không phải kiểm chứng nội dung:** URL trong `references` do code lấy nên chứng
+  minh URL có thật, không chứng minh trang đó ủng hộ tình tiết model khai. Giám đốc vẫn phải
+  mở URL để xác nhận trước khi duyệt (nhãn CLI: "Tình tiết có ≥ 2 nguồn (URL có thật; Giám
+  đốc mở nguồn để xác nhận)").
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia`, `--max-requests N`, `--json`.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
   escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
