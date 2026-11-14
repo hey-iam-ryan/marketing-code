@@ -1,0 +1,85 @@
+# CI image Video Factory: build khi input của image đổi, để cổng build trong Dockerfile
+# (SDK VieNeu đúng bản, không torch, chuỗi import ONNX/CPU thật, không nướng model vào image)
+# chạy ngay ở PR thay vì đợi tới lúc deploy.
+#
+# Workflow riêng thay vì job trong ci.yml: ci.yml chạy trên mọi PR và được deploy.yml gọi lại
+# qua workflow_call, còn job không lọc được path; build image vài phút nên chỉ nên chạy khi
+# Dockerfile/requirements/kit/scene script đổi. Không cần bí mật, không login registry, không push.
+# Cache build dùng cache của GitHub Actions (type=gha) để lần sau nhanh hơn.
+name: Video Factory image
+
+on:
+  pull_request:
+    paths:
+      - "services/video-factory/Dockerfile"
+      - "services/video-factory/Dockerfile.dockerignore"
+      - "services/video-factory/*-vieneu.txt"
+      - "services/video-factory/*.py"
+      - "services/video-factory/kit/**"
+      - "scripts/scene_script.py"
+      - ".github/workflows/video-factory-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/video-factory/Dockerfile"
+      - "services/video-factory/Dockerfile.dockerignore"
+      - "services/video-factory/*-vieneu.txt"
+      - "services/video-factory/*.py"
+      - "services/video-factory/kit/**"
+      - "scripts/scene_script.py"
+      - ".github/workflows/video-factory-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-factory-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build image và smoke check SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Dựng Buildx (cần cho cache type=gha)
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (không push, không login registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/video-factory/Dockerfile
+          tags: marketing/video-factory:ci
+          push: false
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Lệnh smoke check lấy từ README mục "Image": không mạng, rootfs chỉ đọc, /tmp tmpfs
+      # (onnxruntime/OpenMP tạo file tạm ngay khi import), import đúng chuỗi runtime ONNX/CPU.
+      # Dockerfile trước #153 chưa có venv nên bỏ qua smoke check; nếu container không chạy
+      # được (lỗi khác) thì bước này vẫn fail thay vì bỏ qua lặng lẽ.
+      - name: Smoke check SDK trong image (không mạng, không model)
+        run: |
+          set -euo pipefail
+          image=marketing/video-factory:ci
+          if docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
+              --entrypoint /bin/sh "$image" -c 'test -x /opt/video-factory/venv/bin/python'; then
+            docker run --rm --network none --read-only --user 10001 --tmpfs /tmp:size=64m \
+              --entrypoint /opt/video-factory/venv/bin/python "$image" -c \
+              "import vieneu.v3turbo, vieneu._v3_turbo_engine.onnx_runtime_lite, vieneu_utils.phonemize_text, sea_g2p, onnxruntime; print('vieneu ok', onnxruntime.__version__)"
+          else
+            # Phân biệt "image chưa có venv" (Dockerfile cũ) với container không khởi chạy được.
+            docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
+              --entrypoint /bin/sh "$image" -c 'test ! -e /opt/video-factory/venv'
+            echo "::notice::Image chưa có /opt/video-factory/venv; bỏ qua smoke check SDK."
+          fi
+
+      - name: In dung lượng image
+        run: |
+          docker image inspect --format '{{.Size}}' marketing/video-factory:ci | \
+            awk '{printf "Dung lượng image: %.2f GB (%d bytes)\n", $1/1073741824, $1}'
