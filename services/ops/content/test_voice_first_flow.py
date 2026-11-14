@@ -3,7 +3,9 @@
 Bước dựng thật của Dispatcher (``VideoFactoryRenderStep``) và worker thật của Video Factory
 chạy chung một kho gói; chỉ TTS, renderer và model ``motion`` là giả. Không mạng, không key.
 """
+import hashlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -19,7 +21,7 @@ for path in (OPS_DIR, VIDEO_FACTORY):
 import presets  # noqa: E402
 import protocol  # noqa: E402
 from content.llm import QuotaExhausted  # noqa: E402
-from dispatcher import VideoFactoryRenderStep  # noqa: E402
+from dispatcher import DispatcherStore, VideoFactoryRenderStep  # noqa: E402
 from scene_gate import load_scene_script  # noqa: E402
 from tests import support  # noqa: E402
 from worker import RenderWorker, _digest  # noqa: E402
@@ -102,12 +104,39 @@ class VoiceFirstFlowTest(unittest.TestCase):
         self.assertEqual(step.status(self.content_id, token).state, "done")
         return tts, renderer
 
+    def mark_failed(self, reason: str, *, after: int, name: str = protocol.FAILED_NAME) -> int:
+        """Ghi marker lỗi mới hơn yêu cầu hiện tại (cùng quy tắc mtime của protocol)."""
+        path = self.package / name
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "content_id": self.content_id,
+                    "status": "failed",
+                    "reason": reason,
+                }
+            ),
+            encoding="utf-8",
+        )
+        ns = int(after) + 1_000
+        os.utime(path, ns=(ns, ns))
+        return ns
+
+    def complete_voice_pass(
+        self, step: VideoFactoryRenderStep, voice: dict
+    ) -> tuple[str, support.RecordingTTS, RenderWorker]:
+        worker, tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        return token, tts, worker
+
     def test_voice_motion_render_flow_uses_the_real_voice_lengths(self):
         voice = voice_script(s1=6.0)
         voice_lengths = support.planned_durations(voice)
         client = FakeMotionClient(voice_lengths)
 
-        tts, renderer = self.run_flow(self.step(motion_client_factory=lambda: client), voice)
+        tts, renderer = self.run_flow(self.step(motion_client_factory=lambda **_: client), voice)
 
         request = self.request()
         self.assertEqual(request["motion"]["model"], client.model)
@@ -127,7 +156,7 @@ class VoiceFirstFlowTest(unittest.TestCase):
         voice = voice_script(s1=6.0)
         client = FakeMotionClient(support.planned_durations(voice), error=QuotaExhausted("hết hạn mức free"))
 
-        self.run_flow(self.step(motion_client_factory=lambda: client), voice)
+        self.run_flow(self.step(motion_client_factory=lambda **_: client), voice)
 
         request = self.request()
         self.assertEqual(request["motion"]["role"], "preset")
@@ -156,6 +185,146 @@ class VoiceFirstFlowTest(unittest.TestCase):
         self.assertIn("too_long", status.detail)
         self.assertFalse((self.package / protocol.REQUEST_NAME).exists())
         self.assertEqual(renderer.calls, [])
+
+    def test_render_error_keeps_the_composition_for_the_retry(self):
+        voice = voice_script(s1=6.0)
+        client = FakeMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client)
+        worker, tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+
+        request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+        expected_voice_digest = "sha256:" + hashlib.sha256(
+            (self.package / protocol.VOICE_MANIFEST_NAME).read_bytes()
+        ).hexdigest()
+        self.assertEqual(self.request()["voice_digest"], expected_voice_digest)
+        self.mark_failed("render_error", after=request_ns)
+        self.assertEqual(step.status(self.content_id, token).state, "failed")
+
+        again = step.start(self.content_id, self.digest, NOW + 5)
+
+        self.assertEqual(again, token)
+        self.assertTrue((self.package / protocol.COMPOSITION_NAME).is_file())
+        self.assertTrue((self.package / protocol.REQUEST_NAME).is_file())
+        self.assertFalse((self.package / protocol.FAILED_NAME).exists())
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+
+        calls_before = len(tts.calls)
+        outcome = worker.run_once()
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertEqual(outcome.reason, "done")
+        self.assertEqual(len(tts.calls), calls_before)
+        self.assertEqual(step.status(self.content_id, token).state, "done")
+
+    def test_static_check_failure_drops_the_composition_and_recomposes(self):
+        voice = voice_script(s1=6.0)
+        client = FakeMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client)
+        worker, _tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+        self.mark_failed("static_check", after=request_ns)
+        self.assertEqual(step.status(self.content_id, token).state, "failed")
+
+        step.start(self.content_id, self.digest, NOW + 5)
+
+        self.assertFalse((self.package / protocol.COMPOSITION_NAME).exists())
+        self.assertFalse((self.package / protocol.REQUEST_NAME).exists())
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertEqual(client.requests_used, 2)
+
+    def test_motion_requests_are_capped_per_script_and_voice(self):
+        voice = voice_script(s1=6.0)
+        client = FakeMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client)
+        worker, _tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+
+        for _ in range(3):
+            self.assertEqual(step.status(self.content_id, token).state, "pending")
+            request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+            self.mark_failed("static_check", after=request_ns)
+            self.assertEqual(step.status(self.content_id, token).state, "failed")
+            step.start(self.content_id, self.digest, NOW + 5)
+
+        self.assertEqual(client.requests_used, 3)
+
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        request = self.request()
+        self.assertEqual(request["motion"]["role"], "preset")
+        self.assertIn("motion", request["motion"]["reason"])
+        self.assertEqual(client.requests_used, 3)
+
+    def test_motion_attempts_persist_across_step_restarts(self):
+        store = DispatcherStore(str(pathlib.Path(self.tmp.name) / "dispatcher.db"))
+        self.addCleanup(store.close)
+        voice = voice_script(s1=6.0)
+        client = FakeMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client, store=store)
+        worker, _tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+
+        for _ in range(3):
+            self.assertEqual(step.status(self.content_id, token).state, "pending")
+            request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+            self.mark_failed("static_check", after=request_ns)
+            self.assertEqual(step.status(self.content_id, token).state, "failed")
+            step.start(self.content_id, self.digest, NOW + 5)
+
+        restarted_client = FakeMotionClient(support.planned_durations(voice))
+        restarted = self.step(
+            motion_client_factory=lambda **_: restarted_client, store=store
+        )
+
+        self.assertEqual(restarted.status(self.content_id, token).state, "pending")
+        self.assertEqual(self.request()["motion"]["role"], "preset")
+        self.assertEqual(restarted_client.requests_used, 0)
+
+    def test_voice_stale_regenerates_the_voice_before_composing_again(self):
+        voice = voice_script(s1=6.0)
+        client = FakeMotionClient(support.planned_durations(voice))
+        step = self.step(motion_client_factory=lambda **_: client)
+        worker, _tts, _renderer = self.worker(voice)
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(worker.run_once().reason, "voice_done")
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+
+        voice_request = self.package / protocol.VOICE_REQUEST_NAME
+        older = voice_request.stat().st_mtime_ns - 1_000_000
+        os.utime(voice_request, ns=(older, older))
+        request_ns = (self.package / protocol.REQUEST_NAME).stat().st_mtime_ns
+        self.mark_failed("voice_stale", after=request_ns)
+        self.assertEqual(step.status(self.content_id, token).state, "failed")
+
+        again = step.start(self.content_id, self.digest, NOW + 5)
+
+        self.assertNotEqual(again, token)
+        for name in (
+            protocol.VOICE_DONE_NAME,
+            protocol.VOICE_MANIFEST_NAME,
+            protocol.VOICE_DIR_NAME,
+            protocol.REQUEST_NAME,
+            protocol.COMPOSITION_NAME,
+            protocol.FAILED_NAME,
+        ):
+            self.assertFalse((self.package / name).exists(), name)
+        self.assertEqual(step.status(self.content_id, again).state, "pending")
+        self.assertEqual(client.requests_used, 1)
+
+        # Worker chạy lại lượt giọng bằng TTS mới (bản giả dùng hết hàng đợi câu ở lượt đầu).
+        fresh_worker, fresh_tts, _renderer = self.worker(voice)
+        outcome = fresh_worker.run_once()
+        self.assertEqual(outcome.reason, "voice_done")
+        self.assertGreater(len(fresh_tts.calls), 0)
+        self.assertEqual(step.status(self.content_id, again).state, "pending")
+        self.assertEqual(client.requests_used, 2)
 
 
 if __name__ == "__main__":

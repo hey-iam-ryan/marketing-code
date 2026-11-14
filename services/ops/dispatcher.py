@@ -472,6 +472,15 @@ CREATE TABLE IF NOT EXISTS dispatcher_meta (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS dispatcher_motion_requests (
+    content_id   TEXT NOT NULL,
+    script_hash  TEXT NOT NULL,
+    voice_digest TEXT NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    updated_at   REAL NOT NULL,
+    PRIMARY KEY (content_id, script_hash, voice_digest)
+);
+
 CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_state ON dispatcher_jobs(state);
 """
 
@@ -723,6 +732,49 @@ class DispatcherStore:
                 "INSERT INTO dispatcher_meta (key, value) VALUES (?, ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (_LAST_TICK_KEY, str(float(now))),
+            )
+
+    # ------------------------------------------------------------ motion
+
+    def motion_attempts(
+        self, content_id: str, script_hash: str, voice_digest: str
+    ) -> int:
+        """Số lần gọi model ``motion`` đã dùng cho cặp (kịch bản, giọng)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT attempts FROM dispatcher_motion_requests"
+                " WHERE content_id = ? AND script_hash = ? AND voice_digest = ?",
+                (content_id, script_hash, voice_digest),
+            ).fetchone()
+        return 0 if row is None else int(row["attempts"] or 0)
+
+    def record_motion_attempt(
+        self, content_id: str, script_hash: str, voice_digest: str, now: float
+    ) -> int:
+        """Ghi một lần gọi model ``motion`` trước khi gọi; trả tổng sau khi tăng."""
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "INSERT INTO dispatcher_motion_requests"
+                " (content_id, script_hash, voice_digest, attempts, updated_at)"
+                " VALUES (?, ?, ?, 1, ?)"
+                " ON CONFLICT(content_id, script_hash, voice_digest) DO UPDATE SET"
+                " attempts = attempts + 1, updated_at = excluded.updated_at",
+                (content_id, script_hash, voice_digest, float(now)),
+            )
+            row = conn.execute(
+                "SELECT attempts FROM dispatcher_motion_requests"
+                " WHERE content_id = ? AND script_hash = ? AND voice_digest = ?",
+                (content_id, script_hash, voice_digest),
+            ).fetchone()
+        assert row is not None
+        return int(row["attempts"] or 0)
+
+    def clear_motion_attempts(self, content_id: str) -> None:
+        """Xóa bộ đếm motion của gói khi kịch bản/giọng bị reset hẳn."""
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "DELETE FROM dispatcher_motion_requests WHERE content_id = ?",
+                (content_id,),
             )
 
     # ------------------------------------------------------------------ nội bộ
@@ -1634,17 +1686,6 @@ class Dispatcher:
                     self._voice_too_long(job, status, now, events)
                     failed.add(job.content_id)
                     continue
-                if status.reason == "script_changed":
-                    actual = self._current_script_digest(job.content_id)
-                    if actual is not None and actual != job.script_hash:
-                        try:
-                            self._reset_script_request(job, actual, now, events)
-                        except Exception as exc:
-                            self._hold(
-                                job, "dựng", exc, now, step_key="render"
-                            )
-                        failed.add(job.content_id)
-                        continue
                 # Giữ bước hiện tại và xoá token để lượt sau ghi yêu cầu dựng mới.
                 self._store.update(
                     job.content_id,
@@ -2765,6 +2806,12 @@ def _tail(text: str) -> str:
     return cleaned[-400:] if len(cleaned) > 400 else cleaned
 
 
+# Tối đa số lần gọi model ``motion`` cho một cặp (digest kịch bản, digest voice.json).
+MAX_MOTION_ATTEMPTS = 3
+# Lỗi cho thấy composition đã viết không còn dùng được; các lỗi khác là lỗi lúc dựng.
+_STALE_COMPOSITION_REASONS = frozenset({"static_check", "bad_script", "voice_stale"})
+
+
 class VideoFactoryRenderStep:
     """Bước dựng ba lượt qua file với worker Video Factory: giọng → motion → dựng.
 
@@ -2774,6 +2821,13 @@ class VideoFactoryRenderStep:
     key thì dùng preset, D4) rồi ghi ``render.request``; sau đó đọc ``render.done`` /
     ``render.failed`` như trước. Nạp ``protocol.py`` động (không import package Video
     Factory) để Ops không phụ thuộc vào mã container.
+
+    Lỗi **lúc dựng** (renderer, timeout, hết bộ nhớ) giữ nguyên ``composition.html`` +
+    ``render.request`` để lần thử sau chỉ dựng lại, không gọi lại model ``motion``. Chỉ
+    lỗi composition/script/giọng (``static_check``, ``bad_script``, ``voice_stale``) mới
+    bỏ chúng. Số lần gọi model ``motion`` cho mỗi cặp (digest kịch bản, digest
+    ``voice.json``) được đếm trong SQLite, tối đa :data:`MAX_MOTION_ATTEMPTS`; quá hạn
+    thì dùng preset.
     """
 
     def __init__(
@@ -2784,7 +2838,8 @@ class VideoFactoryRenderStep:
         voice: str = "vieneu-default",
         environ: Mapping[str, str] | None = None,
         transport=None,
-        motion_client_factory: Callable[[], Any] | None = None,
+        motion_client_factory: Callable[..., Any] | None = None,
+        store: DispatcherStore | None = None,
     ) -> None:
         self._root = package.packages_root(root)
         self._video_factory_dir = (
@@ -2794,7 +2849,9 @@ class VideoFactoryRenderStep:
         self._environ = dict(environ) if environ is not None else None
         self._transport = transport
         self._motion_client_factory = motion_client_factory
+        self._store = store
         self._protocol: ModuleType | None = None
+        self._local_motion_attempts: dict[tuple[str, str, str], int] = {}
 
     def _load_protocol(self) -> ModuleType:
         if self._protocol is not None:
@@ -2843,8 +2900,10 @@ class VideoFactoryRenderStep:
         """Ghi ``voice.request`` ghim digest; trả token là mtime của yêu cầu giọng.
 
         Dùng lại yêu cầu giọng **cùng digest** đang chờ hoặc đã xong (Ops chết trước khi
-        lưu token, hoặc thử lại sau khi lượt dựng lỗi). Khi dùng lại giọng mà lượt dựng
-        trước đã lỗi/không còn, bỏ yêu cầu dựng cũ để ``status`` viết composition mới.
+        lưu token, hoặc thử lại sau khi lượt dựng lỗi). Lỗi lúc dựng giữ nguyên
+        ``composition.html`` + ``render.request`` để lần sau chỉ dựng lại; lỗi
+        composition/script/giọng bỏ chúng để ``status`` viết composition mới.
+        ``voice_stale`` bỏ giọng đã lưu và ghi ``voice.request`` mới, không dùng lại.
         """
         if not isinstance(script_hash, str) or not script_hash.strip():
             raise StepError("yêu cầu dựng phải có digest kịch bản")
@@ -2863,16 +2922,33 @@ class VideoFactoryRenderStep:
                 if protocol.voice_request_is_pending(directory) or (
                     voice_done_ns is not None and voice_done_ns >= voice_ns
                 ):
-                    if not self._render_reusable(protocol, directory, pinned):
+                    failure = _render_failure_reason(protocol, directory)
+                    if failure == "voice_stale":
+                        # Giọng đã lưu hỏng/khác bản: tạo lại giọng rồi mới dựng.
                         self._drop_render(protocol, directory)
-                    return str(voice_ns)
+                        self._drop_composition(protocol, directory)
+                        self._drop_voice_artifacts(protocol, directory)
+                    else:
+                        if failure in _STALE_COMPOSITION_REASONS:
+                            self._drop_render(protocol, directory)
+                            self._drop_composition(protocol, directory)
+                        elif failure is not None:
+                            # Chỉ giữ composition + yêu cầu khi đúng cặp kịch bản/giọng.
+                            if self._render_voice_matches(protocol, directory):
+                                _unlink_quietly(directory / protocol.FAILED_NAME)
+                            else:
+                                self._drop_render(protocol, directory)
+                                self._drop_composition(protocol, directory)
+                        elif not self._render_reusable(protocol, directory, pinned):
+                            self._drop_render(protocol, directory)
+                        return str(voice_ns)
             protocol.safe_file(
                 self._root, content_id, protocol.SCRIPT_NAME, must_exist=True
             )
             # Giọng/dựng của kịch bản khác hoặc đã lỗi: bỏ để token mới không bị coi là xong.
             self._drop_render(protocol, directory)
-            for name in (protocol.VOICE_DONE_NAME, protocol.VOICE_FAILED_NAME):
-                _unlink_quietly(directory / name)
+            self._drop_composition(protocol, directory)
+            self._drop_voice_artifacts(protocol, directory)
             payload = {
                 "version": protocol.REQUEST_VERSION,
                 "content_id": content_id,
@@ -2910,6 +2986,10 @@ class VideoFactoryRenderStep:
                 voice_dir.unlink()
             elif voice_dir.is_dir():
                 shutil.rmtree(voice_dir, ignore_errors=True)
+            if self._store is not None:
+                self._store.clear_motion_attempts(content_id)
+            for key in [key for key in self._local_motion_attempts if key[0] == content_id]:
+                del self._local_motion_attempts[key]
         except StepError:
             raise
         except Exception as exc:
@@ -2976,6 +3056,8 @@ class VideoFactoryRenderStep:
 
         Model ``motion`` lỗi, hết hạn mức hoặc không dựng được client (thiếu key/model)
         thì dùng preset cho mọi cảnh để video vẫn xong (D4, 0 USD); lý do ghi trong yêu cầu.
+        Số lần gọi model ``motion`` cho cặp (kịch bản, giọng) đếm trong DB; quá
+        :data:`MAX_MOTION_ATTEMPTS` thì không gọi nữa mà dùng preset.
         """
         import yaml
 
@@ -2991,42 +3073,98 @@ class VideoFactoryRenderStep:
         durations = manifest.get("scene_durations")
         if not isinstance(durations, Mapping) or not durations:
             raise StepError("voice.json thiếu thời lượng từng cảnh")
+        voice_digest = _file_digest(directory / protocol.VOICE_MANIFEST_NAME)
+        if voice_digest is None:
+            raise StepError("không đọc được digest voice.json")
         script_path = protocol.safe_file(
             self._root, directory.name, protocol.SCRIPT_NAME, must_exist=True
         )
-        script = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+        try:
+            script = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise StepError(f"không đọc được script.yaml: {exc}") from None
         common = {
             "package_dir": directory,
             "script": script,
             "scene_durations": durations,
             "voice": self._voice,
             "script_hash": pinned,
+            "voice_digest": voice_digest,
         }
-        try:
-            client = self._motion_client()
-        except Exception as exc:
-            reason = f"không có client motion: {exc}"
+        attempts = self._motion_attempts(directory.name, pinned, voice_digest)
+        if attempts >= MAX_MOTION_ATTEMPTS:
+            reason = (
+                f"đã dùng {attempts} request motion cho bản kịch bản và giọng này;"
+                " dùng preset"
+            )
         else:
             try:
-                motion.run_motion(client=client, **common)
-                return
+                client = self._motion_client(
+                    max_requests=max(1, MAX_MOTION_ATTEMPTS - attempts)
+                )
             except Exception as exc:
-                reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
+                reason = f"không có client motion: {exc}"
+            else:
+                # Ghi trước khi gọi: Ops chết giữa request vẫn tính vào hạn mức.
+                self._record_motion_attempt(
+                    directory.name, pinned, voice_digest
+                )
+                try:
+                    motion.run_motion(client=client, **common)
+                    return
+                except Exception as exc:
+                    reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
         logging.warning("Dựng %s bằng preset: %s", directory.name, reason)
         motion.run_preset(reason=reason, **common)
 
-    def _motion_client(self):
+    def _motion_client(self, *, max_requests: int | None = None):
         if self._motion_client_factory is not None:
-            return self._motion_client_factory()
+            if max_requests is None:
+                return self._motion_client_factory()
+            return self._motion_client_factory(max_requests=max_requests)
         from content.http import default_transport
         from content.llm import role_client_from_env
 
-        # Client mới cho mỗi video: hạn mức request ``motion`` tính theo một lần chạy.
+        # Hạn mức còn lại của cặp (kịch bản, giọng) được truyền vào, không reset theo lần chạy.
         return role_client_from_env(
             "motion",
             self._transport or default_transport(),
             environ=self._environ if self._environ is not None else os.environ,
+            max_requests=max_requests,
         )
+
+    def _motion_attempts(
+        self, content_id: str, script_hash: str, voice_digest: str
+    ) -> int:
+        if self._store is not None:
+            return self._store.motion_attempts(
+                content_id, script_hash, voice_digest
+            )
+        return self._local_motion_attempts.get(
+            (content_id, script_hash, voice_digest), 0
+        )
+
+    def _record_motion_attempt(
+        self, content_id: str, script_hash: str, voice_digest: str
+    ) -> None:
+        if self._store is not None:
+            self._store.record_motion_attempt(
+                content_id, script_hash, voice_digest, time.time()
+            )
+            return
+        key = (content_id, script_hash, voice_digest)
+        self._local_motion_attempts[key] = (
+            self._local_motion_attempts.get(key, 0) + 1
+        )
+
+    @staticmethod
+    def _render_voice_matches(protocol: ModuleType, directory: Path) -> bool:
+        request = directory / protocol.REQUEST_NAME
+        if request.is_symlink() or not request.is_file():
+            return False
+        pinned = _request_voice_digest(request)
+        current = _file_digest(directory / protocol.VOICE_MANIFEST_NAME)
+        return pinned is not None and current is not None and pinned == current
 
     @staticmethod
     def _render_reusable(protocol: ModuleType, directory: Path, pinned: str) -> bool:
@@ -3045,6 +3183,24 @@ class VideoFactoryRenderStep:
     def _drop_render(protocol: ModuleType, directory: Path) -> None:
         for name in (protocol.REQUEST_NAME, protocol.DONE_NAME, protocol.FAILED_NAME):
             _unlink_quietly(directory / name)
+
+    @staticmethod
+    def _drop_composition(protocol: ModuleType, directory: Path) -> None:
+        _unlink_quietly(directory / protocol.COMPOSITION_NAME)
+
+    @staticmethod
+    def _drop_voice_artifacts(protocol: ModuleType, directory: Path) -> None:
+        for name in (
+            protocol.VOICE_DONE_NAME,
+            protocol.VOICE_FAILED_NAME,
+            protocol.VOICE_MANIFEST_NAME,
+        ):
+            _unlink_quietly(directory / name)
+        voice_dir = directory / protocol.VOICE_DIR_NAME
+        if voice_dir.is_symlink():
+            voice_dir.unlink()
+        elif voice_dir.is_dir():
+            shutil.rmtree(voice_dir, ignore_errors=True)
 
 
 def _mtime_ns(path: Path) -> int | None:
@@ -3065,6 +3221,27 @@ def _read_json_object(path: Path) -> Mapping[str, Any] | None:
     return payload if isinstance(payload, Mapping) else None
 
 
+def _file_digest(path: Path) -> str | None:
+    """Digest ``sha256:`` trên byte của file; ``None`` nếu thiếu/không đọc được."""
+    if path.is_symlink():
+        return None
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return "sha256:" + digest.hexdigest()
+
+
+def _render_failure_reason(
+    protocol: ModuleType, directory: Path
+) -> str | None:
+    payload = _read_json_object(directory / protocol.FAILED_NAME)
+    return _failure_reason(payload)
+
+
 def _request_script_hash(path: Path) -> str | None:
     """Digest kịch bản đã ghim trong ``render.request``; ``None`` nếu thiếu/hỏng."""
     try:
@@ -3072,6 +3249,13 @@ def _request_script_hash(path: Path) -> str | None:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     value = payload.get("script_hash") if isinstance(payload, Mapping) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _request_voice_digest(path: Path) -> str | None:
+    """Digest ``voice.json`` đã ghim trong ``render.request``; ``None`` nếu thiếu/hỏng."""
+    payload = _read_json_object(path)
+    value = payload.get("voice_digest") if payload is not None else None
     return value if isinstance(value, str) and value.strip() else None
 
 
