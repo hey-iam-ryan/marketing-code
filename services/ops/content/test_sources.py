@@ -138,6 +138,18 @@ class RssTest(unittest.TestCase):
         with self.assertRaises(SourceError):
             fetch_news_rss(transport, FEED_URL)
 
+    def test_declarations_are_rejected_and_other_feeds_continue(self):
+        for declaration in ("<!DOCTYPE rss>", "<!entity x 'value'>", "<!DoCtYpE rss>"):
+            with self.subTest(declaration=declaration):
+                bad_url = "https://bad.example.org/feed"
+                transport = FakeTransport().add(bad_url, 200, declaration + RSS)
+                transport.add(FEED_URL, 200, RSS)
+                self.assertEqual(fetch_news_rss(transport, bad_url), [])
+                result = fetch_candidates(
+                    transport, rss_feeds=[bad_url, FEED_URL], include_wikipedia=False
+                )
+                self.assertEqual(len(result.candidates), 2)
+
     def test_invalid_feed_url_rejected_before_network(self):
         transport = FakeTransport()
         with self.assertRaises(SourceError):

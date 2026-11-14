@@ -102,6 +102,8 @@ def require_downloadable(url: str) -> str:
         raise BlockedSourceError(
             f"từ chối tải tự động từ tên miền bị chặn: {host} (YouTube/TikTok/Facebook/X)"
         )
+    if urllib.parse.urlparse(url).scheme.casefold() != "https":
+        raise AssetError("URL tài nguyên phải dùng HTTPS")
     return host
 
 

@@ -54,6 +54,16 @@ class DomainTest(unittest.TestCase):
             {"a.example", "b.example"},
         )
 
+    def test_registrable_domains_group_subdomains_and_common_cctlds(self):
+        self.assertEqual(
+            distinct_hosts([
+                "https://en.wikipedia.org/a", "https://vi.wikipedia.org/b",
+                "https://news.bbc.co.uk/a", "https://bbc.co.uk/b",
+                "https://news.vnexpress.com.vn/a", "https://vnexpress.com.vn/b",
+            ]),
+            {"wikipedia.org", "bbc.co.uk", "vnexpress.com.vn"},
+        )
+
     def test_parity_with_scene_script(self):
         module = _scene_script()
         if module is None:

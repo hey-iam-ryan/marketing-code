@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: completed
 issue: 85
 branch: fix/85-harden-story-sources
 level: medium

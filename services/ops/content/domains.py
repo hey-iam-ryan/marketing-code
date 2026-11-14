@@ -28,8 +28,21 @@ def source_key(source: str) -> str:
     return host or re.sub(r"\s+", " ", raw.casefold()).strip()
 
 
+def registrable_domain(host: str) -> str:
+    """Ước lượng tên miền đăng ký, không dùng danh sách public suffix.
+
+    Với ccTLD hai chữ cái và nhãn cấp hai phổ biến, giữ ba nhãn cuối.
+    """
+    labels = host.split(".")
+    common_second_levels = {"co", "com", "org", "net", "gov", "edu", "ac"}
+    count = 2
+    if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in common_second_levels:
+        count = 3
+    return ".".join(labels[-count:])
+
+
 def source_host(source: str) -> str:
-    """Host dùng để đếm nguồn độc lập, hoặc ``""`` nếu không phải nguồn web.
+    """Tên miền dùng để đếm nguồn độc lập, hoặc ``""`` nếu không phải nguồn web.
 
     ``source_key`` giữ nguyên chuỗi với nguồn không phải URL (ví dụ "theo lời kể");
     những giá trị đó không được tính là một tên miền. Host hợp lệ phải có dấu chấm.
@@ -37,7 +50,7 @@ def source_host(source: str) -> str:
     key = source_key(source)
     if not key or "." not in key or any(ch.isspace() for ch in key):
         return ""
-    return key
+    return registrable_domain(key)
 
 
 def distinct_hosts(sources: list[str] | tuple[str, ...]) -> set[str]:
