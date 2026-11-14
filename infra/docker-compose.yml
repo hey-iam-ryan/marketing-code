@@ -197,7 +197,7 @@ services:
     command: ["python", "-u", "mcp_server.py"]
     restart: unless-stopped
     env_file:
-      - path: ./secrets/ops.env
+      - path: ./secrets/ops-mcp.env
         required: false
     environment:
       PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
@@ -209,11 +209,12 @@ services:
       APPROVAL_TELEGRAM_CHAT_ID: ${APPROVAL_TELEGRAM_CHAT_ID:-}
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       SCRIPT_DRAFT_DAILY_LIMIT: ${SCRIPT_DRAFT_DAILY_LIMIT:-5}
+      SCRIPT_DRAFT_DAILY_SEND_LIMIT: ${SCRIPT_DRAFT_DAILY_SEND_LIMIT:-10}
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
       TEXT_LLM_PROVIDER: ${TEXT_LLM_PROVIDER:-openrouter}
     volumes:
-      - ops-data:/data
+      - script-drafts-data:/data
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
       # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.
@@ -297,4 +298,5 @@ networks:
 volumes:
   hermes-home:
   ops-data:
+  script-drafts-data:
   content-data:
