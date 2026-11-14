@@ -115,6 +115,12 @@ def source_stories(
         except SourceError as exc:
             warnings.append(f"nguồn đối chiếu cho c{index + 1}: {exc}")
             evidence.append(())
+    no_evidence = [f"c{index + 1}" for index, items in enumerate(evidence) if not items]
+    if no_evidence:
+        warnings.append(
+            f"{len(no_evidence)} ứng viên không có URL đối chiếu ({', '.join(no_evidence)}); "
+            "các ứng viên này không thể đủ 2 nguồn"
+        )
     items = _items(candidates, evidence)
     scores = score_candidates(client, items, attempts=attempts)
     by_id: Mapping[str, tuple[int, str, tuple[Fact, ...]]] = {

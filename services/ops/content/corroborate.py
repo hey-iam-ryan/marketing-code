@@ -11,7 +11,11 @@ from content.sources import Candidate, SourceError, WIKIPEDIA_API_BASE, _headers
 from content.textutil import clean_text
 
 MAX_EVIDENCE_PER_CANDIDATE = 8
-_WIKIMEDIA_DOMAINS = frozenset({"wikipedia.org", "wikimedia.org", "wikidata.org", "wiktionary.org", "mediawiki.org"})
+_WIKIMEDIA_DOMAINS = frozenset({
+    "wikipedia.org", "wikimedia.org", "wikidata.org", "wiktionary.org", "mediawiki.org",
+    "wikinews.org", "wikisource.org", "wikiquote.org", "wikibooks.org", "wikiversity.org",
+    "wikivoyage.org", "wikifunctions.org", "wikimediafoundation.org",
+})
 
 
 @dataclass(frozen=True)

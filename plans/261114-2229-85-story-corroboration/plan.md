@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: completed
 issue: 85
 branch: fix/85-story-corroboration
 level: risk
@@ -90,3 +90,11 @@ git diff --check
   and User-Agent as other source fetches.
 - *Injection through evidence*: same escaping as candidate fields; system prompt already says
   data is not instructions.
+
+## Review outcome
+OpenCode review: 0 High, 3 Medium, several Low. Fixed: `--no-wikipedia` help/docs now say
+Wikipedia API is still used for evidence; more Wikimedia projects excluded from extlinks; a
+dedicated warning lists candidates with no evidence; tests for empty extlinks/search and a
+Wikipedia URL without a page title. Accepted as documented limitations: extlinks carry no
+title/snippet and the RSS search hit may be off-topic (Director checks sources); sequential
+evidence GETs (≤ 10, each with timeout); URLs with userinfo never count as sources.

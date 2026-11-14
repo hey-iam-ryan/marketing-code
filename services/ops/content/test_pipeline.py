@@ -187,6 +187,15 @@ class PipelineTest(unittest.TestCase):
                 self.assertTrue(any("nguồn đối chiếu cho c1" in warning for warning in run.warnings))
                 self.assertEqual(sum(call["url"] == API_URL for call in transport.calls), 1)
 
+    def test_candidates_without_evidence_get_their_own_warning(self):
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"extlinks": []}]}})
+        client = make_client(transport, scores(row("c1", 5, [{"text": "fact", "sources": ["https://en.wikipedia.org/wiki/A"]}])))
+        run = source_stories(transport, client, limit=1, rss_feeds=[], day=DAY)
+        self.assertEqual(run.stories, ())
+        self.assertIn("1 ứng viên không có URL đối chiếu (c1); các ứng viên này không thể đủ 2 nguồn", run.warnings)
+        self.assertFalse(any("nguồn đối chiếu cho c1" in warning for warning in run.warnings))
+
     def test_pipeline_rejects_invented_path_and_returns_canonical_sources(self):
         transport = self.fake_fetch()
         facts = [

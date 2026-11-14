@@ -58,6 +58,28 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(query["srsearch"], ["News"])
         self.assertEqual(query["srlimit"], ["1"])
 
+    def test_empty_results_return_no_evidence(self):
+        cases = (
+            (Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), {"query": {"pages": [{"extlinks": []}]}}),
+            (Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), {"query": {"pages": [{}]}}),
+            (Candidate("News", "", "https://news.example/a", "News"), {"query": {"search": []}}),
+        )
+        for candidate, body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(evidence_for(FakeTransport().add(API, 200, body), candidate, language="en", timeout=20), ())
+
+    def test_extlinks_drop_other_wikimedia_projects(self):
+        urls = ["https://en.wikinews.org/x", "https://en.wikisource.org/x", "https://en.wikiquote.org/x",
+                "https://wikimediafoundation.org/x", "https://kept.example/a"]
+        transport = FakeTransport().add(API, 200, {"query": {"pages": [{"extlinks": [{"url": u} for u in urls]}]}})
+        evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), language="en", timeout=20)
+        self.assertEqual([item.url for item in evidence], ["https://kept.example/a"])
+
+    def test_wikipedia_url_without_page_title_is_an_error(self):
+        candidate = Candidate("A", "", "https://en.wikipedia.org/w/index.php?title=A", "Wiki")
+        with self.assertRaises(SourceError):
+            evidence_for(FakeTransport(), candidate, language="en", timeout=20)
+
     def test_fetch_and_shape_failures(self):
         candidate = Candidate("A", "", "https://news.example/a", "News")
         for status, body in ((500, b""), (200, b"invalid"), (200, {}), (200, {"query": {"search": {}}})):
