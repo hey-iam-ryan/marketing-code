@@ -85,7 +85,7 @@ khi đủ mọi điều kiện:
   với `main`.
 - Đã review theo mục "Phối hợp coding agent": code do worker viết có review OpenCode và orchestrator
   tự review lại; thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật) có thêm
-  Kiro. Mọi phát hiện đã sửa hoặc ghi rõ lý do bỏ qua trong PR. PR chỉ sửa tài liệu không cần reviewer.
+  reviewer thứ hai (worker Claude `claude-sonnet-5-5`). Mọi phát hiện đã sửa hoặc ghi rõ lý do bỏ qua trong PR. PR chỉ sửa tài liệu không cần reviewer.
 - Không có review "changes requested" hay yêu cầu chờ của người khác trên PR.
 
 Merge bằng `gh pr merge <N> --merge --delete-branch` (giữ merge commit như lịch sử repo). Không merge
@@ -162,7 +162,7 @@ chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
 | Orchestrator | Claude (`claude`) | `claude-opus-5-5` |
 | Worker | Codex (`codex`) | Model từ `~/.codex/config.toml` |
 | Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash`, chỉ review diff |
-| Reviewer thứ hai (khác hãng) | Kiro (`kiro-cli`) | `claude-sonnet-5.5`, chỉ đọc |
+| Reviewer thứ hai (khác hãng) | Claude (`claude`) | `claude-sonnet-5-5`, chỉ đọc |
 
 Công việc của worker gồm code và test. Reviewer chỉ review diff, không sửa file.
 Khi giao worker Codex, không truyền `--model`; model lấy từ `~/.codex/config.toml`.
@@ -195,15 +195,16 @@ orca orchestration worker-start --worktree current \
 ```
 
 Với thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật), thêm một lượt
-review bằng Kiro, khác hãng model với OpenCode. Kiro chưa là agent dựng sẵn của Orca: chạy
-trong worktree đó ở chế độ không tương tác, lưu kết quả ngoài repo, rồi kiểm tra Kiro không
-sửa file. Lệnh này chỉ đọc; không giao Kiro commit, push hay sửa code.
+review bằng worker Claude `claude-sonnet-5-5`, khác hãng model với OpenCode, trên cùng worktree.
+Worker này chỉ đọc: không sửa file, không commit, push hay comment GitHub. Khi xong, kiểm tra
+worktree không đổi.
 
 ```sh
-kiro-cli chat --no-interactive --trust-all-tools --model claude-sonnet-5.5 \
-  "Read AGENTS.md. Run git diff <base>...HEAD and review it for bugs, regressions and AGENTS.md violations. Report findings ranked by severity with file:line and a concrete failure scenario. Do not edit, create or delete any file; do not commit or push." \
-  > "$HOME/kiro-review-<tên-ngắn>.txt" 2>&1
-git status --short   # phải rỗng
+orca orchestration worker-start --worktree current \
+  --agent claude --model claude-sonnet-5-5 \
+  --task-title "second review <tên ngắn>" \
+  --spec "Read AGENTS.md. Run git diff origin/main...HEAD and review it for bugs, regressions and AGENTS.md violations. Report findings ranked by severity with file:line and a concrete failure scenario. Do not edit, create or delete any file; do not commit, push or comment on GitHub."
+git status --short   # phải rỗng sau khi worker xong
 ```
 
 Claude đọc kết quả, tự xác minh từng phát hiện trong code trước khi giao worker sửa.
