@@ -26,7 +26,8 @@ trong `AGENTS.md`. Giữ quy tắc chung ở đó để Claude và các agent kh
 - Việc ở repo khác: tạo worktree bằng `orca worktree create --repo ... --branch <type>/<mô tả>`
   rồi `worker-start --worktree path:...` (xem `AGENTS.md`).
 - Review diff, kết quả kiểm tra và Conventional Commit trước khi bàn giao hoặc mở PR.
-  Auto mode và quyền giao worker không mặc nhiên cho phép merge, deploy hoặc đăng nội dung.
+  Tự merge PR của phiên mình khi đủ điều kiện ở mục "Tự merge PR" trong `AGENTS.md`, rồi theo
+  dõi Deploy nếu PR chạm đường dẫn deploy. Không deploy thủ công hoặc đăng nội dung khi chưa được phép.
 
 ## Khi trực tiếp sửa repo
 
