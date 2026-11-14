@@ -2,6 +2,7 @@
 id: T040
 title: "Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A)"
 stream: S3
+issue: 152
 status: cho-duyet
 ---
 ## Mục tiêu và đầu ra

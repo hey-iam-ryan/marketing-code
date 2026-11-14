@@ -2,6 +2,7 @@
 id: T039
 title: "CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè)"
 stream: S3
+issue: 147
 status: cho-duyet
 ---
 ## Mục tiêu và đầu ra
