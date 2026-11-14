@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 25/43 task xong.
+Tiến độ chung: 26/43 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -21,7 +21,7 @@ Tiến độ: 5/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 11/15
+Tiến độ: 12/15
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -39,7 +39,7 @@ Tiến độ: 11/15
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | xong | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
-| T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | dang-lam | — | — |
+| T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -72,4 +72,4 @@ Tiến độ: 3/9
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
-| T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | — |
+| T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | #172 |
