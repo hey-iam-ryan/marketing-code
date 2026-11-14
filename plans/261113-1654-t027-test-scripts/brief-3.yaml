@@ -1,0 +1,40 @@
+# Brief thử cho dây chuyền chữ (T027, Issue #82).
+# Sự kiện công khai, không nêu tên người thường; mỗi tình tiết có >= 2 nguồn khác tên miền.
+# Chạy trên server:
+#   cd services/ops
+#   python3 -m content.run_text --card ../../plans/261113-1654-t027-test-scripts/brief-3.yaml \
+#     --bible ../../templates/channel-bible.vn.md --out <thư mục gói ngoài repo>
+content_id: vn-9103
+title: "Chuyến bay hết nhiên liệu và cú hạ cánh xuống đường đua"
+description: >-
+  Năm 1983, chuyến Air Canada 143 từ Montreal đến Edmonton hết nhiên liệu vì một
+  lỗi đổi đơn vị. Máy bay lướt không động cơ 17 phút rồi hạ cánh xuống một căn cứ
+  không quân cũ đã thành đường đua ở Gimli, Manitoba. Toàn bộ người trên khoang
+  sống sót. Kể bằng nguồn công khai, không thêm tình tiết ngoài nguồn.
+suggested_frame: cai-ket-bat-ngo
+targets: [youtube-main, telegram-channel]
+claims:
+  - text: "Ngày 23 tháng 7 năm 1983, chuyến bay Air Canada 143 từ Montreal đến Edmonton hết nhiên liệu giữa chuyến."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+  - text: "Hệ thống đo nhiên liệu hỏng; nhân viên mặt đất dùng 1,77 pound mỗi lít thay vì 0,8 ki-lô-gam mỗi lít."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+  - text: "Máy bay chỉ có khoảng một nửa nhiên liệu cần thiết."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+  - text: "Máy bay lướt không động cơ 17 phút và hạ cánh xuống một căn cứ không quân cũ ở Gimli, Manitoba, nơi đã thành đường đua."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+  - text: "Toàn bộ 69 người trên khoang sống sót; chỉ có vài người bị thương nhẹ."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+  - text: "Máy bay được sửa và tiếp tục bay đến năm 2008."
+    sources:
+      - "https://en.wikipedia.org/wiki/Gimli_Glider"
+      - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"

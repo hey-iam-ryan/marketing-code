@@ -79,6 +79,7 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(BASE_ENV <= set(call["env"]))
         self.assertTrue(self.out.is_file())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_subprocess_gets_no_secret_environment(self):
         runner = Runner()
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "secret"}, clear=True):
@@ -87,6 +88,7 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertNotIn("OPENROUTER_API_KEY", env)
         self.assertTrue(BASE_ENV <= set(env))
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_runner_receives_allowlisted_environment(self):
         runner = Runner()
         audio = self.dir / "narration.wav"
@@ -143,6 +145,7 @@ class HyperFramesRendererTest(unittest.TestCase):
             HyperFramesRenderer(runner=Runner()).render(self.dir / "missing.html", self.out)
 
 
+@unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
 class MinimalEnvironmentTest(unittest.TestCase):
     def test_allowlisted_hyperframes_and_locale_variables_are_passed(self):
         with mock.patch.dict(os.environ, ALLOWLISTED_ENV, clear=True):

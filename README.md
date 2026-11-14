@@ -19,6 +19,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `streams/`, `tasks/` | Epic (stream) và TODO dev, mỗi việc một file; nguồn sự thật |
 | `docs/roadmap.md` | Bản xem sinh tự động từ `streams/` và `tasks/` |
 | `docs/issue-tracking.md` | Cách dùng stream/TODO, vòng đời trạng thái và hook push |
+| `docs/story-sourcing-runbook.md` | Runbook chạy thật nguồn chuyện T030 (10 ứng viên → top 5) và bảng Giám đốc duyệt |
 
 ## Nguyên tắc
 1. Không AI nào được đăng bài. Chỉ Publisher (code) đăng, và chỉ khi Giám đốc bấm ✅.

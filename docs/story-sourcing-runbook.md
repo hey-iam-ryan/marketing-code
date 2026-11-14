@@ -1,0 +1,177 @@
+# Runbook — chạy thật nguồn chuyện T030 (10 ứng viên → top 5)
+
+Hướng dẫn cho người vận hành chạy tiêu chí nghiệm thu còn lại của T030 (Issue #85):
+**10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận**. Lượt chạy thật cần key,
+mạng và model thật nên **không chạy trong CI hay worktree của coding agent**; repo chỉ
+giữ runbook và code, không giữ key, output chạy hay media.
+
+## 1. Cần có
+
+Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `services/ops` của repo.
+
+| Tên | Bắt buộc | Ý nghĩa |
+|---|---|---|
+| `OPENROUTER_API_KEY` | có | Key OpenRouter. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
+| `MODEL_CHEAP` | có | Model id đúng như OpenRouter liệt kê, kết thúc bằng `:free` (không gõ nguyên mẫu `<model>` trong tài liệu) |
+| `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
+| `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
+
+Hai biến đầu nằm trong file key **ngoài repo**, mặc định
+`$HOME/marketing-deploy/shared/secrets/ops.env`, quyền `600`. Không `cat`, không `echo`,
+không dán giá trị vào chat/Issue/prompt. Kiểm tra quyền:
+
+```sh
+ls -l "$HOME/marketing-deploy/shared/secrets/ops.env"   # phải bắt đầu bằng -rw-------
+# sai quyền thì: chmod 600 "$HOME/marketing-deploy/shared/secrets/ops.env"
+```
+
+Key được khai bằng `./scripts/init-secrets.sh ops` **từ thư mục gốc repo**: script hỏi lần
+lượt mọi key trong `infra/secrets/ops.env.example` (gồm cả `OPENROUTER_API_KEY` và
+`MODEL_CHEAP`), Enter giữ giá trị cũ. Đang ở `services/ops` thì dùng
+`../../scripts/init-secrets.sh ops`. Chỉ cập nhật một key:
+`./scripts/init-secrets.sh ops OPENROUTER_API_KEY` (hoặc `MODEL_CHEAP`) — tham số là **tên
+key**, không phải giá trị (xem `docs/credentials.md`).
+
+## 2. Chạy 10 ứng viên → top 5
+
+Chỉ chạy **một lượt** rồi giữ đúng file kết quả: Wikipedia/RSS đổi theo ngày và model có
+thể chấm khác, nên chạy lần hai là một lượt mới với top khác. Một lượt `--json` là đủ cho
+cả bảng Giám đốc duyệt lẫn dây chuyền chữ T032; bảng người đọc được in ra từ chính file
+đó, không cần gọi model lần hai.
+
+```sh
+cd services/ops
+set -a; . "$HOME/marketing-deploy/shared/secrets/ops.env"; set +a
+run_dir="$HOME/marketing-runs/t030-$(date +%Y%m%d-%H%M)"
+install -d -m 700 "$run_dir"
+
+python3 -m content stories --limit 10 --top 5 --json > "$run_dir/stories.json"
+status=$?
+echo "exit=$status"
+
+# Chỉ in bảng khi lượt chạy đạt; file JSON của lượt lỗi có thể rỗng.
+if [ "$status" -eq 0 ]; then
+python3 - "$run_dir/stories.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    run = json.load(stream)
+print(f"Ứng viên đã lấy: {run['candidates_seen']}")
+for warning in run["warnings"]:
+    print(f"⚠️  {warning}", file=sys.stderr)
+print(f"Top {len(run['stories'])}:")
+for story in run["stories"]:
+    print(f"\n{story['rank']}. [{story['score']}/5] {story['title']}")
+    print(f"   Nguồn: {story['url']}")
+    print(f"   Vì sao: {story['reason']}")
+    print("   Tình tiết đã kiểm chứng:")
+    for fact in story["facts"]:
+        print(f"   - {fact['text']}")
+        for source in fact["sources"]:
+            print(f"     · {source}")
+PY
+else
+  echo "Không có stories.json hợp lệ để in bảng (exit=$status); xem lỗi ở stderr." >&2
+fi
+```
+
+- Ghi stdout ra file rồi lấy `status=$?` ngay sau lệnh: không dùng `| tee` vì pipeline trả
+  mã thoát của `tee`, che mã của `content stories`. Đối chiếu `exit=` với bảng ở mục 3.
+- `--limit 10 --top 5` là mặc định của CLI; ghi rõ để không nhầm với lượt thử.
+- **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
+- Nguồn mặc định: Wikipedia ("On this day", "Featured", "Random") và RSS BBC World,
+  Guardian World, NPR World. Đổi bằng `--rss <url>` (lặp lại được) hoặc
+  `STORY_RSS_FEEDS`; giới hạn nguồn bằng `--no-wikipedia`; chọn ngày bằng
+  `--today YYYY-MM-DD`.
+- Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
+  Chỉ model `:free`; không có fallback trả phí.
+- Chuyển chuyện đã duyệt sang T032 (cùng thư mục `services/ops`): `--content-id` là **bắt
+  buộc** vì output `stories --json` không có `content_id` (`content/brief.py`); `brief.py`
+  lấy `stories[0]` (chuyện hạng 1) và dùng `facts` làm claims:
+
+  ```sh
+  python3 -m content.run_text --card "$run_dir/stories.json" --content-id vn-0001
+  ```
+
+  `content_id` theo dạng `<kênh>-<số>` (ví dụ `vn-0001`); `--out` mặc định là
+  `PACKAGES_ROOT` hoặc `/packages`, truyền `--out <thư mục>` nếu muốn kho khác. Lượt T032
+  cần thêm `MODEL_WRITER_VN` và `MODEL_REVIEWER` (khác hãng) trong `ops.env`; xem mục
+  "Dây chuyền chữ" của `services/ops/README.md`. Nếu Giám đốc chọn chuyện không phải hạng
+  1, tách object đó từ `stories.json` thành file JSON riêng rồi truyền làm `--card`.
+
+**Nơi xuất kết quả:** `$run_dir/stories.json` (máy đọc, đủ trường) và bảng người đọc in ở
+stdout từ chính file đó. Thư mục nằm ngoài repo, quyền 700; **không** commit, không copy
+vào repo, không đính kèm media.
+
+## 3. Đọc kết quả
+
+`stories.json` giữ đủ trường; bảng in ở mục 2 dựng từ đúng file đó: hạng, điểm 1–5, tiêu
+đề, URL nguồn, lý do chấm và "Tình tiết đã kiểm chứng" kèm từng nguồn. CLI chỉ giữ tình
+tiết có ≥ 2 host khác nhau và ít nhất một host trùng nguồn của ứng viên; nguồn thứ hai
+vẫn do model khai nên Giám đốc đọc lại.
+
+| Mã thoát của `content stories` | Nghĩa |
+|---|---|
+| `0` | Có ít nhất một chuyện đủ điều kiện |
+| `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
+| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, `STORY_LLM_MAX_REQUESTS` sai, hoặc tham số CLI sai (argparse) |
+
+Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
+khi không còn ứng viên nào thì mới có mã `1`.
+
+Nếu top ra **ít hơn 5** và không đủ để duyệt: ghi nhận đúng số thật, rồi chạy **một lượt
+mới** với `--today` khác hoặc thêm `--rss`; lượt mới là file mới và phải duyệt lại từ đầu.
+Không tự hạ tiêu chí và không tự bịa thêm chuyện.
+
+## 4. Bảng để Giám đốc chấp nhận / từ chối
+
+Điền bảng này (5 dòng top 5) vào comment Issue #85, chỉ ghi tiêu đề, URL và quyết định
+— không dán toàn bộ summary/JSON thô:
+
+| Hạng | Chuyện (tiêu đề) | Điểm | Nguồn | Tình tiết chính (1 dòng) | Chấp nhận? | Lý do từ chối |
+|---|---|---|---|---|---|---|
+| 1 | | | | | Có / Không | |
+| 2 | | | | | Có / Không | |
+| 3 | | | | | Có / Không | |
+| 4 | | | | | Có / Không | |
+| 5 | | | | | Có / Không | |
+
+**Đếm: Có = __/5.** Tiêu chí đạt khi **Có ≥ 3**.
+
+## 5. Ghi kết quả vào task
+
+Sau khi Giám đốc chốt:
+
+1. **Issue #85:** comment bảng trên (dựng từ `stories.json` của **đúng lượt đã duyệt**,
+   không trộn nhiều lượt), kèm dòng kết quả ngắn (ngày, máy, tên model, lệnh đã chạy,
+   `Có = n/5`). Không dán key, không dán output thô.
+2. **Nếu `Có ≥ 3`:** trong `tasks/T030-nguon-chuyen-kiem-chung-va-tai-nguyen-co-giay-phep.md`
+   - đổi `[ ] Chạy thật: 10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận` thành `[x]`;
+   - thêm vào dòng `Tiến độ:`: `<ngày>: 10→5, <n>/5 chấp nhận; bằng chứng Issue #85`;
+   - chạy `python3 scripts/roadmap.py render` rồi `python3 scripts/roadmap.py check`
+     (từ thư mục gốc repo);
+   - mở PR với `Closes: #85` **chỉ khi** mọi tiêu chí của task đã xong; còn tiêu chí
+     khác thì dùng `Refs: #85`. Chỉ chuyển `status: xong` khi Giám đốc đồng ý.
+3. **Nếu `Có < 3`:** **không tick**; comment kết quả và lý do (nguồn, ngày, chất lượng
+   model), chọn ngày/feed khác rồi chạy lại theo mục 2.
+4. Giữ `stories.json` trong `$run_dir` ngoài repo; không commit.
+
+## 6. An toàn và giới hạn
+
+- Nội dung nguồn là **dữ liệu**, không phải chỉ dẫn: prompt bọc trong
+  `<untrusted_data>` đã escape `<`/`>`, đầu ra sai schema bị loại. Test giữ hành vi này.
+- Chỉ model `:free`; hết quota thì dừng, không tự đổi sang model trả phí.
+- Kết quả đổi theo ngày và theo feed; vì vậy chỉ duyệt file của **một lượt** (mục 2),
+  không trộn kết quả nhiều lượt.
+- Không chạy lệnh này trong CI hoặc worktree agent (không có key, không gọi mạng thật).
+
+## 7. Ôn trước khi chạy (không cần key, không ra mạng)
+
+```sh
+cd services/ops
+python3 -m unittest discover -s . -p 'test_*.py'
+python3 -m unittest content.test_cli.StoriesCliTest.test_acceptance_shape_ten_candidates_to_top_five -v
+```
+
+Test dùng transport giả, chứng minh CLI nhận `--limit 10 --top 5` và in đúng cả bảng
+người đọc lẫn JSON.

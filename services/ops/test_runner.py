@@ -13,10 +13,17 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+from dispatcher import InlineExecutor
 from ops_queue import OpsQueue, State
 from reports import ReportKind
 import runner as runner_module
-from runner import REPORT_SEND_TIMEOUT_SECONDS, build_reports, run_loop
+from runner import (
+    REPORT_SEND_TIMEOUT_SECONDS,
+    build_approvals,
+    build_dispatcher,
+    build_reports,
+    run_loop,
+)
 
 TZ = ZoneInfo('Asia/Saigon')
 
@@ -93,6 +100,7 @@ class LoopTests(unittest.TestCase):
         thread.join(2)
         self.assertFalse(thread.is_alive())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_sigterm_exits_cleanly(self):
         proc = subprocess.Popen([sys.executable, '-u', '-c',
                                  'import sys; from pathlib import Path; from runner import main; main(Path(sys.argv[1]))',
@@ -138,6 +146,82 @@ class LoopTests(unittest.TestCase):
                 self.heartbeat,
                 clock=lambda: 100.0,
                 report_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
+    def test_approval_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 456.0,
+            approval_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [456.0])
+
+    def test_approval_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                approval_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
+    def test_dispatcher_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 789.0,
+            dispatcher_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [789.0])
+
+    def test_dispatcher_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                dispatcher_tick=failing_tick,
             )
 
         self.assertEqual(queue.get('content', 'account').state, State.SENT)
@@ -215,6 +299,188 @@ class BuildReportsTest(unittest.TestCase):
         self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)
+
+
+class BuildApprovalsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def env(self, **overrides):
+        env = {
+            'APPROVAL_ENABLED': '1',
+            'APPROVAL_TELEGRAM_CHAT_ID': '-1001234567890',
+            'APPROVAL_TELEGRAM_THREAD_ID': '42',
+            'TELEGRAM_OWNER_ID': '111',
+            'TELEGRAM_CHANNEL_BOT_TOKEN': '123456:fake-token',
+            'APPROVAL_STATE_DB': str(self.root / 'approvals.db'),
+            'APPROVAL_TARGET_QUEUES': (
+                f'telegram-main={self.root / "telegram.db"},'
+                f'facebook-page={self.root / "facebook.db"}'
+            ),
+            'PACKAGES_ROOT': str(self.root / 'packages'),
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_by_default_and_without_token(self):
+        self.assertIsNone(build_approvals({}))
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_approvals(self.env(TELEGRAM_CHANNEL_BOT_TOKEN='')))
+
+    def test_invalid_config_disables_without_raising(self):
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(build_approvals(self.env(TELEGRAM_OWNER_ID='')))
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(build_approvals(self.env(APPROVAL_TARGET_QUEUES='')))
+
+    def test_complete_config_polls_callbacks_through_fake_transport(self):
+        transport = FakeTransport()
+        approvals = build_approvals(self.env(), transport=transport, clock=lambda: 10.0)
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+
+        self.assertEqual(approvals.tick(10.0), [])
+        self.assertEqual(transport.calls[0]['url'].rsplit('/', 1)[-1], 'getUpdates')
+        self.assertEqual(transport.calls[0]['body']['timeout'], 0)
+        self.assertEqual(transport.calls[0]['body']['limit'], 10)
+
+    def test_targets_share_and_split_queue_connections(self):
+        shared = self.root / 'shared.db'
+        approvals = build_approvals(
+            self.env(APPROVAL_TARGET_QUEUES=f'a={shared},b={shared},c={self.root / "c.db"}'),
+            transport=FakeTransport(),
+        )
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+
+        self.assertEqual(len(approvals.queues), 2)
+
+
+class BuildDispatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def env(self, **overrides):
+        env = {
+            'DISPATCHER_ENABLED': '1',
+            'DISPATCHER_GITHUB_REPO': 'acme/marketing-hq',
+            'PLANNER_GITHUB_TOKEN': 'fake-token',
+            'DISPATCHER_STATE_DB': str(self.root / 'dispatcher.db'),
+            'PACKAGES_ROOT': str(self.root / 'packages'),
+        }
+        env.update(overrides)
+        return env
+
+    def test_disabled_by_default(self):
+        with self.assertLogs(level=logging.INFO):
+            self.assertIsNone(build_dispatcher({}, approvals=None))
+
+    def test_missing_token_disables_without_raising(self):
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(
+                build_dispatcher(self.env(PLANNER_GITHUB_TOKEN=''), approvals=None)
+            )
+
+    def test_missing_approvals_disables_without_raising(self):
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_dispatcher(self.env(), approvals=None))
+
+    def test_invalid_config_disables_without_raising(self):
+        with self.assertLogs(level=logging.ERROR):
+            self.assertIsNone(
+                build_dispatcher(
+                    self.env(DISPATCHER_GITHUB_REPO=''),
+                    approvals=mock.Mock(service=mock.Mock()),
+                )
+            )
+
+    def test_missing_video_factory_protocol_disables_with_one_warning(self):
+        video_factory = self.root / 'video-factory'
+        video_factory.mkdir()
+        with mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(VIDEO_FACTORY_DIR=str(video_factory)),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('VIDEO_FACTORY_DIR', logs.output[0])
+        self.assertNotIn(str(video_factory), logs.output[0])
+
+    def test_missing_ffprobe_disables_with_one_warning(self):
+        video_factory = self.root / 'video-factory'
+        video_factory.mkdir()
+        (video_factory / 'protocol.py').write_text('# test\n', encoding='utf-8')
+        with mock.patch.object(
+                runner_module.shutil, 'which', return_value=None
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(VIDEO_FACTORY_DIR=str(video_factory)),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('ffprobe', logs.output[0])
+        self.assertNotIn(str(video_factory), logs.output[0])
+
+    def test_shallow_file_without_defaults_disables_with_one_warning(self):
+        with mock.patch.object(
+                runner_module, '__file__', '/app/runner.py'
+        ), mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('DISPATCHER_REPO_ROOT', logs.output[0])
+        self.assertNotIn('/app/runner.py', logs.output[0])
+
+    def test_shallow_file_without_video_factory_dir_disables_with_one_warning(self):
+        with mock.patch.object(
+                runner_module, '__file__', '/app/runner.py'
+        ), mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ), self.assertLogs(level=logging.WARNING) as logs:
+            built = build_dispatcher(
+                self.env(DISPATCHER_REPO_ROOT=str(self.root)),
+                approvals=mock.Mock(service=mock.Mock()),
+                executor=InlineExecutor(),
+            )
+        self.assertIsNone(built)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('VIDEO_FACTORY_DIR', logs.output[0])
+        self.assertNotIn('/app/runner.py', logs.output[0])
+
+    def test_complete_config_builds_the_optional_tick(self):
+        video_factory = self.root / 'video-factory'
+        video_factory.mkdir()
+        (video_factory / 'protocol.py').write_text('# test\n', encoding='utf-8')
+        approvals = mock.Mock(service=mock.Mock())
+        with mock.patch.object(
+                runner_module.shutil, 'which', return_value='/usr/bin/ffprobe'
+        ):
+            built = build_dispatcher(
+                self.env(VIDEO_FACTORY_DIR=str(video_factory)),
+                approvals=approvals,
+                executor=InlineExecutor(),
+            )
+        self.assertIsNotNone(built)
+        self.addCleanup(built.close)
+        self.assertEqual(built.settings.repo, 'acme/marketing-hq')
+        self.assertEqual(built.settings.interval_seconds, 90)
+        self.assertTrue(Path(built.settings.state_db).is_file())
 
 
 class SharedStoreStartupTest(unittest.TestCase):

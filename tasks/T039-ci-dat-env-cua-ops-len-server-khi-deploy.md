@@ -1,0 +1,19 @@
+---
+id: T039
+title: "CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè)"
+stream: S3
+issue: 147
+status: cho-duyet
+---
+## Mục tiêu và đầu ra
+Deploy chỉ đẩy `hermes.env`; `ops.env` và các key `APPROVAL_*`/`TELEGRAM_CHANNEL_*` phải đặt tay trên server nên Ops luôn tắt đăng Telegram sau deploy. CI đẩy secret của Ops vào `shared/secrets/ops.env` và một allowlist key không bí mật vào `shared/settings.env`, theo kiểu merge có backup, không ghi đè cả file.
+
+## Tiêu chí nghiệm thu
+- [x] `scripts/write-ops-env.sh`, `scripts/write-settings-env.sh` dựng patch từ GitHub Secrets/Variables, không in giá trị; không có biến nào thì không tạo patch
+- [x] `scripts/merge-env-patch.sh` (server) chỉ thay/thêm key trong patch, giữ key và chú thích khác, backup `settings.env.bak-<thời gian>`, quyền 600, ghi nguyên tử
+- [x] Allowlist `infra/settings.env.managed` tường minh; từ chối `HERMES_*`, `SECRETS_MODE`, tên dạng TOKEN/_KEY/SECRET/PASSWORD
+- [x] Test: `test-write-ops-env.sh`, `test-write-settings-env.sh`, `test-deploy-ssh.sh` chạy trong CI; `docs/credentials.md` cập nhật
+- [ ] Chạy thật trên server: tạo GitHub Secrets/Variables, deploy, Ops log báo "đã gắn Telegram Channel" (việc của chủ dự án)
+
+## Ghi chú
+Key managed có Secret/Variable thì bị thay mỗi lần deploy (sửa tay key đó trên server sẽ bị ghi đè). Chưa chạy SSH/server thật trong kiểm tra.

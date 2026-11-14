@@ -111,15 +111,24 @@ def parse_profiles(raw: str) -> set[str]:
     return {part.strip() for part in (raw or "").split(",") if part.strip()}
 
 
-def _ipv4_problem(raw: str) -> str:
+def _ipv4_problem(raw: str, allow_cidr: bool = False) -> str:
     """Trả lý do ngắn nếu giá trị không phải IPv4 tailnet dùng được, rỗng nếu hợp lệ."""
     value = raw.strip()
     if not value:
         return "trống"
-    if "/" in value:
-        return "không được dùng CIDR"
     if "*" in value:
         return "không được dùng wildcard"
+    if "/" in value:
+        if not allow_cidr:
+            return "không được dùng CIDR"
+        # CIDR chỉ hợp lệ khi nằm trọn trong tailnet (vd. chính 100.64.0.0/10 để cho cả tailnet).
+        try:
+            network = ipaddress.IPv4Network(value, strict=True)
+        except ValueError:
+            return "CIDR không hợp lệ"
+        if not network.subnet_of(TAILNET):
+            return "CIDR ngoài 100.64.0.0/10"
+        return ""
     try:
         address = ipaddress.IPv4Address(value)
     except ValueError:
@@ -204,7 +213,7 @@ def check_dashboard(
         # Khoá trống được bỏ qua: chấp nhận 1–4 IP, không bắt buộc đủ bốn hay điền liên tiếp.
         if not raw.strip():
             continue
-        problem = _ipv4_problem(raw)
+        problem = _ipv4_problem(raw, allow_cidr=True)
         if problem:
             allowed_reasons.append(f"{key} {problem}")
             continue

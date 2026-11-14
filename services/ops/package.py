@@ -20,7 +20,6 @@ hoặc thoát khỏi thư mục gói).
 """
 from __future__ import annotations
 
-import grp
 import hashlib
 import json
 import logging
@@ -31,6 +30,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
+
+try:
+    import grp
+except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
+    grp = None  # type: ignore[assignment]
 
 MANIFEST_NAME = "manifest.json"
 REPORT_NAME = "report.json"
@@ -113,6 +117,8 @@ def shared_gid_from_env(environ: Mapping[str, str] | None = None) -> int | None:
     khởi động.
     """
     del environ
+    if grp is None:
+        return None
     try:
         if not 0 <= SHARED_GID <= 2**31 - 1:
             return None
@@ -197,8 +203,11 @@ def ensure_shared_store(
     hiện tại sở hữu: chgrp sang nhóm chung ``SHARED_GID`` (bỏ qua nếu nhóm không tồn
     tại) và bật group rwx + setgid để mục mới thừa hưởng group. Không đi theo symlink,
     không đệ quy ra ngoài ``root``; lỗi trên từng mục được ghi log và bỏ qua. Hàm này
-    không bao giờ ném ngoại lệ để không chặn khởi động Ops.
+    không bao giờ ném ngoại lệ để không chặn khởi động Ops. Trên hệ không có quyền sở
+    hữu POSIX (Windows, khi chạy test cục bộ) hàm không làm gì.
     """
+    if not hasattr(os, "geteuid"):
+        return
     try:
         _ensure_shared_store(root, environ)
     except Exception as exc:  # noqa: BLE001 - không được chặn khởi động Ops

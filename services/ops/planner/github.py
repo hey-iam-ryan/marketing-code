@@ -16,10 +16,12 @@ import json
 import re
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from content.http import DEFAULT_TIMEOUT_SECONDS, HttpError, Transport, fetch_bytes
-from planner.cards import KanbanCard, PLANNER_MARKER_RE, validate_labels
+
+if TYPE_CHECKING:  # pragma: no cover - chỉ để type checker, tránh nạp chuỗi nặng
+    from planner.cards import KanbanCard
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
@@ -53,6 +55,19 @@ class SkippedIssue:
 class FailedIssue:
     marker: str
     reason: str
+
+
+@dataclass(frozen=True)
+class GitHubIssue:
+    """Issue đang mở của repo nội dung (Dispatcher đọc thẻ Ready, T033)."""
+
+    number: int
+    title: str
+    body: str
+    labels: tuple[str, ...]
+
+    def has_label(self, label: str) -> bool:
+        return label in self.labels
 
 
 @dataclass(frozen=True)
@@ -137,6 +152,8 @@ def create_issue(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> CreatedIssue:
     """Tạo một Issue trong repo nội dung; trả số Issue vừa tạo."""
+    from planner.cards import KanbanCard, validate_labels
+
     if not callable(transport):
         raise TypeError("transport phải là hàm gọi được")
     target = validate_repo(repo)
@@ -172,6 +189,8 @@ def find_existing_markers(
     Trả mapping ``marker -> số Issue``. Không đọc PR. Nếu chạm giới hạn trang mà chưa
     kiểm tra hết thì ném lỗi hẳn: thà không tạo còn hơn tạo trùng.
     """
+    from planner.cards import PLANNER_MARKER_RE
+
     target = validate_repo(repo)
     _require_token(token)
     if isinstance(markers, (str, bytes)) or not isinstance(markers, Sequence):
@@ -216,6 +235,191 @@ def find_existing_markers(
     return found
 
 
+def _issue_from_payload(payload: Mapping[str, Any]) -> GitHubIssue | None:
+    """Đọc một Issue; bỏ PR, mục thiếu số/tên và trả ``None`` thay vì ném."""
+    if not isinstance(payload, Mapping) or "pull_request" in payload:
+        return None
+    number = payload.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    title = payload.get("title")
+    body = payload.get("body")
+    labels_raw = payload.get("labels")
+    labels: list[str] = []
+    if isinstance(labels_raw, list):
+        for label in labels_raw:
+            name = label.get("name") if isinstance(label, Mapping) else label
+            if isinstance(name, str) and name.strip():
+                labels.append(name.strip())
+    return GitHubIssue(
+        number=number,
+        title=title if isinstance(title, str) else "",
+        body=body if isinstance(body, str) else "",
+        labels=tuple(labels),
+    )
+
+
+def validate_issue_number(number: object) -> int:
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise ValueError("số Issue phải là số nguyên >= 1")
+    return number
+
+
+def _issue_url(repo: str, number: int) -> str:
+    return f"{GITHUB_API_URL}/repos/{repo}/issues/{number}"
+
+
+def list_issues_by_label(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    label: str,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[GitHubIssue, ...]:
+    """Liệt kê Issue **đang mở** có label, bỏ qua PR; dùng cho thẻ Ready của Dispatcher.
+
+    Chạm giới hạn trang thì ném lỗi hẳn thay vì trả danh sách thiếu: Dispatcher thà bỏ
+    lượt còn hơn bỏ sót thẻ.
+    """
+    if not callable(transport):
+        raise TypeError("transport phải là hàm gọi được")
+    target = validate_repo(repo)
+    _require_token(token)
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("label phải là chuỗi không rỗng")
+
+    issues: list[GitHubIssue] = []
+    page = 1
+    while True:
+        if page > MAX_ISSUE_PAGES:
+            raise PlannerGitHubError(
+                "đã chạm giới hạn trang Issue; không thể đọc hết thẻ Ready an toàn"
+            )
+        query = urllib.parse.urlencode(
+            {
+                "state": "open",
+                "labels": label.strip(),
+                "per_page": ISSUE_PAGE_SIZE,
+                "page": page,
+            }
+        )
+        url = f"{GITHUB_API_URL}/repos/{target}/issues?{query}"
+        payload = _request_json(transport, "GET", url, token=token, timeout=timeout)
+        if not isinstance(payload, list):
+            raise PlannerGitHubError("GitHub không trả danh sách Issue hợp lệ")
+        for item in payload:
+            issue = _issue_from_payload(item)
+            if issue is not None:
+                issues.append(issue)
+        if len(payload) < ISSUE_PAGE_SIZE:
+            return tuple(issues)
+        page += 1
+
+
+def get_issue(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    number: int,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> GitHubIssue:
+    """Đọc một Issue đang mở; không đọc PR."""
+    if not callable(transport):
+        raise TypeError("transport phải là hàm gọi được")
+    target = validate_repo(repo)
+    _require_token(token)
+    issue_number = validate_issue_number(number)
+    payload = _request_json(
+        transport,
+        "GET",
+        _issue_url(target, issue_number),
+        token=token,
+        timeout=timeout,
+    )
+    issue = _issue_from_payload(payload)
+    if issue is None:
+        raise PlannerGitHubError("GitHub không trả Issue hợp lệ (hoặc đây là PR)")
+    return issue
+
+
+def replace_issue_labels(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    number: int,
+    labels: Sequence[str],
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[str, ...]:
+    """Thay toàn bộ label của Issue bằng ``labels`` (giữ các label người gọi đã gộp)."""
+    if not callable(transport):
+        raise TypeError("transport phải là hàm gọi được")
+    target = validate_repo(repo)
+    _require_token(token)
+    issue_number = validate_issue_number(number)
+    if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence):
+        raise TypeError("labels phải là danh sách chuỗi")
+    values = list(dict.fromkeys(labels))
+    if not values:
+        raise ValueError("labels phải có ít nhất một giá trị")
+    if any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError("mỗi label phải là chuỗi không rỗng")
+
+    data = json.dumps({"labels": values}, ensure_ascii=False).encode("utf-8")
+    payload = _request_json(
+        transport,
+        "PUT",
+        f"{_issue_url(target, issue_number)}/labels",
+        token=token,
+        data=data,
+        timeout=timeout,
+    )
+    if not isinstance(payload, list):
+        raise PlannerGitHubError("GitHub không trả danh sách label hợp lệ")
+    return tuple(
+        item.get("name")
+        for item in payload
+        if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+    )
+
+
+def comment_issue(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    number: int,
+    body: str,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> int:
+    """Bình luận vào Issue; trả ID bình luận. Nội dung do nơi gọi kiểm soát."""
+    if not callable(transport):
+        raise TypeError("transport phải là hàm gọi được")
+    target = validate_repo(repo)
+    _require_token(token)
+    issue_number = validate_issue_number(number)
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("nội dung bình luận phải là chuỗi không rỗng")
+    if len(body) > MAX_BODY_CHARS:
+        raise ValueError(f"bình luận vượt {MAX_BODY_CHARS} ký tự")
+
+    data = json.dumps({"body": body}, ensure_ascii=False).encode("utf-8")
+    payload = _request_json(
+        transport,
+        "POST",
+        f"{_issue_url(target, issue_number)}/comments",
+        token=token,
+        data=data,
+        timeout=timeout,
+    )
+    identifier = payload.get("id") if isinstance(payload, Mapping) else None
+    if isinstance(identifier, bool) or not isinstance(identifier, int):
+        raise PlannerGitHubError("GitHub không trả ID bình luận hợp lệ")
+    return identifier
+
+
 def apply_cards(
     transport: Transport,
     *,
@@ -225,6 +429,8 @@ def apply_cards(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> ApplyReport:
     """Tạo các thẻ còn thiếu, bỏ qua marker đã có, báo cáo created/skipped/failed."""
+    from planner.cards import KanbanCard
+
     if not callable(transport):
         raise TypeError("transport phải là hàm gọi được")
     target = validate_repo(repo)
@@ -303,6 +509,8 @@ def create_issues(
 
 def issue_payload(card: KanbanCard) -> dict[str, Any]:
     """Payload JSON của một thẻ; tách riêng để test không cần mạng."""
+    from planner.cards import KanbanCard, validate_labels
+
     if not isinstance(card, KanbanCard):
         raise TypeError("card phải là KanbanCard")
     validate_labels(card.labels)
@@ -318,12 +526,18 @@ __all__ = [
     "CreatedIssue",
     "FailedIssue",
     "GITHUB_API_URL",
+    "GitHubIssue",
     "PlannerGitHubError",
     "SkippedIssue",
     "apply_cards",
+    "comment_issue",
     "create_issue",
     "create_issues",
     "find_existing_markers",
+    "get_issue",
     "issue_payload",
+    "list_issues_by_label",
+    "replace_issue_labels",
+    "validate_issue_number",
     "validate_repo",
 ]

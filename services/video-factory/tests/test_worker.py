@@ -10,6 +10,8 @@ from unittest import mock
 
 from tests import support
 
+from tts import TTSUnavailableError, VieNeuTTS
+
 import protocol
 import scene_gate
 import worker as worker_module
@@ -92,6 +94,15 @@ class HappyPathTest(unittest.TestCase):
         self.assertTrue(done["files"][protocol.VIDEO_NAME].startswith("sha256:"))
         self.assertEqual(len(renderer.calls), 1)
         self.assertTrue(pathlib.Path(renderer.calls[0]["audio"]).name == "narration.wav")
+
+    def test_removes_per_sentence_tts_wavs_after_render(self):
+        directory = support.make_package(self.root)
+        _, outcome = run_worker(self.root, directory)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        tts_dir = directory / "tts"
+        self.assertTrue(tts_dir.is_dir())
+        self.assertEqual(list(tts_dir.glob("*.wav")), [])
 
     def test_report_scene_durations_use_rendered_tts_lengths(self):
         script = support.script_doc()
@@ -362,7 +373,9 @@ class MeasuredDurationTest(unittest.TestCase):
         first = next(scene for scene in report["scenes"] if scene["id"] == "s1")
         self.assertAlmostEqual(first["duration_s"], 4.0, places=3)
 
-    def test_timeline_drift_over_tolerance_stops_before_render(self):
+    def test_composition_out_of_sync_with_voice_stops_before_render(self):
+        # Giọng cảnh s1 dài 4,5 giây nhưng composition vẫn theo kế hoạch 4 giây: hình lệch
+        # tiếng 0,5 giây nên dừng ở kiểm tra tĩnh, không gọi renderer.
         script = support.script_doc()
         tts_script = json.loads(json.dumps(script))
         tts_script["scenes"][0]["duration_s"] = 4.5
@@ -377,13 +390,41 @@ class MeasuredDurationTest(unittest.TestCase):
         outcome = instance.run_once()
 
         self.assertFalse(outcome.ok)
-        self.assertEqual(outcome.reason, "timing_drift")
+        self.assertEqual(outcome.reason, "static_check")
         self.assertIn("s1", outcome.failing_scenes)
         self.assertEqual(renderer.calls, [])
         self.assertFalse((directory / protocol.VIDEO_NAME).exists())
         failed = json.loads((directory / protocol.FAILED_NAME).read_text(encoding="utf-8"))
-        self.assertEqual(failed["reason"], "timing_drift")
+        self.assertEqual(failed["reason"], "static_check")
         self.assertIn("s1", failed["failing_scenes"])
+
+    def test_voice_longer_than_plan_still_renders_when_composition_matches(self):
+        # Kế hoạch s1 là 4 giây, giọng thật 7 giây; composition viết theo giọng thì vẫn dựng
+        # và report ghi lệch kế hoạch.
+        script = support.script_doc()
+        tts_script = json.loads(json.dumps(script))
+        tts_script["scenes"][0]["duration_s"] = 7.0
+        voice_durations = support.planned_durations(tts_script)
+        directory = support.make_package(
+            self.root,
+            script=script,
+            html=support.composition(list(voice_durations.items())),
+        )
+        renderer = support.FakeRenderer()
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(tts_script, directory / "tts"),
+            renderer=renderer,
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        first = next(scene for scene in report["scenes"] if scene["id"] == "s1")
+        self.assertAlmostEqual(first["planned_s"], 4.0, places=3)
+        self.assertAlmostEqual(first["duration_s"], 7.0, places=3)
+        self.assertAlmostEqual(first["drift_s"], 3.0, places=3)
 
 
 class PassiveSafetyTest(unittest.TestCase):
@@ -483,6 +524,7 @@ class PassiveSafetyTest(unittest.TestCase):
         self.assertTrue(foreign.is_file())
         self.assertFalse(own.exists())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_cleanup_keeps_temporary_files_not_owned_by_worker(self):
         directory = support.make_package(self.root)
         foreign = directory / ".report.json.abc.tmp"
@@ -604,6 +646,7 @@ class MainTest(unittest.TestCase):
         umask.assert_called_once_with(0o002)
         ensure.assert_called_once_with(pathlib.Path(root).resolve())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_shared_store_repair_sets_group_rwx_and_setgid(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "packages"
@@ -620,6 +663,7 @@ class MainTest(unittest.TestCase):
                     stat.S_IMODE(os.lstat(path).st_mode), 0o2770
                 )
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_shared_store_warns_when_root_not_writable(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "packages"
@@ -633,6 +677,97 @@ class MainTest(unittest.TestCase):
                     worker_module.ensure_shared_store(root)
 
             self.assertTrue(any("không ghi được" in line for line in logs.output))
+
+
+class _FailsAfterFirstTTS(support.RecordingTTS):
+    name = "fails-after-first"
+
+    def tts(self, text, voice):
+        if self.calls:
+            raise TTSUnavailableError("giả lập thiếu model")
+        return super().tts(text, voice)
+
+
+class _BadWavTTS:
+    name = "bad-wav"
+
+    def __init__(self, directory):
+        self.directory = pathlib.Path(directory)
+
+    def tts(self, text, voice):
+        from tts import TTSResult
+
+        path = self.directory / "bad.wav"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not a wav")
+        return TTSResult(path=path, duration=0.0)
+
+
+class TtsFailureTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_tts_failure_removes_wavs_created_before_the_error(self):
+        directory = support.make_package(self.root)
+        tts = _FailsAfterFirstTTS(support.script_doc(), directory / "tts")
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=tts,
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "tts_unavailable")
+        self.assertEqual(list((directory / "tts").glob("*.wav")), [])
+        self.assertFalse((directory / protocol.VIDEO_NAME).exists())
+
+    def test_invalid_wav_is_removed_before_the_worker_fails(self):
+        directory = support.make_package(self.root)
+        tts_dir = directory / "tts-bad"
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=_BadWavTTS(tts_dir),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "tts_error")
+        self.assertEqual(list(tts_dir.glob("*.wav")), [])
+
+    def test_vieneu_missing_model_records_tts_unavailable_without_paths(self):
+        directory = support.make_package(self.root)
+        missing = self.root / "model-khong-co"
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=VieNeuTTS(directory / "tts", model_dir=missing),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        with self.assertLogs("tts", level="ERROR") as logs:
+            outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "tts_unavailable")
+        payload = json.loads(
+            (directory / protocol.FAILED_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(payload["reason"], "tts_unavailable")
+        self.assertEqual(payload["failing_scenes"], [])
+        text = json.dumps(payload, ensure_ascii=False)
+        self.assertIn("VIENEU_MODEL_DIR", text)
+        self.assertNotIn(str(missing), text)
+        self.assertNotIn(str(self.root), text)
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn(str(missing), logs.records[0].getMessage())
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ preset/asset tĩnh; `ai_image`/`ai_video` cần `synthetic_images: true` và nh�
 | Đầu vào | Nội dung | Ghi chú |
 |---|---|---|
 | Kịch bản YAML | `video`, `scenes[]` theo `docs/scene-script.md` | Phải qua `python3 scripts/scene_script.py check` trước khi TTS/dựng; lỗi thì dừng **[ĐX]** |
-| Giọng đọc | `tts(text, voice) → file WAV + duration` | Engine thật do T008 chọn (VieNeu-TTS v3 Turbo bản Apache 2.0); PR T010 chỉ có TTS giả + adapter stub **[TL `design:559`]** |
+| Giọng đọc | `tts(text, voice) → file WAV + duration` | Engine thật do T008 chọn: VieNeu-TTS v3 Turbo bản Apache 2.0; adapter `VieNeuTTS` nạp SDK `vieneu` từ model mount chỉ đọc (D3 2026-11-13) **[TL `design:559`]** |
 | Tài nguyên | File local trong `/packages/<id>/assets/`, kèm `asset.source`/`asset.license` trong kịch bản | Ghi nguồn và giấy phép **[TL `design:188`]** |
 | Bộ đồ nghề | `services/video-factory/kit/`: khung HTML, CSS, animation keyframes, cảnh mẫu, preset | Không CDN, không thư viện ngoài **[ĐX]** |
 | Bộ nhận diện | Màu, font đủ dấu tiếng Việt, kiểu thẻ chữ | Từ Channel Bible mục 8 **[TL `templates/channel-bible.md`]** |
@@ -144,11 +144,12 @@ fallback về `duration_s`), rồi worker đo lại WAV và kiểm tra cùng ng�
 
 ## 6. Cách chạy
 
-Mã ở `services/video-factory/` (Python + PyYAML + ffmpeg; HyperFrames/Node trong image). Phase 3 chạy
-**trên server trong container riêng**, không chạy trên máy người vận hành:
+Mã ở `services/video-factory/` (Python + PyYAML + ffmpeg; HyperFrames/Node trong image). Python
+runtime và SDK VieNeu `vieneu==3.8.4` nằm trong venv riêng của image. Phase 3 chạy **trên server
+trong container riêng**, không chạy trên máy người vận hành:
 
 ```sh
-# image (build từ repo root; chưa nối vào infra/docker-compose.yml ở PR này)
+# image (build từ repo root; compose service nằm sau profile "video")
 docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1.0 .
 
 # worker: một yêu cầu mỗi lần hoặc vòng lặp
@@ -156,8 +157,11 @@ python3 services/video-factory/worker.py --packages /packages --tts vieneu
 ```
 
 Compose service (network_mode none, mem_limit, read-only, không cổng, không socket, không key) nằm
-trong `services/video-factory/README.md`, được nối ở PR hạ tầng sau. TTS thật (VieNeu) chưa tích hợp:
-worker dừng với lỗi rõ ràng cho tới T008.
+trong `services/video-factory/README.md` và `infra/docker-compose.yml` sau profile `video`. Adapter
+`VieNeuTTS` và SDK `vieneu==3.8.4` đã có trong image (venv `/opt/video-factory/venv`, pin ở
+`services/video-factory/requirements-vieneu.txt` + `constraints-vieneu.txt`); model phải tải sẵn
+trên server và mount chỉ đọc (xem README mục “Model VieNeu trên server”). Chạy model thật trong
+container vẫn là T028.
 
 ## 7. Cách kiểm thử
 
@@ -197,7 +201,7 @@ worker dừng với lỗi rõ ràng cho tới T008.
 | # | Vấn đề | Chặn ai | Ai quyết |
 |---|---|---|---|
 | 1 | ~~Q8: giấy phép Remotion~~ **Đã chốt: không dùng Remotion ở v1**; HyperFrames Apache 2.0 | — | Giám đốc (2026-11-10) |
-| 2 | TTS thật (VieNeu v3 Turbo bản Apache 2.0 hay phương án khác) | Video tiếng thật | T008 |
+| 2 | ~~TTS thật~~ **Đã chốt D3 (2026-11-13): VieNeu-TTS v3 Turbo, SDK `vieneu==3.8.4`, ONNX CPU, Apache-2.0**; adapter đã có, chờ chạy model thật trên server | Video tiếng thật | Giám đốc |
 | 3 | ~~Cách tính thời gian phụ đề~~ **Đã chốt: TTS theo câu + SRT mức câu**, dung sai 0,2 giây | — | T010 |
 | 4 | HyperFrames trên server: RAM, thời gian, số lần sửa thực tế | `mem_limit`/G1 | T028 |
 | 5 | Font đủ dấu tiếng Việt và bộ nhận diện thật | `text_card` | Giám đốc/Channel Bible |

@@ -83,10 +83,10 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
   trình/máy.
 - Vẫn còn khe rất nhỏ giữa lúc kiểm tra hash và lúc gọi nền tảng; nội dung của một
   `content_id` phải bất biến sau khi duyệt.
-- Vòng lặp hiện không cấu hình nền tảng vì chưa có nguồn nội dung và hash thật.
-  Nó chỉ ghi heartbeat; không đăng bài dù có key hoặc job. `run_at`/
-  `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: khi
-  tích hợp phải dùng hàng đợi riêng cho từng nền tảng hoặc bổ sung lọc an toàn.
+- Vòng lặp đã gắn **Telegram Channel** khi đủ cấu hình T038 (xem mục "Đăng gói đã duyệt
+  lên Telegram Channel"); các nền tảng còn lại chưa gắn. `run_at`/
+  `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: mỗi
+  DB chỉ được gắn một nền tảng, nên hàng đợi gắn Telegram chỉ chứa tài khoản Telegram.
 - `pause()` không hủy job đang `sending` (bài đang gửi dở sẽ hoàn tất) — đúng với
   "hủy lịch chưa chạy".
 - Chưa mã hóa token OAuth trong DB (mục 13 thiết kế); lớp này không giữ token.
@@ -166,7 +166,8 @@ python3 -m content stories --limit 10 --top 5
   ứng viên** để loại fact có hai host do model bịa. Nguồn thứ hai vẫn do model khai;
   Giám đốc kiểm lại khi duyệt kịch bản. Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
-  và **chưa chạy trong repo**.
+  và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
+  Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.
 
 ### Tài nguyên
 
@@ -531,6 +532,129 @@ dung tin nhắn không được ghi log, kể cả khi lỗi.
 - Đổi `REPORT_TIMEZONE` hoặc giờ hẹn làm mốc tính lại; có thể gửi thêm một lần trong ngày
   đổi cấu hình.
 
+### Chạy thật trên server (kiểm tra tiêu chí "gửi đúng giờ")
+
+Runbook cho **người vận hành**. Lần chạy thật gửi tin vào topic thật; coding agent không
+gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới đây trên máy chủ, trong
+`~/marketing-deploy/current/infra` (service `ops`).
+
+#### 1. Đặt biến trong `shared/settings.env` (không bí mật)
+
+| Biến | Ví dụ | Ghi chú |
+|---|---|---|
+| `REPORT_MORNING_TIME` | `07:30` | Giờ địa phương; bỏ trống = tắt báo cáo sáng |
+| `REPORT_WEEKLY_DAY` | `sun` | `mon`…`sun` hoặc `0`…`6` (0 = Thứ Hai); phải đi cùng `REPORT_WEEKLY_TIME` |
+| `REPORT_WEEKLY_TIME` | `18:00` | Giờ địa phương |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tính lịch (không có DST) |
+| `REPORT_TELEGRAM_CHAT_ID` | `-100…` | ID nhóm nhận báo cáo |
+| `REPORT_TELEGRAM_THREAD_ID` | `17` | ID **topic** `#báo-cáo`, số nguyên > 0 |
+| `REPORT_STATE_DB` | `/data/ops-reports.db` | Mốc đã gửi, trên volume `ops-data` |
+| `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
+
+`TELEGRAM_CHANNEL_BOT_TOKEN` **không** nằm trong `settings.env`: đặt một lần trong
+`shared/secrets/ops.env` (quyền 600, xem `docs/credentials.md`). Không dán token vào
+lệnh, chat, Issue hoặc ảnh chụp màn hình.
+
+Thiếu giờ, token, chat id hoặc thread id thì báo cáo **tắt** (fail closed) và service
+vẫn chạy; không có thông báo nào được gửi.
+
+#### 2. Xác nhận topic `#báo-cáo`
+
+- Nhóm phải bật **Topics** (forum) và có topic tên `#báo-cáo`; bot của Ops
+  (`TELEGRAM_CHANNEL_BOT_TOKEN`) phải là thành viên và có quyền gửi tin trong topic đó.
+- `REPORT_TELEGRAM_THREAD_ID` là ID tin nhắn đầu tiên của topic, **không phải** tên
+  topic: mở topic → Copy link; link dạng `https://t.me/c/<id_nhóm>/<thread_id>` (hoặc
+  `https://t.me/<tên_nhóm>/<thread_id>`), lấy số cuối. Chat id của nhóm thường bắt đầu
+  `-100`; lấy từ thông tin nhóm do người tạo nhóm cung cấp, hoặc bằng `getUpdates`
+  của bot mà không in token ra terminal.
+- Sau khi sửa `settings.env`, khởi động lại Ops và kiểm tra log cấu hình:
+
+  ```sh
+  docker compose up -d ops
+  docker compose logs --tail=50 ops | grep -i "báo cáo"
+  ```
+
+  Không được thấy các dòng `Báo cáo định kỳ tắt`, `Cấu hình báo cáo định kỳ không hợp lệ`
+  hay `không mở được REPORT_STATE_DB`. Dòng này chỉ chứng minh cấu hình đã được đọc,
+  không chứng minh Telegram nhận tin.
+
+#### 3. Xem trước mà không gửi (dry-run)
+
+```sh
+docker compose exec ops python3 -m reports morning
+docker compose exec ops python3 -m reports weekly
+```
+
+- Lệnh này chỉ **in** tin nhắn; không có tham số gửi và không đọc token. Tin in ra dùng
+  chung `build_report` + `format_message` với đường gửi thật, nên đúng bằng tin sẽ gửi.
+  Không mở/ghi `REPORT_STATE_DB`.
+- Chỉ đọc `REPORT_TIMEZONE` và `OPS_REPORT_QUEUES`; DB hàng đợi mở ở chế độ chỉ đọc
+  (DB WAL có thể sinh tệp phụ `-shm`, nội dung `.db` không đổi).
+- DB đọc theo `OPS_REPORT_QUEUES`. Nếu `/data/ops.db` chưa tồn tại (Ops chưa từng đăng
+  bài), chạy với DB rỗng để xem mẫu tin số 0 (không sửa `settings.env`):
+
+  ```sh
+  docker compose exec -e OPS_REPORT_QUEUES=ops=:memory: ops \
+    python3 -m reports morning
+  ```
+- Bản xem trước `weekly` **không có** phần Analyst (phần đó cần `ANALYST_ENABLED` và dữ
+  liệu/model); báo cáo tuần thật có thể dài hơn.
+
+#### 4. Kiểm tra gửi đúng giờ
+
+1. Ghi lại giờ hiện tại, `REPORT_TIMEZONE` và mốc hẹn. Khởi động lại Ops **trước** mốc
+   hẹn ít nhất vài phút, rồi để service chạy liên tục qua mốc.
+2. Lần chạy đầu tiên có thể **gửi bù** báo cáo của mốc trong ngày nếu service khởi động
+   muộn (xem "Hành vi lịch"). Tin gửi bù **không** phải bằng chứng "đúng giờ": chờ mốc
+   kế tiếp với service đang chạy.
+3. Sau mốc, kiểm tra ba thứ:
+   - **Tin nhắn** trong topic `#báo-cáo`: đúng loại báo cáo, dòng thời gian trên tin
+     (`from → to` giờ địa phương) kết thúc sát giờ hẹn.
+   - **Log**: `docker compose logs --since 15m ops` không có `Gửi báo cáo … thất bại`,
+     `Ngừng gửi báo cáo … do lỗi hẳn` hay `Không ghi được mốc báo cáo`. Gửi thành công
+     **không** ghi log, nên log sạch chỉ là điều kiện cần.
+   - **Mốc đã lưu** trong `REPORT_STATE_DB`:
+
+     ```sh
+     docker compose exec ops python3 - <<'PY'
+     import datetime, os, sqlite3
+     from zoneinfo import ZoneInfo
+     tz = ZoneInfo(os.environ.get("REPORT_TIMEZONE") or "Asia/Saigon")
+     db = os.environ.get("REPORT_STATE_DB") or "/data/ops-reports.db"
+     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+     for kind, slot, sent_at in conn.execute(
+         "SELECT kind, slot, sent_at FROM report_state ORDER BY kind"
+     ):
+         print(kind, datetime.datetime.fromtimestamp(slot, tz),
+               "gửi lúc", datetime.datetime.fromtimestamp(sent_at, tz),
+               f"trễ {sent_at - slot:.0f}s")
+     PY
+     ```
+
+     Mỗi loại có đúng một dòng; `slot` phải bằng mốc hẹn gần nhất và `trễ` chỉ vài giây
+     đến vài phút. Nếu `slot` đúng nhưng `trễ` lớn, service đã không chạy đúng lúc mốc —
+     lần đó không đạt "đúng giờ". Kiểm tra thực tế nên dùng báo cáo sáng; báo cáo tuần
+     phải chờ đúng thứ đã cấu hình (hoặc chấp nhận một lần gửi bù).
+
+#### 5. Bằng chứng để tick tiêu chí 1 (người chạy ghi lại)
+
+Ghi vào Issue #30/PR sau khi chạy thật:
+
+- Ngày giờ chạy, loại báo cáo, `REPORT_MORNING_TIME`/`REPORT_WEEKLY_*` + `REPORT_TIMEZONE`.
+- Link (hoặc ID) tin nhắn trong `#báo-cáo` và giờ hiển thị của tin.
+- Kết quả truy vấn `report_state` (slot, sent_at, độ trễ) và một đoạn log sạch.
+- Kết luận đạt/không đạt; nếu không đạt, dòng lỗi và cách xử lý.
+
+Chỉ sau đó mới tick `- [ ] Báo cáo gửi đúng giờ theo cấu hình` trong
+`tasks/T022-bao-cao-sang-ops-va-bao-cao-tuan.md` (PR tick riêng). Dry-run chỉ kiểm tra
+nội dung tin, **không** đủ để tick tiêu chí này.
+
+#### 6. Tắt báo cáo
+
+Xoá `REPORT_MORNING_TIME` và cặp `REPORT_WEEKLY_DAY`/`REPORT_WEEKLY_TIME` trong
+`settings.env`, rồi `docker compose up -d ops`. Không cần xoá `REPORT_STATE_DB`; đổi giờ
+hoặc múi giờ có thể làm service gửi thêm một lần trong ngày đổi cấu hình.
+
 ### Định dạng số liệu (version 1)
 
 `build_report(kind, jobs_by_platform, now)` trả dict JSON-able; **T023 (Analyst) đọc đúng
@@ -591,7 +715,10 @@ Test của `reports.py` dùng đồng hồ giả, hàm gửi giả và SQLite t�
 và 7 ngày (kể cả biên), lịch theo `Asia/Saigon`, mỗi mốc gửi đúng một lần, không gửi lại
 sau khởi động lại, backoff khi lỗi tạm thời (tôn trọng `retry_after`), dừng hẳn khi lỗi
 4xx, giữ mốc trong bộ nhớ khi ghi mốc lỗi, tắt khi thiếu biến môi trường (kể cả thiếu
-`REPORT_TELEGRAM_THREAD_ID`).
+`REPORT_TELEGRAM_THREAD_ID`). Test CLI xem trước khóa DB hàng đợi ở `mode=ro` (ghi bị từ
+chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thiếu/thừa cột (kể cả thiếu
+`updated_at`) trả mã 2 thay vì traceback, đường dẫn có `?`/`#`/dấu cách, không tạo
+`REPORT_STATE_DB`, và từ chối loại báo cáo lạ.
 
 ```python
 import os
@@ -622,6 +749,403 @@ runner.close()
 - Tin nhắn chỉ có số tổng và theo nền tảng (chi tiết tài khoản ở dict số liệu); dòng chi
   tiết bị cắt nếu vượt 4096 **đơn vị UTF-16** (giới hạn Telegram, emoji tính 2 đơn vị).
 - Múi giờ có DST có thể lệch một giờ quanh lúc đổi giờ; mặc định `Asia/Saigon` không có DST.
+
+## Nút ✅ Duyệt trên Telegram (`approvals.py`)
+
+Giám đốc duyệt gói nội dung bằng inline keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp
+hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. Bot dùng chung
+`TELEGRAM_CHANNEL_BOT_TOKEN` của Ops (`mkt-ops`), tách khỏi bot Hermes để không tranh
+`getUpdates`; gọi `getUpdates` trên chính bot đó là an toàn.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `APPROVAL_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật phần duyệt |
+| `APPROVAL_TELEGRAM_CHAT_ID` | — | **ID số** của chat/group chứa topic `#duyệt` (ví dụ `-1001234567890`); bắt buộc khi bật |
+| `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
+| `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
+| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
+
+`APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
+owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
+(không có bí mật) và tắt phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưởng.
+Thành viên trong `TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt được.
+
+`APPROVAL_TARGET_QUEUES` thay cho một `APPROVAL_QUEUE_DB` chung: `publish_due` không lọc
+theo tài khoản và mỗi vòng lặp gắn một nền tảng cho một DB, nên dùng chung DB cho mọi đích
+có thể khiến nền tảng này đăng job của nền tảng khác. Nhiều tài khoản cùng nền tảng được
+trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường dẫn).
+
+### Hành vi
+
+- Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
+  `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
+  `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra
+  trong `APPROVAL_STATE_DB`. Loại `package` hiện tại; T033 thêm `script` mà không đổi
+  định dạng nút.
+- Mỗi callback đều được `answerCallbackQuery`: người lạ nhận câu từ chối, chủ nhận kết
+  quả. Log khi từ chối chỉ có **ID số** của người bấm; token không bao giờ được log.
+- Callback phải đến từ **đúng tin nhắn duyệt** trong topic `#duyệt`: `message_thread_id`
+  trùng `APPROVAL_TELEGRAM_THREAD_ID` và `message_id` trùng ID đã lưu lúc gửi. Mã ngắn
+  hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
+- Khi gửi yêu cầu, Ops tính `package_hash` từ file thật và chốt danh sách `targets` của
+  manifest; cả hai được lưu cùng mã ngắn và hiện trong nội dung tin nhắn (`Đăng lên: ...`).
+  Đây là bản Giám đốc nhìn thấy. ✅ từ `TELEGRAM_OWNER_ID` (đúng chat, đúng topic, đúng tin
+  nhắn) đọc lại `manifest.json`, tính hash hiện tại và so `targets` hiện tại; **chỉ khi cả
+  hai khớp bản đã chốt** mới gọi `OpsQueue.approve(content_id, account, hash, now)` cho
+  từng tài khoản. Gói hoặc danh sách đích đổi giữa lúc gửi và lúc bấm thì không xếp hàng
+  và trả lời yêu cầu gửi lại yêu cầu duyệt mới; hash đổi sau khi bấm thì `publish_due`
+  chặn job (`failed`, không gọi nền tảng) ở lần kiểm tra cuối trước khi gửi.
+- Mỗi tài khoản đích ánh xạ tới hàng đợi của nền tảng mình qua `APPROVAL_TARGET_QUEUES`.
+  Thiếu ánh xạ cho **bất kỳ** tài khoản nào trong danh sách đã chốt thì cả lượt bị từ chối
+  (không job ở bất kỳ DB nào) và câu trả lời nêu tên tài khoản chưa có hàng đợi.
+- Nếu `approve` lỗi giữa lượt nhiều tài khoản, các job **do chính lượt bấm này tạo** được
+  chuyển `cancelled` trước khi trả lời lỗi, nên không còn job nửa vời chờ đăng; job đã có
+  sẵn trong hàng đợi (kể cả job của một yêu cầu khác cho cùng `content_id`) được giữ nguyên.
+- Mỗi yêu cầu ghi lại job mình đã xếp (hash + mốc `run_at`) trong `APPROVAL_STATE_DB`.
+  ❌ chỉ hủy job `queued`/`failed` còn khớp đúng danh tính đó, tức job do **chính yêu cầu
+  này** tạo và chưa bị yêu cầu khác duyệt lại; yêu cầu chưa từng xếp hàng gì thì không hủy
+  gì. Vì vậy ❌ một yêu cầu cũ (còn `pending`) không hủy job của yêu cầu mới hơn cho cùng
+  `content_id` — kể cả khi hai yêu cầu chốt cùng một hash — và job còn sót sau một lần ✅
+  lỗi giữa lượt (khi bước hoàn tác cũng lỗi) vẫn bị ❌ của chính yêu cầu đó hủy. Job
+  `sending` hoặc `sent` không bao giờ bị đổi. Gói không đọc được, không có `targets` hoặc
+  callback không còn hiệu lực thì trả lời lỗi và không xếp hàng.
+- Bấm ✅ nhiều lần vẫn chỉ một job cho mỗi cặp `(content_id, account)` nhờ khóa chống
+  trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
+  bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
+- Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
+  nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
+  `expired`, callback trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói)
+  hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên. `decide`
+  trả `None` cho mã ngắn không tồn tại.
+- Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
+  (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin); yêu cầu mới hơn được giữ.
+- Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
+  update cũ**. Tiến trình chết giữa xử lý và ghi offset có thể xử lý lại một callback,
+  nhưng `approve` idempotent nên không tạo job trùng.
+- `getUpdates` lỗi mạng thì bỏ qua lượt đó và giữ offset; mỗi lượt đọc tối đa
+  `MAX_UPDATES_PER_TICK` (10) update qua tham số `limit`, phần còn lại đến ở lượt sau nhờ
+  offset; mỗi lượt không chặn vòng lặp quá timeout Bot API (mặc định 15 giây, dùng
+  `timeout: 0`).
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm → đúng số job với hash đã
+lưu lúc gửi; bấm lại → vẫn một job và hash không đổi; gói đổi giữa lúc gửi và lúc bấm →
+0 job + từ chối; danh sách đích đổi giữa lúc gửi và lúc bấm → 0 job + từ chối; gói đổi
+sau lần bấm đầu → lần bấm sau bị từ chối, hash trong hàng đợi giữ nguyên; người lạ/chat
+khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job và chỉ hủy job do chính yêu
+cầu đó xếp hàng; ❌ một yêu cầu cũ sau khi yêu cầu mới hơn đã duyệt (kể cả cùng hash) →
+job của yêu cầu mới vẫn `queued` và vẫn đăng được; tài khoản thứ hai lỗi khi xếp hàng →
+job vừa tạo của tài khoản thứ nhất bị hủy, job do yêu cầu khác đã xếp được giữ nguyên và
+vẫn đăng; hoàn tác lỗi + ❌ sau đó → job còn sót của chính yêu cầu bị hủy; hai đích ánh xạ
+hai DB → mỗi job chỉ nằm trong DB của nó; một đích không có hàng đợi → 0 job ở mọi DB +
+câu trả lời nêu tên; khởi động lại không xử lý lại update; mỗi
+lượt chỉ đọc tối đa 10 update và offset chỉ tăng qua update đã xử lý; gói thiếu hash/manifest
+→ từ chối gửi yêu cầu, không lưu hàng nào; gói đổi sau khi duyệt → `publish_due` chặn do
+lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets khi mở.
+
+### Giới hạn
+
+- Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng đọc
+  `getUpdates`.
+- Callback chỉ được xử lý khi vòng lặp chạy (mỗi 10 giây); Telegram giữ update tối đa
+  24 giờ nếu Ops tắt lâu hơn.
+- Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
+- Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
+  để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve`.
+
+## Dispatcher và hai nút duyệt (`dispatcher.py`)
+
+T033 (plan `261110-2204` phase 04): đọc thẻ `tt:ready` trên repo nội dung, chạy máy trạng
+thái job, gửi **duyệt kịch bản** và **duyệt gói** qua đúng cơ chế nút của T021. AI không
+nằm trong đường đăng: Dispatcher **không** gọi `OpsQueue.approve` hay publisher. Chỉ khi
+Giám đốc bấm ✅ yêu cầu duyệt **gói** thì T021 mới xếp job đăng.
+
+```text
+new → text_done → script_review ──✅──> rendering → rendered → packaged
+  → package_review ──✅──> queued
+  ❌ ở script_review/package_review → rejected (lý do ghi lên thẻ)
+  kịch bản đổi sau ✅ hoặc yêu cầu duyệt mất/hết hiệu lực → text_done
+    (gửi yêu cầu duyệt mới)
+  gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
+  thẻ bị đóng → rejected ("Thẻ đã đóng")
+```
+
+Mỗi bước **idempotent**: kết quả/id của bước được ghi vào SQLite trước khi chuyển trạng
+thái. Yêu cầu duyệt được chốt bằng **mã ngắn lưu trên job** cùng hash/digest đã ghim lúc
+gửi; Dispatcher chỉ đọc quyết định của đúng yêu cầu đó, không tra "yêu cầu mới nhất theo
+`content_id`". Nhờ vậy khởi động lại ở bất kỳ trạng thái nào không lặp bước đã xong và
+không tạo bản ghi trùng; một ✅ từ vòng đời khác (DB trạng thái bị tạo lại, tin duyệt
+post tay cùng `content_id`) không thể tiến job.
+
+Lỗi một bước **không** đổi trạng thái: giữ bước hiện tại, ghi `last_error`, báo 🔴 bằng
+bình luận trên thẻ và thử lại lượt sau. Mỗi job/bước đếm số lần lỗi liên tiếp và lùi thời
+điểm thử lại theo cấp số nhân (nhịp hiện tại × 2, trần 1 giờ: 90 giây, 3 phút, 6 phút…).
+Chạm `DISPATCHER_MAX_STEP_ATTEMPTS` (mặc định 5) thì **dừng** bước đó, giữ nguyên trạng
+thái và ghi 🔴 "đã thử N lần; cần người xử lý". Bộ đếm được lưu trong SQLite nên sống qua
+khởi động lại và tự về 0 khi bước thành công. Để chạy tiếp, đánh dấu thẻ `tt:ready` lại
+(Dispatcher thấy thẻ Ready và mở lại đúng bước đang dừng); cách khác là xóa bộ đếm của job
+bằng `DispatcherStore.update(content_id, expected_state=..., step_attempts=0,
+step_key=None, next_attempt_at=None)`. Job lỗi không chặn job phía sau: mỗi nhịp vẫn chạy
+tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn được thử nếu job trước lỗi.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DISPATCHER_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
+| `DISPATCHER_GITHUB_REPO` | — | Repo nội dung `owner/repo` (`marketing-hq`); bắt buộc khi bật |
+| `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
+| `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
+| `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
+| `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
+| `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
+| `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Thời gian tối đa chờ một video dựng xong; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
+| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
+
+Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
+duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
+(không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
+định tắt.
+
+### Image Ops và mount
+
+Image dựng từ context `services/ops` (compose `build: ../services/ops`) chứa:
+
+- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, `ops_status.py`, các client
+  nền tảng và subset `planner/` cần cho thẻ GitHub.
+- Toàn bộ module `content/` mà bước chữ (`TextPipelineStep`) và bước đóng gói
+  (`PackagePipelineStep`) import lúc chạy; **không** chép `test_*.py`.
+- PyYAML ghim `6.0.3` và `ffmpeg` (có `ffprobe`) cho QA gói; image chạy bằng `USER ops`.
+
+Các tệp repo nằm ngoài build context được compose mount **chỉ đọc** vào `/app`:
+
+| Nguồn trong repo | Trong container | Dùng cho |
+|---|---|---|
+| `scripts/scene_script.py` | `/app/scripts/scene_script.py` | kiểm/parse kịch bản cảnh |
+| `scripts/brand_guard.py` | `/app/scripts/brand_guard.py` | Brand Guard ở bước chữ |
+| `templates/channel-bible.vn.md` | `/app/templates/channel-bible.vn.md` | Channel Bible ở bước chữ |
+| `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `voice.request`/`render.request`, đọc kết quả giọng và dựng |
+| `services/video-factory/presets.py`, `static_check.py`, `kit/` | `/app/video-factory/...` | vai trò `motion` viết và kiểm composition, preset dự phòng |
+
+`DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
+trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
+`content.brief`/PyYAML, hoặc không suy ra được repo root (`DISPATCHER_REPO_ROOT`),
+`build_dispatcher` ghi **một** cảnh báo nêu tên thành phần (không nêu giá trị/đường dẫn)
+rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
+
+### Thẻ nguồn
+
+Thẻ phải đang mở, có label `tt:ready`, và thân thẻ chứa **một khối mã** `yaml`/`yml`/
+`brief`/`json` theo `templates/brief.example.yaml` (tối thiểu `content_id`, `title`,
+`description`, `suggested_frame`). Dispatcher dùng lại `planner.github` để đọc thẻ, thay
+đúng một label `tt:*` (`tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`) và bình
+luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brief hợp lệ bị đánh
+`tt:bi-chan` kèm lý do, không tạo job.
+
+### Bảo đảm chính
+
+- **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
+  `script` **đã lưu trên job** được `TELEGRAM_OWNER_ID` duyệt và digest của nó khớp
+  `script_hash`; `package_review` chỉ chuyển `queued` khi yêu cầu `package` đã lưu trên
+  job được duyệt và hash của nó khớp `package_hash`. Người lạ, chat/topic/tin nhắn khác bị
+  T021 từ chối, Dispatcher chỉ thấy trạng thái `pending`. ✅ kịch bản chuyển manifest
+  `draft` → `script_approved` (để bước caption/QA T034 chạy được) và kiểm digest
+  `script.yaml` **trước khi chốt manifest**; digest cũng được kiểm lại khi Video Factory
+  báo dựng xong — lệch thì bỏ kết quả dựng và duyệt lại, không đóng gói bản chưa duyệt.
+- **Yêu cầu duyệt ghim hash**: `post_request` loại `script` bắt buộc có `pinned_hash`
+  (digest `script.yaml`); Dispatcher tái dùng một yêu cầu đã gửi chỉ khi yêu cầu đó còn
+  `pending` và ghim đúng hash/digest hiện tại, ngược lại gửi yêu cầu mới. Kịch bản đổi sau
+  ✅ → job về `text_done` với digest mới, bình luận lên thẻ và gửi yêu cầu duyệt mới; chưa
+  có ✅ trên digest mới thì không dựng.
+- **Dựng ba lượt, giọng trước** (plan `261114-1022-voice-first-render-flow`): bước dựng ghi
+  `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
+  Khi có `voice.done`, Ops gọi vai trò `motion` viết `composition.html` theo đúng thời lượng
+  đó rồi ghi `render.request`; model lỗi, hết hạn mức hoặc thiếu key/model thì dùng preset
+  cho mọi cảnh (D4, 0 USD) và ghi lý do trong `render.request.motion.reason`. Worker dựng
+  bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; thử lại giữ giọng đã xong
+  và viết lại composition.
+- **Yêu cầu giọng và dựng ghim digest**: `voice.request` và `render.request` chứa
+  `script_hash` của bản đã duyệt; chỉ yêu cầu **cùng digest** mới được tái dùng sau khi
+  chết giữa chừng, và kết quả dựng chỉ được nhận khi `render.request` ghim đúng digest
+  đó. Khi digest đổi, Dispatcher bỏ yêu cầu/kết quả giọng và dựng cũ trước khi ghi yêu
+  cầu mới, nên video của bản v1 không thể được nhận cho bản v2. Các đường reset kịch bản
+  gọi `RenderStep.reset` để dọn cả `voice/`, `voice.json` và yêu cầu/kết quả cũ.
+- **Yêu cầu duyệt kịch bản mất/hết hiệu lực**: nếu mã ngắn đã lưu không còn trong DB
+  duyệt (DB bị tạo lại), yêu cầu đã `expired`, hoặc không có quyết định khớp digest của
+  job, Dispatcher `expire` yêu cầu cũ (no-op nếu đã có quyết định), đưa job về `text_done`
+  với digest hiện tại và gửi **đúng một** yêu cầu mới trong nhịp kế tiếp. Lỗi đọc tạm
+  thời không kích hoạt đường reset; yêu cầu đứng yên thì không gửi lặp. Digest được kiểm
+  cả khi **không** tiêm `script_digest_of` (đọc trực tiếp `script.yaml` trong kho gói).
+- **Không tự đăng**: Dispatcher không có đường gọi `OpsQueue.approve`/publisher. Job đăng
+  chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
+  Quyết định ✅/❌ chỉ đổi được yêu cầu còn `pending`: ✅ đua với `expire` không thể biến
+  `expired` thành `approved`; callback đọc lại kết quả, nếu yêu cầu không còn `pending`
+  thì trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói) hủy các job do
+  chính lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
+- **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
+  (`failed`) — dùng nguyên cơ chế T031/T021. Trước khi xếp hàng, Dispatcher kiểm lại hash
+  gói; lệch thì về `packaged`, gửi yêu cầu mới và không báo `tt:xong`. Trước khi gửi yêu
+  cầu duyệt gói, Dispatcher cũng tính lại hash và ghi hash hiện tại vào job trước, nên
+  yêu cầu ghim đúng hash job đang giữ (một tin duyệt, không phải hai).
+- **Kịch bản đổi sau khi dựng/đóng gói**: trước khi đóng gói, trước khi gửi yêu cầu duyệt
+  gói và trước khi ghi `queued`, Dispatcher so digest `script.yaml` hiện tại với
+  `script_hash` của job. Lệch thì `expire` các yêu cầu script/package còn chờ, bỏ kết quả
+  dựng cũ, đưa job về `text_done` và duyệt lại; không đóng gói/xếp hàng bản chưa duyệt.
+- **Không tính lại hash mỗi nhịp**: job lưu fingerprint rẻ (size + `mtime_ns` của manifest
+  và các file đã khai); hash gói chỉ được tính lại khi fingerprint đổi, tránh đọc lại
+  `video.mp4` mỗi 60–120 giây. Sau khi đóng gói, fingerprint được chụp **sau** khi bước
+  ghi manifest/file kết quả, rồi hash đọc lại từ đĩa và chụp fingerprint lần nữa; file đổi
+  trong lúc tính hash thì cặp (hash, fingerprint) không được ghim, nhịp sau tính lại. Ở
+  mọi đường khác, fingerprint luôn được chụp **trước** khi đọc hash để file đổi giữa hai
+  bước không bị ghép nhầm với hash cũ.
+- **Lỗi ghi lên thẻ được làm sạch**: bình luận 🔴 chỉ có mô tả bước, loại ngoại lệ và chi
+  tiết đã bỏ URL/đường dẫn tuyệt đối/chuỗi giống token, tối đa ~200 ký tự. Chi tiết đầy
+  đủ chỉ vào log DEBUG (cũng đã bỏ URL/token). Lỗi thẻ được ghi nhận **sau khi** cập nhật
+  thẻ thành công, nên lỗi GitHub tạm thời không che mất cảnh báo brief mãi mãi.
+- **Thẻ đóng**: `_card_for` trả thẻ đã đóng thì job chuyển `rejected` với lý do "Thẻ đã
+  đóng" trước khi duyệt/gọi model/đóng gói/xếp hàng. Mọi đường `rejected` đều `expire`
+  yêu cầu script/package còn chờ của job, nên nút ✅ cũ không thể xếp hàng đăng.
+- **Trạng thái thẻ thắng lỗi cũ**: job `queued` luôn hiện `tt:xong`, job `rejected` hiện lý
+  do thay vì 🔴 của bước trước; lỗi và bộ đếm được xóa sau khi duyệt/từ chối thành công
+  hoặc khi yêu cầu đang chờ vẫn hợp lệ.
+- **Gói đổi khi đang chờ duyệt**: nếu yêu cầu vẫn `pending` mà hash gói hiện tại (cùng hàm
+  `package.current_hash_of`) khác `package_hash` của job, danh sách `targets` hiện tại
+  khác danh sách đã ghim trong yêu cầu (hash không đổi khi chỉ đích đổi, nên ✅ sẽ bị T021
+  từ chối mãi), yêu cầu đã `expired`, hoặc yêu cầu đã lưu không có quyết định khớp hash
+  của job (gói đổi giữa bước đóng gói và bước gửi duyệt làm T021 ghim hash mới, hoặc mất
+  bản ghi duyệt), Dispatcher gọi `expire` yêu cầu cũ (không đổi nếu đã có quyết định), đưa
+  job về `packaged` với hash hiện tại, bình luận lên thẻ và gửi yêu cầu mới. ✅ trên yêu
+  cầu lệch hash/đích không đưa job sang `queued`. Nút cũ trả lời "hết hiệu lực" và tạo 0
+  job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi. Kênh duyệt cũ không báo được
+  `targets` đã ghim thì Dispatcher giữ hành vi chỉ-so-hash, không chặn job.
+- **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
+  không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
+  không gửi trùng tin duyệt; `card_status`/`card_comment` đã lưu nên không lặp bình luận
+  trên thẻ. Lúc khởi động, `ApprovalService` xóa các yêu cầu `pending` chưa có
+  `message_id` cũ hơn 5 phút (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin);
+  yêu cầu mới hơn được giữ nguyên.
+- **Lỗi**: giữ trạng thái, ghi `last_error` đã làm sạch, báo 🔴 một lần cho mỗi thông điệp
+  và thử lại theo backoff (xem phần đầu). Vòng 10 giây của Ops không bị giữ lâu vì bước
+  chạy trong thread nền.
+- **Dừng êm**: `Dispatcher.close()` đặt cờ dừng được kiểm giữa các bước, chờ bước đang
+  chạy xong (tối đa 60 giây) rồi mới đóng SQLite; nếu bước vẫn chạy thì **không** đóng
+  store và ghi cảnh báo để lần `close` sau đóng tiếp. Compose đặt
+  `stop_grace_period: 70s` cho service `ops` để Docker không kill trước khi close xong.
+- **Render lỗi cũng có backoff/giới hạn**: ghi yêu cầu dựng, đọc trạng thái và kết quả
+  dựng dùng chung một bộ đếm `render`; dựng lại sau lỗi **không** xóa bộ đếm, nên render
+  hỏng mãi cũng dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS` với 🔴 "cần người xử lý". Khi
+  render đang `pending`, lỗi dựng cũ được xóa nhưng bộ đếm được giữ (khóa cũ
+  `render:status`/`render:done` từ DB trước được dọn).
+- **Thời gian**: tối đa một bước nặng **thành công** mỗi nhịp 60–120 giây; duyệt và kiểm
+  tra dựng chạy trước bước nặng; job lỗi không chặn job phía sau.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test mới dùng toàn bản giả, **không mạng, không model, không key**:
+`test_dispatcher.py::StateMachineTest::test_restart_in_every_state_does_not_repeat_finished_steps`
+(khởi động lại ở mọi trạng thái), `ApprovalsIntegrationTest::test_two_owner_approvals_only_path_to_queued`
+(người lạ và chỉ ✅ kịch bản không tạo job), `StateMachineTest::test_reject_script_skips_render_and_comments_reason`,
+`StateMachineTest::test_reject_package_skips_publish_and_comments_reason`,
+`ApprovalsIntegrationTest::test_package_change_after_approval_blocks_publish`, và
+`StateMachineTest::test_step_error_keeps_state_and_retries_next_tick`. Phần ghim quyết định
+duyệt vào đúng yêu cầu: `ApprovalsIntegrationTest::test_script_request_pins_the_digest_and_reuses_only_a_pending_match`,
+`test_recreated_state_db_does_not_advance_on_another_lifecycles_approval`,
+`test_request_with_a_different_pinned_hash_does_not_advance`,
+`test_script_change_after_approval_posts_a_new_request`,
+`test_package_change_while_pending_expires_and_reposts`,
+`test_expired_package_request_posts_a_new_one`,
+`test_package_change_between_packaging_and_posting_is_recovered`,
+`test_approved_mismatched_package_request_does_not_queue_the_job` và
+`test_restart_in_every_state_posts_no_duplicate_requests`. Thêm test của T021 cho loại
+`script` ở `test_approvals.py::ScriptApprovalTest`.
+
+Test bổ sung cho vòng review (cùng file, bản giả):
+`StateMachineTest::test_failed_render_start_does_not_block_another_jobs_text_step`,
+`test_failed_text_step_backs_off_between_retries`, `test_failures_stop_at_the_attempt_limit`,
+`test_relabelling_the_card_ready_resumes_a_stopped_job`,
+`test_successful_step_resets_the_attempt_counter`, `test_backoff_survives_a_restart`,
+`test_card_error_hides_paths_urls_and_tokens`, `test_script_digest_change_expires_the_old_request`,
+`test_script_digest_mismatch_resets_before_approving_the_manifest`,
+`test_closed_card_rejects_the_job_without_more_steps`,
+`test_closed_card_before_package_review_creates_no_publish_job`,
+`GitHubCardAdapterTest::test_get_card_marks_a_closed_issue`,
+`test_queued_job_does_not_keep_a_stale_error_on_the_card`,
+`test_rejected_job_shows_its_reason_instead_of_a_stale_error`,
+`test_a_valid_package_request_clears_a_stale_error`,
+`test_render_done_with_a_changed_script_resets_to_text_done`,
+`test_card_problem_is_retried_after_a_failed_card_update`,
+`test_close_waits_for_the_running_step_then_closes_the_store`,
+`test_close_leaves_the_store_open_when_the_step_is_still_running`,
+`test_stop_flag_prevents_later_jobs_from_running`,
+`test_stop_set_during_a_failed_step_leaves_later_jobs_untouched`,
+`test_restart_does_not_duplicate_card_comments`, và
+`StoreTest::test_opening_an_old_database_adds_the_retry_fields`;
+`ApprovalsIntegrationTest::test_recreated_approvals_db_posts_one_new_script_request`,
+`test_expired_script_request_posts_a_new_one`, `test_unchanged_package_is_not_rehashed_every_tick`,
+`test_approved_package_with_a_changed_hash_is_not_queued`,
+`test_concurrent_service_and_dispatcher_ticks_keep_the_decision`;
+`ApprovalFlowTest::test_expire_racing_with_approve_creates_no_publish_job`;
+`ExpireTest::test_decide_after_expire_keeps_the_expired_state`,
+`test_decide_unknown_short_id_returns_none`;
+`ScriptApprovalTest::test_startup_deletes_old_unposted_requests_only`;
+`ApprovalStoreMigrationTest::test_two_processes_open_an_old_schema_database`;
+`SettingsTest::test_max_step_attempts_defaults_and_rejects_invalid_values`,
+`test_missing_repo_error_names_the_dispatcher_setting`.
+Vòng render/kịch bản sau dựng:
+`RenderStepTest::test_start_writes_a_new_request_when_the_script_digest_changes`,
+`test_reset_discards_the_request_and_old_result`;
+`StateMachineTest::test_script_reset_discards_the_old_render_result`,
+`test_new_script_digest_starts_a_new_render_request`,
+`test_render_failures_stop_after_the_attempt_limit`,
+`test_failed_render_start_backs_off_between_attempts`,
+`test_rendered_job_with_a_changed_script_is_not_packaged`,
+`test_packaged_job_with_a_changed_script_is_not_posted`,
+`test_package_approval_with_a_changed_script_is_not_queued`,
+`test_package_step_takes_the_fingerprint_before_running`,
+`test_post_package_takes_the_fingerprint_before_reading_the_hash`,
+`test_script_approval_checks_the_package_digest_without_a_callback`,
+`test_render_done_checks_the_package_digest_without_a_callback`,
+`test_package_step_checks_the_package_digest_without_a_callback`,
+`test_pending_render_clears_a_stale_failure_error`,
+`test_pending_render_clears_a_legacy_counter`;
+`ApprovalsIntegrationTest::test_old_package_button_cannot_queue_after_the_card_closes`.
+
+### Giới hạn còn lại
+
+- Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình** Ops; thiếu
+  key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
+- Vai trò `motion` gọi model **trong lượt kiểm tra trạng thái** của Dispatcher (tối đa 3
+  request/video): trong lúc đó vòng lặp chờ, giống bước chữ.
+- Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu `message_id`,
+  lần chạy sau có thể gửi thêm một tin duyệt; bản ghi mồ côi được xóa sau 5 phút nên nút
+  trên tin cũ trả lời "không còn hiệu lực". Đây là cửa sổ gửi trùng duy nhất còn lại.
+- Bình luận trạng thái có thể lặp nếu Ops chết đúng giữa lúc cập nhật thẻ và lúc ghi
+  `card_status`/`card_comment`; lặp lại vô hại.
+- Phát hiện thẻ đóng dựa trên `ContentCard.closed`: `GitHubCardSource.get_card` giữ lại
+  payload của lần đọc Issue để lấy `state` (planner hiện chưa đưa `state` vào
+  `GitHubIssue`), test dùng cả payload giả lẫn `ContentCard.closed`.
+- Fingerprint gói dựa trên `size` + `mtime_ns`; file bị sửa nội dung nhưng giữ nguyên cả
+  hai (hiếm, ví dụ khôi phục `mtime`) có thể khiến hash cũ được dùng lại. Ghi manifest qua
+  `package.write_manifest` luôn đổi `mtime` của manifest.
+- Gói đổi khi đang chờ duyệt: Dispatcher hủy yêu cầu cũ, ghi hash mới và gửi yêu cầu
+  duyệt mới trong nhịp kế tiếp; nút cũ trả lời "hết hiệu lực" và không tạo job đăng.
+- Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
+- Chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ tóm tắt manifest như T021).
 
 ## Analyst và vòng tự học (`analyst/`)
 
@@ -865,6 +1389,20 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
 - Mỗi slot có `frame`, `trend` (tiêu đề/nguồn), `budget_usd`, `dependencies`. Slot thiếu
   ứng viên vẫn được giữ và ghi cảnh báo để Giám đốc thấy tuần còn thiếu gì.
 
+### Nguồn Channel Bible
+
+- Planner đọc trực tiếp `templates/channel-bible.vn.md` của repo `hey-iam-ryan/marketing-code`
+  — cùng file Hermes đọc, không còn bản sao trong `marketing-hq`. Đường dẫn mặc định tính
+  theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
+  tự thử thêm gốc repo khi chạy từ `services/ops`.
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.0`), mã khung ở mục 6
+  (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
+  có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
+  `scripts/test_bible_single_source.py` ràng buộc với file.
+- Thiếu hoặc hỏng file: Planner fail closed, dùng `DEFAULT_BIBLE` và ghi đúng **một** cảnh
+  báo chỉ nêu tên file; kế hoạch vẫn chạy. Khung mới trong Bible mà Planner chưa có từ khóa
+  cũng được coi là file không đọc được.
+
 ### Label và trạng thái thẻ
 
 Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:*`, **đúng một**
@@ -886,7 +1424,7 @@ Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:
 | `PLANNER_TIMEZONE` | `REPORT_TIMEZONE` rồi `Asia/Saigon` | Múi giờ tính tuần ISO |
 | `PLANNER_SLOT_BUDGET_USD` | `0` | Ngân sách ước tính mỗi slot (USD) |
 | `PLANNER_REPO` | trống | Repo nội dung `owner/repo`; bắt buộc khi `--apply` |
-| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; chỉ dùng khi `--apply` |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; dùng khi `--apply` và cho Dispatcher T033 đọc/ghi thẻ |
 | `PLANNER_RSS_FEEDS` | `STORY_RSS_FEEDS` rồi danh sách mẫu của `content` | Feed RSS cho `--fetch` |
 | `PLANNER_ALLOWED_DOMAINS` | `wikipedia.org`, `wikimedia.org`, `bbc.co.uk`, `bbc.com`, `theguardian.com`, `npr.org` | Tên miền được phép trong nguồn/nội dung trend; thêm feed riêng vào đây |
 | `PLANNER_CANDIDATES` | trống | Tệp JSON ứng viên cho dry-run offline |
@@ -945,8 +1483,8 @@ không in token.
 ### Giới hạn
 
 - Chưa nối vào `runner.py`/Dockerfile; chạy tay như `content/`, không tự chạy định kỳ.
-- Chưa đọc trực tiếp Channel Bible trong `marketing-hq`: `BibleProfile` mặc định là bản
-  rút gọn từ `templates/channel-bible.vn.md`; đổi Bible phải sửa code có kiểm soát.
+- Bible đọc từ một file `templates/channel-bible.vn.md`; từ khóa ghép trend vẫn ở code và
+  bị test CI ràng buộc với mục 6 của file.
 - Chưa có kho trạng thái/khử trùng tự động giữa các tuần; truyền `--recent` từ kế hoạch cũ.
   Idempotency của `--apply` chỉ dựa trên marker trong Issue **đang mở**; Issue đã đóng sẽ
   không được tính.
@@ -985,7 +1523,7 @@ queue = OpsQueue("ops.db")
 queue.approve("content-1", "telegram-main", approved_hash, run_at=time.time())
 
 channel = TelegramChannel(
-    bot_token=ops_env["TELEGRAM_BOT_TOKEN"],
+    bot_token=ops_env["TELEGRAM_CHANNEL_BOT_TOKEN"],
     chat_id="@kenh_thu_nghiem",
     load_text=lambda content_id: store.read(content_id)["text"],
 )
@@ -1020,6 +1558,98 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
   ký tự bị chặn, không tự cắt.
 - X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
   thật vượt giới hạn.
+
+## Đăng gói đã duyệt lên Telegram Channel (`runner.py`, T038)
+
+Nền tảng đầu tiên nối vào vòng lặp Ops: một gói đã duyệt trong `OpsQueue` đi trọn tới
+`sent` mà không có đường nào khác gọi publisher. `build_telegram_channel()` dựng **một**
+binding `(OpsQueue, TelegramChannel, current_hash_of)` và `main()` truyền binding đó vào
+`run_loop`; không đủ cấu hình thì không có binding và Ops vẫn chạy heartbeat, báo cáo,
+duyệt và Dispatcher.
+
+- **Dùng chung hàng đợi với phần duyệt**: binding lấy đúng đối tượng `OpsQueue` mà
+  `build_approvals()` mở cho tài khoản đích, không mở kết nối thứ hai trên cùng DB. Nhờ
+  vậy job do nút ✅ xếp hàng cũng chính là job `publish_due` nhìn thấy.
+- **`load_text`**: đọc thẳng `<PACKAGES_ROOT>/<content_id>/captions/telegram.txt` do
+  `content.run_package` ghi (Ops không import `content.captions`). Sai `content_id`,
+  thiếu file, symlink/thoát kho gói, không phải UTF-8 hoặc rỗng đều ném
+  `PermanentError`: job `failed`, không gọi Telegram, không bao giờ đăng tin rỗng.
+- **`current_hash_of`**: `package.current_hash_of(content_id, PACKAGES_ROOT)`, tức
+  `package_hash` tính lại từ file thật; gói đổi sau khi duyệt thì job `failed` và không
+  gọi mạng (kiểm tra hash lần hai của `publish_due`).
+- **Khởi động lại (at-most-once, fail closed)**: job còn `sending` được
+  `recover_inflight` hỏi `find_by_key` trước. Telegram Bot API không tra cứu được theo
+  khóa, nên **production không truyền `lookup`**: binding gắn lookup mặc định ném
+  `PermanentError`, `recover_inflight` đánh job `failed` và **không** tự đăng lại. Người
+  vận hành kiểm tra kênh và đăng tay nếu cần. Truyền `lookup(key) -> message_id | None`
+  thật (chỉ mục do nơi gọi duy trì) thì job tự về `sent` khi bài đã có; test
+  `test_restart_while_sending_without_lookup_fails_closed` và
+  `test_restart_while_sending_with_lookup_does_not_post_twice` chứng minh cả hai đường.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops trong `secrets/ops.env`; bắt buộc để đăng |
+| `TELEGRAM_CHANNEL_CHAT_ID` | — | Kênh đích (`@kenh_thu_nghiem` hoặc ID số `-100…`); không bí mật, bắt buộc để đăng |
+| `TELEGRAM_CHANNEL_TARGET` | `telegram-main` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng lên kênh này |
+| `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
+| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi Telegram; DB này chỉ được chứa tài khoản Telegram |
+| `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/captions/telegram.txt` |
+
+Thiếu `TELEGRAM_CHANNEL_BOT_TOKEN` hoặc `TELEGRAM_CHANNEL_CHAT_ID`, thiếu phần duyệt,
+hoặc `TELEGRAM_CHANNEL_TARGET` không có trong `APPROVAL_TARGET_QUEUES`: Ops ghi **một
+dòng log** chỉ nêu **tên biến** thiếu/không khớp (không có token, không có giá trị) và
+chạy tiếp. Log lúc khởi động ghi rõ đã gắn Telegram Channel hay chưa.
+
+### Chạy thử trên kênh thử
+
+1. Tạo một **kênh Telegram riêng để thử** (không dùng kênh thật), thêm bot của Ops làm
+   admin có quyền đăng bài.
+2. Trong `shared/settings.env`: đặt `TELEGRAM_CHANNEL_CHAT_ID=@kenh_thu_nghiem` (hoặc ID
+   số của kênh), `TELEGRAM_CHANNEL_TARGET=telegram-main`, `APPROVAL_ENABLED=1`,
+   `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`, `PACKAGES_ROOT=/packages`.
+   Trong `shared/secrets/ops.env` (quyền 600): đặt `TELEGRAM_CHANNEL_BOT_TOKEN`. Chỉ
+   ghi **tên** key vào Issue/chat/log, không dán giá trị.
+3. Có một gói thật trong `PACKAGES_ROOT` với `captions/telegram.txt` (ví dụ
+   `python3 -m content.run_package --package <content_id> --root <PACKAGES_ROOT>`) và
+   duyệt gói bằng nút ✅ như bình thường — không gọi publisher từ tay.
+4. Khởi động lại Ops và xem log: dòng "Ops bắt đầu; đã gắn Telegram Channel qua tài
+   khoản telegram-main" (không có token). Kiểm tra kênh thử có **đúng một** tin, rồi
+   `OpsQueue.get(<content_id>, telegram-main)` cho `state=sent` và `remote_id` là
+   `message_id`.
+5. Xóa tin trên kênh thử sau khi xác minh. Rollback: xóa `TELEGRAM_CHANNEL_CHAT_ID` rồi
+   khởi động lại — Ops không gắn binding, job đã duyệt nằm nguyên trong hàng đợi.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+`test_runner_telegram.py` (19 test, transport giả, SQLite/temp dir) phủ: đủ cấu hình →
+đúng một binding dùng lại `OpsQueue` của phần duyệt; thiếu token/chat id → không binding
++ đúng một dòng log + `main` vẫn gọi vòng lặp; job đã duyệt đăng đúng một lần; hash gói
+lệch → `failed` và transport không được gọi; caption thật do `package.py` dựng, hash tính
+từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `PermanentError`; khởi
+động lại khi `sending` không có lookup → `failed`, không đăng lại; có `lookup` thật →
+`sent`, không đăng lại; token không xuất hiện trong log.
+
+### Giới hạn còn lại
+
+- **Chỉ chữ**: chưa gửi media/album, chưa hỗ trợ topic; caption dài quá 4096 đơn vị
+  UTF-16 bị `TelegramChannel` chặn (job `failed`), không tự cắt.
+- **Một hàng đợi một nền tảng**: `publish_due` không lọc theo tài khoản, nên DB gắn
+  Telegram chỉ được chứa tài khoản Telegram. YouTube (T014), X Web Intent (T016) và
+  Facebook Page (T015) **chưa** gắn vào vòng lặp; tiếp tục chạy tay theo mục của chúng.
+- **Không tra cứu được, nên fail closed**: Telegram Bot API không có khóa tra cứu. Job
+  còn `sending` sau khi tiến trình chết giữa lúc gửi bị đánh `failed` (không tự đăng lại);
+  người vận hành kiểm tra kênh và đăng tay nếu cần. Vì cùng lý do, một job đã lỗi tạm
+  thời cũng **không tự thử lại** khi chưa có `lookup` thật — `publish_due` hỏi khóa trước
+  khi thử lại và dừng hẳn thay vì có thể đăng trùng. Muốn tự động: truyền `lookup`.
+- **Chưa đăng thử lên kênh thật trong repo này**; cần kênh thử + bot token + một lượt
+  duyệt của Giám đốc. Gói không có `captions/telegram.txt` (ví dụ gói chỉ có text và
+  chưa chạy `content.run_package`) sẽ `failed` thay vì đăng nội dung khác.
 
 ## Facebook Page (`facebook_page.py`)
 
@@ -1114,7 +1744,7 @@ queue.publish_due(time.time(), page, store.current_hash)
    `docs/credentials.md`); không commit, không dán vào Issue/chat/log.
 3. Chạy một job thật bằng đoạn mã ở mục "Dùng thử" trong tiến trình của bạn, với
    `load_text`/`current_hash_of` trỏ vào kho nội dung thật. **Không** chạy qua
-   `runner.py`: vòng lặp hiện chưa cấu hình nền tảng (xem giới hạn của service Ops).
+   `runner.py`: vòng lặp mới gắn Telegram Channel (T038), chưa gắn Facebook Page.
    Mỗi lần chạy chỉ đăng khi hash khớp hash đã duyệt.
 4. Kiểm tra bài trên Page thử nghiệm, rồi xóa bài thử sau khi xác minh. Lần chạy thử này
    vẫn cần một lượt duyệt của Giám đốc; AI không tự đăng.
@@ -1305,6 +1935,126 @@ python3 scripts/ops-publish-trial.py --platform facebook \
   giả, không gọi mạng. Lần chạy với token thật vẫn là việc của Giám đốc (tiêu chí
   T014/T015 còn mở).
 
+## Trạng thái đường đăng (`ops_status.py`)
+
+Lệnh chỉ đọc cho dry-run T019 (và sau này Hermes `/status`): xem Dispatcher, yêu cầu duyệt
+và các hàng đợi đăng mà không phải viết SQL. Chạy trong `services/ops` hoặc trong container
+Ops:
+
+```sh
+python3 -m ops_status
+python3 -m ops_status --json
+```
+
+Nội dung in ra:
+
+- **Dispatcher**: số job theo từng trạng thái; mỗi job đang chạy hoặc có `last_error` một
+  dòng gồm `content_id`, số thẻ, trạng thái, tuổi trong trạng thái (`updated_at`) và
+  `last_error` đã làm sạch bằng `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn
+  tuyệt đối, chuỗi giống token). Job `queued`/`rejected` chỉ hiện khi còn lỗi.
+- **Duyệt**: yêu cầu `pending` (loại, `content_id`, mã ngắn, tuổi) và số yêu cầu `expired`
+  cùng số đã quyết định trong ngày địa phương. `expire` không ghi mốc thời gian nên số
+  `expired` là tổng hiện tại, không phải "hôm nay".
+- **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
+  thử, lần thử kế tiếp và `last_error` đã làm sạch.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher cần xem |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt |
+| `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Map `tên=đường_dẫn_DB` của hàng đợi đăng, cách nhau bằng dấu phẩy |
+| `APPROVAL_TARGET_QUEUES` | — | Map `tài_khoản=đường_dẫn_DB`; DB nào chưa có trong `OPS_REPORT_QUEUES` được thêm theo tên tài khoản, cùng đường dẫn chỉ hiện một lần |
+| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "đã dừng sau N lần thử" của Dispatcher; phải là số nguyên >= 1 |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tính "hôm nay" và in mốc thời gian |
+
+Chỉ **tên** biến và đường dẫn DB được đọc; giá trị bí mật không được in. Lệnh không gọi
+mạng, không đọc file key.
+
+### Chỉ đọc
+
+- Mọi SQLite mở bằng `file:<path>?mode=ro` với `uri=True` (đường dẫn được quote); không
+  dựng `OpsQueue`/`DispatcherStore`/`ApprovalStore` (constructor của chúng migrate và bật
+  WAL), không ghi bảng, không tạo DB khi thiếu. DB chưa có hiện `chưa có`; bảng chưa có
+  coi như rỗng.
+- DB WAL có thể sinh tệp phụ `-shm` khi đọc; nội dung và mtime của tệp `.db` không đổi.
+- DB sai schema (thiếu cột cần đọc), map/biến sai hoặc tham số dòng lệnh sai là lỗi cấu
+  hình: in một dòng và trả mã 2.
+
+### Mã thoát
+
+| Mã | Ý nghĩa |
+|---|---|
+| `0` | Không có job lỗi hoặc đã dừng |
+| `1` | Có job Dispatcher mang `last_error`/đã dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS`, hoặc có job hàng đợi `failed` |
+| `2` | Cấu hình sai, DB không mở/đọc được, hoặc tham số dòng lệnh sai |
+
+### Định dạng `--json` (version 1)
+
+`--json` in một object JSON-able, `ensure_ascii=False`:
+
+```json
+{
+  "version": 1,
+  "generated_at": 1762810200.0,
+  "timezone": "Asia/Saigon",
+  "failing": true,
+  "dispatcher": {
+    "present": true,
+    "counts": {"new": 1, "text_done": 0, "script_review": 1},
+    "jobs": [
+      {
+        "content_id": "vn-0001",
+        "card_number": 12,
+        "state": "script_review",
+        "age_seconds": 7300.0,
+        "step_attempts": 5,
+        "stopped": true,
+        "last_error": "bước chữ: [url] [path] [token]"
+      }
+    ]
+  },
+  "approvals": {
+    "present": true,
+    "pending": [
+      {"short_id": "AbCdEfGh", "kind": "package", "content_id": "vn-0001",
+       "age_seconds": 60.0}
+    ],
+    "expired": 2,
+    "decided_today": 1
+  },
+  "queues": {
+    "ops": {
+      "present": true,
+      "paused": false,
+      "counts": {"queued": 1, "sending": 0, "sent": 4, "failed": 1, "cancelled": 0},
+      "failed": [
+        {"content_id": "vn-0002", "account": "telegram-main", "attempts": 6,
+         "next_attempt_at": 1762810000.0, "last_error": "[url]"}
+      ]
+    }
+  }
+}
+```
+
+- `counts` của Dispatcher luôn có đủ chín trạng thái; `counts` hàng đợi luôn có đủ năm
+  trạng thái (kể cả 0). `queues` sắp theo tên; `failed` sắp theo `updated_at`.
+- `age_seconds` là số giây kể từ lần chuyển trạng thái gần nhất, tính tại `generated_at`.
+- `last_error` đã làm sạch; `null` khi không có. `next_attempt_at` là epoch giây.
+- DB thiếu: `present: false` và các danh sách rỗng, **không** phải lỗi. `failing` là cờ
+  quyết định mã thoát 1.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+`test_ops_status.py` dựng DB tạm bằng chính `OpsQueue`/`DispatcherStore`/`ApprovalStore`
+rồi kiểm tra văn bản, `--json`, mã thoát, DB thiếu, sanitize lỗi và bảo đảm chỉ đọc (byte +
+mtime không đổi, ghi qua kết nối bị `sqlite3.OperationalError`).
+
 ## Vận hành service Ops
 
 Compose chạy `runner.py` bằng user không phải root, không mở port và không mount
@@ -1322,12 +2072,15 @@ có nhóm này thì bỏ qua bước chgrp. Nếu `PACKAGES_ROOT` trỏ vào th�
 không ghi được bởi user Ops, service ghi một dòng cảnh báo.
 
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
-cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
-heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp
-nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào vòng lặp nhưng chỉ
-gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có bot token; chưa xác minh với
-topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy chỉ chứng minh tiến trình
-đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo.
+cầu key YouTube/Meta. Khi đủ cấu hình T038 (`TELEGRAM_CHANNEL_BOT_TOKEN`,
+`TELEGRAM_CHANNEL_CHAT_ID` và `APPROVAL_TARGET_QUEUES`), vòng lặp đăng các job đã duyệt
+lên Telegram Channel; thiếu cấu hình thì chỉ ghi heartbeat và không đăng. Chưa có nguồn
+hạn token phù hợp nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào
+vòng lặp nhưng chỉ gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có
+bot token; chưa xác minh với topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy
+chỉ chứng minh tiến trình đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc
+gửi báo cáo. Quy trình kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng chứng để tick
+T022): xem mục "Chạy thật trên server" ở phần Báo cáo phía trên.
 
 ### Chạy thử và xác minh sau deploy
 

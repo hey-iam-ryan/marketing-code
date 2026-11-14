@@ -1,0 +1,87 @@
+# Kịch bản thử T027 (Issue #82), khung chuyen-la.
+# Kiểm tra: python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-2.yaml
+version: 1
+video:
+  id: vn-9102
+  title: "Ở Anh, xử lý cá hồi trong tình huống đáng ngờ là phạm luật"
+  channel: vn
+  format: short
+  frame: chuyen-la
+  hook: "Ở Anh, cầm cá hồi mà không rõ nguồn gốc có thể là phạm luật."
+  unique_value: "Đối chiếu điều luật thật với cách nó thường bị trích dẫn như một câu đùa, chỉ ra mục đích chống buôn bán cá bất hợp pháp"
+  ai_disclosure:
+    synthetic_voice: true
+    synthetic_images: false
+    label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+  facts:
+    - text: "Mục 32 của Salmon Act 1986 quy định tội xử lý cá hồi trong tình huống đáng ngờ."
+      sources:
+        - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+        - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+    - text: "Luật cấm nhận, giữ hoặc chuyển cá hồi khi biết hoặc đáng lẽ phải nghi ngờ cá có nguồn gốc bất hợp pháp."
+      sources:
+        - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+        - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+    - text: "Điều luật giống tội tiêu thụ hàng gian, nhưng dành cho cá hồi."
+      sources:
+        - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+        - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+    - text: "Mục đích của luật là chặn đường dây bán cá trộm, không phải kiểm tra dáng đi của người cầm cá."
+      sources:
+        - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+        - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+    - text: "Điều luật vẫn còn hiệu lực."
+      sources:
+        - "https://en.wikipedia.org/wiki/Salmon_Act_1986"
+        - "https://www.atterburypayne.co.uk/blogs/what-is-the-salmon-law/"
+
+scenes:
+  - id: s1
+    duration_s: 6
+    narration: "Chuyện này nghe như bịa, nhưng là thật. Mình kể các bạn nghe."
+    visual:
+      type: text_card
+      description: "Thẻ mở đầu nền xanh đen, chữ hổ phách chạy vào từ trái"
+      on_screen_text: "Cá hồi cũng có luật riêng?"
+      text_render: template
+
+  - id: s2
+    duration_s: 10
+    narration: "Salmon Act 1986 có một điều luật tên là xử lý cá hồi đáng ngờ. Đó là mục 32."
+    visual:
+      type: timeline_code
+      description: "Timeline dựng bằng code, đánh dấu mốc đạo luật năm 1986"
+
+  - id: s3
+    duration_s: 10
+    narration: "Luật cấm nhận, giữ hoặc chuyển cá hồi có nguồn gốc bất hợp pháp. Chỉ cần bạn tin hoặc đáng lẽ phải nghi ngờ là đủ."
+    visual:
+      type: text_card
+      description: "Thẻ chữ với ba từ khóa nhận, giữ, chuyển, dựng bằng template"
+      on_screen_text: "Biết là cá trộm mà vẫn nhận?"
+      text_render: template
+
+  - id: s4
+    duration_s: 10
+    narration: "Và đây mới là đoạn hay. Nó giống tội tiêu thụ hàng gian, nhưng dành cho cá."
+    visual:
+      type: text_card
+      description: "Thẻ chữ so sánh với tội tiêu thụ hàng gian, dựng bằng template"
+      on_screen_text: "Hàng gian, nhưng là cá hồi"
+      text_render: template
+
+  - id: s5
+    duration_s: 9
+    narration: "Điều luật nhắm vào đường dây bán cá trộm. Không phải dáng đi của người cầm cá."
+    visual:
+      type: map_code
+      description: "Bản đồ tối giản dựng bằng code, đánh dấu các tuyến sông cá hồi ở Anh"
+
+  - id: s6
+    duration_s: 6
+    narration: "Nhiều bài báo vẫn trích nó như một luật kỳ quái, thiếu ngữ cảnh. Biết thêm một chuyện rồi nhé."
+    visual:
+      type: text_card
+      description: "Thẻ kết với câu chốt, nền sáng"
+      on_screen_text: "Biết thêm một chuyện rồi nhé"
+      text_render: template

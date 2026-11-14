@@ -29,7 +29,10 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 |---|---|---|---|
 | `shared/secrets/hermes.env` | `infra/secrets/hermes.env.example` | 1 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `TELEGRAM_ALLOWED_USERS`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` (deploy kiểm tra) |
 | `shared/secrets/dashboard.env` | `infra/secrets/dashboard.env.example` | 1 (tùy chọn, chỉ khi bật dashboard) | `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` (hoặc `..._PASSWORD_HASH`), `HERMES_DASHBOARD_BASIC_AUTH_SECRET` (deploy kiểm tra khi bật) |
-| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` khi chạy `content` (T030); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020, chỉ quyền Issues: write trên repo nội dung) |
+| `shared/secrets/ops.env` | `infra/secrets/ops.env.example` | 3 | `TELEGRAM_OWNER_ID`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `FB_PAGE_ID`, `FB_PAGE_TOKEN`, `META_APP_ID`, `META_APP_SECRET`, `OPS_DB_ENCRYPTION_KEY` (cần khi dùng tới; deploy chỉ kiểm tra file tồn tại và ép quyền 600, không đòi key); thêm `OPENROUTER_API_KEY` cùng tên model `MODEL_CHEAP`/`MODEL_WRITER_VN`/`MODEL_REVIEWER`/`MODEL_MOTION` khi chạy `content` (T030/T032/T010); `YOUTUBE_ANALYST_ACCESS_TOKEN` hoặc `YOUTUBE_REFRESH_TOKEN` khi chạy Analyst (T023, chỉ đọc); `PLANNER_GITHUB_TOKEN` khi chạy Planner `--apply` (T020) và Dispatcher đọc/ghi thẻ nội dung (T033) — chỉ quyền Issues: write trên repo nội dung |
+
+Các key của `ops.env` và các key cấu hình Ops trong `settings.env` có thể do CI nạp/merge khi deploy
+(xem mục «CI nạp `ops.env` và `settings.env` khi deploy» bên dưới); phần còn lại vẫn tạo tay như bảng trên.
 
 ## Deploy qua SSH bằng mật khẩu
 
@@ -62,11 +65,91 @@ của SSH (quyền 600, không in giá trị).
 
 - Chưa nhập secret nào: giữ nguyên `hermes.env` đang có trên máy.
 - Nhập thiếu một phần: deploy dừng, báo tên secret còn thiếu, không ghi đè file cũ.
-- Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Ghi key Hermes" của `deploy.yml`,
+- Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Deploy qua SSH" của `deploy.yml`,
   nếu không deploy sẽ dừng vì thiếu biến.
 - `dashboard.env` **không** được tạo từ GitHub Secrets: đây là credentials dashboard dùng chung,
   chỉ nhập một lần trên server bằng `./scripts/init-secrets.sh dashboard` (quyền 600, ngoài repo).
   Deploy chỉ kiểm tra file này khi `HERMES_DASHBOARD=1`.
+
+## CI nạp `ops.env` và `settings.env` khi deploy (merge, không ghi đè)
+
+`deploy-ssh.sh` gọi thêm hai script trên runner, ngay sau bước `hermes.env` và **trước** rsync/`deploy.sh`:
+
+| Script | File trên server | Nguồn giá trị | Cách ghi |
+|---|---|---|---|
+| `scripts/write-ops-env.sh` | `shared/secrets/ops.env` | GitHub Secrets/Variables cùng tên với key trong `infra/secrets/ops.env.example` | Chỉ đẩy các key **đã đặt**; server merge vào file đang có |
+| `scripts/write-settings-env.sh` | `shared/settings.env` | GitHub Variables của các key trong `infra/settings.env.managed` | Chỉ đẩy các key **đã đặt**; server merge + backup trước khi sửa |
+
+**Thiết kế:** file thật nằm trên server, runner không có. Runner dựng một *patch* chỉ gồm các dòng
+`KEY=VALUE` do CI quản lý (thư mục tạm trên runner, quyền 600), đẩy patch qua **stdin** của SSH; server
+chạy `scripts/merge-env-patch.sh` (cài vào `shared/merge-env-patch.sh` trong cùng lần deploy) để merge
+**tại chỗ**. Nhờ vậy:
+
+- giá trị không bao giờ nằm trên dòng lệnh (argv) hay trong log; log chỉ in **tên key** và số đếm;
+- CI **không bao giờ ghi đè cả file**: chú thích, key người vận hành tự thêm và mọi key không nằm trong
+  patch được giữ nguyên; **key không đặt không bao giờ bị xóa**;
+- key CI quản lý được thay tại chỗ (hoặc thêm ở cuối); key trùng trong file gộp còn một dòng;
+- ghi qua file tạm cùng thư mục rồi `mv` nguyên tử, quyền 600; `shared/secrets` quyền 700;
+- không có key nào được đặt: không tạo patch, file trên server **không bị đụng tới**;
+- giá trị nhiều dòng bị từ chối (env file chỉ nhận một dòng).
+
+### `ops.env` — GitHub Secret/Variable cần tạo
+
+Bí mật (Settings → Secrets and variables → Actions → **Secrets**), cùng tên key trong `ops.env`:
+
+| Key trong `ops.env` | Tên GitHub Secret |
+|---|---|
+| `TELEGRAM_OWNER_ID` | `TELEGRAM_OWNER_ID` — **dùng chung** với `hermes.env`; `deploy.sh` từ chối nếu hai file lệch nhau. Phải là **chữ số** |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | `TELEGRAM_CHANNEL_BOT_TOKEN` |
+| `OPENROUTER_API_KEY` | `OPENROUTER_API_KEY` — cùng secret với `hermes.env` |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | cùng tên |
+| `YOUTUBE_ANALYST_ACCESS_TOKEN` | cùng tên |
+| `META_APP_ID`, `META_APP_SECRET` | cùng tên |
+| `FB_PAGE_ID`, `FB_PAGE_TOKEN` | cùng tên |
+| `OPS_DB_ENCRYPTION_KEY` | cùng tên |
+| `PLANNER_GITHUB_TOKEN` | cùng tên |
+
+Không phải bí mật, nhập là **Variable** cùng tên: `MODEL_CHEAP`, `MODEL_WRITER_VN`, `MODEL_REVIEWER`,
+`MODEL_MOTION` (tên model OpenRouter, xem T030/T032/T010).
+
+- Chưa nhập secret/variable nào: giữ nguyên `ops.env` đang có trên server.
+- Nhập một phần: chỉ các key đó được thay; key còn lại (kể cả key bạn tự thêm) giữ nguyên.
+- `ops.env` mới do CI tạo vẫn qua được guard của `deploy.sh` (`check_secret_file ops`: file tồn tại,
+  quyền 600; `TELEGRAM_OWNER_ID` nếu có phải là số và trùng `hermes.env`).
+- Dòng log `Đăng Telegram tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN, TELEGRAM_CHANNEL_CHAT_ID` của Ops
+  biến mất khi đặt **Secret** `TELEGRAM_CHANNEL_BOT_TOKEN` (→ `ops.env`) và **Variable**
+  `TELEGRAM_CHANNEL_CHAT_ID` (→ `settings.env`); thiếu một trong hai thì Ops vẫn chạy nhưng không đăng.
+  Phần duyệt/báo cáo cần thêm `TELEGRAM_OWNER_ID` (Secret) cùng chat/thread id tương ứng (Variable).
+
+### `settings.env` — allowlist `infra/settings.env.managed`
+
+CI chỉ được cập nhật các key nằm trong `infra/settings.env.managed` (danh sách tường minh trong repo);
+mỗi key lấy giá trị từ GitHub **Variable** cùng tên. `HERMES_*`, `SECRETS_MODE` và mọi key không có
+trong allowlist do người vận hành quản lý, CI **không bao giờ** sửa. Key không đặt hoặc để trống: giữ
+nguyên dòng đang có trên server.
+
+| Nhóm | GitHub Variable (cùng tên key trong `settings.env`) |
+|---|---|
+| Kênh Telegram | `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET` |
+| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES` |
+| Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
+| Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
+| Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
+| Analyst | `ANALYST_ENABLED`, `ANALYST_DB`, `ANALYST_QUEUES`, `ANALYST_PROPOSALS_DIR`, `ANALYST_MONETARY_REVENUE` |
+| Planner | `PLANNER_SLOTS`, `PLANNER_TIMEZONE`, `PLANNER_SLOT_BUDGET_USD`, `PLANNER_REPO`, `PLANNER_RSS_FEEDS`, `PLANNER_ALLOWED_DOMAINS` |
+
+- Trước mỗi lần sửa, server tạo backup `shared/settings.env.bak-<YYYYMMDD-HHMMSS>`. Giá trị CI quản lý
+  không đổi thì **không ghi file, không tạo backup**.
+- Nếu server **chưa có** `settings.env`, CI tạo file chỉ với các key đã đặt; `deploy.sh` vẫn từ chối
+  chạy cho tới khi bạn thêm các key của Hermes (`HERMES_INFERENCE_MODEL`, ...) vào file đó.
+- `settings.env` không được chứa bí mật: `write-settings-env.sh` và `merge-env-patch.sh --no-secrets`
+  từ chối tên key dạng `TOKEN`, `_KEY`, `SECRET`, `PASSWORD`; `deploy.sh` kiểm tra lại lần nữa.
+- **Rollback:** trên server chạy `cp -p shared/settings.env.bak-<mốc> shared/settings.env` rồi deploy lại
+  (hoặc sửa/xóa Variable tương ứng rồi deploy). Chỉ key nằm trong allowlist mới bị CI ghi đè: key bạn
+  sửa tay mà **không** có Variable sẽ giữ nguyên; key có Variable sẽ bị CI đặt lại ở lần deploy kế tiếp.
+- Thêm key: thêm vào `infra/settings.env.example` + `infra/settings.env.managed` + `vars.<KEY>` trong
+  `deploy.yml`, rồi cập nhật bảng trên (qua Pull Request). `scripts/test-write-settings-env.sh` kiểm tra
+  ba nơi này khớp nhau.
 
 ## Chế độ `bitwarden`: cấu trúc Bitwarden Secrets Manager (vừa đúng gói Free)
 
@@ -98,7 +181,8 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `YOUTUBE_REFRESH_TOKEN` | `mkt-ops` | Analyst tự đổi access token mỗi lượt chạy (T023, tùy chọn) | Cùng scope như `YOUTUBE_ANALYST_ACCESS_TOKEN` (thêm `yt-analytics-monetary.readonly` nếu bật doanh thu) | Refresh token dài hạn; thu hồi khi nghi lộ | Google Cloud Console → Credentials / trang quyền tài khoản Google |
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
-| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel và gửi báo cáo định kỳ (T022) | Bot riêng, chỉ là admin channel + group báo cáo | Khi nghi lộ | BotFather |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel, gửi báo cáo định kỳ (T022) và nhận nút duyệt (T021) | Bot riêng, chỉ là admin channel + group báo cáo/duyệt | Khi nghi lộ | BotFather |
+| `TELEGRAM_OWNER_ID` | `mkt-ops` | **ID số** (không phải key/token) của Giám đốc — người duy nhất bấm ✅ duyệt (T021); Ops đọc từ env nên đặt cùng `ops.env` quyền 600 | Một ID số, không dùng `TELEGRAM_ALLOWED_USERS` của Hermes | Khi đổi Giám đốc | Cập nhật `ops.env` rồi deploy |
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
 T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không phải bí mật) từ
@@ -119,10 +203,22 @@ T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không 
 khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo cáo dùng chung
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
+`APPROVAL_TELEGRAM_CHAT_ID` và `APPROVAL_TELEGRAM_THREAD_ID` (chat/topic `#duyệt`) cũng là
+**cấu hình không bí mật** trong `settings.env`. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
+đích → DB hàng đợi của nền tảng, dạng `tên=đường_dẫn`) cũng nằm trong `settings.env`.
+`TELEGRAM_CHANNEL_CHAT_ID` (kênh đích để đăng gói đã duyệt) và `TELEGRAM_CHANNEL_TARGET`
+(tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-main`) cũng là cấu
+hình không bí mật trong `settings.env`; bot token vẫn là `TELEGRAM_CHANNEL_BOT_TOKEN` trong
+`ops.env`. Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
+(không phải key/token) của Giám đốc — người duy nhất được bấm ✅ — nằm trong `ops.env` quyền 600
+vì Ops đọc từ env; không thêm vào `settings.env`, không dùng chung `TELEGRAM_ALLOWED_USERS` của
+Hermes.
+
 **Refresh token OAuth** (YouTube, Meta) của Publisher **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`. Riêng Analyst (T023) đọc **tên** `YOUTUBE_REFRESH_TOKEN` từ `ops.env` cho token chỉ đọc của nó; token này không dùng để đăng bài.
 
 ## Quy trình
-- **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden), rồi deploy.
+- **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), thêm `secrets.<TÊN>`/`vars.<TÊN>` vào bước "Deploy qua SSH" của `deploy.yml` (với `ops.env`, `scripts/test-write-ops-env.sh` sẽ báo nếu thiếu), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden/GitHub Secrets), rồi deploy.
+- **Thêm key `settings.env` do CI quản lý:** thêm vào `infra/settings.env.example` + `infra/settings.env.managed` + `vars.<TÊN>` trong `deploy.yml` + bảng trong tài liệu này; `scripts/test-write-settings-env.sh` kiểm tra ba nơi khớp nhau.
 - **Xoay key:** tạo key mới ở nhà cung cấp → `init-secrets.sh <service> <TÊN_KEY>` (hoặc sửa trong Bitwarden) → deploy → thu hồi key cũ.
 - **Nghi bị lộ:** thu hồi ngay ở nhà cung cấp → tạo mới → cập nhật như trên → deploy. Chế độ `bitwarden`, nếu lộ **token khởi động**: thu hồi trong Bitwarden → Machine accounts.
 - **Hằng tháng:** xem cột "Hết hạn", xóa key không còn dùng.

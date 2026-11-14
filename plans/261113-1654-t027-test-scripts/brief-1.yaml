@@ -1,0 +1,32 @@
+# Brief thử cho dây chuyền chữ (T027, Issue #82).
+# Sự kiện công khai, không nêu tên người thường; mỗi tình tiết có >= 2 nguồn khác tên miền.
+# Chạy trên server:
+#   cd services/ops
+#   python3 -m content.run_text --card ../../plans/261113-1654-t027-test-scripts/brief-1.yaml \
+#     --bible ../../templates/channel-bible.vn.md --out <thư mục gói ngoài repo>
+content_id: vn-9101
+title: "Vụ cướp ngân hàng với nước chanh trên mặt"
+description: >-
+  Năm 1995, hai người đàn ông tin rằng bôi nước chanh lên mặt sẽ khiến họ vô hình
+  trước camera an ninh. Họ thử bằng ảnh Polaroid, rồi đi cướp hai ngân hàng ở
+  Pittsburgh mà không đeo mặt nạ. Kể lại từ nguồn công khai, không thêm tình tiết
+  ngoài nguồn.
+suggested_frame: cu-lua
+targets: [youtube-main, telegram-channel]
+claims:
+  - text: "Ngày 6 tháng 1 năm 1995, hai người đàn ông cướp hai ngân hàng ở vùng Pittsburgh, bang Pennsylvania, mà không đeo mặt nạ."
+    sources:
+      - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+      - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+  - text: "Cả hai bôi nước chanh lên mặt vì tin rằng nước chanh sẽ khiến họ vô hình trước camera an ninh."
+    sources:
+      - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+      - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+  - text: "Một người trong nhóm thử bằng cách chụp ảnh Polaroid; mặt anh ta không hiện trong ảnh nên anh ta tin cách này hiệu quả."
+    sources:
+      - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+      - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"
+  - text: "Cảnh sát phát ảnh từ camera an ninh trên sóng truyền hình; chưa đầy một giờ sau, người đàn ông bị bắt."
+    sources:
+      - "https://en.wikipedia.org/wiki/1995_Greater_Pittsburgh_bank_robberies"
+      - "https://archive.nytimes.com/opinionator.blogs.nytimes.com/2010/06/20/the-anosognosics-dilemma-1/"

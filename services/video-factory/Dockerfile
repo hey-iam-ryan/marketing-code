@@ -2,6 +2,9 @@
 # Build từ repo root để copy được scripts/scene_script.py:
 #   docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1.0 .
 # Runtime không cần mạng; compose dùng network_mode: none (xem README.md).
+# Python runtime (worker + SDK VieNeu) nằm trong venv riêng /opt/video-factory/venv
+# do root sở hữu, chỉ đọc lúc runtime (rootfs read-only). Model VieNeu KHÔNG nằm
+# trong image: mount read-only vào VIENEU_MODEL_DIR khi chạy.
 FROM node:22.20.0-bookworm-slim
 
 ARG HYPERFRAMES_VERSION=0.9.26
@@ -9,7 +12,8 @@ ARG HYPERFRAMES_VERSION=0.9.26
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         python3 \
-        python3-yaml \
+        python3-venv \
+        libgomp1 \
         ffmpeg \
         fonts-dejavu-core \
         ca-certificates \
@@ -41,10 +45,40 @@ RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}"
 RUN groupadd --gid 10010 content \
     && useradd --system --uid 10001 --groups content --create-home --home-dir /home/vf --shell /usr/sbin/nologin vf \
     && mkdir -p /app /packages /opt/video-factory/kit /opt/video-factory/fonts \
-        /opt/video-factory/browser-cache \
+        /opt/video-factory/browser-cache /opt/video-factory/models/vieneu \
     && chown -R vf:vf /app /opt/video-factory /home/vf \
     && chown vf:content /packages \
     && chmod 2775 /packages
+
+# Python runtime trong venv riêng. Debian bookworm đánh dấu system Python là
+# externally managed nên không cài package vào đó và không dùng
+# --break-system-packages; venv tạo sau bước chown ở trên để thuộc root và chỉ
+# đọc lúc runtime. SDK pin ở requirements-vieneu.txt (vieneu==3.8.4, ONNX/CPU),
+# dependency bắc cầu ghim ở constraints-vieneu.txt: không extra CUDA, không tải
+# model (build có mạng, runtime thì không).
+# System Python (/usr/bin/python3) chỉ cần để tạo venv; runtime luôn chạy bằng
+# /opt/video-factory/venv/bin/python3 (PATH và CMD), nơi PyYAML đến từ
+# requirements. Vì vậy ngoài python3/python3-venv không cài thêm gói apt
+# python3-* nào (ví dụ python3-yaml).
+# Cổng build: SDK đúng bản D3, không kéo torch/CUDA, và **chuỗi runtime ONNX/CPU
+# thật** (vieneu.v3turbo, phonemizer + sea_g2p, engine onnxruntime, speaker/fbank)
+# import được — wheel native hỏng hay thiếu lib hệ thống phải làm build fail ngay
+# tại đây, không đợi tới lần chạy video đầu tiên. `kaldi_native_fbank` được import
+# riêng vì SDK chỉ import nó trong hàm (lúc clone/preset giọng), không phải lúc
+# import module.
+# HF_HUB_OFFLINE=1 + HF_HOME tạm: import SDK không được tải model/cache. Sau khi
+# import, HF_HOME phải còn rỗng rồi mới xoá, nên một bản SDK tương lai tải weight
+# trong lúc build sẽ làm build fail thay vì nướng model vào image.
+COPY services/video-factory/requirements-vieneu.txt services/video-factory/constraints-vieneu.txt /tmp/
+RUN export HF_HUB_OFFLINE=1 HF_HOME=/tmp/hf-build \
+    && python3 -m venv /opt/video-factory/venv \
+    && /opt/video-factory/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+        -r /tmp/requirements-vieneu.txt -c /tmp/constraints-vieneu.txt \
+    && rm /tmp/requirements-vieneu.txt /tmp/constraints-vieneu.txt \
+    && /opt/video-factory/venv/bin/pip check \
+    && /opt/video-factory/venv/bin/python -c "import importlib, importlib.metadata as meta, importlib.util as util, sys; assert meta.version('vieneu') == '3.8.4', meta.version('vieneu'); assert util.find_spec('torch') is None, 'torch không được có trong image'; [importlib.import_module(m) for m in ('numpy', 'onnxruntime', 'soundfile', 'soxr', 'tokenizers', 'yaml', 'vieneu.v3turbo', 'vieneu._v3_turbo_engine.onnx_runtime_lite', 'vieneu._v3_turbo_engine.onnx_denoiser', 'vieneu._v3_turbo_engine.speaker.onnx_extractor', 'vieneu._v3_turbo_engine.speaker.fbank', 'kaldi_native_fbank', 'vieneu_utils.phonemize_text', 'sea_g2p')]; assert 'torch' not in sys.modules, 'SDK kéo torch vào image'; import onnxruntime; print('vieneu', meta.version('vieneu'), 'onnxruntime', onnxruntime.__version__, 'gate ok')" \
+    && if [ -n "$(ls -A /tmp/hf-build 2>/dev/null)" ]; then echo 'SDK ghi cache Hugging Face khi import; build dừng để model không lọt vào image' >&2; exit 1; fi \
+    && rm -rf /tmp/hf-build
 
 WORKDIR /app
 COPY --chown=vf:vf services/video-factory/*.py /app/
@@ -55,17 +89,25 @@ ENV PYTHONUNBUFFERED=1 \
     PACKAGES_ROOT=/packages \
     SCENE_SCRIPT_PATH=/app/scripts/scene_script.py \
     VIDEO_FACTORY_KIT=/opt/video-factory/kit \
+    VIENEU_MODEL_DIR=/opt/video-factory/models/vieneu \
+    HF_HOME=/opt/video-factory/models/vieneu \
+    HF_HUB_CACHE=/opt/video-factory/models/vieneu/hub \
+    HF_HUB_OFFLINE=1 \
     HOME=/home/vf \
     HYPERFRAMES_CACHE_DIR=/opt/video-factory/browser-cache \
     HYPERFRAMES_CONFIG_DIR=/home/vf/.config/hyperframes \
     HYPERFRAMES_NO_TELEMETRY=1 \
-    HYPERFRAMES_NO_UPDATE_CHECK=1
+    HYPERFRAMES_NO_UPDATE_CHECK=1 \
+    PATH=/opt/video-factory/venv/bin:${PATH} \
+    VIRTUAL_ENV=/opt/video-factory/venv
 
 USER vf
 
 # Chrome headless shell đi kèm image; lỗi ở bước này phải làm build fail rõ ràng.
 RUN hyperframes browser ensure
 
-# TTS thật (VieNeu) chưa tích hợp: worker dừng với lỗi rõ cho tới T008.
+# TTS: adapter VieNeuTTS nạp SDK 'vieneu' lười từ model mount read-only
+# (VIENEU_MODEL_DIR). SDK vieneu==3.8.4 đã cài trong venv /opt/video-factory/venv
+# (xem requirements-vieneu.txt); model vẫn nằm ngoài image và mount :ro khi chạy.
 # Không mở cổng, không có Docker socket, không có key trong image.
-CMD ["python3", "-u", "worker.py", "--packages", "/packages", "--tts", "vieneu"]
+CMD ["/opt/video-factory/venv/bin/python3", "-u", "worker.py", "--packages", "/packages", "--tts", "vieneu"]

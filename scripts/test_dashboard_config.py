@@ -123,6 +123,14 @@ class DashboardConfigTest(unittest.TestCase):
         self.assert_all_ok(self.check(two_ips))
         self.assert_all_ok(self.check(VALID_SETTINGS))
 
+    def test_allowlist_accepts_cidr_inside_tailnet(self):
+        self.write_secrets()
+        for cidr in ("100.64.0.0/10", "100.64.0.0/16"):
+            with self.subTest(cidr=cidr):
+                lines = [f"HERMES_DASHBOARD_ALLOWED_IP_1={cidr}" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_1=") else line
+                         for line in VALID_SETTINGS]
+                self.assert_all_ok(self.check(lines))
+
     def test_allowlist_tolerates_gaps(self):
         self.write_secrets()
         lines = [line if not line.startswith("HERMES_DASHBOARD_ALLOWED_IP_2=") else "HERMES_DASHBOARD_ALLOWED_IP_2="
@@ -138,8 +146,14 @@ class DashboardConfigTest(unittest.TestCase):
                           for line in VALID_SETTINGS],
             "outside": ["HERMES_DASHBOARD_ALLOWED_IP_4=10.0.0.4" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_4=") else line
                         for line in VALID_SETTINGS],
-            "cidr": ["HERMES_DASHBOARD_ALLOWED_IP_3=100.64.0.0/16" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
-                     for line in VALID_SETTINGS],
+            "cidr-outside": ["HERMES_DASHBOARD_ALLOWED_IP_3=10.0.0.0/8" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
+                             for line in VALID_SETTINGS],
+            "cidr-all": ["HERMES_DASHBOARD_ALLOWED_IP_3=0.0.0.0/0" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
+                         for line in VALID_SETTINGS],
+            "cidr-wider": ["HERMES_DASHBOARD_ALLOWED_IP_3=100.0.0.0/8" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
+                           for line in VALID_SETTINGS],
+            "cidr-host-bits": ["HERMES_DASHBOARD_ALLOWED_IP_3=100.64.0.1/16" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_3=") else line
+                               for line in VALID_SETTINGS],
             "not-ip": ["HERMES_DASHBOARD_ALLOWED_IP_2=not-an-ip" if line.startswith("HERMES_DASHBOARD_ALLOWED_IP_2=") else line
                        for line in VALID_SETTINGS],
         }

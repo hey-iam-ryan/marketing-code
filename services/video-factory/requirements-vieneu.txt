@@ -1,0 +1,20 @@
+# Runtime Python cho image Video Factory (Dockerfile cài vào venv
+# /opt/video-factory/venv, không dùng system Python của Debian).
+#
+# Chỉ dependency CPU/ONNX: SDK chỉ kéo torch/torchaudio khi chọn extra
+# "cuda", "legacy" hoặc "finetune", nên image không cài extra nào; Dockerfile
+# kiểm tra `torch` không có mặt sau khi cài. Backend ONNX dùng onnxruntime CPU
+# (gói `onnxruntime`, không phải `onnxruntime-gpu`).
+#
+# Model KHÔNG tải ở bước build: mount read-only vào VIENEU_MODEL_DIR lúc chạy
+# (xem README mục "Model VieNeu trên server").
+#
+# Pin chính xác engine theo quyết định D3 (2026-11-13) và PyYAML mà worker +
+# scripts/scene_script.py import trực tiếp. Dependency bắc cầu đã được ghim
+# trong constraints-vieneu.txt (sinh từ image đã build), nên cài bằng:
+#   pip install -r requirements-vieneu.txt -c constraints-vieneu.txt
+# Đổi pin trực tiếp ở đây thì phải sinh lại constraints-vieneu.txt; nếu không
+# pip báo xung đột constraint và build fail (cố ý, để không lặng lẽ đổi bộ đã
+# kiểm chứng). Sinh lại constraints sau T028 (chạy model thật trên server).
+vieneu==3.8.4
+PyYAML==6.0.3
