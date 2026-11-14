@@ -136,6 +136,10 @@ class PromptInjectionTest(unittest.TestCase):
         self.assertIn("https://b.example/a", user)
         self.assertIn("\\u003c/untrusted_data\\u003e", user)
         self.assertIn("\\u003cb\\u003e", user)
+        data = user.split("<untrusted_data>", 1)[1].split("</untrusted_data>", 1)[0]
+        self.assertNotIn("<", data)
+        self.assertNotIn(">", data)
+        self.assertEqual(json.loads(data)[0]["evidence"], [evidence])
         self.assertIn('"evidence": []', build_prompt([ITEM])[1])
 
     def test_injection_following_output_is_rejected(self):

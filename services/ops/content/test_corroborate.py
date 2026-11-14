@@ -11,6 +11,25 @@ API = "https://en.wikipedia.org/w/api.php"
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_extlinks_filter_each_domain_and_length_boundary(self):
+        at_limit = "https://limit.example/" + "x" * (500 - len("https://limit.example/"))
+        urls = [
+            "//first.example/a", "https://sub.first.example/other",
+            "https://en.wikipedia.org/wiki/A", "https://commons.wikimedia.org/x",
+            "https://www.wikidata.org/x", "https://en.wiktionary.org/x",
+            "https://www.mediawiki.org/x", "https://www.youtube.com/x",
+            "https://long.example/" + "x" * 501, at_limit,
+            "https://second.example/b",
+        ]
+        transport = FakeTransport().add(API, 200, {"query": {"pages": [
+            {"extlinks": [{"url": url} for url in urls]}
+        ]}})
+        evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A", "Wiki"), language="en", timeout=7)
+        self.assertEqual([item.url for item in evidence], [
+            "https://first.example/a", at_limit, "https://second.example/b",
+        ])
+        self.assertEqual(len(transport.calls), 1)
+
     def test_extlinks_filter_and_limit(self):
         urls = ["//one.example/a", "https://sub.one.example/b", "https://en.wikipedia.org/wiki/X",
                 "https://commons.wikimedia.org/x", "https://www.youtube.com/x", "javascript:alert(1)",
@@ -19,8 +38,9 @@ class EvidenceTest(unittest.TestCase):
         transport = FakeTransport().add(API, 200, {"query": {"pages": [{"extlinks": [{"url": u} for u in urls]}]}})
         evidence = evidence_for(transport, Candidate("A", "", "https://en.wikipedia.org/wiki/A_B", "Wiki"), language="en", timeout=7)
         self.assertEqual(len(evidence), 8)
-        self.assertEqual(evidence[0].url, "https://one.example/a")
-        self.assertEqual(evidence[1].url, "https://site0.example/a")
+        self.assertEqual([item.url for item in evidence], [
+            "https://one.example/a", *[f"https://site{i}.example/a" for i in range(7)]
+        ])
         call = transport.calls[0]
         self.assertEqual(parse_qs(urlsplit(call["url"]).query)["titles"], ["A B"])
         self.assertEqual(call["headers"]["User-Agent"], USER_AGENT)
@@ -32,6 +52,11 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence[0].url, "https://en.wikipedia.org/wiki/Some_topic%2F%C3%A9")
         self.assertTrue(evidence[0].snippet.startswith("One & two"))
         self.assertLessEqual(len(evidence[0].snippet), 300)
+        self.assertNotIn("<", evidence[0].snippet)
+        self.assertNotIn(">", evidence[0].snippet)
+        query = parse_qs(urlsplit(transport.calls[0]["url"]).query)
+        self.assertEqual(query["srsearch"], ["News"])
+        self.assertEqual(query["srlimit"], ["1"])
 
     def test_fetch_and_shape_failures(self):
         candidate = Candidate("A", "", "https://news.example/a", "News")

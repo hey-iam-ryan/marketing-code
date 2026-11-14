@@ -3,6 +3,7 @@ import pathlib
 import sys
 import unittest
 from datetime import date
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -109,6 +110,11 @@ class WikipediaTest(unittest.TestCase):
         self.assertEqual(items[0].summary, "Mô tả ngẫu nhiên.")
         self.assertEqual(items[0].url, "https://en.wikipedia.org/wiki/Bai_ngau_nhien")
         self.assertEqual(transport.calls[0]["headers"]["User-Agent"], USER_AGENT)
+        self.assertEqual(len(transport.calls), 1)
+        request = urlsplit(transport.calls[0]["url"])
+        self.assertEqual(request.path, "/w/api.php")
+        self.assertEqual(parse_qs(request.query)["generator"], ["random"])
+        self.assertNotIn("/page/random/summary", transport.calls[0]["url"])
 
     def test_random_shape_and_https(self):
         for payload in ([], {"query": {"pages": "bad"}}, {"query": {"pages": [None]}}):
@@ -205,6 +211,23 @@ class RssTest(unittest.TestCase):
 
 
 class FetchCandidatesTest(unittest.TestCase):
+    def test_interleaves_wikipedia_sources_and_rss(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEATURED_URL, 200, FEATURED)
+        transport.add(RANDOM_URL, 200, RANDOM)
+        transport.add(FEED_URL, 200, RSS)
+        result = fetch_candidates(transport, limit=6, rss_feeds=[FEED_URL], day=DAY)
+        self.assertEqual([item.url for item in result.candidates], [
+            "https://en.wikipedia.org/wiki/Su_kien",
+            "https://en.wikipedia.org/wiki/Bai_noi_bat",
+            "https://en.wikipedia.org/wiki/Bai_ngau_nhien",
+            "https://news.example.org/a",
+            "https://en.wikipedia.org/wiki/Tin",
+            "https://news.example.org/b",
+        ])
+        self.assertEqual(result.warnings, ())
+
     def test_continues_when_some_sources_fail(self):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)

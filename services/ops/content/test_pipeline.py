@@ -4,6 +4,7 @@ import pathlib
 import sys
 import unittest
 from datetime import date
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -161,6 +162,43 @@ class PipelineTest(unittest.TestCase):
         run = source_stories(transport, client, limit=1, rss_feeds=[], day=DAY)
         self.assertEqual(run.stories, ())
         self.assertTrue(any("nguồn đối chiếu cho c1" in warning for warning in run.warnings))
+        self.assertEqual(sum(call["url"] == API_URL for call in transport.calls), 1)
+
+    def test_http_and_json_evidence_failures_do_not_stop_other_candidates(self):
+        for status, body in ((503, b"unavailable"), (200, b"not json")):
+            with self.subTest(status=status):
+                transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY)
+
+                def evidence_route(call):
+                    title = parse_qs(urlsplit(call["url"]).query)["titles"][0]
+                    if title == "A":
+                        return status, body
+                    return 200, json.dumps({"query": {"pages": [{"extlinks": [
+                        {"url": "https://b.example/y"}
+                    ]}]}}).encode()
+
+                transport.add_callable("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", evidence_route)
+                facts = lambda title: [{"text": "fact", "sources": [
+                    f"https://en.wikipedia.org/wiki/{title}", "https://b.example/y"
+                ]}]
+                client = make_client(transport, scores(row("c1", 5, facts("A")), row("c2", 4, facts("B"))))
+                run = source_stories(transport, client, limit=2, rss_feeds=[], day=DAY)
+                self.assertEqual([story.id for story in run.stories], ["c2"])
+                self.assertTrue(any("nguồn đối chiếu cho c1" in warning for warning in run.warnings))
+                self.assertEqual(sum(call["url"] == API_URL for call in transport.calls), 1)
+
+    def test_pipeline_rejects_invented_path_and_returns_canonical_sources(self):
+        transport = self.fake_fetch()
+        facts = [
+            {"text": "invented", "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/invented"]},
+            {"text": "verified", "sources": ["http://www.en.wikipedia.org/wiki/A/#part", "http://www.b.example/y/#part"]},
+        ]
+        client = make_client(transport, scores(row("c1", 5, facts)))
+        run = source_stories(transport, client, limit=1, rss_feeds=[], day=DAY)
+        self.assertEqual(len(run.stories), 1)
+        self.assertEqual(run.stories[0].as_dict(1)["facts"], [{
+            "text": "verified", "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"]
+        }])
         self.assertEqual(sum(call["url"] == API_URL for call in transport.calls), 1)
 
     def test_no_candidates_returns_empty_run_with_warnings(self):
