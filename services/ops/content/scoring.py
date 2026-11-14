@@ -264,7 +264,7 @@ def client_from_env(
 ) -> OpenRouterClient:
     """Dựng client từ **tên biến môi trường**; không đọc file key, không in giá trị."""
     env = os.environ if environ is None else environ
-    provider = str(env.get(ENV_PROVIDER, "openrouter")).strip()
+    provider = str(env.get(ENV_PROVIDER) or "").strip() or "openrouter"
     if provider not in PROVIDERS:
         raise ModelConfigError(f"{ENV_PROVIDER} phải là openrouter hoặc opencode-go")
     key_env = PROVIDERS[provider]["key_env"]

@@ -355,7 +355,7 @@ class ChatClient:
             if status == 404 and response_format is not None:
                 raise ModelError(
                     f"{self._provider_name} trả HTTP 404; model có thể không hỗ trợ "
-                    "response_format (JSON mode)"
+                    "response_format (JSON mode) hoặc tham số khác của request"
                 )
             raise ModelError(f"{self._provider_name} trả HTTP {status}")
         if not isinstance(raw, (bytes, bytearray)):

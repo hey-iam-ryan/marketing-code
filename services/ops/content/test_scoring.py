@@ -259,6 +259,12 @@ class EnvTest(unittest.TestCase):
         self.assertIn(ENV_MODEL, str(ctx.exception))
         self.assertNotIn(":free", str(ctx.exception))
 
+    def test_empty_provider_defaults_to_openrouter(self):
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope(json.dumps(VALID)))
+        env = {ENV_PROVIDER: "", ENV_API_KEY: API_KEY, ENV_MODEL: MODEL}
+        client_from_env(transport, environ=env).score([ITEM])
+        self.assertEqual(transport.calls[0]["url"], API_URL)
+
     def test_unknown_provider_is_rejected(self):
         with self.assertRaises(ModelConfigError) as ctx:
             client_from_env(FakeTransport(), environ={ENV_PROVIDER: "unknown"})

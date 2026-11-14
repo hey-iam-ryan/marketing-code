@@ -96,6 +96,10 @@ fi
   ```
 
   Chạy lệnh từ thư mục Compose trên máy vận hành; lưu output và mã thoát theo mục 2.
+  Chỉ đổi provider/model bằng `-e` cho từng lệnh như trên, không ghi `STORY_LLM_PROVIDER`
+  hay `MODEL_CHEAP` của OpenCode Go vào `ops.env`: `MODEL_CHEAP` còn dùng cho caption
+  (`content/run_package.py`) và đề xuất của analyst (`analyst/weekly.py`), hai chỗ này luôn
+  gọi OpenRouter nên sẽ báo lỗi cấu hình nếu gặp model OpenCode Go.
 - Chuyển chuyện đã duyệt sang T032 (cùng thư mục `services/ops`): `--content-id` là **bắt
   buộc** vì output `stories --json` không có `content_id` (`content/brief.py`); `brief.py`
   lấy `stories[0]` (chuyện hạng 1) và dùng `facts` làm claims:
