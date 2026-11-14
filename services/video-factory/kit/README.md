@@ -54,9 +54,11 @@ dựng riêng nên tiếng Việt vẫn đúng. Animation chỉ bằng CSS keyfr
 
 ## Font
 
-File font **không commit vào repo**. Image Video Factory cài font đủ dấu tiếng Việt tại
-`/opt/video-factory/fonts/` (mặc định `BeVietnamPro-Regular.ttf` và
-`BeVietnamPro-Bold.ttf`); worker copy thư mục đó vào `fonts/` trong thư mục dựng và
-`styles.css` trỏ tương đối `../fonts/...` (file CSS nằm trong `kit/`). Fallback
-`DejaVu Sans` có sẵn trong image. Khi Giám đốc chốt Channel Bible, thay file font trong
-image hoặc mount read-only tại cùng đường dẫn.
+File font **không commit vào repo**. Image Video Factory cài sẵn Be Vietnam Pro Regular
+(400) và Bold (700) tại `/opt/video-factory/fonts/`, tải lúc build từ Google Fonts ở đúng
+commit và kiểm sha256 trong `Dockerfile`; `OFL.txt` nằm cạnh font. Worker copy thư mục đó
+vào `fonts/` trong thư mục dựng và `styles.css` trỏ tương đối `../fonts/...` (file CSS nằm
+trong `kit/`), với `font-family: "Be Vietnam Pro", "DejaVu Sans", sans-serif`. Fallback
+`DejaVu Sans` có sẵn trong image. `VIDEO_FACTORY_FONTS` hoặc thư mục mount read-only đè lên
+`/opt/video-factory/fonts/` sẽ thắng font trong image; muốn đổi font thương hiệu thì thay
+file/sha256 trong Dockerfile hoặc mount đè, không sửa file trong repo.

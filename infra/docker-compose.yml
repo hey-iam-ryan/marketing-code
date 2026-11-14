@@ -271,7 +271,15 @@ services:
       - /home/vf:size=256m
     volumes:
       # Cùng kho gói với Ops (T031), đường dẫn cố định trong container này; Ops giữ đường dẫn riêng.
-      # Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
+      # Font thương hiệu Be Vietnam Pro (OFL) đã bake trong image tại /opt/video-factory/fonts.
+      # Muốn đè bằng font riêng: bỏ comment volume read-only dưới đây (mount thắng nội dung
+      # image) hoặc đặt VIDEO_FACTORY_FONTS trỏ tới mount khác; cả hai vẫn hợp với read_only.
+      # - type: bind
+      #   source: ${VIDEO_FACTORY_FONTS_HOST_DIR:-/srv/marketing/fonts}
+      #   target: /opt/video-factory/fonts
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
       - content-data:/packages
       # Cache model VieNeu tải sẵn trên server; chỉ đọc vì container không có mạng
       # và không được sửa model. create_host_path: false để thiếu thư mục host thì

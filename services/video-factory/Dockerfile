@@ -16,6 +16,8 @@ RUN apt-get update \
         libgomp1 \
         ffmpeg \
         fonts-dejavu-core \
+        fontconfig \
+        curl \
         ca-certificates \
         libnss3 \
         libnspr4 \
@@ -49,6 +51,37 @@ RUN groupadd --gid 10010 content \
     && chown -R vf:vf /app /opt/video-factory /home/vf \
     && chown vf:content /packages \
     && chmod 2775 /packages
+
+# Font thương hiệu Be Vietnam Pro (Channel Bible mục 8, giấy phép SIL OFL 1.1):
+# tải từ Google Fonts ở đúng commit, xác minh sha256 từng file rồi mới cài vào
+# /opt/video-factory/fonts. Runtime không có mạng và rootfs chỉ đọc nên font phải
+# nằm sẵn trong image; checksum lệch hay thiếu file làm build fail. Không commit
+# font vào repo. Kit chỉ dùng weight 400/700 nên chỉ tải Regular + Bold; thêm
+# weight phải thêm file, sha256 và @font-face tương ứng.
+# Fontconfig chỉ để `fc-list`/Chrome thấy family "Be Vietnam Pro"; kit/styles.css
+# vẫn trỏ trực tiếp file trong fonts/ (worker copy sang thư mục dựng). Cache font
+# bake lúc build để `fc-list` chạy được trên rootfs chỉ đọc.
+ARG BE_VIETNAM_PRO_COMMIT=c13390277dfb1fcc7415d84ef7ef9cfc1e52f8c1
+RUN set -eu; \
+    base="https://raw.githubusercontent.com/google/fonts/${BE_VIETNAM_PRO_COMMIT}/ofl/bevietnampro"; \
+    cd /opt/video-factory/fonts; \
+    curl -fsSL --retry 3 --retry-delay 2 -o BeVietnamPro-Regular.ttf "${base}/BeVietnamPro-Regular.ttf"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o BeVietnamPro-Bold.ttf "${base}/BeVietnamPro-Bold.ttf"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o OFL.txt "${base}/OFL.txt"; \
+    printf '%s  %s\n' \
+        'cd1ef6e9d7db28ad5cdb88a65ccbe693870e60d340b791f349d248342b4fe4c3' 'BeVietnamPro-Regular.ttf' \
+        '7f738fe5c43c8872807b20e2d30d42163618de8a4daf7f48a939adac32c16847' 'BeVietnamPro-Bold.ttf' \
+        '6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85' 'OFL.txt' \
+        | sha256sum -c -; \
+    printf '%s\n' \
+        '<?xml version="1.0"?>' \
+        '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
+        '<fontconfig>' \
+        '  <dir>/opt/video-factory/fonts</dir>' \
+        '</fontconfig>' \
+        > /etc/fonts/conf.d/99-video-factory-fonts.conf; \
+    fc-cache -f /opt/video-factory/fonts >/dev/null; \
+    chown -R vf:vf /opt/video-factory/fonts
 
 # Python runtime trong venv riêng. Debian bookworm đánh dấu system Python là
 # externally managed nên không cài package vào đó và không dùng

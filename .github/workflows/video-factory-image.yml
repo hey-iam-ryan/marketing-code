@@ -1,6 +1,6 @@
 # CI image Video Factory: build khi input của image đổi, để cổng build trong Dockerfile
-# (SDK VieNeu đúng bản, không torch, chuỗi import ONNX/CPU thật, không nướng model vào image)
-# chạy ngay ở PR thay vì đợi tới lúc deploy.
+# (SDK VieNeu đúng bản, không torch, chuỗi import ONNX/CPU thật, không nướng model vào image,
+# font thương hiệu Be Vietnam Pro đúng checksum) chạy ngay ở PR thay vì đợi tới lúc deploy.
 #
 # Workflow riêng thay vì job trong ci.yml: ci.yml chạy trên mọi PR và được deploy.yml gọi lại
 # qua workflow_call, còn job không lọc được path; build image vài phút nên chỉ nên chạy khi
@@ -78,6 +78,20 @@ jobs:
               --entrypoint /bin/sh "$image" -c 'test ! -e /opt/video-factory/venv'
             echo "::notice::Image chưa có /opt/video-factory/venv; bỏ qua smoke check SDK."
           fi
+
+      - name: Smoke check font Be Vietnam Pro trong image (không mạng)
+        run: |
+          set -euo pipefail
+          image=marketing/video-factory:ci
+          docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
+            --entrypoint /bin/sh "$image" -c '
+              set -eu
+              test -s /opt/video-factory/fonts/BeVietnamPro-Regular.ttf
+              test -s /opt/video-factory/fonts/BeVietnamPro-Bold.ttf
+              test -s /opt/video-factory/fonts/OFL.txt
+              fc-list : family | grep -F "Be Vietnam Pro"
+              echo "font Be Vietnam Pro ok"
+            '
 
       - name: In dung lượng image
         run: |

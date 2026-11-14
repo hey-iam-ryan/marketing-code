@@ -91,7 +91,9 @@ VF_TEMP_PREFIXES = (
 )
 VF_DIR_PREFIXES = (".render-work-", ".render-video-", ".voice-work-")
 DEFAULT_VOICE = "vieneu-default"
-# Font thương hiệu nằm ngoài repo: image cài sẵn, hoặc mount read-only cùng đường dẫn.
+# Font thương hiệu: image cài sẵn Be Vietnam Pro (OFL) tại đường dẫn mặc định;
+# mount read-only đè lên đúng đường dẫn đó, hoặc VIDEO_FACTORY_FONTS trỏ chỗ khác,
+# thì bản của người vận hành thắng font trong image.
 DEFAULT_FONTS_DIR = Path("/opt/video-factory/fonts")
 FONTS_ENV = "VIDEO_FACTORY_FONTS"
 # Composition cũ trỏ tuyệt đối vào /opt; HyperFrames chỉ phục vụ thư mục dựng nên bản
@@ -906,7 +908,8 @@ class RenderWorker:
     def _copy_fonts(self, workdir: Path) -> None:
         """Copy font thương hiệu vào ``<workdir>/fonts`` để ``kit/styles.css`` trỏ tới.
 
-        Không có font (máy dev, image không mount) thì bỏ qua: CSS fallback DejaVu Sans.
+        ``VIDEO_FACTORY_FONTS`` thắng đường dẫn mặc định trong image. Không có font
+        (máy dev, image cũ, mount sai đường dẫn) thì bỏ qua: CSS fallback DejaVu Sans.
         """
         source = self._fonts_directory()
         if source.is_symlink() or not source.is_dir():
