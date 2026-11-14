@@ -1,0 +1,57 @@
+"""MCP nội bộ cho nghiệp vụ kịch bản nháp."""
+import asyncio
+import os
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import ToolAnnotations
+
+from script_drafts import DraftError, ScriptDrafts
+
+
+def make_server(service):
+    server = MCPServer("ops")
+
+    async def invoke(method, *args):
+        try:
+            return await asyncio.to_thread(method, *args)
+        except DraftError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            return {"error": "Lỗi nội bộ khi xử lý yêu cầu"}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True), description="Liệt kê brief hợp lệ, không thay đổi dữ liệu.")
+    async def list_briefs() -> dict:
+        return await invoke(service.list_briefs)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True), description="Liệt kê gói kịch bản, không trả nội dung.")
+    async def list_script_drafts() -> dict:
+        return await invoke(service.list_script_drafts)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True),
+                 description="Kiểm tra bot Telegram và trạng thái của bot trong chat duyệt; không gửi tin.")
+    async def get_bot_info() -> dict:
+        return await invoke(service.get_bot_info)
+
+    @server.tool(description="Tạo và gửi nháp; gọi model trả phí, không tự gọi lại khi lỗi.")
+    async def create_script_draft(brief_id: str) -> dict:
+        return await invoke(service.create_script_draft, brief_id)
+
+    @server.tool(description="Gửi lại kịch bản nháp vào topic duyệt.")
+    async def send_script_draft(content_id: str) -> dict:
+        return await invoke(service.send_script_draft, content_id)
+
+    return server
+
+
+def main():
+    port = int(os.environ.get("OPS_MCP_PORT") or "8765")
+    server = make_server(ScriptDrafts(os.environ))
+    security = TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                         allowed_hosts=[f"ops-mcp:{port}", f"localhost:{port}", f"127.0.0.1:{port}"])
+    server.run("streamable-http", host="0.0.0.0", port=port, streamable_http_path="/mcp",
+               stateless_http=True, json_response=True, transport_security=security)
+
+
+if __name__ == "__main__":
+    main()

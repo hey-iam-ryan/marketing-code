@@ -222,7 +222,7 @@ miền bị loại, danh sách chặn tên miền, tải Commons, sidecar và CL
 T032 (plan `261110-2204` phase 02 mục 1–6): nhận thẻ brief, gọi vai trò `writer-vn` viết
 kịch bản theo cảnh, kiểm bằng `scripts/scene_script.py`, chấm bằng `scripts/brand_guard.py`
 qua vai trò `reviewer`, rồi ghi gói `state: draft` bằng `package.py`. Gói này chạy **thủ
-công trên máy Giám đốc**, không nằm trong vòng lặp `runner.py` và chưa nối vào Dispatcher
+công hoặc qua MCP Ops**, không nằm trong vòng lặp `runner.py` và chưa nối vào Dispatcher
 (T033).
 
 ### Chạy thật trên server
@@ -2101,3 +2101,44 @@ không có bài nào được đăng trong lần thử này.
   `docker compose stop ops`; Hermes tiếp tục chạy, volume vẫn được giữ. Lệnh
   `docker compose up -d ops` khởi động lại Ops; deploy kế tiếp cũng có thể khởi động
   lại service. Trong khi Ops dừng, healthcheck của release này sẽ thất bại.
+
+## MCP kịch bản nháp
+
+`ops-mcp` cung cấp Streamable HTTP nội bộ `/mcp` cho Hermes. `list_briefs` liệt kê brief
+hợp lệ và số file bỏ qua; `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
+`create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
+`#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+`get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
+duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
+trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
+đợi đăng.
+
+Bot của Ops phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
+Nếu `get_bot_info` báo `left`, `kicked` hoặc "không truy cập được", thêm lại bot vào group hoặc
+sửa chat id. MCP cố ý không mở các tool Telegram thô như `send_message` tới chat tùy ý,
+`get_updates` hay `set_webhook`: Ops và Hermes đang nhận cập nhật từ bot, và chỉ Publisher được đăng
+sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo
+[EncryptMan/telegram-mcp](https://github.com/EncryptMan/telegram-mcp) (MIT); không chép mã.
+
+Đặt file `<brief_id>.yaml` hoặc `.yml` trong thư mục host `BRIEFS_HOST_DIR` (mặc định
+`templates/`, mount chỉ đọc tại `/briefs`). ID chỉ gồm chữ thường ASCII, số, dấu chấm, gạch
+ngang hoặc gạch dưới; không có `..`. Brief cần các trường như `templates/brief.example.yaml`.
+`PACKAGES_ROOT` chọn kho gói, `OPS_REPO_ROOT` chọn thư mục mã (trong image là `/app`).
+
+Đích gửi là topic duyệt của thẻ duyệt (`APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`);
+đặt `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` và `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` trong `settings.env`
+nếu cần topic khác. Tin gửi bằng bot của Ops (`TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` ngoài
+repo), không dùng bot của Hermes. Khi deploy chế độ file, `deploy.sh` tạo `ops-mcp.env` quyền
+600 từ các biến cần thiết trong `ops.env`; container MCP chỉ nhận file riêng này và dùng volume
+`script-drafts-data` riêng cho DB hạn mức. Link topic dạng
+`t.me/c/<A>/<B>/<C>` cho chat id `-100<A>` và thread id `<B>`. Chọn `TEXT_LLM_PROVIDER`,
+cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
+(1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon).
+`SCRIPT_DRAFT_DAILY_SEND_LIMIT` (1–50, mặc định 10) giới hạn lượt gọi gửi lại thành công mỗi ngày;
+gửi kèm khi tạo không tính vào hạn mức gửi lại, lỗi gửi được hoàn lượt. Nếu một lượt lỗi sau khi
+gửi được một phần, các tin đã gửi vẫn tồn tại. `SCRIPT_DRAFT_STATE_DB` lưu các bộ đếm (mặc định
+`/data/script-drafts.db`). Mỗi lần chỉ chạy một
+job, `TEXT_LLM_MAX_REQUESTS` vẫn giới hạn request từng vai trò; không tự gọi lại khi lỗi.
+Khi chuyển sang volume riêng lần đầu, bộ đếm tạo cũ không được chuyển và có thể bắt đầu lại trong ngày.
+Gói dưới ngưỡng vẫn gửi để Giám đốc đọc. Để kiểm thử không mạng, cài phụ thuộc trong venv
+rồi chạy `python3 -m unittest discover -s services/ops -p 'test_*.py'`.

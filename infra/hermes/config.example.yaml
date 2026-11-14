@@ -24,7 +24,7 @@ fallback_model:
 # MCP tạo toolset mcp-github: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
 platform_toolsets:
   cli: [skills, todo, mcp-github]
-  telegram: [skills, todo, mcp-github]
+  telegram: [skills, todo, mcp-github, mcp-ops]
 
 # Tắt toàn cục, áp dụng sau platform_toolsets nên có hiệu lực cả Telegram và CLI.
 # execute_code của Hermes nằm trong toolset code_execution:
@@ -41,5 +41,13 @@ mcp_servers:
       Authorization: "Bearer ${GITHUB_TOKEN}"
     tools:
       include: [issue_read, issue_write, list_issues, add_issue_comment, get_label, list_label]
+      prompts: false
+      resources: false
+  # Streamable HTTP nội bộ: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
+  ops:
+    url: http://ops-mcp:8765/mcp
+    timeout: 900
+    tools:
+      include: [list_briefs, list_script_drafts, get_bot_info, create_script_draft, send_script_draft]
       prompts: false
       resources: false

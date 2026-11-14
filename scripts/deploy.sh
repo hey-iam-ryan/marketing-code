@@ -47,6 +47,19 @@ check_secret_file() {  # $1 = service, $2.. = key bắt buộc
   [ -z "$missing" ] || { echo "❌ $f còn thiếu:$missing (./scripts/init-secrets.sh $svc)"; return 1; }
   echo "✅ Key của $svc đủ (không in giá trị)"
 }
+# Chỉ sao chép các biến ops-mcp thực sự dùng, giữ nguyên cú pháp giá trị env.
+write_ops_mcp_env() {  # $1 = ops.env, $2 = ops-mcp.env
+  local source="$1" target="$2" tmp
+  tmp="$(mktemp "${target}.tmp.XXXXXX")"
+  chmod 600 "$tmp"
+  if [ -f "$source" ]; then
+    if ! awk -F= '$1 ~ /^(TELEGRAM_CHANNEL_BOT_TOKEN|OPENROUTER_API_KEY|OPENCODE_API_KEY|MODEL_WRITER_VN|MODEL_REVIEWER|TEXT_LLM_PROVIDER|TEXT_LLM_MAX_REQUESTS)$/ { print }' "$source" >"$tmp"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  mv -f "$tmp" "$target"
+}
 if [ "$SECRETS_MODE" = "file" ]; then
   chmod 700 "$SHARED/secrets" 2>/dev/null || true
   check_secret_file hermes TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID TELEGRAM_ALLOWED_USERS OPENROUTER_API_KEY GITHUB_TOKEN
@@ -67,6 +80,7 @@ if [ "$SECRETS_MODE" = "file" ]; then
       echo "❌ TELEGRAM_OWNER_ID trong ops.env phải trùng TELEGRAM_OWNER_ID của hermes.env (không in giá trị)."; exit 1
     fi
   fi
+  write_ops_mcp_env "$SHARED/secrets/ops.env" "$SHARED/secrets/ops-mcp.env"
   # dashboard.env (nếu có) cũng phải 600 như các file khác; validator kiểm tra nội dung sau.
   if [ -f "$SHARED/secrets/dashboard.env" ]; then chmod 600 "$SHARED/secrets/dashboard.env"; fi
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then

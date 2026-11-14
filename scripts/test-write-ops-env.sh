@@ -134,5 +134,26 @@ while IFS= read -r k; do
 done < <(awk -F= '/^[A-Z][A-Z0-9_]*=/ { print $1 }' "$EXAMPLE")
 if [ -z "$missing" ]; then ok "deploy.yml truyền đủ key của ops.env.example"; else bad "deploy.yml thiếu key:$missing"; fi
 
+# 13. Chạy đúng hàm trong deploy.sh với file giả, không chạy deploy hoặc đọc key thật.
+# shellcheck disable=SC1090
+source <(sed -n '/^write_ops_mcp_env() /,/^}/p' "$ROOT/scripts/deploy.sh")
+printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
+  'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \
+  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=excluded' \
+  'PLANNER_GITHUB_TOKEN=fake-private' 'TELEGRAM_OWNER_ID=123' >"$TMP/source-fixture"
+printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
+  'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \
+  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' >"$TMP/expected-fixture"
+if write_ops_mcp_env "$TMP/source-fixture" "$TMP/output-fixture" >"$TMP/out" 2>&1 \
+   && cmp -s "$TMP/expected-fixture" "$TMP/output-fixture" \
+   && [ "$(perm "$TMP/output-fixture")" = 600 ] && [ ! -s "$TMP/out" ]; then
+  ok "ops-mcp: chỉ sao chép allowlist, quyền 600, không log giá trị"
+else bad "ops-mcp allowlist/quyền/log"; fi
+if write_ops_mcp_env "$TMP/missing-fixture" "$TMP/output-fixture" >"$TMP/out" 2>&1 \
+   && [ ! -s "$TMP/output-fixture" ] && [ "$(perm "$TMP/output-fixture")" = 600 ] \
+   && [ ! -s "$TMP/out" ] && [ -z "$(find "$TMP" -name 'output-fixture.tmp.*')" ]; then
+  ok "ops-mcp: nguồn thiếu tạo file rỗng, không giữ key cũ"
+else bad "ops-mcp nguồn thiếu"; fi
+
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
 [ "$FAIL" -eq 0 ]
