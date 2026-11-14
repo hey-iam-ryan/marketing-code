@@ -214,11 +214,14 @@ copy thư mục font vào `fonts/` của thư mục dựng nên Chrome nạp qua
 Fontconfig cũng nhận family này (`fc-list` thấy trong image), nhưng đường dựng chính vẫn
 là file tương đối cạnh `index.html`. `fonts-dejavu-core` ở lại làm fallback.
 
-Thứ tự ưu tiên khi chạy: (1) `VIDEO_FACTORY_FONTS` trỏ tới thư mục khác trong
+Thứ tự ưu tiên khi chạy: (1) `VIDEO_FACTORY_FONTS` trỏ tới thư mục dùng được trong
 container; (2) thư mục mount read-only **đè lên** `/opt/video-factory/fonts/` (mount
-thắng nội dung image); (3) font bake trong image. Worker chỉ copy file thường, bỏ qua
-symlink; không tìm thấy font thì vẫn dựng với DejaVu. Mount `:ro` không phá
-`read_only: true` của compose.
+thắng nội dung image); (3) font bake trong image. Compose truyền
+`VIDEO_FACTORY_FONTS: ${VIDEO_FACTORY_FONTS:-}`: biến rỗng dùng font trong image; biến
+trỏ tới thư mục thiếu/sai thì worker ghi **một** dòng cảnh báo (chỉ tên thư mục, không
+lộ đường dẫn host) rồi vẫn dùng font trong image, không rơi về DejaVu. Worker chỉ copy
+file thường, bỏ qua symlink; chỉ khi cả override lẫn font image đều thiếu (máy dev,
+image cũ) mới dựng với DejaVu. Mount `:ro` không phá `read_only: true` của compose.
 
 Kiểm tra SDK có trong image (không cần model, không cần mạng):
 
@@ -263,9 +266,11 @@ cảnh báo.
 
 Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
 Font thương hiệu **đã có trong image** tại `/opt/video-factory/fonts/` (Be Vietnam Pro,
-OFL), compose không mount font. Muốn đè bằng bộ font riêng: mount read-only vào đúng
-`/opt/video-factory/fonts/` (xem volume mẫu bị comment trong compose) hoặc đặt
-`VIDEO_FACTORY_FONTS` trỏ tới mount khác; cả hai thắng font trong image.
+OFL), compose không mount font nhưng truyền `VIDEO_FACTORY_FONTS` từ môi trường host
+(mặc định rỗng → dùng font trong image). Muốn đè bằng bộ font riêng: mount read-only vào
+đúng `/opt/video-factory/fonts/` (xem volume mẫu bị comment trong compose) hoặc đặt
+`VIDEO_FACTORY_FONTS` trỏ tới mount khác; biến trỏ sai thì worker cảnh báo một dòng và
+vẫn dùng font trong image, không fallback DejaVu.
 
 `read_only: true` yêu cầu tmpfs cho `HOME` và `/tmp`: Chrome ghi profile/cache tạm vào
 `HOME`, còn Chrome/HyperFrames binary đã bake trong image tại

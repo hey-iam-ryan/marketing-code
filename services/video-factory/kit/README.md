@@ -59,6 +59,8 @@ File font **không commit vào repo**. Image Video Factory cài sẵn Be Vietnam
 commit và kiểm sha256 trong `Dockerfile`; `OFL.txt` nằm cạnh font. Worker copy thư mục đó
 vào `fonts/` trong thư mục dựng và `styles.css` trỏ tương đối `../fonts/...` (file CSS nằm
 trong `kit/`), với `font-family: "Be Vietnam Pro", "DejaVu Sans", sans-serif`. Fallback
-`DejaVu Sans` có sẵn trong image. `VIDEO_FACTORY_FONTS` hoặc thư mục mount read-only đè lên
-`/opt/video-factory/fonts/` sẽ thắng font trong image; muốn đổi font thương hiệu thì thay
-file/sha256 trong Dockerfile hoặc mount đè, không sửa file trong repo.
+`DejaVu Sans` có sẵn trong image. `VIDEO_FACTORY_FONTS` trỏ tới thư mục dùng được, hoặc
+thư mục mount read-only đè lên `/opt/video-factory/fonts/`, sẽ thắng font trong image;
+biến rỗng hoặc trỏ sai thì worker cảnh báo một dòng và vẫn dùng font trong image (chỉ khi
+cả hai đều thiếu mới fallback DejaVu). Muốn đổi font thương hiệu thì thay file/sha256
+trong Dockerfile hoặc mount đè, không sửa file trong repo.

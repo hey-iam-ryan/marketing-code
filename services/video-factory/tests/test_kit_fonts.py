@@ -2,6 +2,7 @@
 import os
 import pathlib
 import re
+import tempfile
 import unittest
 from unittest import mock
 
@@ -80,9 +81,47 @@ class KitFontTest(unittest.TestCase):
 
 
 class FontsDirectoryTest(unittest.TestCase):
-    def test_env_override_wins_over_the_image_default(self):
-        instance = object.__new__(worker_module.RenderWorker)
-        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": "/mnt/brand-fonts"}, clear=True):
-            self.assertEqual(instance._fonts_directory(), pathlib.Path("/mnt/brand-fonts"))
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(instance._fonts_directory(), worker_module.DEFAULT_FONTS_DIR)
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.image_fonts = self.root / "image-fonts"
+        self.image_fonts.mkdir()
+        (self.image_fonts / "BeVietnamPro-Regular.ttf").write_bytes(b"TTF")
+        self.instance = object.__new__(worker_module.RenderWorker)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_usable_env_directory_wins_over_the_image_fonts(self):
+        operator = self.root / "operator-fonts"
+        operator.mkdir()
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": str(operator)}, clear=True):
+            self.assertEqual(self.instance._fonts_directory(), operator)
+
+    def test_empty_env_uses_the_image_fonts(self):
+        for value in ("", "   "):
+            with self.subTest(value=value):
+                with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": value}, clear=True):
+                    self.assertEqual(self.instance._fonts_directory(), worker_module.DEFAULT_FONTS_DIR)
+
+    def test_missing_env_directory_warns_once_and_uses_the_image_fonts(self):
+        missing = self.root / "operator-fonts"
+        workdir = self.root / "work"
+        workdir.mkdir()
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": str(missing)}, clear=True):
+            with mock.patch.object(worker_module, "DEFAULT_FONTS_DIR", self.image_fonts):
+                with self.assertLogs(level="WARNING") as captured:
+                    self.instance._copy_fonts(workdir)
+
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn("operator-fonts", captured.output[0])
+        self.assertNotIn(str(missing), captured.output[0])
+        self.assertTrue((workdir / "fonts" / "BeVietnamPro-Regular.ttf").is_file())
+
+    def test_empty_env_copies_the_image_fonts(self):
+        workdir = self.root / "work-empty"
+        workdir.mkdir()
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": ""}, clear=True):
+            with mock.patch.object(worker_module, "DEFAULT_FONTS_DIR", self.image_fonts):
+                self.instance._copy_fonts(workdir)
+        self.assertTrue((workdir / "fonts" / "BeVietnamPro-Regular.ttf").is_file())

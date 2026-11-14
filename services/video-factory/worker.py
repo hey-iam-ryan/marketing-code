@@ -91,9 +91,9 @@ VF_TEMP_PREFIXES = (
 )
 VF_DIR_PREFIXES = (".render-work-", ".render-video-", ".voice-work-")
 DEFAULT_VOICE = "vieneu-default"
-# Font thương hiệu: image cài sẵn Be Vietnam Pro (OFL) tại đường dẫn mặc định;
-# mount read-only đè lên đúng đường dẫn đó, hoặc VIDEO_FACTORY_FONTS trỏ chỗ khác,
-# thì bản của người vận hành thắng font trong image.
+# Font thương hiệu: image cài sẵn Be Vietnam Pro (OFL) tại đường dẫn mặc định.
+# VIDEO_FACTORY_FONTS trỏ tới thư mục dùng được thì bản của người vận hành thắng;
+# biến rỗng hoặc thư mục không dùng được thì rơi về font trong image (không phải DejaVu).
 DEFAULT_FONTS_DIR = Path("/opt/video-factory/fonts")
 FONTS_ENV = "VIDEO_FACTORY_FONTS"
 # Composition cũ trỏ tuyệt đối vào /opt; HyperFrames chỉ phục vụ thư mục dựng nên bản
@@ -902,14 +902,30 @@ class RenderWorker:
         self._copy_tree(source, target)
 
     def _fonts_directory(self) -> Path:
-        configured = os.environ.get(FONTS_ENV)
-        return Path(configured) if configured else DEFAULT_FONTS_DIR
+        """Thư mục font: bản của người vận hành nếu dùng được, ngược lại font trong image.
+
+        ``VIDEO_FACTORY_FONTS`` rỗng thì dùng font bake trong image. Biến trỏ tới
+        thư mục không tồn tại, không phải thư mục hoặc symlink cũng rơi về font trong
+        image; chỉ log tên thư mục, không log đường dẫn đầy đủ của host.
+        """
+        configured = os.environ.get(FONTS_ENV, "").strip()
+        if not configured:
+            return DEFAULT_FONTS_DIR
+        candidate = Path(configured)
+        if not candidate.is_symlink() and candidate.is_dir():
+            return candidate
+        logging.warning(
+            "Font thương hiệu: thư mục %s không dùng được; dùng font trong image",
+            candidate.name or "?",
+        )
+        return DEFAULT_FONTS_DIR
 
     def _copy_fonts(self, workdir: Path) -> None:
         """Copy font thương hiệu vào ``<workdir>/fonts`` để ``kit/styles.css`` trỏ tới.
 
-        ``VIDEO_FACTORY_FONTS`` thắng đường dẫn mặc định trong image. Không có font
-        (máy dev, image cũ, mount sai đường dẫn) thì bỏ qua: CSS fallback DejaVu Sans.
+        ``VIDEO_FACTORY_FONTS`` dùng được thì thắng đường dẫn mặc định trong image;
+        biến rỗng hoặc trỏ sai thì dùng font trong image. Không có font nào (máy dev,
+        image cũ) thì bỏ qua: CSS fallback DejaVu Sans.
         """
         source = self._fonts_directory()
         if source.is_symlink() or not source.is_dir():
