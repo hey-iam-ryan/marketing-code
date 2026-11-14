@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import tempfile
+import types
 import unittest
 
 from tests import support
@@ -176,6 +177,36 @@ class VoicePassTest(unittest.TestCase):
         self.assertAlmostEqual(failed["limit_s"], 60.0, places=3)
         self.assertFalse((self.directory / protocol.VOICE_MANIFEST_NAME).exists())
         self.assertFalse((self.directory / protocol.VOICE_DIR_NAME).exists())
+
+    def test_missing_length_limit_fails_closed(self):
+        real = scene_gate.load_scene_script()
+        attrs = {
+            name: getattr(real, name)
+            for name in dir(real)
+            if not name.startswith("__")
+        }
+        attrs.pop("max_total_seconds", None)
+        write_voice_request(self.directory)
+        tts = support.RecordingTTS(voice_script(), self.directory / "tts")
+        worker = worker_module.RenderWorker(
+            self.root,
+            tts=tts,
+            renderer=support.FakeRenderer(),
+            scene_script=types.SimpleNamespace(**attrs),
+            now=lambda: NOW,
+        )
+
+        outcome = worker.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "worker_error")
+        failed = json.loads(
+            (self.directory / protocol.VOICE_FAILED_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(failed["reason"], "worker_error")
+        self.assertIn(
+            "max_total_seconds", json.dumps(failed["errors"], ensure_ascii=False)
+        )
 
     def test_new_voice_pass_replaces_old_voice(self):
         self.assertTrue(self.run_voice_pass(voice_script(s1=6.0)).ok)
