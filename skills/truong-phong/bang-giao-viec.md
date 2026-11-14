@@ -1,6 +1,6 @@
 # Bảng giao việc
 
-Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` (Phase 1–3) và field `Nhân viên` trên GitHub Projects (Phase 4).
+Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>`. Label là nguồn sự thật; field `Nhân viên` trên GitHub Projects chỉ dùng nếu POC #4 đạt và Giám đốc đổi quy ước.
 
 | Loại việc | Mã nhân viên chính | Dự phòng | Ghi chú |
 |---|---|---|---|
@@ -12,7 +12,7 @@ Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` (Phas
 | Caption, carousel, thread cho từng nền tảng | `social-editor` | `copywriter-vn` / `copywriter-en` | Không đặt link trong bài X |
 | Thumbnail, slide carousel | `designer` | — | Chữ chèn bằng template |
 | Soát nội dung, nghiệm thu | `brand-guard` | — | **Phải khác hãng model với người viết** |
-| Dựng video từ kịch bản (kể cả thiết kế hiệu ứng) | `video-factory` | — | Code trên server; hiệu ứng do vai trò `motion` trong Ops thiết kế, bạn không viết |
+| Dựng video từ kịch bản (kể cả thiết kế hiệu ứng) | `video-factory` | — | Trên server: giọng trước → motion → dựng; hiệu ứng do vai trò `motion` trong Ops viết, bạn không viết |
 | Số liệu, báo cáo tuần, bảng điểm nền tảng | `analyst` | `strategist` | X: chỉ đọc số liệu một lần sau 7 ngày |
 | Tính năng lớn cần spec | `kiro` | `claude-code` | Kiro viết spec, rồi tạo thẻ code cho Claude Code / Codex |
 | Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |

@@ -66,7 +66,7 @@ Tiến độ: 3/8
 | T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | xong | T019 | #29 |
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
 | T023 | Analyst và vòng tự học | cho-duyet | T022 | #31 |
-| T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
+| T024 | Cập nhật skill truong-phong sang Phase 4 | cho-duyet | T021, T020 | #32 |
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
