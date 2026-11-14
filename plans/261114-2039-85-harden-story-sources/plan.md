@@ -1,5 +1,5 @@
 ---
-status: completed
+status: in-progress
 issue: 85
 branch: fix/85-harden-story-sources
 level: medium
@@ -37,6 +37,15 @@ without changing the output contract of `python3 -m content stories`.
    ccTLD, e.g. `bbc.co.uk`, `vnexpress.com.vn`). Use it in `source_host`/`distinct_hosts` so
    `en.wikipedia.org` and `vi.wikipedia.org` count as one source, and in the `candidate_url`
    match of `factcheck.is_verified`. `source_key` is unchanged.
+4. **Scoring token budget** (added 2026-11-14 after the real run failed twice with
+   `model dùng hết max_tokens (reasoning_tokens: 2000)`: every current OpenRouter `:free` model
+   reasons, and `scoring.py` hard-codes `max_tokens=2000`). Read the budget from the env name
+   `STORY_LLM_MAX_TOKENS` in `client_from_env`, validated like `STORY_LLM_MAX_REQUESTS`
+   (integer, range 1000–32000, default 8000, `ModelConfigError` on a bad value → exit 2), and pass
+   it to `self.complete(...)` instead of the literal 2000. Document the name in
+   `docs/story-sourcing-runbook.md` (table in section 1) and in the existing
+   `STORY_LLM_MAX_REQUESTS` line of `services/ops/README.md`; add `STORY_LLM_MAX_TOKENS=` to
+   `infra/secrets/ops.env.example` only if `STORY_LLM_MAX_REQUESTS` is already listed there.
 
 ## Acceptance criteria
 - Test: a feed with `<!DOCTYPE` or `<!ENTITY` produces zero candidates and does not raise.
@@ -45,11 +54,13 @@ without changing the output contract of `python3 -m content stories`.
   `en.wikipedia.org` + `bbc.co.uk` is kept; `news.bbc.co.uk` + `bbc.co.uk` is dropped.
 - Test: the candidate-host match still accepts a fact whose source is a sibling subdomain of
   the candidate (`en.wikipedia.org` candidate, `vi.wikipedia.org` + other-site sources).
+- Test: scoring sends `max_tokens=8000` by default and the env value when set; a non-integer
+  or out-of-range `STORY_LLM_MAX_TOKENS` raises `ModelConfigError`.
 - Existing tests, including the `scene_script` parity test, stay green.
 
 ## Validation
 ```sh
-cd services/ops && python3 -m unittest discover -s content -p 'test_*.py'
+cd services/ops && python3 -m unittest discover -s content -t . -p 'test_*.py'
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/check_repo.py
 git diff --check
