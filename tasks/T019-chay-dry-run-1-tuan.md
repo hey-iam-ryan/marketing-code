@@ -12,7 +12,7 @@ Chạy cả đường đăng ở chế độ thử trong 1 tuần.
 ## Tiêu chí nghiệm thu
 - [ ] Một gói đi trọn từ lệnh đăng đến đã đăng, không trùng
 - [ ] Tắt máy giữa chừng không gây đăng trùng
-- [ ] Có test hoặc hướng dẫn chạy thử
+- [x] Có test hoặc hướng dẫn chạy thử
 - [ ] Không có bí mật trong code
 
 ## Ghi chú
