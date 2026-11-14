@@ -60,6 +60,18 @@ không LLM, không gọi Telegram:
    `current_hash_of` khớp `package_hash`, và `targets` không rỗng — đúng các điều kiện
    `approvals.py` kiểm tra. Caption bị giới hạn 4096 đơn vị UTF-16 như `telegram_channel`.
 
+Chạy trên server: image Ops chỉ có file lõi, không có `scripts/`, nên copy script vào
+container rồi chạy với `PYTHONPATH=/app` (kho gói trong container là `/packages`):
+
+```sh
+cd ~/marketing-deploy/current/infra
+docker compose cp ../scripts/ops-package-trial.py ops:/tmp/ops-package-trial.py
+docker compose exec -e PYTHONPATH=/app ops python3 /tmp/ops-package-trial.py \
+  --root /packages --content-id vn-9001 --text "<caption>"          # kiểm tra, không ghi
+docker compose exec -e PYTHONPATH=/app ops python3 /tmp/ops-package-trial.py \
+  --root /packages --content-id vn-9001 --text "<caption>" --yes    # ghi thật
+```
+
 Giới hạn: công cụ **bỏ qua** caption + QA của `content.run_package` và không tạo
 `script.yaml`/`report.json`/media. Vì vậy nó **không** xác minh mục "gói chỉ có chữ đi qua
 `run_package` mà không cần `video.mp4`" ở mục 2 — mục đó vẫn phải thử bằng `run_package`
