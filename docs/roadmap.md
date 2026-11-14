@@ -51,7 +51,7 @@ Tiến độ: 5/8
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
-| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | inbox | T021, T033 | — |
+| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | cho-duyet | T033 | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 

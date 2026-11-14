@@ -83,10 +83,10 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
   trình/máy.
 - Vẫn còn khe rất nhỏ giữa lúc kiểm tra hash và lúc gọi nền tảng; nội dung của một
   `content_id` phải bất biến sau khi duyệt.
-- Vòng lặp hiện không cấu hình nền tảng vì chưa có nguồn nội dung và hash thật.
-  Nó chỉ ghi heartbeat; không đăng bài dù có key hoặc job. `run_at`/
-  `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: khi
-  tích hợp phải dùng hàng đợi riêng cho từng nền tảng hoặc bổ sung lọc an toàn.
+- Vòng lặp đã gắn **Telegram Channel** khi đủ cấu hình T038 (xem mục "Đăng gói đã duyệt
+  lên Telegram Channel"); các nền tảng còn lại chưa gắn. `run_at`/
+  `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: mỗi
+  DB chỉ được gắn một nền tảng, nên hàng đợi gắn Telegram chỉ chứa tài khoản Telegram.
 - `pause()` không hủy job đang `sending` (bài đang gửi dở sẽ hoàn tất) — đúng với
   "hủy lịch chưa chạy".
 - Chưa mã hóa token OAuth trong DB (mục 13 thiết kế); lớp này không giữ token.
@@ -1536,6 +1536,98 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
 - X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
   thật vượt giới hạn.
 
+## Đăng gói đã duyệt lên Telegram Channel (`runner.py`, T038)
+
+Nền tảng đầu tiên nối vào vòng lặp Ops: một gói đã duyệt trong `OpsQueue` đi trọn tới
+`sent` mà không có đường nào khác gọi publisher. `build_telegram_channel()` dựng **một**
+binding `(OpsQueue, TelegramChannel, current_hash_of)` và `main()` truyền binding đó vào
+`run_loop`; không đủ cấu hình thì không có binding và Ops vẫn chạy heartbeat, báo cáo,
+duyệt và Dispatcher.
+
+- **Dùng chung hàng đợi với phần duyệt**: binding lấy đúng đối tượng `OpsQueue` mà
+  `build_approvals()` mở cho tài khoản đích, không mở kết nối thứ hai trên cùng DB. Nhờ
+  vậy job do nút ✅ xếp hàng cũng chính là job `publish_due` nhìn thấy.
+- **`load_text`**: đọc thẳng `<PACKAGES_ROOT>/<content_id>/captions/telegram.txt` do
+  `content.run_package` ghi (Ops không import `content.captions`). Sai `content_id`,
+  thiếu file, symlink/thoát kho gói, không phải UTF-8 hoặc rỗng đều ném
+  `PermanentError`: job `failed`, không gọi Telegram, không bao giờ đăng tin rỗng.
+- **`current_hash_of`**: `package.current_hash_of(content_id, PACKAGES_ROOT)`, tức
+  `package_hash` tính lại từ file thật; gói đổi sau khi duyệt thì job `failed` và không
+  gọi mạng (kiểm tra hash lần hai của `publish_due`).
+- **Khởi động lại (at-most-once, fail closed)**: job còn `sending` được
+  `recover_inflight` hỏi `find_by_key` trước. Telegram Bot API không tra cứu được theo
+  khóa, nên **production không truyền `lookup`**: binding gắn lookup mặc định ném
+  `PermanentError`, `recover_inflight` đánh job `failed` và **không** tự đăng lại. Người
+  vận hành kiểm tra kênh và đăng tay nếu cần. Truyền `lookup(key) -> message_id | None`
+  thật (chỉ mục do nơi gọi duy trì) thì job tự về `sent` khi bài đã có; test
+  `test_restart_while_sending_without_lookup_fails_closed` và
+  `test_restart_while_sending_with_lookup_does_not_post_twice` chứng minh cả hai đường.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops trong `secrets/ops.env`; bắt buộc để đăng |
+| `TELEGRAM_CHANNEL_CHAT_ID` | — | Kênh đích (`@kenh_thu_nghiem` hoặc ID số `-100…`); không bí mật, bắt buộc để đăng |
+| `TELEGRAM_CHANNEL_TARGET` | `telegram-main` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng lên kênh này |
+| `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
+| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi Telegram; DB này chỉ được chứa tài khoản Telegram |
+| `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/captions/telegram.txt` |
+
+Thiếu `TELEGRAM_CHANNEL_BOT_TOKEN` hoặc `TELEGRAM_CHANNEL_CHAT_ID`, thiếu phần duyệt,
+hoặc `TELEGRAM_CHANNEL_TARGET` không có trong `APPROVAL_TARGET_QUEUES`: Ops ghi **một
+dòng log** chỉ nêu **tên biến** thiếu/không khớp (không có token, không có giá trị) và
+chạy tiếp. Log lúc khởi động ghi rõ đã gắn Telegram Channel hay chưa.
+
+### Chạy thử trên kênh thử
+
+1. Tạo một **kênh Telegram riêng để thử** (không dùng kênh thật), thêm bot của Ops làm
+   admin có quyền đăng bài.
+2. Trong `shared/settings.env`: đặt `TELEGRAM_CHANNEL_CHAT_ID=@kenh_thu_nghiem` (hoặc ID
+   số của kênh), `TELEGRAM_CHANNEL_TARGET=telegram-main`, `APPROVAL_ENABLED=1`,
+   `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`, `PACKAGES_ROOT=/packages`.
+   Trong `shared/secrets/ops.env` (quyền 600): đặt `TELEGRAM_CHANNEL_BOT_TOKEN`. Chỉ
+   ghi **tên** key vào Issue/chat/log, không dán giá trị.
+3. Có một gói thật trong `PACKAGES_ROOT` với `captions/telegram.txt` (ví dụ
+   `python3 -m content.run_package --package <content_id> --root <PACKAGES_ROOT>`) và
+   duyệt gói bằng nút ✅ như bình thường — không gọi publisher từ tay.
+4. Khởi động lại Ops và xem log: dòng "Ops bắt đầu; đã gắn Telegram Channel qua tài
+   khoản telegram-main" (không có token). Kiểm tra kênh thử có **đúng một** tin, rồi
+   `OpsQueue.get(<content_id>, telegram-main)` cho `state=sent` và `remote_id` là
+   `message_id`.
+5. Xóa tin trên kênh thử sau khi xác minh. Rollback: xóa `TELEGRAM_CHANNEL_CHAT_ID` rồi
+   khởi động lại — Ops không gắn binding, job đã duyệt nằm nguyên trong hàng đợi.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+`test_runner_telegram.py` (19 test, transport giả, SQLite/temp dir) phủ: đủ cấu hình →
+đúng một binding dùng lại `OpsQueue` của phần duyệt; thiếu token/chat id → không binding
++ đúng một dòng log + `main` vẫn gọi vòng lặp; job đã duyệt đăng đúng một lần; hash gói
+lệch → `failed` và transport không được gọi; caption thật do `package.py` dựng, hash tính
+từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `PermanentError`; khởi
+động lại khi `sending` không có lookup → `failed`, không đăng lại; có `lookup` thật →
+`sent`, không đăng lại; token không xuất hiện trong log.
+
+### Giới hạn còn lại
+
+- **Chỉ chữ**: chưa gửi media/album, chưa hỗ trợ topic; caption dài quá 4096 đơn vị
+  UTF-16 bị `TelegramChannel` chặn (job `failed`), không tự cắt.
+- **Một hàng đợi một nền tảng**: `publish_due` không lọc theo tài khoản, nên DB gắn
+  Telegram chỉ được chứa tài khoản Telegram. YouTube (T014), X Web Intent (T016) và
+  Facebook Page (T015) **chưa** gắn vào vòng lặp; tiếp tục chạy tay theo mục của chúng.
+- **Không tra cứu được, nên fail closed**: Telegram Bot API không có khóa tra cứu. Job
+  còn `sending` sau khi tiến trình chết giữa lúc gửi bị đánh `failed` (không tự đăng lại);
+  người vận hành kiểm tra kênh và đăng tay nếu cần. Vì cùng lý do, một job đã lỗi tạm
+  thời cũng **không tự thử lại** khi chưa có `lookup` thật — `publish_due` hỏi khóa trước
+  khi thử lại và dừng hẳn thay vì có thể đăng trùng. Muốn tự động: truyền `lookup`.
+- **Chưa đăng thử lên kênh thật trong repo này**; cần kênh thử + bot token + một lượt
+  duyệt của Giám đốc. Gói không có `captions/telegram.txt` (ví dụ gói chỉ có text và
+  chưa chạy `content.run_package`) sẽ `failed` thay vì đăng nội dung khác.
+
 ## Facebook Page (`facebook_page.py`)
 
 Phần đăng bài của T015. Chỉ dùng thư viện chuẩn; **không** đọc tệp key hay biến môi
@@ -1629,7 +1721,7 @@ queue.publish_due(time.time(), page, store.current_hash)
    `docs/credentials.md`); không commit, không dán vào Issue/chat/log.
 3. Chạy một job thật bằng đoạn mã ở mục "Dùng thử" trong tiến trình của bạn, với
    `load_text`/`current_hash_of` trỏ vào kho nội dung thật. **Không** chạy qua
-   `runner.py`: vòng lặp hiện chưa cấu hình nền tảng (xem giới hạn của service Ops).
+   `runner.py`: vòng lặp mới gắn Telegram Channel (T038), chưa gắn Facebook Page.
    Mỗi lần chạy chỉ đăng khi hash khớp hash đã duyệt.
 4. Kiểm tra bài trên Page thử nghiệm, rồi xóa bài thử sau khi xác minh. Lần chạy thử này
    vẫn cần một lượt duyệt của Giám đốc; AI không tự đăng.
@@ -1837,14 +1929,15 @@ có nhóm này thì bỏ qua bước chgrp. Nếu `PACKAGES_ROOT` trỏ vào th�
 không ghi được bởi user Ops, service ghi một dòng cảnh báo.
 
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
-cầu key YouTube/Meta. Hiện chưa có nguồn nội dung/hash thật nên service chỉ chạy
-heartbeat, không tạo hoặc duyệt job và không gửi bài. Chưa có nguồn hạn token phù hợp
-nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào vòng lặp nhưng chỉ
-gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có bot token; chưa xác minh với
-topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy chỉ chứng minh tiến trình
-đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc gửi báo cáo. Quy trình
-kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng chứng để tick T022): xem mục
-"Chạy thật trên server" ở phần Báo cáo phía trên.
+cầu key YouTube/Meta. Khi đủ cấu hình T038 (`TELEGRAM_CHANNEL_BOT_TOKEN`,
+`TELEGRAM_CHANNEL_CHAT_ID` và `APPROVAL_TARGET_QUEUES`), vòng lặp đăng các job đã duyệt
+lên Telegram Channel; thiếu cấu hình thì chỉ ghi heartbeat và không đăng. Chưa có nguồn
+hạn token phù hợp nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào
+vòng lặp nhưng chỉ gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có
+bot token; chưa xác minh với topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy
+chỉ chứng minh tiến trình đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc
+gửi báo cáo. Quy trình kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng chứng để tick
+T022): xem mục "Chạy thật trên server" ở phần Báo cáo phía trên.
 
 ### Chạy thử và xác minh sau deploy
 
