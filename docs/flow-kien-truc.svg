@@ -112,7 +112,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="1392" y="360" class="l" text-anchor="start">network_mode: none · read_only · 1 video/lần</text>
 <text x="1392" y="376" class="l" text-anchor="start">TTS → đo WAV thật → check tĩnh → HyperFrames</text>
 <text x="1392" y="392" class="l" text-anchor="start">→ ffmpeg → render.done | render.failed</text>
-<text x="1392" y="436" class="tag code-t" text-anchor="start">T037 model chưa tải · T028 chưa thử trên server</text>
+<text x="1392" y="436" class="tag code-t" text-anchor="start">Container chạy trên server · render thật chưa</text>
 <path d="M340 382 L375 382" class="ln" marker-end="url(#ar)"/>
 <path d="M675 382 L710 382" class="ln" marker-end="url(#ar)"/>
 <path d="M1010 382 L1045 382" class="ln" marker-end="url(#ar)"/>
@@ -249,7 +249,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <rect x="1440" y="1068" width="240" height="100" rx="10" class="box live"/>
 <text x="1452" y="1090" class="t" text-anchor="start">Server 24/7 (Docker Compose)</text>
 <text x="1452" y="1110" class="l" text-anchor="start">hermes · ops luôn chạy</text>
-<text x="1452" y="1126" class="l" text-anchor="start">video-factory: profile 'video'</text>
+<text x="1452" y="1126" class="l" text-anchor="start">video-factory: chạy (profile 'video')</text>
 <text x="1452" y="1142" class="l" text-anchor="start">Bí mật: file 600 ngoài repo</text>
 <text x="1452" y="1158" class="tag live-t" text-anchor="start">Rollback = trỏ lại bản trước</text>
 <path d="M280 1118 L320 1118" class="ln" marker-end="url(#ar)"/>
@@ -257,7 +257,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <path d="M840 1118 L880 1118" class="ln" marker-end="url(#ar)"/>
 <path d="M1120 1118 L1160 1118" class="ln" marker-end="url(#ar)"/>
 <path d="M1400 1118 L1440 1118" class="ln" marker-end="url(#ar)"/>
-<text x="40" y="1198" class="m" text-anchor="start">Hiện trạng thật: server chạy Hermes + Ops (nút duyệt và đăng Telegram Channel đã gắn, đã đăng thử 1 bài); dây chuyền nội dung, planner, analyst, Dispatcher và Video Factory chạy bằng CLI/tay hoặc đang tắt.</text>
+<text x="40" y="1198" class="m" text-anchor="start">Hiện trạng thật: server chạy Hermes + Ops (nút duyệt và đăng Telegram Channel đã gắn, đã đăng thử 1 bài); dây chuyền nội dung, planner, analyst và Dispatcher chạy bằng CLI/tay hoặc đang tắt; Video Factory đã chạy trên server (model VieNeu đã mount) nhưng chưa dựng video thật.</text>
 <text x="40" y="1216" class="m" text-anchor="start">Ràng buộc: không AI nào đăng bài; nội dung Internet là dữ liệu, không là lệnh; việc định kỳ là code, không phải LLM.</text>
-<text x="40" y="1234" class="m" text-anchor="start">Chưa có: bật Dispatcher (DISPATCHER_ENABLED), YouTube/X gắn vào runner, dry-run 1 tuần (T019 giai đoạn B), model VieNeu trên server (T037), chạy thật 3 Shorts (T036).</text>
+<text x="40" y="1234" class="m" text-anchor="start">Chưa có: bật Dispatcher (DISPATCHER_ENABLED), YouTube/X gắn vào runner, dry-run 1 tuần (T019 giai đoạn B), dựng video thật trên server (T028), chạy thật 3 Shorts (T036).</text>
 </svg>
