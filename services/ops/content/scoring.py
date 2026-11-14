@@ -14,11 +14,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from content.factcheck import Fact
-from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
+from content.http import Transport, default_transport
 from content.llm import (
     PROVIDERS,
     BudgetExceeded,
     ChatClient,
+    LLM_TIMEOUT_SECONDS,
     LLMError,
     ModelConfigError,
     ModelError,
@@ -217,7 +218,7 @@ class OpenRouterClient(ChatClient):
         api_url: str | None = None,
         max_requests: int = DEFAULT_MAX_REQUESTS,
         max_tokens: int = DEFAULT_MAX_TOKENS,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout: float = LLM_TIMEOUT_SECONDS,
         provider: str = "openrouter",
     ) -> None:
         if isinstance(max_requests, bool) or not isinstance(max_requests, int):

@@ -265,6 +265,11 @@ class EnvTest(unittest.TestCase):
         client_from_env(transport, environ=env).score([ITEM])
         self.assertEqual(transport.calls[0]["url"], API_URL)
 
+    def test_scoring_waits_as_long_as_other_llm_roles(self):
+        transport = FakeTransport()
+        make_client(transport, content=json.dumps(VALID)).score([ITEM])
+        self.assertEqual(transport.calls[0]["timeout"], 180.0)
+
     def test_unknown_provider_is_rejected(self):
         with self.assertRaises(ModelConfigError) as ctx:
             client_from_env(FakeTransport(), environ={ENV_PROVIDER: "unknown"})
