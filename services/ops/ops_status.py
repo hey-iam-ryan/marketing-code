@@ -577,11 +577,15 @@ def _timeline_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     đầu từ mốc tạo job và kết thúc ở sự kiện chuyển sang ``text_done``, nên thời
     gian viết kịch bản không bị tính thiếu một nhịp. Trạng thái cuối chưa có chuyển
     tiếp thì không có bước; thời gian chờ sau đó (nếu có) nằm ở mục đăng và tổng.
+    Sự kiện không nối tiếp trạng thái trước (job tạo trước migration, Ops cũ ghi
+    trong lúc deploy) có thời gian ``None`` thay vì cộng bừa khoảng bị thiếu.
     """
     steps: list[dict[str, Any]] = []
     for index in range(1, len(events)):
         event = events[index]
-        start_at = float(events[index - 1]["at"])
+        previous = events[index - 1]
+        contiguous = previous["to_state"] == event["from_state"]
+        start_at = float(previous["at"])
         end_at = float(event["at"])
         steps.append(
             {
@@ -589,9 +593,15 @@ def _timeline_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "to_state": event["to_state"],
                 "start_at": start_at,
                 "end_at": end_at,
-                "duration_seconds": max(0.0, end_at - start_at),
-                "code": _TIMELINE_STEP_CODES.get(
-                    (event["from_state"], event["to_state"])
+                "duration_seconds": (
+                    max(0.0, end_at - start_at) if contiguous else None
+                ),
+                "code": (
+                    _TIMELINE_STEP_CODES.get(
+                        (event["from_state"], event["to_state"])
+                    )
+                    if contiguous
+                    else None
                 ),
                 "note": event["note"],
             }
@@ -638,15 +648,18 @@ def _timeline_total(
     """Tổng thời gian thực từ sự kiện đầu tiên đến mốc cuối cùng có số liệu."""
     if not events:
         return None, None, None
-    start = min(float(event["at"]) for event in events)
+    # Chỉ tính từ chuỗi sự kiện liền mạch cuối cùng: chỗ đứt (job tạo trước
+    # migration hoặc Ops cũ ghi trong lúc deploy) không được cộng vào tổng.
+    chain_start = 0
+    for index in range(1, len(events)):
+        if events[index]["from_state"] != events[index - 1]["to_state"]:
+            chain_start = index
+    start = float(events[chain_start]["at"])
     end = max(float(event["at"]) for event in events)
     for wait in waits:
-        if wait["created_at"] is not None:
-            start = min(start, float(wait["created_at"]))
         if wait["decided_at"] is not None:
             end = max(end, float(wait["decided_at"]))
     for publish in publishes:
-        start = min(start, float(publish["run_at"]))
         if publish["sent_at"] is not None:
             end = max(end, float(publish["sent_at"]))
     return max(0.0, end - start), start, end

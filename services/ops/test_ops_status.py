@@ -462,6 +462,8 @@ class TimelineTest(unittest.TestCase):
             "REPORT_TIMEZONE": "Asia/Saigon",
         }
         self.t0 = NOW - 10_000.0
+        # Đồng hồ store đi theo mốc từng bước để sự kiện có thời gian thật.
+        self.dispatcher_clock = {"now": self.t0}
         self.out = io.StringIO()
         self.err = io.StringIO()
 
@@ -471,6 +473,7 @@ class TimelineTest(unittest.TestCase):
     # ------------------------------------------------------------------ dữ liệu
 
     def step(self, store, expected, new_state, at, **fields):
+        self.dispatcher_clock["now"] = at
         self.assertTrue(
             store.update(
                 self.CONTENT_ID,
@@ -484,7 +487,10 @@ class TimelineTest(unittest.TestCase):
     def build_lifecycle(self):
         """Chu kỳ đầy đủ với mốc cố định: 10+1+15+40+5+1+10 phút rồi đăng 20 phút."""
         t0 = self.t0
-        store = DispatcherStore(self.dispatcher_db)
+        self.dispatcher_clock["now"] = t0
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: self.dispatcher_clock["now"]
+        )
         try:
             store.create(content_id=self.CONTENT_ID, card_number=7, now=t0)
             self.step(store, dispatcher.NEW, dispatcher.TEXT_DONE, t0 + 600)
@@ -733,6 +739,49 @@ class TimelineTest(unittest.TestCase):
             )
         finally:
             conn.close()
+
+    def test_non_contiguous_events_are_missing_data_and_total_uses_the_last_chain(self):
+        self.build_lifecycle()
+        # Mô phỏng sự kiện bị thiếu: job tạo trước migration hoặc Ops cũ ghi
+        # trong lúc deploy, nên chuỗi nhảy từ text_done sang rendering.
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.execute(
+                "DELETE FROM job_events WHERE content_id = ? AND to_state = ?",
+                (self.CONTENT_ID, dispatcher.SCRIPT_REVIEW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        steps = {
+            (step["from_state"], step["to_state"]): step
+            for step in data["steps"]
+        }
+        self.assertEqual(
+            steps[("new", "text_done")]["duration_seconds"], 600.0
+        )
+        gap = steps[("script_review", "rendering")]
+        self.assertIsNone(gap["duration_seconds"])
+        self.assertIsNone(gap["code"])
+        self.assertEqual(
+            steps[("rendering", "rendered")]["duration_seconds"], 2_400.0
+        )
+        self.assertEqual(data["codes"]["kich-ban"], 600.0)
+        self.assertEqual(data["codes"]["duyet-sua"], 1_500.0)
+        # Tổng chỉ tính chuỗi liền mạch cuối, từ sự kiện rendering.
+        self.assertEqual(data["total_start"], self.t0 + 1_560)
+        self.assertEqual(data["total_seconds"], 6_120.0 - 1_560.0)
+
+        self.out = io.StringIO()
+        code = self.run_timeline()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn("script_review → rendering", self.out.getvalue())
+        self.assertIn("chưa có số liệu", self.out.getvalue())
 
     def test_unknown_content_id_is_missing_data(self):
         self.build_lifecycle()

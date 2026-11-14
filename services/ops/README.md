@@ -2157,9 +2157,12 @@ python3 -m ops_status timeline vn-0001 --json
 Nội dung in ra:
 
 - **Bước**: mỗi lần chuyển trạng thái trong `job_events` (append-only, ghi trong cùng
-  giao dịch với job) kèm mốc bắt đầu và độ dài. Chuyển tiếp khớp mã nhật ký thời gian
+  giao dịch với job) kèm mốc bắt đầu và độ dài; mốc là lúc chuyển trạng thái thật, nên
+  bước chạy lâu trong một nhịp vẫn có độ dài thật. Chuyển tiếp khớp mã nhật ký thời gian
   được gắn nhãn `kich-ban` (new → text_done), `giong-doc+dung` (rendering → rendered),
-  `caption` (rendered → packaged).
+  `caption` (rendered → packaged). Sự kiện không nối tiếp trạng thái trước (job tạo
+  trước migration, hoặc Ops cũ ghi trong lúc deploy) hiện `chưa có số liệu` và không
+  được gắn mã.
 - **Giám đốc chờ duyệt**: hai dòng `script` và `package`, lấy đúng yêu cầu đã ghim trên
   job (không có thì yêu cầu mới nhất của loại đó), thời gian `created_at → decided_at`.
   Yêu cầu còn `pending`/`expired` hiện `chưa có số liệu`.
@@ -2168,8 +2171,9 @@ Nội dung in ra:
   gửi hiện trạng thái và `chưa có số liệu`.
 - **Nhật ký thời gian**: tổng theo mã `kich-ban`, `giong-doc+dung`, `caption`,
   `duyet-sua` (tổng hai lần chờ duyệt), `dang` (tổng thời gian đăng của các job `sent`),
-  rồi **Tổng** thời gian thực từ sự kiện đầu tiên đến mốc cuối cùng có số liệu. Tổng này
-  gồm cả thời gian chờ giữa các nhịp Dispatcher nên có thể lớn hơn tổng các mã.
+  rồi **Tổng** thời gian thực từ đầu chuỗi sự kiện liền mạch cuối cùng đến mốc cuối cùng
+  có số liệu. Tổng này gồm cả thời gian chờ giữa các nhịp Dispatcher nên có thể lớn hơn
+  tổng các mã.
 - Job tạo trước khi có `job_events`, DB/bảng chưa có, hoặc `content_id` không tồn tại:
   hiện `chưa có số liệu`, **không** phải lỗi (mã thoát `0`).
 
