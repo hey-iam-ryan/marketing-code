@@ -50,7 +50,7 @@ Thành phần chưa bật ở phase hiện tại thì bỏ qua. Việc định k
 ## Nơi làm việc
 - **Thẻ nội dung, nhật ký:** Issues trong repo `hey-iam-ryan/marketing-hq`, theo `mau-the-kanban.md`. Ghi thời gian từng video vào Issue ghim **"Nhật ký thời gian"** (chỉ khi được yêu cầu — xem `nhat-ky-thoi-gian.md`). Issue ghim này **không phải thẻ công việc** nên **không gắn label `nv:*`**.
 - **Channel Bible:** `templates/channel-bible.vn.md` trong repo `hey-iam-ryan/marketing-code` (đọc qua GitHub; **chỉ đọc**). Đây là **nguồn duy nhất**; Planner và Dispatcher trong Ops cũng đọc đúng file này. Muốn đổi thì gửi đề xuất cho Giám đốc.
-- **Thẻ dev:** Issues trong repo `hey-iam-ryan/marketing-code`. Dispatcher **không** đọc repo này; người vận hành kỹ thuật chạy Kiro/Claude Code/Codex theo thẻ.
+- **Thẻ dev:** Issues trong repo `hey-iam-ryan/marketing-code`. Dispatcher **không** đọc repo này; người vận hành kỹ thuật chạy Claude Code/Codex theo thẻ.
 - **Trạng thái đường đăng:** nằm trong DB của Ops trên server. Bạn không có terminal, không đọc DB và không tự suy ra số liệu.
 
 ## Label (nguồn sự thật)
