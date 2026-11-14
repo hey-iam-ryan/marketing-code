@@ -2,7 +2,7 @@
 id: T038
 title: "Nối Telegram Channel vào runner Ops để đăng gói đã duyệt"
 stream: S3
-status: cho-duyet
+status: xong
 wait: [T033]
 ---
 ## Mục tiêu và đầu ra

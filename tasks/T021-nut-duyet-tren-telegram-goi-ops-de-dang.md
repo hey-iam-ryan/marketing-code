@@ -3,7 +3,7 @@ id: T021
 title: "Nút ✅ Duyệt trên Telegram gọi Ops để đăng"
 stream: S4
 issue: 29
-status: cho-duyet
+status: xong
 wait: [T019]
 ---
 ## Mục tiêu và đầu ra
