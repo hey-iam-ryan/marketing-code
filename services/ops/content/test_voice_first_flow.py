@@ -130,15 +130,6 @@ class VoiceFirstFlowTest(unittest.TestCase):
         os.utime(path, ns=(ns, ns))
         return ns
 
-    def complete_voice_pass(
-        self, step: VideoFactoryRenderStep, voice: dict
-    ) -> tuple[str, support.RecordingTTS, RenderWorker]:
-        worker, tts, _renderer = self.worker(voice)
-        token = step.start(self.content_id, self.digest, NOW)
-        self.assertEqual(worker.run_once().reason, "voice_done")
-        self.assertEqual(step.status(self.content_id, token).state, "pending")
-        return token, tts, worker
-
     def test_voice_motion_render_flow_uses_the_real_voice_lengths(self):
         voice = voice_script(s1=6.0)
         voice_lengths = support.planned_durations(voice)
