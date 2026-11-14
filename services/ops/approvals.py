@@ -1102,7 +1102,11 @@ class ApprovalService:
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
             )
 
-        if action == ACTION_APPROVE and self._request_requires_video(request):
+        if (
+            action == ACTION_APPROVE
+            and request.state == "pending"
+            and self._request_requires_video(request)
+        ):
             # Yêu cầu tạo trước bản có video: Giám đốc chưa từng xem video, nên
             # không được xếp hàng. Đánh dấu hết hiệu lực để Dispatcher gửi yêu cầu
             # mới kèm video (reset job về packaged).
