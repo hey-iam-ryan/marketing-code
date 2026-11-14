@@ -33,9 +33,13 @@ from content.textutil import clean_text
 ENV_API_KEY = "OPENROUTER_API_KEY"
 ENV_MODEL = "MODEL_CHEAP"
 ENV_MAX_REQUESTS = "STORY_LLM_MAX_REQUESTS"
+ENV_MAX_TOKENS = "STORY_LLM_MAX_TOKENS"
 
 DEFAULT_MAX_REQUESTS = 2
 MAX_REQUESTS_LIMIT = 5
+DEFAULT_MAX_TOKENS = 8000
+MIN_MAX_TOKENS = 1000
+MAX_MAX_TOKENS = 32000
 MAX_REASON_CHARS = 500
 MAX_FACT_CHARS = 1000
 MAX_SOURCES_PER_FACT = 5
@@ -212,6 +216,7 @@ class OpenRouterClient(ChatClient):
         model: str,
         api_url: str = DEFAULT_API_URL,
         max_requests: int = DEFAULT_MAX_REQUESTS,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         if isinstance(max_requests, bool) or not isinstance(max_requests, int):
@@ -219,6 +224,12 @@ class OpenRouterClient(ChatClient):
         if not 1 <= max_requests <= MAX_REQUESTS_LIMIT:
             raise ModelConfigError(
                 f"{ENV_MAX_REQUESTS} phải trong khoảng 1–{MAX_REQUESTS_LIMIT}"
+            )
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+            raise ModelConfigError(f"{ENV_MAX_TOKENS} phải là số nguyên")
+        if not MIN_MAX_TOKENS <= max_tokens <= MAX_MAX_TOKENS:
+            raise ModelConfigError(
+                f"{ENV_MAX_TOKENS} phải trong khoảng {MIN_MAX_TOKENS}–{MAX_MAX_TOKENS}"
             )
         super().__init__(
             transport,
@@ -229,13 +240,14 @@ class OpenRouterClient(ChatClient):
             timeout=timeout,
             role="cheap",
         )
+        self.max_tokens = max_tokens
 
     def score(
         self, items: Sequence[Mapping[str, object]]
     ) -> tuple[tuple[str, int, str, tuple[Fact, ...]], ...]:
         """Chấm một lượt; request được đếm ngay trước khi gọi mạng."""
         system, user = build_prompt(items)
-        content = self.complete(system, user, max_tokens=2000)
+        content = self.complete(system, user, max_tokens=self.max_tokens)
         return parse_scores(
             extract_json_text(content), [str(item["id"]) for item in items]
         )
@@ -261,11 +273,19 @@ def client_from_env(
             max_requests = int(raw_max)
         except ValueError:
             raise ModelConfigError(f"{ENV_MAX_REQUESTS} phải là số nguyên") from None
+    raw_tokens = str(env.get(ENV_MAX_TOKENS) or "").strip()
+    max_tokens = DEFAULT_MAX_TOKENS
+    if raw_tokens:
+        try:
+            max_tokens = int(raw_tokens)
+        except ValueError:
+            raise ModelConfigError(f"{ENV_MAX_TOKENS} phải là số nguyên") from None
     return OpenRouterClient(
         transport or default_transport(),
         api_key=api_key,
         model=model,
         max_requests=max_requests,
+        max_tokens=max_tokens,
     )
 
 

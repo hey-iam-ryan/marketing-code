@@ -144,11 +144,14 @@ class RssTest(unittest.TestCase):
                 bad_url = "https://bad.example.org/feed"
                 transport = FakeTransport().add(bad_url, 200, declaration + RSS)
                 transport.add(FEED_URL, 200, RSS)
-                self.assertEqual(fetch_news_rss(transport, bad_url), [])
+                with self.assertRaises(SourceError):
+                    fetch_news_rss(transport, bad_url)
                 result = fetch_candidates(
                     transport, rss_feeds=[bad_url, FEED_URL], include_wikipedia=False
                 )
                 self.assertEqual(len(result.candidates), 2)
+                self.assertEqual(len(result.warnings), 1)
+                self.assertIn("DOCTYPE hoặc ENTITY", result.warnings[0])
 
     def test_invalid_feed_url_rejected_before_network(self):
         transport = FakeTransport()

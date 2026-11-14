@@ -8,6 +8,7 @@ bỏ dấu chấm cuối. Test đối chiếu trực tiếp với ``scene_script
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import urllib.parse
 
@@ -33,8 +34,14 @@ def registrable_domain(host: str) -> str:
 
     Với ccTLD hai chữ cái và nhãn cấp hai phổ biến, giữ ba nhãn cuối.
     """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return host
     labels = host.split(".")
-    common_second_levels = {"co", "com", "org", "net", "gov", "edu", "ac"}
+    common_second_levels = {"co", "com", "org", "net", "gov", "edu", "ac", "ne", "or", "go"}
     count = 2
     if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in common_second_levels:
         count = 3
@@ -45,11 +52,16 @@ def source_host(source: str) -> str:
     """Tên miền dùng để đếm nguồn độc lập, hoặc ``""`` nếu không phải nguồn web.
 
     ``source_key`` giữ nguyên chuỗi với nguồn không phải URL (ví dụ "theo lời kể");
-    những giá trị đó không được tính là một tên miền. Host hợp lệ phải có dấu chấm.
+    những giá trị đó không được tính là một tên miền. Host phải có dấu chấm hoặc là IP.
     """
     key = source_key(source)
-    if not key or "." not in key or any(ch.isspace() for ch in key):
+    if not key or any(ch.isspace() for ch in key):
         return ""
+    if "." not in key:
+        try:
+            ipaddress.ip_address(key)
+        except ValueError:
+            return ""
     return registrable_domain(key)
 
 

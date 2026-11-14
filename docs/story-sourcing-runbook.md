@@ -14,6 +14,7 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 | `OPENROUTER_API_KEY` | có | Key OpenRouter. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
 | `MODEL_CHEAP` | có | Model id đúng như OpenRouter liệt kê, kết thúc bằng `:free` (không gõ nguyên mẫu `<model>` trong tài liệu) |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
+| `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 8000 |
 | `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
 
 Hai biến đầu nằm trong file key **ngoài repo**, mặc định
@@ -114,7 +115,7 @@ vẫn do model khai nên Giám đốc đọc lại.
 |---|---|
 | `0` | Có ít nhất một chuyện đủ điều kiện |
 | `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
-| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, `STORY_LLM_MAX_REQUESTS` sai, hoặc tham số CLI sai (argparse) |
+| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
 
 Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
 khi không còn ứng viên nào thì mới có mã `1`.

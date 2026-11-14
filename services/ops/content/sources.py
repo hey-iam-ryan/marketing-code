@@ -297,7 +297,7 @@ def _atom_link(node: ET.Element) -> str:
 
 def _parse_feed(text: str, feed_url: str) -> list[Candidate]:
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
-        return []
+        raise SourceError("RSS/Atom không hợp lệ: không cho phép DOCTYPE hoặc ENTITY")
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:

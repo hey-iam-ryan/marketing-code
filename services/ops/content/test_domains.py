@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from content.domains import distinct_hosts, source_host, source_key  # noqa: E402
+from content.domains import distinct_hosts, registrable_domain, source_host, source_key  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -62,6 +62,22 @@ class DomainTest(unittest.TestCase):
                 "https://news.vnexpress.com.vn/a", "https://vnexpress.com.vn/b",
             ]),
             {"wikipedia.org", "bbc.co.uk", "vnexpress.com.vn"},
+        )
+
+    def test_ip_addresses_and_localhost(self):
+        self.assertEqual(
+            distinct_hosts(["http://10.1.1.1/a", "http://10.2.1.1/b"]),
+            {"10.1.1.1", "10.2.1.1"},
+        )
+        self.assertEqual(registrable_domain("2001:db8::1"), "2001:db8::1")
+        self.assertEqual(source_host("http://[2001:db8::1]/a"), "2001:db8::1")
+        self.assertEqual(source_host("http://localhost/a"), "")
+
+    def test_japanese_second_level_domains_remain_distinct(self):
+        self.assertEqual(
+            distinct_hosts(["https://foo.ne.jp", "https://bar.ne.jp",
+                            "https://foo.or.jp", "https://foo.go.jp"]),
+            {"foo.ne.jp", "bar.ne.jp", "foo.or.jp", "foo.go.jp"},
         )
 
     def test_parity_with_scene_script(self):

@@ -151,7 +151,8 @@ python3 -m content stories --limit 10 --top 5
 ```
 
 - Chỉ nhận model có hậu tố `:free` (ngân sách 0 USD). `STORY_LLM_MAX_REQUESTS` (mặc định 2,
-  tối đa 5) chặn số request mỗi lượt. Key chỉ đi trong header `Authorization`, không vào
+  tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 8000)
+  giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
