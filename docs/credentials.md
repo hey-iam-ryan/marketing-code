@@ -211,7 +211,7 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `YOUTUBE_REFRESH_TOKEN` | `mkt-ops` | Analyst tự đổi access token mỗi lượt chạy (T023, tùy chọn) | Cùng scope như `YOUTUBE_ANALYST_ACCESS_TOKEN` (thêm `yt-analytics-monetary.readonly` nếu bật doanh thu) | Refresh token dài hạn; thu hồi khi nghi lộ | Google Cloud Console → Credentials / trang quyền tài khoản Google |
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
-| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel, gửi báo cáo định kỳ (T022) nhận nút duyệt (T021) và gửi kịch bản nháp của `ops-mcp` vào topic duyệt | Bot riêng, chỉ là admin channel + group báo cáo/duyệt | Khi nghi lộ | BotFather |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel, gửi báo cáo định kỳ (T022), nhận nút duyệt (T021) và gửi kịch bản nháp của `ops-mcp` vào topic duyệt | Bot riêng, chỉ là admin channel + group báo cáo/duyệt | Khi nghi lộ | BotFather |
 | `TELEGRAM_OWNER_ID` | `mkt-ops` | **ID số** (không phải key/token) của Giám đốc — người duy nhất bấm ✅ duyệt (T021); Ops đọc từ env nên đặt cùng `ops.env` quyền 600 | Một ID số, không dùng `TELEGRAM_ALLOWED_USERS` của Hermes | Khi đổi Giám đốc | Cập nhật `ops.env` rồi deploy |
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
