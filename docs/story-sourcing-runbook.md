@@ -156,7 +156,9 @@ python3 -m content cards --from "$run_dir/stories.json" --pick 1,3,4 --apply
 - Lệnh đầu là dry-run: in thẻ sẽ tạo, không gọi GitHub, dùng `--start-id` để xem trước
   `content_id`. Lệnh `--apply` cần `PLANNER_REPO` và `PLANNER_GITHUB_TOKEN` trong
   `ops.env` (chỉ quyền Issues: write trên repo nội dung) và tự tính `content_id` kế tiếp
-  từ các Issue hiện có (`state=all`, số `vn` lớn nhất + 1; không tái dùng số đã cấp).
+  từ brief của các Issue hiện có (`state=all`, số `vn` lớn nhất + 1; không tái dùng số đã
+  cấp). Lệnh đọc lại Issue ngay trước mỗi lần tạo và từ chối nếu id vừa xuất hiện; vì vậy
+  **chỉ chạy một `--apply` tại một thời điểm** trên mỗi repo.
 - Mỗi thẻ vào `tt:inbox` với `nv:copywriter-vn` + `kenh:vn`; **không** tự đặt `tt:ready`.
   Marker ẩn theo URL + tiêu đề nên chạy lại `--apply` không tạo trùng. Giám đốc (hoặc
   Hermes theo phân quyền) đọc thẻ rồi chuyển sang `tt:ready` để Dispatcher nhận.

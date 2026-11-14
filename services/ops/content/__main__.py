@@ -270,6 +270,23 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
 
     failures = 0
     for card in built:
+        content_id = card_builder.content_id_of_card(card)
+        try:
+            latest = planner_github.list_issues(
+                transport, repo=repo, token=token, state="all", timeout=args.timeout
+            )
+        except (planner_github.PlannerGitHubError, ValueError, TypeError) as exc:
+            failures += 1
+            print(f"❌ Không đọc lại được thẻ trước khi tạo {content_id}: {exc}", file=err)
+            continue
+        if content_id in card_builder.collect_content_ids(latest):
+            failures += 1
+            print(
+                f"❌ content_id {content_id} đã xuất hiện trong lúc tạo;"
+                f" từ chối thẻ {card.title}.",
+                file=err,
+            )
+            continue
         try:
             issue = planner_github.create_issue(
                 transport, repo=repo, token=token, card=card, timeout=args.timeout

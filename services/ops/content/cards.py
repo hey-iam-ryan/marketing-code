@@ -9,10 +9,13 @@ backtick/``<``/``>``, còn brief nằm trong một khối mã YAML ở cuối th
 ``dispatcher.parse_card_brief`` đọc. Mỗi claim phải giữ đủ ≥ 2 tên miền nguồn độc lập theo
 quy tắc của ``content.factcheck``; file lưu bị sửa tay cũng bị từ chối.
 
-``content_id`` do ``--apply`` cấp tuần tự: liệt kê Issue hiện có của repo nội dung, lấy số
-lớn nhất đã dùng của kênh ``vn`` rồi cộng một (bắt đầu ``vn-0001``). Không tái dùng số đã
-cấp kể cả khi Issue đã đóng. Marker ẩn ``<!-- content-card:<hash> -->`` trong thân thẻ
-(khoá theo URL + tiêu đề chuyện) làm lần chạy lại không tạo thẻ trùng.
+``content_id`` do ``--apply`` cấp tuần tự: liệt kê Issue hiện có của repo nội dung, đọc
+brief bằng đúng parser của Dispatcher, lấy số lớn nhất đã dùng của kênh ``vn`` rồi cộng
+một (bắt đầu ``vn-0001``). Không tái dùng số đã cấp kể cả khi Issue đã đóng. Ngay trước
+mỗi lần tạo, lệnh đọc lại Issue và **từ chối** nếu ``content_id`` vừa xuất hiện; vì vẫn
+có khe hở giữa đọc và ghi, chỉ chạy **một** ``--apply`` tại một thời điểm. Marker ẩn
+``<!-- content-card:<hash> -->`` trong thân thẻ (khoá theo URL + tiêu đề chuyện) làm lần
+chạy lại không tạo thẻ trùng.
 """
 from __future__ import annotations
 
@@ -47,7 +50,6 @@ ISSUE_TITLE_PREFIX = "Viết kịch bản VN: "
 MAX_ISSUE_TITLE_CHARS = 256
 MARKER_HEX_CHARS = 16
 
-_CONTENT_ID_IN_TEXT_RE = re.compile(r"content_id\W{0,4}(vn-[0-9]+)", re.IGNORECASE)
 _STORY_MARKER_RE = re.compile(r"<!-- content-card:[0-9a-f]{16} -->")
 _VN_ID_RE = re.compile(r"^vn-([0-9]+)$")
 _FRAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -319,13 +321,47 @@ def _number_of(issue: object) -> int | None:
     return number
 
 
+def _content_id_in_issue(issue: object) -> str | None:
+    """Đọc ``content_id`` từ brief đúng cách Dispatcher đọc; bỏ qua thẻ hỏng."""
+    from dispatcher import ContentCard, parse_card_brief
+
+    card = ContentCard(
+        number=_number_of(issue) or 0,
+        title="",
+        body=_body_of(issue),
+    )
+    try:
+        return parse_card_brief(card).content_id
+    except Exception:
+        return None
+
+
 def collect_content_ids(issues: Iterable[object]) -> set[str]:
-    """Tập ``content_id`` đã có trong thân các Issue (bỏ qua Issue không đọc được)."""
+    """Tập ``content_id`` đã có, đọc bằng đúng bộ parse brief của Dispatcher.
+
+    Dùng parser thay vì regex để bắt cả YAML có khoảng trắng lạ, scalar khối hoặc dấu
+    nháy; thẻ không có khối brief hợp lệ không được tính (Dispatcher cũng không đọc).
+    """
     found: set[str] = set()
     for issue in issues:
-        for match in _CONTENT_ID_IN_TEXT_RE.finditer(_body_of(issue)):
-            found.add(match.group(1).lower())
+        identifier = _content_id_in_issue(issue)
+        if identifier:
+            found.add(identifier)
     return found
+
+
+def content_id_of_card(card: KanbanCard) -> str:
+    """Đọc lại ``content_id`` từ chính thân thẻ vừa dựng, để kiểm tra trước khi tạo."""
+    if not isinstance(card, KanbanCard):
+        raise TypeError("card phải là KanbanCard")
+    from dispatcher import ContentCard, parse_card_brief
+
+    try:
+        return parse_card_brief(
+            ContentCard(number=0, title=card.title, body=card.body)
+        ).content_id
+    except Exception as exc:
+        raise CardBuildError(f"không đọc lại được content_id của thẻ: {exc}") from None
 
 
 def story_marker(story: SavedStory) -> str:
@@ -483,6 +519,7 @@ __all__ = [
     "StoryPathError",
     "build_content_cards",
     "collect_content_ids",
+    "content_id_of_card",
     "find_story_markers",
     "load_saved_stories",
     "next_free_content_id",

@@ -193,10 +193,12 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
   cuối thân thẻ (`content_id`, `title`, `description`, `suggested_frame`, `claims`).
   **Không** tự đặt `tt:ready`: Hermes/Giám đốc chuyển thẻ sang Ready khi muốn Dispatcher
   nhận. Thẻ chỉ được tạo, không tự dựng hay đăng.
-- `content_id` (`--apply`): quét `content_id` trong **mọi** Issue của repo (`state=all`,
-  bỏ PR), lấy số lớn nhất của kênh `vn` + 1, bắt đầu `vn-0001`; số của Issue đã đóng
-  cũng không tái dùng. Marker ẩn `<!-- content-card:<hash> -->` (hash của URL + tiêu đề)
-  làm chạy lại không tạo thẻ trùng.
+- `content_id` (`--apply`): đọc brief của **mọi** Issue trong repo (`state=all`, bỏ PR)
+  bằng đúng parser của Dispatcher, lấy số lớn nhất của kênh `vn` + 1, bắt đầu `vn-0001`;
+  số của Issue đã đóng cũng không tái dùng. Ngay trước mỗi lần tạo, lệnh đọc lại Issue và
+  từ chối nếu `content_id` vừa xuất hiện; vì vẫn có khe hở đọc–ghi, **chỉ chạy một
+  `--apply` tại một thời điểm** trên mỗi repo. Marker ẩn `<!-- content-card:<hash> -->`
+  (hash của URL + tiêu đề) làm chạy lại không tạo thẻ trùng.
 - Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập theo đúng luật `content.factcheck`
   (kể cả khi file lưu bị sửa tay); chuyện vi phạm bị từ chối, không dựng thẻ.
 - Tiêu đề/mô tả/tình tiết là **dữ liệu**: phần văn xuôi được escape backtick và `<`/`>`,

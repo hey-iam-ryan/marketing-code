@@ -188,6 +188,49 @@ class FakeGitHub:
         return 404, b"not found"
 
 
+def brief_body(content_id, *, spacing=1, block_scalar=False):
+    """Khối brief YAML tối thiểu để ``parse_card_brief`` đọc được."""
+    if block_scalar:
+        identifier = f"content_id: >-\n  {content_id}"
+    else:
+        identifier = f"content_id:{' ' * spacing}{content_id}"
+    return (
+        "```yaml\n"
+        f"{identifier}\n"
+        'title: "Chuyện"\n'
+        'description: "Mô tả"\n'
+        "suggested_frame: chuyen-la\n"
+        "claims:\n"
+        '  - text: "Tình tiết"\n'
+        '    sources: ["https://a.example/x", "https://b.example/y"]\n'
+        "```"
+    )
+
+
+class RacingGitHub(FakeGitHub):
+    """Kho giả chèn một thẻ khác ngay trước lần đọc lại cuối."""
+
+    def __init__(self, inject_on_get, injected_id):
+        super().__init__([])
+        self.gets = 0
+        self.inject_on_get = inject_on_get
+        self.injected_id = injected_id
+
+    def __call__(self, method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
+        if method == "GET":
+            self.gets += 1
+            if self.gets == self.inject_on_get:
+                self.issues.append(
+                    {
+                        "number": 9,
+                        "title": "Thẻ từ lượt chạy khác",
+                        "body": brief_body(self.injected_id),
+                        "labels": [{"name": "tt:inbox"}],
+                    }
+                )
+        return super().__call__(method, url, headers, data, timeout, max_bytes)
+
+
 def write_saved(directory, payload=None):
     path = pathlib.Path(directory) / "stories.json"
     path.write_text(
@@ -301,9 +344,17 @@ class PicksTest(unittest.TestCase):
         self.assertEqual(
             next_free_content_id({"vn-0001", "vn-0009", "en-0004"}), "vn-0010"
         )
-        self.assertEqual(collect_content_ids(
-            [ContentCard(number=1, title="t", body="content_id: vn-0007")]
-        ), {"vn-0007"})
+
+    def test_collect_content_ids_parses_briefs_not_raw_text(self):
+        issues = [
+            ContentCard(number=1, title="", body=brief_body("vn-0007", spacing=5)),
+            ContentCard(number=2, title="", body=brief_body("vn-0013", block_scalar=True)),
+            ContentCard(number=3, title="", body="content_id: vn-0099 (chỉ là văn xuôi)"),
+            ContentCard(number=4, title="", body=brief_body("en-0004")),
+        ]
+        self.assertEqual(
+            collect_content_ids(issues), {"vn-0007", "vn-0013", "en-0004"}
+        )
 
 
 class BuildCardsTest(unittest.TestCase):
@@ -444,12 +495,28 @@ class CardsDryRunTest(unittest.TestCase):
 
 
 class CardsApplyTest(unittest.TestCase):
+    def test_apply_refuses_id_that_appears_before_create(self):
+        transport = RacingGitHub(inject_on_get=2, injected_id="vn-0001")
+        environ = {"PLANNER_REPO": REPO, "PLANNER_GITHUB_TOKEN": TOKEN}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_saved(tmp)
+            code, out, err = run_cli(
+                ["cards", "--from", str(path), "--pick", "1", "--apply"],
+                transport=transport,
+                environ=environ,
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("vn-0001", err)
+        self.assertIn("xuất hiện", err)
+        self.assertEqual(transport.posts, [])
+        self.assertIn("Đã tạo: 0", out)
+
     def test_apply_creates_once_per_pick_and_rerun_skips_markers(self):
         existing = [
             {
                 "number": 1,
                 "title": "Thẻ cũ",
-                "body": "```yaml\ncontent_id: vn-0009\n```",
+                "body": brief_body("vn-0009"),
                 "labels": [{"name": "tt:inbox"}],
             }
         ]
