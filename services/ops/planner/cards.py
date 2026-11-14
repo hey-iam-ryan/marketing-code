@@ -17,6 +17,15 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from content.textutil import clean_text
+from planner.labels import (
+    TT_BI_CHAN,
+    TT_CHO_DUYET,
+    TT_DANG_LAM,
+    TT_INBOX,
+    TT_LABELS,
+    TT_READY,
+    TT_XONG,
+)
 from planner.plan import PlanSlot, WeeklyPlan
 from planner.rendering import (
     DATA_BLOCK_END,
@@ -28,19 +37,6 @@ from planner.trends import (
     TrendItem,
     normalise_security_text,
     trend_unsafe_reason,
-)
-
-TT_INBOX = "tt:inbox"
-TT_READY = "tt:ready"
-TT_LABELS = frozenset(
-    {
-        TT_INBOX,
-        TT_READY,
-        "tt:dang-lam",
-        "tt:cho-duyet",
-        "tt:xong",
-        "tt:bi-chan",
-    }
 )
 VALID_NV_CODES = frozenset(
     {
@@ -273,7 +269,13 @@ __all__ = [
     "DEFAULT_NV_CODE",
     "KanbanCard",
     "PLANNER_MARKER_RE",
+    "TT_BI_CHAN",
+    "TT_CHO_DUYET",
+    "TT_DANG_LAM",
     "TT_INBOX",
+    "TT_LABELS",
+    "TT_READY",
+    "TT_XONG",
     "VALID_NV_CODES",
     "build_card",
     "planner_marker",

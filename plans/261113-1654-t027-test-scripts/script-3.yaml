@@ -1,0 +1,97 @@
+# Kịch bản thử T027 (Issue #82), khung cai-ket-bat-ngo.
+# Kiểm tra: python3 scripts/scene_script.py check plans/261113-1654-t027-test-scripts/script-3.yaml
+version: 1
+video:
+  id: vn-9103
+  title: "Chuyến bay hết nhiên liệu và cú hạ cánh xuống đường đua"
+  channel: vn
+  format: short
+  frame: cai-ket-bat-ngo
+  hook: "Một chuyến bay hết sạch nhiên liệu, nhưng không ai trên máy bay thiệt mạng."
+  unique_value: "Kể chuyến bay như một chuyện bình thường rồi lật sang cú hạ cánh trên đường đua, kèm timeline dựng bằng code"
+  ai_disclosure:
+    synthetic_voice: true
+    synthetic_images: false
+    label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+  facts:
+    - text: "Ngày 23 tháng 7 năm 1983, chuyến bay Air Canada 143 từ Montreal đến Edmonton hết nhiên liệu giữa chuyến."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+    - text: "Hệ thống đo nhiên liệu hỏng; nhân viên mặt đất dùng 1,77 pound mỗi lít thay vì 0,8 ki-lô-gam mỗi lít."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+    - text: "Máy bay chỉ có khoảng một nửa nhiên liệu cần thiết."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+    - text: "Máy bay lướt không động cơ 17 phút và hạ cánh xuống một căn cứ không quân cũ ở Gimli, Manitoba, nơi đã thành đường đua."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+    - text: "Toàn bộ 69 người trên khoang sống sót; chỉ có vài người bị thương nhẹ."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+    - text: "Máy bay được sửa và tiếp tục bay đến năm 2008."
+      sources:
+        - "https://en.wikipedia.org/wiki/Gimli_Glider"
+        - "https://www.cbc.ca/archives/when-a-metric-mix-up-led-to-the-gimli-glider-emergency-1.4754039"
+
+scenes:
+  - id: s1
+    duration_s: 6
+    narration: "Chuyện này nghe như bịa, nhưng là thật. Mình kể các bạn nghe."
+    visual:
+      type: text_card
+      description: "Thẻ mở đầu nền xanh đen, chữ hổ phách chạy vào từ trái"
+      on_screen_text: "Hết nhiên liệu giữa trời?"
+      text_render: template
+
+  - id: s2
+    duration_s: 10
+    narration: "Ngày 23 tháng 7 năm 1983, chuyến Air Canada 143 bay từ Montreal đến Edmonton. Máy bay hết nhiên liệu giữa chuyến."
+    visual:
+      type: map_code
+      description: "Bản đồ tối giản dựng bằng code, nối Montreal với Edmonton"
+
+  - id: s3
+    duration_s: 10
+    narration: "Đồng hồ đo nhiên liệu hỏng, phi hành đoàn tính sai đơn vị. Họ dùng pound thay vì ki-lô-gam. Máy bay chỉ còn khoảng một nửa nhiên liệu cần thiết."
+    visual:
+      type: text_card
+      description: "Thẻ chữ so sánh pound và ki-lô-gam, dựng bằng template"
+      on_screen_text: "Pound hay ki-lô-gam?"
+      text_render: template
+
+  - id: s4
+    duration_s: 10
+    narration: "Và đây mới là đoạn hay. Cơ trưởng là phi công tàu lượn có kinh nghiệm. Máy bay lướt không động cơ suốt 17 phút."
+    visual:
+      type: timeline_code
+      description: "Timeline dựng bằng code, đếm 17 phút lướt không động cơ"
+    claims:
+      - text: "Máy bay lướt không động cơ 17 phút trước khi hạ cánh."
+        source: "https://en.wikipedia.org/wiki/Gimli_Glider"
+
+  - id: s5
+    duration_s: 10
+    narration: "Nó hạ cánh xuống một căn cứ không quân cũ ở Gimli. Nơi này đã thành đường đua. Toàn bộ 69 người trên khoang sống sót."
+    visual:
+      type: text_card
+      description: "Thẻ chữ với hình đường đua dựng bằng template, không dùng ảnh người thật"
+      on_screen_text: "Hạ cánh xuống đường đua"
+      text_render: template
+    claims:
+      - text: "Toàn bộ 69 người trên khoang sống sót."
+        source: "https://en.wikipedia.org/wiki/Gimli_Glider"
+
+  - id: s6
+    duration_s: 6
+    narration: "Máy bay được sửa rồi tiếp tục bay đến năm 2008. Biết thêm một chuyện rồi nhé."
+    visual:
+      type: text_card
+      description: "Thẻ kết với câu chốt, nền sáng"
+      on_screen_text: "Biết thêm một chuyện rồi nhé"
+      text_render: template

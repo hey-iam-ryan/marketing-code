@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.9 |
-| Ngày | 05/11/2026 |
+| Phiên bản | 0.10 |
+| Ngày | 14/11/2026 |
+| Thay đổi ở 0.10 | **Channel Bible có một nguồn duy nhất** là `templates/channel-bible.vn.md` trong repo `hey-iam-ryan/marketing-code` (D8). Skill `truong-phong`, thiết kế và Planner đọc file này; Planner lấy phiên bản, mã khung và mục định kỳ từ file thay vì chép tay |
 | Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do Hậu (`tranhau2005`) quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, Hậu là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
 | Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
 | Thay đổi ở 0.7 | **Mục 13: quản lý credentials bằng Bitwarden Secrets Manager** (không chép tay key, Hermes tự kéo key khi khởi động, mỗi service một project và một machine account). Máy chạy không còn file chứa key, chỉ có `settings.env` không bí mật. Thêm `docs/credentials.md` |
@@ -32,7 +33,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
-| D8 | Nhân vật dẫn kênh | **Tên kênh VN: Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)). Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `marketing-hq/channel-bible/vn.md` |
+| D8 | Nhân vật dẫn kênh | **Tên kênh VN: Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)). Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `hey-iam-ryan/marketing-code/templates/channel-bible.vn.md` (nguồn duy nhất) |
 | D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
 | D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter.** Phase 1 **chưa nạp** (model `:free`, 50 request/ngày) và **trần chi 0 USD/ngày**: hết lượt free thì Hermes dừng tới hôm sau (Q1, Q12, #1). Nạp 10 USD khi chạm ngưỡng ở A.4. LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |

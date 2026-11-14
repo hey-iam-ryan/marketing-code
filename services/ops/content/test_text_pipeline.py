@@ -214,13 +214,13 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(manifest["brand_guard"]["score"], 4)
         self.assertTrue(manifest["brand_guard"]["passed"])
-        self.assertTrue(manifest["brand_guard"]["bible_draft"])
+        self.assertFalse(manifest["brand_guard"]["bible_draft"])
         self.assertEqual(manifest["targets"], ["youtube-main", "telegram-channel"])
 
         directory = self.root / CONTENT_ID
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["bible"]["version"], "0.1 (nháp)")
-        self.assertTrue(report["bible"]["draft"])
+        self.assertEqual(report["bible"]["version"], "1.0")
+        self.assertFalse(report["bible"]["draft"])
         self.assertEqual(report["status"], "ok")
         self.assertEqual(report["roles"]["writer-vn"]["requests"], 1)
         script = yaml.safe_load((directory / "script.yaml").read_text(encoding="utf-8"))

@@ -59,7 +59,14 @@ if [ "$SECRETS_MODE" = "file" ]; then
     echo "❌ TELEGRAM_OWNER_ID phải là một ID số; TELEGRAM_ALLOWED_USERS là các ID số cách nhau bằng dấu phẩy và phải có TELEGRAM_OWNER_ID."; exit 1
   fi
   # Ops chưa cần key để chạy; nếu có file, bảo vệ quyền mà không bắt buộc key nền tảng.
-  if [ -f "$SHARED/secrets/ops.env" ]; then check_secret_file ops; fi
+  if [ -f "$SHARED/secrets/ops.env" ]; then
+    check_secret_file ops
+    # Nút duyệt dùng ID của Giám đốc; hai file lệch nhau thì Ops từ chối mọi lượt bấm.
+    ops_owner_id="$(sed -n 's/^TELEGRAM_OWNER_ID=//p' "$SHARED/secrets/ops.env" | tr -d '[:space:]')"
+    if [ -n "$ops_owner_id" ] && [ "$ops_owner_id" != "$owner_id" ]; then
+      echo "❌ TELEGRAM_OWNER_ID trong ops.env phải trùng TELEGRAM_OWNER_ID của hermes.env (không in giá trị)."; exit 1
+    fi
+  fi
 elif [ "$SECRETS_MODE" != "bitwarden" ]; then
   echo "❌ SECRETS_MODE phải là 'file' hoặc 'bitwarden' (đang là '$SECRETS_MODE')"; exit 1
 fi

@@ -58,6 +58,31 @@ def job_key(content_id: str, account: str) -> str:
     return f"{account}::{content_id}"
 
 
+def parse_queue_map(label: str, value: str) -> dict[str, str]:
+    """Đọc danh sách ``tên=đường_dẫn`` cách nhau bằng dấu phẩy (như ``OPS_REPORT_QUEUES``)."""
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("label phải là chuỗi không rỗng")
+    if not isinstance(value, str):
+        raise TypeError(f"{label} phải là chuỗi tên=đường_dẫn")
+    queues: dict[str, str] = {}
+    for item in value.split(","):
+        part = item.strip()
+        if not part:
+            continue
+        name, separator, path = part.partition("=")
+        name, path = name.strip(), path.strip()
+        if not separator or not name or not path:
+            raise ValueError(
+                f"{label} phải có dạng tên=đường_dẫn, cách nhau bằng dấu phẩy"
+            )
+        if name in queues:
+            raise ValueError(f"{label} bị trùng tên nền tảng: {name!r}")
+        queues[name] = path
+    if not queues:
+        raise ValueError(f"{label} không có mục nào hợp lệ")
+    return queues
+
+
 @dataclass(frozen=True)
 class Job:
     content_id: str
@@ -186,6 +211,27 @@ class OpsQueue:
                 )
             row = self._row(conn, content_id, account)
 
+        assert row is not None
+        return self._to_job(row)
+
+    def cancel(self, content_id: str, account: str) -> Job | None:
+        """Hủy một job chưa gửi; trả ``None`` nếu không có gì để hủy.
+
+        Chỉ chuyển ``queued``/``failed`` sang ``cancelled``: job ``sending`` có thể đã
+        được nền tảng nhận và job ``sent`` đã đăng, nên không bao giờ bị đổi trạng thái.
+        Dùng khi ❌ hoặc khi xếp hàng lỗi giữa lượt duyệt nhiều tài khoản.
+        """
+        self._require_text("content_id", content_id)
+        self._require_text("account", account)
+        with self._lock, self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET state = 'cancelled', updated_at = ?"
+                " WHERE content_id = ? AND account = ? AND state IN ('queued','failed')",
+                (time.time(), content_id, account),
+            )
+            if cur.rowcount != 1:
+                return None
+            row = self._row(conn, content_id, account)
         assert row is not None
         return self._to_job(row)
 

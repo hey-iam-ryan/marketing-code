@@ -24,13 +24,13 @@ Tiến độ: 7/14
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | inbox | — | #16 |
+| T008 | POC giọng đọc: VieNeu vs Kokoro vs tự thu âm | dang-lam | — | #16 |
 | T009 | Viết spec Video Factory v1 | xong | — | #17 |
 | T010 | Xây Video Factory v1 (HyperFrames, dựng trên server) | inbox | T009, T008, T028, T029, T031, T037 | #18 |
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
-| T027 | Điền Channel Bible VN cho kênh kể chuyện | inbox | T026 | #82 |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | dang-lam | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | ready | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
@@ -41,7 +41,7 @@ Tiến độ: 7/14
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 5/7
+Tiến độ: 5/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -52,6 +52,7 @@ Tiến độ: 5/7
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
+| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | cho-duyet | T033 | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
@@ -60,10 +61,10 @@ Tiến độ: 1/8
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T020 | Hermes lập kế hoạch tuần và phát hiện trend | inbox | T019 | #28 |
-| T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | inbox | T019 | #29 |
+| T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | cho-duyet | T019 | #29 |
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
 | T023 | Analyst và vòng tự học | cho-duyet | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | inbox | T021, T020 | #32 |
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
-| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | inbox | T031, T021 | #87 |
+| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |

@@ -1,0 +1,262 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1720 1230" width="1720" height="1230" role="img" aria-labelledby="ttl desc">
+<title id="ttl">Phòng Marketing AI — kiến trúc tổng thể và trạng thái hiện tại</title>
+<desc id="desc">Sơ đồ điều phối (Giám đốc, Telegram, Hermes, Kanban), dây chuyền nội dung từ nguồn chuyện tới đăng bài, phản hồi (planner, analyst, báo cáo) và quy trình phát triển/triển khai, kèm trạng thái từng khối.</desc>
+<style>
+:root{--bg:#fbfaf7;--ink:#1f2328;--mut:#5b6470;--line:#8a93a0;--card:#ffffff;
+--live:#1f8a4c;--live-bg:#e6f4ec;--code:#b26a00;--code-bg:#fff3dc;--pr:#2457c5;--pr-bg:#e8eefb;
+--todo:#6b7280;--todo-bg:#f1f2f4;--block:#c0392b;--block-bg:#fdecea;--human:#7a3fb0;--human-bg:#f3e9fb;
+--band:#eef0f3;--zone:#f3f1ec}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#14161a;--ink:#e6e8eb;--mut:#a3acb8;--line:#6b7480;--card:#1d2026;
+--live:#58c98a;--live-bg:#16301f;--code:#f0b04c;--code-bg:#35280f;--pr:#7aa2f7;--pr-bg:#18233f;
+--todo:#9aa3af;--todo-bg:#23262c;--block:#ff8a7a;--block-bg:#3a1c18;--human:#c79bf2;--human-bg:#2a1b3a;
+--band:#22262c;--zone:#1a1d22}}
+:root[data-theme="dark"]{--bg:#14161a;--ink:#e6e8eb;--mut:#a3acb8;--line:#6b7480;--card:#1d2026;
+--live:#58c98a;--live-bg:#16301f;--code:#f0b04c;--code-bg:#35280f;--pr:#7aa2f7;--pr-bg:#18233f;
+--todo:#9aa3af;--todo-bg:#23262c;--block:#ff8a7a;--block-bg:#3a1c18;--human:#c79bf2;--human-bg:#2a1b3a;
+--band:#22262c;--zone:#1a1d22}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;fill:var(--ink)}
+.t{font-size:13.5px;font-weight:700}.l{font-size:11.5px}.m{font-size:11px;fill:var(--mut)}
+.h1{font-size:24px;font-weight:700}.sub{font-size:12.5px;fill:var(--mut)}.sec{font-size:15px;font-weight:700}
+.tag{font-size:11px;font-weight:700}.arrowl{font-size:11px;fill:var(--mut)}
+.box{stroke-width:1.6}
+.live{fill:var(--live-bg);stroke:var(--live)}.live-t{fill:var(--live)}
+.code{fill:var(--code-bg);stroke:var(--code)}.code-t{fill:var(--code)}
+.pr{fill:var(--pr-bg);stroke:var(--pr);stroke-dasharray:6 4}.pr-t{fill:var(--pr)}
+.todo{fill:var(--todo-bg);stroke:var(--todo);stroke-dasharray:3 4}.todo-t{fill:var(--todo)}
+.block{fill:var(--block-bg);stroke:var(--block)}.block-t{fill:var(--block)}
+.human{fill:var(--human-bg);stroke:var(--human)}.human-t{fill:var(--human)}
+.zone{fill:var(--zone);stroke:none}.band{fill:var(--band);stroke:var(--line);stroke-dasharray:2 3}
+.ln{stroke:var(--line);stroke-width:1.6;fill:none}.lnd{stroke:var(--line);stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+</style>
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--line)"/></marker></defs>
+<rect width="1720" height="1230" fill="var(--bg)"/>
+<text x="40" y="44" class="h1" text-anchor="start">Phòng Marketing AI — kiến trúc tổng thể và trạng thái hiện tại</text>
+<text x="40" y="66" class="sub" text-anchor="start">Nguồn: README, docs/design-phong-marketing-ai.md, infra/docker-compose.yml, services/*, scripts/*, tasks/ — đọc trên origin/main @ 6aab7f2 (13/11/2026). Màu = trạng thái thật trong code, không phải kế hoạch.</text>
+<rect x="40" y="82" width="22" height="14" rx="3" class="box live"/>
+<text x="69" y="94" class="m" text-anchor="start">Đang chạy / nối vào service</text>
+<rect x="259" y="82" width="22" height="14" rx="3" class="box code"/>
+<text x="288" y="94" class="m" text-anchor="start">Có code + test trong main, chạy tay/CLI, chưa nối vào service</text>
+<rect x="686" y="82" width="22" height="14" rx="3" class="box pr"/>
+<text x="715" y="94" class="m" text-anchor="start">PR đang mở, chưa merge</text>
+<rect x="875" y="82" width="22" height="14" rx="3" class="box todo"/>
+<text x="904" y="94" class="m" text-anchor="start">Chưa làm</text>
+<rect x="978" y="82" width="22" height="14" rx="3" class="box block"/>
+<text x="1007" y="94" class="m" text-anchor="start">Bị chặn</text>
+<rect x="1075" y="82" width="22" height="14" rx="3" class="box human"/>
+<text x="1104" y="94" class="m" text-anchor="start">Con người</text>
+<rect x="20" y="108" width="1680" height="160" rx="14" class="zone"/>
+<text x="40" y="130" class="sec" text-anchor="start">A. Điều phối và phân vai (Phase 1, đang chạy trên server 24/7)</text>
+<rect x="40" y="142" width="190" height="112" rx="10" class="box human"/>
+<text x="52" y="164" class="t" text-anchor="start">Giám đốc</text>
+<text x="52" y="184" class="l" text-anchor="start">Ra lệnh, duyệt kịch bản</text>
+<text x="52" y="200" class="l" text-anchor="start">và gói trên Telegram</text>
+<text x="52" y="216" class="l" text-anchor="start">Chỉ Publisher (code) đăng bài</text>
+<rect x="280" y="142" width="290" height="112" rx="10" class="box live"/>
+<text x="292" y="164" class="t" text-anchor="start">Telegram group có Topics</text>
+<text x="292" y="184" class="l" text-anchor="start">#lệnh · #duyệt · #báo-cáo</text>
+<text x="292" y="200" class="l" text-anchor="start">#dev · #cơ-hội-trend</text>
+<text x="292" y="216" class="l" text-anchor="start">Gateway của Hermes</text>
+<text x="292" y="244" class="tag live-t" text-anchor="start">T001 xong</text>
+<rect x="620" y="142" width="340" height="112" rx="10" class="box live"/>
+<text x="632" y="164" class="t" text-anchor="start">Hermes — Trưởng phòng</text>
+<text x="632" y="184" class="l" text-anchor="start">Chat, lập kế hoạch, chia việc, báo cáo</text>
+<text x="632" y="200" class="l" text-anchor="start">Terminal tắt · không mount docker.sock</text>
+<text x="632" y="216" class="l" text-anchor="start">Không có quyền đăng · skill chỉ đọc</text>
+<text x="632" y="244" class="tag live-t" text-anchor="start">T006, T025 xong · container hermes</text>
+<rect x="1010" y="142" width="330" height="112" rx="10" class="box live"/>
+<text x="1022" y="164" class="t" text-anchor="start">Kanban — GitHub Issues/Projects</text>
+<text x="1022" y="184" class="l" text-anchor="start">Repo marketing-hq: thẻ nội dung</text>
+<text x="1022" y="200" class="l" text-anchor="start">Trạng thái = label; Projects để xem</text>
+<text x="1022" y="216" class="l" text-anchor="start">Hermes qua GitHub MCP (6 tool)</text>
+<text x="1022" y="244" class="tag live-t" text-anchor="start">T002 xong · nguồn sự thật việc nội dung</text>
+<rect x="1390" y="142" width="290" height="112" rx="10" class="box code"/>
+<text x="1402" y="164" class="t" text-anchor="start">Nhân viên nội dung = vai trò LLM</text>
+<text x="1402" y="184" class="l" text-anchor="start">OpenRouter theo tên vai trò:</text>
+<text x="1402" y="200" class="l" text-anchor="start">cheap · reviewer · writer · motion</text>
+<text x="1402" y="216" class="l" text-anchor="start">Chỉ model :free, trần request</text>
+<text x="1402" y="244" class="tag code-t" text-anchor="start">Gọi từ Ops/CLI, không phải Hermes</text>
+<path d="M230 198 L280 198" class="ln" marker-end="url(#ar)"/>
+<path d="M280 212 L230 212" class="ln" marker-end="url(#ar)"/>
+<path d="M570 198 L620 198" class="ln" marker-end="url(#ar)"/>
+<path d="M620 212 L570 212" class="ln" marker-end="url(#ar)"/>
+<path d="M960 198 L1010 198" class="ln" marker-end="url(#ar)"/>
+<path d="M1010 212 L960 212" class="ln" marker-end="url(#ar)"/>
+<rect x="20" y="284" width="1680" height="535" rx="14" class="zone"/>
+<text x="40" y="306" class="sec" text-anchor="start">B. Dây chuyền Shorts kênh VN: nguồn chuyện → đăng bài (mỗi gói = một thư mục /packages/&lt;content_id&gt;/)</text>
+<rect x="40" y="318" width="300" height="128" rx="10" class="box code"/>
+<text x="52" y="340" class="t" text-anchor="start">① Nguồn chuyện + kiểm chứng</text>
+<text x="52" y="360" class="l" text-anchor="start">content stories --limit 10 --top 5</text>
+<text x="52" y="376" class="l" text-anchor="start">Wikipedia/RSS · chấm bằng vai trò cheap</text>
+<text x="52" y="392" class="l" text-anchor="start">Chỉ giữ tình tiết có ≥ 2 nguồn</text>
+<text x="52" y="436" class="tag code-t" text-anchor="start">T030 · chờ chạy thật 10→5</text>
+<rect x="375" y="318" width="300" height="128" rx="10" class="box code"/>
+<text x="387" y="340" class="t" text-anchor="start">② Brief + dây chuyền chữ</text>
+<text x="387" y="360" class="l" text-anchor="start">brief → writer LLM → kịch bản YAML</text>
+<text x="387" y="376" class="l" text-anchor="start">scene_script.py (cổng xác định, ≤ 2 lần sửa)</text>
+<text x="387" y="392" class="l" text-anchor="start">Brand Guard (model khác hãng) ngưỡng 4</text>
+<text x="387" y="436" class="tag code-t" text-anchor="start">T032 xong · run_text, chạy tay</text>
+<rect x="710" y="318" width="300" height="128" rx="10" class="box pr"/>
+<text x="722" y="340" class="t" text-anchor="start">⭐ Duyệt kịch bản</text>
+<text x="722" y="360" class="l" text-anchor="start">Nút ✅ ở #duyệt, chỉ owner bấm</text>
+<text x="722" y="376" class="l" text-anchor="start">Dispatcher chuyển state:</text>
+<text x="722" y="392" class="l" text-anchor="start">draft → script_approved</text>
+<text x="722" y="436" class="tag pr-t" text-anchor="start">T021 #124 · T033 #125 — chưa merge</text>
+<rect x="1045" y="318" width="300" height="128" rx="10" class="box code"/>
+<text x="1057" y="340" class="t" text-anchor="start">③ Motion (LLM) → composition.html</text>
+<text x="1057" y="360" class="l" text-anchor="start">Một request cho cả video; scene lỗi sửa ≤ 2</text>
+<text x="1057" y="376" class="l" text-anchor="start">lần, vẫn lỗi thì dùng preset cố định</text>
+<text x="1057" y="392" class="l" text-anchor="start">Ghi composition.html + render.request</text>
+<text x="1057" y="436" class="tag code-t" text-anchor="start">T010 · content/motion.py, chạy tay</text>
+<rect x="1380" y="318" width="300" height="128" rx="10" class="box code"/>
+<text x="1392" y="340" class="t" text-anchor="start">④ Video Factory (container riêng)</text>
+<text x="1392" y="360" class="l" text-anchor="start">network_mode: none · read_only · 1 video/lần</text>
+<text x="1392" y="376" class="l" text-anchor="start">TTS → đo WAV thật → check tĩnh → HyperFrames</text>
+<text x="1392" y="392" class="l" text-anchor="start">→ ffmpeg → render.done | render.failed</text>
+<text x="1392" y="436" class="tag code-t" text-anchor="start">T028 ready (chưa thử trên server) · VieNeu: stub</text>
+<path d="M340 382 L375 382" class="ln" marker-end="url(#ar)"/>
+<path d="M675 382 L710 382" class="ln" marker-end="url(#ar)"/>
+<path d="M1010 382 L1045 382" class="ln" marker-end="url(#ar)"/>
+<path d="M1345 382 L1380 382" class="ln" marker-end="url(#ar)"/>
+<rect x="40" y="470" width="1640" height="34" rx="8" class="band"/>
+<text x="860" y="492" class="m" text-anchor="middle">Volume content-data = /packages/&lt;id&gt;/ : brief.json · script.yaml · composition.html · video.mp4 · captions/ · report.json · manifest.json (state + package_hash)</text>
+<path d="M1530 446 L1530 470" class="lnd" marker-end="url(#ar)"/>
+<path d="M1530 504 L1530 528" class="lnd" marker-end="url(#ar)"/>
+<rect x="1380" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="1392" y="550" class="t" text-anchor="start">⑤ Caption + QA + nhãn AI</text>
+<text x="1392" y="570" class="l" text-anchor="start">content.run_package (cần state script_approved)</text>
+<text x="1392" y="586" class="l" text-anchor="start">Caption YouTube/Telegram/X bằng vai trò cheap</text>
+<text x="1392" y="602" class="l" text-anchor="start">QA bằng code; đạt mới ghi state: packaged</text>
+<text x="1392" y="646" class="tag code-t" text-anchor="start">T034 xong · chạy tay</text>
+<rect x="1045" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="1057" y="550" class="t" text-anchor="start">⑥ Gói nội dung (manifest.json)</text>
+<text x="1057" y="570" class="l" text-anchor="start">package.py: digest sha256 từng file</text>
+<text x="1057" y="586" class="l" text-anchor="start">package_hash tính từ file thật trên đĩa</text>
+<text x="1057" y="602" class="l" text-anchor="start">state: draft → script_approved →</text>
+<text x="1057" y="618" class="l" text-anchor="start">packaged → approved</text>
+<text x="1057" y="646" class="tag code-t" text-anchor="start">T031 xong · volume đã gắn vào ops</text>
+<rect x="710" y="528" width="300" height="128" rx="10" class="box pr"/>
+<text x="722" y="550" class="t" text-anchor="start">⭐ Duyệt gói (gắn hash)</text>
+<text x="722" y="570" class="l" text-anchor="start">Nút ✅ khóa package_hash; gói đổi</text>
+<text x="722" y="586" class="l" text-anchor="start">sau khi duyệt thì phải duyệt lại</text>
+<text x="722" y="602" class="l" text-anchor="start">Dispatcher gọi OpsQueue.approve</text>
+<text x="722" y="646" class="tag pr-t" text-anchor="start">T033 #125 · T021 #124 — chưa merge</text>
+<rect x="375" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="387" y="550" class="t" text-anchor="start">⑦ OpsQueue (SQLite)</text>
+<text x="387" y="570" class="l" text-anchor="start">Khóa UNIQUE (content_id, account)</text>
+<text x="387" y="586" class="l" text-anchor="start">Hash kiểm tra 2 lần · ghi sending trước khi gọi</text>
+<text x="387" y="602" class="l" text-anchor="start">Backoff ≤ 5 lần · /pause /resume</text>
+<text x="387" y="646" class="tag code-t" text-anchor="start">T013 xong · runner CHƯA nối (bindings rỗng)</text>
+<rect x="40" y="528" width="300" height="128" rx="10" class="box code"/>
+<text x="52" y="550" class="t" text-anchor="start">⑧ Publisher: publish_due</text>
+<text x="52" y="570" class="l" text-anchor="start">Hỏi find_by_key trước khi đăng lại</text>
+<text x="52" y="586" class="l" text-anchor="start">Lệch hash → failed, không gọi nền tảng</text>
+<text x="52" y="602" class="l" text-anchor="start">Chỉ đăng khi Giám đốc đã duyệt</text>
+<text x="52" y="646" class="tag code-t" text-anchor="start">Chỉ chạy tay qua ops-publish-trial.py</text>
+<path d="M1380 592 L1345 592" class="ln" marker-end="url(#ar)"/>
+<path d="M1045 592 L1010 592" class="ln" marker-end="url(#ar)"/>
+<path d="M710 592 L675 592" class="ln" marker-end="url(#ar)"/>
+<path d="M375 592 L340 592" class="ln" marker-end="url(#ar)"/>
+<text x="1538" y="462" class="arrowl" text-anchor="start">render.done</text>
+<path d="M190 656 L190 680 L1195 680" class="ln"/>
+<text x="560" y="675" class="arrowl" text-anchor="middle">Mỗi job gắn đúng một nền tảng (hàng đợi riêng, chưa lọc theo tài khoản)</text>
+<rect x="40" y="705" width="300" height="100" rx="10" class="box code"/>
+<text x="52" y="727" class="t" text-anchor="start">YouTube</text>
+<text x="52" y="747" class="l" text-anchor="start">Resumable upload, mặc định private</text>
+<text x="52" y="763" class="l" text-anchor="start">Gắn containsSyntheticMedia khi nội dung AI</text>
+<text x="52" y="795" class="tag code-t" text-anchor="start">T014 xong</text>
+<path d="M190 680 L190 705" class="ln" marker-end="url(#ar)"/>
+<rect x="375" y="705" width="300" height="100" rx="10" class="box code"/>
+<text x="387" y="727" class="t" text-anchor="start">Telegram Channel</text>
+<text x="387" y="747" class="l" text-anchor="start">Bot gửi bài vào channel</text>
+<text x="387" y="763" class="l" text-anchor="start">TelegramSender (đã dùng cho báo cáo)</text>
+<text x="387" y="795" class="tag code-t" text-anchor="start">T016 xong</text>
+<path d="M525 680 L525 705" class="ln" marker-end="url(#ar)"/>
+<rect x="710" y="705" width="300" height="100" rx="10" class="box code"/>
+<text x="722" y="727" class="t" text-anchor="start">X — Web Intent</text>
+<text x="722" y="747" class="l" text-anchor="start">Chỉ dựng link intent, không API</text>
+<text x="722" y="763" class="l" text-anchor="start">Giám đốc bấm đăng; không link trong bài</text>
+<text x="722" y="795" class="tag code-t" text-anchor="start">T016 xong</text>
+<path d="M860 680 L860 705" class="ln" marker-end="url(#ar)"/>
+<rect x="1045" y="705" width="300" height="100" rx="10" class="box block"/>
+<text x="1057" y="727" class="t" text-anchor="start">Facebook Page</text>
+<text x="1057" y="747" class="l" text-anchor="start">Client + test + script thử đã merge</text>
+<text x="1057" y="763" class="l" text-anchor="start">Thiếu FB_PAGE_ID / FB_PAGE_TOKEN</text>
+<text x="1057" y="795" class="tag block-t" text-anchor="start">T015 bị chặn · Giám đốc hoãn 10/11</text>
+<path d="M1195 680 L1195 705" class="ln" marker-end="url(#ar)"/>
+<rect x="1380" y="705" width="300" height="100" rx="10" class="box todo"/>
+<text x="1392" y="727" class="t" text-anchor="start">Kênh thật của chủ dự án</text>
+<text x="1392" y="747" class="l" text-anchor="start">Chưa có bài nào đăng qua dây chuyền</text>
+<text x="1392" y="763" class="l" text-anchor="start">Dry-run 1 tuần: T019 ready, chưa chạy</text>
+<text x="1392" y="795" class="tag todo-t" text-anchor="start">T036 chạy thật E2E: chưa làm</text>
+<rect x="20" y="840" width="1680" height="180" rx="14" class="zone"/>
+<text x="40" y="862" class="sec" text-anchor="start">C. Vòng phản hồi và theo dõi (code tất định, không gọi LLM để lập lịch; chỉ báo cáo đã nối vào runner, còn lại chạy tay)</text>
+<rect x="40" y="876" width="400" height="130" rx="10" class="box live"/>
+<text x="52" y="898" class="t" text-anchor="start">Báo cáo sáng / tuần (reports.py)</text>
+<text x="52" y="918" class="l" text-anchor="start">ReportRunner trong runner.py → Telegram #báo-cáo</text>
+<text x="52" y="934" class="l" text-anchor="start">Không gọi LLM; bật bằng REPORT_*</text>
+<text x="52" y="950" class="l" text-anchor="start">python3 -m reports morning|weekly: xem trước</text>
+<text x="52" y="996" class="tag live-t" text-anchor="start">T022 · tắt khi REPORT_* trống; giờ gửi thật chưa xác nhận</text>
+<rect x="480" y="876" width="400" height="130" rx="10" class="box code"/>
+<text x="492" y="898" class="t" text-anchor="start">Planner — kế hoạch tuần + trend</text>
+<text x="492" y="918" class="l" text-anchor="start">python3 -m planner (dry-run mặc định)</text>
+<text x="492" y="934" class="l" text-anchor="start">--apply mới tạo Issue vào Kanban (REST)</text>
+<text x="492" y="950" class="l" text-anchor="start">Cách ly trend không an toàn, xoay khung Bible</text>
+<text x="492" y="996" class="tag code-t" text-anchor="start">T020 · code trong main (file task vẫn inbox)</text>
+<rect x="920" y="876" width="400" height="130" rx="10" class="box code"/>
+<text x="932" y="898" class="t" text-anchor="start">Analyst + vòng tự học</text>
+<text x="932" y="918" class="l" text-anchor="start">Thu số liệu YouTube ở 24h/72h/7d/28d</text>
+<text x="932" y="934" class="l" text-anchor="start">Ghi SQLite đúng một lần/checkpoint</text>
+<text x="932" y="950" class="l" text-anchor="start">Đề xuất học (vai trò cheap) → Giám đốc → PR</text>
+<text x="932" y="996" class="tag code-t" text-anchor="start">T023 cho-duyet · chưa gọi Meta/X</text>
+<rect x="1360" y="876" width="320" height="130" rx="10" class="box code"/>
+<text x="1372" y="898" class="t" text-anchor="start">Báo trước token hết hạn</text>
+<text x="1372" y="918" class="l" text-anchor="start">token_expiry.py + x_intent.py</text>
+<text x="1372" y="934" class="l" text-anchor="start">Có trong image ops (COPY)</text>
+<text x="1372" y="950" class="l" text-anchor="start">runner.py chưa import</text>
+<text x="1372" y="996" class="tag code-t" text-anchor="start">T017 xong · chưa nối vào runner</text>
+<rect x="20" y="1032" width="1680" height="150" rx="14" class="zone"/>
+<text x="40" y="1054" class="sec" text-anchor="start">D. Phát triển và triển khai (repo marketing-code)</text>
+<rect x="40" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="52" y="1090" class="t" text-anchor="start">Orchestrator + worker</text>
+<text x="52" y="1110" class="l" text-anchor="start">Claude điều phối qua Orca</text>
+<text x="52" y="1126" class="l" text-anchor="start">Worker/reviewer OpenCode (DeepSeek)</text>
+<text x="52" y="1142" class="l" text-anchor="start">Kiro: reviewer thứ hai, chỉ đọc</text>
+<text x="52" y="1158" class="tag live-t" text-anchor="start">Nhánh &lt;type&gt;/&lt;mô tả&gt;</text>
+<rect x="320" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="332" y="1090" class="t" text-anchor="start">streams/ + tasks/</text>
+<text x="332" y="1110" class="l" text-anchor="start">Nguồn sự thật việc dev</text>
+<text x="332" y="1126" class="l" text-anchor="start">roadmap.py render/sync/pull</text>
+<text x="332" y="1142" class="l" text-anchor="start">Chiếu sang Issue + label tt:*</text>
+<text x="332" y="1158" class="tag live-t" text-anchor="start">docs/roadmap.md sinh tự động</text>
+<rect x="600" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="612" y="1090" class="t" text-anchor="start">PR + hook pre-push</text>
+<text x="612" y="1110" class="l" text-anchor="start">Chặn push main, tên nhánh/commit sai</text>
+<text x="612" y="1126" class="l" text-anchor="start">Conventional Commits</text>
+<text x="612" y="1142" class="l" text-anchor="start">check_repo + gitleaks</text>
+<text x="612" y="1158" class="tag live-t" text-anchor="start">Không --no-verify</text>
+<rect x="880" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="892" y="1090" class="t" text-anchor="start">CI (GitHub Actions)</text>
+<text x="892" y="1110" class="l" text-anchor="start">Kiểm tra repo, test, actionlint</text>
+<text x="892" y="1126" class="l" text-anchor="start">Quét bí mật toàn lịch sử</text>
+<text x="892" y="1142" class="l" text-anchor="start">Merge sau khi review + CI đạt</text>
+<text x="892" y="1158" class="tag live-t" text-anchor="start">ci.yml</text>
+<rect x="1160" y="1068" width="240" height="100" rx="10" class="box todo"/>
+<text x="1172" y="1090" class="t" text-anchor="start">Deploy (CD tắt mặc định)</text>
+<text x="1172" y="1110" class="l" text-anchor="start">deploy.yml chỉ chạy khi</text>
+<text x="1172" y="1126" class="l" text-anchor="start">DEPLOY_ENABLED=true</text>
+<text x="1172" y="1142" class="l" text-anchor="start">SSH → deploy.sh trên server</text>
+<text x="1172" y="1158" class="tag todo-t" text-anchor="start">releases/&lt;sha&gt; + symlink current</text>
+<rect x="1440" y="1068" width="240" height="100" rx="10" class="box live"/>
+<text x="1452" y="1090" class="t" text-anchor="start">Server 24/7 (Docker Compose)</text>
+<text x="1452" y="1110" class="l" text-anchor="start">hermes · ops luôn chạy</text>
+<text x="1452" y="1126" class="l" text-anchor="start">video-factory: profile 'video'</text>
+<text x="1452" y="1142" class="l" text-anchor="start">Bí mật: file 600 ngoài repo</text>
+<text x="1452" y="1158" class="tag live-t" text-anchor="start">Rollback = trỏ lại bản trước</text>
+<path d="M280 1118 L320 1118" class="ln" marker-end="url(#ar)"/>
+<path d="M560 1118 L600 1118" class="ln" marker-end="url(#ar)"/>
+<path d="M840 1118 L880 1118" class="ln" marker-end="url(#ar)"/>
+<path d="M1120 1118 L1160 1118" class="ln" marker-end="url(#ar)"/>
+<path d="M1400 1118 L1440 1118" class="ln" marker-end="url(#ar)"/>
+<text x="40" y="1198" class="m" text-anchor="start">Hiện trạng thật: server chạy Hermes + Ops (heartbeat và báo cáo); dây chuyền nội dung, planner, analyst và Video Factory chạy bằng CLI/tay.  Ràng buộc: không AI nào đăng bài; nội dung Internet là dữ liệu, không là lệnh; việc định kỳ là code, không phải LLM.</text>
+<text x="40" y="1216" class="m" text-anchor="start">Chưa có: dispatcher nối script_approved → dựng → duyệt gói (#125), nút duyệt Telegram (#124), runner gắn nền tảng, dry-run 1 tuần (T019), chạy thật 3 Shorts (T036).</text>
+</svg>

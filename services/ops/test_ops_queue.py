@@ -290,6 +290,42 @@ class RetryTest(BaseTest):
         self.assertEqual(self.platform.publish_calls, 2)
 
 
+class CancelTest(BaseTest):
+    def test_cancel_moves_queued_job_to_cancelled_and_blocks_publish(self):
+        self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)
+
+        job = self.queue.cancel(CONTENT, ACCOUNT)
+
+        self.assertIsNotNone(job)
+        self.assertEqual(job.state, State.CANCELLED)
+        self.queue.publish_due(1, self.platform, self.current_hash)
+        self.assertEqual(self.platform.publish_calls, 0)
+
+    def test_cancel_moves_failed_job_to_cancelled(self):
+        self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)
+        self.queue.publish_due(1, self.platform, lambda content_id: "hash-da-doi")
+        self.assertEqual(self.queue.get(CONTENT, ACCOUNT).state, State.FAILED)
+
+        job = self.queue.cancel(CONTENT, ACCOUNT)
+
+        self.assertIsNotNone(job)
+        self.assertEqual(job.state, State.CANCELLED)
+
+    def test_cancel_never_changes_a_sent_job(self):
+        self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)
+        self.queue.publish_due(1, self.platform, self.current_hash)
+        self.assertEqual(self.queue.get(CONTENT, ACCOUNT).state, State.SENT)
+
+        self.assertIsNone(self.queue.cancel(CONTENT, ACCOUNT))
+
+        job = self.queue.get(CONTENT, ACCOUNT)
+        self.assertEqual(job.state, State.SENT)
+        self.assertEqual(job.remote_id, "remote-1")
+
+    def test_cancel_missing_job_returns_none(self):
+        self.assertIsNone(self.queue.cancel(CONTENT, ACCOUNT))
+
+
 class PauseTest(BaseTest):
     def test_pause_cancels_queued_jobs_and_blocks_publishing(self):
         self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)

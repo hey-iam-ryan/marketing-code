@@ -1,0 +1,2900 @@
+"""Dispatcher T033: thẻ Ready → kịch bản → duyệt → dựng → gói → duyệt → hàng đợi đăng.
+
+Máy trạng thái bền trên SQLite, mỗi bước **idempotent**:
+
+```text
+new → text_done → script_review ──✅──> rendering → rendered → packaged
+  → package_review ──✅──> queued
+  ❌ ở script_review/package_review → rejected (ghi lý do lên thẻ)
+  kịch bản đổi sau ✅ hoặc yêu cầu duyệt mất/hết hiệu lực → text_done
+    (gửi yêu cầu duyệt mới)
+  gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
+```
+
+AI không nằm trong đường đăng: Dispatcher **không** gọi ``OpsQueue.approve`` hay
+publisher. Chỉ yêu cầu duyệt ``package`` của T021 mới tạo job đăng, sau khi Giám đốc bấm
+✅ trên Telegram. ✅ cho ``script`` chỉ ghi quyết định để Dispatcher chuyển sang dựng.
+
+Mọi phụ thuộc ngoài (đọc/ghi thẻ GitHub, chạy dây chuyền chữ, ghi yêu cầu dựng, đóng gói,
+gửi yêu cầu duyệt) đi qua Protocol và được tiêm vào, nên test dùng bản giả: không mạng,
+không model, không key. Mô-đun chỉ dùng thư viện chuẩn; không đọc tệp key.
+
+Bước lỗi **không** đổi trạng thái: giữ nguyên bước hiện tại, ghi ``last_error`` và báo 🔴
+lên thẻ; lượt sau thử lại. Khởi động lại ở bất kỳ trạng thái nào không lặp bước đã xong vì
+kết quả/id của bước được ghi trước khi chuyển trạng thái, và quyết định duyệt được đọc
+theo **mã ngắn đã lưu trên job** cùng hash đã chốt — không tra "yêu cầu mới nhất theo
+content_id".
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import json
+import logging
+import re
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Protocol
+
+import package
+from approvals import KIND_PACKAGE, KIND_SCRIPT
+from planner.github import validate_repo
+from planner.labels import (
+    TT_BI_CHAN,
+    TT_CHO_DUYET,
+    TT_DANG_LAM,
+    TT_LABELS,
+    TT_READY,
+    TT_XONG,
+)
+
+ENABLED_ENV = "DISPATCHER_ENABLED"
+REPO_ENV = "DISPATCHER_GITHUB_REPO"
+INTERVAL_ENV = "DISPATCHER_INTERVAL_SECONDS"
+STATE_DB_ENV = "DISPATCHER_STATE_DB"
+REPO_ROOT_ENV = "DISPATCHER_REPO_ROOT"
+VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
+GITHUB_TOKEN_ENV = "PLANNER_GITHUB_TOKEN"
+RENDER_TIMEOUT_ENV = "DISPATCHER_RENDER_TIMEOUT_SECONDS"
+MAX_STEP_ATTEMPTS_ENV = "DISPATCHER_MAX_STEP_ATTEMPTS"
+DEFAULT_STATE_DB = "/data/ops-dispatcher.db"
+DEFAULT_INTERVAL_SECONDS = 90
+MIN_INTERVAL_SECONDS = 60
+MAX_INTERVAL_SECONDS = 120
+DEFAULT_RENDER_TIMEOUT_SECONDS = 3600
+MIN_RENDER_TIMEOUT_SECONDS = 300
+MAX_RENDER_TIMEOUT_SECONDS = 86400
+DEFAULT_MAX_STEP_ATTEMPTS = 5
+MAX_BACKOFF_SECONDS = 3600.0
+MAX_ERROR_CHARS = 600
+MAX_CARD_ERROR_CHARS = 200
+MAX_SUMMARY_CHARS = 3500
+_RENDER_TIMEOUT_ERROR = "video-factory chưa trả kết quả sau "
+_ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
+_BRIEF_FENCE_RE = re.compile(
+    r"^```(?:yaml|yml|brief|json)[ \t]*\n(.*?)\n```[ \t]*$",
+    re.MULTILINE | re.DOTALL,
+)
+_URL_RE = re.compile(r"\b(?:https?|ftp)://[^\s<>'\"]+", re.IGNORECASE)
+_PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_+/=:-]{24,}")
+
+NEW = "new"
+TEXT_DONE = "text_done"
+SCRIPT_REVIEW = "script_review"
+RENDERING = "rendering"
+RENDERED = "rendered"
+PACKAGED = "packaged"
+PACKAGE_REVIEW = "package_review"
+QUEUED = "queued"
+REJECTED = "rejected"
+
+STATES = (
+    NEW,
+    TEXT_DONE,
+    SCRIPT_REVIEW,
+    RENDERING,
+    RENDERED,
+    PACKAGED,
+    PACKAGE_REVIEW,
+    QUEUED,
+    REJECTED,
+)
+TERMINAL_STATES = frozenset({QUEUED, REJECTED})
+ALLOWED_TRANSITIONS: Mapping[str, frozenset[str]] = {
+    NEW: frozenset({TEXT_DONE, REJECTED}),
+    TEXT_DONE: frozenset({SCRIPT_REVIEW, REJECTED}),
+    SCRIPT_REVIEW: frozenset({RENDERING, TEXT_DONE, REJECTED}),
+    RENDERING: frozenset({RENDERED, TEXT_DONE, REJECTED}),
+    RENDERED: frozenset({PACKAGED, TEXT_DONE, REJECTED}),
+    PACKAGED: frozenset({PACKAGE_REVIEW, TEXT_DONE, REJECTED}),
+    PACKAGE_REVIEW: frozenset({QUEUED, PACKAGED, TEXT_DONE, REJECTED}),
+    QUEUED: frozenset(),
+    REJECTED: frozenset(),
+}
+_STATUS_BY_STATE = {
+    NEW: TT_DANG_LAM,
+    TEXT_DONE: TT_DANG_LAM,
+    SCRIPT_REVIEW: TT_CHO_DUYET,
+    RENDERING: TT_DANG_LAM,
+    RENDERED: TT_DANG_LAM,
+    PACKAGED: TT_DANG_LAM,
+    PACKAGE_REVIEW: TT_CHO_DUYET,
+    QUEUED: TT_XONG,
+    REJECTED: TT_BI_CHAN,
+}
+
+_JOB_FIELDS = frozenset(
+    {
+        "reason",
+        "script_hash",
+        "script_summary",
+        "script_request",
+        "render_token",
+        "render_requested_at",
+        "package_hash",
+        "package_request",
+        "last_error",
+        "card_status",
+        "card_comment",
+        "step_attempts",
+        "step_key",
+        "next_attempt_at",
+        "package_fingerprint",
+    }
+)
+
+
+class DispatcherError(Exception):
+    """Lỗi cấu hình hoặc trạng thái Dispatcher không dùng tiếp được."""
+
+
+class StepError(Exception):
+    """Một bước không hoàn tất; Dispatcher giữ trạng thái và thử lại lượt sau."""
+
+
+class CardBriefError(StepError):
+    """Thân thẻ không có khối brief YAML/JSON hợp lệ."""
+
+
+@dataclass(frozen=True)
+class DispatcherSettings:
+    """Cấu hình không bí mật của Dispatcher; token GitHub do nơi gọi đọc riêng."""
+
+    repo: str
+    interval_seconds: int = DEFAULT_INTERVAL_SECONDS
+    state_db: str = DEFAULT_STATE_DB
+    packages_root: str | None = None
+    render_timeout_seconds: int = DEFAULT_RENDER_TIMEOUT_SECONDS
+    max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS
+
+
+@dataclass(frozen=True)
+class ContentCard:
+    """Một thẻ nội dung đang Ready trên repo nội dung."""
+
+    number: int
+    title: str
+    body: str
+    labels: tuple[str, ...] = ()
+    closed: bool = False
+
+
+@dataclass(frozen=True)
+class CardBrief:
+    """Brief đã đọc từ thân thẻ cùng ``content_id`` của gói sẽ tạo."""
+
+    content_id: str
+    brief: object
+
+
+@dataclass(frozen=True)
+class TextResult:
+    """Kết quả bước chữ: digest ``script.yaml`` đã chốt và tóm tắt gửi Giám đốc."""
+
+    script_hash: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class PackageResult:
+    """Kết quả bước đóng gói: hash gói ``state: packaged``."""
+
+    package_hash: str
+
+
+@dataclass(frozen=True)
+class RenderStatus:
+    """Trạng thái một yêu cầu dựng: ``pending``/``done``/``failed``."""
+
+    state: str
+    detail: str | None = None
+
+
+class CardSource(Protocol):
+    def ready_cards(self) -> Sequence[ContentCard]:
+        """Trả các thẻ đang Ready; lỗi mạng được nơi gọi bắt và bỏ lượt."""
+
+    def get_card(self, number: int) -> ContentCard | None:
+        """Đọc lại một thẻ theo số, kể cả khi thẻ đã rời cột Ready."""
+
+
+class CardUpdater(Protocol):
+    def update(
+        self, card: ContentCard, *, status: str, comment: str | None = None
+    ) -> None:
+        """Đặt đúng một label ``tt:*`` và (tuỳ chọn) bình luận lên thẻ."""
+
+
+class TextStep(Protocol):
+    def run(self, card: ContentCard, brief: object, now: float) -> TextResult:
+        """Chạy dây chuyền chữ; lỗi thì ném ``StepError``/``Exception``."""
+
+
+class RenderStep(Protocol):
+    def approve_script(self, content_id: str) -> None:
+        """Chuyển manifest ``draft`` → ``script_approved`` sau khi Giám đốc duyệt."""
+
+    def start(self, content_id: str, script_hash: str, now: float) -> str:
+        """Ghi yêu cầu dựng ghim digest ``script_hash``; trả token ổn định.
+
+        Chỉ tái dùng yêu cầu đang có khi payload của nó ghim đúng ``script_hash``;
+        kết quả dựng cũ không bao giờ được dùng cho kịch bản đã đổi.
+        """
+
+    def reset(self, content_id: str) -> None:
+        """Bỏ yêu cầu dựng và kết quả cũ của gói sau khi kịch bản bị reset."""
+
+    def status(self, content_id: str, token: str) -> RenderStatus:
+        """Đọc trạng thái yêu cầu dựng theo token đã trả."""
+
+
+class PackageStep(Protocol):
+    def run(self, content_id: str, now: float) -> PackageResult:
+        """Chạy caption + QA + đóng gói; lỗi thì ném ``StepError``."""
+
+
+class ApprovalChannel(Protocol):
+    def post_script(
+        self, content_id: str, summary: str, script_hash: str, now: float
+    ) -> str:
+        """Gửi (hoặc trả lại) yêu cầu duyệt kịch bản; trả mã ngắn.
+
+        ``script_hash`` là digest ``script.yaml`` đã chốt; yêu cầu mới phải ghim đúng
+        digest này để ✅ sau đó chỉ dựng bản đã duyệt.
+        """
+
+    def post_package(self, content_id: str, package_hash: str, now: float) -> str:
+        """Gửi (hoặc trả lại) yêu cầu duyệt gói; trả mã ngắn.
+
+        Chỉ tái dùng yêu cầu đã gửi khi nó còn ``pending`` và ghim đúng
+        ``package_hash`` hiện tại; gói đổi hoặc yêu cầu cũ đã hết hiệu lực thì gửi
+        yêu cầu mới.
+        """
+
+    def script_status(self, short_id: str, expected_hash: str) -> str | None:
+        """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
+
+    def package_status(self, short_id: str, expected_hash: str) -> str | None:
+        """Trạng thái yêu cầu đã lưu trên job; ``None`` nếu không có/lệch hash."""
+
+    def pinned_targets(self, short_id: str) -> tuple[str, ...] | None:
+        """Danh sách tài khoản đích đã ghim trong yêu cầu; ``None`` nếu không rõ.
+
+        Dispatcher so danh sách này với ``targets`` hiện tại của manifest để phát hiện
+        đích đổi trong lúc chờ duyệt (hash gói không đổi khi chỉ ``targets`` đổi). Kênh
+        cũ không có phương thức này hoặc trả ``None`` thì giữ hành vi cũ: chỉ so hash.
+        """
+
+    def expire(self, short_id: str) -> None:
+        """Đánh dấu yêu cầu đang chờ là hết hiệu lực; không có thì bỏ qua."""
+
+
+def _enabled(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() in _ENABLED_VALUES
+
+
+def _env_text(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} phải là chuỗi")
+    return value.strip()
+
+
+def dispatcher_settings_from_env(
+    env: Mapping[str, str],
+) -> DispatcherSettings | None:
+    """Đọc cấu hình; ``None`` khi ``DISPATCHER_ENABLED`` tắt (mặc định).
+
+    Khi bật, bắt buộc ``DISPATCHER_GITHUB_REPO`` dạng ``owner/repo``; khoảng chạy bị kẹp
+    trong 60–120 giây. Cấu hình sai ném ``ValueError`` để nơi gọi tắt Dispatcher với một
+    dòng log, Ops vẫn chạy.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if not _enabled(env.get(ENABLED_ENV)):
+        return None
+
+    try:
+        repo = validate_repo(_env_text(env, REPO_ENV))
+    except ValueError as exc:
+        # ``validate_repo`` dùng tên biến của Planner; Dispatcher đọc biến riêng.
+        raise ValueError(str(exc).replace("PLANNER_REPO", REPO_ENV)) from None
+    raw_interval = _env_text(env, INTERVAL_ENV)
+    if raw_interval:
+        try:
+            interval = int(raw_interval)
+        except ValueError as exc:
+            raise ValueError(
+                f"{INTERVAL_ENV} phải là số nguyên giây trong"
+                f" {MIN_INTERVAL_SECONDS}–{MAX_INTERVAL_SECONDS}"
+            ) from exc
+    else:
+        interval = DEFAULT_INTERVAL_SECONDS
+    interval = max(MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, interval))
+
+    raw_timeout = _env_text(env, RENDER_TIMEOUT_ENV)
+    timeout_error = (
+        f"{RENDER_TIMEOUT_ENV} phải là số nguyên giây trong"
+        f" {MIN_RENDER_TIMEOUT_SECONDS}–{MAX_RENDER_TIMEOUT_SECONDS}"
+    )
+    if raw_timeout:
+        try:
+            render_timeout = int(raw_timeout)
+        except ValueError as exc:
+            raise ValueError(timeout_error) from exc
+        clamped = max(
+            MIN_RENDER_TIMEOUT_SECONDS,
+            min(MAX_RENDER_TIMEOUT_SECONDS, render_timeout),
+        )
+        if clamped != render_timeout:
+            logging.getLogger(__name__).warning(
+                "%s=%s nằm ngoài %s–%s; dùng %s",
+                RENDER_TIMEOUT_ENV,
+                render_timeout,
+                MIN_RENDER_TIMEOUT_SECONDS,
+                MAX_RENDER_TIMEOUT_SECONDS,
+                clamped,
+            )
+        render_timeout = clamped
+    else:
+        render_timeout = DEFAULT_RENDER_TIMEOUT_SECONDS
+
+    raw_attempts = _env_text(env, MAX_STEP_ATTEMPTS_ENV)
+    attempts_error = f"{MAX_STEP_ATTEMPTS_ENV} phải là số nguyên >= 1"
+    if raw_attempts:
+        try:
+            max_step_attempts = int(raw_attempts)
+        except ValueError as exc:
+            raise ValueError(attempts_error) from exc
+        if max_step_attempts < 1:
+            raise ValueError(attempts_error)
+    else:
+        max_step_attempts = DEFAULT_MAX_STEP_ATTEMPTS
+
+    root = _env_text(env, package.PACKAGES_ROOT_ENV)
+    return DispatcherSettings(
+        repo=repo,
+        interval_seconds=interval,
+        state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+        packages_root=root or None,
+        render_timeout_seconds=render_timeout,
+        max_step_attempts=max_step_attempts,
+    )
+
+
+@dataclass(frozen=True)
+class DispatcherJob:
+    content_id: str
+    card_number: int
+    state: str
+    reason: str | None = None
+    script_hash: str | None = None
+    script_summary: str | None = None
+    script_request: str | None = None
+    render_token: str | None = None
+    render_requested_at: float | None = None
+    package_hash: str | None = None
+    package_request: str | None = None
+    last_error: str | None = None
+    card_status: str | None = None
+    card_comment: str | None = None
+    step_attempts: int = 0
+    step_key: str | None = None
+    next_attempt_at: float | None = None
+    package_fingerprint: str | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dispatcher_jobs (
+    content_id      TEXT PRIMARY KEY,
+    card_number     INTEGER NOT NULL UNIQUE,
+    state           TEXT NOT NULL,
+    reason          TEXT,
+    script_hash     TEXT,
+    script_summary  TEXT,
+    script_request  TEXT,
+    render_token    TEXT,
+    render_requested_at REAL,
+    package_hash    TEXT,
+    package_request TEXT,
+    last_error      TEXT,
+    card_status     TEXT,
+    card_comment    TEXT,
+    step_attempts   INTEGER NOT NULL DEFAULT 0,
+    step_key        TEXT,
+    next_attempt_at REAL,
+    package_fingerprint TEXT,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dispatcher_cards (
+    card_number INTEGER PRIMARY KEY,
+    problem     TEXT,
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dispatcher_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_state ON dispatcher_jobs(state);
+"""
+
+_LAST_TICK_KEY = "last_tick"
+
+
+class DispatcherStore:
+    """SQLite bền cho job và thẻ đã xử lý; một tiến trình ghi (giả định Phase 3)."""
+
+    def __init__(self, db_path: str) -> None:
+        if not isinstance(db_path, str) or not db_path.strip():
+            raise ValueError("db_path phải là chuỗi không rỗng")
+        self._path = db_path
+        self._closed = False
+        self._lock = threading.RLock()
+        # Bước chạy trong thread nền của runner; khóa tuần tự hóa thao tác SQLite.
+        self._conn = sqlite3.connect(
+            db_path, isolation_level=None, check_same_thread=False
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        try:
+            self._conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.DatabaseError:
+            pass
+        self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có."""
+        with self._lock:
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
+            }
+            if "render_requested_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN render_requested_at REAL"
+                )
+            if "step_attempts" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN"
+                    " step_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "step_key" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN step_key TEXT"
+                )
+            if "next_attempt_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN next_attempt_at REAL"
+                )
+            if "package_fingerprint" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN package_fingerprint TEXT"
+                )
+
+    def __repr__(self) -> str:
+        return f"DispatcherStore(path={self._path!r})"
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
+
+    # ------------------------------------------------------------------ job
+
+    def get(self, content_id: str) -> DispatcherJob | None:
+        if not isinstance(content_id, str) or not content_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM dispatcher_jobs WHERE content_id = ?", (content_id,)
+            ).fetchone()
+        return None if row is None else _job_from_row(row)
+
+    def get_by_card(self, card_number: int) -> DispatcherJob | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM dispatcher_jobs WHERE card_number = ?", (int(card_number),)
+            ).fetchone()
+        return None if row is None else _job_from_row(row)
+
+    def create(
+        self, *, content_id: str, card_number: int, now: float
+    ) -> DispatcherJob:
+        """Tạo job ``new``; đã có cùng thẻ/nội dung thì trả job hiện có (không trùng)."""
+        package.validate_content_id(content_id)
+        if isinstance(card_number, bool) or not isinstance(card_number, int) or card_number < 1:
+            raise ValueError("card_number phải là số nguyên >= 1")
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "INSERT INTO dispatcher_jobs"
+                " (content_id, card_number, state, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT DO NOTHING",
+                (content_id, card_number, NEW, float(now), float(now)),
+            )
+            row = conn.execute(
+                "SELECT * FROM dispatcher_jobs WHERE content_id = ? OR card_number = ?",
+                (content_id, card_number),
+            ).fetchone()
+        assert row is not None
+        return _job_from_row(row)
+
+    def list_jobs(self, state: str | None = None) -> list[DispatcherJob]:
+        with self._lock:
+            if state is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM dispatcher_jobs ORDER BY created_at, content_id"
+                ).fetchall()
+            else:
+                if state not in STATES:
+                    raise ValueError(f"trạng thái không hợp lệ: {state!r}")
+                rows = self._conn.execute(
+                    "SELECT * FROM dispatcher_jobs WHERE state = ?"
+                    " ORDER BY created_at, content_id",
+                    (state,),
+                ).fetchall()
+        return [_job_from_row(row) for row in rows]
+
+    def active_jobs(self) -> list[DispatcherJob]:
+        placeholders = ",".join("?" for _ in TERMINAL_STATES)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM dispatcher_jobs"
+                f" WHERE state NOT IN ({placeholders})"
+                " ORDER BY created_at, content_id",
+                tuple(sorted(TERMINAL_STATES)),
+            ).fetchall()
+        return [_job_from_row(row) for row in rows]
+
+    def update(
+        self,
+        content_id: str,
+        *,
+        expected_state: str,
+        new_state: str | None = None,
+        now: float,
+        **fields: object,
+    ) -> bool:
+        """Cập nhật nguyên tử khi trạng thái hiện tại vẫn là ``expected_state``.
+
+        Chuyển trạng thái phải nằm trong ``ALLOWED_TRANSITIONS``; ``new_state`` bằng
+        trạng thái hiện tại được phép để ghi kết quả/id của bước mà không đổi bước.
+        """
+        if expected_state not in STATES:
+            raise ValueError(f"trạng thái không hợp lệ: {expected_state!r}")
+        unknown = set(fields) - _JOB_FIELDS
+        if unknown:
+            raise ValueError("trường job không hợp lệ: " + ", ".join(sorted(unknown)))
+        if new_state is not None:
+            if new_state not in STATES:
+                raise ValueError(f"trạng thái không hợp lệ: {new_state!r}")
+            if new_state != expected_state and new_state not in ALLOWED_TRANSITIONS[
+                expected_state
+            ]:
+                raise ValueError(
+                    f"không thể chuyển {expected_state!r} → {new_state!r}"
+                )
+        assignments = ["updated_at = ?"]
+        values: list[object] = [float(now)]
+        if new_state is not None:
+            assignments.append("state = ?")
+            values.append(new_state)
+        for name, value in fields.items():
+            assignments.append(f"{name} = ?")
+            values.append(value)
+        values.extend([content_id, expected_state])
+        with self._lock, self._tx() as conn:
+            cur = conn.execute(
+                f"UPDATE dispatcher_jobs SET {', '.join(assignments)}"
+                " WHERE content_id = ? AND state = ?",
+                tuple(values),
+            )
+            return cur.rowcount == 1
+
+    def set_error(self, content_id: str, message: str, now: float) -> None:
+        text = _truncate(message, MAX_ERROR_CHARS)
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "UPDATE dispatcher_jobs SET last_error = ?, updated_at = ?"
+                " WHERE content_id = ?",
+                (text, float(now), content_id),
+            )
+
+    def clear_error(self, content_id: str, now: float) -> None:
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "UPDATE dispatcher_jobs SET last_error = NULL, updated_at = ?"
+                " WHERE content_id = ?",
+                (float(now), content_id),
+            )
+
+    # ------------------------------------------------------------------ thẻ
+
+    def card_problem(self, card_number: int) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT problem FROM dispatcher_cards WHERE card_number = ?",
+                (int(card_number),),
+            ).fetchone()
+        return None if row is None else row["problem"]
+
+    def set_card_problem(self, card_number: int, problem: str, now: float) -> bool:
+        """Ghi lỗi đọc thẻ; trả ``True`` khi thông điệp đổi (cần bình luận mới)."""
+        text = _truncate(problem, MAX_ERROR_CHARS)
+        with self._lock, self._tx() as conn:
+            row = conn.execute(
+                "SELECT problem FROM dispatcher_cards WHERE card_number = ?",
+                (int(card_number),),
+            ).fetchone()
+            if row is not None and row["problem"] == text:
+                return False
+            conn.execute(
+                "INSERT INTO dispatcher_cards (card_number, problem, updated_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(card_number) DO UPDATE SET"
+                " problem = excluded.problem, updated_at = excluded.updated_at",
+                (int(card_number), text, float(now)),
+            )
+            return True
+
+    def clear_card_problem(self, card_number: int) -> None:
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "DELETE FROM dispatcher_cards WHERE card_number = ?",
+                (int(card_number),),
+            )
+
+    # ------------------------------------------------------------------ nhịp
+
+    def last_tick(self) -> float | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM dispatcher_meta WHERE key = ?", (_LAST_TICK_KEY,)
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def set_last_tick(self, now: float) -> None:
+        with self._lock, self._tx() as conn:
+            conn.execute(
+                "INSERT INTO dispatcher_meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_LAST_TICK_KEY, str(float(now))),
+            )
+
+    # ------------------------------------------------------------------ nội bộ
+
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        else:
+            self._conn.execute("COMMIT")
+
+
+def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
+    return DispatcherJob(
+        content_id=row["content_id"],
+        card_number=int(row["card_number"]),
+        state=row["state"],
+        reason=row["reason"],
+        script_hash=row["script_hash"],
+        script_summary=row["script_summary"],
+        script_request=row["script_request"],
+        render_token=row["render_token"],
+        render_requested_at=row["render_requested_at"],
+        package_hash=row["package_hash"],
+        package_request=row["package_request"],
+        last_error=row["last_error"],
+        card_status=row["card_status"],
+        card_comment=row["card_comment"],
+        step_attempts=int(row["step_attempts"] or 0),
+        step_key=row["step_key"],
+        next_attempt_at=row["next_attempt_at"],
+        package_fingerprint=row["package_fingerprint"],
+        created_at=float(row["created_at"]),
+        updated_at=float(row["updated_at"]),
+    )
+
+
+class InlineExecutor:
+    """Chạy bước ngay trong lượt gọi; dùng cho test và lúc tắt chạy nền."""
+
+    def submit(self, function: Callable[[], object]) -> None:
+        function()
+
+
+class ThreadExecutor:
+    """Chạy bước trong thread nền để vòng 10 giây của Ops không bị giữ lâu."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def submit(self, function: Callable[[], object]) -> None:
+        thread = threading.Thread(
+            target=function, name="ops-dispatcher", daemon=True
+        )
+        with self._lock:
+            self._thread = thread
+        thread.start()
+
+    def join(self, timeout: float | None = None) -> bool:
+        """Chờ thread hiện tại; trả ``False`` nếu nó vẫn còn chạy sau ``timeout``."""
+        with self._lock:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+
+class Dispatcher:
+    """Máy trạng thái job; mọi phụ thuộc ngoài đều được tiêm."""
+
+    def __init__(
+        self,
+        settings: DispatcherSettings,
+        store: DispatcherStore,
+        *,
+        cards: CardSource,
+        updater: CardUpdater,
+        text: TextStep,
+        render: RenderStep,
+        package_step: PackageStep,
+        approvals: ApprovalChannel,
+        parse_card: Callable[[ContentCard], CardBrief] | None = None,
+        script_digest_of: Callable[[str], str | None] | None = None,
+        executor: object | None = None,
+        clock: Callable[[], float] = time.time,
+        close_timeout: float = 60.0,
+    ) -> None:
+        if not isinstance(settings, DispatcherSettings):
+            raise TypeError("settings phải là DispatcherSettings")
+        if not isinstance(store, DispatcherStore):
+            raise TypeError("store phải là DispatcherStore")
+        if not callable(clock):
+            raise TypeError("clock phải là hàm gọi được")
+        if close_timeout <= 0:
+            raise ValueError("close_timeout phải > 0")
+        self._settings = settings
+        self._store = store
+        self._cards = cards
+        self._updater = updater
+        self._text = text
+        self._render = render
+        self._package = package_step
+        self._approvals = approvals
+        self._parse_card = parse_card or parse_card_brief
+        self._script_digest_of = script_digest_of
+        self._executor = executor
+        self._clock = clock
+        self._close_timeout = float(close_timeout)
+        self._lock = threading.RLock()
+        self._busy = False
+        self._stopping = False
+        self._log = logging.getLogger(__name__)
+
+    def __repr__(self) -> str:
+        return (
+            f"Dispatcher(repo={self._settings.repo!r},"
+            f" interval_seconds={self._settings.interval_seconds!r})"
+        )
+
+    def close(self) -> None:
+        """Dừng giữa các bước, chờ bước đang chạy rồi mới đóng SQLite.
+
+        Không đóng store khi bước vẫn còn chạy sau ``close_timeout`` (mặc định 60
+        giây): đóng SQLite dưới chân bước đang chạy sẽ làm mất kết quả. Lần gọi
+        ``close`` sau (sau khi bước xong) sẽ đóng thật.
+        """
+        self._stopping = True
+        join = getattr(self._executor, "join", None)
+        if callable(join):
+            finished = join(self._close_timeout)
+            if finished is False or self._busy:
+                self._log.warning(
+                    "Dispatcher: bước đang chạy chưa xong sau %.0f giây;"
+                    " chưa đóng SQLite",
+                    self._close_timeout,
+                )
+                return
+        self._store.close()
+
+    # ------------------------------------------------------------------ vòng
+
+    def tick(self, now: float | None = None) -> list[str]:
+        """Một nhịp dispatcher; trả danh sách sự kiện ngắn (cho test/log).
+
+        Nhịp bị chặn bởi ``interval_seconds`` (60–120). Với executor nền, hàm trả ngay;
+        không chạy hai lượt chồng nhau. Mọi lỗi bước được ghi vào job và báo thẻ, không
+        làm hỏng vòng lặp Ops.
+        """
+        moment = self._clock() if now is None else float(now)
+        with self._lock:
+            if self._busy:
+                return []
+            last = self._store.last_tick()
+            if last is not None and moment - last < self._settings.interval_seconds:
+                return []
+            self._store.set_last_tick(moment)
+            if self._executor is None:
+                return self._tick_once(moment)
+            self._busy = True
+
+        def run() -> None:
+            try:
+                self._tick_once(moment)
+            except Exception as exc:
+                # Chỉ ghi tên loại lỗi: thông điệp có thể chứa URL nội bộ hoặc token.
+                self._log.error(
+                    "Dispatcher: nhịp nền lỗi %s; bỏ lượt này", type(exc).__name__
+                )
+            finally:
+                with self._lock:
+                    self._busy = False
+
+        try:
+            self._executor.submit(run)  # type: ignore[attr-defined]
+        except Exception:
+            with self._lock:
+                self._busy = False
+            raise
+        return []
+
+    def _tick_once(self, now: float) -> list[str]:
+        events: list[str] = []
+        if self._stopping:
+            return events
+        try:
+            self._discover(now, events)
+        except Exception:
+            # Không log chi tiết: thông điệp mạng có thể chứa URL nội bộ.
+            self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
+        if self._stopping:
+            return events
+        self._reject_closed_cards(now, events)
+        self._settle_reviews(now, events)
+        if self._stopping:
+            return events
+        failed_render = self._advance_render_checks(now, events)
+        # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
+        # job khác vẫn chạy bước của mình.
+        self._advance_one_work_step(now, events, skip=failed_render)
+        if self._stopping:
+            return events
+        self._sync_cards(now)
+        return events
+
+    # ------------------------------------------------------------------ nhận thẻ
+
+    def _discover(self, now: float, events: list[str]) -> None:
+        for card in self._cards.ready_cards():
+            if not isinstance(card, ContentCard):
+                continue
+            try:
+                parsed = self._parse_card(card)
+            except Exception as exc:
+                problem = f"🔴 Không đọc được brief trên thẻ: {_error_text(exc)}"
+                if self._report_card_problem(card, problem, now):
+                    events.append(f"card {card.number}: brief lỗi")
+                continue
+            self._store.clear_card_problem(card.number)
+            existing = self._store.get_by_card(card.number)
+            job = existing or self._store.create(
+                content_id=parsed.content_id,
+                card_number=card.number,
+                now=now,
+            )
+            if job.card_number != card.number:
+                problem = (
+                    f"🔴 content_id {parsed.content_id} đã thuộc thẻ"
+                    f" #{job.card_number}; không tạo job trùng."
+                )
+                self._report_card_problem(card, problem, now)
+                continue
+            if job.content_id != parsed.content_id:
+                problem = (
+                    f"🔴 thẻ #{card.number} đang gắn content_id"
+                    f" {job.content_id}; không đổi sang {parsed.content_id}."
+                )
+                self._report_card_problem(card, problem, now)
+                continue
+            if existing is None:
+                events.append(f"card {card.number}: nhận {parsed.content_id}")
+            else:
+                self._resume_if_stopped(existing, now)
+
+    def _resume_if_stopped(self, job: DispatcherJob, now: float) -> None:
+        """Thẻ được đánh dấu Ready lại sau khi hết lượt thử: mở lại đúng bước đó.
+
+        Chỉ áp dụng cho job đã chạm ``max_step_attempts``; job đang chờ bình thường
+        không bị ảnh hưởng. Bước hiện tại và mọi kết quả đã ghi vẫn giữ nguyên.
+        """
+        if job.step_attempts < self._settings.max_step_attempts:
+            return
+        if self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            now=now,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            self._log.info(
+                "Dispatcher: thẻ #%s được đánh dấu Ready lại; tiếp tục %s",
+                job.card_number,
+                job.content_id,
+            )
+
+    # ------------------------------------------------------------------ duyệt
+
+    def _reject_closed_cards(self, now: float, events: list[str]) -> None:
+        """Thẻ đã đóng thì dừng job trước khi duyệt/gọi model/đóng gói/xếp hàng."""
+        for job in self._store.active_jobs():
+            if self._stopping:
+                break
+            try:
+                card = self._card_for(job)
+            except Exception:
+                continue
+            if card.closed:
+                self._reject(job, "Thẻ đã đóng", now, events)
+
+    def _settle_reviews(self, now: float, events: list[str]) -> None:
+        for job in self._store.active_jobs():
+            if self._stopping:
+                break
+            if job.state == SCRIPT_REVIEW:
+                readable, status = self._approval_status(
+                    self._approvals.script_status,
+                    job.script_request,
+                    job.script_hash,
+                )
+                if not readable:
+                    continue
+                if self._step_blocked(job, "script:check", now):
+                    continue
+                if self._script_review_invalidated(job, status, now, events):
+                    continue
+                if self._step_blocked(job, "approve:script", now):
+                    continue
+                if status == "approved":
+                    current = self._current_script_digest(job.content_id)
+                    if current is None:
+                        if self._script_digest_of is not None:
+                            self._hold(
+                                job,
+                                "kiểm tra kịch bản",
+                                StepError(
+                                    "không đọc được digest kịch bản hiện tại"
+                                ),
+                                now,
+                                step_key="script:check",
+                            )
+                            continue
+                    elif job.script_hash and current != job.script_hash:
+                        # Không chốt manifest cho bản chưa được duyệt.
+                        self._reset_script_review(job, now, events, current)
+                        continue
+                    try:
+                        self._render.approve_script(job.content_id)
+                    except Exception as exc:
+                        self._hold(
+                            job,
+                            "chốt duyệt kịch bản",
+                            exc,
+                            now,
+                            step_key="approve:script",
+                        )
+                        continue
+                    if self._store.update(
+                        job.content_id,
+                        expected_state=SCRIPT_REVIEW,
+                        new_state=RENDERING,
+                        now=now,
+                        last_error=None,
+                        step_attempts=0,
+                        step_key=None,
+                        next_attempt_at=None,
+                    ):
+                        events.append(f"{job.content_id}: duyệt kịch bản")
+                elif status == "rejected":
+                    self._reject(
+                        job,
+                        "Giám đốc đã từ chối kịch bản trên Telegram.",
+                        now,
+                        events,
+                    )
+            elif job.state == PACKAGE_REVIEW:
+                readable, status = self._approval_status(
+                    self._approvals.package_status,
+                    job.package_request,
+                    job.package_hash,
+                )
+                if not readable:
+                    continue
+                if self._step_blocked(job, "package:check", now):
+                    continue
+                if self._package_review_invalidated(job, status, now, events):
+                    continue
+                if status == "approved":
+                    script_digest = self._current_script_digest(job.content_id)
+                    if script_digest is None:
+                        if self._script_digest_of is not None:
+                            self._hold(
+                                job,
+                                "kiểm tra kịch bản",
+                                StepError(
+                                    "không đọc được digest kịch bản hiện tại"
+                                ),
+                                now,
+                                step_key="script:check",
+                            )
+                            continue
+                    elif job.script_hash and script_digest != job.script_hash:
+                        self._reset_after_script_change(
+                            job, script_digest, now, events
+                        )
+                        continue
+                    fingerprint = self._package_fingerprint(job.content_id)
+                    current = self._current_package_hash(job)
+                    if current is None:
+                        self._hold(
+                            job,
+                            "kiểm tra gói",
+                            StepError("không tính được hash gói hiện tại"),
+                            now,
+                            step_key="package:check",
+                        )
+                        continue
+                    if current != job.package_hash:
+                        # Gói đổi sau khi bấm ✅: chưa xếp hàng, duyệt lại bản mới.
+                        self._reset_package_request(
+                            job, now, events, current, fingerprint
+                        )
+                        continue
+                    if self._store.update(
+                        job.content_id,
+                        expected_state=PACKAGE_REVIEW,
+                        new_state=QUEUED,
+                        now=now,
+                        last_error=None,
+                        step_attempts=0,
+                        step_key=None,
+                        next_attempt_at=None,
+                    ):
+                        events.append(f"{job.content_id}: duyệt gói → queued")
+                elif status == "rejected":
+                    self._reject(
+                        job,
+                        "Giám đốc đã từ chối gói trên Telegram; không xếp hàng đăng.",
+                        now,
+                        events,
+                    )
+
+    def _script_review_invalidated(
+        self,
+        job: DispatcherJob,
+        status: str | None,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Phát hiện yêu cầu duyệt kịch bản không còn dùng được; về ``text_done``.
+
+        Yêu cầu đã hết hiệu lực, mất bản ghi (DB duyệt bị tạo lại), hoặc không có
+        quyết định khớp digest của job thì hủy yêu cầu cũ và để bước sau gửi yêu cầu
+        mới ghim digest hiện tại. Lỗi đọc tạm thời không vào đây.
+        """
+        if status == "expired":
+            return self._reset_script_review(job, now, events)
+        if status is None and job.script_request:
+            return self._reset_script_review(job, now, events)
+        if status != "pending":
+            return False
+        current = self._current_script_digest(job.content_id)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra kịch bản",
+                StepError("không đọc được digest kịch bản hiện tại"),
+                now,
+                step_key="script:check",
+            )
+            return True
+        if current == job.script_hash:
+            self._clear_step_hold(job, now)
+            return False
+        return self._reset_script_review(job, now, events, current)
+
+    def _reset_after_script_change(
+        self,
+        job: DispatcherJob,
+        script_hash: str,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Kịch bản đổi sau khi đã dựng/đóng gói: bỏ kết quả cũ, duyệt lại từ đầu.
+
+        Hủy yêu cầu script/package còn chờ (để nút cũ không xếp hàng đăng), bỏ
+        ``render.request``/kết quả dựng cũ và đưa job về ``text_done`` với digest mới.
+        """
+        try:
+            self._approvals.expire(job.script_request)
+            self._approvals.expire(job.package_request)
+            self._render.reset(job.content_id)
+        except Exception as exc:
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt",
+                exc,
+                now,
+                step_key=self._work_step_key(job),
+            )
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            package_request=None,
+            package_hash=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return True
+        events.append(f"{job.content_id}: kịch bản đổi sau khi dựng; duyệt lại")
+        self._comment_card(
+            job,
+            "Kịch bản đã đổi sau khi dựng; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+        return True
+
+    def _reset_script_review(
+        self,
+        job: DispatcherJob,
+        now: float,
+        events: list[str],
+        script_hash: str | None = None,
+    ) -> bool:
+        """Hủy yêu cầu duyệt kịch bản cũ và đưa job về ``text_done`` với digest hiện tại."""
+        if script_hash is None:
+            script_hash = self._current_script_digest(job.content_id)
+        if script_hash is None:
+            self._hold(
+                job,
+                "kiểm tra kịch bản",
+                StepError("không đọc được digest kịch bản hiện tại"),
+                now,
+                step_key="script:check",
+            )
+            return True
+        try:
+            self._approvals.expire(job.script_request)
+            self._render.reset(job.content_id)
+        except Exception as exc:
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt kịch bản",
+                exc,
+                now,
+                step_key="script:check",
+            )
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=SCRIPT_REVIEW,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return True
+        events.append(
+            f"{job.content_id}: yêu cầu duyệt kịch bản không còn hiệu lực; duyệt lại"
+        )
+        self._comment_card(
+            job,
+            "Yêu cầu duyệt kịch bản không còn hiệu lực; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+        return True
+
+    def _current_script_digest(self, content_id: str) -> str | None:
+        """Digest ``script.yaml`` hiện tại; ``None`` khi không đọc được."""
+        if self._script_digest_of is not None:
+            try:
+                return self._script_digest_of(content_id)
+            except Exception:
+                return None
+        return _script_digest(self._settings.packages_root, content_id)
+
+    def _package_review_invalidated(
+        self,
+        job: DispatcherJob,
+        status: str | None,
+        now: float,
+        events: list[str],
+    ) -> bool:
+        """Phát hiện yêu cầu duyệt gói không còn dùng được; đưa job về ``packaged``.
+
+        Gói đổi trong lúc chờ (cùng logic hash của T021/``package.py``), danh sách
+        ``targets`` đổi trong lúc chờ (hash không đổi khi chỉ đích đổi), yêu cầu đã hết
+        hiệu lực, hoặc yêu cầu đã lưu không có quyết định khớp hash của job (lệch hash do
+        gói đổi giữa bước đóng gói và bước gửi duyệt, hoặc mất bản ghi) thì hủy yêu cầu
+        cũ, ghi hash mới và để bước sau gửi yêu cầu mới. Lỗi đọc tạm thời không vào đây.
+        """
+        if status == "expired":
+            return self._reset_package_request(job, now, events)
+        if status is None and job.package_request:
+            return self._reset_package_request(job, now, events)
+        if status != "pending":
+            return False
+        fingerprint = self._package_fingerprint(job.content_id)
+        current = self._current_package_hash(job)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra gói",
+                StepError("không tính được hash gói hiện tại"),
+                now,
+                step_key="package:check",
+            )
+            return True
+        if current == job.package_hash:
+            if self._package_targets_changed(job):
+                return self._reset_package_request(
+                    job, now, events, current, fingerprint, targets_changed=True
+                )
+            self._clear_step_hold(job, now)
+            return False
+        return self._reset_package_request(job, now, events, current, fingerprint)
+
+    def _package_targets_changed(self, job: DispatcherJob) -> bool:
+        """``targets`` hiện tại khác danh sách đã ghim trong yêu cầu duyệt gói.
+
+        ``package_hash`` chỉ tính từ ``files`` nên đổi mỗi ``targets`` không làm hash
+        đổi; nếu không so đích, ✅ sẽ bị T021 từ chối mãi mà không có đường gửi yêu cầu
+        mới. Kênh duyệt cũ không báo được danh sách đã ghim thì trả ``False`` để giữ
+        hành vi chỉ-so-hash (không chặn job).
+        """
+        pinned = self._pinned_package_targets(job.package_request)
+        if not pinned:
+            return False
+        current = self._current_package_targets(job.content_id)
+        if current is None:
+            return False
+        return current != pinned
+
+    def _pinned_package_targets(
+        self, short_id: str | None
+    ) -> tuple[str, ...] | None:
+        """Đọc ``targets`` đã ghim của yêu cầu; ``None`` khi không rõ/không hỗ trợ."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        reader = getattr(self._approvals, "pinned_targets", None)
+        if not callable(reader):
+            return None
+        try:
+            pinned = reader(short_id)
+        except Exception:
+            self._log.debug(
+                "Dispatcher: không đọc được targets đã ghim của yêu cầu duyệt gói",
+                exc_info=True,
+            )
+            return None
+        if not isinstance(pinned, (tuple, list)):
+            return None
+        values = tuple(
+            target for target in pinned if isinstance(target, str) and target.strip()
+        )
+        return values or None
+
+    def _current_package_targets(self, content_id: str) -> tuple[str, ...] | None:
+        """``targets`` hiện tại của manifest; ``None`` khi không đọc được manifest."""
+        try:
+            manifest = package.read_manifest(self._settings.packages_root, content_id)
+        except Exception:
+            return None
+        targets = manifest.get("targets")
+        if not isinstance(targets, list):
+            return ()
+        return tuple(
+            target for target in targets if isinstance(target, str) and target.strip()
+        )
+
+    def _reset_package_request(
+        self,
+        job: DispatcherJob,
+        now: float,
+        events: list[str],
+        current: str | None = None,
+        fingerprint: str | None = None,
+        *,
+        targets_changed: bool = False,
+    ) -> bool:
+        if fingerprint is None:
+            fingerprint = self._package_fingerprint(job.content_id)
+        if current is None:
+            current = self._current_package_hash(job)
+        if current is None:
+            self._hold(
+                job,
+                "kiểm tra gói",
+                StepError("không tính được hash gói hiện tại"),
+                now,
+                step_key="package:check",
+            )
+            return True
+        try:
+            self._approvals.expire(job.package_request)
+        except Exception as exc:
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt gói",
+                exc,
+                now,
+                step_key="package:check",
+            )
+            return True
+        if not self._store.update(
+            job.content_id,
+            expected_state=PACKAGE_REVIEW,
+            new_state=PACKAGED,
+            now=now,
+            package_hash=current,
+            package_fingerprint=fingerprint,
+            package_request=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return True
+        if targets_changed:
+            events.append(
+                f"{job.content_id}: danh sách tài khoản đăng đổi sau khi gửi duyệt;"
+                " duyệt lại"
+            )
+            self._comment_card(
+                job,
+                "Danh sách tài khoản đăng đã đổi sau khi gửi duyệt;"
+                " gửi yêu cầu duyệt mới.",
+                PACKAGED,
+            )
+        else:
+            events.append(f"{job.content_id}: gói đổi sau khi gửi duyệt; duyệt lại")
+            self._comment_card(
+                job,
+                "Gói đã đổi sau khi gửi duyệt; gửi yêu cầu duyệt mới.",
+                PACKAGED,
+            )
+        return True
+
+    def _current_package_hash(self, job: DispatcherJob) -> str | None:
+        """Hash gói hiện tại; dùng lại hash đã lưu khi fingerprint chưa đổi.
+
+        Fingerprint chỉ gồm size + mtime_ns của manifest và các file được khai, nên
+        mỗi nhịp không phải đọc lại toàn bộ ``video.mp4``. Khi file đổi (kể cả đổi
+        nội dung giữ nguyên kích thước, vì mtime đổi) mới tính hash thật. Cặp
+        (hash, fingerprint) chỉ được ghim khi fingerprint chụp **trước** lần đọc hash,
+        nên file đổi trong lúc tính hash làm fingerprint lệch ở nhịp sau và buộc tính
+        lại thay vì ghép hash cũ với gói mới.
+        """
+        fingerprint = self._package_fingerprint(job.content_id)
+        if (
+            fingerprint is not None
+            and job.package_fingerprint == fingerprint
+            and job.package_hash
+        ):
+            return job.package_hash
+        return self._package_hash_from_disk(job.content_id)
+
+    def _package_hash_from_disk(self, content_id: str) -> str | None:
+        """Đọc hash gói thẳng từ đĩa (bỏ qua cache); ``None`` khi không tính được."""
+        try:
+            return package.current_hash_of(content_id, self._settings.packages_root)
+        except Exception:
+            return None
+
+    def _package_fingerprint(self, content_id: str) -> str | None:
+        """Fingerprint rẻ của gói: manifest + size/mtime_ns các file đã khai."""
+        base = package.packages_root(self._settings.packages_root) / content_id
+        try:
+            manifest = package.read_manifest(self._settings.packages_root, content_id)
+        except Exception:
+            return None
+        files = manifest.get("files")
+        if not isinstance(files, Mapping):
+            return None
+        parts = [f"hash:{manifest.get('package_hash')}"]
+        for name in sorted(files):
+            try:
+                info = (base / name).stat()
+            except OSError:
+                return None
+            parts.append(f"{name}:{info.st_size}:{info.st_mtime_ns}")
+        try:
+            manifest_info = (base / package.MANIFEST_NAME).stat()
+        except OSError:
+            return None
+        parts.append(
+            f"manifest:{manifest_info.st_size}:{manifest_info.st_mtime_ns}"
+        )
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+    def _approval_status(
+        self,
+        lookup: Callable[[str, str], str | None],
+        short_id: str | None,
+        expected_hash: str | None,
+    ) -> tuple[bool, str | None]:
+        """Đọc quyết định của đúng yêu cầu đã lưu trên job.
+
+        Mã ngắn hoặc hash thiếu/lệch nghĩa là **chưa có quyết định** cho vòng đời này:
+        yêu cầu đã ✅ ở vòng đời khác (DB trạng thái tạo lại, post tay cùng content_id)
+        không được tiến job. Trả ``(False, None)`` khi **không đọc được** (lỗi tạm thời)
+        để nơi gọi thử lại thay vì coi yêu cầu là không hợp lệ.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return True, None
+        if not isinstance(expected_hash, str) or not expected_hash:
+            return True, None
+        try:
+            return True, lookup(short_id, expected_hash)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không đọc được quyết định duyệt của %s; thử lượt sau",
+                short_id,
+            )
+            return False, None
+
+    def _reject(
+        self,
+        job: DispatcherJob,
+        reason: str,
+        now: float,
+        events: list[str],
+    ) -> None:
+        try:
+            self._approvals.expire(job.script_request)
+            self._approvals.expire(job.package_request)
+        except Exception as exc:
+            # Chưa vô hiệu hóa được nút cũ thì chưa chốt rejected: thử lại lượt sau.
+            self._hold(
+                job,
+                "hết hiệu lực yêu cầu duyệt",
+                exc,
+                now,
+                step_key="reject",
+            )
+            return
+        if self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            new_state=REJECTED,
+            now=now,
+            reason=reason,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            events.append(f"{job.content_id}: bị từ chối")
+
+    # ------------------------------------------------------------------ dựng
+
+    def _advance_render_checks(self, now: float, events: list[str]) -> set[str]:
+        """Theo dõi yêu cầu dựng; trả ``content_id`` của các job bị lỗi trong lượt này.
+
+        ``pending`` là trạng thái bình thường: job giữ nguyên nhãn đang làm và không bị
+        báo 🔴, trừ khi đã chờ quá ``render_timeout_seconds``. Chỉ lỗi đọc trạng thái,
+        ``failed`` hoặc trạng thái lạ mới là lỗi; khi đó job được giữ và không xin dựng
+        lại trong cùng lượt.
+        """
+        failed: set[str] = set()
+        for job in self._store.active_jobs():
+            if self._stopping:
+                break
+            if job.state != RENDERING or not job.render_token:
+                continue
+            if self._step_blocked(job, "render", now):
+                continue
+            try:
+                status = self._render.status(job.content_id, job.render_token)
+            except Exception as exc:
+                self._hold(job, "dựng", exc, now, step_key="render")
+                failed.add(job.content_id)
+                continue
+            if status.state == "done":
+                actual = self._current_script_digest(job.content_id)
+                if actual is None:
+                    if self._script_digest_of is not None:
+                        self._hold(
+                            job,
+                            "dựng",
+                            StepError("không đọc được digest kịch bản hiện tại"),
+                            now,
+                            step_key="render",
+                        )
+                        failed.add(job.content_id)
+                        continue
+                elif job.script_hash and actual != job.script_hash:
+                    # Video dựng từ bản chưa được duyệt: bỏ kết quả, duyệt lại.
+                    try:
+                        self._reset_script_request(job, actual, now, events)
+                    except Exception as exc:
+                        self._hold(
+                            job, "dựng", exc, now, step_key="render"
+                        )
+                        failed.add(job.content_id)
+                    continue
+                if self._store.update(
+                    job.content_id,
+                    expected_state=RENDERING,
+                    new_state=RENDERED,
+                    now=now,
+                    last_error=None,
+                    step_attempts=0,
+                    step_key=None,
+                    next_attempt_at=None,
+                ):
+                    events.append(f"{job.content_id}: dựng xong")
+            elif status.state == "failed":
+                # Giữ bước hiện tại và xoá token để lượt sau ghi yêu cầu dựng mới.
+                self._store.update(
+                    job.content_id,
+                    expected_state=RENDERING,
+                    now=now,
+                    render_token=None,
+                    render_requested_at=None,
+                )
+                self._hold(
+                    job,
+                    "dựng",
+                    StepError(status.detail or "video-factory báo lỗi"),
+                    now,
+                    step_key="render",
+                )
+                failed.add(job.content_id)
+            elif status.state == "pending":
+                # Yêu cầu mới đang chạy: xóa lỗi dựng cũ (kể cả khóa của bản trước)
+                # nhưng giữ bộ đếm để job lỗi lặp lại vẫn dừng đúng hạn.
+                if job.step_key in ("render:status", "render:done"):
+                    self._store.update(
+                        job.content_id,
+                        expected_state=RENDERING,
+                        now=now,
+                        last_error=None,
+                        step_attempts=0,
+                        step_key=None,
+                        next_attempt_at=None,
+                    )
+                elif job.last_error and job.last_error.startswith("dựng:"):
+                    self._store.update(
+                        job.content_id,
+                        expected_state=RENDERING,
+                        now=now,
+                        last_error=None,
+                    )
+                self._note_render_timeout(job, now)
+            else:
+                self._hold(
+                    job,
+                    "dựng",
+                    StepError(f"trạng thái dựng không hợp lệ: {status.state!r}"),
+                    now,
+                    step_key="render",
+                )
+                failed.add(job.content_id)
+        return failed
+
+    # ------------------------------------------------------------------ bước
+
+    def _advance_one_work_step(
+        self,
+        now: float,
+        events: list[str],
+        *,
+        skip: set[str] | None = None,
+    ) -> None:
+        blocked = skip or set()
+        for job in self._store.active_jobs():
+            if self._stopping:
+                break
+            if job.content_id in blocked:
+                continue
+            key = self._work_step_key(job)
+            if self._step_blocked(job, key, now):
+                continue
+            try:
+                if job.state == NEW:
+                    self._step_text(job, now, events)
+                    return
+                if job.state == TEXT_DONE:
+                    self._step_post_script(job, now, events)
+                    return
+                if job.state == RENDERING and not job.render_token:
+                    self._step_start_render(job, now, events)
+                    return
+                if job.state == RENDERED:
+                    self._step_package(job, now, events)
+                    return
+                if job.state == PACKAGED:
+                    self._step_post_package(job, now, events)
+                    return
+            except Exception as exc:
+                self._hold(
+                    job,
+                    _STEP_LABELS.get(job.state, "xử lý"),
+                    exc,
+                    now,
+                    step_key=key,
+                )
+                # Job lỗi không được chặn job phía sau; vẫn tối đa một bước thành
+                # công mỗi nhịp vì nhánh thành công ở trên trả về ngay.
+                continue
+
+    def _work_step_key(self, job: DispatcherJob) -> str:
+        """Khóa đếm thử của bước công việc; cả chu kỳ dựng dùng chung ``render``.
+
+        Ghi yêu cầu dựng, đọc trạng thái dựng và kết quả dựng là cùng một bước lỗi:
+        lần dựng lại sau lỗi không được xóa bộ đếm, nếu không job lỗi mãi sẽ không
+        bao giờ chạm giới hạn thử.
+        """
+        return "render" if job.state == RENDERING else job.state
+
+    def _clear_step_hold(self, job: DispatcherJob, now: float) -> None:
+        """Xóa lỗi/bộ đếm thử của bước khi điều kiện lỗi cũ đã hết."""
+        if (
+            not job.last_error
+            and not job.step_attempts
+            and job.next_attempt_at is None
+        ):
+            return
+        self._store.update(
+            job.content_id,
+            expected_state=job.state,
+            now=now,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        )
+
+    def _step_blocked(self, job: DispatcherJob, key: str, now: float) -> bool:
+        """Job đã hết lượt thử hoặc còn trong thời gian chờ backoff của đúng bước này."""
+        if job.step_key != key:
+            return False
+        if job.step_attempts >= self._settings.max_step_attempts:
+            return True
+        return job.next_attempt_at is not None and now < job.next_attempt_at
+
+    def _step_text(self, job: DispatcherJob, now: float, events: list[str]) -> None:
+        card = self._card_for(job)
+        parsed = self._parse_card(card)
+        if parsed.content_id != job.content_id:
+            raise StepError(
+                f"thẻ #{job.card_number} đã đổi content_id sang"
+                f" {parsed.content_id}; không chạy bước chữ cho {job.content_id}"
+            )
+        result = self._text.run(card, parsed.brief, now)
+        if not isinstance(result, TextResult) or not result.script_hash:
+            raise StepError("bước chữ không trả digest script.yaml")
+        if not self._store.update(
+            job.content_id,
+            expected_state=NEW,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=result.script_hash,
+            script_summary=_truncate(result.summary, MAX_SUMMARY_CHARS),
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc chạy bước chữ")
+        events.append(f"{job.content_id}: kịch bản xong")
+
+    def _step_post_script(
+        self, job: DispatcherJob, now: float, events: list[str]
+    ) -> None:
+        if not job.script_hash:
+            raise StepError("job chưa có digest kịch bản; không gửi duyệt")
+        short_id = self._approvals.post_script(
+            job.content_id,
+            job.script_summary or "",
+            job.script_hash,
+            now,
+        )
+        if not isinstance(short_id, str) or not short_id:
+            raise StepError("không gửi được yêu cầu duyệt kịch bản")
+        if not self._store.update(
+            job.content_id,
+            expected_state=TEXT_DONE,
+            new_state=SCRIPT_REVIEW,
+            now=now,
+            script_request=short_id,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc gửi duyệt kịch bản")
+        events.append(f"{job.content_id}: chờ duyệt kịch bản")
+
+    def _step_start_render(
+        self, job: DispatcherJob, now: float, events: list[str]
+    ) -> None:
+        if not job.script_hash:
+            raise StepError("job chưa có digest kịch bản; không dựng")
+        actual = self._current_script_digest(job.content_id)
+        if actual is None and self._script_digest_of is not None:
+            # Không đọc được file có thể chỉ là lỗi tạm thời; giữ bước và thử lại,
+            # không dựng khi chưa xác nhận đúng digest đã duyệt.
+            raise StepError("không đọc được digest kịch bản hiện tại; không dựng")
+        if actual is not None and actual != job.script_hash:
+            self._reset_script_request(job, actual, now, events)
+            return
+        token = self._render.start(job.content_id, job.script_hash, now)
+        if not isinstance(token, str) or not token:
+            raise StepError("bước dựng không trả token yêu cầu")
+        attempts = job.step_attempts if job.step_key == "render" else 0
+        step_key = "render" if attempts else None
+        if not self._store.update(
+            job.content_id,
+            expected_state=RENDERING,
+            now=now,
+            render_token=token,
+            render_requested_at=now,
+            last_error=None,
+            step_attempts=attempts,
+            step_key=step_key,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc ghi yêu cầu dựng")
+        events.append(f"{job.content_id}: gửi yêu cầu dựng")
+
+    def _reset_script_request(
+        self,
+        job: DispatcherJob,
+        script_hash: str,
+        now: float,
+        events: list[str],
+    ) -> None:
+        """Kịch bản đổi sau ✅: về ``text_done`` với digest mới để duyệt lại.
+
+        Không dựng bản chưa được duyệt và không giữ job kẹt ở ``rendering``; bước sau
+        gửi yêu cầu duyệt mới ghim digest mới. Yêu cầu cũ được đánh dấu hết hiệu lực
+        (no-op nếu đã có quyết định) để nút trên tin cũ không còn tác dụng.
+        """
+        try:
+            self._approvals.expire(job.script_request)
+            self._render.reset(job.content_id)
+        except Exception as exc:
+            raise StepError(
+                "không hết hiệu lực/bỏ được yêu cầu dựng cũ"
+            ) from exc
+        if not self._store.update(
+            job.content_id,
+            expected_state=RENDERING,
+            new_state=TEXT_DONE,
+            now=now,
+            script_hash=script_hash,
+            script_summary=self._current_script_summary(
+                job.content_id, job.script_summary
+            ),
+            script_request=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc chốt lại kịch bản")
+        events.append(f"{job.content_id}: kịch bản đổi sau khi duyệt; duyệt lại")
+        self._comment_card(
+            job,
+            "Kịch bản đã đổi sau khi duyệt; gửi yêu cầu duyệt mới.",
+            TEXT_DONE,
+        )
+
+    def _current_script_summary(
+        self, content_id: str, fallback: str | None
+    ) -> str:
+        """Tóm tắt mới của ``script.yaml`` hiện tại bằng helper có sẵn."""
+        root = self._settings.packages_root
+        try:
+            manifest = package.read_manifest(root, content_id)
+        except package.PackageError:
+            manifest = {}
+        guard = manifest.get("brand_guard") if isinstance(manifest, Mapping) else None
+        summary = _script_summary(
+            package.packages_root(root) / content_id,
+            content_id,
+            guard if isinstance(guard, Mapping) else {},
+        )
+        return _truncate(
+            summary or fallback or f"Duyệt kịch bản {content_id}",
+            MAX_SUMMARY_CHARS,
+        )
+
+    def _step_package(self, job: DispatcherJob, now: float, events: list[str]) -> None:
+        current = self._current_script_digest(job.content_id)
+        if current is None and self._script_digest_of is not None:
+            raise StepError("không đọc được digest kịch bản hiện tại")
+        if current is not None and job.script_hash and current != job.script_hash:
+            self._reset_after_script_change(job, current, now, events)
+            return
+        result = self._package.run(job.content_id, now)
+        if not isinstance(result, PackageResult) or not result.package_hash:
+            raise StepError("bước đóng gói không trả package_hash")
+        # Bước thật ghi manifest.json và thêm file kết quả, nên fingerprint phải chụp
+        # SAU khi chạy: fingerprint của gói trước khi chạy không bao giờ khớp gói đã
+        # đóng và làm cache hash trượt ở mọi nhịp chờ duyệt. Hash được đọc lại từ đĩa
+        # sau fingerprint, rồi chụp fingerprint lần nữa: file đổi trong lúc tính hash
+        # thì cặp (hash, fingerprint) không được ghim, nhịp sau tính lại.
+        fingerprint = self._package_fingerprint(job.content_id)
+        current_hash = self._package_hash_from_disk(job.content_id)
+        if current_hash is None:
+            # Không đọc lại được gói ngay sau khi đóng gói: vẫn ghi hash bước trả về
+            # nhưng không ghim fingerprint, để nhịp sau tính lại thay vì tin cache.
+            current_hash = result.package_hash
+            fingerprint = None
+        elif self._package_fingerprint(job.content_id) != fingerprint:
+            # File đổi trong lúc tính hash: không ghim cặp (hash, fingerprint).
+            fingerprint = None
+        if current_hash != result.package_hash:
+            # Gói đổi trong lúc đóng gói: ghim hash thật trên đĩa, không dùng hash cũ.
+            events.append(
+                f"{job.content_id}: gói đổi trong lúc đóng gói; dùng hash hiện tại"
+            )
+        if not self._store.update(
+            job.content_id,
+            expected_state=RENDERED,
+            new_state=PACKAGED,
+            now=now,
+            package_hash=current_hash,
+            package_fingerprint=fingerprint,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc đóng gói")
+        events.append(f"{job.content_id}: đóng gói xong")
+
+    def _step_post_package(
+        self, job: DispatcherJob, now: float, events: list[str]
+    ) -> None:
+        if not job.package_hash:
+            raise StepError("job chưa có hash gói; không gửi duyệt")
+        current_digest = self._current_script_digest(job.content_id)
+        if current_digest is None and self._script_digest_of is not None:
+            raise StepError("không đọc được digest kịch bản hiện tại")
+        if (
+            current_digest is not None
+            and job.script_hash
+            and current_digest != job.script_hash
+        ):
+            self._reset_after_script_change(job, current_digest, now, events)
+            return
+        package_hash = job.package_hash
+        fingerprint = self._package_fingerprint(job.content_id)
+        current = self._current_package_hash(job)
+        if current is not None and current != package_hash:
+            # Gói đổi giữa bước đóng gói và bước gửi duyệt: ghi hash hiện tại vào
+            # job trước để yêu cầu ghim đúng hash job đang giữ.
+            if not self._store.update(
+                job.content_id,
+                expected_state=PACKAGED,
+                now=now,
+                package_hash=current,
+                package_fingerprint=fingerprint,
+            ):
+                raise StepError("trạng thái job đã đổi trong lúc cập nhật hash gói")
+            package_hash = current
+        elif (
+            current == package_hash
+            and fingerprint is not None
+            and job.package_fingerprint != fingerprint
+        ):
+            # Hash không đổi nhưng fingerprint vừa trượt (ví dụ chỉ mtime đổi): ghim
+            # fingerprint mới, lấy trước lần đọc hash, để nhịp chờ duyệt không đọc lại
+            # toàn bộ gói mỗi 60–120 giây.
+            if not self._store.update(
+                job.content_id,
+                expected_state=PACKAGED,
+                now=now,
+                package_fingerprint=fingerprint,
+            ):
+                raise StepError(
+                    "trạng thái job đã đổi trong lúc cập nhật fingerprint gói"
+                )
+        short_id = self._approvals.post_package(
+            job.content_id, package_hash, now
+        )
+        if not isinstance(short_id, str) or not short_id:
+            raise StepError("không gửi được yêu cầu duyệt gói")
+        if not self._store.update(
+            job.content_id,
+            expected_state=PACKAGED,
+            new_state=PACKAGE_REVIEW,
+            now=now,
+            package_request=short_id,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            raise StepError("trạng thái job đã đổi trong lúc gửi duyệt gói")
+        events.append(f"{job.content_id}: chờ duyệt gói")
+
+    # ------------------------------------------------------------------ lỗi
+
+    def _note_render_timeout(self, job: DispatcherJob, now: float) -> None:
+        """Báo 🔴 khi yêu cầu dựng chờ quá lâu; giữ nguyên trạng thái và token.
+
+        Chỉ ghi một lần cho mỗi lần quá hạn để bình luận trên thẻ không đổi mỗi phút.
+        Job tạo trước khi có cột ``render_requested_at`` dùng ``updated_at`` làm mốc.
+        """
+        requested_at = job.render_requested_at
+        if requested_at is None:
+            requested_at = job.updated_at
+        elapsed = now - requested_at
+        if elapsed <= self._settings.render_timeout_seconds:
+            return
+        if job.last_error and job.last_error.startswith(_RENDER_TIMEOUT_ERROR):
+            return
+        minutes = max(1, int(elapsed // 60))
+        self._hold_message(job, f"{_RENDER_TIMEOUT_ERROR}{minutes} phút", now)
+
+    def _hold(
+        self,
+        job: DispatcherJob,
+        step: str,
+        error: BaseException,
+        now: float,
+        *,
+        step_key: str | None = None,
+    ) -> None:
+        """Giữ trạng thái hiện tại, ghi lỗi và báo 🔴 một lần cho mỗi thông điệp.
+
+        Mỗi bước đếm số lần lỗi liên tiếp và lùi thời điểm thử lại theo cấp số nhân
+        (nhịp hiện tại × 2, trần 1 giờ). Chạm ``max_step_attempts`` thì giữ nguyên
+        trạng thái, không thử lại nữa và ghi 🔴 "cần người xử lý"; thẻ được đánh dấu
+        Ready lại sẽ mở lại bước đó.
+        """
+        key = step_key or job.state
+        self._log.debug(
+            "Dispatcher: %s %s lỗi %s: %s",
+            job.content_id,
+            step,
+            type(error).__name__,
+            _sanitize_error_detail(str(error), limit=MAX_ERROR_CHARS),
+        )
+        attempts = (job.step_attempts if job.step_key == key else 0) + 1
+        if attempts >= self._settings.max_step_attempts:
+            message = f"{step}: đã thử {attempts} lần; cần người xử lý"
+            next_attempt_at = None
+        else:
+            message = f"{step}: {_error_text(error)}"
+            delay = min(
+                MAX_BACKOFF_SECONDS,
+                self._settings.interval_seconds * 2 ** (attempts - 1),
+            )
+            next_attempt_at = now + delay
+        try:
+            self._store.update(
+                job.content_id,
+                expected_state=job.state,
+                now=now,
+                last_error=_truncate(message, MAX_ERROR_CHARS),
+                step_attempts=attempts,
+                step_key=key,
+                next_attempt_at=next_attempt_at,
+            )
+        except Exception:
+            self._log.error(
+                "Dispatcher: không ghi được lỗi của %s; thử lượt sau", job.content_id
+            )
+
+    def _hold_message(self, job: DispatcherJob, message: str, now: float) -> None:
+        try:
+            self._store.set_error(job.content_id, message, now)
+        except Exception:
+            self._log.error(
+                "Dispatcher: không ghi được lỗi của %s; thử lượt sau", job.content_id
+            )
+
+    # ------------------------------------------------------------------ thẻ
+
+    def _card_for(self, job: DispatcherJob) -> ContentCard:
+        getter = getattr(self._cards, "get_card", None)
+        if callable(getter):
+            card = getter(job.card_number)
+            if isinstance(card, ContentCard):
+                return card
+        for card in self._cards.ready_cards():
+            if isinstance(card, ContentCard) and card.number == job.card_number:
+                return card
+        raise StepError(f"không đọc được thẻ #{job.card_number}")
+
+    def _sync_cards(self, now: float) -> None:
+        for job in self._store.list_jobs():
+            status, comment = _card_status_for(job)
+            if job.card_status == status and job.card_comment == comment:
+                continue
+            try:
+                card = self._card_for(job)
+            except Exception:
+                continue
+            try:
+                self._updater.update(card, status=status, comment=comment)
+            except Exception:
+                self._log.warning(
+                    "Dispatcher: không cập nhật được thẻ #%s; thử lượt sau",
+                    job.card_number,
+                )
+                continue
+            self._store.update(
+                job.content_id,
+                expected_state=job.state,
+                now=now,
+                card_status=status,
+                card_comment=comment,
+            )
+
+    def _comment_card(
+        self, job: DispatcherJob, message: str, state: str | None = None
+    ) -> None:
+        """Bình luận một lần lên thẻ (best effort); lỗi không chặn bước."""
+        try:
+            card = self._card_for(job)
+        except Exception:
+            return
+        status = _STATUS_BY_STATE.get(state or job.state, TT_DANG_LAM)
+        try:
+            self._updater.update(card, status=status, comment=message)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không bình luận được thẻ #%s; thử lượt sau",
+                job.card_number,
+            )
+
+    def _report_card_problem(
+        self, card: ContentCard, problem: str, now: float
+    ) -> bool:
+        """Chỉ ghi nhận lỗi thẻ sau khi cập nhật thẻ thành công.
+
+        Nếu lần cập nhật lỗi mạng, lỗi không được lưu vào ``dispatcher_cards`` để lượt
+        sau còn thử lại thay vì im lặng mãi.
+        """
+        text = _truncate(problem, MAX_CARD_ERROR_CHARS)
+        if self._store.card_problem(card.number) == text:
+            return False
+        if not self._safe_card_update(card, TT_BI_CHAN, text):
+            return False
+        self._store.set_card_problem(card.number, text, now)
+        return True
+
+    def _safe_card_update(
+        self, card: ContentCard, status: str, comment: str
+    ) -> bool:
+        try:
+            self._updater.update(card, status=status, comment=comment)
+            return True
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không cập nhật được thẻ #%s; thử lượt sau", card.number
+            )
+            return False
+
+
+_STEP_LABELS = {
+    NEW: "bước chữ",
+    TEXT_DONE: "gửi duyệt kịch bản",
+    RENDERING: "ghi yêu cầu dựng",
+    RENDERED: "đóng gói",
+    PACKAGED: "gửi duyệt gói",
+}
+
+
+def _card_status_for(job: DispatcherJob) -> tuple[str, str | None]:
+    # Trạng thái cuối thắng lỗi cũ: job đã xếp hàng không được hiện 🔴, job bị từ
+    # chối phải hiện lý do thay vì lỗi của bước trước đó.
+    if job.state == QUEUED:
+        return TT_XONG, "Đã duyệt gói; Ops xếp hàng đăng."
+    if job.state == REJECTED:
+        return TT_BI_CHAN, job.reason or "Bị từ chối."
+    if job.last_error:
+        comment = _sanitize_error_detail(
+            f"🔴 {job.last_error}", limit=MAX_CARD_ERROR_CHARS
+        )
+        return TT_BI_CHAN, comment
+    if job.state == SCRIPT_REVIEW:
+        return TT_CHO_DUYET, "Chờ Giám đốc duyệt kịch bản trên Telegram."
+    if job.state == PACKAGE_REVIEW:
+        return TT_CHO_DUYET, "Chờ Giám đốc duyệt gói trên Telegram."
+    return _STATUS_BY_STATE.get(job.state, TT_DANG_LAM), None
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = value if isinstance(value, str) else str(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _sanitize_error_detail(value: object, *, limit: int = MAX_ERROR_CHARS) -> str:
+    """Bỏ URL, đường dẫn tuyệt đối và chuỗi giống token khỏi chi tiết lỗi."""
+    text = value if isinstance(value, str) else str(value)
+    text = _URL_RE.sub("[url]", text)
+    text = _PATH_RE.sub("[path]", text)
+    text = _TOKEN_RE.sub("[token]", text)
+    return _truncate(" ".join(text.split()), limit)
+
+
+def _error_text(error: BaseException) -> str:
+    """Mô tả lỗi ngắn, không lấy traceback và không chứa giá trị bí mật."""
+    message = _sanitize_error_detail(str(error).strip(), limit=MAX_ERROR_CHARS)
+    if not message:
+        return type(error).__name__
+    return _truncate(f"{type(error).__name__}: {message}", MAX_ERROR_CHARS)
+
+
+# ---------------------------------------------------------------------- thẻ GitHub
+
+
+def parse_card_brief(card: ContentCard) -> CardBrief:
+    """Đọc khối YAML/JSON brief trong thân thẻ Ready.
+
+    Thẻ phải có đúng một khối mã có ``content_id``; nội dung khối theo
+    ``templates/brief.example.yaml`` và được kiểm bằng ``content.brief``.
+    """
+    if not isinstance(card, ContentCard):
+        raise TypeError("card phải là ContentCard")
+    body = card.body.replace("\r\n", "\n").replace("\r", "\n")
+    for match in _BRIEF_FENCE_RE.finditer(body):
+        text = match.group(1)
+        if "content_id" not in text:
+            continue
+        try:
+            from content.brief import BriefError, parse_brief_text
+        except ImportError as exc:  # pragma: no cover - image thiếu PyYAML/content
+            raise CardBriefError(
+                "chưa có content.brief/PyYAML trong image Ops"
+            ) from exc
+        try:
+            brief = parse_brief_text(
+                text, source=f"khối brief trên thẻ #{card.number}"
+            )
+        except (BriefError, package.PackageError, ValueError) as exc:
+            raise CardBriefError(str(exc)) from None
+        return CardBrief(content_id=brief.content_id, brief=brief)
+    raise CardBriefError(
+        "thân thẻ thiếu khối ```yaml brief có 'content_id'"
+        " (xem templates/brief.example.yaml)"
+    )
+
+
+class GitHubCardSource:
+    """Đọc thẻ ``tt:ready`` của repo nội dung qua helper Planner (T020)."""
+
+    def __init__(
+        self,
+        transport,
+        *,
+        repo: str,
+        token: str,
+        label: str = TT_READY,
+        timeout: float = 20.0,
+    ) -> None:
+        from planner.github import validate_repo
+
+        self._transport = transport
+        self._repo = validate_repo(repo)
+        self._token = token
+        self._label = label
+        self._timeout = timeout
+
+    def ready_cards(self) -> tuple[ContentCard, ...]:
+        from planner import github
+
+        issues = github.list_issues_by_label(
+            self._transport,
+            repo=self._repo,
+            token=self._token,
+            label=self._label,
+            timeout=self._timeout,
+        )
+        return tuple(_content_card(issue) for issue in issues)
+
+    def get_card(self, number: int) -> ContentCard | None:
+        from planner import github
+
+        payload: Mapping[str, Any] | None = None
+
+        # ``planner.github.GitHubIssue`` chưa mang ``state``; giữ lại payload của đúng
+        # lần đọc này để biết Issue đã đóng mà không gọi GitHub lần hai.
+        def capture(method, url, headers, data, timeout, max_bytes):
+            nonlocal payload
+            status, body = self._transport(
+                method, url, headers, data, timeout, max_bytes
+            )
+            if method == "GET":
+                try:
+                    decoded = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    decoded = None
+                if isinstance(decoded, Mapping):
+                    payload = decoded
+            return status, body
+
+        try:
+            issue = github.get_issue(
+                capture,
+                repo=self._repo,
+                token=self._token,
+                number=number,
+                timeout=self._timeout,
+            )
+        except github.PlannerGitHubError:
+            return None
+        card = _content_card(issue)
+        if (
+            isinstance(payload, Mapping)
+            and str(payload.get("state", "")).casefold() == "closed"
+        ):
+            return ContentCard(
+                number=card.number,
+                title=card.title,
+                body=card.body,
+                labels=card.labels,
+                closed=True,
+            )
+        return card
+
+
+def _content_card(issue) -> ContentCard:
+    state = getattr(issue, "state", None)
+    return ContentCard(
+        number=issue.number,
+        title=issue.title,
+        body=issue.body,
+        labels=issue.labels,
+        closed=bool(getattr(issue, "closed", False))
+        or (isinstance(state, str) and state.casefold() == "closed"),
+    )
+
+
+class GitHubCardUpdater:
+    """Đặt label trạng thái và bình luận lên thẻ, giữ nguyên ``nv:*``/``kenh:*``."""
+
+    def __init__(
+        self, transport, *, repo: str, token: str, timeout: float = 20.0
+    ) -> None:
+        from planner.github import validate_repo
+
+        self._transport = transport
+        self._repo = validate_repo(repo)
+        self._token = token
+        self._timeout = timeout
+
+    def update(
+        self, card: ContentCard, *, status: str, comment: str | None = None
+    ) -> None:
+        from planner import github
+
+        if status not in TT_LABELS:
+            raise ValueError(f"label trạng thái không hợp lệ: {status!r}")
+        issue = github.get_issue(
+            self._transport,
+            repo=self._repo,
+            token=self._token,
+            number=card.number,
+            timeout=self._timeout,
+        )
+        kept = [label for label in issue.labels if not label.startswith("tt:")]
+        labels = tuple([status, *kept])
+        github.replace_issue_labels(
+            self._transport,
+            repo=self._repo,
+            token=self._token,
+            number=card.number,
+            labels=labels,
+            timeout=self._timeout,
+        )
+        if comment:
+            github.comment_issue(
+                self._transport,
+                repo=self._repo,
+                token=self._token,
+                number=card.number,
+                body=_truncate(comment, MAX_SUMMARY_CHARS),
+                timeout=self._timeout,
+            )
+
+
+# ---------------------------------------------------------------------- duyệt
+
+
+class TelegramApprovalChannel:
+    """Bọc ``ApprovalService`` của T021; Dispatcher chỉ đọc/ghi quyết định."""
+
+    def __init__(self, service) -> None:
+        self._service = service
+
+    def _latest(self, kind: str, content_id: str):
+        # Chỉ coi yêu cầu đã có message_id là "đã gửi"; bỏ qua bản ghi mồ côi khi
+        # tiến trình chết giữa lúc tạo yêu cầu và lúc gửi tin.
+        return self._service.latest_request(kind, content_id, sent_only=True)
+
+    def post_script(
+        self, content_id: str, summary: str, script_hash: str, now: float
+    ) -> str:
+        if not isinstance(script_hash, str) or not script_hash.strip():
+            raise ValueError("yêu cầu duyệt kịch bản phải có digest không rỗng")
+        existing = self._latest(KIND_SCRIPT, content_id)
+        if (
+            existing is not None
+            and existing.state == "pending"
+            and existing.pinned_hash == script_hash
+        ):
+            return existing.short_id
+        request = self._service.post_request(
+            content_id,
+            kind=KIND_SCRIPT,
+            summary=summary,
+            pinned_hash=script_hash,
+            now=now,
+        )
+        return request.short_id
+
+    def post_package(self, content_id: str, package_hash: str, now: float) -> str:
+        if not isinstance(package_hash, str) or not package_hash.strip():
+            raise ValueError("yêu cầu duyệt gói phải có hash không rỗng")
+        existing = self._latest(KIND_PACKAGE, content_id)
+        if (
+            existing is not None
+            and existing.state == "pending"
+            and existing.pinned_hash == package_hash
+        ):
+            return existing.short_id
+        request = self._service.post_request(
+            content_id, kind=KIND_PACKAGE, now=now
+        )
+        return request.short_id
+
+    def expire(self, short_id: str) -> None:
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        self._service.expire(short_id)
+
+    def script_status(self, short_id: str, expected_hash: str) -> str | None:
+        return self._status(KIND_SCRIPT, short_id, expected_hash)
+
+    def package_status(self, short_id: str, expected_hash: str) -> str | None:
+        return self._status(KIND_PACKAGE, short_id, expected_hash)
+
+    def pinned_targets(self, short_id: str) -> tuple[str, ...] | None:
+        """Danh sách đích đã chốt lúc gửi yêu cầu; ``None`` khi thiếu bản ghi."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        request = self._service.get_request(short_id)
+        if request is None:
+            return None
+        return request.targets
+
+    def _status(
+        self, kind: str, short_id: str, expected_hash: str
+    ) -> str | None:
+        """Quyết định của đúng yêu cầu trên job; ``None`` khi thiếu hoặc lệch hash."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        if not isinstance(expected_hash, str) or not expected_hash.strip():
+            return None
+        request = self._service.get_request(short_id)
+        if (
+            request is None
+            or request.kind != kind
+            or request.pinned_hash != expected_hash
+        ):
+            return None
+        return request.state
+
+
+# ---------------------------------------------------------------------- dây chuyền thật
+
+
+class TextPipelineStep:
+    """Bọc ``content.text_pipeline``; đọc Bible và gọi model theo vai trò từ env.
+
+    Import ``content``/PyYAML diễn ra lúc chạy bước, nên ảnh Ops tối giản vẫn import
+    Dispatcher được; thiếu thành phần thì bước báo lỗi 🔴 và thử lại, Ops không chết.
+    """
+
+    def __init__(
+        self,
+        *,
+        out_root: str | Path,
+        repo_root: str | Path,
+        environ: Mapping[str, str],
+        transport=None,
+        threshold: int = 4,
+    ) -> None:
+        self._out_root = out_root
+        self._repo_root = Path(repo_root)
+        self._environ = dict(environ)
+        self._transport = transport
+        self._threshold = threshold
+
+    def run(self, card: ContentCard, brief: object, now: float) -> TextResult:
+        del card, now
+        from content.brief import Brief
+        from content.http import default_transport
+        from content.llm import build_text_clients
+        from content.text_pipeline import (
+            DEFAULT_BIBLE,
+            bible_info,
+            load_repo_tools,
+            run_text_pipeline,
+        )
+
+        if not isinstance(brief, Brief):
+            raise StepError("brief không phải content.brief.Brief")
+        existing = self._existing_draft(brief.content_id)
+        if existing is not None:
+            # Ghi gói xong nhưng chết trước khi lưu trạng thái: dùng lại bản draft,
+            # không gọi model lần hai.
+            guard = existing.get("brand_guard")
+            digest = _script_digest(self._out_root, brief.content_id)
+            if digest is None:
+                raise StepError("không đọc được digest script.yaml của gói draft")
+            return TextResult(
+                script_hash=digest,
+                summary=_script_summary(
+                    package.packages_root(self._out_root) / brief.content_id,
+                    brief.content_id,
+                    guard if isinstance(guard, Mapping) else {},
+                ),
+            )
+        bible_path = self._repo_root / DEFAULT_BIBLE
+        try:
+            bible_text = bible_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise StepError(f"không đọc được Channel Bible: {exc}") from None
+        if not bible_text.strip():
+            raise StepError(f"Channel Bible rỗng: {bible_path}")
+        tools = load_repo_tools(self._repo_root)
+        clients = build_text_clients(
+            self._transport or default_transport(), environ=self._environ
+        )
+        result = run_text_pipeline(
+            brief=brief,
+            bible_text=bible_text,
+            bible=bible_info(bible_text, bible_path, self._repo_root),
+            history=None,
+            tools=tools,
+            writer=clients["writer-vn"],
+            reviewer=clients["reviewer"],
+            out_root=self._out_root,
+            threshold=self._threshold,
+        )
+        guard = result.brand_guard if isinstance(result.brand_guard, Mapping) else {}
+        summary = _script_summary(result.package_dir, result.content_id, guard)
+        digest = _script_digest(self._out_root, brief.content_id)
+        if digest is None:
+            raise StepError("không đọc được digest script.yaml vừa ghi")
+        return TextResult(script_hash=digest, summary=summary)
+
+    def _existing_draft(self, content_id: str) -> Mapping[str, Any] | None:
+        try:
+            manifest = package.read_manifest(self._out_root, content_id)
+        except package.MissingFileError:
+            return None
+        if manifest.get("state") != "draft":
+            raise StepError(
+                f"gói {content_id} đang ở state {manifest.get('state')!r};"
+                " không chạy lại dây chuyền chữ"
+            )
+        return manifest
+
+
+def _script_digest(root: str | Path, content_id: str) -> str | None:
+    """Digest ``script.yaml`` trong gói; ``None`` khi thiếu/không đọc được."""
+    try:
+        files = package.collect_file_hashes(root, content_id, ["script.yaml"])
+    except package.PackageError:
+        return None
+    return files.get("script.yaml")
+
+
+def _script_summary(
+    package_dir: Path, content_id: str, guard: Mapping[str, Any]
+) -> str:
+    hook = ""
+    try:
+        import yaml
+
+        doc = yaml.safe_load((package_dir / "script.yaml").read_text(encoding="utf-8"))
+        video = doc.get("video") if isinstance(doc, Mapping) else None
+        if isinstance(video, Mapping) and isinstance(video.get("hook"), str):
+            hook = video["hook"].strip()
+    except Exception:
+        hook = ""
+    score = guard.get("score")
+    threshold = guard.get("threshold")
+    passed = bool(guard.get("passed"))
+    verdict = "đạt" if passed else "chưa đạt, cần Giám đốc xem"
+    lines = [f"Duyệt kịch bản {content_id}"]
+    if hook:
+        lines.append(f"Hook: {_truncate(hook, 400)}")
+    if score is not None:
+        lines.append(f"Brand Guard: {score}/5 (ngưỡng {threshold}) — {verdict}")
+    else:
+        lines.append("Brand Guard: chưa có điểm")
+    # Nút ✅/❌ và footer do ApprovalService thêm khi gửi; không lặp ở đây.
+    return "\n\n".join(lines)
+
+
+class PackagePipelineStep:
+    """Bọc ``content.run_package`` (caption + QA + manifest ``packaged``)."""
+
+    def __init__(
+        self,
+        *,
+        out_root: str | Path,
+        repo_root: str | Path,
+        environ: Mapping[str, str],
+        transport=None,
+    ) -> None:
+        self._out_root = Path(out_root)
+        self._repo_root = Path(repo_root)
+        self._environ = dict(environ)
+        self._transport = transport
+
+    def run(self, content_id: str, now: float) -> PackageResult:
+        del now
+        import io
+
+        from content import run_package
+
+        try:
+            existing = package.read_manifest(self._out_root, content_id)
+        except package.MissingFileError:
+            existing = None
+        if existing is not None and existing.get("state") in ("packaged", "approved"):
+            # Đóng gói xong nhưng chết trước khi lưu trạng thái: không chạy lại LLM/QA.
+            return PackageResult(package_hash=str(existing["package_hash"]))
+
+        out, err = io.StringIO(), io.StringIO()
+        code = run_package.main(
+            [
+                "--package",
+                content_id,
+                "--root",
+                str(self._out_root),
+                "--repo-root",
+                str(self._repo_root),
+            ],
+            environ=self._environ,
+            transport=self._transport,
+            out=out,
+            err=err,
+        )
+        if code != 0:
+            detail = _truncate(_tail(err.getvalue() or out.getvalue()), 400)
+            raise StepError(f"đóng gói/QA thất bại (mã {code}): {detail}")
+        manifest = package.read_manifest(self._out_root, content_id)
+        if manifest.get("state") != "packaged":
+            raise StepError(
+                f"gói {content_id} không ở state 'packaged' sau khi đóng gói"
+            )
+        return PackageResult(package_hash=str(manifest["package_hash"]))
+
+
+def _tail(text: str) -> str:
+    cleaned = " ".join(text.split())
+    return cleaned[-400:] if len(cleaned) > 400 else cleaned
+
+
+class VideoFactoryRenderStep:
+    """Ghi ``render.request`` theo ``services/video-factory/protocol.py`` và đọc kết quả.
+
+    Nạp ``protocol.py`` động (không import package Video Factory) để Ops không phụ thuộc
+    vào mã container. Thiếu ``composition.html`` là lỗi bước: Dispatcher giữ trạng thái
+    ``rendering`` và báo 🔴, không tự dựng video.
+    """
+
+    def __init__(
+        self,
+        root: str | Path | None = None,
+        *,
+        video_factory_dir: str | Path | None = None,
+        voice: str = "vieneu-default",
+    ) -> None:
+        self._root = package.packages_root(root)
+        self._video_factory_dir = (
+            Path(video_factory_dir) if video_factory_dir is not None else None
+        )
+        self._voice = voice
+        self._protocol: ModuleType | None = None
+
+    def _load_protocol(self) -> ModuleType:
+        if self._protocol is not None:
+            return self._protocol
+        directory = self._video_factory_dir
+        if directory is None:
+            directory = Path(__file__).resolve().parents[2] / "services" / "video-factory"
+        path = Path(directory) / "protocol.py"
+        if not path.is_file():
+            raise StepError(f"không thấy protocol.py của Video Factory: {path}")
+        spec = importlib.util.spec_from_file_location(
+            "_video_factory_protocol_dispatcher", path
+        )
+        if spec is None or spec.loader is None:
+            raise StepError(f"không nạp được {path}")
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            raise StepError(
+                f"không nạp được protocol.py: {type(exc).__name__}"
+            ) from None
+        self._protocol = module
+        return module
+
+    def approve_script(self, content_id: str) -> None:
+        try:
+            manifest = package.read_manifest(self._root, content_id)
+        except package.PackageError as exc:
+            raise StepError(f"không đọc được manifest: {exc}") from None
+        state = manifest.get("state")
+        if state == "script_approved":
+            return
+        if state != "draft":
+            raise StepError(
+                f"gói {content_id} đang ở state {state!r};"
+                " không chốt duyệt kịch bản"
+            )
+        manifest["state"] = "script_approved"
+        try:
+            package.write_manifest(self._root, content_id, manifest)
+        except package.PackageError as exc:
+            raise StepError(f"không ghi được manifest: {exc}") from None
+
+    def start(self, content_id: str, script_hash: str, now: float) -> str:
+        if not isinstance(script_hash, str) or not script_hash.strip():
+            raise StepError("yêu cầu dựng phải có digest kịch bản")
+        protocol = self._load_protocol()
+        try:
+            directory = protocol.package_dir(self._root, content_id)
+            request = directory / protocol.REQUEST_NAME
+            if request.is_file() and not request.is_symlink():
+                # Chết sau khi ghi yêu cầu nhưng trước khi lưu token: dùng lại yêu cầu
+                # đang chờ (hoặc đã xong) **cùng digest** thay vì ghi bản mới.
+                request_ns = request.stat().st_mtime_ns
+                if _request_script_hash(request) == script_hash.strip():
+                    done_ns = _mtime_ns(directory / protocol.DONE_NAME)
+                    if protocol.request_is_pending(directory) or (
+                        done_ns is not None and done_ns >= request_ns
+                    ):
+                        return str(request_ns)
+                # Yêu cầu cũ của kịch bản khác: bỏ kết quả dựng cũ để token mới
+                # không thể được coi là đã xong.
+                _unlink_quietly(directory / protocol.DONE_NAME)
+                _unlink_quietly(directory / protocol.FAILED_NAME)
+            protocol.safe_file(
+                self._root, content_id, protocol.COMPOSITION_NAME, must_exist=True
+            )
+            protocol.safe_file(
+                self._root, content_id, protocol.SCRIPT_NAME, must_exist=True
+            )
+            payload = {
+                "version": protocol.REQUEST_VERSION,
+                "content_id": content_id,
+                "composition": protocol.COMPOSITION_NAME,
+                "script": protocol.SCRIPT_NAME,
+                "script_hash": script_hash.strip(),
+                "voice": self._voice,
+                "created_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+                "dispatcher": {"requested_at": float(now)},
+            }
+            path = protocol.atomic_write_json(directory / protocol.REQUEST_NAME, payload)
+            return str(path.stat().st_mtime_ns)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise StepError(f"không ghi được render.request: {exc}") from None
+
+    def reset(self, content_id: str) -> None:
+        protocol = self._load_protocol()
+        try:
+            directory = protocol.package_dir(self._root, content_id)
+            for name in (
+                protocol.REQUEST_NAME,
+                protocol.DONE_NAME,
+                protocol.FAILED_NAME,
+            ):
+                _unlink_quietly(directory / name)
+        except StepError:
+            raise
+        except Exception as exc:
+            raise StepError(f"không xóa được yêu cầu dựng cũ: {exc}") from None
+
+    def status(self, content_id: str, token: str) -> RenderStatus:
+        protocol = self._load_protocol()
+        try:
+            request_ns = int(token)
+        except (TypeError, ValueError):
+            return RenderStatus("failed", "token yêu cầu dựng không hợp lệ")
+        try:
+            directory = protocol.package_dir(self._root, content_id)
+            request = directory / protocol.REQUEST_NAME
+            if not request.is_file():
+                return RenderStatus("failed", "render.request bị xóa")
+            done_ns = _mtime_ns(directory / protocol.DONE_NAME)
+            if done_ns is not None and done_ns >= request_ns:
+                return RenderStatus("done")
+            failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
+            if failed_ns is not None and failed_ns >= request_ns:
+                return RenderStatus("failed", _render_failure(directory / protocol.FAILED_NAME))
+            return RenderStatus("pending")
+        except Exception as exc:
+            return RenderStatus("failed", f"không đọc được kết quả dựng: {exc}")
+
+
+def _mtime_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _request_script_hash(path: Path) -> str | None:
+    """Digest kịch bản đã ghim trong ``render.request``; ``None`` nếu thiếu/hỏng."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    value = payload.get("script_hash") if isinstance(payload, Mapping) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _render_failure(path: Path) -> str:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "video-factory báo lỗi dựng"
+    if isinstance(payload, Mapping):
+        reason = payload.get("reason")
+        message = payload.get("message")
+        if isinstance(reason, str) and isinstance(message, str):
+            return _truncate(f"{reason}: {message}", 400)
+        if isinstance(reason, str):
+            return _truncate(reason, 400)
+    return "video-factory báo lỗi dựng"
+
+
+__all__ = [
+    "ALLOWED_TRANSITIONS",
+    "CardBrief",
+    "CardBriefError",
+    "CardSource",
+    "CardUpdater",
+    "ContentCard",
+    "DEFAULT_INTERVAL_SECONDS",
+    "DEFAULT_RENDER_TIMEOUT_SECONDS",
+    "DEFAULT_STATE_DB",
+    "Dispatcher",
+    "DispatcherError",
+    "DispatcherJob",
+    "DispatcherSettings",
+    "DispatcherStore",
+    "GITHUB_TOKEN_ENV",
+    "GitHubCardSource",
+    "GitHubCardUpdater",
+    "InlineExecutor",
+    "MAX_INTERVAL_SECONDS",
+    "MAX_RENDER_TIMEOUT_SECONDS",
+    "MIN_INTERVAL_SECONDS",
+    "MIN_RENDER_TIMEOUT_SECONDS",
+    "PackagePipelineStep",
+    "PackageResult",
+    "PackageStep",
+    "PACKAGE_REVIEW",
+    "PACKAGED",
+    "QUEUED",
+    "REJECTED",
+    "RENDERED",
+    "RENDERING",
+    "RenderStatus",
+    "RenderStep",
+    "SCRIPT_REVIEW",
+    "STATES",
+    "StepError",
+    "TEXT_DONE",
+    "TelegramApprovalChannel",
+    "TextPipelineStep",
+    "TextResult",
+    "TextStep",
+    "ThreadExecutor",
+    "VideoFactoryRenderStep",
+    "dispatcher_settings_from_env",
+    "parse_card_brief",
+]
