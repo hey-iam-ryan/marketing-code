@@ -1,13 +1,35 @@
 # CD: deploy lên server qua SSH bằng mật khẩu, chạy trên runner của GitHub (không cần runner trên server).
 # - Trước khi deploy, chạy lại TOÀN BỘ guard của ci.yml (gọi qua workflow_call) trên đúng commit cần deploy.
-# - scripts/deploy-ssh.sh: rsync mã nguồn lên $DEPLOY_DIR/src trên server rồi chạy scripts/deploy.sh tại đó
+# - scripts/deploy-ssh.sh: dựng env trên runner rồi đẩy qua stdin của SSH (không qua tham số),
+#   rsync mã nguồn lên $DEPLOY_DIR/src trên server rồi chạy scripts/deploy.sh tại đó
 #   (release theo SHA, healthcheck, tự rollback). Server cần: docker compose, rsync, shared/settings.env.
+#   hermes.env ghi cả file; ops.env và settings.env chỉ nhận các key do CI quản lý, server merge
+#   tại chỗ nên mọi dòng khác (key tự thêm, chú thích) được giữ nguyên.
 # - Secrets (Settings → Secrets and variables → Actions → Secrets):
-#     SSH_HOST, SSH_USER, SSH_PASSWORD, SSH_KNOWN_HOSTS (= `ssh-keyscan -p <port> <host>`)
-#     Key của Hermes cùng tên infra/secrets/hermes.env.example; riêng GITHUB_TOKEN nhập là
-#     HERMES_GITHUB_TOKEN (GitHub cấm tên secret bắt đầu bằng GITHUB_). Chưa nhập: giữ hermes.env trên server.
-# - Variables: DEPLOY_ENABLED=true để bật (tắt mặc định), SSH_PORT (mặc định 22),
-#   DEPLOY_DIR (đường dẫn tuyệt đối trên server, mặc định ~/marketing-deploy của SSH_USER).
+#     SSH_HOST, SSH_USER, SSH_PASSWORD, SSH_KNOWN_HOSTS (= `ssh-keyscan -p <port> <host>`).
+#     Hermes (hermes.env): TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, TELEGRAM_ALLOWED_USERS,
+#       OPENROUTER_API_KEY, HERMES_GITHUB_TOKEN (= GITHUB_TOKEN của hermes.env vì GitHub cấm tiền tố
+#       GITHUB_), OPENCODE_GO_API_KEY (tùy chọn).
+#     Ops (ops.env): TELEGRAM_CHANNEL_BOT_TOKEN, YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET,
+#       YOUTUBE_REFRESH_TOKEN, YOUTUBE_ANALYST_ACCESS_TOKEN, META_APP_ID, META_APP_SECRET,
+#       FB_PAGE_ID, FB_PAGE_TOKEN, OPS_DB_ENCRYPTION_KEY, PLANNER_GITHUB_TOKEN.
+#     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
+#     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
+# - Variables (Settings → Secrets and variables → Actions → Variables):
+#     DEPLOY_ENABLED=true để bật (tắt mặc định), SSH_PORT (mặc định 22), DEPLOY_DIR (mặc định
+#     ~/marketing-deploy của SSH_USER).
+#     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION.
+#     settings.env (đúng allowlist infra/settings.env.managed): TELEGRAM_CHANNEL_CHAT_ID,
+#       TELEGRAM_CHANNEL_TARGET, APPROVAL_ENABLED, APPROVAL_TELEGRAM_CHAT_ID,
+#       APPROVAL_TELEGRAM_THREAD_ID, APPROVAL_STATE_DB, APPROVAL_TARGET_QUEUES, PACKAGES_ROOT,
+#       PACKAGE_RETENTION_DAYS, REPORT_MORNING_TIME, REPORT_WEEKLY_DAY, REPORT_WEEKLY_TIME,
+#       REPORT_TIMEZONE, REPORT_TELEGRAM_CHAT_ID, REPORT_TELEGRAM_THREAD_ID, REPORT_STATE_DB,
+#       OPS_REPORT_QUEUES, DISPATCHER_ENABLED, DISPATCHER_GITHUB_REPO, DISPATCHER_INTERVAL_SECONDS,
+#       DISPATCHER_STATE_DB, DISPATCHER_REPO_ROOT, VIDEO_FACTORY_DIR, DISPATCHER_RENDER_TIMEOUT_SECONDS,
+#       DISPATCHER_MAX_STEP_ATTEMPTS, ANALYST_ENABLED, ANALYST_DB, ANALYST_QUEUES,
+#       ANALYST_PROPOSALS_DIR, ANALYST_MONETARY_REVENUE, PLANNER_SLOTS, PLANNER_TIMEZONE,
+#       PLANNER_SLOT_BUDGET_USD, PLANNER_REPO, PLANNER_RSS_FEEDS, PLANNER_ALLOWED_DOMAINS.
+#     Chưa đặt: giữ nguyên giá trị trên server. Cách merge/backup/rollback: docs/credentials.md.
 name: Deploy
 
 on:
@@ -19,7 +41,10 @@ on:
       - "services/**"
       - "scripts/deploy.sh"
       - "scripts/deploy-ssh.sh"
+      - "scripts/merge-env-patch.sh"
       - "scripts/write-hermes-env.sh"
+      - "scripts/write-ops-env.sh"
+      - "scripts/write-settings-env.sh"
       - "scripts/notify.sh"
   workflow_dispatch:
     inputs:
@@ -59,7 +84,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Kiểm tra cú pháp script
-        run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/write-hermes-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
+        run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
 
       - name: Cài sshpass
         run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
@@ -72,10 +97,66 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SSH_PORT: ${{ vars.SSH_PORT }}
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          # Hermes (hermes.env) — cùng tên infra/secrets/hermes.env.example
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           TELEGRAM_ALLOWED_USERS: ${{ secrets.TELEGRAM_ALLOWED_USERS }}
+          # OPENROUTER_API_KEY dùng chung hermes.env và ops.env
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           HERMES_GITHUB_TOKEN: ${{ secrets.HERMES_GITHUB_TOKEN }}
           OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
+          # Ops (ops.env) — key bí mật, cùng tên infra/secrets/ops.env.example
+          TELEGRAM_CHANNEL_BOT_TOKEN: ${{ secrets.TELEGRAM_CHANNEL_BOT_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_ANALYST_ACCESS_TOKEN: ${{ secrets.YOUTUBE_ANALYST_ACCESS_TOKEN }}
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          OPS_DB_ENCRYPTION_KEY: ${{ secrets.OPS_DB_ENCRYPTION_KEY }}
+          PLANNER_GITHUB_TOKEN: ${{ secrets.PLANNER_GITHUB_TOKEN }}
+          # Ops (ops.env) — tên model, không phải bí mật
+          MODEL_CHEAP: ${{ vars.MODEL_CHEAP }}
+          MODEL_WRITER_VN: ${{ vars.MODEL_WRITER_VN }}
+          MODEL_REVIEWER: ${{ vars.MODEL_REVIEWER }}
+          MODEL_MOTION: ${{ vars.MODEL_MOTION }}
+          # settings.env — allowlist infra/settings.env.managed (cấu hình không bí mật)
+          TELEGRAM_CHANNEL_CHAT_ID: ${{ vars.TELEGRAM_CHANNEL_CHAT_ID }}
+          TELEGRAM_CHANNEL_TARGET: ${{ vars.TELEGRAM_CHANNEL_TARGET }}
+          APPROVAL_ENABLED: ${{ vars.APPROVAL_ENABLED }}
+          APPROVAL_TELEGRAM_CHAT_ID: ${{ vars.APPROVAL_TELEGRAM_CHAT_ID }}
+          APPROVAL_TELEGRAM_THREAD_ID: ${{ vars.APPROVAL_TELEGRAM_THREAD_ID }}
+          APPROVAL_STATE_DB: ${{ vars.APPROVAL_STATE_DB }}
+          APPROVAL_TARGET_QUEUES: ${{ vars.APPROVAL_TARGET_QUEUES }}
+          PACKAGES_ROOT: ${{ vars.PACKAGES_ROOT }}
+          PACKAGE_RETENTION_DAYS: ${{ vars.PACKAGE_RETENTION_DAYS }}
+          REPORT_MORNING_TIME: ${{ vars.REPORT_MORNING_TIME }}
+          REPORT_WEEKLY_DAY: ${{ vars.REPORT_WEEKLY_DAY }}
+          REPORT_WEEKLY_TIME: ${{ vars.REPORT_WEEKLY_TIME }}
+          REPORT_TIMEZONE: ${{ vars.REPORT_TIMEZONE }}
+          REPORT_TELEGRAM_CHAT_ID: ${{ vars.REPORT_TELEGRAM_CHAT_ID }}
+          REPORT_TELEGRAM_THREAD_ID: ${{ vars.REPORT_TELEGRAM_THREAD_ID }}
+          REPORT_STATE_DB: ${{ vars.REPORT_STATE_DB }}
+          OPS_REPORT_QUEUES: ${{ vars.OPS_REPORT_QUEUES }}
+          DISPATCHER_ENABLED: ${{ vars.DISPATCHER_ENABLED }}
+          DISPATCHER_GITHUB_REPO: ${{ vars.DISPATCHER_GITHUB_REPO }}
+          DISPATCHER_INTERVAL_SECONDS: ${{ vars.DISPATCHER_INTERVAL_SECONDS }}
+          DISPATCHER_STATE_DB: ${{ vars.DISPATCHER_STATE_DB }}
+          DISPATCHER_REPO_ROOT: ${{ vars.DISPATCHER_REPO_ROOT }}
+          VIDEO_FACTORY_DIR: ${{ vars.VIDEO_FACTORY_DIR }}
+          DISPATCHER_RENDER_TIMEOUT_SECONDS: ${{ vars.DISPATCHER_RENDER_TIMEOUT_SECONDS }}
+          DISPATCHER_MAX_STEP_ATTEMPTS: ${{ vars.DISPATCHER_MAX_STEP_ATTEMPTS }}
+          ANALYST_ENABLED: ${{ vars.ANALYST_ENABLED }}
+          ANALYST_DB: ${{ vars.ANALYST_DB }}
+          ANALYST_QUEUES: ${{ vars.ANALYST_QUEUES }}
+          ANALYST_PROPOSALS_DIR: ${{ vars.ANALYST_PROPOSALS_DIR }}
+          ANALYST_MONETARY_REVENUE: ${{ vars.ANALYST_MONETARY_REVENUE }}
+          PLANNER_SLOTS: ${{ vars.PLANNER_SLOTS }}
+          PLANNER_TIMEZONE: ${{ vars.PLANNER_TIMEZONE }}
+          PLANNER_SLOT_BUDGET_USD: ${{ vars.PLANNER_SLOT_BUDGET_USD }}
+          PLANNER_REPO: ${{ vars.PLANNER_REPO }}
+          PLANNER_RSS_FEEDS: ${{ vars.PLANNER_RSS_FEEDS }}
+          PLANNER_ALLOWED_DOMAINS: ${{ vars.PLANNER_ALLOWED_DOMAINS }}
         run: DEPLOY_SHA="$(git rev-parse HEAD)" ./scripts/deploy-ssh.sh
