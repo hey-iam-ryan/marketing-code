@@ -134,10 +134,12 @@ class FakeTextStep:
         self.fail_times = fail_times
         self.script_hash = script_hash or "sha256:" + "a" * 64
         self.briefs = []
+        self.revision_hints = []
 
-    def run(self, card, brief, now):
+    def run(self, card, brief, now, *, revision_hint=None):
         self.calls += 1
         self.briefs.append(brief)
+        self.revision_hints.append(revision_hint)
         if self.fail_times:
             self.fail_times -= 1
             raise RuntimeError("model tạm lỗi")
@@ -173,6 +175,38 @@ class FakeRenderStep:
     def status(self, content_id, token):
         self.status_calls += 1
         return RenderStatus(self.state)
+
+
+class TooLongRenderStep(FakeRenderStep):
+    """Worker báo giọng thật vượt giới hạn định dạng; không được dựng lại tự động."""
+
+    def __init__(self, *, total_s=72.5, limit_s=60.0):
+        super().__init__()
+        self.total_s = total_s
+        self.limit_s = limit_s
+
+    def status(self, content_id, token):
+        self.status_calls += 1
+        return RenderStatus(
+            "failed",
+            f"giọng: too_long: giọng dài {self.total_s:g} giây,"
+            f" định dạng short tối đa {self.limit_s:g} giây",
+            reason="too_long",
+            total_s=self.total_s,
+            limit_s=self.limit_s,
+        )
+
+
+class ScriptChangedRenderStep(FakeRenderStep):
+    """Kịch bản đổi trong lúc chờ giọng; bước dựng báo đường reset."""
+
+    def status(self, content_id, token):
+        self.status_calls += 1
+        return RenderStatus(
+            "failed",
+            "kịch bản đã đổi trong lúc chờ giọng",
+            reason="script_changed",
+        )
 
 
 class FakePackageStep:
@@ -1159,6 +1193,77 @@ class StateMachineTest(BaseDispatcherTest):
             1,
         )
         self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+
+    def test_voice_too_long_returns_to_text_done_with_a_revision_hint(self):
+        self.write_script()
+        self.seed(RENDERING)
+        self.approvals.requests["script-1"] = {
+            "kind": "script",
+            "content_id": CONTENT_ID,
+            "state": "pending",
+            "hash": "sha256:" + "a" * 64,
+        }
+        self.render = TooLongRenderStep(total_s=72.5, limit_s=60.0)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        expected = (
+            "Giọng thật 72.5 giây > 60 giây; cần viết lại kịch bản ngắn hơn"
+        )
+        self.assertEqual(job.reason, expected)
+        self.assertEqual(self.render.resets, 1)
+        self.assertEqual(self.render.start_calls, 0)
+        self.assertEqual(job.step_attempts, 0)
+        self.assertEqual(self.approvals.requests["script-1"]["state"], "expired")
+        self.assertIn(expected, self.updater.comments())
+
+        # Nhịp sau: bước chữ nhận ghi chú và viết kịch bản mới, không sửa bản đã duyệt.
+        (self.packages / CONTENT_ID / "script.yaml").write_text(
+            "version: 2\n", encoding="utf-8"
+        )
+        rewritten_digest = package.collect_file_hashes(
+            str(self.packages), CONTENT_ID, ["script.yaml"]
+        )["script.yaml"]
+        self.text = FakeTextStep(script_hash=rewritten_digest)
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.text.revision_hints, [expected])
+        rewritten = self.store.get(CONTENT_ID)
+        self.assertEqual(rewritten.state, TEXT_DONE)
+        self.assertEqual(rewritten.script_hash, rewritten_digest)
+        self.assertIsNone(rewritten.reason)
+
+        # Duyệt bản mới rồi giọng thật vẫn quá dài: quay lại text_done đúng một lần,
+        # không lặp dựng trong rendering.
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, SCRIPT_REVIEW)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        self.tick(dispatcher, 180)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        self.assertEqual(self.render.start_calls, 1)
+
+        self.tick(dispatcher, 240)
+        again = self.store.get(CONTENT_ID)
+        self.assertEqual(again.state, TEXT_DONE)
+        self.assertEqual(again.reason, expected)
+        self.assertEqual(self.render.start_calls, 1)
+        self.assertEqual(again.step_attempts, 0)
+
+    def test_render_status_script_changed_resets_to_text_done_with_the_new_digest(self):
+        digest = self.write_script("version: 1\n")
+        self.seed(RENDERING)
+        self.render = ScriptChangedRenderStep()
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, TEXT_DONE)
+        self.assertEqual(job.script_hash, digest)
+        self.assertEqual(self.render.resets, 1)
+        self.assertEqual(self.render.start_calls, 0)
 
     def test_failed_render_start_backs_off_between_attempts(self):
         self.seed(RENDERING)
@@ -2963,13 +3068,27 @@ class RenderStepTest(unittest.TestCase):
 
     def test_status_reports_a_failed_voice_pass(self):
         token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
-        self._mark("voice.failed", int(token) + 1, {"status": "failed", "reason": "too_long"})
+        self._mark(
+            "voice.failed",
+            int(token) + 1,
+            {
+                "status": "failed",
+                "reason": "too_long",
+                "total_s": 72.5,
+                "limit_s": 60.0,
+                "errors": [{"message": "giọng dài 72.5 giây, định dạng short tối đa 60 giây"}],
+            },
+        )
 
         status = self.step.status(CONTENT_ID, token)
 
         self.assertEqual(status.state, "failed")
         self.assertIn("giọng", status.detail)
         self.assertIn("too_long", status.detail)
+        self.assertIn("72.5", status.detail)
+        self.assertEqual(status.reason, "too_long")
+        self.assertAlmostEqual(status.total_s, 72.5)
+        self.assertAlmostEqual(status.limit_s, 60.0)
 
     def test_render_request_of_another_digest_is_ignored(self):
         token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)

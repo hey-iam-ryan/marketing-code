@@ -214,10 +214,18 @@ class PackageResult:
 
 @dataclass(frozen=True)
 class RenderStatus:
-    """Trạng thái một yêu cầu dựng: ``pending``/``done``/``failed``."""
+    """Trạng thái một yêu cầu dựng: ``pending``/``done``/``failed``.
+
+    ``reason`` là mã lý do máy đọc từ ``voice.failed``/``render.failed`` (ví dụ
+    ``too_long``, ``static_check``, ``script_changed``); ``total_s``/``limit_s`` chỉ có
+    khi worker đo được giọng thật vượt giới hạn định dạng.
+    """
 
     state: str
     detail: str | None = None
+    reason: str | None = None
+    total_s: float | None = None
+    limit_s: float | None = None
 
 
 class CardSource(Protocol):
@@ -236,8 +244,19 @@ class CardUpdater(Protocol):
 
 
 class TextStep(Protocol):
-    def run(self, card: ContentCard, brief: object, now: float) -> TextResult:
-        """Chạy dây chuyền chữ; lỗi thì ném ``StepError``/``Exception``."""
+    def run(
+        self,
+        card: ContentCard,
+        brief: object,
+        now: float,
+        *,
+        revision_hint: str | None = None,
+    ) -> TextResult:
+        """Chạy dây chuyền chữ; lỗi thì ném ``StepError``/``Exception``.
+
+        ``revision_hint`` là ghi chú dữ liệu (ví dụ giọng thật quá dài) để bước chữ viết
+        kịch bản mới ngắn hơn; không sửa ``script.yaml`` đã duyệt tại chỗ.
+        """
 
 
 class RenderStep(Protocol):
@@ -1609,6 +1628,23 @@ class Dispatcher:
                 ):
                     events.append(f"{job.content_id}: dựng xong")
             elif status.state == "failed":
+                if status.reason == "too_long":
+                    # Giọng thật vượt giới hạn định dạng: viết lại kịch bản, không thử
+                    # lại TTS của cùng bản đã duyệt (sẽ luôn dài như cũ).
+                    self._voice_too_long(job, status, now, events)
+                    failed.add(job.content_id)
+                    continue
+                if status.reason == "script_changed":
+                    actual = self._current_script_digest(job.content_id)
+                    if actual is not None and actual != job.script_hash:
+                        try:
+                            self._reset_script_request(job, actual, now, events)
+                        except Exception as exc:
+                            self._hold(
+                                job, "dựng", exc, now, step_key="render"
+                            )
+                        failed.add(job.content_id)
+                        continue
                 # Giữ bước hiện tại và xoá token để lượt sau ghi yêu cầu dựng mới.
                 self._store.update(
                     job.content_id,
@@ -1657,6 +1693,46 @@ class Dispatcher:
                 failed.add(job.content_id)
         return failed
 
+    def _voice_too_long(
+        self,
+        job: DispatcherJob,
+        status: RenderStatus,
+        now: float,
+        events: list[str],
+    ) -> None:
+        """Giọng thật quá dài là lỗi **không thử lại**: về ``text_done`` để viết lại.
+
+        TTS của đúng bản kịch bản đã duyệt luôn cho cùng độ dài, nên thử lại chỉ lặp
+        vô ích. Ghi lý do kèm số giây đo được vào ``reason`` để bước chữ nhận làm ghi
+        chú viết ngắn hơn; bỏ mọi artifact giọng/dựng cũ bằng ``reset``.
+        """
+        message = _voice_too_long_message(status)
+        try:
+            self._approvals.expire(job.script_request)
+            self._approvals.expire(job.package_request)
+            self._render.reset(job.content_id)
+        except Exception as exc:
+            self._hold(job, "dựng", exc, now, step_key="render")
+            return
+        if not self._store.update(
+            job.content_id,
+            expected_state=RENDERING,
+            new_state=TEXT_DONE,
+            now=now,
+            reason=message,
+            script_request=None,
+            package_request=None,
+            render_token=None,
+            render_requested_at=None,
+            last_error=None,
+            step_attempts=0,
+            step_key=None,
+            next_attempt_at=None,
+        ):
+            return
+        events.append(f"{job.content_id}: giọng quá dài; viết lại kịch bản")
+        self._comment_card(job, message, TEXT_DONE)
+
     # ------------------------------------------------------------------ bước
 
     def _advance_one_work_step(
@@ -1680,7 +1756,12 @@ class Dispatcher:
                     self._step_text(job, now, events)
                     return
                 if job.state == TEXT_DONE:
-                    self._step_post_script(job, now, events)
+                    if job.reason:
+                        # Ghi chú viết lại (ví dụ giọng quá dài): chạy lại bước chữ để
+                        # tạo kịch bản mới, không sửa bản đã duyệt tại chỗ.
+                        self._step_text(job, now, events)
+                    else:
+                        self._step_post_script(job, now, events)
                     return
                 if job.state == RENDERING and not job.render_token:
                     self._step_start_render(job, now, events)
@@ -1692,9 +1773,12 @@ class Dispatcher:
                     self._step_post_package(job, now, events)
                     return
             except Exception as exc:
+                label = _STEP_LABELS.get(job.state, "xử lý")
+                if job.state == TEXT_DONE and job.reason:
+                    label = "bước chữ"
                 self._hold(
                     job,
-                    _STEP_LABELS.get(job.state, "xử lý"),
+                    label,
                     exc,
                     now,
                     step_key=key,
@@ -1746,16 +1830,23 @@ class Dispatcher:
                 f"thẻ #{job.card_number} đã đổi content_id sang"
                 f" {parsed.content_id}; không chạy bước chữ cho {job.content_id}"
             )
-        result = self._text.run(card, parsed.brief, now)
+        hint = job.reason if job.state == TEXT_DONE else None
+        if hint:
+            result = self._text.run(
+                card, parsed.brief, now, revision_hint=hint
+            )
+        else:
+            result = self._text.run(card, parsed.brief, now)
         if not isinstance(result, TextResult) or not result.script_hash:
             raise StepError("bước chữ không trả digest script.yaml")
         if not self._store.update(
             job.content_id,
-            expected_state=NEW,
+            expected_state=job.state,
             new_state=TEXT_DONE,
             now=now,
             script_hash=result.script_hash,
             script_summary=_truncate(result.summary, MAX_SUMMARY_CHARS),
+            reason=None,
             last_error=None,
             step_attempts=0,
             step_key=None,
@@ -2496,7 +2587,14 @@ class TextPipelineStep:
         self._transport = transport
         self._threshold = threshold
 
-    def run(self, card: ContentCard, brief: object, now: float) -> TextResult:
+    def run(
+        self,
+        card: ContentCard,
+        brief: object,
+        now: float,
+        *,
+        revision_hint: str | None = None,
+    ) -> TextResult:
         del card, now
         from content.brief import Brief
         from content.http import default_transport
@@ -2511,9 +2609,9 @@ class TextPipelineStep:
         if not isinstance(brief, Brief):
             raise StepError("brief không phải content.brief.Brief")
         existing = self._existing_draft(brief.content_id)
-        if existing is not None:
+        if existing is not None and revision_hint is None:
             # Ghi gói xong nhưng chết trước khi lưu trạng thái: dùng lại bản draft,
-            # không gọi model lần hai.
+            # không gọi model lần hai. Có ghi chú viết lại thì phải tạo bản mới.
             guard = existing.get("brand_guard")
             digest = _script_digest(self._out_root, brief.content_id)
             if digest is None:
@@ -2547,6 +2645,7 @@ class TextPipelineStep:
             reviewer=clients["reviewer"],
             out_root=self._out_root,
             threshold=self._threshold,
+            revision_hint=revision_hint,
         )
         guard = result.brand_guard if isinstance(result.brand_guard, Mapping) else {}
         summary = _script_summary(result.package_dir, result.content_id, guard)
@@ -2844,7 +2943,12 @@ class VideoFactoryRenderStep:
                     return RenderStatus("done")
                 failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
                 if failed_ns is not None and failed_ns >= request_ns:
-                    return RenderStatus("failed", _render_failure(directory / protocol.FAILED_NAME))
+                    payload = _read_json_object(directory / protocol.FAILED_NAME)
+                    return RenderStatus(
+                        "failed",
+                        _failure_detail(payload),
+                        reason=_failure_reason(payload),
+                    )
                 return RenderStatus("pending")
 
             voice_done_ns = _mtime_ns(directory / protocol.VOICE_DONE_NAME)
@@ -2852,9 +2956,13 @@ class VideoFactoryRenderStep:
             if voice_failed_ns is not None and voice_failed_ns >= voice_ns and (
                 voice_done_ns is None or voice_failed_ns >= voice_done_ns
             ):
+                payload = _read_json_object(directory / protocol.VOICE_FAILED_NAME)
                 return RenderStatus(
                     "failed",
-                    "giọng: " + _render_failure(directory / protocol.VOICE_FAILED_NAME),
+                    "giọng: " + _failure_detail(payload),
+                    reason=_failure_reason(payload),
+                    total_s=_seconds_value(payload, "total_s"),
+                    limit_s=_seconds_value(payload, "limit_s"),
                 )
             if voice_done_ns is not None and voice_done_ns >= voice_ns:
                 self._compose(directory, pinned)
@@ -2974,19 +3082,66 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
-def _render_failure(path: Path) -> str:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return "video-factory báo lỗi dựng"
-    if isinstance(payload, Mapping):
-        reason = payload.get("reason")
-        message = payload.get("message")
-        if isinstance(reason, str) and isinstance(message, str):
-            return _truncate(f"{reason}: {message}", 400)
-        if isinstance(reason, str):
-            return _truncate(reason, 400)
+def _voice_too_long_message(status: RenderStatus) -> str:
+    """Thông điệp thẻ khi giọng thật vượt giới hạn; kèm số giây đo được nếu có."""
+    total = status.total_s
+    limit = status.limit_s
+    if (
+        isinstance(total, (int, float))
+        and not isinstance(total, bool)
+        and isinstance(limit, (int, float))
+        and not isinstance(limit, bool)
+    ):
+        return (
+            f"Giọng thật {total:g} giây > {limit:g} giây;"
+            " cần viết lại kịch bản ngắn hơn"
+        )
+    return "Giọng thật dài hơn giới hạn định dạng; cần viết lại kịch bản ngắn hơn"
+
+
+def _failure_reason(payload: Mapping[str, Any] | None) -> str | None:
+    value = payload.get("reason") if isinstance(payload, Mapping) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _failure_message(payload: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(payload, Mapping):
+        return None
+    message = payload.get("message")
+    if isinstance(message, str) and message.strip():
+        return message
+    errors = payload.get("errors")
+    if isinstance(errors, list):
+        for item in errors:
+            value = item.get("message") if isinstance(item, Mapping) else item
+            if isinstance(value, str) and value.strip():
+                return value
+    return None
+
+
+def _seconds_value(
+    payload: Mapping[str, Any] | None, name: str
+) -> float | None:
+    value = payload.get(name) if isinstance(payload, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value >= 0 else None
+
+
+def _failure_detail(payload: Mapping[str, Any] | None) -> str:
+    reason = _failure_reason(payload)
+    message = _failure_message(payload)
+    if reason and message:
+        return _truncate(f"{reason}: {message}", 400)
+    if reason:
+        return _truncate(reason, 400)
+    if message:
+        return _truncate(message, 400)
     return "video-factory báo lỗi dựng"
+
+
+def _render_failure(path: Path) -> str:
+    return _failure_detail(_read_json_object(path))
 
 
 __all__ = [

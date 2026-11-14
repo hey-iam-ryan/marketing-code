@@ -172,6 +172,8 @@ class VoicePassTest(unittest.TestCase):
         self.assertEqual(outcome.reason, "too_long")
         failed = json.loads((self.directory / protocol.VOICE_FAILED_NAME).read_text(encoding="utf-8"))
         self.assertEqual(failed["reason"], "too_long")
+        self.assertAlmostEqual(failed["total_s"], 65.0, places=3)
+        self.assertAlmostEqual(failed["limit_s"], 60.0, places=3)
         self.assertFalse((self.directory / protocol.VOICE_MANIFEST_NAME).exists())
         self.assertFalse((self.directory / protocol.VOICE_DIR_NAME).exists())
 
