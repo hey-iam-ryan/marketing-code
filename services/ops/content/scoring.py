@@ -69,7 +69,9 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - "facts": danh sách tình tiết cụ thể, mỗi tình tiết là một câu khẳng định và "sources"
   chỉ được chứa URL của ứng viên hoặc URL trong evidence của chính ứng viên đó; không ghi URL khác.
   Evidence có thể là tin báo khác hoặc câu Wikipedia kèm tiêu đề nguồn; trích URL evidence khi
-  tiêu đề hoặc snippet nói cùng tình tiết. Ưu tiên tình tiết
+  tiêu đề hoặc snippet nói cùng tình tiết. Với ứng viên Wikipedia, snippet evidence là câu trong
+  chính bài của ứng viên: tình tiết lấy từ snippet đó phải ghi cả URL ứng viên và URL evidence.
+  Ưu tiên tình tiết
   có ít nhất 2 nguồn; tình tiết chỉ có một nguồn vẫn được trả về (bộ lọc sau sẽ loại).
 - Không nêu tên người thường, nạn nhân hoặc trẻ em; hạ điểm các chuyện nhạy cảm.
 """

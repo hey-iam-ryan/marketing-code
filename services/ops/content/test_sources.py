@@ -15,6 +15,7 @@ from content.sources import (  # noqa: E402
     fetch_wikipedia_featured,
     fetch_wikipedia_onthisday,
     fetch_wikipedia_random,
+    same_event,
 )
 from content.test_support import FakeTransport  # noqa: E402
 
@@ -211,6 +212,46 @@ class RssTest(unittest.TestCase):
 
 
 class FetchCandidatesTest(unittest.TestCase):
+    def test_same_event_matches_only_qualified_titles(self):
+        cases = [
+            (True, "Microsoft says services fully restored after day-long global outage", "Microsoft outage: company scrambles to fix global issue"),
+            (True, "Paris climate deal signed by leaders", "Leaders sign Paris climate deal"),
+            (False, "Trump Signs Executive Order On Tariffs", "Biden Signs Executive Order On Immigration"),
+            (False, "Apple Reports Record Quarterly Profit", "Microsoft Reports Record Quarterly Profit"),
+            (False, "Leaders hail Paris climate deal", "Analysis: Paris climate accord splits allies"),
+            (False, "Zelensky meets Trump in Paris", "Analysis: Trump Paris visit ends abruptly"),
+            (False, "Biden signs executive order on immigration", "Trump Signs Executive Order On Tariffs"),
+            (False, "Paris climate deal breaks apart during historic international summit negotiations", "Paris climate deal signed by leaders across multiple nations today"),
+            (False, "Officials Welcome Historic Climate Deal", "Leaders Welcome Historic Climate Deal"),
+        ]
+        for expected, a, b in cases:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(same_event(a, b), expected)
+                self.assertEqual(same_event(b, a), expected)
+
+    def test_prioritizes_correlated_rss_without_reordering_pool_or_wikipedia(self):
+        feed_b = "https://other.example.net/feed"
+
+        def rss(items):
+            return "<rss><channel>" + "".join(
+                f"<item><title>{title}</title><link>{url}</link></item>" for title, url in items
+            ) + "</channel></rss>"
+        feed_a_items = [("Unrelated local story", "https://news.example.org/a"),
+                        ("Paris climate deal signed by leaders", "https://news.example.org/b"),
+                        ("Another local story", "https://news.example.org/c")]
+        feed_b_items = [("Unrelated other news", "https://other.example.net/a"),
+                        ("Leaders sign Paris climate deal", "https://other.example.net/b")]
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY).add(FEATURED_URL, 200, FEATURED).add(RANDOM_URL, 200, RANDOM)
+        transport.add(FEED_URL, 200, rss(feed_a_items)).add(feed_b, 200, rss(feed_b_items))
+        result = fetch_candidates(transport, limit=8, rss_feeds=[FEED_URL, feed_b], day=DAY)
+        self.assertEqual([item.url for item in result.pool], [url for _, url in feed_a_items + feed_b_items])
+        self.assertEqual([item.url for item in result.candidates], [
+            "https://en.wikipedia.org/wiki/Su_kien", "https://en.wikipedia.org/wiki/Bai_noi_bat",
+            "https://en.wikipedia.org/wiki/Bai_ngau_nhien", feed_a_items[1][1], feed_b_items[1][1],
+            "https://en.wikipedia.org/wiki/Tin", feed_a_items[0][1], feed_b_items[0][1],
+        ])
+        self.assertEqual(len(transport.calls), 5)
+
     def test_interleaves_wikipedia_sources_and_rss(self):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)

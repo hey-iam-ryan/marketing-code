@@ -1,9 +1,11 @@
 """Đối chiếu chỉ dùng phản hồi API qua transport giả."""
+import subprocess
+import sys
 import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from content.corroborate import _wikitext_references, evidence_for
+from content.corroborate import _ref_target, _wikitext_references, evidence_for
 from content.http import USER_AGENT
 from content.sources import Candidate, SourceError
 from content.test_support import FakeTransport
@@ -37,6 +39,29 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(len(_wikitext_references(text)), 1)
         self.assertLess(time.monotonic() - start, 1.0)
         self.assertEqual(len(_wikitext_references("Fact<ref>https://a.example</ref>" * 600)), 500)
+
+    def test_unclosed_reference_recovers_and_consecutive_refs_reuse_context(self):
+        text = ("Broken<ref>bad text. Valid claim [[File:a.jpg|thumb|[[Link]] text]]"
+                "<ref>https://a.example</ref>, <ref>https://b.example</ref>")
+        self.assertEqual(_wikitext_references(text), [
+            ("https://a.example", "", "Valid claim"),
+            ("https://b.example", "", "Valid claim"),
+        ])
+        text = "First<ref>https://a.example</ref> Second<ref>no URL</ref><ref>https://b.example</ref>"
+        self.assertEqual(_wikitext_references(text)[-1][2], "Second")
+
+    def test_malformed_reference_bodies_finish_within_two_seconds(self):
+        code = ("from content.corroborate import _wikitext_references\n"
+                "for body in ('[http://a' * 23000, '{{cite web|' + '|' * 200000):\n"
+                "    _wikitext_references('Claim<ref>' + body + '</ref>')\n")
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=2)
+
+    def test_reference_target_length_limits(self):
+        url = "https://example.org/" + "x" * (500 - len("https://example.org/"))
+        self.assertEqual(_ref_target(f"[{url} title]"), (url, "title"))
+        self.assertEqual(_ref_target(f"{{{{cite web|url={url}x|title=long}}}}"), ("", ""))
+        self.assertEqual(_ref_target(f"{{{{cite web|url={url}|title=" + "t" * 400 + "}}"), (url, "t" * 300))
+        self.assertEqual(_ref_target("x" * 4000 + " https://example.org"), ("", ""))
 
     def test_wikipedia_ranks_and_filters_references(self):
         text = ("Unrelated history<ref>{{cite web|url=https://first.example/a|title=First}}</ref> "

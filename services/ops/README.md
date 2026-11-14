@@ -163,7 +163,10 @@ python3 -m content stories --limit 10 --top 5
 - Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc và
   tối đa 3 kết quả tìm kiếm Wikipedia. Ứng viên Wikipedia có tối đa 8 tham chiếu khác tên
   miền, kèm tiêu đề nguồn và câu chứa tham chiếu từ wikitext. Code không tải trang đích;
-  các kết quả cần được kiểm tra nội dung khi duyệt. Request Wikimedia API cách nhau tối thiểu
+  các kết quả cần được kiểm tra nội dung khi duyệt. Tin RSS có đối chiếu được ưu tiên chọn
+  trong từng feed; heuristic chỉ dành cho tiếng Anh, cần ≥ 3 từ chung, ≥ 40% từ nội dung
+  của tiêu đề ngắn hơn và tín hiệu tên riêng, không khớp hai tiêu đề Title Case. Phản hồi
+  bài Wikipedia vượt 2 MB không có evidence tham chiếu. Request Wikimedia API cách nhau tối thiểu
   6,5 giây (lượt `--limit 10` có thể thêm khoảng 1,5 phút); HTTP 429 được thử lại tối đa
   2 lần sau 20 và 60 giây.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
