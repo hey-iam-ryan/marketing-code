@@ -37,7 +37,7 @@ Tiến độ: 7/14
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | xong | T027, T029, T031 | #86 |
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | xong | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
-| T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | inbox | T008 | — |
+| T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | inbox | T008 | #155 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -52,9 +52,9 @@ Tiến độ: 6/10
 | T017 | Báo trước khi token hết hạn | xong | T013 | #25 |
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
-| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | T033 | — |
-| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | — |
-| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | — |
+| T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | — | #137 |
+| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | #147 |
+| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | #152 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 

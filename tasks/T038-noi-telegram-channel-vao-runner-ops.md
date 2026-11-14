@@ -2,8 +2,8 @@
 id: T038
 title: "Nối Telegram Channel vào runner Ops để đăng gói đã duyệt"
 stream: S3
+issue: 137
 status: xong
-wait: [T033]
 ---
 ## Mục tiêu và đầu ra
 `services/ops/runner.py` hiện gọi `run_loop((), ...)` với binding rỗng và log "chưa cấu hình nền tảng", nên job đã duyệt nằm trong `OpsQueue` mà không có gì gọi `publish_due`. Gắn nền tảng đầu tiên là Telegram Channel (chỉ đăng chữ ở v1) để một gói đã duyệt đi trọn tới đã đăng, làm đường xương sống cho T019 và T036.

@@ -2,6 +2,7 @@
 id: T037
 title: "Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory"
 stream: S2
+issue: 155
 status: inbox
 wait: [T008]
 ---
