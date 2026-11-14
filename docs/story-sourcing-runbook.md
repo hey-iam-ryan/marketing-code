@@ -92,6 +92,8 @@ fi
   Ứng viên không có URL đối chiếu nào được báo trong cảnh báo `ứng viên không có URL đối chiếu`.
 - Các request Wikimedia API cách nhau tối thiểu 6,5 giây, nên lượt `--limit 10` có thể
   mất thêm khoảng 1,5 phút. Khi gặp HTTP 429, code thử lại tối đa 2 lần sau 20 và 60 giây.
+  Nếu IP đang bị Wikimedia chặn liên tục, mỗi request có thể chờ thêm 80 giây trước khi
+  báo lỗi (trường hợp xấu nhất khoảng 17 phút cho 13 request); khi đó dừng và chạy lại sau.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
 - Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
