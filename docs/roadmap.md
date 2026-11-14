@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 18/38 task xong.
+Tiến độ chung: 18/40 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -37,11 +37,11 @@ Tiến độ: 7/14
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | xong | T027, T029, T031 | #86 |
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | xong | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
-| T037 | Cài VieNeu-TTS vào image video-factory và chạy giọng thật không mạng | inbox | T008 | — |
+| T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | inbox | T008 | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 5/8
+Tiến độ: 5/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -53,6 +53,8 @@ Tiến độ: 5/8
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | cho-duyet | T033 | — |
+| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | — |
+| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 

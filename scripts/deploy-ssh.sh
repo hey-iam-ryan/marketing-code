@@ -2,8 +2,13 @@
 # Deploy từ runner của GitHub lên server qua SSH bằng mật khẩu (sshpass).
 # Được gọi bởi .github/workflows/deploy.yml; cũng chạy tay được từ máy dev.
 #
-# Luồng: kiểm tra host key → (nếu có) đẩy hermes.env lên server qua stdin → rsync mã nguồn vào
-#        $DEPLOY_DIR/src → chạy scripts/deploy.sh ngay trên server (release, healthcheck, rollback).
+# Luồng: kiểm tra host key → (nếu có) đẩy hermes.env lên server qua stdin → (nếu có) merge
+#        ops.env và settings.env trên server → rsync mã nguồn vào $DEPLOY_DIR/src → chạy
+#        scripts/deploy.sh ngay trên server (release, healthcheck, rollback).
+#
+# Ba file env đều được dựng thành "patch" trên runner rồi đẩy qua stdin của SSH (không qua tham
+# số, không vào log). hermes.env ghi cả file; ops.env và settings.env chỉ gồm các key CI quản lý
+# và được scripts/merge-env-patch.sh merge TẠI CHỖ trên server, nên mọi dòng khác được giữ nguyên.
 #
 # Biến môi trường:
 #   SSH_HOST, SSH_USER   bắt buộc
@@ -13,6 +18,8 @@
 #   DEPLOY_DIR           tùy chọn, đường dẫn tuyệt đối trên server; mặc định $HOME/marketing-deploy của SSH_USER
 #   DEPLOY_SHA           tùy chọn, mặc định git rev-parse HEAD
 #   Key của Hermes       xem scripts/write-hermes-env.sh (không có thì giữ hermes.env đang có trên server)
+#   Key của Ops          xem scripts/write-ops-env.sh (merge vào ops.env đang có trên server)
+#   settings.env         xem scripts/write-settings-env.sh + infra/settings.env.managed (merge + backup)
 # Không bao giờ in mật khẩu hay giá trị key.
 set -euo pipefail
 
@@ -59,6 +66,30 @@ if [ -f "$WORK/deploy/shared/secrets/hermes.env" ]; then
     && mv -f '$DEPLOY_DIR/shared/secrets/.hermes.env.tmp' '$DEPLOY_DIR/shared/secrets/hermes.env'" \
     <"$WORK/deploy/shared/secrets/hermes.env"
   echo "✅ Đã cập nhật hermes.env trên server (không in giá trị)"
+fi
+
+# ---- Key của Ops + settings.env: chỉ đẩy các key CI quản lý; server merge tại chỗ ----
+DEPLOY_DIR="$WORK/deploy" "$SRC/scripts/write-ops-env.sh"
+DEPLOY_DIR="$WORK/deploy" "$SRC/scripts/write-settings-env.sh"
+OPS_PATCH="$WORK/deploy/shared/secrets/ops.env.patch"
+SETTINGS_PATCH="$WORK/deploy/shared/settings.env.patch"
+
+if [ -f "$OPS_PATCH" ] || [ -f "$SETTINGS_PATCH" ]; then
+  # Cài helper merge (không chứa bí mật) một lần, qua stdin; dùng lại cho cả hai file.
+  rsh "umask 077 && mkdir -p '$DEPLOY_DIR/shared/secrets' && chmod 700 '$DEPLOY_DIR/shared/secrets' \
+    && cat > '$DEPLOY_DIR/shared/.merge-env-patch.sh.tmp' \
+    && chmod 700 '$DEPLOY_DIR/shared/.merge-env-patch.sh.tmp' \
+    && mv -f '$DEPLOY_DIR/shared/.merge-env-patch.sh.tmp' '$DEPLOY_DIR/shared/merge-env-patch.sh'" \
+    <"$SRC/scripts/merge-env-patch.sh"
+fi
+if [ -f "$OPS_PATCH" ]; then
+  rsh "umask 077 && '$DEPLOY_DIR/shared/merge-env-patch.sh' '$DEPLOY_DIR/shared/secrets/ops.env'" <"$OPS_PATCH"
+  echo "✅ Đã merge ops.env trên server (giữ nguyên key khác, không in giá trị)"
+fi
+if [ -f "$SETTINGS_PATCH" ]; then
+  rsh "umask 077 && '$DEPLOY_DIR/shared/merge-env-patch.sh' '$DEPLOY_DIR/shared/settings.env' --backup --no-secrets" \
+    <"$SETTINGS_PATCH"
+  echo "✅ Đã merge settings.env trên server (có backup, không in giá trị)"
 fi
 
 echo "▶ Đồng bộ mã nguồn ${SHA:0:7} lên server"

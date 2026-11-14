@@ -122,7 +122,8 @@ services:
     build:
       context: ..
       dockerfile: services/video-factory/Dockerfile
-    # Không tự khởi động lại: worker thoát có chủ đích (ví dụ VieNeu chưa tích hợp) không được lặp vô hạn.
+    # Worker chạy vòng lặp; nếu tiến trình thoát vì lỗi không xử lý được thì không tự
+    # khởi động lại. Thiếu model VieNeu không làm worker thoát: mỗi request ghi render.failed.
     restart: "no"
     network_mode: none
     mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
@@ -131,6 +132,13 @@ services:
     # đều tính vào mem_limit, phải xác minh lại ở T028.
     shm_size: ${VIDEO_FACTORY_SHM_SIZE:-1g}
     read_only: true
+    environment:
+      # Model VieNeu đã tải sẵn trên host (xem services/video-factory/README.md);
+      # container không mạng nên SDK chỉ đọc cache, không tự tải.
+      VIENEU_MODEL_DIR: ${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}
+      VIENEU_THREADS: ${VIENEU_THREADS:-2}
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: ${VIENEU_THREADS:-2}
     tmpfs:
       - /tmp:size=1g
       - /home/vf:size=256m
@@ -138,7 +146,16 @@ services:
       # Cùng kho gói với Ops (T031), đường dẫn cố định trong container này; Ops giữ đường dẫn riêng.
       # Font thương hiệu chưa mount: dùng DejaVu dự phòng trong image.
       - content-data:/packages
-    # Không ports, không docker socket, không env key.
+      # Cache model VieNeu tải sẵn trên server; chỉ đọc vì container không có mạng
+      # và không được sửa model. create_host_path: false để thiếu thư mục host thì
+      # compose báo lỗi thay vì tạo thư mục rỗng thuộc root.
+      - type: bind
+        source: ${VIENEU_MODEL_HOST_DIR:-/srv/marketing/models/vieneu}
+        target: ${VIENEU_MODEL_DIR:-/opt/video-factory/models/vieneu}
+        read_only: true
+        bind:
+          create_host_path: false
+    # Không ports, không docker socket, không env key (chỉ đường dẫn/giới hạn CPU ở trên).
     security_opt:
       - no-new-privileges:true
     logging:
