@@ -452,6 +452,18 @@ class KitSamplesTest(unittest.TestCase):
         self.assertNotIn('data-scene-id="s7"', scenes[0].fragment)
         self.assertIn('data-scene-id="s7"', scenes[1].fragment)
 
+    def test_motion_design_utilities_are_defined_in_the_kit(self):
+        css = (KIT / "animations.css").read_text(encoding="utf-8")
+        for selector in (
+            ".word-reveal",
+            ".emphasis-marker",
+            ".emphasis-underline",
+            ".scene-progress",
+            ".cta-lockup",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, css)
+
     def test_empty_composition(self):
         self.assertEqual(static_check.check_html("", []), [static_check.Finding("EMPTY", "", "composition rỗng")])
 
