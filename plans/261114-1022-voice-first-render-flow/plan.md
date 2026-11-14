@@ -1,7 +1,7 @@
 ---
 title: "Dựng video theo giọng trước: giọng → motion → dựng"
 description: "Nối Ops và worker Video Factory để kịch bản đã duyệt tự thành video trên server, với thời lượng lấy từ giọng thật"
-status: pending
+status: in-progress
 priority: P1
 effort: "~3 ngày code + 1 lần chạy server"
 branch: feat/voice-first-render
@@ -56,8 +56,8 @@ Kịch bản đã duyệt
 
 | # | Phase | Người | Trạng thái |
 |---|---|---|---|
-| [01](phase-01-protocol-and-spec.md) | Hợp đồng file lượt giọng + đổi quy tắc thời lượng trong spec | Vuong | pending |
-| [02](phase-02-worker-voice-pass.md) | Worker: lượt giọng, lượt dựng dùng lại WAV, kiểm tra hình–tiếng | Vuong | pending |
+| [01](phase-01-protocol-and-spec.md) | Hợp đồng file lượt giọng + đổi quy tắc thời lượng trong spec | Vuong | code xong; spec/README chờ #153 |
+| [02](phase-02-worker-voice-pass.md) | Worker: lượt giọng, lượt dựng dùng lại WAV, kiểm tra hình–tiếng | Vuong | xong |
 | [03](phase-03-ops-voice-motion-render.md) | Ops: bước dựng chạy giọng → motion (preset dự phòng) → dựng | Vuong | pending |
 | [04](phase-04-server-run.md) | Chạy thật trên server với VieNeu (T028) | Hậu + Vuong | pending |
 
