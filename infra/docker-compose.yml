@@ -103,6 +103,8 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
+      # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
+      APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
       # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.
       TELEGRAM_CHANNEL_CHAT_ID: ${TELEGRAM_CHANNEL_CHAT_ID:-}
       TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-main}
@@ -116,6 +118,19 @@ services:
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
       DISPATCHER_RENDER_TIMEOUT_SECONDS: ${DISPATCHER_RENDER_TIMEOUT_SECONDS:-3600}
       DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
+      # Analyst (báo cáo tuần) và Planner (CLI) đọc cấu hình không bí mật từ env;
+      # để trống dùng mặc định trong code.
+      ANALYST_ENABLED: ${ANALYST_ENABLED:-}
+      ANALYST_DB: ${ANALYST_DB:-}
+      ANALYST_QUEUES: ${ANALYST_QUEUES:-}
+      ANALYST_PROPOSALS_DIR: ${ANALYST_PROPOSALS_DIR:-}
+      ANALYST_MONETARY_REVENUE: ${ANALYST_MONETARY_REVENUE:-}
+      PLANNER_SLOTS: ${PLANNER_SLOTS:-}
+      PLANNER_TIMEZONE: ${PLANNER_TIMEZONE:-}
+      PLANNER_SLOT_BUDGET_USD: ${PLANNER_SLOT_BUDGET_USD:-}
+      PLANNER_REPO: ${PLANNER_REPO:-}
+      PLANNER_RSS_FEEDS: ${PLANNER_RSS_FEEDS:-}
+      PLANNER_ALLOWED_DOMAINS: ${PLANNER_ALLOWED_DOMAINS:-}
     volumes:
       - ops-data:/data
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.

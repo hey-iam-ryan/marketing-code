@@ -10,6 +10,7 @@ MERGE="$ROOT/scripts/merge-env-patch.sh"
 LIST="$ROOT/infra/settings.env.managed"
 EXAMPLE="$ROOT/infra/settings.env.example"
 DEPLOY_YML="$ROOT/.github/workflows/deploy.yml"
+COMPOSE="$ROOT/infra/docker-compose.yml"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0
@@ -128,7 +129,8 @@ if run "$d" "$LIST" APPROVAL_ENABLED=1 && apply "$s/settings.env" "$(patch_of "$
   ok "quyền 600 và không còn file tạm"; else bad "quyền/temp"; fi
 
 # 13. Allowlist thật (infra/settings.env.managed) không chứa bí mật/HERMES_*/SECRETS_MODE,
-#     mọi key có trong settings.env.example và được deploy.yml truyền bằng vars.<KEY>.
+#     mọi key có trong settings.env.example, được deploy.yml truyền bằng vars.<KEY>,
+#     và có mặt trong environment của service ops ở docker-compose.yml.
 badnames="$(grep -Ev '^[[:space:]]*(#|$)' "$LIST" | grep -E '(TOKEN|_KEY|SECRET|PASSWORD|^HERMES_)' || true)"
 missing=""
 while IFS= read -r k; do
@@ -137,9 +139,10 @@ while IFS= read -r k; do
   if ! awk -v key="$k" '$1 == key ":" { if (index($0, "vars." key " ")) found = 1 } END { exit(found ? 0 : 1) }' "$DEPLOY_YML"; then
     missing="$missing $k(deploy.yml)"
   fi
+  grep -q "\${$k:-" "$COMPOSE" || missing="$missing $k(docker-compose.yml)"
 done <"$LIST"
 if [ -z "$badnames" ] && [ -z "$missing" ]; then
-  ok "allowlist thật: $(grep -cE '^[A-Z]' "$LIST") key, khớp example + deploy.yml vars"
+  ok "allowlist thật: $(grep -cE '^[A-Z]' "$LIST") key, khớp example + deploy.yml vars + compose env"
 else bad "allowlist thật (tên xấu: $badnames; thiếu: $missing)"; fi
 
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
