@@ -2911,13 +2911,21 @@ class RenderStepTest(unittest.TestCase):
         with self.assertRaises(StepError):
             self.step.approve_script(CONTENT_ID)
 
-    def test_start_requires_composition(self):
+    def test_start_requires_the_script(self):
+        (self.package / "script.yaml").unlink()
         with self.assertRaises(StepError):
             self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
 
-    def test_start_reuses_a_pending_request_after_a_crash(self):
-        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+    def test_start_writes_a_voice_request_pinned_to_the_digest(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
 
+        payload = json.loads((self.package / "voice.request").read_text(encoding="utf-8"))
+        self.assertEqual(payload["script_hash"], SCRIPT_DIGEST)
+        self.assertEqual(payload["voice"], "vieneu-default")
+        self.assertFalse((self.package / "render.request").exists())
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "pending")
+
+    def test_start_reuses_a_pending_request_after_a_crash(self):
         first = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
         second = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW + 1)
 
@@ -2927,57 +2935,91 @@ class RenderStepTest(unittest.TestCase):
             "pending",
         )
 
-    def test_status_reads_done_and_failed_markers(self):
-        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
-        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
-        request_ns = int(token)
+    def _write_render_request(self, token: str, digest: str = SCRIPT_DIGEST) -> int:
+        request = self.package / "render.request"
+        request.write_text(json.dumps({"version": 1, "script_hash": digest}), encoding="utf-8")
+        request_ns = int(token) + 1_000
+        os.utime(request, ns=(request_ns, request_ns))
+        return request_ns
 
-        done = self.package / "render.done"
-        done.write_text("{}", encoding="utf-8")
-        os.utime(done, ns=(request_ns, request_ns + 1))
+    def _mark(self, name: str, ns: int, payload: dict | None = None) -> None:
+        path = self.package / name
+        path.write_text(json.dumps(payload or {}), encoding="utf-8")
+        os.utime(path, ns=(ns, ns))
+
+    def test_status_reads_done_and_failed_markers_of_the_render(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        request_ns = self._write_render_request(token)
+
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "pending")
+        self._mark("render.done", request_ns + 1)
         self.assertEqual(self.step.status(CONTENT_ID, token).state, "done")
 
-        done.unlink()
-        failed = self.package / "render.failed"
-        failed.write_text(
-            json.dumps({"status": "failed", "reason": "render_error"}),
-            encoding="utf-8",
-        )
-        os.utime(failed, ns=(request_ns, request_ns + 1))
+        (self.package / "render.done").unlink()
+        self._mark("render.failed", request_ns + 1, {"status": "failed", "reason": "render_error"})
         status = self.step.status(CONTENT_ID, token)
         self.assertEqual(status.state, "failed")
         self.assertIn("render_error", status.detail)
 
+    def test_status_reports_a_failed_voice_pass(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        self._mark("voice.failed", int(token) + 1, {"status": "failed", "reason": "too_long"})
+
+        status = self.step.status(CONTENT_ID, token)
+
+        self.assertEqual(status.state, "failed")
+        self.assertIn("giọng", status.detail)
+        self.assertIn("too_long", status.detail)
+
+    def test_render_request_of_another_digest_is_ignored(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        request_ns = self._write_render_request(token, digest="sha256:" + "b" * 64)
+        self._mark("render.done", request_ns + 1)
+
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "pending")
+
     def test_start_writes_a_new_request_when_the_script_digest_changes(self):
-        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
         first_digest = "sha256:" + "a" * 64
         second_digest = "sha256:" + "b" * 64
         first = self.step.start(CONTENT_ID, first_digest, NOW)
-        request_ns = int(first)
-        done = self.package / "render.done"
-        done.write_text("{}", encoding="utf-8")
-        os.utime(done, ns=(request_ns, request_ns + 1))
+        self._mark("voice.done", int(first) + 1)
+        request_ns = self._write_render_request(first, digest=first_digest)
+        self._mark("render.done", request_ns + 1)
         self.assertEqual(self.step.status(CONTENT_ID, first).state, "done")
 
         second = self.step.start(CONTENT_ID, second_digest, NOW + 2)
 
-        self.assertNotEqual(first, second)
-        payload = json.loads(
-            (self.package / "render.request").read_text(encoding="utf-8")
-        )
+        payload = json.loads((self.package / "voice.request").read_text(encoding="utf-8"))
         self.assertEqual(payload["script_hash"], second_digest)
+        for name in ("voice.done", "render.request", "render.done"):
+            self.assertFalse((self.package / name).exists(), name)
         self.assertEqual(self.step.status(CONTENT_ID, second).state, "pending")
 
-    def test_reset_discards_the_request_and_old_result(self):
-        (self.package / "composition.html").write_text("<html></html>", encoding="utf-8")
+    def test_retry_after_a_failed_render_keeps_the_voice_and_drops_the_render(self):
         token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
-        done = self.package / "render.done"
-        done.write_text("{}", encoding="utf-8")
+        self._mark("voice.done", int(token) + 1)
+        request_ns = self._write_render_request(token)
+        self._mark("render.failed", request_ns + 1, {"status": "failed", "reason": "render_error"})
+        self.assertEqual(self.step.status(CONTENT_ID, token).state, "failed")
+
+        again = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW + 3)
+
+        self.assertEqual(again, token)
+        self.assertTrue((self.package / "voice.done").exists())
+        self.assertFalse((self.package / "render.request").exists())
+        self.assertFalse((self.package / "render.failed").exists())
+
+    def test_reset_discards_voice_and_render_files(self):
+        token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        for name in ("voice.done", "voice.json", "render.request", "render.done"):
+            (self.package / name).write_text("{}", encoding="utf-8")
+        (self.package / "voice").mkdir()
+        (self.package / "voice" / "sentence-01.wav").write_bytes(b"RIFF")
 
         self.step.reset(CONTENT_ID)
 
-        self.assertFalse((self.package / "render.request").exists())
-        self.assertFalse(done.exists())
+        for name in ("voice.request", "voice.done", "voice.json", "voice", "render.request", "render.done"):
+            self.assertFalse((self.package / name).exists(), name)
         self.assertEqual(self.step.status(CONTENT_ID, token).state, "failed")
 
 

@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Ops: bước dựng chạy giọng → motion → dựng"
-status: pending
+status: done
 owner: vuongnguyen-se
 ---
 

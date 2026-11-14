@@ -619,8 +619,13 @@ def build_dispatcher(
                 environ=env,
                 transport=http_transport,
             ),
+            # Bước dựng tự dựng client vai trò motion (MODEL_MOTION) cho mỗi video;
+            # thiếu key/model thì dùng preset (D4).
             render=VideoFactoryRenderStep(
-                root, video_factory_dir=video_factory_dir
+                root,
+                video_factory_dir=video_factory_dir,
+                environ=env,
+                transport=http_transport,
             ),
             package_step=PackagePipelineStep(
                 out_root=root or '/packages',

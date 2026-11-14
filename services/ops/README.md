@@ -908,7 +908,8 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
-| `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`; compose mount chỉ đọc |
+| `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
+| `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Thời gian tối đa chờ một video dựng xong; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
@@ -934,7 +935,8 @@ Các tệp repo nằm ngoài build context được compose mount **chỉ đọc
 | `scripts/scene_script.py` | `/app/scripts/scene_script.py` | kiểm/parse kịch bản cảnh |
 | `scripts/brand_guard.py` | `/app/scripts/brand_guard.py` | Brand Guard ở bước chữ |
 | `templates/channel-bible.vn.md` | `/app/templates/channel-bible.vn.md` | Channel Bible ở bước chữ |
-| `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `render.request`, đọc kết quả dựng |
+| `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `voice.request`/`render.request`, đọc kết quả giọng và dựng |
+| `services/video-factory/presets.py`, `static_check.py`, `kit/` | `/app/video-factory/...` | vai trò `motion` viết và kiểm composition, preset dự phòng |
 
 `DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
 trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
@@ -966,11 +968,19 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   `pending` và ghim đúng hash/digest hiện tại, ngược lại gửi yêu cầu mới. Kịch bản đổi sau
   ✅ → job về `text_done` với digest mới, bình luận lên thẻ và gửi yêu cầu duyệt mới; chưa
   có ✅ trên digest mới thì không dựng.
-- **Yêu cầu dựng ghim digest**: `render.request` chứa `script_hash` của bản đã duyệt;
-  chỉ yêu cầu đang có **cùng digest** mới được tái dùng sau khi chết giữa chừng. Khi
-  digest đổi, Dispatcher bỏ `render.request`/`render.done`/`render.failed` cũ trước khi
-  ghi yêu cầu mới, nên video của bản v1 không thể được nhận cho bản v2. Các đường reset
-  kịch bản cũng gọi `RenderStep.reset` để dọn yêu cầu/kết quả cũ.
+- **Dựng ba lượt, giọng trước** (plan `261114-1022-voice-first-render-flow`): bước dựng ghi
+  `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
+  Khi có `voice.done`, Ops gọi vai trò `motion` viết `composition.html` theo đúng thời lượng
+  đó rồi ghi `render.request`; model lỗi, hết hạn mức hoặc thiếu key/model thì dùng preset
+  cho mọi cảnh (D4, 0 USD) và ghi lý do trong `render.request.motion.reason`. Worker dựng
+  bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; thử lại giữ giọng đã xong
+  và viết lại composition.
+- **Yêu cầu giọng và dựng ghim digest**: `voice.request` và `render.request` chứa
+  `script_hash` của bản đã duyệt; chỉ yêu cầu **cùng digest** mới được tái dùng sau khi
+  chết giữa chừng, và kết quả dựng chỉ được nhận khi `render.request` ghim đúng digest
+  đó. Khi digest đổi, Dispatcher bỏ yêu cầu/kết quả giọng và dựng cũ trước khi ghi yêu
+  cầu mới, nên video của bản v1 không thể được nhận cho bản v2. Các đường reset kịch bản
+  gọi `RenderStep.reset` để dọn cả `voice/`, `voice.json` và yêu cầu/kết quả cũ.
 - **Yêu cầu duyệt kịch bản mất/hết hiệu lực**: nếu mã ngắn đã lưu không còn trong DB
   duyệt (DB bị tạo lại), yêu cầu đã `expired`, hoặc không có quyết định khớp digest của
   job, Dispatcher `expire` yêu cầu cũ (no-op nếu đã có quyết định), đưa job về `text_done`
@@ -1119,8 +1129,8 @@ Vòng render/kịch bản sau dựng:
 
 - Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình** Ops; thiếu
   key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
-- Bước dựng chỉ ghi `render.request`; `composition.html` do vai trò `motion` (T010) tạo
-  trước. Thiếu composition là lỗi bước, không tự dựng.
+- Vai trò `motion` gọi model **trong lượt kiểm tra trạng thái** của Dispatcher (tối đa 3
+  request/video): trong lúc đó vòng lặp chờ, giống bước chữ.
 - Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu `message_id`,
   lần chạy sau có thể gửi thêm một tin duyệt; bản ghi mồ côi được xóa sau 5 phút nên nút
   trên tin cũ trả lời "không còn hiệu lực". Đây là cửa sổ gửi trùng duy nhất còn lại.
@@ -1135,8 +1145,7 @@ Vòng render/kịch bản sau dựng:
 - Gói đổi khi đang chờ duyệt: Dispatcher hủy yêu cầu cũ, ghi hash mới và gửi yêu cầu
   duyệt mới trong nhịp kế tiếp; nút cũ trả lời "hết hiệu lực" và không tạo job đăng.
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
-- Chưa nối `content.motion`, chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ
-  tóm tắt manifest như T021).
+- Chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ tóm tắt manifest như T021).
 
 ## Analyst và vòng tự học (`analyst/`)
 

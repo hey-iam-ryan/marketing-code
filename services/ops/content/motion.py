@@ -12,9 +12,9 @@ prompt (chống prompt injection từ lời kể lấy trên Internet). Hết h�
 
 Luồng dữ liệu thời lượng (quan trọng): Ops phải truyền ``scene_durations`` đo từ
 **WAV thật** của đúng engine TTS mà worker sẽ dùng. ``run_motion`` không fallback về
-``duration_s`` trong kịch bản. Worker đo lại WAV, dựng timeline và dừng với
-``timing_drift`` nếu lệch quá 0,2 giây; vì vậy composition và bước kiểm tra dùng cùng
-một nguồn số.
+``duration_s`` trong kịch bản. Thời lượng này lấy từ ``voice.json`` do lượt giọng của
+worker ghi; lượt dựng dùng lại đúng các WAV đó và dừng ở kiểm tra tĩnh nếu composition
+lệch giọng quá 0,2 giây, nên composition và bước kiểm tra dùng cùng một nguồn số.
 
 Chỉ dùng thư viện chuẩn + PyYAML (do scene_script) và code kit của Video Factory.
 """
@@ -484,13 +484,15 @@ def run_motion(
     kit: Mapping[str, str] | None = None,
     max_repairs: int = MAX_REPAIRS,
     voice: str = DEFAULT_VOICE,
+    script_hash: str | None = None,
     now: str | None = None,
 ) -> MotionResult:
     """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì.
 
     ``scene_durations`` là thời lượng đo từ WAV thật (cùng engine worker dùng), không
     phải ``duration_s`` trong kịch bản; thiếu một cảnh là lỗi để tránh composition
-    lệch thời lượng rồi bị worker từ chối.
+    lệch thời lượng rồi bị worker từ chối. ``script_hash`` ghim bản kịch bản đã duyệt
+    vào ``render.request`` (Dispatcher chỉ nhận kết quả dựng của đúng bản đó).
     """
     package = _checked_package(package_dir)
     durations = _durations(script, scene_durations)
@@ -499,7 +501,64 @@ def run_motion(
     html, repairs, preset_scenes, requests_used, tokens = compose_with_repairs(
         client, script, durations, asset_list, kit_files, max_repairs=max_repairs
     )
+    motion = {
+        "role": ROLE,
+        "model": str(getattr(client, "model", "") or ""),
+        "requests": requests_used,
+        "tokens": tokens,
+        "tokens_estimated": True,
+    }
+    return _write_render_request(
+        package, html, durations, asset_list,
+        voice=voice, motion=motion, repairs=repairs, preset_scenes=preset_scenes,
+        script_hash=script_hash, now=now,
+    )
 
+
+def run_preset(
+    *,
+    package_dir: str | Path,
+    script: Mapping[str, Any],
+    scene_durations: Mapping[str, float] | None,
+    reason: str,
+    assets: Sequence[str] | None = None,
+    voice: str = DEFAULT_VOICE,
+    script_hash: str | None = None,
+    now: str | None = None,
+) -> MotionResult:
+    """Composition toàn preset khớp thời lượng giọng, không gọi model (D4: 0 USD).
+
+    Dùng khi không có client ``motion`` (thiếu key/model), hết hạn mức hoặc model lỗi;
+    ``reason`` được ghi vào ``render.request`` để report và người duyệt thấy vì sao.
+    """
+    package = _checked_package(package_dir)
+    durations = _durations(script, scene_durations)
+    asset_list = list(assets) if assets is not None else list_package_assets(package)
+    presets_module = _load_tool("presets")
+    html = presets_module.build_preset_composition(script, durations, asset_list, kit_dir=kit_dir())
+    timeline = scene_timeline(script, durations)
+    motion = {"role": "preset", "model": "", "requests": 0, "tokens": 0, "tokens_estimated": False, "reason": reason}
+    return _write_render_request(
+        package, html, durations, asset_list,
+        voice=voice, motion=motion, repairs=0,
+        preset_scenes=tuple(str(item["id"]) for item in timeline),
+        script_hash=script_hash, now=now,
+    )
+
+
+def _write_render_request(
+    package: Path,
+    html: str,
+    durations: Mapping[str, float],
+    asset_list: Sequence[str],
+    *,
+    voice: str,
+    motion: Mapping[str, Any],
+    repairs: int,
+    preset_scenes: Sequence[str],
+    script_hash: str | None,
+    now: str | None,
+) -> MotionResult:
     protocol = _load_tool("protocol")
     created_at = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
     request = {
@@ -508,19 +567,15 @@ def run_motion(
         "composition": protocol.COMPOSITION_NAME,
         "script": protocol.SCRIPT_NAME,
         "voice": voice,
-        "assets": asset_list,
+        "assets": list(asset_list),
         "scene_durations": {key: round(value, 3) for key, value in durations.items()},
-        "motion": {
-            "role": ROLE,
-            "model": str(getattr(client, "model", "") or ""),
-            "requests": requests_used,
-            "tokens": tokens,
-            "tokens_estimated": True,
-        },
+        "motion": dict(motion),
         "repairs": repairs,
         "preset_scenes": list(preset_scenes),
         "created_at": created_at,
     }
+    if script_hash:
+        request["script_hash"] = script_hash
 
     # Chỉ chạm đĩa sau khi mọi lời gọi model xong (QuotaExhausted không để file dở).
     _remove_marker(package, protocol.DONE_NAME)
@@ -536,9 +591,9 @@ def run_motion(
         composition_path=composition_path,
         request_path=request_path,
         repairs=repairs,
-        preset_scenes=preset_scenes,
-        requests=requests_used,
-        tokens=tokens,
+        preset_scenes=tuple(preset_scenes),
+        requests=int(motion.get("requests") or 0),
+        tokens=int(motion.get("tokens") or 0),
         html=html,
     )
 
@@ -557,5 +612,6 @@ __all__ = [
     "parse_composition",
     "parse_scene_replacement",
     "run_motion",
+    "run_preset",
     "scene_timeline",
 ]

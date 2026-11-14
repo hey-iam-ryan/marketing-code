@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Hợp đồng file lượt giọng và quy tắc thời lượng"
-status: pending
+status: in-progress
 owner: vuongnguyen-se
 ---
 
