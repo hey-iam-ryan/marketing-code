@@ -27,6 +27,10 @@ Cả 3 chỉ có cảnh báo `BG-HISTORY` vì chưa truyền `--history`; không
 
 ## Lệnh chấm Brand Guard thật trên server
 
+Không cần SSH: chạy workflow **Server check** (tab Actions) với `check` = `brand-guard` và
+`issue` = `82`. Workflow chạy 3 brief dưới đây trong container `ops` (gói ghi vào thư mục tạm, không
+vào kho gói) và comment bảng điểm lên Issue #82. Chạy tay trên server thì dùng lệnh sau.
+
 Chạy từng brief, thay `<n>` bằng 1, 2, 3 và `<thư mục gói ngoài repo>` bằng kho gói trên server:
 
 ```sh
