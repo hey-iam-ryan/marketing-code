@@ -494,6 +494,7 @@ class PassiveSafetyTest(unittest.TestCase):
         self.assertTrue(foreign.is_file())
         self.assertFalse(own.exists())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_cleanup_keeps_temporary_files_not_owned_by_worker(self):
         directory = support.make_package(self.root)
         foreign = directory / ".report.json.abc.tmp"
@@ -615,6 +616,7 @@ class MainTest(unittest.TestCase):
         umask.assert_called_once_with(0o002)
         ensure.assert_called_once_with(pathlib.Path(root).resolve())
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_shared_store_repair_sets_group_rwx_and_setgid(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "packages"
@@ -631,6 +633,7 @@ class MainTest(unittest.TestCase):
                     stat.S_IMODE(os.lstat(path).st_mode), 0o2770
                 )
 
+    @unittest.skipUnless(os.name == "posix", "chỉ chạy trên POSIX (uid/gid, quyền nhóm, tín hiệu); CI Linux vẫn chạy")
     def test_shared_store_warns_when_root_not_writable(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "packages"
