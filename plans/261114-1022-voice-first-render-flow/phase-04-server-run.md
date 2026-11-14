@@ -7,7 +7,7 @@ owner: tranhau2005, vuongnguyen-se
 
 # Phase 04 — Chạy thật
 
-Điều kiện: phase 01–03 merge và deploy; PR #144 + T037 xong (SDK + model VieNeu trong container); Giám đốc đã chọn
+Điều kiện: phase 01–03 merge và deploy; SDK VieNeu trong image (PR #153) và model VieNeu v3 Turbo tải vào volume trên server, mount vào video-factory (T037); Giám đốc đã chọn
 giọng (T008).
 
 ## Việc

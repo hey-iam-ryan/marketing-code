@@ -6,7 +6,7 @@ priority: P1
 effort: "~3 ngày code + 1 lần chạy server"
 branch: feat/voice-first-render
 tags: [video-factory, ops, t010, t028]
-blockedBy: ["PR #144 (adapter VieNeu)"]
+blockedBy: ["PR #131 (worker import trên Windows)", "PR #153 (SDK VieNeu trong image)"]
 blocks: [T010, T028]
 created: 2026-11-14
 ---
@@ -61,7 +61,9 @@ Kịch bản đã duyệt
 | [03](phase-03-ops-voice-motion-render.md) | Ops: bước dựng chạy giọng → motion (preset dự phòng) → dựng | Vuong | pending |
 | [04](phase-04-server-run.md) | Chạy thật trên server với VieNeu (T028) | Hậu + Vuong | pending |
 
-Thứ tự: chờ PR #144 merge (cùng sửa `worker.py`, `tts.py`). 01 + 02 một PR; 03 PR riêng; 04 sau khi T037 xong.
+Thứ tự: PR #144 (adapter VieNeu) đã merge 14/11. Phase 01 sửa `docs/video-factory-spec.md` và README Video Factory,
+trùng file với PR #153 (SDK trong image), nên bắt đầu phần code phase 01 trước và sửa spec/README sau khi #153
+merge; phase 02 sửa `worker.py`, chờ PR #131 merge. 01 + 02 một PR; 03 PR riêng; 04 sau khi T037 xong.
 Toàn bộ phase 01–03 test được bằng TTS giả và LLM giả, không cần server.
 
 ## Done means
@@ -77,7 +79,7 @@ Toàn bộ phase 01–03 test được bằng TTS giả và LLM giả, không c�
 
 ## Ngoài phạm vi
 
-Cài SDK/model VieNeu vào image (T037); chọn giọng (T008); đổi state machine của Dispatcher; đăng video.
+SDK VieNeu trong image (PR #153); tải model vào volume trên server và mount vào video-factory (T037); chọn giọng (T008); đổi state machine của Dispatcher; đăng video.
 
 ## Rủi ro
 
