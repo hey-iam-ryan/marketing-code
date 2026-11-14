@@ -170,6 +170,11 @@ def build_shell(sections: str, total_s: float) -> str:
 
     ``data-duration`` trên ``<main>`` là tổng độ dài video; ``data-total-duration``
     được giữ lại để composition/kit cũ vẫn đọc được.
+
+    ``data-start="0"`` và ``data-no-timeline`` (thuộc tính boolean, không có giá trị)
+    khai báo composition không có timeline GSAP. Thiếu chúng, lint của HyperFrames
+    0.9.26 báo lỗi và bước dựng chờ ``window.__timelines`` tới 45 giây trước khi tiếp
+    tục, nên preset phải mang đủ hai thuộc tính này.
     """
     return (
         "<!DOCTYPE html>\n"
@@ -181,6 +186,7 @@ def build_shell(sections: str, total_s: float) -> str:
         "</head>\n"
         "<body>\n"
         f'  <main id="composition" data-composition-id="{COMPOSITION_ID}"'
+        ' data-start="0" data-no-timeline'
         f' data-width="{STAGE_WIDTH}" data-height="{STAGE_HEIGHT}"'
         f' data-duration="{total_s:.3f}" data-total-duration="{total_s:.3f}">\n'
         f"{sections}\n"

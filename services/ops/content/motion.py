@@ -219,9 +219,13 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - Không thêm script, không gọi mạng, không tải font/thư viện ngoài.
 
 QUY TẮC KỸ THUẬT:
-- Khung gốc bắt buộc: <main id="composition" data-composition-id="main"
-  data-width="1080" data-height="1920" data-duration="<tổng>" data-total-duration="<tổng>">.
+- Khung gốc bắt buộc: <main id="composition" data-composition-id="main" data-start="0"
+  data-no-timeline data-width="1080" data-height="1920" data-duration="<tổng>"
+  data-total-duration="<tổng>">.
   data-duration của <main> là độ dài video; thiếu hoặc sai thì renderer không dựng được.
+  data-start="0" và data-no-timeline (thuộc tính boolean, viết trống giá trị) khai báo
+  video không có timeline GSAP; thiếu chúng, lint báo lỗi và bước dựng chờ timeline
+  45 giây trước khi tiếp tục.
 - Mỗi cảnh là một <section class="scene clip" data-scene-id="<id>"
   data-start="<bắt đầu>" data-duration="<giây>"
   style="--start: <bắt đầu>s; --d: <giây>s;">...</section>.
@@ -282,7 +286,8 @@ def build_repair_messages(
     user = "\n".join(
         [
             f"Chỉ sửa cảnh '{scene_id}'. Trả về đúng một thẻ <section> thay thế, "
-            "giữ nguyên data-scene-id và data-duration, không trả cả tài liệu.",
+            'giữ nguyên class="scene clip", data-scene-id, data-start, data-duration '
+            "và style --start/--d đúng như trong <thoi-luong>, không trả cả tài liệu.",
             f"<canh-loi>\n{json_data_text(scene_html)}\n</canh-loi>",
             f"<loi-kiem-tra>\n{json_data_text(list(findings))}\n</loi-kiem-tra>",
             f"<thoi-luong>\n{json_data_text(expected)}\n</thoi-luong>",

@@ -29,6 +29,10 @@ Quy ước composition (HyperFrames 0.9.26):
 - ``<main>`` gốc có ``data-composition-id``, ``data-width``/``data-height`` và
   ``data-duration`` bằng tổng độ dài video; thiếu ``data-duration`` thì HyperFrames coi
   composition không có thời lượng và không dựng được.
+- ``<main>`` gốc mang ``data-start="0"`` và ``data-no-timeline`` (thuộc tính boolean,
+  không có giá trị) để khai báo composition không có timeline GSAP. Thiếu chúng, lint
+  của HyperFrames 0.9.26 báo lỗi rồi bước dựng chờ ``window.__timelines`` tới 45 giây;
+  nếu có, ``data-start`` bắt buộc bằng 0 và ``data-no-timeline`` không được mang giá trị.
 - Mỗi cảnh là ``<section class="scene clip" data-scene-id="<id>" data-start="<giây>"
   data-duration="<giây>">``; ``clip`` là thứ HyperFrames dùng để đặt cảnh vào timeline.
 - Tổng ``data-duration`` của các cảnh phải khớp ``data-duration`` của ``<main>`` và tổng
@@ -71,7 +75,11 @@ URL_ATTRS = frozenset(
     {"src", "href", "srcset", "imagesrcset", "poster", "background", "action", "data"}
 )
 GLOBAL_ATTRS = frozenset({"class", "id", "style"})
-BOOLEAN_ATTRS = frozenset({"muted", "loop", "playsinline", "autoplay", "default"})
+# Thuộc tính boolean của HTML: chỉ được để trống hoặc mang đúng tên thuộc tính.
+# HyperFrames đọc ``data-no-timeline`` theo sự có mặt của thuộc tính.
+BOOLEAN_ATTRS = frozenset(
+    {"muted", "loop", "playsinline", "autoplay", "default", "data-no-timeline"}
+)
 
 # Thẻ được phép trong composition. Chỉ những gì kit mẫu/preset dùng; thêm thẻ phải
 # sửa cả danh sách này, kit và test.
@@ -84,6 +92,8 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
         {
             "data-total-duration",
             "data-composition-id",
+            "data-start",
+            "data-no-timeline",
             "data-width",
             "data-height",
             "data-duration",
@@ -662,6 +672,17 @@ def _check_tags(
                     ),
                 )
             seen_attrs.add(name)
+            if name in BOOLEAN_ATTRS and value.strip() and value.strip().casefold() != name:
+                _add(
+                    findings,
+                    seen,
+                    Finding(
+                        "BOOLEAN_ATTR",
+                        scene_id,
+                        f"thuộc tính boolean {name!r} chỉ được để trống giá trị",
+                        tag.start,
+                    ),
+                )
             if name.startswith("on"):
                 _add(
                     findings,
@@ -965,7 +986,9 @@ def _check_composition_root(
 
     HyperFrames lấy độ dài video từ ``data-duration`` của phần tử gốc mang
     ``data-composition-id``; thiếu hoặc lệch tổng cảnh thì video bị cắt, trôi hoặc
-    báo "zero duration" thay vì dựng đúng.
+    báo "zero duration" thay vì dựng đúng. ``data-start`` trên gốc (nếu có) khai báo
+    timeline bắt đầu từ 0; ``data-no-timeline`` là thuộc tính boolean báo composition
+    không có timeline GSAP nên renderer không phải chờ.
     """
     root = next((tag for tag in parser.tags if tag.name == "main"), None)
     if root is None:
@@ -986,6 +1009,25 @@ def _check_composition_root(
                 root.start,
             ),
         )
+
+    raw_start = root.attrs.get(START_ATTR)
+    if raw_start is not None:
+        try:
+            root_start: float | None = float(raw_start.strip())
+        except ValueError:
+            root_start = None
+        if root_start is None or not math.isfinite(root_start) or root_start != 0.0:
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "COMPOSITION_START",
+                    "",
+                    f"{START_ATTR}={raw_start!r} trên <main> gốc phải bằng 0; cả video "
+                    "dựng trên timeline bắt đầu từ 0",
+                    root.start,
+                ),
+            )
     for attr in (WIDTH_ATTR, HEIGHT_ATTR):
         raw_size = root.attrs.get(attr, "").strip()
         if not raw_size:

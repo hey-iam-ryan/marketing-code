@@ -5,7 +5,7 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 
 | File | Dùng để |
 |---|---|
-| `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
+| `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
 | `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker |
 | `animations.css` | Helper animation thuần CSS keyframes (`anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`...) |
 | `scenes/*.html` | 6 mẫu cảnh đầy đủ: ảnh tin tức zoom + chữ bay, clip trong khung, bản đồ, timeline, sticker, chuyển cảnh |
@@ -13,10 +13,15 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 
 ## Quy ước composition
 
-- Khung gốc: `<main id="composition" data-composition-id="main" data-width="1080"
-  data-height="1920" data-duration="<tổng>" data-total-duration="<tổng>">`.
+- Khung gốc: `<main id="composition" data-composition-id="main" data-start="0"
+  data-no-timeline data-width="1080" data-height="1920" data-duration="<tổng>"
+  data-total-duration="<tổng>">`.
   `data-duration` trên `<main>` là độ dài video mà HyperFrames dựng; thiếu nó video
   bị coi là 0 giây. `data-total-duration` là bản sao tương thích cho kit cũ.
+  `data-start="0"` và `data-no-timeline` (thuộc tính boolean, viết trống giá trị) khai
+  báo composition **không có timeline GSAP**: thiếu chúng, lint của HyperFrames 0.9.26
+  báo lỗi và bước dựng chờ `window.__timelines` tới 45 giây trước khi tiếp tục (video
+  11,5 giây đã mất 66 giây để dựng trên server).
 - Mỗi cảnh: `<section class="scene clip" data-scene-id="s1" data-start="0"
   data-duration="4.0" style="--start: 0s; --d: 4.0s;">`. `clip` là class HyperFrames
   dùng để đặt cảnh vào timeline; `data-start` là mốc bắt đầu cộng dồn, `data-duration`

@@ -136,8 +136,9 @@ fallback về `duration_s`), rồi worker đo lại WAV và kiểm tra cùng ng�
    2 lần; sau đó preset (kể cả id cảnh lạ do LLM gõ nhầm: rebuild preset toàn bộ).
 4. **Giọng đọc (⑤):** `tts` từng câu, lưu WAV tạm; worker đo `wav_duration` (không tin số engine tự
    báo) và từ chối `nan`/`inf`/`<= 0`.
-5. **Dựng (⑥–⑦):** worker gọi HyperFrames (`hyperframes render -c composition.html -o video.mp4`) trong
-   container `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
+5. **Dựng (⑥–⑦):** worker gọi HyperFrames (`hyperframes render <thư mục dựng> -o video.mp4`, thư mục
+   dựng chứa `index.html`, `HYPERFRAMES_RENDER_LOCK=off`, `TMPDIR` trên volume gói) trong container
+   `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
 6. **Phụ đề (⑧):** sinh `captions.srt` mức câu từ narration + thời lượng TTS; không nhận dạng giọng nói.
 7. **Báo cáo:** ghi `report.json` rồi `render.done`. Mỗi lần một video; TTS và dựng tuần tự, có timeout
    và `mem_limit` **[TL `design:371`, `design:557`]**.

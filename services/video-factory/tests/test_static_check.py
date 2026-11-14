@@ -348,6 +348,36 @@ class CompositionShellTest(unittest.TestCase):
         self.assertIn('data-duration="4.000"', html)
         self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
 
+    def test_root_start_and_no_timeline_are_allowed(self):
+        html = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        self.assertIn('data-start="0" data-no-timeline', html)
+        self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
+
+    def test_root_data_start_must_be_zero(self):
+        shell = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        for value in ("1.5", "-1", "abc", "nan"):
+            with self.subTest(value=value):
+                html = shell.replace(
+                    'data-start="0" data-no-timeline',
+                    f'data-start="{value}" data-no-timeline',
+                )
+                findings = static_check.check_html(html, [("s1", 4)])
+                self.assertIn("COMPOSITION_START", codes(findings))
+                # Lỗi toàn composition: Ops dựng lại toàn bộ bằng preset.
+                self.assertEqual(static_check.failing_scene_ids(findings), [])
+
+    def test_root_data_no_timeline_must_be_boolean(self):
+        shell = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        html = shell.replace("data-no-timeline", 'data-no-timeline="true"')
+        findings = static_check.check_html(html, [("s1", 4)])
+        self.assertIn("BOOLEAN_ATTR", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), [])
+
+    def test_root_data_no_timeline_with_its_own_name_is_accepted(self):
+        shell = presets.build_shell(support.scene_section("s1", 4, 0), 4)
+        html = shell.replace("data-no-timeline", 'data-no-timeline="data-no-timeline"')
+        self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
+
     def test_missing_root_data_duration_is_reported(self):
         html = presets.build_shell(support.scene_section("s1", 4, 0), 4).replace(
             ' data-duration="4.000"', ""
