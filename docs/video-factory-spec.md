@@ -2,7 +2,8 @@
 
 Tài liệu cho T009 (Issue #17), cập nhật theo quyết định 2026-11-10 (T010, Issue #18): **dựng trên
 server**, **HyperFrames thay Remotion**, **LLM vai trò `motion` thiết kế hiệu ứng mỗi video**.
-Đầu vào là kịch bản theo schema T011/T029 (`docs/scene-script.md`).
+Đầu vào là kịch bản theo schema T011/T029 (`docs/scene-script.md`). Cập nhật 2026-11-14: **giọng trước**,
+ba lượt giọng → motion → dựng (plan `plans/261114-1022-voice-first-render-flow/`), đã chạy thật ở T028.
 
 Quy ước: **[TL]** là yêu cầu có trong `docs/design-phong-marketing-ai.md` (v0.9, số dòng tại thời điểm
 viết), **[ĐX]** là đề xuất của spec này, người duyệt có thể đổi.
@@ -38,9 +39,14 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 /packages/<content_id>/
   script.yaml        # kịch bản đã duyệt
   assets/            # ảnh/clip có giấy phép, tên do bước tài nguyên đặt
-  composition.html   # Ops ghi: LLM motion viết, 1080x1920
-  render.request     # Ops ghi: yêu cầu dựng (version 1)
-  timing.json        # worker ghi: start/end từng cảnh/câu + drift
+  voice.request      # Ops ghi: yêu cầu lượt giọng, ghim digest kịch bản (version 1)
+  voice/             # worker ghi: sentence-NN.wav, một file mỗi câu
+  voice.json         # worker ghi: digest kịch bản, giọng, thời lượng thật từng câu/cảnh
+  voice.done         # worker ghi CUỐI CÙNG của lượt giọng
+  voice.failed       # worker ghi khi lượt giọng lỗi: reason, errors
+  composition.html   # Ops ghi: LLM motion viết theo voice.json (hoặc preset), 1080x1920
+  render.request     # Ops ghi: yêu cầu dựng (version 1), ghim cùng digest
+  timing.json        # worker ghi: start/end từng cảnh/câu, lệch so với kế hoạch
   video.mp4          # worker ghi
   captions.srt       # worker ghi: phụ đề mức câu
   report.json        # worker ghi: số đo, giấy phép, sửa/preset, motion request/token
@@ -51,20 +57,47 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 
 ### 3.1 Giao thức Ops ↔ Video Factory
 
-- Ops ghi nguyên tử `composition.html` rồi `render.request`; mỗi request là một video.
-- Worker lấy **một** request mỗi lần, chạy TTS theo câu, đo **độ dài WAV thật**, tính timeline, kiểm tra
-  drift > 0,2 giây (dừng với `timing_drift`), kiểm tra tĩnh **trên bản copy** rồi mới gọi renderer từ bản
-  copy trong thư mục dựng riêng (chống TOCTOU khi Ops ghi đè file giữa lúc kiểm tra và dựng).
+Một video đi qua **ba lượt** trên cùng thư mục gói. Bước dựng của Dispatcher
+(`VideoFactoryRenderStep` trong `services/ops/dispatcher.py`) điều phối; state machine của Dispatcher
+không đổi.
+
+1. **Lượt giọng (worker):** Ops ghi `voice.request` ghim `script_hash` (`sha256:` của `script.yaml`).
+   Worker chạy cổng kịch bản, TTS từng câu, đo **độ dài WAV thật**, lưu `voice/sentence-NN.wav` +
+   `voice.json`, rồi ghi `voice.done` (hoặc `voice.failed`). Worker xử lý yêu cầu giọng trước yêu cầu dựng.
+2. **Lượt motion (Ops, có mạng):** khi có `voice.done`, Ops kiểm tra `voice.json` khớp digest, gọi vai trò
+   LLM `motion` với thời lượng thật trong `voice.json`, rồi ghi `composition.html` và `render.request`
+   ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
+   `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest kịch bản + digest `voice.json` → **preset cho mọi
+   cảnh** (D4, 0 USD), lý do ghi ở `render.request.motion.reason`.
+3. **Lượt dựng (worker):** dùng lại giọng đã lưu nếu `voice.json` khớp digest `script.yaml` và giọng được
+   yêu cầu; không khớp hoặc thiếu WAV → `voice_stale`, không bao giờ ghép composition với giọng khác. Gói
+   không có lượt giọng (gói thử làm tay) thì TTS ngay trong lượt dựng. Worker kiểm tra tĩnh **trên bản
+   copy** (gồm hình–tiếng lệch ≤ 0,2 giây) rồi mới gọi renderer từ bản copy trong thư mục dựng riêng
+   (chống TOCTOU khi Ops ghi đè file giữa lúc kiểm tra và dựng).
+
 - Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
   `render.done`. File dở dang không bao giờ được tính là xong.
-- Lỗi: `render.failed` gồm `reason` (`script_gate`, `static_check`, `timing_drift`, `tts_unavailable`,
-  `render_error`, `bad_request`...), `failing_scenes` và `errors`. Ops gửi LLM sửa **chỉ cảnh lỗi**, tối đa 2 lần; vẫn
-  lỗi thì cảnh đó dùng preset và request mới được ghi.
+- Lỗi: `voice.failed`/`render.failed` gồm `reason` (`script_gate`, `bad_script`, `too_long`,
+  `tts_unavailable`, `static_check`, `voice_stale`, `render_error`, `bad_request`, `worker_error`...),
+  `failing_scenes` và `errors`. Trong lượt motion, Ops gửi LLM sửa **chỉ cảnh lỗi** của kiểm tra tĩnh, tối
+  đa 2 lần; vẫn lỗi thì cảnh đó dùng preset.
+- Thử lại sau lỗi: lỗi **lúc dựng** (renderer, timeout, hết bộ nhớ) giữ `composition.html` +
+  `render.request`, lần sau chỉ dựng lại. Lỗi composition/kịch bản (`static_check`, `bad_script`) bỏ
+  composition và viết lại theo giọng đã lưu; `voice_stale` bỏ cả giọng và làm lại lượt giọng. Digest kịch
+  bản mới bỏ mọi file giọng/dựng cũ.
 - Container bị tắt giữa chừng để lại marker `.render.inprogress` (marker **không** bị xóa khi interrupt);
   lần chạy sau phát hiện, dọn tệp tạm `.tmp`/`.render-video-*`/`.render-work-*` còn sót và **dựng lại**
   yêu cầu, không dùng file dở. `render.done` cũ không che `render.request` mới hơn (so mtime).
 - Mọi đường dẫn phải nằm trong gói; symlink bị từ chối. Hết hạn mức LLM (`QuotaExhausted`) thì Ops dừng
   trước khi ghi `composition.html`/`render.request`, nên không có file dở.
+
+`voice.request` version 1 (chỉ `version` là bắt buộc; `script` mặc định `script.yaml`, `voice` mặc định
+`vieneu-default`):
+
+```json
+{"version": 1, "content_id": "vn-0001", "script": "script.yaml",
+ "voice": "vieneu-default", "script_hash": "sha256:<hex>"}
+```
 
 `render.request` version 1:
 
@@ -74,6 +107,7 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
   "content_id": "vn-0001",
   "composition": "composition.html",
   "script": "script.yaml",
+  "script_hash": "sha256:<hex>",
   "voice": "vieneu-default",
   "assets": ["assets/s2-news.jpg"],
   "scene_durations": {"s1": 4.0},
@@ -116,32 +150,36 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
 | `screen_capture` | Preset/asset tĩnh; chưa có quay màn hình Playwright ở v1 | **[ĐX]** |
 | `ai_image`, `ai_video` | Chưa dựng ở T010; nếu dùng phải `synthetic_images: true` + nhãn AI | T029 |
 
-Thời lượng một cảnh trong kịch bản là `duration_s`; thời lượng thật là tổng các câu TTS đo từ WAV.
-Lệch quá **0,2 giây** là lỗi cứng trước khi dựng (`timing_drift`), không tự kéo dài cảnh. Luồng số:
-Ops phải lấy `scene_durations` từ WAV thật của đúng engine worker dùng, truyền vào `motion.py` (không
-fallback về `duration_s`), rồi worker đo lại WAV và kiểm tra cùng ngưỡng. `report.json` ghi rõ drift
-**[ĐX]**.
+Thời lượng một cảnh trong kịch bản là `duration_s`, chỉ là **kế hoạch**; thời lượng thật là tổng các câu
+TTS đo từ WAV. Giọng thật hầu như không khớp kế hoạch tới 0,2 giây, nên lệch kế hoạch **không** dừng dựng:
+`report.json` ghi `planned_s`, `duration_s`, `drift_s` từng cảnh và `max_drift_s`. Ngưỡng **0,2 giây** áp
+cho **hình và tiếng**: composition phải khớp thời lượng giọng đã lưu (kiểm tra tĩnh, lỗi `static_check`).
+Luồng số: Ops lấy `scene_durations` từ `voice.json` (WAV thật của đúng engine worker dùng), truyền vào
+`motion.py`, không fallback về `duration_s`. Giới hạn độ dài: cổng kịch bản chặn kế hoạch `short` quá 60
+giây (`BG-LENGTH`, theo Channel Bible "kể trong 60 giây"); giọng thật quá giới hạn thì lượt giọng dừng
+với `too_long`.
 
 ## 5. Các bước (⑤–⑧)
 
-1. **Cổng kịch bản:** `scripts/scene_script.py` (validate; clip > 5 giây hoặc nội dung bên thứ ba
-   vượt ngưỡng → dừng trước khi TTS/render) **[ĐX]**.
-2. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh, danh sách
-   asset local và toàn bộ kit dưới dạng dữ liệu JSON-escape; trả **một** `composition.html`.
-3. **Kiểm tra tĩnh (Ops + worker):** allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp và `on*`,
+1. **Cổng kịch bản:** `scripts/scene_script.py` (validate; clip > 5 giây, nội dung bên thứ ba vượt
+   ngưỡng hoặc `short` quá 60 giây → dừng trước khi TTS/render) **[ĐX]**.
+2. **Giọng đọc (⑤, lượt giọng của worker):** `tts` từng câu, lưu WAV; worker đo `wav_duration` (không tin
+   số engine tự báo), từ chối `nan`/`inf`/`<= 0`, ghi `voice.json`.
+3. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh **từ
+   `voice.json`**, danh sách asset local và toàn bộ kit dưới dạng dữ liệu JSON-escape; trả **một**
+   `composition.html`.
+4. **Kiểm tra tĩnh (Ops + worker):** allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp và `on*`,
    không inline `<script>` (chỉ `<script src>` trong kit), không `<meta>`/`<form>`/`<base>`/SVG/
    iframe/object/embed, `url()`/`src`/`href`/`srcset` ngoài kit/gói sau HTML-unescape và percent-decode
    lặp, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp
-   timeline; tổng `data-duration` khớp TTS. Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh đó kèm lỗi, tối đa
-   2 lần; sau đó preset (kể cả id cảnh lạ do LLM gõ nhầm: rebuild preset toàn bộ).
-4. **Giọng đọc (⑤):** `tts` từng câu, lưu WAV tạm; worker đo `wav_duration` (không tin số engine tự
-   báo) và từ chối `nan`/`inf`/`<= 0`.
-5. **Dựng (⑥–⑦):** worker gọi HyperFrames (`hyperframes render <thư mục dựng> -o video.mp4`, thư mục
+   timeline; tổng `data-duration` khớp giọng đã lưu (≤ 0,2 giây). Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh
+   đó kèm lỗi, tối đa 2 lần; sau đó preset (kể cả id cảnh lạ do LLM gõ nhầm: rebuild preset toàn bộ).
+5. **Dựng (⑥–⑦, lượt dựng của worker, dùng lại WAV đã lưu):** worker gọi HyperFrames (`hyperframes render <thư mục dựng> -o video.mp4`, thư mục
    dựng chứa `index.html`, `HYPERFRAMES_RENDER_LOCK=off`, `TMPDIR` trên volume gói) trong container
    `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
 6. **Phụ đề (⑧):** sinh `captions.srt` mức câu từ narration + thời lượng TTS; không nhận dạng giọng nói.
-7. **Báo cáo:** ghi `report.json` rồi `render.done`. Mỗi lần một video; TTS và dựng tuần tự, có timeout
-   và `mem_limit` **[TL `design:371`, `design:557`]**.
+7. **Báo cáo:** ghi `report.json` rồi `render.done`. Mỗi lần một yêu cầu; giọng và dựng tuần tự, có
+   timeout và `mem_limit` **[TL `design:371`, `design:557`]**.
 
 ## 6. Cách chạy
 
@@ -161,20 +199,24 @@ Compose service (network_mode none, mem_limit, read-only, không cổng, không 
 trong `services/video-factory/README.md` và `infra/docker-compose.yml` sau profile `video`. Adapter
 `VieNeuTTS` và SDK `vieneu==3.8.4` đã có trong image (venv `/opt/video-factory/venv`, pin ở
 `services/video-factory/requirements-vieneu.txt` + `constraints-vieneu.txt`); model phải tải sẵn
-trên server và mount chỉ đọc (xem README mục “Model VieNeu trên server”). Chạy model thật trong
-container vẫn là T028.
+trên server và mount chỉ đọc (xem README mục “Model VieNeu trên server”). Model thật đã chạy trong
+container ở T037 (workflow Server check) và T028 (video đầy đủ).
 
 ## 7. Cách kiểm thử
 
 - **Tự động, không model/mạng/ffmpeg:** TTS giả sinh WAV im lặng; renderer giả; kiểm tra checker chặn
   từng mẫu mạng, HTML lỗi 3 lần → preset (video vẫn xong, `report.json` ghi rõ), restart giữa render →
-  dựng lại, drift ≤ 0,2 giây, cổng chặn clip > 5 giây, prompt injection trong narration không đổi cách
-  xử lý đầu ra. Chạy:
+  dựng lại, hình–tiếng lệch ≤ 0,2 giây, giọng lệch kế hoạch vẫn dựng, `too_long`, cổng chặn clip > 5
+  giây, prompt injection trong narration không đổi cách xử lý đầu ra. Luồng ba lượt chạy bằng bước dựng
+  Ops thật + worker thật trên cùng kho gói (`services/ops/content/test_voice_first_flow.py`; chỉ TTS,
+  renderer, model `motion` là giả). Chạy:
   `python3 -m unittest discover -s services/video-factory -p 'test_*.py'` và
   `python3 -m unittest discover -s services/ops -p 'test_*.py'`.
 - **Cách ly mạng:** kiểm tra thủ công bằng Docker (`VIDEO_FACTORY_DOCKER_TEST=1 ...`), xem README; trên
   server thử một composition gọi mạng phải bị chặn.
-- **Chạy thử có TTS thật:** T008/T028 chạy một video mẫu trên server, nghe lại và ghi số đo vào Issue.
+- **Giọng thật trên server:** workflow **Server check** (`.github/workflows/server-check.yml`) chạy một
+  lượt giọng VieNeu trên gói thử tạm, báo thời gian, RAM đỉnh và việc ghi vào thư mục model; xem README.
+- **Video thật:** T028 dựng video đầy đủ trên server qua Dispatcher, Giám đốc nghe và duyệt.
 
 ## 8. Ràng buộc
 
@@ -202,9 +244,9 @@ container vẫn là T028.
 | # | Vấn đề | Chặn ai | Ai quyết |
 |---|---|---|---|
 | 1 | ~~Q8: giấy phép Remotion~~ **Đã chốt: không dùng Remotion ở v1**; HyperFrames Apache 2.0 | — | Giám đốc (2026-11-10) |
-| 2 | ~~TTS thật~~ **Đã chốt D3 (2026-11-13): VieNeu-TTS v3 Turbo, SDK `vieneu==3.8.4`, ONNX CPU, Apache-2.0**; adapter đã có, chờ chạy model thật trên server | Video tiếng thật | Giám đốc |
+| 2 | ~~TTS thật~~ **Đã chốt D3 (2026-11-13): VieNeu-TTS v3 Turbo, SDK `vieneu==3.8.4`, ONNX CPU, Apache-2.0**; model chạy thật trên server (T037, 2026-11-14), T008 chốt làm giọng chính | — | Giám đốc |
 | 3 | ~~Cách tính thời gian phụ đề~~ **Đã chốt: TTS theo câu + SRT mức câu**, dung sai 0,2 giây | — | T010 |
-| 4 | HyperFrames trên server: RAM, thời gian, số lần sửa thực tế | `mem_limit`/G1 | T028 |
+| 4 | ~~HyperFrames trên server: RAM, thời gian, số lần sửa~~ **Đã đo ở T028** (#80): dựng 321 s, RAM đỉnh 650 MB, 1 request `motion`, 0 lần sửa; lượt giọng RAM đỉnh 1359 MiB (T037, #155) | — | T028 |
 | 5 | Font đủ dấu tiếng Việt và bộ nhận diện thật | `text_card` | Giám đốc/Channel Bible |
 | 6 | Độ phân giải/fps: 1080×1920, 30 fps | — | Người duyệt spec (giữ nguyên) |
 | 7 | **Đã chốt (T031):** gói trong volume `content-data`, `/packages/<content_id>/`, manifest version 1; hạn giữ `PACKAGE_RETENTION_DAYS` | Phase 2–3 | Người vận hành |
