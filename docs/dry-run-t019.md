@@ -267,26 +267,24 @@ Pause không hủy job đang `sending`; bài đang gửi dở sẽ hoàn tất.
 
 ### 5.5. Đọc trạng thái hàng đợi (chỉ đọc)
 
-Luôn mở DB bằng URI `mode=ro`; không dùng `sqlite3` ở chế độ ghi để xem:
+Dùng lệnh trạng thái chỉ đọc của Ops (không cần viết SQL, không sửa DB):
 
 ```sh
 cd ~/marketing-deploy/current/infra
-docker compose exec -T ops python3 - <<'PY'
-import sqlite3
-
-conn = sqlite3.connect("file:/data/ops.db?mode=ro", uri=True)
-print("paused:", conn.execute("SELECT value FROM meta WHERE key = 'paused'").fetchone())
-print("theo trạng thái:", conn.execute(
-    "SELECT state, count(*) FROM jobs GROUP BY state ORDER BY state"
-).fetchall())
-for row in conn.execute(
-    "SELECT content_id, account, state, remote_id, attempts,"
-    " datetime(updated_at, 'unixepoch', 'localtime'), last_error"
-    " FROM jobs ORDER BY updated_at DESC LIMIT 20"
-):
-    print(row)
-PY
+docker compose exec -T ops python3 -m ops_status
+docker compose exec -T ops python3 -m ops_status --json   # cho Hermes /status hoặc script
 ```
+
+- Lệnh đọc `DISPATCHER_STATE_DB`, `APPROVAL_STATE_DB` và các hàng đợi trong
+  `OPS_REPORT_QUEUES` / `APPROVAL_TARGET_QUEUES`; mọi DB mở bằng URI `mode=ro`, không
+  migrate, không ghi. DB chưa tồn tại hiện `chưa có` và không phải lỗi.
+- In: job Dispatcher theo trạng thái, job đang chạy/lỗi (tuổi trong trạng thái, `last_error`
+  đã bỏ URL/đường dẫn/token); yêu cầu duyệt đang chờ, số hết hiệu lực và số đã quyết định
+  hôm nay; từng hàng đợi đăng với cờ pause, số job theo trạng thái và job `failed` kèm số
+  lần thử/lần thử kế tiếp.
+- Mã thoát: `0` bình thường, `1` có job lỗi hoặc đã dừng sau số lần thử tối đa (dùng được
+  trong script), `2` cấu hình hoặc DB không đọc được. `--json` in cùng dữ liệu ở dạng máy
+  đọc (version 1).
 
 - `queued`: đã duyệt, chờ Publisher đăng.
 - `sending`: đang gửi (cửa sổ rất ngắn).
@@ -294,7 +292,7 @@ PY
 - `failed`: lỗi hẳn hoặc hash lệch; đọc `last_error` (không chứa token).
 - `cancelled`: bị `/pause` hoặc ❌ hủy.
 
-Nếu server có `sqlite3` CLI và bạn đọc bản sao DB trên host, dùng cùng nguyên tắc chỉ đọc:
+Fallback khi cần xem trực tiếp một DB cụ thể (vẫn chỉ đọc, không dùng `sqlite3` ở chế độ ghi):
 `sqlite3 "file:$HOME/ops/ops-crash-test.db?mode=ro" "SELECT state, count(*) FROM jobs GROUP BY state;"`.
 
 ### 5.6. Preflight (chỉ đọc)
