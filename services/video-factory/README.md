@@ -234,7 +234,7 @@ docker compose --profile video run --rm video-factory python3 -u worker.py --onc
 ```
 
 Cấu hình: `network_mode: none`, rootfs chỉ đọc, `/tmp` (tmpfs 1g) và `HOME` là tmpfs, không cổng,
-không Docker socket, không key, `restart: "no"` (worker thoát có chủ đích không được lặp vô hạn).
+không Docker socket, không key, `restart: on-failure:3` (tự chạy lại sau reboot hoặc khi bị kill, tối đa 3 lần để lỗi khởi động không lặp vô hạn).
 Giới hạn khởi đầu qua biến môi trường: `VIDEO_FACTORY_MEM_LIMIT` (4g), `VIDEO_FACTORY_CPUS` (1.5,
 không được vượt số CPU của host), `VIDEO_FACTORY_SHM_SIZE` (1g, Chrome cần hơn 64 MB mặc định;
 shm và tmpfs đều tính vào `mem_limit`, phải xác minh lại ở T028). Volume `content-data` mount cố

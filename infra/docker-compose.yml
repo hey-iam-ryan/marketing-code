@@ -116,8 +116,9 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Video Factory (T010/T028): dựng video không mạng. Chỉ chạy khi gọi rõ profile "video", nên
-  # `docker compose up -d --build` của deploy.sh không build hay khởi động nó. Thử trên server:
+  # Video Factory (T010/T028): dựng video không mạng. Chỉ chạy khi bật profile "video": gọi rõ
+  # `--profile video`, hoặc đặt COMPOSE_PROFILES có `video` trong settings.env (infra/.env) thì
+  # `docker compose up -d --build` của deploy.sh build và khởi động nó. Thử trên server:
   #   docker compose --profile video build video-factory
   #   docker compose --profile video run --rm video-factory python3 -u worker.py --once --tts fake
   # Giới hạn dưới đây là giá trị khởi đầu cho host 2 OCPU / 12 GB dùng chung; Docker từ chối
@@ -127,9 +128,11 @@ services:
     build:
       context: ..
       dockerfile: services/video-factory/Dockerfile
-    # Worker chạy vòng lặp; nếu tiến trình thoát vì lỗi không xử lý được thì không tự
-    # khởi động lại. Thiếu model VieNeu không làm worker thoát: mỗi request ghi render.failed.
-    restart: "no"
+    # Worker chạy vòng lặp. on-failure tự chạy lại sau khi server reboot hoặc tiến trình bị
+    # kill (exit khác 0), nhưng chỉ thử tối đa 3 lần nên lỗi khởi động lặp lại (ví dụ thiếu
+    # scene_script) không chạy vô hạn. Thiếu model VieNeu không làm worker thoát: mỗi request
+    # ghi render.failed. `docker compose stop` thì Docker không tự chạy lại.
+    restart: on-failure:3
     network_mode: none
     mem_limit: ${VIDEO_FACTORY_MEM_LIMIT:-4g}
     cpus: ${VIDEO_FACTORY_CPUS:-1.5}
