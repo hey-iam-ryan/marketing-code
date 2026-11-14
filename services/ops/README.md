@@ -2113,10 +2113,10 @@ duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
 đợi đăng.
 
-Bot (bot của Hermes) phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
+Bot của Ops phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
 Nếu `get_bot_info` báo `left`, `kicked` hoặc "không truy cập được", thêm lại bot vào group hoặc
 sửa chat id. MCP cố ý không mở các tool Telegram thô như `send_message` tới chat tùy ý,
-`get_updates` hay `set_webhook`: Hermes đang polling bằng cùng bot, và chỉ Publisher được đăng
+`get_updates` hay `set_webhook`: Ops và Hermes đang nhận cập nhật từ bot, và chỉ Publisher được đăng
 sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo
 [EncryptMan/telegram-mcp](https://github.com/EncryptMan/telegram-mcp) (MIT); không chép mã.
 
@@ -2125,8 +2125,10 @@ sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo
 ngang hoặc gạch dưới; không có `..`. Brief cần các trường như `templates/brief.example.yaml`.
 `PACKAGES_ROOT` chọn kho gói, `OPS_REPO_ROOT` chọn thư mục mã (trong image là `/app`).
 
-Đặt `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` và `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` trong
-`settings.env`, `TELEGRAM_BOT_TOKEN` trong `ops.env` ngoài repo. Link topic dạng
+Đích gửi là topic duyệt của thẻ duyệt (`APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`);
+đặt `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` và `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` trong `settings.env`
+nếu cần topic khác. Tin gửi bằng bot của Ops (`TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` ngoài
+repo), không dùng bot của Hermes. Link topic dạng
 `t.me/c/<A>/<B>/<C>` cho chat id `-100<A>` và thread id `<B>`. Chọn `TEXT_LLM_PROVIDER`,
 cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
 (1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon);

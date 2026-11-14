@@ -24,7 +24,7 @@ class DraftTest(unittest.TestCase):
                         'reviewer': FakeRole(REVIEWER_MODEL, [guard_response()], 'reviewer')}
         self.config = {'BRIEFS_DIR': str(self.briefs), 'OPS_REPO_ROOT': str(REPO_ROOT),
                        'PACKAGES_ROOT': str(self.root / 'packages'), 'SCRIPT_DRAFT_STATE_DB': str(self.root / 'state.db'),
-                       'SCRIPT_DRAFT_DAILY_LIMIT': '1', 'TELEGRAM_BOT_TOKEN': 'test',
+                       'SCRIPT_DRAFT_DAILY_LIMIT': '1', 'TELEGRAM_CHANNEL_BOT_TOKEN': 'test',
                        'SCRIPT_REVIEW_TELEGRAM_CHAT_ID': 'test-chat', 'SCRIPT_REVIEW_TELEGRAM_THREAD_ID': '12'}
         self.service = ScriptDrafts(self.config, clients=self.clients, telegram_transport=self.transport)
 
@@ -84,7 +84,7 @@ class DraftTest(unittest.TestCase):
                 self.service.create_script_draft('brief')
         finally:
             self.service.lock.release()
-        for field in ('TELEGRAM_BOT_TOKEN', 'SCRIPT_REVIEW_TELEGRAM_CHAT_ID'):
+        for field in ('TELEGRAM_CHANNEL_BOT_TOKEN', 'SCRIPT_REVIEW_TELEGRAM_CHAT_ID'):
             config = dict(self.config)
             config.pop(field)
             service = ScriptDrafts(config, clients=self.clients, telegram_transport=self.transport)
@@ -179,7 +179,7 @@ class DraftTest(unittest.TestCase):
                 self.service.create_script_draft('brief')
         finally:
             self.service.lock.release()
-        for key in ('TELEGRAM_BOT_TOKEN', 'SCRIPT_REVIEW_TELEGRAM_CHAT_ID'):
+        for key in ('TELEGRAM_CHANNEL_BOT_TOKEN', 'SCRIPT_REVIEW_TELEGRAM_CHAT_ID'):
             config = dict(self.config)
             config.pop(key)
             with self.assertRaises(DraftError):
@@ -266,7 +266,26 @@ class DraftTest(unittest.TestCase):
         self.assertNotIn('private-token', str(caught.exception))
 
     def test_bot_info_requires_configuration(self):
-        service = ScriptDrafts({**self.config, 'TELEGRAM_BOT_TOKEN': ''}, telegram_transport=self.transport)
+        service = ScriptDrafts({**self.config, 'TELEGRAM_CHANNEL_BOT_TOKEN': ''}, telegram_transport=self.transport)
         with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
             service.get_bot_info()
         self.assertEqual(self.transport.calls, [])
+
+    def test_review_target_falls_back_to_approval_topic(self):
+        config = {k: v for k, v in self.config.items() if not k.startswith('SCRIPT_REVIEW_')}
+        config.update({'APPROVAL_TELEGRAM_CHAT_ID': 'approval-chat', 'APPROVAL_TELEGRAM_THREAD_ID': '34'})
+        ScriptDrafts(config, telegram_transport=self.transport)._sender().send('thu')
+        body = self.transport.calls[-1]['body']
+        self.assertEqual((body['chat_id'], body['message_thread_id']), ('approval-chat', 34))
+        # Đích riêng thắng; thread không lấy từ nhóm biến khác.
+        config.update({'SCRIPT_REVIEW_TELEGRAM_CHAT_ID': 'review-chat'})
+        ScriptDrafts(config, telegram_transport=self.transport)._sender().send('thu')
+        body = self.transport.calls[-1]['body']
+        self.assertEqual(body['chat_id'], 'review-chat')
+        self.assertNotIn('message_thread_id', body)
+
+    def test_hermes_bot_token_is_not_used(self):
+        config = {k: v for k, v in self.config.items() if k != 'TELEGRAM_CHANNEL_BOT_TOKEN'}
+        config['TELEGRAM_BOT_TOKEN'] = 'hermes-token'
+        with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
+            ScriptDrafts(config, telegram_transport=self.transport).send_script_draft('vn-0001')

@@ -62,10 +62,21 @@ class ScriptDrafts:
         except (package.PackageError, TypeError):
             raise DraftError("Mã gói không hợp lệ") from None
 
+    def _target(self):
+        """Đích gửi: SCRIPT_REVIEW_* nếu đặt, nếu không dùng topic duyệt APPROVAL_*.
+
+        Chat và thread luôn lấy cùng một nhóm biến để không ghép thread của chat khác.
+        """
+        for prefix in ("SCRIPT_REVIEW", "APPROVAL"):
+            chat = self.settings.get(f"{prefix}_TELEGRAM_CHAT_ID", "").strip()
+            if chat:
+                return chat, self.settings.get(f"{prefix}_TELEGRAM_THREAD_ID", "").strip()
+        return "", ""
+
     def _sender(self):
-        token = self.settings.get("TELEGRAM_BOT_TOKEN", "").strip()
-        chat = self.settings.get("SCRIPT_REVIEW_TELEGRAM_CHAT_ID", "").strip()
-        thread = self.settings.get("SCRIPT_REVIEW_TELEGRAM_THREAD_ID", "").strip()
+        # Bot riêng của Ops, cùng bot gửi thẻ duyệt; không dùng bot của Hermes.
+        token = self.settings.get("TELEGRAM_CHANNEL_BOT_TOKEN", "").strip()
+        chat, thread = self._target()
         if not token or not chat:
             raise DraftError("Thiếu cấu hình đích gửi hoặc token Telegram")
         try:
@@ -199,4 +210,4 @@ class ScriptDrafts:
                 "can_join_groups": me.get("can_join_groups"),
                 "can_read_all_group_messages": me.get("can_read_all_group_messages"),
                 "review_chat_status": status,
-                "review_thread_configured": bool(self.settings.get("SCRIPT_REVIEW_TELEGRAM_THREAD_ID", "").strip())}
+                "review_thread_configured": bool(self._target()[1])}

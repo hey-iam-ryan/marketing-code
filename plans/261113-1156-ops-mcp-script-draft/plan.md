@@ -63,7 +63,7 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 | Tool đọc (`readOnlyHint: true`) | `list_briefs()`, `list_script_drafts()`, `get_bot_info()` (thêm 2026-11-14: `getMe` + `getChatMember` của bot trong chat duyệt, ý tưởng từ EncryptMan/telegram-mcp, không mở tool Telegram thô) |
 | Tool ghi | `create_script_draft(brief_id)` tạo gói rồi gửi; `send_script_draft(content_id)` gửi lại gói đã có |
 | Brief | File `<BRIEFS_DIR>/<brief_id>.yaml` (hoặc `.yml`), thư mục mount chỉ đọc tại `/briefs`. Compose: `${BRIEFS_HOST_DIR:-../templates}:/briefs:ro`, nên mặc định có sẵn brief `brief.example` |
-| Đích gửi | `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` (bắt buộc), `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` (tùy chọn) trong `settings.env`; token `TELEGRAM_BOT_TOKEN` trong `ops.env` (bot của Hermes, thành viên group) |
+| Đích gửi | `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` (bắt buộc), `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` (tùy chọn) trong `settings.env`; token `TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` (bot của Ops). Cập nhật 2026-11-14 sau khi rebase lên main: để trống `SCRIPT_REVIEW_*` thì dùng `APPROVAL_TELEGRAM_*`; image giữ build context `services/ops`, file ngoài context mount chỉ đọc như service `ops` |
 | Trần ngày | `SCRIPT_DRAFT_DAILY_LIMIT` (mặc định 5), đếm trong SQLite `SCRIPT_DRAFT_STATE_DB` (mặc định `/data/script-drafts.db`), ngày tính theo `REPORT_TIMEZONE` |
 | Hermes | `mcp_servers.ops.url: http://ops-mcp:8765/mcp`, `timeout: 900`, `tools.include` đúng 5 tool, toolset `mcp-ops` trong `platform_toolsets.telegram` |
 
