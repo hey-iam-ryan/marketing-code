@@ -331,6 +331,21 @@ Kiểm tra container `--network none` không mở được kết nối ra ngoài
 kiểm tra thật: `docker compose exec video-factory python3 -c "..."` phải thất bại, và
 một composition cố tình gọi mạng phải bị checker chặn trước render.
 
+## Kiểm tra giọng thật trên server (không cần SSH)
+
+Workflow **Server check** (`.github/workflows/server-check.yml`, chạy tay ở tab Actions) vào
+server giống `deploy.yml` (Tailscale + SSH, cùng secret) và chạy `scripts/server-voice-check.sh`:
+
+1. kiểm tra `ops` và `video-factory` đang chạy, model mount chỉ đọc;
+2. tạo gói thử tạm `voicecheck-<số lần chạy>` từ `templates/scene-script.example.yaml` rồi ghi
+   `voice.request` — worker đang chạy tự làm lượt giọng như với Dispatcher, không render;
+3. chờ `voice.done`/`voice.failed`, lấy mẫu RAM container mỗi 2 giây;
+4. báo cáo: thời gian, RAM đỉnh, số câu, thời gian trung bình mỗi câu, thời lượng từng cảnh,
+   có file nào bị ghi vào thư mục model không, và log worker; rồi xoá gói thử.
+
+Nhập số Issue (vd `155`) để workflow comment báo cáo lên Issue đó. Không deploy, không đổi cấu
+hình, không đọc `settings.env`; dùng chung concurrency group với deploy nên không chạy chồng.
+
 ## Giới hạn còn lại
 
 - VieNeu-TTS đã có adapter và SDK `vieneu==3.8.4` trong image, nhưng **chưa chạy model thật** trong container trên server (T028: RAM, thời gian, quyền ghi cache); xem mục “Model VieNeu trên server”.

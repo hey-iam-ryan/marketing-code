@@ -1,0 +1,103 @@
+# Kiểm tra trên server, chạy tay (Actions → Server check → Run workflow). Không deploy, không đổi cấu hình.
+# - Vào server giống deploy.yml: Tailscale (nếu có OAuth client) rồi SSH bằng mật khẩu, host key kiểm
+#   bằng SSH_KNOWN_HOSTS. Dùng chung secret/biến với deploy.yml: SSH_HOST, SSH_USER, SSH_PASSWORD,
+#   SSH_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET; vars SSH_PORT, DEPLOY_DIR, DEPLOY_ENABLED.
+# - Chỉ chạy script kiểm tra cố định trong repo (scripts/server-check-ssh.sh), không nhận lệnh tự do.
+#   Kiểm tra "voice": một lượt giọng VieNeu trên gói thử tạm, đo thời gian và RAM (T037, #155).
+# - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
+# - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
+name: Server check
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: "Kiểm tra cần chạy"
+        type: choice
+        options: [voice]
+        default: voice
+      issue:
+        description: "Số Issue nhận báo cáo (để trống = không comment)"
+        required: false
+        default: ""
+      timeout_seconds:
+        description: "Thời gian chờ tối đa (giây)"
+        required: false
+        default: "900"
+      keep_package:
+        description: "Giữ gói thử trên server để xem lại"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Kiểm tra trên server
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    env:
+      TAILSCALE_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Kiểm tra tham số
+        env:
+          ISSUE: ${{ inputs.issue }}
+          TIMEOUT: ${{ inputs.timeout_seconds }}
+        run: |
+          [[ -z "$ISSUE" || "$ISSUE" =~ ^[0-9]+$ ]] || { echo "❌ issue phải là số"; exit 1; }
+          [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
+            || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
+
+      - name: Kết nối Tailscale
+        if: env.TAILSCALE_ENABLED == 'true'
+        continue-on-error: true
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.SSH_HOST }}
+
+      - name: Cài sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Chạy kiểm tra
+        id: run
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSHPASS: ${{ secrets.SSH_PASSWORD }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ vars.SSH_PORT }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          REPORT_FILE: ${{ runner.temp }}/report.md
+          CHECK: ${{ inputs.check }}
+          TIMEOUT: ${{ inputs.timeout_seconds }}
+          KEEP: ${{ inputs.keep_package && '1' || '0' }}
+        run: ./scripts/server-check-ssh.sh "$CHECK" "voicecheck-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
+
+      - name: Ghi báo cáo
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          REPORT_FILE: ${{ runner.temp }}/report.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -s "$REPORT_FILE" ] || printf '### Kiểm tra trên server: ❌ không có báo cáo\n' >"$REPORT_FILE"
+          printf '\n[Log của lần chạy](%s)\n' "$RUN_URL" >>"$REPORT_FILE"
+          cat "$REPORT_FILE" >>"$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+          fi
