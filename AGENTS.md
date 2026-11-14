@@ -138,18 +138,21 @@ chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
 | Vai trò | Agent | Model / chế độ |
 |---|---|---|
 | Orchestrator | Claude (`claude`) | `claude-opus-5-5` |
-| Worker | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
-| Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash` |
+| Worker | Codex (`codex`) | Model từ `~/.codex/config.toml` |
+| Reviewer | OpenCode (`opencode`) | `opencode-go/deepseek-v4.1-flash`, chỉ review diff |
 | Reviewer thứ hai (khác hãng) | Kiro (`kiro-cli`) | `claude-sonnet-5.5`, chỉ đọc |
 
-Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
+Công việc của worker gồm code và test. Reviewer chỉ review diff, không sửa file.
+Khi giao worker Codex, không truyền `--model`; model lấy từ `~/.codex/config.toml`.
+
+Claude, Codex và OpenCode chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
 của Orca desktop. Repo không commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
 quota; báo lỗi cụ thể và chờ quyết định.
 
 ```sh
 orca orchestration worker-start --spec "<task cụ thể, có tiêu chí hoàn thành>" \
   --worktree current \
-  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --agent codex \
   --task-title "<tên ngắn>"
 ```
 
@@ -159,14 +162,14 @@ Dùng `--worktree current` trên nhánh đã đặt tên đúng quy ước. Theo
 `orca orchestration check --run <run_id>`. Sau khi giao việc, kết thúc turn; Orca sẽ báo
 khi worker xong.
 
-Khi worker xong, giao một worker OpenCode khác review trên cùng worktree (dùng `current`
+Khi worker xong, giao một worker OpenCode review trên cùng worktree (dùng `current`
 hoặc `path:` của worktree đó), rồi Claude đọc kết quả và review lần cuối:
 
 ```sh
 orca orchestration worker-start --worktree current \
   --agent opencode --model opencode-go/deepseek-v4.1-flash \
   --task-title "review <tên ngắn>" \
-  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files."
+  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files; do not commit or push."
 ```
 
 Với thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật), thêm một lượt
@@ -192,7 +195,7 @@ orca worktree create --repo name:dmp-api --name feat-driver-search \
   --branch feat/driver-search --base-branch origin/main --json
 orca orchestration worker-start \
   --worktree path:/home/haukun/orca/workspaces/dmp-api/feat-driver-search \
-  --agent opencode --model opencode-go/deepseek-v4.1-flash \
+  --agent codex \
   --task-title "driver search API" \
   --spec "<task, file phụ trách, tiêu chí hoàn thành, kiểm tra cần chạy>"
 ```

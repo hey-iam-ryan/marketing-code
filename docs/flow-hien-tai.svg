@@ -58,7 +58,7 @@
 
   <rect x="850" y="272" width="400" height="104" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
   <text x="1050" y="300" font-size="16" font-weight="700" fill="#0c4a6e" text-anchor="middle">Đội dev (coding agent)</text>
-  <text x="1050" y="322" font-size="12.5" fill="#075985" text-anchor="middle">Claude (orchestrator) → worker/reviewer OpenCode qua Orca</text>
+  <text x="1050" y="322" font-size="12.5" fill="#075985" text-anchor="middle">Claude → worker Codex · reviewer OpenCode qua Orca</text>
   <text x="1050" y="340" font-size="12.5" fill="#075985" text-anchor="middle">Nhánh &lt;type&gt;/&lt;mô-tả&gt; + PR, không push thẳng main</text>
   <text x="1050" y="362" font-size="11.5" fill="#075985" text-anchor="middle">Thẻ dev chỉ do Giám đốc/Hermes viết</text>
 

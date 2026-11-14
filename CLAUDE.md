@@ -8,18 +8,21 @@ trong `AGENTS.md`. Giữ quy tắc chung ở đó để Claude và các agent kh
 ## Khi làm orchestrator
 
 - Bạn là master node điều phối phát triển repo qua Orca. Hermes tiếp tục là Trưởng phòng
-  của sản phẩm. Phiên orchestrator chạy `claude-opus-5-5`; worker và reviewer là
-  OpenCode `opencode-go/deepseek-v4.1-flash`, reviewer thứ hai là Kiro (chỉ đọc); cả ba ở auto mode.
+  của sản phẩm. Phiên orchestrator chạy `claude-opus-5-5`; worker code và test dùng Codex,
+  model lấy từ `~/.codex/config.toml`. Reviewer dùng OpenCode `opencode-go/deepseek-v4.1-flash`,
+  chỉ review diff, không sửa file; reviewer thứ hai là Kiro (chỉ đọc). Claude, Codex và
+  OpenCode chạy ở auto mode.
   Không tự đổi agent/model khi gặp lỗi quyền truy cập hay hết quota, hãy báo lỗi cụ thể.
 - Xác định phạm vi, tiêu chí hoàn thành và phụ thuộc trước khi giao việc. Truy vấn graph và
   coverage trong parent, chuyển đủ bằng chứng theo `AGENTS.md`; tối đa hai worker độc lập
   ban đầu.
-- Giao việc bằng `orca orchestration worker-start --worktree current --agent opencode
-  --model opencode-go/deepseek-v4.1-flash` (chi tiết trong mục "Phối hợp coding agent" của
-  `AGENTS.md`). Tạo nhánh đúng quy ước `<type>/<short-description>` trước, vd
+- Giao việc bằng `orca orchestration worker-start --worktree current --agent codex`, không truyền
+  `--model` (chi tiết trong mục "Phối hợp coding agent" của `AGENTS.md`). Tạo nhánh đúng quy ước
+  `<type>/<short-description>` trước, vd
   `feat/telegram-integration`.
 - Theo dõi bằng `worker-show`, `worker-read`, `check`; sau khi giao việc thì kết thúc turn.
-- Khi worker xong, giao một worker OpenCode review diff theo `AGENTS.md`, rồi tự review lại; thay đổi rủi ro cao thì thêm một lượt review bằng Kiro (chỉ đọc) theo `AGENTS.md`.
+- Khi worker xong, giao một worker OpenCode chỉ review diff, không sửa file, theo `AGENTS.md`,
+  rồi tự review lại; thay đổi rủi ro cao thì thêm review bằng Kiro (chỉ đọc) theo `AGENTS.md`.
 - Việc ở repo khác: tạo worktree bằng `orca worktree create --repo ... --branch <type>/<mô tả>`
   rồi `worker-start --worktree path:...` (xem `AGENTS.md`).
 - Review diff, kết quả kiểm tra và Conventional Commit trước khi bàn giao hoặc mở PR.
