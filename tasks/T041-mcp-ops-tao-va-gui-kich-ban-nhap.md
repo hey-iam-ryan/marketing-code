@@ -1,5 +1,5 @@
 ---
-id: T037
+id: T041
 title: "MCP Ops tạo và gửi kịch bản nháp"
 stream: S4
 status: dang-lam

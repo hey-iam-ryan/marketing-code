@@ -16,7 +16,7 @@ Phụ thuộc: Phase 01 đã xong và test đạt.
 - `.github/workflows/ci.yml` (cài `services/ops/requirements.txt` thay cho `pip install pyyaml`
   nếu cần để test MCP chạy trong CI)
 - `services/ops/README.md`, `docs/credentials.md`
-- `tasks/T037-mcp-ops-tao-va-gui-kich-ban-nhap.md` (mới, không có `issue:`), `docs/roadmap.md`
+- `tasks/T041-mcp-ops-tao-va-gui-kich-ban-nhap.md` (mới, không có `issue:`), `docs/roadmap.md`
   (chỉ sinh bằng `python3 scripts/roadmap.py render`)
 
 ## Yêu cầu
@@ -82,7 +82,7 @@ Phụ thuộc: Phase 01 đã xong và test đạt.
   test, giới hạn (chưa có nút duyệt, trần ngày, một job).
 - `docs/credentials.md`: bảng kê thêm `OPENCODE_API_KEY` của Ops và vai trò `TELEGRAM_BOT_TOKEN`
   trong `ops.env`; chỉ ghi tên key.
-- Thẻ `tasks/T037-...md`: `stream: S4`, `status: dang-lam` (đối chiếu giá trị hợp lệ trong
+- Thẻ `tasks/T041-...md`: `stream: S4`, `status: dang-lam` (đối chiếu giá trị hợp lệ trong
   `docs/issue-tracking.md`), tiêu chí nghiệm thu lấy từ `plan.md`. Chạy `roadmap.py render`.
 
 ## Kiểm tra
