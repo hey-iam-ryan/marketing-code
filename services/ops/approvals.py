@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -68,6 +69,7 @@ THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
 OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
 TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
+VIDEO_UPLOAD_TIMEOUT_ENV = "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS"
 DEFAULT_STATE_DB = "/data/ops-approvals.db"
 
 KIND_SCRIPT = "script"
@@ -84,6 +86,10 @@ MAX_UPDATES_PER_TICK = 10
 ORPHAN_PENDING_SECONDS = 300.0
 # Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
+# Upload media lâu hơn tin nhắn chữ: chờ cơ bản + dung lượng/tốc độ tối thiểu, có trần.
+DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS = 60.0
+MIN_VIDEO_UPLOAD_BYTES_PER_SECOND = 128 * 1024
+MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS = 600.0
 VIDEO_BASENAME = "video.mp4"
 VIDEO_MIME_TYPE = "video/mp4"
 CAPTION_DIR = "captions/"
@@ -126,6 +132,7 @@ class ApprovalSettings:
     owner_id: int
     target_queues: Mapping[str, str]
     state_db: str = DEFAULT_STATE_DB
+    video_upload_timeout_seconds: float = DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -197,13 +204,36 @@ def _positive_int(name: str, value: str) -> int:
     return int(value)
 
 
+def _positive_float(name: str, value: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} phải là số giây > 0") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{name} phải là số giây > 0")
+    return parsed
+
+
+def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
+    """Thời gian chờ upload video: chờ cơ bản cộng dung lượng/tốc độ tối thiểu, có trần.
+
+    Upload 40–50 MB không bị cắt ở timeout 15 giây của tin nhắn chữ; trần tránh treo
+    vòng lặp Ops nếu mạng chậm bất thường.
+    """
+    seconds = float(base_seconds) + max(int(size_bytes), 0) / (
+        MIN_VIDEO_UPLOAD_BYTES_PER_SECOND
+    )
+    return min(seconds, MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS)
+
+
 def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
     """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
 
     Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
     ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
     ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng.
+    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`` là tùy chọn (giây chờ
+    cơ bản cho ``sendVideo``); bỏ trống dùng mặc định.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -227,12 +257,18 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
             f"{TARGET_QUEUES_ENV} phải được đặt khi bật duyệt Telegram"
             " (dạng tài_khoản=đường_dẫn_db, cách nhau bằng dấu phẩy)"
         )
+    upload_timeout_raw = _env_text(env, VIDEO_UPLOAD_TIMEOUT_ENV)
     return ApprovalSettings(
         chat_id=chat_id,
         message_thread_id=thread_id,
         owner_id=owner_id,
         target_queues=parse_queue_map(TARGET_QUEUES_ENV, targets_raw),
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+        video_upload_timeout_seconds=(
+            _positive_float(VIDEO_UPLOAD_TIMEOUT_ENV, upload_timeout_raw)
+            if upload_timeout_raw
+            else DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
+        ),
     )
 
 
@@ -1216,7 +1252,9 @@ class ApprovalService:
                 "supports_streaming": True,
             },
             {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
-            self._timeout,
+            video_upload_timeout(
+                self._settings.video_upload_timeout_seconds, len(video_bytes)
+            ),
             self._transport,
         )
         result = data.get("result")

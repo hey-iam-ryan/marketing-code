@@ -803,6 +803,7 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
+| `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
@@ -839,9 +840,12 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   phần hiển thị, nội dung đăng thật vẫn là file trong gói.
 - Video phải là file **đã khai trong `manifest.json`**, đọc qua kiểm tra đường dẫn an
   toàn (từ chối symlink và đường dẫn thoát khỏi gói), đúng digest đã khai và không quá
-  **50 MB** (giới hạn tải lên của bot Telegram). Ops tính lại `package_hash` ngay trước
-  khi tải; gói đổi giữa lúc đọc manifest và lúc tải thì không gửi yêu cầu nào. Gói
-  thiếu `video.mp4`, video quá lớn hoặc upload lỗi (mạng/5xx/429) thì **không** gửi phê
+  **50 MB** (giới hạn tải lên của bot Telegram). `sendVideo` dùng timeout riêng, lớn hơn
+  tin nhắn chữ: `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` (mặc định 60 giây) cộng dung
+  lượng video / 128 KiB mỗi giây, trần 600 giây, để upload 40–50 MB không bị cắt oan.
+  Ops tính lại `package_hash` ngay trước khi tải, dùng chính digest của byte đã đọc;
+  gói đổi giữa lúc đọc manifest và lúc tải thì không gửi yêu cầu nào. Gói thiếu
+  `video.mp4`, video quá lớn hoặc upload lỗi (mạng/5xx/429) thì **không** gửi phê
   duyệt chữ suông: không lưu yêu cầu `pending` nào và lỗi được ném lại để Dispatcher
   giữ job kèm thẻ đỏ và thử lại theo backoff.
 - Tin video chỉ để xem: callback chỉ hợp lệ từ đúng tin nhắn nút (`message_id` đã lưu)

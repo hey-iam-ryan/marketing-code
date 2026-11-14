@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -25,6 +26,8 @@ from approvals import (  # noqa: E402
     KIND_SCRIPT,
     MAX_CALLBACK_BYTES,
     MAX_UPDATES_PER_TICK,
+    MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS,
+    MIN_VIDEO_UPLOAD_BYTES_PER_SECOND,
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
@@ -32,6 +35,7 @@ from approvals import (  # noqa: E402
     approval_settings_from_env,
     callback_data,
     parse_callback_data,
+    video_upload_timeout,
 )
 from ops_queue import OpsQueue, State, TransientError  # noqa: E402
 from telegram_channel import MAX_TEXT_LENGTH, utf16_length  # noqa: E402
@@ -387,6 +391,40 @@ class ApprovalFlowTest(unittest.TestCase):
             digest_of(uploaded["bytes"]), manifest["files"]["video.mp4"]
         )
         self.assertEqual(request.package_hash, manifest["package_hash"])
+
+    def test_video_upload_timeout_scales_with_the_file_size(self):
+        video_bytes = b"v" * (256 * 1024)
+        write_package(self.root, video=video_bytes)
+        settings = replace(
+            self.settings, video_upload_timeout_seconds=30.0
+        )
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: NOW,
+        )
+
+        service.post_request(CONTENT_ID)
+
+        expected = 30.0 + len(video_bytes) / MIN_VIDEO_UPLOAD_BYTES_PER_SECOND
+        self.assertAlmostEqual(self.fake.video_calls()[0]["timeout"], expected)
+        self.assertGreater(self.fake.video_calls()[0]["timeout"], 15.0)
+        self.assertAlmostEqual(
+            self.fake.calls[-1]["timeout"], 15.0
+        )
+
+    def test_video_upload_timeout_is_capped(self):
+        self.assertEqual(
+            video_upload_timeout(60.0, 10**12),
+            MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS,
+        )
+        self.assertGreater(
+            video_upload_timeout(60.0, 50 * 1024 * 1024), 60.0
+        )
 
     def test_package_changing_before_the_upload_refuses_to_post_and_stores_nothing(self):
         write_package(self.root)
@@ -1799,6 +1837,30 @@ class SettingsTest(unittest.TestCase):
             settings.target_queues,
             {"telegram-main": "/tmp/tg.db", "facebook-page": "/tmp/fb.db"},
         )
+        self.assertEqual(
+            settings.video_upload_timeout_seconds,
+            approvals.DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS,
+        )
+
+    def test_video_upload_timeout_env_is_optional_and_validated(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+
+        settings = approval_settings_from_env(
+            {**base, "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS": "120.5"}
+        )
+        self.assertEqual(settings.video_upload_timeout_seconds, 120.5)
+
+        for value in ("0", "-1", "abc", "nan", "inf"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                approval_settings_from_env(
+                    {**base, "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS": value}
+                )
 
     def test_enabled_without_required_values_fails_closed(self):
         base = {
