@@ -2,7 +2,7 @@
 
 Mục đích: sau mỗi video, ghi lại **từng bước mất bao lâu** để cuối Phase 2 chỉ ra **2 nút thắt lớn nhất** (`design-phong-marketing-ai.md` mục 9, Phase 2).
 
-Áp dụng từ **Phase 2** khi Giám đốc đăng tay. Quy trình này không đụng tới việc đăng bài và không thay đổi quyền của bạn.
+**Trạng thái:** quy trình của Phase 2, khi Giám đốc còn đăng tay. Từ Phase 3 (Ops tự đăng sau ✅) **không hỏi mặc định**; chỉ ghi khi Giám đốc yêu cầu. Quy trình này không đụng tới việc đăng bài và không thay đổi quyền của bạn.
 
 ## Nơi ghi
 - Một Issue ghim tên **"Nhật ký thời gian"** trong repo `marketing-hq`. Nếu chưa có, **báo Giám đốc** để tạo hoặc duyệt việc tạo (🔴), không tự tạo ngoài phạm vi `phan-quyen.md`.
@@ -10,7 +10,7 @@ Mục đích: sau mỗi video, ghi lại **từng bước mất bao lâu** để
 - Thẻ nội dung của video (nếu có) chỉ cần link tới comment, để tra lại được.
 
 ## Khi nào hỏi
-- Khi Giám đốc báo đã đăng xong video (hoặc thẻ chuyển sang `tt:xong`).
+- Khi Giám đốc báo đã đăng xong video. Lưu ý: `tt:xong` trên thẻ nội dung nghĩa là gói đã được duyệt và **xếp hàng đăng**, chưa chắc đã đăng xong.
 - Hỏi **một lần, một tin nhắn**, theo mẫu bên dưới. Giám đốc trả lời theo cách nào cũng được ("kịch bản 20, giọng 15…").
 - **Không nhắc lại.** Nếu hơn 24 giờ chưa có trả lời, ghi comment với các bước là `chưa có số liệu`. Bạn có thể hỏi lại một lần trong báo cáo sáng, không hơn.
 
