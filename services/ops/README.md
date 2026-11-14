@@ -164,7 +164,8 @@ python3 -m content stories --limit 10 --top 5
   tối đa 3 kết quả tìm kiếm Wikipedia. Ứng viên Wikipedia có tối đa 8 tham chiếu khác tên
   miền, kèm tiêu đề nguồn và câu chứa tham chiếu từ wikitext. Code không tải trang đích;
   các kết quả cần được kiểm tra nội dung khi duyệt. Tin RSS có đối chiếu được ưu tiên chọn
-  trong từng feed; heuristic chỉ dành cho tiếng Anh, cần ≥ 3 từ chung, ≥ 40% từ nội dung
+  trong từng feed, và danh sách ứng viên bỏ tin trùng sự kiện với tin đã chọn (bản ở báo kia
+  chỉ làm nguồn đối chiếu); heuristic chỉ dành cho tiếng Anh, cần ≥ 3 từ chung, ≥ 40% từ nội dung
   của tiêu đề ngắn hơn và tín hiệu tên riêng, không khớp hai tiêu đề Title Case. Phản hồi
   bài Wikipedia vượt 2 MB không có evidence tham chiếu. Request Wikimedia API cách nhau tối thiểu
   6,5 giây (lượt `--limit 10` có thể thêm khoảng 1,5 phút); HTTP 429 được thử lại tối đa

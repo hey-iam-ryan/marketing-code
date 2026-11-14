@@ -1,6 +1,4 @@
 """Đối chiếu chỉ dùng phản hồi API qua transport giả."""
-import subprocess
-import sys
 import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -37,7 +35,8 @@ class EvidenceTest(unittest.TestCase):
         text = "{{outer|" + "x" * 1_000_000 + "{{nested}}}} Claim<ref>https://a.example</ref>"
         start = time.monotonic()
         self.assertEqual(len(_wikitext_references(text)), 1)
-        self.assertLess(time.monotonic() - start, 1.0)
+        # Smoke bound only: quadratic parsing of this input takes minutes.
+        self.assertLess(time.monotonic() - start, 5.0)
         self.assertEqual(len(_wikitext_references("Fact<ref>https://a.example</ref>" * 600)), 500)
 
     def test_unclosed_reference_recovers_and_consecutive_refs_reuse_context(self):
@@ -50,11 +49,28 @@ class EvidenceTest(unittest.TestCase):
         text = "First<ref>https://a.example</ref> Second<ref>no URL</ref><ref>https://b.example</ref>"
         self.assertEqual(_wikitext_references(text)[-1][2], "Second")
 
-    def test_malformed_reference_bodies_finish_within_two_seconds(self):
-        code = ("from content.corroborate import _wikitext_references\n"
-                "for body in ('[http://a' * 23000, '{{cite web|' + '|' * 200000):\n"
-                "    _wikitext_references('Claim<ref>' + body + '</ref>')\n")
-        subprocess.run([sys.executable, "-c", code], check=True, timeout=2)
+    def test_malformed_reference_bodies_finish_quickly(self):
+        # Smoke bound only: the backtracking versions took tens of seconds on these inputs.
+        bodies = ("[http://a" * 23000, "{{cite web|" + "|" * 200000,
+                  ("[http://" + "x" * 493 + " " * 3400) * 1)
+        start = time.monotonic()
+        for body in bodies:
+            _wikitext_references("Claim<ref>" + body + "</ref>")
+        _wikitext_references(("<ref>[http://" + "x" * 493 + " " * 3400 + "</ref>") * 400)
+        self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_refs_after_markup_reuse_sentence_but_not_across_paragraphs(self):
+        text = ("Apollo 11 landed on the Moon in 1969.<ref>[https://a.example/a A]</ref>"
+                "[[File:Apollo11.jpg|thumb|Crew of Apollo 11]]<ref>[https://b.example/b B]</ref>"
+                "{{citation needed}}<ref>[https://c.example/c C]</ref>\n"
+                "[[File:x.jpg]]<ref>[https://d.example/d D]</ref>")
+        self.assertEqual([context for _, _, context in _wikitext_references(text)], [
+            "Apollo 11 landed on the Moon in 1969.", "Apollo 11 landed on the Moon in 1969.",
+            "Apollo 11 landed on the Moon in 1969.", ""])
+
+    def test_unclosed_file_link_ends_at_line_break(self):
+        text = "Broken [[File:a.jpg|thumb text\nKept claim<ref>https://b.example</ref>"
+        self.assertEqual(_wikitext_references(text)[0][2], "Kept claim")
 
     def test_reference_target_length_limits(self):
         url = "https://example.org/" + "x" * (500 - len("https://example.org/"))

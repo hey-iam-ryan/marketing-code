@@ -223,6 +223,7 @@ class FetchCandidatesTest(unittest.TestCase):
             (False, "Biden signs executive order on immigration", "Trump Signs Executive Order On Tariffs"),
             (False, "Paris climate deal breaks apart during historic international summit negotiations", "Paris climate deal signed by leaders across multiple nations today"),
             (False, "Officials Welcome Historic Climate Deal", "Leaders Welcome Historic Climate Deal"),
+            (False, "global trade war escalates sharply", "global trade war talks stall completely"),
         ]
         for expected, a, b in cases:
             with self.subTest(a=a, b=b):
@@ -247,9 +248,11 @@ class FetchCandidatesTest(unittest.TestCase):
         self.assertEqual([item.url for item in result.pool], [url for _, url in feed_a_items + feed_b_items])
         self.assertEqual([item.url for item in result.candidates], [
             "https://en.wikipedia.org/wiki/Su_kien", "https://en.wikipedia.org/wiki/Bai_noi_bat",
-            "https://en.wikipedia.org/wiki/Bai_ngau_nhien", feed_a_items[1][1], feed_b_items[1][1],
-            "https://en.wikipedia.org/wiki/Tin", feed_a_items[0][1], feed_b_items[0][1],
+            "https://en.wikipedia.org/wiki/Bai_ngau_nhien", feed_a_items[1][1], feed_b_items[0][1],
+            "https://en.wikipedia.org/wiki/Tin", feed_a_items[0][1], feed_a_items[2][1],
         ])
+        # The other paper's report of the same event stays available as evidence only.
+        self.assertIn(feed_b_items[1][1], [item.url for item in result.pool])
         self.assertEqual(len(transport.calls), 5)
 
     def test_interleaves_wikipedia_sources_and_rss(self):

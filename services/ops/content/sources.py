@@ -40,7 +40,7 @@ SUMMARY_MAX = 1200
 MAX_ITEMS_PER_SOURCE = 20
 
 _TITLE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
-_TITLE_STOPWORDS = frozenset((
+TITLE_STOPWORDS = frozenset((
     "the and for with from that this have has had was were are but not its their into over "
     "after before says said new will amid about more than they them who what when where how "
     "his her our out one two as at by in of on or to a an is it be "
@@ -49,20 +49,21 @@ _TITLE_STOPWORDS = frozenset((
 ).split())
 
 
-def _title_words(title: str) -> set[str]:
+def title_words(title: str) -> set[str]:
     return {word.casefold() for word in _TITLE_WORD.findall(title)
-            if len(word) >= 3 and word.casefold() not in _TITLE_STOPWORDS}
+            if len(word) >= 3 and word.casefold() not in TITLE_STOPWORDS}
 
 
 def _title_features(title: str) -> tuple[set[str], set[str], str, bool]:
     words = _TITLE_WORD.findall(title)
     content = [(index, word) for index, word in enumerate(words)
-               if len(word) >= 3 and word.casefold() not in _TITLE_STOPWORDS]
+               if len(word) >= 3 and word.casefold() not in TITLE_STOPWORDS]
     following = [word for index, word in content if index > 0]
+    first = words[0] if words else ""
     title_case = len(following) >= 3 and all(word[0].isupper() for word in following)
     proper = {word.casefold() for index, word in content if index > 0 and word[0].isupper()}
     return ({word.casefold() for _, word in content}, proper,
-            words[0].casefold() if words else "", title_case)
+            first.casefold() if first[:1].isupper() else "", title_case)
 
 
 def same_event(a: str, b: str) -> bool:
@@ -73,7 +74,7 @@ def same_event(a: str, b: str) -> bool:
         return False
     common = words_a & words_b
     entities = (set() if title_case_a else proper_a) | (set() if title_case_b else proper_b)
-    if first_a == first_b:
+    if first_a and first_a == first_b:
         entities.add(first_a)
     return (len(common) >= 3 and bool(common & entities)
             and len(common) / min(len(words_a), len(words_b)) >= 0.4)
@@ -428,7 +429,10 @@ def _display_feed(feed_url: str) -> str:
 
 
 def _interleave(groups: Sequence[Sequence[Candidate]], limit: int) -> list[Candidate]:
-    """Xen kẽ nguồn để top không bị một nguồn chiếm hết; khử trùng theo URL."""
+    """Xen kẽ nguồn để top không bị một nguồn chiếm hết; khử trùng theo URL và sự kiện.
+
+    Tin cùng sự kiện ở báo khác vẫn nằm trong ``pool`` để làm nguồn đối chiếu.
+    """
     queues = [list(group) for group in groups if group]
     result: list[Candidate] = []
     seen: set[str] = set()
@@ -438,7 +442,7 @@ def _interleave(groups: Sequence[Sequence[Candidate]], limit: int) -> list[Candi
             while queue:
                 item = queue.pop(0)
                 key = item.url.rstrip("/").casefold()
-                if key in seen:
+                if key in seen or any(same_event(item.title, chosen.title) for chosen in result):
                     continue
                 seen.add(key)
                 result.append(item)

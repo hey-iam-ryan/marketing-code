@@ -10,7 +10,7 @@ from content.domains import source_host
 from content.http import HttpError, Transport, fetch_json
 from content.policy import is_blocked_domain
 from content.sources import (Candidate, SourceError, WIKIPEDIA_API_BASE, _headers, _safe_url,
-                             _title_words, _wikipedia_page_url, same_event, strip_html)
+                             TITLE_STOPWORDS, _wikipedia_page_url, same_event, strip_html, title_words)
 from content.textutil import clean_text
 
 MAX_EVIDENCE_PER_CANDIDATE = 8
@@ -28,7 +28,7 @@ class Evidence:
     snippet: str
 
 
-_STOPWORDS = frozenset("the and for with from that this have has had was were are but not its their into over after before says said new will amid about more than they them who what when where how his her our out one two as at by in of on or to a an is it be".split())
+_STOPWORDS = TITLE_STOPWORDS
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _REF_OPEN = re.compile(r"<ref\b[^<>]*>", re.IGNORECASE)
 _REF_CLOSE = re.compile(r"</ref\s*>", re.IGNORECASE)
@@ -52,6 +52,9 @@ def _plain_context(text: str) -> str:
         if not depth and not file_depth and pair == "[[" and text[i + 2:i + 8].lower().startswith(("file:", "image:")):
             file_depth = 1
             i += 2
+        elif file_depth and text[i] == "\n":
+            # An unclosed file link must not swallow the rest of the paragraph.
+            file_depth = 0
         elif file_depth and pair == "[[":
             file_depth += 1
             i += 2
@@ -78,7 +81,7 @@ def _plain_context(text: str) -> str:
 
 def _ref_target(body: str) -> tuple[str, str]:
     body = body[:4000]
-    if re.search(r"{{\s{0,4000}cite\b", body, re.IGNORECASE):
+    if re.search(r"{{\s*cite\b", body, re.IGNORECASE):
         fields = {}
         for part in body.split("|")[1:]:
             key, separator, value = part.partition("=")
@@ -87,7 +90,7 @@ def _ref_target(body: str) -> tuple[str, str]:
         if fields.get("url"):
             return ((fields["url"], fields.get("title", "")[:300])
                     if len(fields["url"]) <= 500 else ("", ""))
-    link = re.search(r"\[(https?://[^\s\]<>|}]{1,493})(?:[^\S\r\n]{1,4000}([^\]\r\n]{0,300}))?\]", body, re.IGNORECASE)
+    link = re.search(r"\[(https?://[^\s\]<>|}]{1,493})(?:[^\S\r\n]{1,40}([^\]\r\n]{0,300}))?\]", body, re.IGNORECASE)
     if link and len(link.group(1)) <= 500:
         return link.group(1), (link.group(2) or "").strip()
     url = _URL.search(body)
@@ -125,7 +128,9 @@ def _wikitext_references(text: str) -> list[tuple[str, str, str]]:
         boundary = max(segment.rfind(". ") + 2 if ". " in segment else 0,
                        segment.rfind("\n") + 1)
         context = _plain_context(segment[boundary:])
-        if previous_context and not any(char.isalnum() for char in segment):
+        # Refs separated only by markup or punctuation cite the same sentence.
+        if (previous_context and not any(char.isalnum() for char in context)
+                and "\n" not in segment):
             context = previous_context
         if target[0]:
             references.append((*target, context))
@@ -136,12 +141,12 @@ def _wikitext_references(text: str) -> list[tuple[str, str, str]]:
 
 
 def _rss_evidence(candidate: Candidate, pool: Sequence[Candidate]) -> list[Evidence]:
-    words = _title_words(candidate.title)
+    words = title_words(candidate.title)
     matches = []
     for item in pool:
         if source_host(item.url) == source_host(candidate.url):
             continue
-        common = words & _title_words(item.title)
+        common = words & title_words(item.title)
         if same_event(candidate.title, item.title):
             matches.append((len(common), item))
     matches.sort(key=lambda match: -match[0])

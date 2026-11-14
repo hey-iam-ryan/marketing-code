@@ -70,6 +70,8 @@ Một lượt chạy thật `python3 -m content stories --limit 10 --top 5` có 
 
 ### 2. Ứng viên RSS: đối chiếu chéo giữa các feed (`content/sources.py`, `content/corroborate.py`, `content/pipeline.py`)
 
+> Quy tắc khớp tiêu đề ở mục này đã được thay bằng `same_event` trong mục "Vòng 2" bên dưới.
+
 - `FetchResult` thêm trường `pool: tuple[Candidate, ...] = ()`: mọi mục RSS đã đọc từ mọi feed
   (tối đa `MAX_ITEMS_PER_SOURCE` mỗi feed, đã qua `_candidate`), không chỉ các ứng viên được chọn.
   `fetch_candidates` điền trường này; không thêm request.
@@ -192,3 +194,20 @@ Acceptance bổ sung:
   thứ tự Wikipedia và `pool` không đổi.
 - Test prompt có quy tắc mục 5.
 - Toàn bộ test Ops, `check_repo.py`, `roadmap.py check`, `git diff --check` đạt.
+
+## Sửa của master sau review vòng 2
+
+Lượt chạy thử code nhánh sau vòng 2: 5/5 chuyện đạt, nhưng hai chuyện là cùng một sự kiện (bản
+BBC và bản Guardian). Người dùng chọn bỏ trùng sự kiện trước khi merge. Đã hết hai lượt Codex,
+các sửa dưới đây nhỏ nên master tự làm:
+
+- `_interleave`: bỏ ứng viên `same_event` với ứng viên đã chọn; bản ở báo kia vẫn ở `pool`.
+- Test ReDoS đo trực tiếp thay vì chạy tiến trình con (tiến trình con không thấy `content`
+  khi CI chạy từ gốc repo); thêm ca 400 ref có URL dài và khoảng trắng; ngưỡng thời gian là
+  smoke bound 5 s. Nhánh link chỉ nhận tối đa 40 khoảng trắng giữa URL và tiêu đề.
+- Ref chỉ cách ref trước bởi markup (`[[File:...]]`, `{{citation needed}}`) dùng lại câu trích,
+  trừ khi qua dòng mới; link file không đóng kết thúc ở dòng mới.
+- `same_event` chỉ coi từ đầu chung là tín hiệu tên riêng khi viết hoa ở cả hai tiêu đề.
+- `title_words`, `TITLE_STOPWORDS` công khai trong `sources.py`; `corroborate` dùng chung bộ stopword.
+- Chấp nhận, không sửa: acronym 2 ký tự bị bỏ khi khớp; khớp theo chủ đề vẫn có thể ghép hai
+  diễn biến khác nhau của cùng một sự kiện (`verified_facts` vẫn đòi URL ứng viên).

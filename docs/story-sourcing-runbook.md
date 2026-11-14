@@ -91,7 +91,8 @@ fi
   RSS, code đối chiếu tối đa 3 tin cùng sự kiện từ các feed khác tên miền đã đọc, rồi thêm
   tối đa 3 kết quả tìm kiếm Wikipedia. Không tải nội dung trang đích; trùng khớp tiêu đề
   không bảo đảm các nguồn xác nhận cùng tình tiết.
-  Trong mỗi feed, tin có đối chiếu được ưu tiên chọn trước; thứ tự pool không đổi. Heuristic
+  Trong mỗi feed, tin có đối chiếu được ưu tiên chọn trước; thứ tự pool không đổi. Danh sách
+  ứng viên bỏ tin trùng sự kiện với tin đã chọn; bản ở báo kia chỉ làm nguồn đối chiếu. Heuristic
   tiêu đề chỉ dành cho tiếng Anh: cần ít nhất 3 từ chung, chiếm ≥ 40% số từ nội dung của
   tiêu đề ngắn hơn, và có tín hiệu tên riêng; hai tiêu đề viết hoa kiểu Title Case không khớp.
   Phản hồi bài Wikipedia vượt giới hạn 2 MB không có evidence tham chiếu.
