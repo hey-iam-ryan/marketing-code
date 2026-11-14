@@ -229,6 +229,32 @@ class PipelineTest(unittest.TestCase):
         brief = json.loads((directory / "brief.json").read_text(encoding="utf-8"))
         self.assertEqual(brief["content_id"], CONTENT_ID)
 
+    def test_reviewer_reply_with_a_misspelled_criterion_is_asked_again(self):
+        body = json.loads(guard_response(5))
+        body["reasons"][-1]["criterion"] = "an-toan-ngu-that"
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(
+            REVIEWER_MODEL, [json.dumps(body, ensure_ascii=False), guard_response(5)], "reviewer"
+        )
+
+        result = self.run_pipeline(writer, reviewer)
+
+        self.assertEqual(result.status, STATUS_OK)
+        self.assertEqual(result.brand_guard["score"], 5)
+        self.assertEqual(result.requests, {"writer-vn": 1, "reviewer": 2})
+        self.assertIn("an-toan-ngu-that", reviewer.messages[1][-1]["content"])
+
+    def test_reviewer_reply_wrong_twice_still_fails_without_package(self):
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, ["không phải JSON"], "reviewer")
+
+        with self.assertRaises(ValueError) as ctx:
+            self.run_pipeline(writer, reviewer)
+
+        self.assertIn("JSON", str(ctx.exception))
+        self.assertEqual(reviewer.requests_used, 2)
+        self.assertFalse((self.root / CONTENT_ID).exists())
+
     def test_validation_errors_are_sent_back_and_retried(self):
         bad = script_text(video_id="vn-9999")
         writer = FakeRole(WRITER_MODEL, [bad, script_text()], "writer-vn")

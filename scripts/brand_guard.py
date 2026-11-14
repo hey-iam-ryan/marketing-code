@@ -145,13 +145,39 @@ def _report(gate: dict, verdict: dict | None, threshold: int) -> dict:
     }
 
 
+def _contract_repair_note(exc: BrandGuardError) -> str:
+    """Tin nhắn yêu cầu model trả lại đúng hợp đồng; lỗi bỏ '<'/'>' để không mở thẻ dữ liệu."""
+    problem = str(exc).replace("<", "").replace(">", "")[:200]
+    return (
+        f"Phản hồi trên sai hợp đồng: {problem}. Trả lại đúng một đối tượng JSON theo định dạng đã "
+        f"nêu, đủ đúng năm tiêu chí, viết chính xác: {', '.join(CRITERIA)}. Không thêm chữ nào khác."
+    )
+
+
 def evaluate(doc: Any, bible: str, history: list[dict] | None, client: Client,
-             threshold: int = PASS_THRESHOLD) -> dict:
-    """Cổng xác định trước; chỉ khi qua mới gọi model, để không tốn lượt cho kịch bản đã hỏng."""
+             threshold: int = PASS_THRESHOLD, contract_retries: int = 0) -> dict:
+    """Cổng xác định trước; chỉ khi qua mới gọi model, để không tốn lượt cho kịch bản đã hỏng.
+
+    Phản hồi sai hợp đồng (JSON hỏng, tiêu chí gõ sai...) được hỏi lại tối đa
+    ``contract_retries`` lần, kèm phản hồi cũ và lỗi cụ thể. Mỗi phản hồi vẫn kiểm tra chặt, không đoán;
+    hết lượt hỏi lại thì ném ``BrandGuardError`` như trước.
+    """
     gate = _gate(doc, history)
     if not gate["passed"]:
         return _report(gate, None, threshold)
-    verdict = parse_response(client(build_prompt(doc, bible, history)))
+    messages = build_prompt(doc, bible, history)
+    for attempt in range(max(0, contract_retries) + 1):
+        reply = client(messages)
+        try:
+            verdict = parse_response(reply)
+            break
+        except BrandGuardError as exc:
+            if attempt >= contract_retries:
+                raise
+            messages = messages + [
+                {"role": "assistant", "content": reply if isinstance(reply, str) else ""},
+                {"role": "user", "content": _contract_repair_note(exc)},
+            ]
     return _report(gate, verdict, threshold)
 
 
