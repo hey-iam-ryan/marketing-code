@@ -373,7 +373,9 @@ class MeasuredDurationTest(unittest.TestCase):
         first = next(scene for scene in report["scenes"] if scene["id"] == "s1")
         self.assertAlmostEqual(first["duration_s"], 4.0, places=3)
 
-    def test_timeline_drift_over_tolerance_stops_before_render(self):
+    def test_composition_out_of_sync_with_voice_stops_before_render(self):
+        # Giọng cảnh s1 dài 4,5 giây nhưng composition vẫn theo kế hoạch 4 giây: hình lệch
+        # tiếng 0,5 giây nên dừng ở kiểm tra tĩnh, không gọi renderer.
         script = support.script_doc()
         tts_script = json.loads(json.dumps(script))
         tts_script["scenes"][0]["duration_s"] = 4.5
@@ -388,13 +390,41 @@ class MeasuredDurationTest(unittest.TestCase):
         outcome = instance.run_once()
 
         self.assertFalse(outcome.ok)
-        self.assertEqual(outcome.reason, "timing_drift")
+        self.assertEqual(outcome.reason, "static_check")
         self.assertIn("s1", outcome.failing_scenes)
         self.assertEqual(renderer.calls, [])
         self.assertFalse((directory / protocol.VIDEO_NAME).exists())
         failed = json.loads((directory / protocol.FAILED_NAME).read_text(encoding="utf-8"))
-        self.assertEqual(failed["reason"], "timing_drift")
+        self.assertEqual(failed["reason"], "static_check")
         self.assertIn("s1", failed["failing_scenes"])
+
+    def test_voice_longer_than_plan_still_renders_when_composition_matches(self):
+        # Kế hoạch s1 là 4 giây, giọng thật 7 giây; composition viết theo giọng thì vẫn dựng
+        # và report ghi lệch kế hoạch.
+        script = support.script_doc()
+        tts_script = json.loads(json.dumps(script))
+        tts_script["scenes"][0]["duration_s"] = 7.0
+        voice_durations = support.planned_durations(tts_script)
+        directory = support.make_package(
+            self.root,
+            script=script,
+            html=support.composition(list(voice_durations.items())),
+        )
+        renderer = support.FakeRenderer()
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=support.RecordingTTS(tts_script, directory / "tts"),
+            renderer=renderer,
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        first = next(scene for scene in report["scenes"] if scene["id"] == "s1")
+        self.assertAlmostEqual(first["planned_s"], 4.0, places=3)
+        self.assertAlmostEqual(first["duration_s"], 7.0, places=3)
+        self.assertAlmostEqual(first["drift_s"], 3.0, places=3)
 
 
 class PassiveSafetyTest(unittest.TestCase):

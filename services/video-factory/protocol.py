@@ -253,3 +253,23 @@ def read_request(root: str | os.PathLike[str], content_id: str) -> dict[str, Any
     if not directory.is_dir():
         raise ProtocolError(f"thư mục gói không tồn tại: {content_id}")
     return payload
+
+
+def read_voice_request(root: str | os.PathLike[str], content_id: str) -> dict[str, Any]:
+    """Đọc ``voice.request``: cùng version và kiểm tra ``content_id``/``script`` như yêu cầu dựng."""
+    directory = package_dir(root, content_id)
+    path = safe_file(root, content_id, VOICE_REQUEST_NAME, must_exist=True)
+    payload = read_json(path)
+    if not isinstance(payload, dict):
+        raise ProtocolError("voice.request phải là object JSON")
+    if payload.get("version") != REQUEST_VERSION:
+        raise ProtocolError(f"voice.request version phải bằng {REQUEST_VERSION}")
+    if payload.get("content_id") not in (None, content_id):
+        raise ProtocolError("content_id trong voice.request không khớp thư mục gói")
+    for key in ("script", "voice"):
+        value = payload.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ProtocolError(f"'{key}' trong voice.request phải là chuỗi")
+    if not directory.is_dir():
+        raise ProtocolError(f"thư mục gói không tồn tại: {content_id}")
+    return payload

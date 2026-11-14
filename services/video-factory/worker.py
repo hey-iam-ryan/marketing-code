@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
-"""Worker Video Factory: nhận ``render.request`` và dựng video trong container không mạng.
+"""Worker Video Factory: tạo giọng và dựng video trong container không mạng.
 
-Mỗi lần một video. Trình tự:
+Mỗi lần một việc, lượt giọng trước lượt dựng:
 
-1. Đọc ``render.request``, copy ``script.yaml``/``composition.html``/``assets``/``kit``
-   vào thư mục dựng riêng trong gói; chạy cổng ``scripts/scene_script.py`` + nhãn AI
-   trước khi TTS (clip > 5 giây hoặc bên thứ ba quá ngưỡng thì dừng ngay).
-2. TTS từng câu, **đo độ dài WAV thật** (không tin duration engine báo), tính timeline;
-   lệch > 0,2 giây là ``timing_drift`` và dừng trước khi dựng. Ghi ``timing.json``.
-3. Kiểm tra tĩnh **bản copy** composition; gọi renderer (HyperFrames) với bản copy đó
-   và narration WAV; ghi ``captions.srt``, ``report.json``.
+- **Lượt giọng** (``voice.request``): chạy cổng kịch bản, TTS từng câu, **đo độ dài WAV
+  thật**, lưu ``voice/sentence-NN.wav`` + ``voice.json`` (digest kịch bản, thời lượng từng
+  cảnh) rồi ``voice.done``; lỗi ghi ``voice.failed``. Ops dùng thời lượng này để viết
+  composition khớp giọng.
+- **Lượt dựng** (``render.request``):
+
+1. Copy ``script.yaml``/``composition.html``/``assets``/``kit`` vào thư mục dựng riêng
+   trong gói; chạy cổng ``scripts/scene_script.py`` + nhãn AI trước khi TTS (clip > 5 giây
+   hoặc bên thứ ba quá ngưỡng thì dừng ngay).
+2. Dùng lại giọng đã lưu nếu ``voice.json`` thuộc đúng kịch bản và giọng (khác thì
+   ``voice_stale``); gói không có lượt giọng thì TTS ngay. Tính timeline, ghi
+   ``timing.json``. ``duration_s`` trong kịch bản chỉ là kế hoạch: lệch được ghi vào
+   report; tổng giọng vượt giới hạn định dạng là ``too_long``.
+3. Kiểm tra tĩnh **bản copy** composition: hình lệch giọng > 0,2 giây thì dừng; gọi
+   renderer (HyperFrames) với bản copy đó và narration WAV; ghi ``captions.srt``,
+   ``report.json``.
 4. Ghi ``video.mp4``/``captions.srt``/``report.json`` bằng tên tạm rồi ``os.replace``;
    cuối cùng ghi ``render.done``. Lỗi ghi ``render.failed`` kèm lý do và cảnh lỗi.
 
@@ -25,6 +34,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -33,7 +43,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import yaml
 
@@ -74,8 +84,13 @@ VF_TEMP_PREFIXES = (
     ".timing.json.",
     ".captions.srt.",
     ".video.mp4.",
+    ".voice.done.",
+    ".voice.failed.",
+    ".voice.json.",
 )
-VF_DIR_PREFIXES = (".render-work-", ".render-video-")
+VF_DIR_PREFIXES = (".render-work-", ".render-video-", ".voice-work-")
+DEFAULT_VOICE = "vieneu-default"
+VOICE_FILE_RE = re.compile(r"^sentence-[0-9]{2,4}\.wav$", re.ASCII)
 
 
 class WorkerError(Exception):
@@ -110,14 +125,16 @@ class StaticCheckError(WorkerError):
         super().__init__(message)
 
 
-class TimingDriftError(WorkerError):
-    reason = "timing_drift"
+class TooLongError(WorkerError):
+    """Tổng thời lượng giọng thật vượt giới hạn định dạng (``short``: 60 giây)."""
 
-    def __init__(self, message: str, *, drifts: Sequence[timing.Drift]) -> None:
-        self.drifts = tuple(drifts)
-        self.failing_scenes = [drift.scene_id for drift in drifts]
-        self.details = [drift.as_dict() for drift in drifts]
-        super().__init__(message)
+    reason = "too_long"
+
+
+class VoiceStaleError(WorkerError):
+    """Giọng đã lưu không thuộc kịch bản/giọng hiện tại hoặc thiếu file; cần lượt giọng mới."""
+
+    reason = "voice_stale"
 
 
 @dataclass(frozen=True)
@@ -200,26 +217,32 @@ class RenderWorker:
 
     # -- vòng lặp ---------------------------------------------------------
     def run_once(self) -> RenderOutcome | None:
-        try:
-            packages = protocol.list_request_packages(self.root)
-        except protocol.ProtocolError as exc:
-            print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr, flush=True)
-            return None
-        for content_id in packages:
+        """Xử lý tối đa một việc: yêu cầu giọng đang chờ trước, rồi tới yêu cầu dựng."""
+        passes = (
+            (protocol.list_voice_packages, protocol.read_voice_request, self._voice, protocol.VOICE_FAILED_NAME),
+            (protocol.list_request_packages, protocol.read_request, self._render, protocol.FAILED_NAME),
+        )
+        for list_packages, read, handle, failed_name in passes:
             try:
-                request = protocol.read_request(self.root, content_id)
-            except (protocol.ProtocolError, OSError) as exc:
-                message = f"{type(exc).__name__}: {exc}"
-                self._best_effort_failed(content_id, RequestError.reason, [], [message])
-                return RenderOutcome(content_id, False, RequestError.reason, (), False)
-            try:
-                return self._render(content_id, request)
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except Exception as exc:  # noqa: BLE001 - một gói lỗi không làm chết loop
-                message = f"{type(exc).__name__}: {exc}"
-                self._best_effort_failed(content_id, "worker_error", [], [message])
-                return RenderOutcome(content_id, False, "worker_error", (), False)
+                packages = list_packages(self.root)
+            except protocol.ProtocolError as exc:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr, flush=True)
+                return None
+            for content_id in packages:
+                try:
+                    request = read(self.root, content_id)
+                except (protocol.ProtocolError, OSError) as exc:
+                    message = f"{type(exc).__name__}: {exc}"
+                    self._best_effort_failed(content_id, RequestError.reason, [], [message], failed_name)
+                    return RenderOutcome(content_id, False, RequestError.reason, (), False)
+                try:
+                    return handle(content_id, request)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - một gói lỗi không làm chết loop
+                    message = f"{type(exc).__name__}: {exc}"
+                    self._best_effort_failed(content_id, "worker_error", [], [message], failed_name)
+                    return RenderOutcome(content_id, False, "worker_error", (), False)
         return None
 
     def run_forever(self, *, poll_seconds: float = DEFAULT_POLL_SECONDS, once: bool = False) -> int:
@@ -248,6 +271,218 @@ class RenderWorker:
             except KeyboardInterrupt:
                 return 0
 
+    # -- lượt giọng ---------------------------------------------------------
+    def _voice(self, content_id: str, request: Mapping[str, Any]) -> RenderOutcome:
+        """Tạo và lưu giọng từng câu cho gói; Ops đọc ``voice.json`` để viết composition."""
+        directory: Path | None = None
+        marker: Path | None = None
+        resumed = False
+        timeline: timing.Timeline | None = None
+        workdir: Path | None = None
+        produced: list[Path] = []
+        interrupted = False
+        try:
+            directory = protocol.package_dir(self.root, content_id)
+            marker, resumed = protocol.acquire_inprogress(directory)
+            self._clean_leftovers(directory)
+            script_src = protocol.safe_file(
+                self.root,
+                content_id,
+                str(request.get("script") or protocol.SCRIPT_NAME),
+                must_exist=True,
+            )
+            workdir = Path(tempfile.mkdtemp(prefix=".voice-work-", dir=str(directory)))
+            doc, scenes, _findings, script_copy = self._load_script(script_src, workdir)
+            voice = str(request.get("voice") or DEFAULT_VOICE)
+            durations, items = self._synthesize(scenes, voice)
+            produced = [path for _, _, path in items]
+            timeline = timing.build_timeline(scenes, durations)
+            self._check_length(doc, timeline.total_s)
+
+            stage = workdir / protocol.VOICE_DIR_NAME
+            stage.mkdir()
+            sentences: list[dict[str, object]] = []
+            for index, (scene_id, text, path) in enumerate(items, start=1):
+                name = f"sentence-{index:02d}.wav"
+                shutil.move(str(path), str(stage / name))
+                (stage / name).chmod(0o644)
+                sentences.append(
+                    {
+                        "scene_id": scene_id,
+                        "text": text,
+                        "file": name,
+                        "duration_s": round(wav_duration(stage / name), 3),
+                    }
+                )
+            produced = []
+
+            # Bỏ manifest cũ trước khi thay thư mục giọng: không lúc nào manifest trỏ tới WAV
+            # của lần tạo khác.
+            manifest_path = directory / protocol.VOICE_MANIFEST_NAME
+            if manifest_path.is_symlink() or manifest_path.exists():
+                manifest_path.unlink()
+            final = directory / protocol.VOICE_DIR_NAME
+            if final.is_symlink() or final.is_file():
+                final.unlink()
+            elif final.exists():
+                shutil.rmtree(final)
+            os.replace(stage, final)
+
+            protocol.atomic_write_json(
+                manifest_path,
+                {
+                    "version": REQUEST_VERSION,
+                    "content_id": content_id,
+                    "script_hash": _digest(script_copy),
+                    "voice": voice,
+                    "engine": getattr(self.tts, "name", type(self.tts).__name__),
+                    "scene_durations": {
+                        scene.scene_id: round(scene.duration_s, 3) for scene in timeline.scenes
+                    },
+                    "total_s": round(timeline.total_s, 3),
+                    "sentences": sentences,
+                    "generated_at": self._now(),
+                },
+            )
+            protocol.atomic_write_json(
+                directory / protocol.VOICE_DONE_NAME,
+                {
+                    "version": REQUEST_VERSION,
+                    "content_id": content_id,
+                    "status": "done",
+                    "generated_at": self._now(),
+                    "resumed": resumed,
+                    "duration_s": round(timeline.total_s, 3),
+                },
+            )
+            (directory / protocol.VOICE_FAILED_NAME).unlink(missing_ok=True)
+            return RenderOutcome(content_id, True, "voice_done", (), resumed)
+        except (KeyboardInterrupt, SystemExit):
+            interrupted = True
+            raise
+        except Exception as exc:  # noqa: BLE001 - mọi lỗi thành voice.failed, worker sống tiếp
+            reason, failing, details = _failure(exc)
+            self._write_failed(
+                content_id, directory, reason, failing, details, resumed, timeline,
+                failed_name=protocol.VOICE_FAILED_NAME,
+            )
+            return RenderOutcome(content_id, False, reason, tuple(failing), resumed)
+        finally:
+            _remove_files(produced)
+            if workdir is not None:
+                shutil.rmtree(workdir, ignore_errors=True)
+            if marker is not None and not interrupted:
+                protocol.release_inprogress(marker)
+
+    def _load_script(
+        self, script_src: Path, workdir: Path
+    ) -> tuple[Mapping[str, Any], list[Mapping[str, Any]], list[dict[str, object]], Path]:
+        """Copy kịch bản vào thư mục làm việc, đọc YAML và chạy cổng trước khi TTS."""
+        script_copy = workdir / protocol.SCRIPT_NAME
+        self._copy_input(script_src, script_copy)
+        try:
+            doc = yaml.safe_load(script_copy.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ScriptError(f"không đọc được kịch bản: {type(exc).__name__}: {exc}") from None
+        scenes = doc.get("scenes") if isinstance(doc, Mapping) else None
+        if not isinstance(scenes, list) or not scenes:
+            raise ScriptError("kịch bản phải có scenes")
+        try:
+            findings = scene_gate.gate_script_for_worker(doc, self.scene_script, scenes)
+        except scene_gate.PreRenderGateError as exc:
+            raise ScriptGateError(
+                "kịch bản không qua cổng trước khi dựng; không gọi renderer",
+                failing_scenes=getattr(exc, "scene_ids", []),
+                details=exc.findings,
+            ) from None
+        return doc, scenes, findings, script_copy
+
+    def _synthesize(
+        self, scenes: Sequence[Mapping[str, Any]], voice: str
+    ) -> tuple[dict[str, list[float]], list[tuple[str, str, Path]]]:
+        """TTS từng câu; trả thời lượng đo từ WAV thật và ``(cảnh, câu, file)`` theo thứ tự."""
+        durations: dict[str, list[float]] = {}
+        items: list[tuple[str, str, Path]] = []
+        try:
+            for scene in scenes:
+                scene_id = str(scene.get("id") or "").strip()
+                if not scene_id:
+                    raise ScriptError("cảnh thiếu id")
+                sentences = timing.split_sentences(str(scene.get("narration") or ""))
+                if not sentences:
+                    raise ScriptError(f"cảnh '{scene_id}' không có câu nào trong narration")
+                scene_durations: list[float] = []
+                for sentence in sentences:
+                    result = self.tts.tts(sentence, voice)
+                    if not isinstance(result.path, (str, os.PathLike)):
+                        raise TTSError("TTS phải trả path tới file WAV")
+                    path = Path(result.path)
+                    if not path.is_file():
+                        raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
+                    # Đưa vào danh sách xóa trước khi đo để file hỏng cũng được dọn.
+                    items.append((scene_id, sentence, path))
+                    # Đo độ dài thật của WAV; không tin duration do engine tự báo.
+                    scene_durations.append(wav_duration(path))
+                durations[scene_id] = scene_durations
+        except BaseException:
+            _remove_files(path for _, _, path in items)
+            raise
+        return durations, items
+
+    def _saved_voice(
+        self, directory: Path, script_digest: str, voice: str
+    ) -> tuple[dict[str, list[float]], list[Path]] | None:
+        """Giọng đã lưu của đúng kịch bản và giọng; ``None`` nếu gói chưa có lượt giọng.
+
+        Có ``voice.json`` nhưng khác digest kịch bản, khác giọng hoặc thiếu WAV thì từ chối
+        (``voice_stale``) thay vì tạo giọng mới: composition được viết theo giọng đã lưu.
+        """
+        manifest_path = directory / protocol.VOICE_MANIFEST_NAME
+        if manifest_path.is_symlink():
+            raise protocol.UnsafePathError("voice.json là symlink, từ chối")
+        if not manifest_path.exists():
+            return None
+        try:
+            manifest = protocol.read_json(manifest_path)
+        except protocol.ProtocolError as exc:
+            raise VoiceStaleError(f"không đọc được voice.json: {exc}") from None
+        if not isinstance(manifest, Mapping):
+            raise VoiceStaleError("voice.json phải là object JSON")
+        if manifest.get("script_hash") != script_digest:
+            raise VoiceStaleError("giọng đã lưu thuộc bản kịch bản khác; cần chạy lại lượt giọng")
+        if manifest.get("voice") != voice:
+            raise VoiceStaleError(
+                f"giọng đã lưu là {manifest.get('voice')!r}, yêu cầu dựng dùng {voice!r}"
+            )
+        voice_dir = directory / protocol.VOICE_DIR_NAME
+        if voice_dir.is_symlink() or not voice_dir.is_dir():
+            raise VoiceStaleError("thiếu thư mục voice/ của lượt giọng")
+        durations: dict[str, list[float]] = {}
+        wavs: list[Path] = []
+        for item in _as_sequence(manifest.get("sentences")):
+            scene_id = item.get("scene_id") if isinstance(item, Mapping) else None
+            name = item.get("file") if isinstance(item, Mapping) else None
+            if not isinstance(scene_id, str) or not isinstance(name, str) or not VOICE_FILE_RE.fullmatch(name):
+                raise VoiceStaleError("voice.json có câu sai định dạng")
+            path = voice_dir / name
+            if path.is_symlink() or not path.is_file():
+                raise VoiceStaleError(f"thiếu file giọng {protocol.VOICE_DIR_NAME}/{name}")
+            durations.setdefault(scene_id, []).append(wav_duration(path))
+            wavs.append(path)
+        if not wavs:
+            raise VoiceStaleError("voice.json không có câu nào")
+        return durations, wavs
+
+    def _check_length(self, doc: Mapping[str, Any], total_s: float) -> None:
+        video = doc.get("video") if isinstance(doc, Mapping) else None
+        video_format = video.get("format") if isinstance(video, Mapping) else None
+        limit_for = getattr(self.scene_script, "max_total_seconds", None)
+        limit = limit_for(video_format) if callable(limit_for) else None
+        if limit is not None and total_s > limit + 1e-9:
+            raise TooLongError(
+                f"giọng dài {total_s:.1f} giây, định dạng {video_format} tối đa {limit:g} giây"
+            )
+
     # -- dựng một gói -----------------------------------------------------
     def _render(self, content_id: str, request: Mapping[str, Any]) -> RenderOutcome:
         directory: Path | None = None
@@ -274,64 +509,25 @@ class RenderWorker:
             )
 
             workdir = Path(tempfile.mkdtemp(prefix=".render-work-", dir=str(directory)))
-            script_copy = workdir / protocol.SCRIPT_NAME
-            self._copy_input(script_src, script_copy)
-            try:
-                doc = yaml.safe_load(script_copy.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-                raise ScriptError(f"không đọc được kịch bản: {type(exc).__name__}: {exc}") from None
-            scenes = doc.get("scenes") if isinstance(doc, Mapping) else None
-            if not isinstance(scenes, list) or not scenes:
-                raise ScriptError("kịch bản phải có scenes")
-
-            try:
-                findings = scene_gate.gate_script_for_worker(doc, self.scene_script, scenes)
-            except scene_gate.PreRenderGateError as exc:
-                raise ScriptGateError(
-                    "kịch bản không qua cổng trước khi dựng; không gọi renderer",
-                    failing_scenes=getattr(exc, "scene_ids", []),
-                    details=exc.findings,
-                ) from None
+            doc, scenes, findings, script_copy = self._load_script(script_src, workdir)
 
             self._copy_assets(directory, workdir)
             self._copy_kit(workdir)
             composition_copy = workdir / protocol.COMPOSITION_NAME
             composition_text = self._copy_composition(composition_src, composition_copy)
 
-            voice = str(request.get("voice") or "vieneu-default")
-            durations: dict[str, list[float]] = {}
-            wavs: list[Path] = []
+            voice = str(request.get("voice") or DEFAULT_VOICE)
+            temporary: list[Path] = []
             try:
-                for scene in scenes:
-                    scene_id = str(scene.get("id") or "").strip()
-                    if not scene_id:
-                        raise ScriptError("cảnh thiếu id")
-                    sentences = timing.split_sentences(str(scene.get("narration") or ""))
-                    if not sentences:
-                        raise ScriptError(f"cảnh '{scene_id}' không có câu nào trong narration")
-                    scene_durations: list[float] = []
-                    for sentence in sentences:
-                        result = self.tts.tts(sentence, voice)
-                        if not isinstance(result.path, Path) and not isinstance(result.path, (str, os.PathLike)):
-                            raise TTSError("TTS phải trả path tới file WAV")
-                        path = Path(result.path)
-                        if not path.is_file():
-                            raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
-                        # Đưa vào danh sách xóa trước khi đo để file hỏng cũng được dọn.
-                        wavs.append(path)
-                        # Đo độ dài thật của WAV; không tin duration do engine tự báo.
-                        length = wav_duration(path)
-                        scene_durations.append(length)
-                    durations[scene_id] = scene_durations
+                saved = self._saved_voice(directory, _digest(script_copy), voice)
+                if saved is not None:
+                    durations, wavs = saved
+                else:
+                    durations, items = self._synthesize(scenes, voice)
+                    wavs = temporary = [path for _, _, path in items]
                 timeline = timing.build_timeline(scenes, durations)
                 protocol.atomic_write_json(directory / protocol.TIMING_NAME, timing.timeline_report(timeline))
-
-                drifts = timeline.drifts()
-                if drifts:
-                    raise TimingDriftError(
-                        "thời lượng TTS lệch kịch bản quá dung sai; dừng trước khi dựng",
-                        drifts=drifts,
-                    )
+                self._check_length(doc, timeline.total_s)
 
                 expected = [(scene.scene_id, scene.duration_s) for scene in timeline.scenes]
                 static_findings = static_check.check_html(composition_text, expected)
@@ -344,13 +540,9 @@ class RenderWorker:
 
                 narration = concat_wavs(wavs, workdir / "narration.wav")
             finally:
-                # WAV từng câu chỉ cần tới lúc ghép narration; xóa ngay để tmpfs /tmp
-                # không tích lũy qua nhiều lần dựng (thành công hay lỗi).
-                for path in wavs:
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                # WAV tạo ngay trong lượt dựng chỉ cần tới lúc ghép narration; xóa để tmpfs
+                # /tmp không tích lũy. Giọng đã lưu của lượt giọng được giữ nguyên.
+                _remove_files(temporary)
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
                 self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")
@@ -415,34 +607,10 @@ class RenderWorker:
         except (KeyboardInterrupt, SystemExit):
             interrupted = True
             raise
-        except TimingDriftError as exc:
-            self._write_failed(content_id, directory, exc.reason, exc.failing_scenes, exc.details, resumed, timeline)
-            return RenderOutcome(content_id, False, exc.reason, tuple(exc.failing_scenes), resumed)
-        except ScriptGateError as exc:
-            self._write_failed(content_id, directory, exc.reason, exc.failing_scenes, exc.details, resumed, timeline)
-            return RenderOutcome(content_id, False, exc.reason, tuple(exc.failing_scenes), resumed)
-        except StaticCheckError as exc:
-            self._write_failed(content_id, directory, exc.reason, exc.failing_scenes, exc.details, resumed, timeline)
-            return RenderOutcome(content_id, False, exc.reason, tuple(exc.failing_scenes), resumed)
-        except TTSUnavailableError as exc:
-            self._write_failed(content_id, directory, "tts_unavailable", [], [str(exc)], resumed, timeline)
-            return RenderOutcome(content_id, False, "tts_unavailable", (), resumed)
-        except TTSError as exc:
-            self._write_failed(content_id, directory, "tts_error", [], [str(exc)], resumed, timeline)
-            return RenderOutcome(content_id, False, "tts_error", (), resumed)
-        except (ScriptError, RequestError) as exc:
-            self._write_failed(content_id, directory, exc.reason, [], [str(exc)], resumed, timeline)
-            return RenderOutcome(content_id, False, exc.reason, (), resumed)
-        except RenderError as exc:
-            self._write_failed(content_id, directory, "render_error", [], [str(exc)], resumed, timeline)
-            return RenderOutcome(content_id, False, "render_error", (), resumed)
-        except protocol.ProtocolError as exc:
-            self._write_failed(content_id, directory, "bad_request", [], [str(exc)], resumed, timeline)
-            return RenderOutcome(content_id, False, "bad_request", (), resumed)
         except Exception as exc:  # noqa: BLE001 - báo lỗi rõ, không làm chết worker
-            message = f"{type(exc).__name__}: {exc}"
-            self._write_failed(content_id, directory, "worker_error", [], [message], resumed, timeline)
-            return RenderOutcome(content_id, False, "worker_error", (), resumed)
+            reason, failing, details = _failure(exc)
+            self._write_failed(content_id, directory, reason, failing, details, resumed, timeline)
+            return RenderOutcome(content_id, False, reason, tuple(failing), resumed)
         finally:
             if workdir is not None:
                 shutil.rmtree(workdir, ignore_errors=True)
@@ -684,6 +852,8 @@ class RenderWorker:
         details: Sequence[object],
         resumed: bool,
         timeline: timing.Timeline | None,
+        *,
+        failed_name: str = protocol.FAILED_NAME,
     ) -> None:
         if directory is None:
             return
@@ -705,16 +875,24 @@ class RenderWorker:
                 scene.scene_id: round(scene.duration_s, 3) for scene in timeline.scenes
             }
         try:
-            protocol.atomic_write_json(directory / protocol.FAILED_NAME, payload)
+            protocol.atomic_write_json(directory / failed_name, payload)
         except (OSError, protocol.ProtocolError):
             pass
 
     def _best_effort_failed(
-        self, content_id: str, reason: str, failing_scenes: Sequence[str], details: Sequence[object]
+        self,
+        content_id: str,
+        reason: str,
+        failing_scenes: Sequence[str],
+        details: Sequence[object],
+        failed_name: str = protocol.FAILED_NAME,
     ) -> None:
         try:
             directory = protocol.package_dir(self.root, content_id)
-            self._write_failed(content_id, directory, reason, failing_scenes, details, False, None)
+            self._write_failed(
+                content_id, directory, reason, failing_scenes, details, False, None,
+                failed_name=failed_name,
+            )
         except (OSError, protocol.ProtocolError):
             pass
 
@@ -752,6 +930,31 @@ class RenderWorker:
                         entry.unlink()
             except OSError:
                 continue
+
+
+def _failure(exc: Exception) -> tuple[str, list[str], list[object]]:
+    """``(reason, cảnh lỗi, chi tiết)`` để ghi ``render.failed``/``voice.failed``."""
+    if isinstance(exc, (ScriptGateError, StaticCheckError)):
+        return exc.reason, list(exc.failing_scenes), list(exc.details)
+    if isinstance(exc, TTSUnavailableError):
+        return "tts_unavailable", [], [str(exc)]
+    if isinstance(exc, TTSError):
+        return "tts_error", [], [str(exc)]
+    if isinstance(exc, WorkerError):
+        return exc.reason, [], [str(exc)]
+    if isinstance(exc, RenderError):
+        return "render_error", [], [str(exc)]
+    if isinstance(exc, protocol.ProtocolError):
+        return "bad_request", [], [str(exc)]
+    return "worker_error", [], [f"{type(exc).__name__}: {exc}"]
+
+
+def _remove_files(paths: Iterable[Path]) -> None:
+    for path in paths:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _owned_by_current_user(st: os.stat_result) -> bool:
