@@ -109,8 +109,22 @@ def write_files_atomically(files: Mapping[Path, bytes]) -> None:
         raise
 
 
+# Artifact của lượt giọng (worker Video Factory) không thuộc nội dung gói và không được
+# vào ``manifest.files``/``package_hash``: chúng đổi mỗi lần chạy lại TTS.
+VOICE_ARTIFACT_NAMES = frozenset(
+    {"voice.request", "voice.done", "voice.failed", "voice.json"}
+)
+VOICE_DIR_NAME = "voice"
+
+
 def scan_package_relpaths(directory: Path) -> list[str]:
-    """Liệt kê file thật trong gói, bỏ ``manifest.json`` và file tạm; từ chối symlink."""
+    """Liệt kê file thật trong gói, bỏ manifest, file tạm, artifact giọng; từ chối symlink.
+
+    Bỏ mọi đường dẫn có thành phần bắt đầu bằng ``.`` (thư mục làm việc tạm như
+    ``.voice-work-*``/``.render-work-*``) và ``voice.request``/``voice.done``/
+    ``voice.failed``/``voice.json`` cùng cả thư mục ``voice/``. Đây là artifact của
+    worker, không phải nội dung Giám đốc duyệt, nên không được làm đổi ``package_hash``.
+    """
     if directory.is_symlink():
         raise package.UnsafePathError(f"thư mục gói là symlink, từ chối: {directory}")
     if not directory.is_dir():
@@ -128,7 +142,11 @@ def scan_package_relpaths(directory: Path) -> list[str]:
             raise package.UnsafePathError(
                 f"mục trong gói không phải file thường: {relpath}"
             )
-        if relpath == package.MANIFEST_NAME or path.name.startswith("."):
+        if relpath == package.MANIFEST_NAME:
+            continue
+        if any(part.startswith(".") for part in relpath.split("/")):
+            continue
+        if relpath in VOICE_ARTIFACT_NAMES or relpath.startswith(VOICE_DIR_NAME + "/"):
             continue
         relpaths.append(relpath)
     return relpaths
