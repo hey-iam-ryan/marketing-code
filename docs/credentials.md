@@ -45,8 +45,29 @@ rsync mã nguồn vào `$DEPLOY_DIR/src` rồi chạy `scripts/deploy.sh` trên 
 | `SSH_PORT` | Variable | Mặc định `22` |
 | `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối trên server, mặc định `~/marketing-deploy` của `SSH_USER` |
 | `DEPLOY_ENABLED` | Variable | `true` để bật CD |
+| `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Secret | Tùy chọn. Có đủ cả hai thì runner vào tailnet trước khi SSH (mục dưới) |
 
 Server cần sẵn: Docker Compose, `rsync`, và `$DEPLOY_DIR/shared/settings.env` (chép từ `infra/settings.env.example`, không chứa bí mật).
+
+### Kết nối qua Tailscale (IP cố định)
+
+IP LAN/public của server có thể đổi sau mỗi lần reboot, khiến `SSH_HOST` trỏ nhầm máy (CI báo
+`Host key verification failed` và dừng, không gửi mật khẩu). Server đã chạy Tailscale nên dùng IP
+Tailscale của nó làm `SSH_HOST`; IP này không đổi khi reboot hay đổi mạng.
+
+1. Tailscale admin console:
+   - Trong ACL/policy, khai báo `tag:ci` (`tagOwners`) và chỉ cho `tag:ci` vào cổng `22` của server.
+   - Tạo OAuth client scope `auth_keys` (ghi), gắn tag `tag:ci`.
+   - Tắt key expiry cho máy server, nếu không đến hạn server sẽ rời tailnet.
+2. GitHub Secrets: thêm `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`; đổi `SSH_HOST` thành IP Tailscale
+   của server (`tailscale ip -4` trên server).
+3. `SSH_KNOWN_HOSTS`: từ một máy trong tailnet chạy `ssh-keyscan -p <port> <ip-tailscale>`, đối chiếu
+   fingerprint với `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy **trên server**; chỉ dán
+   khi khớp.
+
+Bước "Kết nối Tailscale" của `deploy.yml` chỉ chạy khi có đủ hai secret OAuth; runner là node
+ephemeral, tự rời tailnet khi job kết thúc, và `tailscale ping` tới `SSH_HOST` trước khi SSH. Sau khi
+deploy qua Tailscale chạy ổn định có thể đóng cổng SSH ra Internet trên router.
 
 ## Nạp `hermes.env` từ GitHub Secrets khi deploy (chế độ `file`)
 
