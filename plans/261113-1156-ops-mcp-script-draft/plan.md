@@ -60,12 +60,12 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 |---|---|
 | Service | `ops-mcp` trong `infra/docker-compose.yml`, dùng chung image Ops, lệnh `python -u mcp_server.py`, Streamable HTTP tại `0.0.0.0:8765/mcp` trong mạng Compose, không `ports` |
 | SDK | Gói `mcp` chính thức, ghim `mcp==2.3.0`; `PyYAML==6.0.3`; khai báo trong `services/ops/requirements.txt` |
-| Tool đọc (`readOnlyHint: true`) | `list_briefs()`, `list_script_drafts()` |
+| Tool đọc (`readOnlyHint: true`) | `list_briefs()`, `list_script_drafts()`, `get_bot_info()` (thêm 2026-11-14: `getMe` + `getChatMember` của bot trong chat duyệt, ý tưởng từ EncryptMan/telegram-mcp, không mở tool Telegram thô) |
 | Tool ghi | `create_script_draft(brief_id)` tạo gói rồi gửi; `send_script_draft(content_id)` gửi lại gói đã có |
 | Brief | File `<BRIEFS_DIR>/<brief_id>.yaml` (hoặc `.yml`), thư mục mount chỉ đọc tại `/briefs`. Compose: `${BRIEFS_HOST_DIR:-../templates}:/briefs:ro`, nên mặc định có sẵn brief `brief.example` |
 | Đích gửi | `SCRIPT_REVIEW_TELEGRAM_CHAT_ID` (bắt buộc), `SCRIPT_REVIEW_TELEGRAM_THREAD_ID` (tùy chọn) trong `settings.env`; token `TELEGRAM_BOT_TOKEN` trong `ops.env` (bot của Hermes, thành viên group) |
 | Trần ngày | `SCRIPT_DRAFT_DAILY_LIMIT` (mặc định 5), đếm trong SQLite `SCRIPT_DRAFT_STATE_DB` (mặc định `/data/script-drafts.db`), ngày tính theo `REPORT_TIMEZONE` |
-| Hermes | `mcp_servers.ops.url: http://ops-mcp:8765/mcp`, `timeout: 900`, `tools.include` đúng 4 tool, toolset `mcp-ops` trong `platform_toolsets.telegram` |
+| Hermes | `mcp_servers.ops.url: http://ops-mcp:8765/mcp`, `timeout: 900`, `tools.include` đúng 5 tool, toolset `mcp-ops` trong `platform_toolsets.telegram` |
 
 Ranh giới mã:
 
@@ -75,7 +75,7 @@ Ranh giới mã:
 - `services/ops/script_drafts.py`: tầng nghiệp vụ không phụ thuộc MCP: liệt kê brief, liệt kê gói
   nháp, tạo gói (khóa một job, trần ngày), gửi lại. Mọi phụ thuộc ngoài (môi trường, transport
   LLM, transport Telegram, đồng hồ) truyền vào được để test không cần mạng.
-- `services/ops/mcp_server.py`: lớp mỏng đăng ký 4 tool với SDK và đọc cấu hình từ môi trường.
+- `services/ops/mcp_server.py`: lớp mỏng đăng ký 5 tool với SDK và đọc cấu hình từ môi trường.
 - `services/ops/content/run_text.py`: tách phần điều phối của `main` thành một hàm dùng chung
   (nhận `card_path`, `out_root`, `repo_root`, `environ`, `transport`, `clients`, `max_requests`,
   `threshold`; trả `TextRunResult`). `main` và `script_drafts` cùng gọi hàm này; không chép logic.

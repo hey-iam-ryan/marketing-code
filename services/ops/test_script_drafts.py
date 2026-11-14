@@ -227,3 +227,46 @@ class DraftTest(unittest.TestCase):
         self.assertFalse(self.service.lock.locked())
         with self.assertRaisesRegex(DraftError, 'hết lượt'):
             self.service.create_script_draft('brief')
+
+    def test_bot_info_reports_review_chat_status_without_sending(self):
+        import json
+        calls = []
+        def transport(url, data, timeout):
+            method = url.rsplit('/', 1)[-1]
+            calls.append((method, json.loads(data.decode('utf-8'))))
+            result = ({'id': 77, 'is_bot': True, 'username': 'bot_thu', 'can_join_groups': True,
+                       'can_read_all_group_messages': False} if method == 'getMe' else {'status': 'administrator'})
+            return 200, json.dumps({'ok': True, 'result': result}).encode('utf-8')
+        self.service.telegram_transport = transport
+        info = self.service.get_bot_info()
+        self.assertEqual([method for method, _ in calls], ['getMe', 'getChatMember'])
+        self.assertEqual(calls[1][1], {'chat_id': 'test-chat', 'user_id': 77})
+        self.assertEqual(info['username'], 'bot_thu')
+        self.assertEqual(info['review_chat_status'], 'administrator')
+        self.assertTrue(info['review_thread_configured'])
+        self.assertNotIn('test-chat', str(info))
+        self.assertNotIn('sendMessage', str(calls))
+
+    def test_bot_info_hides_telegram_error_detail(self):
+        import json
+        def transport(url, data, timeout):
+            if url.endswith('/getMe'):
+                return 200, json.dumps({'ok': True, 'result': {'id': 77, 'username': 'bot_thu'}}).encode('utf-8')
+            return 400, json.dumps({'ok': False, 'description': 'Bad Request: chat test-chat not found'}).encode('utf-8')
+        self.service.telegram_transport = transport
+        info = self.service.get_bot_info()
+        self.assertEqual(info['review_chat_status'], 'không truy cập được')
+        self.assertNotIn('test-chat', str(info))
+
+        def broken(url, data, timeout):
+            raise OSError('private-token')
+        self.service.telegram_transport = broken
+        with self.assertRaisesRegex(DraftError, 'thông tin bot') as caught:
+            self.service.get_bot_info()
+        self.assertNotIn('private-token', str(caught.exception))
+
+    def test_bot_info_requires_configuration(self):
+        service = ScriptDrafts({**self.config, 'TELEGRAM_BOT_TOKEN': ''}, telegram_transport=self.transport)
+        with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
+            service.get_bot_info()
+        self.assertEqual(self.transport.calls, [])

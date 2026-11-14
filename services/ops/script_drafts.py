@@ -13,7 +13,8 @@ from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
 from content.run_text import run_text
 from content.text_pipeline import ScriptValidationError, TextPipelineError
-from script_review import send_script_review
+from ops_queue import PermanentError, TransientError
+from script_review import ScriptReviewFormatError, send_script_review
 from telegram_channel import TelegramSender
 
 
@@ -129,7 +130,8 @@ class ScriptDrafts:
     def _send(self, directory, sender):
         try:
             return send_script_review(directory, sender.send)
-        except RuntimeError as exc:
+        except (RuntimeError, ScriptReviewFormatError) as exc:
+            # Cả hai thông điệp do mã viết sẵn, không chứa token, chat id hay nội dung.
             raise DraftError(str(exc)) from None
         except Exception:
             raise DraftError("Kịch bản hoặc báo cáo không hợp lệ") from None
@@ -177,3 +179,24 @@ class ScriptDrafts:
         sender = self._sender()
         sent = self._send(self._directory(content_id), sender)
         return {"content_id": content_id, "messages_sent": sent}
+
+    def get_bot_info(self):
+        """Kiểm tra bot và quyền của bot trong chat duyệt; không gửi tin, không gọi model."""
+        sender = self._sender()
+        try:
+            me = sender.get_me()
+        except (TransientError, PermanentError):
+            raise DraftError("Lỗi Telegram khi đọc thông tin bot") from None
+        bot_id = me.get("id")
+        if isinstance(bot_id, bool) or not isinstance(bot_id, int):
+            raise DraftError("Telegram trả thông tin bot không hợp lệ")
+        try:
+            status = sender.member_status(bot_id)
+        except (TransientError, PermanentError):
+            # Mô tả lỗi của Telegram có thể nhắc tới chat; chỉ báo trạng thái chung.
+            status = "không truy cập được"
+        return {"username": me.get("username"),
+                "can_join_groups": me.get("can_join_groups"),
+                "can_read_all_group_messages": me.get("can_read_all_group_messages"),
+                "review_chat_status": status,
+                "review_thread_configured": bool(self.settings.get("SCRIPT_REVIEW_TELEGRAM_THREAD_ID", "").strip())}

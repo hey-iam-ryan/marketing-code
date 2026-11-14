@@ -73,6 +73,8 @@ lại khi lỗi**, báo nguyên văn lỗi cho Giám đốc. Khi được yêu c
 `list_script_drafts` và `send_script_draft` với mã gói. Không tự viết lại hay dán nội dung
 kịch bản vào chat. Tin trong `#duyệt` là **bản nháp chưa duyệt**, chưa có nút duyệt và chưa
 đưa bài vào hàng đợi đăng.
+Khi gửi lỗi hoặc Giám đốc hỏi bot có vào được `#duyệt` không, gọi `get_bot_info` (chỉ đọc,
+không tốn request model) và báo lại trạng thái của bot.
 
 ## Quy trình 5 bước
 

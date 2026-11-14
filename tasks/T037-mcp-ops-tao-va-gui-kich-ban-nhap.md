@@ -13,6 +13,7 @@ Hermes gọi MCP Ops để tạo kịch bản từ brief và gửi bản nháp c
 - [x] Tin dài được chia theo dòng, tối đa 4096 đơn vị UTF-16 mỗi tin.
 - [x] Từ chối mã và symlink không an toàn, job đồng thời, vượt trần ngày và thiếu đích hoặc token.
 - [x] CLI dây chuyền chữ giữ đầu ra và mã thoát; kiểm tra tự động của repo đạt.
+- [x] Tool chỉ đọc `get_bot_info` báo trạng thái bot trong chat duyệt, không gửi tin.
 - [x] Docker Compose config đạt với cấu hình giả; kiểm tra này không cần Docker daemon.
 - [ ] Chạy thật một lần trên server; cần master chạy thật sau khi Giám đốc cho phép.
 

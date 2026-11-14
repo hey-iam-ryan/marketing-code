@@ -28,6 +28,11 @@ def make_server(service):
     async def list_script_drafts() -> dict:
         return await invoke(service.list_script_drafts)
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True),
+                 description="Kiểm tra bot Telegram và trạng thái của bot trong chat duyệt; không gửi tin.")
+    async def get_bot_info() -> dict:
+        return await invoke(service.get_bot_info)
+
     @server.tool(description="Tạo và gửi nháp; gọi model trả phí, không tự gọi lại khi lỗi.")
     async def create_script_draft(brief_id: str) -> dict:
         return await invoke(service.create_script_draft, brief_id)

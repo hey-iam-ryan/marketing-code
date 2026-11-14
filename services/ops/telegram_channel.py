@@ -275,3 +275,29 @@ class TelegramSender:
         if message_id is None:
             raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
         return str(message_id)
+
+    def get_me(self) -> dict:
+        """Thông tin của chính bot (``getMe``); chỉ đọc."""
+        data = _post_bot_api(
+            self._api_base, self._token, "getMe", {}, self._timeout, self._transport
+        )
+        result = data.get("result")
+        if not isinstance(result, dict):
+            raise PermanentError("Telegram trả về ok nhưng thiếu thông tin bot")
+        return result
+
+    def member_status(self, user_id: int) -> str:
+        """Trạng thái của ``user_id`` trong chat đích (``getChatMember``); chỉ đọc."""
+        data = _post_bot_api(
+            self._api_base,
+            self._token,
+            "getChatMember",
+            {"chat_id": self._chat_id, "user_id": user_id},
+            self._timeout,
+            self._transport,
+        )
+        result = data.get("result")
+        status = result.get("status") if isinstance(result, dict) else None
+        if not isinstance(status, str):
+            raise PermanentError("Telegram trả về ok nhưng thiếu trạng thái thành viên")
+        return status

@@ -2107,8 +2107,18 @@ không có bài nào được đăng trong lần thử này.
 `ops-mcp` cung cấp Streamable HTTP nội bộ `/mcp` cho Hermes. `list_briefs` liệt kê brief
 hợp lệ và số file bỏ qua; `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
-`#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model. Hai tool đọc
-không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng đợi đăng.
+`#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+`get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
+duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
+trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
+đợi đăng.
+
+Bot (bot của Hermes) phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
+Nếu `get_bot_info` báo `left`, `kicked` hoặc "không truy cập được", thêm lại bot vào group hoặc
+sửa chat id. MCP cố ý không mở các tool Telegram thô như `send_message` tới chat tùy ý,
+`get_updates` hay `set_webhook`: Hermes đang polling bằng cùng bot, và chỉ Publisher được đăng
+sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo
+[EncryptMan/telegram-mcp](https://github.com/EncryptMan/telegram-mcp) (MIT); không chép mã.
 
 Đặt file `<brief_id>.yaml` hoặc `.yml` trong thư mục host `BRIEFS_HOST_DIR` (mặc định
 `templates/`, mount chỉ đọc tại `/briefs`). ID chỉ gồm chữ thường ASCII, số, dấu chấm, gạch
