@@ -1,12 +1,14 @@
 ---
 phase: 3
 title: "Bỏ bản Bible trong marketing-hq"
-status: pending
+status: done
 repo: marketing-hq
 blockedBy: [phase-01, phase-02, "Hermes đã deploy skill mới và đọc được file trong marketing-code"]
 ---
 
 # Phase 03: Bỏ bản sao trong `marketing-hq`
+
+**Xong 2026-11-14:** marketing-hq#2 đã merge (`1732381`). Merge trước khi deploy lại Hermes theo quyết định của Giám đốc; xác nhận Hermes đọc Bible 1.0 vẫn chờ Hậu.
 
 ## Thay đổi (PR riêng trong `hey-iam-ryan/marketing-hq`)
 
