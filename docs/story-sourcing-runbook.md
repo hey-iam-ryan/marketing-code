@@ -86,10 +86,12 @@ fi
   `STORY_RSS_FEEDS`; bỏ ứng viên Wikipedia bằng `--no-wikipedia` (vẫn tra Wikipedia
   API để lấy nguồn đối chiếu cho tin RSS); chọn ngày bằng
   `--today YYYY-MM-DD`.
-- Với ứng viên Wikipedia, code lấy liên kết ngoài qua Action API; với ứng viên khác,
-  code tìm bài Wikipedia liên quan và đưa tiêu đề, đoạn trích vào dữ liệu chấm. Mỗi ứng
-  viên có tối đa 8 URL đối chiếu, mỗi tên miền một URL; không tải nội dung trang đích.
+- Với ứng viên Wikipedia, code lấy tối đa 8 liên kết ngoài qua Action API, mỗi tên miền
+  một URL. Với ứng viên RSS, code tìm tối đa 3 bài Wikipedia khác URL và đưa tiêu đề,
+  đoạn trích vào dữ liệu chấm; không tải nội dung trang đích.
   Ứng viên không có URL đối chiếu nào được báo trong cảnh báo `ứng viên không có URL đối chiếu`.
+- Các request Wikimedia API cách nhau tối thiểu 6,5 giây, nên lượt `--limit 10` có thể
+  mất thêm khoảng 1,5 phút. Khi gặp HTTP 429, code thử lại tối đa 2 lần sau 20 và 60 giây.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
 - Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được

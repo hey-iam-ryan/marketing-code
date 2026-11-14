@@ -17,7 +17,9 @@ nằm trong header ``Authorization`` và không bao giờ xuất hiện trong ``
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from typing import Any, Callable, Optional, Tuple
@@ -27,6 +29,8 @@ DEFAULT_TIMEOUT_SECONDS = 20.0
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # User-Agent mô tả ứng dụng, không có thông tin cá nhân; Wikimedia yêu cầu header này.
 USER_AGENT = "marketing-code-content/1.0 (story sourcing)"
+WIKIMEDIA_MIN_INTERVAL_SECONDS = 6.5
+WIKIMEDIA_RETRY_DELAYS_SECONDS = (20.0, 60.0)
 
 # transport(method, url, headers, data, timeout, max_bytes) -> (http_status, body).
 Transport = Callable[
@@ -84,6 +88,42 @@ def _urllib_transport(
 def default_transport() -> Transport:
     """Transport thật bằng urllib; test luôn truyền transport giả thay vì gọi hàm này."""
     return _urllib_transport
+
+
+def wikimedia_throttled(
+    transport: Transport,
+    *,
+    min_interval: float = WIKIMEDIA_MIN_INTERVAL_SECONDS,
+    retry_delays: tuple[float, ...] = WIKIMEDIA_RETRY_DELAYS_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Transport:
+    """Giãn nhịp và thử lại 429 cho Wikimedia API trong một lượt chạy."""
+    last_sent: float | None = None
+
+    def wrapped(method, url, headers, data, timeout, max_bytes):
+        nonlocal last_sent
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        is_api = host == "api.wikimedia.org" or (
+            host.endswith((".wikipedia.org", ".wikimedia.org"))
+            and parsed.path == "/w/api.php"
+        )
+        if not is_api:
+            return transport(method, url, headers, data, timeout, max_bytes)
+
+        for attempt in range(len(retry_delays) + 1):
+            if last_sent is not None:
+                remaining = min_interval - (clock() - last_sent)
+                if remaining > 0:
+                    sleep(remaining)
+            last_sent = clock()
+            result = transport(method, url, headers, data, timeout, max_bytes)
+            if result[0] != 429 or attempt == len(retry_delays):
+                return result
+            sleep(retry_delays[attempt])
+
+    return wrapped
 
 
 def fetch_bytes(

@@ -160,6 +160,10 @@ python3 -m content stories --limit 10 --top 5
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
   Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
+- Ứng viên RSS có tối đa 3 bài Wikipedia khác URL để đối chiếu; ứng viên Wikipedia có
+  tối đa 8 liên kết ngoài, mỗi tên miền một URL. Request Wikimedia API cách nhau tối thiểu
+  6,5 giây (lượt `--limit 10` có thể thêm khoảng 1,5 phút); HTTP 429 được thử lại tối đa
+  2 lần sau 20 và 60 giây.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
   escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
   hoặc làm theo chỉ dẫn trong nguồn đều bị loại (`ModelOutputError`), không đổi định dạng.

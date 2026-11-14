@@ -83,6 +83,20 @@ def env():
 
 
 class StoriesCliTest(unittest.TestCase):
+    def test_main_wraps_only_default_transport(self):
+        default, wrapped, injected = object(), object(), FakeTransport()
+        with unittest.mock.patch("content.__main__.default_transport", return_value=default) as make_default, \
+             unittest.mock.patch("content.__main__.wikimedia_throttled", return_value=wrapped) as throttle, \
+             unittest.mock.patch("content.__main__._run_stories", return_value=0) as run:
+            self.assertEqual(main(["stories"], environ={}), 0)
+            make_default.assert_called_once_with()
+            throttle.assert_called_once_with(default)
+            self.assertIs(run.call_args.kwargs["transport"], wrapped)
+            self.assertEqual(main(["stories"], transport=injected, environ={}), 0)
+            self.assertEqual(make_default.call_count, 1)
+            self.assertEqual(throttle.call_count, 1)
+            self.assertIs(run.call_args.kwargs["transport"], injected)
+
     def run_cli(self, argv, transport=None, environ=None):
         out, err = io.StringIO(), io.StringIO()
         code = main(
