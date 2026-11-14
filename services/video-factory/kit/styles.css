@@ -139,7 +139,7 @@ body {
   position: absolute;
   left: 96px;
   right: 96px;
-  bottom: 180px;
+  bottom: 400px;
   padding: 40px 48px;
   border-left: 12px solid var(--brand-accent);
   background: rgba(11, 18, 32, 0.82);
@@ -261,14 +261,16 @@ body {
 
 .preset-image img {
   width: 100%;
+  max-height: 940px;
+  object-fit: contain;
   border-radius: 48px;
   border: 6px solid rgba(248, 250, 252, 0.2);
 }
 
 .preset-image .caption {
-  margin-top: 44px;
-  font-size: 54px;
-  line-height: 1.25;
+  margin-top: 24px;
+  font-size: 48px;
+  line-height: 1.2;
 }
 
 .preset-clip video {

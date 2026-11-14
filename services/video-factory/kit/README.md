@@ -6,9 +6,9 @@ dự phòng. Không có CDN, không thư viện bên thứ ba, không JavaScript
 | File | Dùng để |
 |---|---|
 | `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
-| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker |
-| `animations.css` | Helper animation thuần CSS keyframes (`anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`...) |
-| `scenes/*.html` | 6 mẫu cảnh đầy đủ: ảnh tin tức zoom + chữ bay, clip trong khung, bản đồ, timeline, sticker, chuyển cảnh |
+| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn |
+| `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` |
+| `scenes/*.html` | 9 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
 
 ## Quy ước composition

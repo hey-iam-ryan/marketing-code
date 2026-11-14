@@ -114,17 +114,7 @@
   100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
 }
 
-@keyframes marker-sweep {
-  0% { transform: scaleX(0); }
-  100% { transform: scaleX(1); }
-}
-
-@keyframes underline-sweep {
-  0% { transform: scaleX(0); }
-  100% { transform: scaleX(1); }
-}
-
-@keyframes progress-grow {
+@keyframes sweep-x {
   0% { transform: scaleX(0); }
   100% { transform: scaleX(1); }
 }
@@ -154,10 +144,10 @@
   z-index: -1;
   inset: 52% -0.08em 0.02em;
   border-radius: 0.12em;
-  background: rgba(245, 158, 11, 0.42);
+  background: color-mix(in srgb, var(--brand-accent) 42%, transparent);
   transform: scaleX(0);
   transform-origin: left center;
-  animation: marker-sweep 0.55s ease-out 0.25s both;
+  animation: sweep-x 0.55s ease-out 0.25s both;
 }
 
 .emphasis-underline::after {
@@ -171,7 +161,7 @@
   background: var(--brand-accent-2);
   transform: scaleX(0);
   transform-origin: left center;
-  animation: underline-sweep 0.6s ease-out 0.2s both;
+  animation: sweep-x 0.6s ease-out 0.2s both;
 }
 
 .scene-progress {
@@ -193,7 +183,7 @@
   background: linear-gradient(90deg, var(--brand-accent-2), var(--brand-accent));
   transform: scaleX(0);
   transform-origin: left center;
-  animation: progress-grow var(--d, 4s) linear both;
+  animation: sweep-x var(--d, 4s) linear both;
 }
 
 .kinetic-quote {
@@ -229,6 +219,11 @@
   font-weight: 700;
   line-height: 0.96;
   letter-spacing: -0.06em;
+}
+
+.big-number-value.compact {
+  font-size: clamp(112px, 13vw, 144px);
+  letter-spacing: -0.04em;
 }
 
 .big-number-layout .subhead {
