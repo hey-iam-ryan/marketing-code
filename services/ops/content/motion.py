@@ -242,6 +242,27 @@ QUY TẮC KỸ THUẬT:
 - Không dùng http(s)://, //host, fetch, XMLHttpRequest, WebSocket, EventSource,
   sendBeacon, import(), iframe/object/embed, @import, font ngoài.
 
+ĐỊNH HƯỚNG THIẾT KẾ:
+- Chọn template theo visual_type: news_image, stock, ai_image → news-image-zoom.html;
+  news_clip, ai_video, screen_capture → clip-in-frame.html; map_code → map.html;
+  timeline_code → timeline.html; chart_code → big-number.html nếu có một số liệu,
+  split-compare.html nếu so sánh hai đại lượng. Dùng đúng tài nguyên đã cung cấp.
+- text_card không mặc định dùng một thẻ: chọn big-number.html cho năm/số liệu nổi bật,
+  kinetic-quote.html cho hook, câu trích hoặc ý chính, sticker-pop.html cho câu hỏi hay
+  punchline ngắn. Chọn theo nội dung, không lặp cùng một card tối cho mọi cảnh.
+- Hai cảnh liền nhau phải khác bố cục và kiểu chuyển động; luân phiên căn trái/phải,
+  toàn màn hình/khung chia và nhịp tĩnh/động để cảnh kế không giống cảnh trước.
+- Nhấn năm, số liệu và tên riêng bằng .emphasis-marker hoặc .emphasis-underline.
+  Hook và câu then chốt có thể hiện từng từ bằng .word-reveal trên từng span, đặt
+  style="--i: N" theo thứ tự từ 0; độ trễ luôn tính từ đầu cảnh.
+- Vùng an toàn Shorts: không đặt chữ trong khoảng 12% trên cùng và 20% dưới cùng
+  (UI YouTube che các vùng này). Giữ tiêu đề ít nhất 64px, chữ hỗ trợ ít nhất 40px;
+  rút gọn câu nếu chật thay vì thu chữ nhỏ.
+- Mỗi cảnh chỉ dùng tối đa 3 nhóm chuyển động; ưu tiên một điểm nhấn chính, tránh
+  cho mọi phần tử cùng bay, nảy hoặc nhấp nháy.
+- Cảnh CTA cuối phải có bố cục và nhịp riêng, khác cảnh ngay trước: dùng .cta-lockup,
+  một câu ngắn với hành động cụ thể, tương phản rõ và không nhồi thêm chi tiết.
+
 Chỉ trả về HTML, không markdown, không giải thích."""
 
 

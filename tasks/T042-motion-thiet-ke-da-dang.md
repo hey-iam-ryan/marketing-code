@@ -11,10 +11,10 @@ chữ chuyển động. Thêm hướng dẫn thiết kế vào prompt (chọn m�
 nhấn số/năm/tên riêng, vùng an toàn của Shorts) và thành phần CSS thuần trong kit để video khác preset rõ rệt.
 
 ## Tiêu chí nghiệm thu
-- [ ] `MOTION_SYSTEM_PROMPT` có mục hướng dẫn thiết kế; test kiểm các ý chính và giữ quy tắc bảo mật/kỹ thuật cũ
-- [ ] Kit có thêm thành phần chuyển động thuần CSS (chữ hiện từng từ, gạch nhấn, thanh tiến độ cảnh) và mẫu cảnh mới; mọi mẫu qua `static_check`
-- [ ] Kit gửi vào prompt vẫn nhỏ (test chặn kích thước) để model free không tràn ngữ cảnh
-- [ ] Test dùng LLM giả; chạy đủ unittest `services/video-factory` và `services/ops`
+- [x] `MOTION_SYSTEM_PROMPT` có mục hướng dẫn thiết kế; test kiểm các ý chính và giữ quy tắc bảo mật/kỹ thuật cũ
+- [x] Kit có thêm thành phần chuyển động thuần CSS (chữ hiện từng từ, gạch nhấn, thanh tiến độ cảnh) và mẫu cảnh mới; mọi mẫu qua `static_check`
+- [x] Kit gửi vào prompt vẫn nhỏ (test chặn kích thước) để model free không tràn ngữ cảnh
+- [x] Test dùng LLM giả; chạy đủ unittest `services/video-factory` và `services/ops`
 - [ ] Dựng lại kịch bản T028 trên server bằng model `MODEL_MOTION`, Giám đốc thấy video khác preset
 
 ## Ghi chú
