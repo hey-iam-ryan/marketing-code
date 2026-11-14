@@ -68,12 +68,34 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
    thêm file không có `issue:`, Issue sẽ được tạo bằng `roadmap.py create-issues`.
    PR đưa task sang `status: xong` (kể cả PR "mark/close Txxx done") dùng `Closes: #N` để Issue
    đóng khi merge; `roadmap.py sync` không đóng Issue nên không dùng `Refs` cho trường hợp này.
-   Review và CI đạt trước khi merge; chỉ merge, deploy hoặc publish khi đã được cho phép.
+   Review và CI đạt trước khi merge; agent được tự merge theo mục "Tự merge PR" bên dưới.
+   Deploy thủ công và đăng nội dung vẫn chỉ làm khi đã được cho phép.
 7. Không force-push, rewrite commit đã chia sẻ hoặc hoàn tác thay đổi của người khác
    nếu chưa có chỉ dẫn cho hành động đó.
 8. Sau khi clone, chạy `scripts/install-hooks.sh`. Hook pre-push chặn push lên `main`
    (trừ khi người push đặt `ALLOW_MAIN_PUSH=1` có chủ đích), tên nhánh và commit sai
    quy ước, và chạy các kiểm tra cục bộ. Không bỏ qua hook bằng `--no-verify`.
+
+### Tự merge PR
+
+Agent (orchestrator Claude hoặc agent làm việc trực tiếp) được tự merge PR **do chính phiên đó mở**
+khi đủ mọi điều kiện:
+
+- Mọi check CI của PR đạt (`gh pr checks <N>` không còn `fail` hay `pending`) và nhánh không xung đột
+  với `main`.
+- Đã review theo mục "Phối hợp coding agent": code do worker viết có review OpenCode và orchestrator
+  tự review lại; thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật) có thêm
+  Kiro. Mọi phát hiện đã sửa hoặc ghi rõ lý do bỏ qua trong PR. PR chỉ sửa tài liệu không cần reviewer.
+- Không có review "changes requested" hay yêu cầu chờ của người khác trên PR.
+
+Merge bằng `gh pr merge <N> --merge --delete-branch` (giữ merge commit như lịch sử repo). Không merge
+PR của người khác, không bỏ qua check bằng quyền admin, không push thẳng `main`.
+
+PR chạm `infra/`, `skills/`, `services/` hoặc script deploy sẽ kích hoạt workflow Deploy lên server
+production khi vào `main`. Sau khi merge loại PR này, agent theo dõi run Deploy tới khi kết thúc
+(`gh run watch`). Deploy lỗi thì báo ngay kèm log, đề xuất rollback bằng `workflow_dispatch` với
+`ref` là commit trước đó; không tự sửa trực tiếp trên server. Quyền tự merge không bao gồm đăng
+nội dung: chỉ Publisher đăng sau khi Giám đốc duyệt.
 
 Tên nhánh phải khớp regex (đây là quy ước của repo):
 
@@ -210,7 +232,8 @@ rằng có người khác đang làm việc, không hoàn tác thay đổi của
 
 Không tạo worker cho việc nhỏ (sửa 1-2 dòng, chỉnh doc ngắn, câu hỏi đơn giản). Worker báo
 `succeeded` chưa đồng nghĩa đạt yêu cầu: Claude đọc transcript và diff, chạy kiểm tra trước
-khi báo hoàn tất. Auto mode và quyền giao worker không kèm quyền merge, deploy hoặc đăng nội dung.
+khi báo hoàn tất. Merge theo mục "Tự merge PR"; auto mode và quyền giao worker không kèm
+quyền deploy thủ công hoặc đăng nội dung.
 
 Trả lời người dùng bằng tiếng Việt. Nội dung hướng dẫn chung nằm trong file này;
 `CLAUDE.md` tham chiếu và chỉ bổ sung hành vi riêng cho Claude.
