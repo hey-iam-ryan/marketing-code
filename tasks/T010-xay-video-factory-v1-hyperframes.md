@@ -4,7 +4,7 @@ title: "Xây Video Factory v1 (HyperFrames, dựng trên server)"
 stream: S2
 issue: 18
 status: inbox
-wait: [T009, T008, T028, T029, T031]
+wait: [T009, T008, T028, T029, T031, T037]
 ---
 ## Mục tiêu và đầu ra
 Dựng Shorts kể chuyện có hiệu ứng động từ kịch bản theo cảnh, trên server: TTS theo câu, LLM vai trò `motion` viết composition HTML từ bộ đồ nghề thiết kế, kiểm tra tĩnh, sửa ≤ 2 lần, preset dự phòng, HyperFrames dựng trong container `video-factory` không mạng. Đầu ra vào `/packages/<id>/`.
