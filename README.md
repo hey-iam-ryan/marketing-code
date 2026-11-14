@@ -38,9 +38,9 @@ mục 12.6 cùng `docs/credentials.md`.
 
 ## Coding agent
 
-Claude (`claude-opus-5-5`) là master node, giao việc triển khai cho worker OpenCode
-(`opencode-go/deepseek-v4.1-flash`) qua **Orca**, trong các worktree riêng; một worker
-OpenCode khác review diff trước khi bàn giao. Cả ba chạy ở auto mode.
+Claude (`claude-opus-5-5`) là master node, giao việc triển khai (code, test) cho worker Codex
+qua **Orca**, trong các worktree riêng; một worker OpenCode (`opencode-go/deepseek-v4.1-flash`)
+review diff, không sửa file, trước khi bàn giao. Cả ba chạy ở auto mode.
 Xem [hướng dẫn orchestration](docs/orca-orchestration.md) và `AGENTS.md`.
 
 ## Trạng thái
