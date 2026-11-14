@@ -56,7 +56,23 @@ class EvidenceTest(unittest.TestCase):
         self.assertNotIn(">", evidence[0].snippet)
         query = parse_qs(urlsplit(transport.calls[0]["url"]).query)
         self.assertEqual(query["srsearch"], ["News"])
-        self.assertEqual(query["srlimit"], ["1"])
+        self.assertEqual(query["srlimit"], ["3"])
+
+    def test_search_keeps_distinct_articles_and_skips_bad_results(self):
+        results = [
+            {"title": "First", "snippet": "<b>One</b>"},
+            None, {"title": " "}, {"title": 42},
+            {"title": "Second", "snippet": "Two"},
+            {"title": "First", "snippet": "Duplicate"},
+            {"title": "Third", "snippet": "Three"},
+        ]
+        transport = FakeTransport().add(API, 200, {"query": {"search": results}})
+        evidence = evidence_for(transport, Candidate("News", "", "https://news.example/a", "News"), language="en", timeout=20)
+        self.assertEqual([(item.url, item.snippet) for item in evidence], [
+            ("https://en.wikipedia.org/wiki/First", "One"),
+            ("https://en.wikipedia.org/wiki/Second", "Two"),
+            ("https://en.wikipedia.org/wiki/Third", "Three"),
+        ])
 
     def test_empty_results_return_no_evidence(self):
         cases = (

@@ -34,7 +34,7 @@ def evidence_for(transport: Transport, candidate: Candidate, *, language: str, t
             raise SourceError("URL Wikipedia không có tên trang")
         params.update(titles=urllib.parse.unquote(path[6:]).replace("_", " "), prop="extlinks", ellimit="50")
     else:
-        params.update(list="search", srsearch=candidate.title, srlimit="1")
+        params.update(list="search", srsearch=candidate.title, srlimit="3")
     url = f"{WIKIPEDIA_API_BASE.format(language=language)}?{urllib.parse.urlencode(params)}"
     try:
         payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
@@ -59,14 +59,16 @@ def evidence_for(transport: Transport, candidate: Candidate, *, language: str, t
         results = query.get("search")
         if not isinstance(results, list):
             raise SourceError("Wikipedia đối chiếu: search không hợp lệ")
-        if results:
-            result = results[0]
+        for result in results:
             if not isinstance(result, dict) or not isinstance(result.get("title"), str) or not result["title"].strip():
-                raise SourceError("Wikipedia đối chiếu: kết quả tìm kiếm không hợp lệ")
+                continue
             title = clean_text(result["title"])
+            if not title:
+                continue
             evidence.append(Evidence(_wikipedia_page_url(language, title), title, strip_html(result.get("snippet"))[:300].rstrip()))
     found = []
     seen = {source_host(candidate.url)}
+    seen_urls = set()
     for item in evidence:
         raw = clean_text(item.url)
         if raw.startswith("//"):
@@ -75,9 +77,11 @@ def evidence_for(transport: Transport, candidate: Candidate, *, language: str, t
         if not url or len(url) > 500:
             continue
         host = source_host(url)
-        if not host or is_blocked_domain(url) or (wiki and host in _WIKIMEDIA_DOMAINS) or host in seen:
+        if not host or is_blocked_domain(url) or (wiki and host in _WIKIMEDIA_DOMAINS) or host in seen or url in seen_urls:
             continue
-        seen.add(host)
+        if wiki:
+            seen.add(host)
+        seen_urls.add(url)
         found.append(Evidence(url, clean_text(item.title), clean_text(item.snippet)))
         if len(found) == MAX_EVIDENCE_PER_CANDIDATE:
             break

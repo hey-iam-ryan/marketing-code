@@ -19,7 +19,7 @@ import sys
 from datetime import date
 from pathlib import Path
 from content import assets
-from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
+from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport, wikimedia_throttled
 from content.pipeline import DEFAULT_CANDIDATES, DEFAULT_TOP, StoryRun, source_stories
 from content.scoring import (
     ENV_MAX_REQUESTS,
@@ -215,7 +215,7 @@ def main(
     environment = dict(os.environ if environ is None else environ)
     output = out or sys.stdout
     errors = err or sys.stderr
-    real_transport = transport or default_transport()
+    real_transport = wikimedia_throttled(default_transport()) if transport is None else transport
 
     if args.command == "stories":
         return _run_stories(
