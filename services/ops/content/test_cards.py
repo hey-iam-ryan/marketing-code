@@ -402,6 +402,21 @@ class BuildCardsTest(unittest.TestCase):
             build_content_cards(stories, start_id="vn-0001")
         self.assertIn("2 tên miền", str(ctx.exception))
 
+    def test_story_without_a_source_matching_candidate_domain_is_refused(self):
+        payload = saved_payload()
+        payload["stories"][0]["claims"][0]["sources"] = [
+            "https://invented-one.example/x",
+            "https://invented-two.example/y",
+        ]
+        payload["stories"][0]["facts"][0]["sources"] = list(
+            payload["stories"][0]["claims"][0]["sources"]
+        )
+        stories = load_saved_stories(write_saved(self._tmp(), payload))
+        with self.assertRaises(CardBuildError) as ctx:
+            build_content_cards(stories, start_id="vn-0001")
+        self.assertIn("trùng tên miền", str(ctx.exception))
+        self.assertIn("wikipedia.org", str(ctx.exception))
+
     def test_saved_story_without_claims_is_refused(self):
         payload = saved_payload()
         payload["stories"][0]["claims"] = []

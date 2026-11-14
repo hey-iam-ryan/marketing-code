@@ -162,8 +162,8 @@ python3 -m content cards --from "$run_dir/stories.json" --pick 1,3,4 --apply
 - Mỗi thẻ vào `tt:inbox` với `nv:copywriter-vn` + `kenh:vn`; **không** tự đặt `tt:ready`.
   Marker ẩn theo URL + tiêu đề nên chạy lại `--apply` không tạo trùng. Giám đốc (hoặc
   Hermes theo phân quyền) đọc thẻ rồi chuyển sang `tt:ready` để Dispatcher nhận.
-- Chuyện có claim dưới 2 tên miền nguồn độc lập bị từ chối; sửa đúng file nguồn rồi chạy
-  lại, không hạ tiêu chí.
+- Chuyện có claim dưới 2 tên miền nguồn độc lập, hoặc không có nguồn nào trùng tên miền
+  của chuyện, bị từ chối; sửa đúng file nguồn rồi chạy lại, không hạ tiêu chí.
 
 Rồi ghi kết quả vào task:
 

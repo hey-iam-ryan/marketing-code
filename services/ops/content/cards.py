@@ -29,7 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import package
-from content.factcheck import Fact, is_verified
+from content.domains import distinct_hosts, source_host
+from content.factcheck import MIN_SOURCES, Fact, is_verified
 from content.textutil import clean_text
 from planner.cards import KanbanCard
 from planner.labels import TT_INBOX
@@ -397,15 +398,30 @@ def find_story_markers(issues: Iterable[object]) -> dict[str, int]:
     return found
 
 
+def _claim_problem(story: SavedStory, claim: SavedClaim) -> str | None:
+    """Nêu đúng điều kiện nguồn còn thiếu, không gộp thành một câu chung."""
+    fact = Fact(text=claim.text, sources=claim.sources)
+    if is_verified(fact, candidate_url=story.url):
+        return None
+    hosts = distinct_hosts(claim.sources)
+    if len(hosts) < MIN_SOURCES:
+        return "chưa đủ 2 tên miền nguồn độc lập"
+    candidate = source_host(story.url)
+    return (
+        "không có nguồn nào trùng tên miền ứng viên"
+        f" ({candidate or 'không đọc được tên miền chuyện'})"
+    )
+
+
 def _validate_story_claims(story: SavedStory) -> None:
     if not story.claims:
         raise CardBuildError(f"chuyện {story.index} không có tình tiết nào")
     for position, claim in enumerate(story.claims, start=1):
-        fact = Fact(text=claim.text, sources=claim.sources)
-        if not is_verified(fact, candidate_url=story.url):
+        problem = _claim_problem(story, claim)
+        if problem:
             raise CardBuildError(
-                f"chuyện {story.index} tình tiết {position} chưa đủ 2 tên miền nguồn"
-                f" độc lập: {claim.text[:80]!r}"
+                f"chuyện {story.index} tình tiết {position} {problem}:"
+                f" {claim.text[:80]!r}"
             )
 
 

@@ -199,8 +199,9 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
   từ chối nếu `content_id` vừa xuất hiện; vì vẫn có khe hở đọc–ghi, **chỉ chạy một
   `--apply` tại một thời điểm** trên mỗi repo. Marker ẩn `<!-- content-card:<hash> -->`
   (hash của URL + tiêu đề) làm chạy lại không tạo thẻ trùng.
-- Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập theo đúng luật `content.factcheck`
-  (kể cả khi file lưu bị sửa tay); chuyện vi phạm bị từ chối, không dựng thẻ.
+- Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập **và ít nhất một nguồn trùng tên miền
+  của chuyện** theo đúng luật `content.factcheck` (kể cả khi file lưu bị sửa tay); chuyện
+  vi phạm bị từ chối kèm lý do cụ thể, không dựng thẻ.
 - Tiêu đề/mô tả/nguồn là **dữ liệu**: chúng chỉ nằm trong khối mã `text` có hàng rào
   (backtick bị vô hiệu hoá, `<`/`>` bị thay), nên GitHub không render ảnh, @mention, `#ref`
   hay heading từ nội dung nguồn; brief nằm trong khối YAML ở cuối thẻ. `cards` cần PyYAML
