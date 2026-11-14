@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 18/37 task xong.
+Tiến độ chung: 18/38 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -40,7 +40,7 @@ Tiến độ: 7/13
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
-Tiến độ: 5/8
+Tiến độ: 5/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -52,6 +52,7 @@ Tiến độ: 5/8
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | cho-duyet | T033 | — |
+| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
