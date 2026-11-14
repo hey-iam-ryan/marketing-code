@@ -7,6 +7,9 @@
 #   tại chỗ nên mọi dòng khác (key tự thêm, chú thích) được giữ nguyên.
 # - Secrets (Settings → Secrets and variables → Actions → Secrets):
 #     SSH_HOST, SSH_USER, SSH_PASSWORD, SSH_KNOWN_HOSTS (= `ssh-keyscan -p <port> <host>`).
+#     TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET (tùy chọn): có cả hai thì runner vào tailnet dưới tag:ci
+#       (node ephemeral) trước khi SSH; khi đó SSH_HOST là IP Tailscale của server (không đổi khi
+#       reboot) và SSH_KNOWN_HOSTS lấy bằng keyscan qua Tailscale. Thiếu: SSH thẳng như cũ.
 #     Hermes (hermes.env): TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, TELEGRAM_ALLOWED_USERS,
 #       OPENROUTER_API_KEY, HERMES_GITHUB_TOKEN (= GITHUB_TOKEN của hermes.env vì GitHub cấm tiền tố
 #       GITHUB_), OPENCODE_GO_API_KEY (tùy chọn).
@@ -78,10 +81,28 @@ jobs:
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Bật bước Tailscale chỉ khi đã nhập đủ OAuth client (docs/credentials.md).
+      TAILSCALE_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+
+      # IP LAN/public của server đổi sau reboot; IP Tailscale thì cố định. Node ephemeral gắn
+      # tag:ci, ACL của tailnet chỉ cho tag:ci vào cổng SSH của server. Host key vẫn được kiểm
+      # bằng SSH_KNOWN_HOSTS ở bước deploy. Action pin theo SHA của v4.3.0. Lỗi Tailscale không
+      # chặn job: nếu SSH_HOST chưa chuyển sang IP tailnet thì SSH thẳng vẫn chạy; nếu đã chuyển
+      # thì bước deploy tự thất bại sau ConnectTimeout.
+      - name: Kết nối Tailscale
+        if: env.TAILSCALE_ENABLED == 'true'
+        continue-on-error: true
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.SSH_HOST }}
 
       - name: Kiểm tra cú pháp script
         run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
