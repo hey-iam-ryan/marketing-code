@@ -423,5 +423,457 @@ class StatusTest(unittest.TestCase):
         self.assertIn("python3 -m ops_status", self.err.getvalue())
 
 
+LEGACY_DISPATCHER_SCHEMA = """
+CREATE TABLE dispatcher_jobs (
+    content_id      TEXT PRIMARY KEY,
+    card_number     INTEGER NOT NULL UNIQUE,
+    state           TEXT NOT NULL,
+    reason          TEXT,
+    script_hash     TEXT,
+    script_summary  TEXT,
+    script_request  TEXT,
+    render_token    TEXT,
+    package_hash    TEXT,
+    package_request TEXT,
+    last_error      TEXT,
+    card_status     TEXT,
+    card_comment    TEXT,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+"""
+
+
+class TimelineTest(unittest.TestCase):
+    """Dòng thời gian T036: sự kiện bước, hai lần chờ duyệt, đăng và tổng."""
+
+    CONTENT_ID = "vn-0001"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.dispatcher_db = str(self.root / "ops-dispatcher.db")
+        self.approvals_db = str(self.root / "ops-approvals.db")
+        self.queue_db = str(self.root / "ops.db")
+        self.env = {
+            "DISPATCHER_STATE_DB": self.dispatcher_db,
+            "APPROVAL_STATE_DB": self.approvals_db,
+            "OPS_REPORT_QUEUES": f"ops={self.queue_db}",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+        self.t0 = NOW - 10_000.0
+        # Đồng hồ store đi theo mốc từng bước để sự kiện có thời gian thật.
+        self.dispatcher_clock = {"now": self.t0}
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------------ dữ liệu
+
+    def step(self, store, expected, new_state, at, **fields):
+        self.dispatcher_clock["now"] = at
+        self.assertTrue(
+            store.update(
+                self.CONTENT_ID,
+                expected_state=expected,
+                new_state=new_state,
+                now=at,
+                **fields,
+            )
+        )
+
+    def build_lifecycle(self):
+        """Chu kỳ đầy đủ với mốc cố định: 10+1+15+40+5+1+10 phút rồi đăng 20 phút."""
+        t0 = self.t0
+        self.dispatcher_clock["now"] = t0
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: self.dispatcher_clock["now"]
+        )
+        try:
+            store.create(content_id=self.CONTENT_ID, card_number=7, now=t0)
+            self.step(store, dispatcher.NEW, dispatcher.TEXT_DONE, t0 + 600)
+            self.step(
+                store,
+                dispatcher.TEXT_DONE,
+                dispatcher.SCRIPT_REVIEW,
+                t0 + 660,
+                script_request="ScriptAA",
+            )
+            self.step(
+                store,
+                dispatcher.SCRIPT_REVIEW,
+                dispatcher.RENDERING,
+                t0 + 1_560,
+            )
+            self.step(
+                store, dispatcher.RENDERING, dispatcher.RENDERED, t0 + 3_960
+            )
+            self.step(store, dispatcher.RENDERED, dispatcher.PACKAGED, t0 + 4_260)
+            self.step(
+                store,
+                dispatcher.PACKAGED,
+                dispatcher.PACKAGE_REVIEW,
+                t0 + 4_320,
+                package_request="PackBBBB",
+            )
+            self.step(
+                store,
+                dispatcher.PACKAGE_REVIEW,
+                dispatcher.QUEUED,
+                t0 + 4_920,
+            )
+        finally:
+            store.close()
+
+        approvals = ApprovalStore(self.approvals_db)
+        try:
+            approvals.create_request(
+                short_id="ScriptAA",
+                kind="script",
+                content_id=self.CONTENT_ID,
+                created_at=t0 + 660,
+            )
+            approvals.decide(
+                "ScriptAA", "approved", decided_by=111, decided_at=t0 + 1_560
+            )
+            approvals.create_request(
+                short_id="PackBBBB",
+                kind="package",
+                content_id=self.CONTENT_ID,
+                created_at=t0 + 4_320,
+            )
+            approvals.decide(
+                "PackBBBB", "approved", decided_by=111, decided_at=t0 + 4_920
+            )
+        finally:
+            approvals.close()
+
+        with mock.patch("ops_queue.time.time", return_value=t0 + 6_120):
+            queue = OpsQueue(self.queue_db)
+            try:
+                queue.approve(
+                    self.CONTENT_ID,
+                    "telegram-main",
+                    "hash-vn-0001",
+                    run_at=t0 + 4_920,
+                )
+                queue.publish_due(
+                    t0 + 6_120,
+                    FakePlatform(),
+                    lambda content_id: "hash-vn-0001",
+                )
+            finally:
+                queue.close()
+
+    def build_legacy_job(self):
+        """DB tạo trước thay đổi: có job nhưng chưa có bảng ``job_events``."""
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.executescript(LEGACY_DISPATCHER_SCHEMA)
+            conn.execute(
+                "INSERT INTO dispatcher_jobs"
+                " (content_id, card_number, state, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    self.CONTENT_ID,
+                    7,
+                    dispatcher.SCRIPT_REVIEW,
+                    NOW - 5_000,
+                    NOW - 100,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ tiện ích
+
+    def run_timeline(self, argv=None):
+        return ops_status.main(
+            ["timeline", self.CONTENT_ID] if argv is None else argv,
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=self.out,
+            stderr=self.err,
+        )
+
+    def fingerprint(self, path):
+        data = pathlib.Path(path).read_bytes()
+        stat = pathlib.Path(path).stat()
+        return hashlib.sha256(data).hexdigest(), stat.st_mtime_ns
+
+    # ------------------------------------------------------------------ văn bản
+
+    def test_human_output_maps_the_time_log_codes(self):
+        self.build_lifecycle()
+
+        code = self.run_timeline()
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertEqual(self.err.getvalue(), "")
+        text = self.out.getvalue()
+        self.assertIn("Dòng thời gian vn-0001 —", text)
+        self.assertIn("(Asia/Saigon)", text)
+        self.assertIn("new → text_done", text)
+        self.assertIn("kich-ban", text)
+        self.assertIn("giong-doc+dung", text)
+        self.assertIn("caption", text)
+        self.assertEqual(text.count("Giám đốc chờ duyệt"), 2)
+        self.assertIn("script", text)
+        self.assertIn("package", text)
+        self.assertIn("ops · telegram-main", text)
+        self.assertIn("- kich-ban: 10 phút", text)
+        self.assertIn("- giong-doc+dung: 40 phút", text)
+        self.assertIn("- caption: 5 phút", text)
+        self.assertIn("- duyet-sua: 25 phút", text)
+        self.assertIn("- dang: 20 phút", text)
+        self.assertIn("Tổng: 1 giờ 42 phút", text)
+
+    def test_json_output_has_steps_waits_publishes_and_total(self):
+        self.build_lifecycle()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["content_id"], self.CONTENT_ID)
+        self.assertEqual(data["generated_at"], NOW)
+        self.assertEqual(data["timezone"], "Asia/Saigon")
+        self.assertIs(data["present"], True)
+        self.assertEqual(data["state"], "queued")
+
+        steps = data["steps"]
+        self.assertEqual(
+            [(step["from_state"], step["to_state"]) for step in steps],
+            [
+                ("new", "text_done"),
+                ("text_done", "script_review"),
+                ("script_review", "rendering"),
+                ("rendering", "rendered"),
+                ("rendered", "packaged"),
+                ("packaged", "package_review"),
+                ("package_review", "queued"),
+            ],
+        )
+        self.assertEqual(steps[0]["start_at"], self.t0)
+        self.assertEqual(steps[0]["duration_seconds"], 600.0)
+        self.assertEqual(steps[0]["code"], "kich-ban")
+        self.assertEqual(steps[2]["duration_seconds"], 900.0)
+        self.assertIsNone(steps[2]["code"])
+        self.assertEqual(steps[3]["code"], "giong-doc+dung")
+        self.assertEqual(steps[4]["code"], "caption")
+        self.assertEqual(steps[-1]["start_at"], self.t0 + 4_320)
+        self.assertEqual(steps[-1]["duration_seconds"], 600.0)
+        self.assertIsNone(steps[-1]["code"])
+
+        waits = {wait["kind"]: wait for wait in data["approval_waits"]}
+        self.assertEqual(set(waits), {"script", "package"})
+        self.assertEqual(waits["script"]["label"], "Giám đốc chờ duyệt")
+        self.assertEqual(waits["script"]["short_id"], "ScriptAA")
+        self.assertEqual(waits["script"]["created_at"], self.t0 + 660)
+        self.assertEqual(waits["script"]["decided_at"], self.t0 + 1_560)
+        self.assertEqual(waits["script"]["duration_seconds"], 900.0)
+        self.assertEqual(waits["package"]["duration_seconds"], 600.0)
+
+        self.assertEqual(len(data["publishes"]), 1)
+        publish = data["publishes"][0]
+        self.assertEqual(publish["queue"], "ops")
+        self.assertEqual(publish["account"], "telegram-main")
+        self.assertEqual(publish["state"], "sent")
+        self.assertEqual(publish["run_at"], self.t0 + 4_920)
+        self.assertEqual(publish["sent_at"], self.t0 + 6_120)
+        self.assertEqual(publish["duration_seconds"], 1_200.0)
+        self.assertEqual(publish["remote_id"], "remote-1")
+
+        self.assertEqual(
+            data["codes"],
+            {
+                "kich-ban": 600.0,
+                "giong-doc+dung": 2_400.0,
+                "caption": 300.0,
+                "duyet-sua": 1_500.0,
+                "dang": 1_200.0,
+            },
+        )
+        self.assertEqual(data["total_seconds"], 6_120.0)
+
+    def test_old_job_without_events_is_missing_data_not_an_error(self):
+        self.build_legacy_job()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertEqual(self.err.getvalue(), "")
+        data = json.loads(self.out.getvalue())
+        self.assertIs(data["present"], True)
+        self.assertEqual(data["state"], "script_review")
+        self.assertEqual(data["steps"], [])
+        self.assertEqual(
+            data["codes"],
+            {
+                "kich-ban": None,
+                "giong-doc+dung": None,
+                "caption": None,
+                "duyet-sua": None,
+                "dang": None,
+            },
+        )
+        self.assertIsNone(data["total_seconds"])
+        self.assertEqual(len(data["approval_waits"]), 2)
+        self.assertIsNone(data["approval_waits"][0]["duration_seconds"])
+        self.assertEqual(data["publishes"], [])
+
+        self.out = io.StringIO()
+        code = self.run_timeline()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn("chưa có số liệu", self.out.getvalue())
+
+        # Lệnh chỉ đọc không được tạo bảng mới trên DB cũ.
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            self.assertEqual(
+                conn.execute("PRAGMA table_info(job_events)").fetchall(), []
+            )
+        finally:
+            conn.close()
+
+    def test_non_contiguous_events_are_missing_data_and_total_uses_the_last_chain(self):
+        self.build_lifecycle()
+        # Mô phỏng sự kiện bị thiếu: job tạo trước migration hoặc Ops cũ ghi
+        # trong lúc deploy, nên chuỗi nhảy từ text_done sang rendering.
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.execute(
+                "DELETE FROM job_events WHERE content_id = ? AND to_state = ?",
+                (self.CONTENT_ID, dispatcher.SCRIPT_REVIEW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        steps = {
+            (step["from_state"], step["to_state"]): step
+            for step in data["steps"]
+        }
+        self.assertEqual(
+            steps[("new", "text_done")]["duration_seconds"], 600.0
+        )
+        gap = steps[("script_review", "rendering")]
+        self.assertIsNone(gap["duration_seconds"])
+        self.assertIsNone(gap["code"])
+        self.assertEqual(
+            steps[("rendering", "rendered")]["duration_seconds"], 2_400.0
+        )
+        self.assertEqual(data["codes"]["kich-ban"], 600.0)
+        self.assertEqual(data["codes"]["duyet-sua"], 1_500.0)
+        # Tổng chỉ tính chuỗi liền mạch cuối, từ sự kiện rendering.
+        self.assertEqual(data["total_start"], self.t0 + 1_560)
+        self.assertEqual(data["total_seconds"], 6_120.0 - 1_560.0)
+
+        self.out = io.StringIO()
+        code = self.run_timeline()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn("script_review → rendering", self.out.getvalue())
+        self.assertIn("chưa có số liệu", self.out.getvalue())
+
+    def test_unknown_content_id_is_missing_data(self):
+        self.build_lifecycle()
+
+        code = ops_status.main(
+            ["timeline", "vn-9999"],
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=self.out,
+            stderr=self.err,
+        )
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn("chưa có số liệu", self.out.getvalue())
+
+    def test_publish_remote_id_is_sanitized_and_capped(self):
+        self.dispatcher_clock["now"] = self.t0
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: self.dispatcher_clock["now"]
+        )
+        try:
+            store.create(
+                content_id=self.CONTENT_ID, card_number=7, now=self.t0
+            )
+        finally:
+            store.close()
+
+        raw_remote_id = (
+            "https://api.example.test/x /srv/ops/secret.db"
+            " token=abcdefghijklmnopqrstuvwxyz0123456789 " + "ghi-chu " * 200
+        )
+
+        class UnsafePlatform:
+            def find_by_key(self, key):
+                return None
+
+            def publish(self, key, payload):
+                return raw_remote_id
+
+        with mock.patch("ops_queue.time.time", return_value=self.t0 + 60):
+            queue = OpsQueue(self.queue_db)
+            try:
+                queue.approve(
+                    self.CONTENT_ID,
+                    "telegram-main",
+                    "hash-vn-0001",
+                    run_at=self.t0,
+                )
+                queue.publish_due(
+                    self.t0 + 60,
+                    UnsafePlatform(),
+                    lambda content_id: "hash-vn-0001",
+                )
+            finally:
+                queue.close()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        remote_id = json.loads(self.out.getvalue())["publishes"][0]["remote_id"]
+        self.assertIn("[url]", remote_id)
+        self.assertIn("[path]", remote_id)
+        self.assertIn("[token]", remote_id)
+        self.assertNotIn("https://", remote_id)
+        self.assertNotIn("/srv/", remote_id)
+        self.assertNotIn(
+            "abcdefghijklmnopqrstuvwxyz0123456789", remote_id
+        )
+        self.assertLessEqual(len(remote_id), dispatcher.MAX_ERROR_CHARS)
+
+    def test_timeline_command_does_not_modify_the_databases(self):
+        self.build_lifecycle()
+        paths = (self.dispatcher_db, self.approvals_db, self.queue_db)
+        before = {path: self.fingerprint(path) for path in paths}
+
+        self.assertEqual(self.run_timeline(), 0)
+        self.out = io.StringIO()
+        self.assertEqual(
+            self.run_timeline(["timeline", self.CONTENT_ID, "--json"]), 0
+        )
+
+        self.assertEqual({path: self.fingerprint(path) for path in paths}, before)
+
+    def test_timeline_arguments_are_validated(self):
+        for argv in (["timeline"], ["timeline", "vn-0001", "extra"], ["timeline", "--watch"]):
+            with self.subTest(argv):
+                self.out, self.err = io.StringIO(), io.StringIO()
+                code = self.run_timeline(argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(self.out.getvalue(), "")
+                self.assertIn("python3 -m ops_status", self.err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

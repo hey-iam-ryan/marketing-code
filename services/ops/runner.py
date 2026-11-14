@@ -599,7 +599,7 @@ def build_dispatcher(
 
     store: DispatcherStore | None = None
     try:
-        store = DispatcherStore(settings.state_db)
+        store = DispatcherStore(settings.state_db, clock=clock)
         card_source = GitHubCardSource(
             http_transport,
             repo=settings.repo,
