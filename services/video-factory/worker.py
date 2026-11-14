@@ -821,7 +821,7 @@ def build_tts(kind: str, workdir: str | os.PathLike[str]) -> TTSEngine:
     if kind == "fake":
         return SilentTTS(workdir)
     if kind == "vieneu":
-        return VieNeuTTS()
+        return VieNeuTTS(workdir)
     raise ValueError(f"TTS không hỗ trợ: {kind!r}")
 
 

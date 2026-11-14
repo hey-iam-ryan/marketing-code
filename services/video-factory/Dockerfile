@@ -41,7 +41,7 @@ RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}"
 RUN groupadd --gid 10010 content \
     && useradd --system --uid 10001 --groups content --create-home --home-dir /home/vf --shell /usr/sbin/nologin vf \
     && mkdir -p /app /packages /opt/video-factory/kit /opt/video-factory/fonts \
-        /opt/video-factory/browser-cache \
+        /opt/video-factory/browser-cache /opt/video-factory/models/vieneu \
     && chown -R vf:vf /app /opt/video-factory /home/vf \
     && chown vf:content /packages \
     && chmod 2775 /packages
@@ -55,6 +55,8 @@ ENV PYTHONUNBUFFERED=1 \
     PACKAGES_ROOT=/packages \
     SCENE_SCRIPT_PATH=/app/scripts/scene_script.py \
     VIDEO_FACTORY_KIT=/opt/video-factory/kit \
+    VIENEU_MODEL_DIR=/opt/video-factory/models/vieneu \
+    HF_HUB_OFFLINE=1 \
     HOME=/home/vf \
     HYPERFRAMES_CACHE_DIR=/opt/video-factory/browser-cache \
     HYPERFRAMES_CONFIG_DIR=/home/vf/.config/hyperframes \
@@ -66,6 +68,8 @@ USER vf
 # Chrome headless shell đi kèm image; lỗi ở bước này phải làm build fail rõ ràng.
 RUN hyperframes browser ensure
 
-# TTS thật (VieNeu) chưa tích hợp: worker dừng với lỗi rõ cho tới T008.
-# Không mở cổng, không có Docker socket, không có key trong image.
+# TTS: adapter VieNeuTTS nạp SDK 'vieneu' lười từ model mount read-only
+# (VIENEU_MODEL_DIR). Image này CHƯA cài SDK; pin vieneu==3.8.4 trong image là
+# follow-up đã ghi ở services/video-factory/README.md. Không mở cổng, không có
+# Docker socket, không có key trong image.
 CMD ["python3", "-u", "worker.py", "--packages", "/packages", "--tts", "vieneu"]

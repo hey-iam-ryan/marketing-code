@@ -20,7 +20,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 |---|---|
 | `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
-| `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` là stub báo lỗi (T008 chưa chốt engine thật) |
+| `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render -c ... -o ...` qua subprocess danh sách tham số, timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
@@ -171,8 +171,8 @@ model card/phiên bản thực tế — phần này **cần xác minh** ở bư�
 python3 -m unittest discover -s services/video-factory -p 'test_*.py'
 ```
 
-Test dùng TTS giả sinh WAV im lặng và renderer giả; không cần HyperFrames, Chrome,
-ffmpeg, key hay mạng.
+Test dùng TTS giả sinh WAV im lặng, module `vieneu` giả inject qua `sys.modules` và
+renderer giả; không cần HyperFrames, Chrome, ffmpeg, model, key hay mạng.
 
 Thử cục bộ một gói (không dùng cho video thật):
 
@@ -191,7 +191,8 @@ docker build -f services/video-factory/Dockerfile -t marketing/video-factory:0.1
 
 Base `node:22.20.0-bookworm-slim`, Python 3 + PyYAML, ffmpeg, Debian font dự phòng,
 `hyperframes@0.9.26` và Chrome headless shell (`hyperframes browser ensure`) cài trong
-image. User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
+image. Image **chưa cài SDK `vieneu`** (follow-up pin `vieneu==3.8.4` ở mục model VieNeu).
+User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
 `/opt/video-factory/browser-cache` (chỉ đọc lúc runtime, không tải lại). Runtime
 **không cần mạng**. Font thương hiệu không nằm trong repo: mount read-only vào
 `/opt/video-factory/fonts/` (mặc định tìm `BeVietnamPro-Regular.ttf`/
@@ -219,6 +220,7 @@ dùng nhóm chung `content` (GID 10010, cố định trong Dockerfile): `/packag
 đã tồn tại trên server được **mỗi bên tự sửa phần do user của mình sở hữu** khi khởi động
 (`ensure_shared_store`); nếu `/packages` không ghi được bởi user hiện tại, hai bên ghi một dòng
 cảnh báo.
+
 Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
 Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong image.
 
@@ -227,6 +229,53 @@ Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong i
 `/opt/video-factory/browser-cache` (chỉ đọc). Nếu T028 đo thấy HyperFrames cần ghi thêm
 trong cache, đổi `HYPERFRAMES_CACHE_DIR` sang tmpfs và chạy `hyperframes browser ensure`
 trong entrypoint (vì không có mạng nên phải copy cache từ image trước).
+
+### Model VieNeu trên server (T010, D3)
+
+`VieNeuTTS` trong `tts.py` dùng SDK chính thức `vieneu==3.8.4` ở backend ONNX/CPU
+(Apache-2.0, quyết định D3 ngày 2026-11-13). SDK được import **lười** ở câu TTS đầu tiên;
+container không có mạng nên model + tokenizer phải có sẵn và được mount **chỉ đọc**:
+
+| Biến | Mặc định | Việc |
+|---|---|---|
+| `VIENEU_MODEL_HOST_DIR` | `/srv/marketing/models/vieneu` | Thư mục trên host chứa cache Hugging Face đã tải sẵn; nên đặt đường dẫn tuyệt đối, ngoài repo |
+| `VIENEU_MODEL_DIR` | `/opt/video-factory/models/vieneu` | Đường dẫn mount trong container; adapter đọc biến này |
+| `VIENEU_THREADS` | `2` | Số thread ONNX; compose cũng đặt `OMP_NUM_THREADS` cùng giá trị |
+
+Trước khi import SDK, adapter đặt `HF_HUB_OFFLINE=1` và trỏ `HF_HOME` / `HF_HUB_CACHE`
+(`HUGGINGFACE_HUB_CACHE` cho bản cũ) vào `VIENEU_MODEL_DIR`. Thiếu thư mục hay package thì worker dừng
+với `TTSUnavailableError` nêu rõ setting/package (reason `tts_unavailable`), không tạo
+video không tiếng. `render.request.voice` được truyền nguyên làm tên giọng preset của SDK;
+`vieneu-default`/`default`/rỗng dùng giọng mặc định.
+
+Tải model một lần trên server (có mạng), ngoài repo. Cách gọn là dùng lại cache của POC
+(`$HOME/voice-poc/cache/huggingface`), hoặc tải bằng `huggingface-cli` với cùng `HF_HOME`:
+
+```sh
+export VIENEU_MODEL_HOST_DIR="$HOME/marketing-deploy/shared/models/vieneu"
+mkdir -p "$VIENEU_MODEL_HOST_DIR"
+HF_HOME="$VIENEU_MODEL_HOST_DIR" HF_HUB_OFFLINE=0 huggingface-cli download pnnbao-ump/VieNeu-TTS-v3-Turbo
+HF_HOME="$VIENEU_MODEL_HOST_DIR" HF_HUB_OFFLINE=0 huggingface-cli download OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX
+```
+
+Cache phải giữ đúng layout `hub/` do Hugging Face tạo (adapter trỏ `HF_HUB_CACHE` vào
+`<VIENEU_MODEL_DIR>/hub`). Nếu dùng lại cache POC, đặt
+`VIENEU_MODEL_HOST_DIR="$HOME/voice-poc/cache/huggingface"`. Đặt trong `settings.env` (xem `infra/settings.env.example`):
+
+```sh
+VIENEU_MODEL_HOST_DIR=/duong/dan/tuyet/doi/models/vieneu
+VIENEU_MODEL_DIR=/opt/video-factory/models/vieneu
+VIENEU_THREADS=2
+```
+
+Compose mount `${VIENEU_MODEL_HOST_DIR}` vào `${VIENEU_MODEL_DIR}` với `:ro`. Nếu SDK cố
+ghi lock/cache vào thư mục read-only, lỗi sẽ dừng worker với `tts_unavailable`; cần xác
+minh trên server (T028) và có thể phải chuyển cache ghi được sang tmpfs.
+
+**Follow-up (chưa làm trong PR này):** image `video-factory` hiện chỉ cài Python qua apt
+(`python3-yaml`), chưa có pip layer nên **chưa pin `vieneu==3.8.4` trong image**. Khi thêm
+pip layer, pin đúng bản D3, đo dung lượng image và chạy lại một video mẫu trên server.
+Cho tới lúc đó, `--tts vieneu` dừng ở `tts_unavailable` thay vì tổng hợp giọng.
 
 ## Kiểm tra cách ly mạng (thủ công, cần Docker)
 
@@ -243,7 +292,7 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 
 ## Giới hạn còn lại
 
-- VieNeu-TTS thật chưa tích hợp vào worker (T008); `VieNeuTTS` cố ý báo lỗi, còn kit POC ở mục “POC giọng đọc (T008)” để đo và chọn engine.
+- VieNeu-TTS đã có adapter + test SDK giả, nhưng chưa pin SDK trong image và chưa chạy model thật trên server (T028); xem mục “Model VieNeu trên server”.
 - Chưa đo HyperFrames/RAM/thời gian trên server (T028); `mem_limit` tạm.
 - Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
