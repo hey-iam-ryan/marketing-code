@@ -3,7 +3,7 @@ id: T037
 title: "Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory"
 stream: S2
 issue: 155
-status: inbox
+status: xong
 wait: [T008]
 ---
 ## Mục tiêu và đầu ra
@@ -20,8 +20,8 @@ không tải ~1 GB model, đổi bản model không cần build lại. Adapter �
   (lượt giọng `voice_done`, không file nào bị ghi vào thư mục model)
 - [x] Ghi số đo server (RAM đỉnh, thời gian tổng hợp mỗi câu) vào Issue
   (RAM đỉnh 1359 MiB; 7 câu trong 40 s, ~5,7 s/câu gồm nạp model; hệ số thời gian thực 2,07)
-- [ ] Giấy phép model, tokenizer (`MOSS-Audio-Tokenizer-Nano-ONNX`) và giọng preset đã xác minh, ghi vào Issue
-  (model và tokenizer: Apache-2.0, đã ghi vào #155; còn giọng preset, sau khi chốt giọng ở T008)
+- [x] Giấy phép model, tokenizer (`MOSS-Audio-Tokenizer-Nano-ONNX`) và giọng preset đã xác minh, ghi vào Issue
+  (model, tokenizer và 23 giọng preset: Apache-2.0, dùng thương mại được; ghi vào #155 sau khi T008 chốt giọng)
 - [x] Test CI vẫn dùng TTS giả, không tải model; không có bí mật trong code (build image dừng nếu SDK tải model, PR #153)
 
 ## Ghi chú

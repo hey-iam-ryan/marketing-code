@@ -3,7 +3,7 @@ id: T010
 title: "Xây Video Factory v1 (HyperFrames, dựng trên server)"
 stream: S2
 issue: 18
-status: cho-duyet
+status: xong
 wait: [T009, T008, T028, T029, T031, T037]
 ---
 ## Mục tiêu và đầu ra
