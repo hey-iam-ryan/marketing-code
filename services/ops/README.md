@@ -503,6 +503,9 @@ mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và
 | `REPORT_TELEGRAM_THREAD_ID` | — | ID topic `#báo-cáo` (group dạng forum); **bắt buộc** khi bật |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | SQLite nhỏ trên volume `ops-data`, lưu mốc đã gửi |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
+| `REPORT_PIPELINE_ENABLED` | `1` (bật) | `0`/`false`/`no`/`off` để tắt phần đường ống trong tin báo cáo |
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher để đếm trạng thái và lỗi (chỉ đọc, tuỳ chọn) |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt để đếm yêu cầu chờ (chỉ đọc, tuỳ chọn) |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops (dùng chung với đăng Channel); bắt buộc khi bật |
 
 Không đặt giờ nào thì báo cáo **tắt** và vòng lặp giữ nguyên hành vi cũ. Đặt giờ nhưng
@@ -550,6 +553,10 @@ gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới 
 | `REPORT_TELEGRAM_THREAD_ID` | `17` | ID **topic** `#báo-cáo`, số nguyên > 0 |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | Mốc đã gửi, trên volume `ops-data` |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
+| `REPORT_PIPELINE_ENABLED` | `1` | `0` để tắt phần đường ống; thiếu DB thì phần này tự bỏ qua |
+
+Phần đường ống dùng thêm `DISPATCHER_STATE_DB` và `APPROVAL_STATE_DB` (mục Dispatcher/nút
+duyệt); cả hai đều mở ở chế độ chỉ đọc.
 
 `TELEGRAM_CHANNEL_BOT_TOKEN` **không** nằm trong `settings.env`: đặt một lần trong
 `shared/secrets/ops.env` (quyền 600, xem `docs/credentials.md`). Không dán token vào
@@ -588,8 +595,9 @@ docker compose exec ops python3 -m reports weekly
 - Lệnh này chỉ **in** tin nhắn; không có tham số gửi và không đọc token. Tin in ra dùng
   chung `build_report` + `format_message` với đường gửi thật, nên đúng bằng tin sẽ gửi.
   Không mở/ghi `REPORT_STATE_DB`.
-- Chỉ đọc `REPORT_TIMEZONE` và `OPS_REPORT_QUEUES`; DB hàng đợi mở ở chế độ chỉ đọc
-  (DB WAL có thể sinh tệp phụ `-shm`, nội dung `.db` không đổi).
+- Chỉ đọc `REPORT_TIMEZONE`, `OPS_REPORT_QUEUES` và (khi bật phần đường ống)
+  `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`; DB mở ở chế độ chỉ đọc (DB WAL có thể sinh
+  tệp phụ `-shm`, nội dung `.db` không đổi).
 - DB đọc theo `OPS_REPORT_QUEUES`. Nếu `/data/ops.db` chưa tồn tại (Ops chưa từng đăng
   bài), chạy với DB rỗng để xem mẫu tin số 0 (không sửa `settings.env`):
 
@@ -704,6 +712,29 @@ thì tăng `version`.
   (mục "Analyst và vòng tự học"): chỉ có ở báo cáo tuần khi `ANALYST_ENABLED` bật và dữ
   liệu đọc được; không có trường này thì định dạng và tin nhắn giữ nguyên như trước.
   `format_message` in các dòng `analyst.lines` sau phần tổng, trước phần nền tảng.
+- Trường `pipeline` tuỳ chọn (cả báo cáo sáng và tuần) do `build_pipeline_section` dựng từ
+  `ops_status.collect_status`: `counts` theo trạng thái Dispatcher, `failing` (job lỗi/đã
+  dừng), `pending_approvals` (yêu cầu chờ duyệt) và `failed_jobs` (job đăng lỗi theo nền
+  tảng). Không có DB đọc được thì trường này vắng mặt và tin nhắn giữ nguyên như trước.
+
+### Phần đường ống trong tin nhắn
+
+Báo cáo sáng và báo cáo tuần có thêm khối `Đường ống nội dung:` khi đọc được ít nhất một
+trong hai DB Dispatcher/duyệt. Khối này gồm:
+
+- số nội dung theo từng trạng thái Dispatcher (chỉ trạng thái khác 0);
+- mỗi job Dispatcher đang lỗi hoặc đã dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS` một dòng
+  (`content_id`, số thẻ, trạng thái, lỗi đã làm sạch, số lần thử);
+- yêu cầu duyệt còn `pending` (`kind`, `content_id`, tuổi);
+- job đăng `failed` theo từng nền tảng (`content_id`, tài khoản, số lần thử, lỗi).
+
+Mỗi danh sách tối đa **5 dòng**, phần còn lại gộp thành `và N mục khác`; lỗi được cắt ngắn
+và đi qua `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn tuyệt đối, chuỗi giống
+token). Tin nhắn vẫn được cắt theo giới hạn 4096 đơn vị UTF-16 của Telegram. Dữ liệu đọc
+bằng `ops_status.collect_status` với SQLite `mode=ro`: không ghi DB, không gọi LLM, không
+gọi mạng. Chưa đặt đường dẫn (`DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`), DB không đọc
+được hoặc `REPORT_PIPELINE_ENABLED=0` thì khối này bị bỏ qua với **một dòng log DEBUG**
+không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường.
 
 ### Chạy test và dùng thử
 
@@ -718,7 +749,11 @@ sau khởi động lại, backoff khi lỗi tạm thời (tôn trọng `retry_af
 `REPORT_TELEGRAM_THREAD_ID`). Test CLI xem trước khóa DB hàng đợi ở `mode=ro` (ghi bị từ
 chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thiếu/thừa cột (kể cả thiếu
 `updated_at`) trả mã 2 thay vì traceback, đường dẫn có `?`/`#`/dấu cách, không tạo
-`REPORT_STATE_DB`, và từ chối loại báo cáo lạ.
+`REPORT_STATE_DB`, và từ chối loại báo cáo lạ. Phần đường ống được kiểm bằng DB tạm dựng
+bởi chính `DispatcherStore`/`ApprovalStore`/`OpsQueue`: có đủ bốn nhóm số liệu, lỗi được
+làm sạch, mỗi danh sách cắt ở 5 dòng kèm `và N mục khác`, bỏ qua an toàn khi thiếu/không
+đọc được DB, `REPORT_PIPELINE_ENABLED=0` tắt phần này, và sha256 + mtime của cả ba DB
+không đổi sau khi dựng báo cáo.
 
 ```python
 import os

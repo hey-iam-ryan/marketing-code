@@ -7,7 +7,9 @@ chỉ được đọc trong hàm thuần ``report_settings_from_env`` và CLI xe
 
 Định dạng số liệu đầu ra là dict JSON-able, version 1; hợp đồng được mô tả trong
 ``services/ops/README.md`` (mục "Báo cáo sáng và báo cáo tuần"). T023 (Analyst) đọc
-đúng định dạng này.
+đúng định dạng này. Phần ``pipeline`` tuỳ chọn đọc trạng thái Dispatcher/duyệt/hàng đợi
+qua ``ops_status.collect_status`` (chỉ đọc) và tự bỏ qua khi thiếu DB hoặc đặt
+``REPORT_PIPELINE_ENABLED=0``.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#báo-cáo``),
 mục 4.4 (việc định kỳ do Dispatcher chạy bằng code) và mục 9 Phase 4.
@@ -24,8 +26,9 @@ Xem trước báo cáo mà không gửi Telegram (không cần token, không ghi
     python3 -m reports morning
     python3 -m reports weekly
 
-Lệnh xem trước chỉ đọc ``REPORT_TIMEZONE``/``OPS_REPORT_QUEUES``, mở DB hàng đợi ở
-chế độ chỉ đọc và không có đường gửi Telegram.
+Lệnh xem trước chỉ đọc ``REPORT_TIMEZONE``, ``OPS_REPORT_QUEUES`` và các đường dẫn DB
+của phần đường ống (``DISPATCHER_STATE_DB``/``APPROVAL_STATE_DB``); mọi SQLite mở ở chế
+độ chỉ đọc và không có đường gửi Telegram.
 """
 from __future__ import annotations
 
@@ -44,6 +47,8 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import ops_status
+from dispatcher import _sanitize_error_detail
 from ops_queue import Job, PermanentError, State, TransientError, parse_queue_map
 
 REPORT_FORMAT_VERSION = 1
@@ -55,10 +60,15 @@ DEFAULT_QUEUES = "ops=/data/ops.db"
 MAX_MESSAGE_LENGTH = 4_096
 MAX_ANALYST_LINES = 24
 MAX_ANALYST_LINE_CHARS = 400
+PIPELINE_ENABLED_ENV = "REPORT_PIPELINE_ENABLED"
+MAX_PIPELINE_ITEMS = 5
+MAX_PIPELINE_ERROR_CHARS = 160
+MAX_PIPELINE_TEXT_CHARS = 80
 DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_MAX_SECONDS = 900.0
 
 _COUNTER_KEYS = ("sent", "failed", "waiting", "in_flight", "cancelled")
+_PIPELINE_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 _WEEKDAY_NAMES = {
     "mon": 0,
@@ -174,11 +184,13 @@ def build_report(
     *,
     timezone: str = DEFAULT_TIMEZONE,
     analyst: Mapping[str, Any] | None = None,
+    pipeline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dựng dict số liệu version 1 cho một loại báo cáo.
 
-    ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất). Chỉ thêm
-    trường ``analyst`` khi có, nên báo cáo không bật Analyst giữ nguyên định dạng cũ.
+    ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất) và
+    ``pipeline`` là phần tuỳ chọn đọc từ ``ops_status.collect_status``. Chỉ thêm các
+    trường này khi có, nên báo cáo không bật các phần đó giữ nguyên định dạng cũ.
     """
     if not isinstance(kind, ReportKind):
         raise TypeError("kind phải là ReportKind")
@@ -197,7 +209,155 @@ def build_report(
         if not isinstance(analyst, Mapping):
             raise TypeError("analyst phải là mapping hoặc None")
         result["analyst"] = dict(analyst)
+    if pipeline is not None:
+        if not isinstance(pipeline, Mapping):
+            raise TypeError("pipeline phải là mapping hoặc None")
+        result["pipeline"] = dict(pipeline)
     return result
+
+
+def build_pipeline_section(status: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Chuyển kết quả ``ops_status.collect_status`` thành phần đường ống gọn.
+
+    Chỉ giữ các trường cần cho tin nhắn và bỏ mọi đường dẫn. Trả ``None`` khi cả DB
+    Dispatcher và DB duyệt đều chưa có, để báo cáo giữ nguyên định dạng cũ.
+    """
+    if not isinstance(status, Mapping):
+        raise TypeError("status phải là mapping")
+    dispatcher_status = status.get("dispatcher")
+    approvals_status = status.get("approvals")
+    queues_status = status.get("queues")
+    for label, value in (
+        ("dispatcher", dispatcher_status),
+        ("approvals", approvals_status),
+        ("queues", queues_status),
+    ):
+        if not isinstance(value, Mapping):
+            raise ValueError(f"status.{label} phải là mapping")
+    if not bool(dispatcher_status.get("present")) and not bool(
+        approvals_status.get("present")
+    ):
+        return None
+
+    raw_counts = dispatcher_status.get("counts") or {}
+    if not isinstance(raw_counts, Mapping):
+        raise ValueError("status.dispatcher.counts phải là mapping")
+    counts = {
+        _pipeline_text(name, MAX_PIPELINE_TEXT_CHARS): _pipeline_int(value)
+        for name, value in raw_counts.items()
+    }
+
+    failing: list[dict[str, Any]] = []
+    raw_jobs = dispatcher_status.get("jobs") or []
+    if not isinstance(raw_jobs, (list, tuple)):
+        raise ValueError("status.dispatcher.jobs phải là danh sách")
+    for item in raw_jobs:
+        if not isinstance(item, Mapping):
+            continue
+        error = _pipeline_error(item.get("last_error"))
+        stopped = bool(item.get("stopped"))
+        if error is None and not stopped:
+            continue
+        failing.append(
+            {
+                "content_id": _pipeline_text(
+                    item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+                ),
+                "card_number": _pipeline_int(item.get("card_number")),
+                "state": _pipeline_text(item.get("state"), 40),
+                "step_attempts": _pipeline_int(item.get("step_attempts")),
+                "stopped": stopped,
+                "error": error,
+            }
+        )
+
+    pending: list[dict[str, Any]] = []
+    raw_pending = approvals_status.get("pending") or []
+    if not isinstance(raw_pending, (list, tuple)):
+        raise ValueError("status.approvals.pending phải là danh sách")
+    for item in raw_pending:
+        if not isinstance(item, Mapping):
+            continue
+        pending.append(
+            {
+                "kind": _pipeline_text(item.get("kind"), 40),
+                "content_id": _pipeline_text(
+                    item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+                ),
+                "age_seconds": _pipeline_age(item.get("age_seconds")),
+            }
+        )
+
+    failed: list[dict[str, Any]] = []
+    for platform in sorted(queues_status):
+        queue = queues_status[platform]
+        if not isinstance(queue, Mapping):
+            continue
+        raw_failed = queue.get("failed") or []
+        if not isinstance(raw_failed, (list, tuple)):
+            raise ValueError("status.queues.failed phải là danh sách")
+        for item in raw_failed:
+            if not isinstance(item, Mapping):
+                continue
+            failed.append(
+                {
+                    "platform": _pipeline_text(platform, 40),
+                    "content_id": _pipeline_text(
+                        item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+                    ),
+                    "account": _pipeline_text(item.get("account"), 40),
+                    "attempts": _pipeline_int(item.get("attempts")),
+                    "error": _pipeline_error(item.get("last_error")),
+                }
+            )
+
+    return {
+        "counts": counts,
+        "failing": failing,
+        "pending_approvals": pending,
+        "failed_jobs": failed,
+    }
+
+
+def pipeline_section_from_env(
+    env: Mapping[str, str], now: float
+) -> dict[str, Any] | None:
+    """Đọc phần đường ống từ biến môi trường; lỗi/thiếu DB thì bỏ qua an toàn.
+
+    Dùng đúng ``ops_status.collect_status`` (chỉ đọc SQLite) nên không lặp lại truy
+    vấn và không bao giờ ghi vào DB của Dispatcher/duyệt/hàng đợi. Không nối thông
+    điệp ngoại lệ vào log vì chúng có thể chứa đường dẫn nội bộ.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if not _pipeline_enabled(env):
+        return None
+    if not _env_text(env, ops_status.DISPATCHER_DB_ENV) and not _env_text(
+        env, ops_status.APPROVAL_DB_ENV
+    ):
+        logging.getLogger(__name__).debug(
+            "Bỏ phần đường ống của báo cáo Ops; chưa cấu hình DB Dispatcher hoặc duyệt"
+        )
+        return None
+    try:
+        status = ops_status.collect_status(env, now)
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Bỏ phần đường ống của báo cáo Ops; không đọc được DB trạng thái"
+        )
+        return None
+    try:
+        section = build_pipeline_section(status)
+    except (TypeError, ValueError):
+        logging.getLogger(__name__).debug(
+            "Bỏ phần đường ống của báo cáo Ops; dữ liệu trạng thái không hợp lệ"
+        )
+        return None
+    if section is None:
+        logging.getLogger(__name__).debug(
+            "Bỏ phần đường ống của báo cáo Ops; chưa có DB Dispatcher hoặc duyệt"
+        )
+    return section
 
 
 def format_message(report: Mapping[str, Any]) -> str:
@@ -258,6 +418,11 @@ def format_message(report: Mapping[str, Any]) -> str:
             )
     else:
         lines.append("Chưa có nền tảng nào được cấu hình.")
+    pipeline = report.get("pipeline")
+    if pipeline is not None:
+        if not isinstance(pipeline, Mapping):
+            raise TypeError("pipeline trong report phải là mapping")
+        lines.extend(_pipeline_lines(pipeline))
     return _fit_message(lines)
 
 
@@ -404,7 +569,8 @@ def report_settings_from_env(
 
     Tên biến: ``REPORT_MORNING_TIME``, ``REPORT_WEEKLY_DAY``, ``REPORT_WEEKLY_TIME``,
     ``REPORT_TIMEZONE``, ``REPORT_TELEGRAM_CHAT_ID``, ``REPORT_TELEGRAM_THREAD_ID``,
-    ``REPORT_STATE_DB``, ``OPS_REPORT_QUEUES``. Token bot do nơi gọi đọc riêng.
+    ``REPORT_STATE_DB``, ``OPS_REPORT_QUEUES``. ``REPORT_PIPELINE_ENABLED`` được đọc
+    riêng khi dựng phần đường ống. Token bot do nơi gọi đọc riêng.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -570,6 +736,7 @@ class ReportRunner:
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
         analyst_source: Callable[[float, float], Mapping[str, Any] | None] | None = None,
         analyst_auto: bool = True,
+        pipeline_source: Callable[[float], Mapping[str, Any] | None] | None = None,
     ) -> None:
         if not isinstance(settings, ReportSettings):
             raise TypeError("settings phải là ReportSettings")
@@ -583,6 +750,8 @@ class ReportRunner:
             raise TypeError("clock phải là hàm gọi được")
         if analyst_source is not None and not callable(analyst_source):
             raise TypeError("analyst_source phải là hàm gọi được hoặc None")
+        if pipeline_source is not None and not callable(pipeline_source):
+            raise TypeError("pipeline_source phải là hàm gọi được hoặc None")
         base = _require_positive("backoff_base_seconds", backoff_base_seconds)
         cap = _require_positive("backoff_max_seconds", backoff_max_seconds)
         if cap < base:
@@ -603,6 +772,8 @@ class ReportRunner:
             else (_default_analyst_source() if analyst_auto else None)
         )
         self._analyst_logged = False
+        self._pipeline_source = pipeline_source
+        self._pipeline_logged = False
         # Trạng thái chỉ trong bộ nhớ, mất khi khởi động lại (đúng ý "đến khi restart").
         self._failures: dict[ReportKind, int] = {}
         self._retry_at: dict[ReportKind, float] = {}
@@ -620,6 +791,8 @@ class ReportRunner:
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
         jobs_by_platform: Mapping[str, Iterable[Job]] | None = None
+        pipeline_loaded = False
+        pipeline_section: Mapping[str, Any] | None = None
         sent: list[ReportKind] = []
 
         for kind in self._settings.schedule.kinds():
@@ -640,12 +813,16 @@ class ReportRunner:
             analyst_section = (
                 self._analyst(now_value, slot) if kind is ReportKind.WEEKLY else None
             )
+            if not pipeline_loaded:
+                pipeline_section = self._pipeline(now_value)
+                pipeline_loaded = True
             report = build_report(
                 kind,
                 jobs_by_platform,
                 now_value,
                 timezone=self._settings.schedule.timezone,
                 analyst=analyst_section,
+                pipeline=pipeline_section,
             )
             message = format_message(report)
             try:
@@ -709,6 +886,34 @@ class ReportRunner:
             return None
         return dict(section)
 
+    def _pipeline(self, now: float) -> Mapping[str, Any] | None:
+        """Dựng phần đường ống; lỗi thì bỏ phần này và vẫn gửi báo cáo.
+
+        Không nối thông điệp ngoại lệ vào log: nguồn dữ liệu có thể chứa đường dẫn
+        nội bộ. Chỉ log một lần cho mỗi tiến trình.
+        """
+        if self._pipeline_source is None:
+            return None
+        try:
+            section = self._pipeline_source(now)
+        except Exception:
+            if not self._pipeline_logged:
+                self._pipeline_logged = True
+                logging.getLogger(__name__).debug(
+                    "Bỏ phần đường ống của báo cáo Ops; không đọc được trạng thái"
+                )
+            return None
+        if section is None:
+            return None
+        if not isinstance(section, Mapping):
+            if not self._pipeline_logged:
+                self._pipeline_logged = True
+                logging.getLogger(__name__).debug(
+                    "Phần đường ống không phải mapping; bỏ phần này"
+                )
+            return None
+        return dict(section)
+
     def _last_slot(self, kind: ReportKind, now: float) -> float:
         stored = self._state.last_slot(kind.value)
         remembered = self._memory_sent.get(kind)
@@ -761,6 +966,154 @@ class ReportRunner:
 
 
 # --------------------------------------------------------------------- nội bộ
+
+
+def _pipeline_enabled(env: Mapping[str, str]) -> bool:
+    value = _env_text(env, PIPELINE_ENABLED_ENV).casefold()
+    return value not in _PIPELINE_OFF_VALUES
+
+
+def _pipeline_text(value: object, limit: int = MAX_PIPELINE_TEXT_CHARS) -> str:
+    if value is None:
+        return ""
+    text = " ".join(str(value).split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _pipeline_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pipeline_age(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    if not math.isfinite(result) or result < 0:
+        return None
+    return result
+
+
+def _pipeline_error(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return _sanitize_error_detail(value, limit=MAX_PIPELINE_ERROR_CHARS)
+
+
+def _pipeline_lines(pipeline: Mapping[str, Any]) -> list[str]:
+    """Các dòng tiếng Việt của phần đường ống, mỗi danh sách tối đa 5 mục.
+
+    Giá trị đến từ DB nên được làm phẳng và cắt độ dài; lỗi đã qua sanitizer của
+    Dispatcher. Phần này không làm hỏng tin nhắn khi dữ liệu lạ.
+    """
+    lines = ["Đường ống nội dung:"]
+
+    counts = pipeline.get("counts")
+    if isinstance(counts, Mapping):
+        parts = []
+        for name, value in counts.items():
+            count = _pipeline_int(value)
+            if count:
+                parts.append(f"{_pipeline_text(name, 40)}: {count}")
+        if parts:
+            lines.append("- Theo trạng thái: " + " · ".join(parts))
+
+    failing = pipeline.get("failing")
+    if isinstance(failing, (list, tuple)) and failing:
+        lines.append("- Lỗi/dừng:")
+        _append_pipeline_items(lines, failing, _pipeline_failing_line)
+
+    pending = pipeline.get("pending_approvals")
+    if isinstance(pending, (list, tuple)) and pending:
+        lines.append("- Chờ duyệt:")
+        _append_pipeline_items(lines, pending, _pipeline_pending_line)
+
+    failed = pipeline.get("failed_jobs")
+    if isinstance(failed, (list, tuple)) and failed:
+        lines.append("- Lỗi đăng:")
+        _append_pipeline_items(lines, failed, _pipeline_failed_line)
+
+    if len(lines) == 1:
+        lines.append("- Không có mục nào cần chú ý.")
+    return lines
+
+
+def _append_pipeline_items(
+    lines: list[str],
+    items: Sequence[Any],
+    render: Callable[[Mapping[str, Any]], str],
+) -> None:
+    shown = 0
+    for item in items:
+        if shown >= MAX_PIPELINE_ITEMS:
+            break
+        if not isinstance(item, Mapping):
+            continue
+        text = render(item)
+        if not text:
+            continue
+        lines.append("  - " + text)
+        shown += 1
+    remaining = len(items) - shown
+    if remaining > 0:
+        lines.append(f"  - và {remaining} mục khác")
+
+
+def _pipeline_failing_line(item: Mapping[str, Any]) -> str:
+    content_id = _pipeline_text(
+        item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+    )
+    if not content_id:
+        return ""
+    parts = [content_id]
+    card_number = _pipeline_int(item.get("card_number"))
+    if card_number:
+        parts.append(f"thẻ #{card_number}")
+    state = _pipeline_text(item.get("state"), 40)
+    if state:
+        parts.append(state)
+    error = _pipeline_error(item.get("error"))
+    if error:
+        parts.append(f"lỗi: {error}")
+    if item.get("stopped"):
+        attempts = _pipeline_int(item.get("step_attempts"))
+        parts.append(
+            f"đã dừng sau {attempts} lần thử" if attempts else "đã dừng"
+        )
+    return " · ".join(parts)
+
+
+def _pipeline_pending_line(item: Mapping[str, Any]) -> str:
+    kind = _pipeline_text(item.get("kind"), 40) or "?"
+    content_id = _pipeline_text(
+        item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+    ) or "?"
+    age = ops_status._format_age(_pipeline_age(item.get("age_seconds")))
+    return f"{kind} · {content_id} · {age}"
+
+
+def _pipeline_failed_line(item: Mapping[str, Any]) -> str:
+    platform = _pipeline_text(item.get("platform"), 40) or "?"
+    content_id = _pipeline_text(
+        item.get("content_id"), MAX_PIPELINE_TEXT_CHARS
+    ) or "?"
+    parts = [platform, content_id]
+    account = _pipeline_text(item.get("account"), 40)
+    if account:
+        parts.append(account)
+    attempts = _pipeline_int(item.get("attempts"))
+    if attempts:
+        parts.append(f"{attempts} lần thử")
+    error = _pipeline_error(item.get("error"))
+    if error:
+        parts.append(f"lỗi: {error}")
+    return " · ".join(parts)
 
 
 def _analyst_lines(analyst: Mapping[str, Any]) -> list[str]:
@@ -932,12 +1285,14 @@ def main(
             _env_text(environment, "OPS_REPORT_QUEUES") or DEFAULT_QUEUES
         )
         jobs = {name: read_queue_jobs(path) for name, path in queues.items()}
+        now = float(clock())
         message = format_message(
             build_report(
                 ReportKind(kind),
                 jobs,
-                float(clock()),
+                now,
                 timezone=_env_text(environment, "REPORT_TIMEZONE") or DEFAULT_TIMEZONE,
+                pipeline=pipeline_section_from_env(environment, now),
             )
         )
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:

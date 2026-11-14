@@ -40,6 +40,7 @@ from reports import (
     ReportRunner,
     ReportSettings,
     ReportStateStore,
+    pipeline_section_from_env,
     report_settings_from_env,
 )
 from telegram_channel import TelegramChannel, TelegramSender, Transport
@@ -200,6 +201,7 @@ def build_reports(
             send=sender.send,
             source=lambda: {name: queue.list_jobs() for name, queue in queues.items()},
             clock=clock,
+            pipeline_source=lambda now: pipeline_section_from_env(env, now),
         )
     except (OSError, sqlite3.Error):
         if state is not None:
