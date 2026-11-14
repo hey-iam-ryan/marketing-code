@@ -910,7 +910,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
 | `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
-| `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Thời gian tối đa chờ một video dựng xong; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
+| `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
@@ -973,8 +973,13 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   Khi có `voice.done`, Ops gọi vai trò `motion` viết `composition.html` theo đúng thời lượng
   đó rồi ghi `render.request`; model lỗi, hết hạn mức hoặc thiếu key/model thì dùng preset
   cho mọi cảnh (D4, 0 USD) và ghi lý do trong `render.request.motion.reason`. Worker dựng
-  bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; thử lại giữ giọng đã xong
-  và viết lại composition.
+  bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; lỗi **lúc dựng** giữ
+  nguyên `composition.html` + `render.request` để chỉ dựng lại, còn lỗi composition/giọng
+  (`static_check`, `bad_script`, `voice_stale`) mới viết lại. Model `motion` tối đa **3**
+  request cho mỗi cặp digest kịch bản + digest `voice.json` (đếm trong SQLite, sống qua
+  khởi động lại); quá hạn thì dùng preset. **Một** ngân sách
+  `DISPATCHER_RENDER_TIMEOUT_SECONDS` phủ cả ba lượt (giọng + motion + dựng); chờ quá hạn
+  là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt.
 - **Yêu cầu giọng và dựng ghim digest**: `voice.request` và `render.request` chứa
   `script_hash` của bản đã duyệt; chỉ yêu cầu **cùng digest** mới được tái dùng sau khi
   chết giữa chừng, và kết quả dựng chỉ được nhận khi `render.request` ghim đúng digest
@@ -1130,7 +1135,8 @@ Vòng render/kịch bản sau dựng:
 - Bước chữ/đóng gói gọi dây chuyền T032/T034 trong **cùng tiến trình** Ops; thiếu
   key/model hoặc lỗi mạng vẫn làm bước báo 🔴 và thử lại lượt sau, Ops không chết.
 - Vai trò `motion` gọi model **trong lượt kiểm tra trạng thái** của Dispatcher (tối đa 3
-  request/video): trong lúc đó vòng lặp chờ, giống bước chữ.
+  request cho mỗi cặp digest kịch bản + digest `voice.json`, đếm trong SQLite và không
+  reset theo lần chạy): trong lúc đó vòng lặp chờ, giống bước chữ.
 - Nếu Ops dừng ngay sau khi gửi tin duyệt lên Telegram nhưng trước khi lưu `message_id`,
   lần chạy sau có thể gửi thêm một tin duyệt; bản ghi mồ côi được xóa sau 5 phút nên nút
   trên tin cũ trả lời "không còn hiệu lực". Đây là cửa sổ gửi trùng duy nhất còn lại.
