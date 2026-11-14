@@ -13,12 +13,15 @@ không tải ~1 GB model, đổi bản model không cần build lại. Adapter �
 ở PR #153. Việc này đưa model lên server và chứng minh worker tổng hợp giọng thật trong container không mạng.
 
 ## Tiêu chí nghiệm thu
-- [ ] Model VieNeu v3 Turbo + tokenizer tải vào volume trên server, mount chỉ đọc vào `VIENEU_MODEL_DIR`
+- [x] Model VieNeu v3 Turbo + tokenizer tải vào volume trên server, mount chỉ đọc vào `VIENEU_MODEL_DIR`
+  (2,1 GB, mount chỉ đọc; workflow Server check 14/11, comment trên #155)
 - [x] Image cài `vieneu==3.8.4` bản pin (PR #153; CI build và kiểm image khi đầu vào đổi, PR #159)
-- [ ] `--tts vieneu` chạy offline với model mount trong container `network_mode: none`; SDK không cần ghi vào cache chỉ đọc
-- [ ] Ghi số đo server (RAM đỉnh, thời gian tổng hợp mỗi câu) vào Issue
+- [x] `--tts vieneu` chạy offline với model mount trong container `network_mode: none`; SDK không cần ghi vào cache chỉ đọc
+  (lượt giọng `voice_done`, không file nào bị ghi vào thư mục model)
+- [x] Ghi số đo server (RAM đỉnh, thời gian tổng hợp mỗi câu) vào Issue
+  (RAM đỉnh 1359 MiB; 7 câu trong 40 s, ~5,7 s/câu gồm nạp model; hệ số thời gian thực 2,07)
 - [ ] Giấy phép model, tokenizer (`MOSS-Audio-Tokenizer-Nano-ONNX`) và giọng preset đã xác minh, ghi vào Issue
-  (model và tokenizer: Apache-2.0, đã ghi ở README Video Factory; còn giọng preset và ghi vào Issue)
+  (model và tokenizer: Apache-2.0, đã ghi vào #155; còn giọng preset, sau khi chốt giọng ở T008)
 - [x] Test CI vẫn dùng TTS giả, không tải model; không có bí mật trong code (build image dừng nếu SDK tải model, PR #153)
 
 ## Ghi chú
