@@ -14,11 +14,12 @@ không tải ~1 GB model, đổi bản model không cần build lại. Adapter �
 
 ## Tiêu chí nghiệm thu
 - [ ] Model VieNeu v3 Turbo + tokenizer tải vào volume trên server, mount chỉ đọc vào `VIENEU_MODEL_DIR`
-- [ ] Image cài `vieneu==3.8.4` bản pin (PR #153)
+- [x] Image cài `vieneu==3.8.4` bản pin (PR #153; CI build và kiểm image khi đầu vào đổi, PR #159)
 - [ ] `--tts vieneu` chạy offline với model mount trong container `network_mode: none`; SDK không cần ghi vào cache chỉ đọc
 - [ ] Ghi số đo server (RAM đỉnh, thời gian tổng hợp mỗi câu) vào Issue
 - [ ] Giấy phép model, tokenizer (`MOSS-Audio-Tokenizer-Nano-ONNX`) và giọng preset đã xác minh, ghi vào Issue
-- [ ] Test CI vẫn dùng TTS giả, không tải model; không có bí mật trong code
+  (model và tokenizer: Apache-2.0, đã ghi ở README Video Factory; còn giọng preset và ghi vào Issue)
+- [x] Test CI vẫn dùng TTS giả, không tải model; không có bí mật trong code (build image dừng nếu SDK tải model, PR #153)
 
 ## Ghi chú
 Kiểm tra cách đọc năm và tên nước ngoài ("1879", "Einstein") trước khi chốt quy ước viết kịch bản. Lần chạy thật
