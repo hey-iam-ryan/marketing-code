@@ -38,7 +38,8 @@ Giấy phép kiểm trong image và thư mục model trên server: model `pnnbao
 viện animation khác. Lưu ý: bản đang dùng là v3 Turbo, không phải bản 0.5B ghi trong tiêu chí.
 
 Còn lại: đặt `MODEL_MOTION` rồi đo lại số request/token/lần sửa; nhắn Hermes qua Telegram trong lúc dựng;
-Giám đốc xem video và đánh giá. Font BeVietnamPro chưa có trong image (đang rơi về DejaVu).
+Giám đốc xem video và đánh giá. Font Be Vietnam Pro (Regular/Bold, giấy phép OFL) đã được bundle trong
+image; lần đo 1 dựng bằng DejaVu nên cần dựng lại để xác nhận hiển thị đúng.
 
 ## Kết quả đo lần 2 (2026-11-14, LLM `motion`)
 `MODEL_MOTION=nvidia/nemotron-3-ultra-550b-a55b:free` (GitHub Variable, vào `ops.env` qua deploy). Chọn sau khi

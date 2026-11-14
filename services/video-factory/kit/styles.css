@@ -1,10 +1,11 @@
 /* Bộ nhận diện mặc định của Video Factory (1080x1920).
    Màu và font lấy từ Channel Bible khi Giám đốc chốt; đây là giá trị tạm.
-   Font không nằm trong repo: worker copy /opt/video-factory/fonts/ vào thư mục dựng
-   cạnh kit (fonts/), và styles.css này nằm trong kit/ nên trỏ tương đối ../fonts/.
+   Font thương hiệu Be Vietnam Pro (OFL) không nằm trong repo: image cài sẵn ở
+   /opt/video-factory/fonts/, worker copy vào thư mục dựng cạnh kit (fonts/), và
+   styles.css này nằm trong kit/ nên trỏ tương đối ../fonts/.
    Fallback DejaVu Sans có sẵn trong image và đủ dấu tiếng Việt. */
 @font-face {
-  font-family: "Video Factory Sans";
+  font-family: "Be Vietnam Pro";
   src: url("../fonts/BeVietnamPro-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
@@ -12,7 +13,7 @@
 }
 
 @font-face {
-  font-family: "Video Factory Sans";
+  font-family: "Be Vietnam Pro";
   src: url("../fonts/BeVietnamPro-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
@@ -27,8 +28,8 @@
   --brand-accent: #f59e0b;
   --brand-accent-2: #22d3ee;
   --brand-danger: #fb7185;
-  --font-body: "Video Factory Sans", "DejaVu Sans", sans-serif;
-  --font-display: "Video Factory Sans", "DejaVu Sans", sans-serif;
+  --font-body: "Be Vietnam Pro", "DejaVu Sans", sans-serif;
+  --font-display: "Be Vietnam Pro", "DejaVu Sans", sans-serif;
   --stage-width: 1080px;
   --stage-height: 1920px;
 }

@@ -200,9 +200,29 @@ CUDA/torch (chỉ `onnxruntime` CPU), `PATH` và `CMD` dùng python của venv. 
 **không** nằm trong image: mount read-only khi chạy (mục “Model VieNeu trên server”).
 User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
 `/opt/video-factory/browser-cache` (chỉ đọc lúc runtime, không tải lại). Runtime
-**không cần mạng**. Font thương hiệu không nằm trong repo: mount read-only vào
-`/opt/video-factory/fonts/` (mặc định tìm `BeVietnamPro-Regular.ttf`/
-`BeVietnamPro-Bold.ttf`, fallback `DejaVu Sans`).
+**không cần mạng**.
+
+### Font thương hiệu (Be Vietnam Pro)
+
+Image cài sẵn **Be Vietnam Pro** Regular (400) và Bold (700) tại
+`/opt/video-factory/fonts/` theo Channel Bible mục 8 (giấy phép SIL OFL 1.1). Hai file
+`.ttf` và `OFL.txt` được tải **lúc build** từ Google Fonts ở đúng commit
+`c13390277dfb1fcc7415d84ef7ef9cfc1e52f8c1`; `Dockerfile` ghi sha256 từng file và
+`sha256sum -c` làm build fail nếu lệch. `curl` chỉ được cài trong đúng layer tải font rồi
+purge ngay nên runtime không có `curl`. Font **không** commit vào repo và runtime không
+tải mạng. `kit/styles.css` dùng `font-family: "Be Vietnam Pro", "DejaVu Sans"`; worker
+copy thư mục font vào `fonts/` của thư mục dựng nên Chrome nạp qua `@font-face`.
+Fontconfig cũng nhận family này (`fc-list` thấy trong image), nhưng đường dựng chính vẫn
+là file tương đối cạnh `index.html`. `fonts-dejavu-core` ở lại làm fallback.
+
+Thứ tự ưu tiên khi chạy: (1) `VIDEO_FACTORY_FONTS` trỏ tới thư mục dùng được trong
+container; (2) thư mục mount read-only **đè lên** `/opt/video-factory/fonts/` (mount
+thắng nội dung image); (3) font bake trong image. Compose truyền
+`VIDEO_FACTORY_FONTS: ${VIDEO_FACTORY_FONTS:-}`: biến rỗng dùng font trong image; biến
+trỏ tới thư mục thiếu/sai thì worker ghi **một** dòng cảnh báo (chỉ tên thư mục, không
+lộ đường dẫn host) rồi vẫn dùng font trong image, không rơi về DejaVu. Worker chỉ copy
+file thường, bỏ qua symlink; chỉ khi cả override lẫn font image đều thiếu (máy dev,
+image cũ) mới dựng với DejaVu. Mount `:ro` không phá `read_only: true` của compose.
 
 Kiểm tra SDK có trong image (không cần model, không cần mạng):
 
@@ -246,7 +266,12 @@ dùng nhóm chung `content` (GID 10010, cố định trong Dockerfile): `/packag
 cảnh báo.
 
 Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
-Font thương hiệu chưa được mount, nên dùng DejaVu dự phòng trong image.
+Font thương hiệu **đã có trong image** tại `/opt/video-factory/fonts/` (Be Vietnam Pro,
+OFL), compose không mount font nhưng truyền `VIDEO_FACTORY_FONTS` từ môi trường host
+(mặc định rỗng → dùng font trong image). Muốn đè bằng bộ font riêng: mount read-only vào
+đúng `/opt/video-factory/fonts/` (xem volume mẫu bị comment trong compose) hoặc đặt
+`VIDEO_FACTORY_FONTS` trỏ tới mount khác; biến trỏ sai thì worker cảnh báo một dòng và
+vẫn dùng font trong image, không fallback DejaVu.
 
 `read_only: true` yêu cầu tmpfs cho `HOME` và `/tmp`: Chrome ghi profile/cache tạm vào
 `HOME`, còn Chrome/HyperFrames binary đã bake trong image tại
@@ -353,6 +378,10 @@ hình, không đọc `settings.env`; dùng chung concurrency group với deploy 
 - Service đã có trong compose nhưng chỉ chạy khi gọi profile `video`; chưa đưa vào CI deploy.
   Workflow `.github/workflows/video-factory-image.yml` build image khi Dockerfile, requirements/
   constraints `*-vieneu.txt`, `*.py`, `kit/**` hoặc `scripts/scene_script.py` đổi, rồi chạy smoke
-  check SDK trong image, nên lỗi wheel native/thiếu lib lộ ngay ở PR thay vì lúc build tay/deploy.
+  check SDK và font Be Vietnam Pro trong image, nên lỗi wheel native/thiếu lib/checksum font lộ
+  ngay ở PR thay vì lúc build tay/deploy.
+- Font thương hiệu trong image chỉ có Regular/Bold (kit dùng 400/700); thêm weight hoặc italic
+  phải thêm file, sha256 trong `Dockerfile` và `@font-face` trong kit. Video T028 dựng trước thay
+  đổi này dùng DejaVu; cần dựng lại trên server để xác nhận Be Vietnam Pro hiển thị đúng.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
 - Cache Chrome/HyperFrames bake dưới `/opt/video-factory/browser-cache` là read-only; runtime có thể cần chỗ ghi lock/temp trong cache, phải xác minh ở lần chạy server T028.

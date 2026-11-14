@@ -625,13 +625,34 @@ class PassiveSafetyTest(unittest.TestCase):
         # Composition gốc vẫn là dữ liệu của Ops (đường dẫn tuyệt đối) — chỉ bản copy đổi.
         self.assertIn("/opt/video-factory/kit/styles.css", legacy)
 
-    def test_render_copy_skips_a_missing_fonts_directory(self):
+    def test_render_copy_skips_fonts_when_override_and_image_fonts_are_missing(self):
         directory = support.make_package(self.root)
         renderer = SwappingRenderer(directory / protocol.COMPOSITION_NAME)
         with mock.patch.dict(os.environ, {"VIDEO_FACTORY_FONTS": str(self.root / "nope")}):
-            _, outcome = run_worker(self.root, directory, renderer=renderer)
+            with mock.patch.object(
+                worker_module, "DEFAULT_FONTS_DIR", self.root / "no-image-fonts"
+            ):
+                with self.assertLogs(level="WARNING") as captured:
+                    _, outcome = run_worker(self.root, directory, renderer=renderer)
         self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertEqual(len(captured.output), 1)
+        self.assertNotIn(str(self.root / "nope"), captured.output[0])
         self.assertFalse(renderer.calls[0]["fonts"])
+
+    def test_render_copy_falls_back_to_image_fonts_when_the_override_is_missing(self):
+        directory = support.make_package(self.root)
+        renderer = SwappingRenderer(directory / protocol.COMPOSITION_NAME)
+        image_fonts = pathlib.Path(self.tmp.name) / "image-fonts"
+        image_fonts.mkdir()
+        (image_fonts / "BeVietnamPro-Regular.ttf").write_bytes(b"TTF")
+        with mock.patch.dict(
+            os.environ, {"VIDEO_FACTORY_FONTS": str(self.root / "operator-fonts")}
+        ):
+            with mock.patch.object(worker_module, "DEFAULT_FONTS_DIR", image_fonts):
+                with self.assertLogs(level="WARNING"):
+                    _, outcome = run_worker(self.root, directory, renderer=renderer)
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertTrue(renderer.calls[0]["fonts"])
 
     def test_missing_synthetic_voice_is_gated_before_tts_and_renderer(self):
         script = support.script_doc()
