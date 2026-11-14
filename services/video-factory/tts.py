@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import logging
 import math
 import os
+import re
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,11 @@ DEFAULT_VIENEU_THREADS = 2
 VIENEU_MODEL_DIR_ENV = "VIENEU_MODEL_DIR"
 VIENEU_THREADS_ENV = "VIENEU_THREADS"
 DEFAULT_VOICE_NAMES = frozenset({"", "default", "vieneu-default"})
+
+logger = logging.getLogger(__name__)
+_LOG_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:)?(?:[\\/][^\s\\/\"']+)+|(?:[^\s\\/\"']+[\\/])+[^\s\\/\"']+"
+)
 
 
 class TTSError(Exception):
@@ -120,6 +127,26 @@ def _thread_limit(raw: object) -> int:
     return value if value > 0 else DEFAULT_VIENEU_THREADS
 
 
+def _thread_error(exc: TypeError) -> bool:
+    """True nếu TypeError đến từ tham số ``threads`` của SDK."""
+    return "thread" in str(exc).casefold()
+
+
+def _basename_paths(text: str) -> str:
+    """Rút mọi đường dẫn trong thông báo lỗi về basename để không lộ path."""
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0).rstrip(".,;:)]}\"'")
+        return re.split(r"[\\/]", token)[-1] or match.group(0)
+
+    return _LOG_PATH_RE.sub(replace, text)
+
+
+def _log_failure(action: str, exc: BaseException) -> None:
+    """Một dòng lỗi đã làm sạch: loại exception + basename, không full path."""
+    detail = " ".join(_basename_paths(str(exc)).split()) or "(không có thông điệp)"
+    logger.error("%s: %s: %s", action, type(exc).__name__, detail)
+
+
 class VieNeuTTS:
     """Adapter VieNeu-TTS v3 Turbo qua SDK ``vieneu`` (ONNX/CPU), nạp lười.
 
@@ -146,6 +173,7 @@ class VieNeuTTS:
             Path(model_dir) if model_dir is not None and str(model_dir).strip() else None
         )
         self.threads = _thread_limit(threads)
+        self.threads_passed = False
         self.voice = (voice or "").strip() or None
         self._backend: object | None = None
         self._counter = 0
@@ -168,10 +196,13 @@ class VieNeuTTS:
             backend.save(audio, str(path))  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - lỗi SDK không được lộ path ra ngoài
             path.unlink(missing_ok=True)
+            _log_failure(f"VieNeu không tổng hợp được câu {self._counter}", exc)
             raise TTSError(
-                f"VieNeu không tổng hợp được câu {self._counter} ({type(exc).__name__})"
+                f"VieNeu không tổng hợp được câu {self._counter} "
+                f"({type(exc).__name__}); xem log worker (stderr)"
             ) from None
         if not path.is_file():
+            logger.error("VieNeu không ghi được WAV cho câu %s", self._counter)
             raise TTSError(f"VieNeu không ghi được WAV cho câu {self._counter}")
         try:
             duration = wav_duration(path)
@@ -186,12 +217,17 @@ class VieNeuTTS:
             raw = os.environ.get(VIENEU_MODEL_DIR_ENV)
         text = str(raw or "").strip()
         if not text:
+            logger.error("không nạp được VieNeu: thiếu cấu hình %s", VIENEU_MODEL_DIR_ENV)
             raise TTSUnavailableError(
                 f"thiếu cấu hình {VIENEU_MODEL_DIR_ENV}: trỏ tới thư mục cache model "
                 "VieNeu đã tải sẵn, mount chỉ đọc vào container (xem README Video Factory)"
             )
         directory = Path(text).expanduser()
         if not directory.is_dir():
+            logger.error(
+                "không nạp được VieNeu: không thấy thư mục model (%s)",
+                VIENEU_MODEL_DIR_ENV,
+            )
             raise TTSUnavailableError(
                 f"không thấy thư mục model VieNeu ({VIENEU_MODEL_DIR_ENV}): tải model "
                 "trên server rồi mount chỉ đọc vào container (xem README Video Factory)"
@@ -208,6 +244,7 @@ class VieNeuTTS:
         try:
             from vieneu import Vieneu  # type: ignore[import-not-found]
         except ImportError:
+            logger.error("không nạp được VieNeu: thiếu package 'vieneu'")
             raise TTSUnavailableError(
                 "chưa cài package 'vieneu' trong môi trường Video Factory; cài "
                 "vieneu==3.8.4 trong image (follow-up, xem README) và mount model "
@@ -216,27 +253,49 @@ class VieNeuTTS:
         kwargs: dict[str, object] = {"backend": "onnx"}
         if _accepts_kwarg(Vieneu, "threads"):
             kwargs["threads"] = self.threads
+        else:
+            logger.warning(
+                "VieNeu không nhận tham số threads; giới hạn %s=%s không được áp dụng",
+                VIENEU_THREADS_ENV,
+                self.threads,
+            )
         try:
             backend = Vieneu(**kwargs)
         except TypeError as exc:
-            if "threads" not in kwargs:
-                raise TTSUnavailableError(
-                    f"không nạp được VieNeu ({type(exc).__name__}); kiểm tra model "
-                    f"trong {VIENEU_MODEL_DIR_ENV} và log server"
+            if "threads" not in kwargs or not _thread_error(exc):
+                _log_failure("không nạp được VieNeu", exc)
+                raise TTSError(
+                    f"không nạp được VieNeu ({type(exc).__name__}); "
+                    "xem log worker (stderr)"
                 ) from None
+            logger.warning(
+                "VieNeu không nhận tham số threads; giới hạn %s=%s không được áp dụng",
+                VIENEU_THREADS_ENV,
+                self.threads,
+            )
             kwargs.pop("threads")
             try:
                 backend = Vieneu(**kwargs)
+            except TypeError as retry_exc:
+                _log_failure("không nạp được VieNeu", retry_exc)
+                raise TTSError(
+                    f"không nạp được VieNeu ({type(retry_exc).__name__}); "
+                    "xem log worker (stderr)"
+                ) from None
             except Exception as retry_exc:  # noqa: BLE001 - lỗi model/quyền phải báo rõ
+                _log_failure("không nạp được VieNeu", retry_exc)
                 raise TTSUnavailableError(
-                    f"không nạp được VieNeu ({type(retry_exc).__name__}); kiểm tra model "
-                    f"trong {VIENEU_MODEL_DIR_ENV} và log server"
+                    f"không nạp được VieNeu ({type(retry_exc).__name__}); "
+                    f"xem log worker (stderr) và kiểm tra {VIENEU_MODEL_DIR_ENV}"
                 ) from None
         except Exception as exc:  # noqa: BLE001 - lỗi model/quyền phải báo rõ
+            _log_failure("không nạp được VieNeu", exc)
             raise TTSUnavailableError(
-                f"không nạp được VieNeu ({type(exc).__name__}); kiểm tra model "
-                f"trong {VIENEU_MODEL_DIR_ENV} và log server"
+                f"không nạp được VieNeu ({type(exc).__name__}); "
+                f"xem log worker (stderr) và kiểm tra {VIENEU_MODEL_DIR_ENV}"
             ) from None
+        else:
+            self.threads_passed = "threads" in kwargs
         self._backend = backend
         return backend
 
@@ -286,7 +345,7 @@ def wav_duration(path: str | Path) -> float:
         with wave.open(str(path), "rb") as handle:
             frames = handle.getnframes()
     except (OSError, wave.Error) as exc:
-        raise TTSError(f"không đọc được WAV {path}: {exc}") from None
+        raise TTSError(f"không đọc được WAV {Path(path).name}: {exc}") from None
     if channels <= 0 or sample_width <= 0 or rate <= 0 or frames <= 0:
         raise TTSError("WAV không hợp lệ hoặc rỗng")
     duration = frames / float(rate)
