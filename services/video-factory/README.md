@@ -376,7 +376,7 @@ Workflow **Server check** (`.github/workflows/server-check.yml`, chạy tay ở 
 server giống `deploy.yml` (Tailscale + SSH, cùng secret) và chạy `scripts/server-voice-check.sh`:
 
 1. kiểm tra `ops` và `video-factory` đang chạy, model mount chỉ đọc;
-2. tạo gói thử tạm `voicecheck-<số lần chạy>` từ `templates/scene-script.example.yaml` rồi ghi
+2. tạo gói thử tạm `check-<số lần chạy>` từ `templates/scene-script.example.yaml` rồi ghi
    `voice.request` — worker đang chạy tự làm lượt giọng như với Dispatcher, không render;
 3. chờ `voice.done`/`voice.failed`, lấy mẫu RAM container mỗi 2 giây;
 4. báo cáo: thời gian, RAM đỉnh, số câu, thời gian trung bình mỗi câu, thời lượng từng cảnh,
