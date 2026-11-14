@@ -3378,10 +3378,6 @@ def _failure_detail(payload: Mapping[str, Any] | None) -> str:
     return "video-factory báo lỗi dựng"
 
 
-def _render_failure(path: Path) -> str:
-    return _failure_detail(_read_json_object(path))
-
-
 __all__ = [
     "ALLOWED_TRANSITIONS",
     "CardBrief",
