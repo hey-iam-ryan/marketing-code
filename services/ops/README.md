@@ -921,8 +921,8 @@ duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service
 
 Image dựng từ context `services/ops` (compose `build: ../services/ops`) chứa:
 
-- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, các client nền tảng và
-  subset `planner/` cần cho thẻ GitHub.
+- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, `ops_status.py`, các client
+  nền tảng và subset `planner/` cần cho thẻ GitHub.
 - Toàn bộ module `content/` mà bước chữ (`TextPipelineStep`) và bước đóng gói
   (`PackagePipelineStep`) import lúc chạy; **không** chép `test_*.py`.
 - PyYAML ghim `6.0.3` và `ffmpeg` (có `ffprobe`) cho QA gói; image chạy bằng `USER ops`.
@@ -1925,6 +1925,126 @@ python3 scripts/ops-publish-trial.py --platform facebook \
 - Test: `python3 -m unittest discover -s scripts -p 'test_*.py'` — 21 test với transport
   giả, không gọi mạng. Lần chạy với token thật vẫn là việc của Giám đốc (tiêu chí
   T014/T015 còn mở).
+
+## Trạng thái đường đăng (`ops_status.py`)
+
+Lệnh chỉ đọc cho dry-run T019 (và sau này Hermes `/status`): xem Dispatcher, yêu cầu duyệt
+và các hàng đợi đăng mà không phải viết SQL. Chạy trong `services/ops` hoặc trong container
+Ops:
+
+```sh
+python3 -m ops_status
+python3 -m ops_status --json
+```
+
+Nội dung in ra:
+
+- **Dispatcher**: số job theo từng trạng thái; mỗi job đang chạy hoặc có `last_error` một
+  dòng gồm `content_id`, số thẻ, trạng thái, tuổi trong trạng thái (`updated_at`) và
+  `last_error` đã làm sạch bằng `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn
+  tuyệt đối, chuỗi giống token). Job `queued`/`rejected` chỉ hiện khi còn lỗi.
+- **Duyệt**: yêu cầu `pending` (loại, `content_id`, mã ngắn, tuổi) và số yêu cầu `expired`
+  cùng số đã quyết định trong ngày địa phương. `expire` không ghi mốc thời gian nên số
+  `expired` là tổng hiện tại, không phải "hôm nay".
+- **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
+  thử, lần thử kế tiếp và `last_error` đã làm sạch.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher cần xem |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt |
+| `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Map `tên=đường_dẫn_DB` của hàng đợi đăng, cách nhau bằng dấu phẩy |
+| `APPROVAL_TARGET_QUEUES` | — | Map `tài_khoản=đường_dẫn_DB`; DB nào chưa có trong `OPS_REPORT_QUEUES` được thêm theo tên tài khoản, cùng đường dẫn chỉ hiện một lần |
+| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "đã dừng sau N lần thử" của Dispatcher; phải là số nguyên >= 1 |
+| `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tính "hôm nay" và in mốc thời gian |
+
+Chỉ **tên** biến và đường dẫn DB được đọc; giá trị bí mật không được in. Lệnh không gọi
+mạng, không đọc file key.
+
+### Chỉ đọc
+
+- Mọi SQLite mở bằng `file:<path>?mode=ro` với `uri=True` (đường dẫn được quote); không
+  dựng `OpsQueue`/`DispatcherStore`/`ApprovalStore` (constructor của chúng migrate và bật
+  WAL), không ghi bảng, không tạo DB khi thiếu. DB chưa có hiện `chưa có`; bảng chưa có
+  coi như rỗng.
+- DB WAL có thể sinh tệp phụ `-shm` khi đọc; nội dung và mtime của tệp `.db` không đổi.
+- DB sai schema (thiếu cột cần đọc), map/biến sai hoặc tham số dòng lệnh sai là lỗi cấu
+  hình: in một dòng và trả mã 2.
+
+### Mã thoát
+
+| Mã | Ý nghĩa |
+|---|---|
+| `0` | Không có job lỗi hoặc đã dừng |
+| `1` | Có job Dispatcher mang `last_error`/đã dừng sau `DISPATCHER_MAX_STEP_ATTEMPTS`, hoặc có job hàng đợi `failed` |
+| `2` | Cấu hình sai, DB không mở/đọc được, hoặc tham số dòng lệnh sai |
+
+### Định dạng `--json` (version 1)
+
+`--json` in một object JSON-able, `ensure_ascii=False`:
+
+```json
+{
+  "version": 1,
+  "generated_at": 1762810200.0,
+  "timezone": "Asia/Saigon",
+  "failing": true,
+  "dispatcher": {
+    "present": true,
+    "counts": {"new": 1, "text_done": 0, "script_review": 1},
+    "jobs": [
+      {
+        "content_id": "vn-0001",
+        "card_number": 12,
+        "state": "script_review",
+        "age_seconds": 7300.0,
+        "step_attempts": 5,
+        "stopped": true,
+        "last_error": "bước chữ: [url] [path] [token]"
+      }
+    ]
+  },
+  "approvals": {
+    "present": true,
+    "pending": [
+      {"short_id": "AbCdEfGh", "kind": "package", "content_id": "vn-0001",
+       "age_seconds": 60.0}
+    ],
+    "expired": 2,
+    "decided_today": 1
+  },
+  "queues": {
+    "ops": {
+      "present": true,
+      "paused": false,
+      "counts": {"queued": 1, "sending": 0, "sent": 4, "failed": 1, "cancelled": 0},
+      "failed": [
+        {"content_id": "vn-0002", "account": "telegram-main", "attempts": 6,
+         "next_attempt_at": 1762810000.0, "last_error": "[url]"}
+      ]
+    }
+  }
+}
+```
+
+- `counts` của Dispatcher luôn có đủ chín trạng thái; `counts` hàng đợi luôn có đủ năm
+  trạng thái (kể cả 0). `queues` sắp theo tên; `failed` sắp theo `updated_at`.
+- `age_seconds` là số giây kể từ lần chuyển trạng thái gần nhất, tính tại `generated_at`.
+- `last_error` đã làm sạch; `null` khi không có. `next_attempt_at` là epoch giây.
+- DB thiếu: `present: false` và các danh sách rỗng, **không** phải lỗi. `failing` là cờ
+  quyết định mã thoát 1.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+`test_ops_status.py` dựng DB tạm bằng chính `OpsQueue`/`DispatcherStore`/`ApprovalStore`
+rồi kiểm tra văn bản, `--json`, mã thoát, DB thiếu, sanitize lỗi và bảo đảm chỉ đọc (byte +
+mtime không đổi, ghi qua kết nối bị `sqlite3.OperationalError`).
 
 ## Vận hành service Ops
 
