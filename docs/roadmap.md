@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 20/40 task xong.
+Tiến độ chung: 21/40 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -13,7 +13,7 @@ Tiến độ: 5/8
 | T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | xong | T006 | #4 |
 | T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | xong | T006 | #5 |
 | T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
-| T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | inbox | — | #7 |
+| T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | bi-chan | — | #7 |
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
@@ -58,11 +58,11 @@ Tiến độ: 6/10
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 2/8
+Tiến độ: 3/8
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
-| T020 | Hermes lập kế hoạch tuần và phát hiện trend | inbox | T019 | #28 |
+| T020 | Hermes lập kế hoạch tuần và phát hiện trend | xong | T019 | #28 |
 | T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | xong | T019 | #29 |
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
 | T023 | Analyst và vòng tự học | cho-duyet | T022 | #31 |
