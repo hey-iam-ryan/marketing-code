@@ -54,7 +54,7 @@ soạn brief; sửa lỗi 403 ở chat riêng; xác thực bearer cho endpoint n
 - [x] Các kiểm tra bắt buộc của `AGENTS.md` đạt.
 - [x] Giới hạn gửi lại theo ngày riêng; gửi lỗi được hoàn lượt, gửi kèm khi tạo không tính.
 - [x] Tách volume và file môi trường của `ops-mcp`; có test allowlist và quyền file.
-- [ ] Cập nhật `docs/credentials.md`: bộ bảo vệ riêng tư từ chối chỉnh file, cần điều phối viên xử lý.
+- [x] `docs/credentials.md` ghi file môi trường của `ops-mcp` sinh tự động từ allowlist.
 - [ ] Chạy thật một lần trên server (cần master chạy thật sau khi Giám đốc cho phép).
 
 ## Thiết kế
