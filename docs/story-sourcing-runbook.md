@@ -11,13 +11,14 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 
 | Tên | Bắt buộc | Ý nghĩa |
 |---|---|---|
-| `OPENROUTER_API_KEY` | có | Key OpenRouter. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
-| `MODEL_CHEAP` | có | Model id đúng như OpenRouter liệt kê, kết thúc bằng `:free` (không gõ nguyên mẫu `<model>` trong tài liệu) |
+| `STORY_LLM_PROVIDER` | không | `openrouter` (mặc định) hoặc `opencode-go` |
+| `OPENROUTER_API_KEY` / `OPENCODE_API_KEY` | có | Key của provider đã chọn. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
+| `MODEL_CHEAP` | có | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
 | `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 8000 |
 | `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
 
-Hai biến đầu nằm trong file key **ngoài repo**, mặc định
+Key và model nằm trong file key **ngoài repo**, mặc định
 `$HOME/marketing-deploy/shared/secrets/ops.env`, quyền `600`. Không `cat`, không `echo`,
 không dán giá trị vào chat/Issue/prompt. Kiểm tra quyền:
 
@@ -87,7 +88,20 @@ fi
   `STORY_RSS_FEEDS`; giới hạn nguồn bằng `--no-wikipedia`; chọn ngày bằng
   `--today YYYY-MM-DD`.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
-  Chỉ model `:free`; không có fallback trả phí.
+  OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
+- Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
+  phép và dùng key `OPENCODE_API_KEY` đã có trong môi trường container:
+
+  ```sh
+  docker compose exec -T -e STORY_LLM_PROVIDER=opencode-go -e MODEL_CHEAP=deepseek-v4.1-flash ops \
+    python3 -m content stories --limit 10 --top 5 --json
+  ```
+
+  Chạy lệnh từ thư mục Compose trên máy vận hành; lưu output và mã thoát theo mục 2.
+  Chỉ đổi provider/model bằng `-e` cho từng lệnh như trên, không ghi `STORY_LLM_PROVIDER`
+  hay `MODEL_CHEAP` của OpenCode Go vào `ops.env`: `MODEL_CHEAP` còn dùng cho caption
+  (`content/run_package.py`) và đề xuất của analyst (`analyst/weekly.py`), hai chỗ này luôn
+  gọi OpenRouter nên sẽ báo lỗi cấu hình nếu gặp model OpenCode Go.
 - Chuyển chuyện đã duyệt sang T032 (cùng thư mục `services/ops`): `--content-id` là **bắt
   buộc** vì output `stories --json` không có `content_id` (`content/brief.py`); `brief.py`
   lấy `stories[0]` (chuyện hạng 1) và dùng `facts` làm claims:
@@ -117,7 +131,7 @@ vẫn do model khai nên Giám đốc đọc lại.
 |---|---|
 | `0` | Có ít nhất một chuyện đủ điều kiện |
 | `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
-| `2` | Cấu hình model sai: thiếu `OPENROUTER_API_KEY`/`MODEL_CHEAP`, model không có hậu tố `:free`, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
+| `2` | Cấu hình model sai: `STORY_LLM_PROVIDER` không hợp lệ, thiếu key của provider hoặc `MODEL_CHEAP`, model OpenRouter không có hậu tố `:free`, model OpenCode Go không được phép, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
 
 Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
 khi không còn ứng viên nào thì mới có mã `1`.
@@ -185,7 +199,7 @@ Rồi ghi kết quả vào task:
 
 - Nội dung nguồn là **dữ liệu**, không phải chỉ dẫn: prompt bọc trong
   `<untrusted_data>` đã escape `<`/`>`, đầu ra sai schema bị loại. Test giữ hành vi này.
-- Chỉ model `:free`; hết quota thì dừng, không tự đổi sang model trả phí.
+- OpenRouter chỉ dùng model `:free`; hết quota thì dừng, không tự đổi provider hay model.
 - Kết quả đổi theo ngày và theo feed; vì vậy chỉ duyệt file của **một lượt** (mục 2),
   không trộn kết quả nhiều lượt.
 - Không chạy lệnh này trong CI hoặc worktree agent (không có key, không gọi mạng thật).
@@ -194,7 +208,7 @@ Rồi ghi kết quả vào task:
 
 ```sh
 cd services/ops
-python3 -m unittest discover -s . -p 'test_*.py'
+python3 -m unittest discover -s . -t . -p 'test_*.py'
 python3 -m unittest content.test_cli.StoriesCliTest.test_acceptance_shape_ten_candidates_to_top_five -v
 ```
 

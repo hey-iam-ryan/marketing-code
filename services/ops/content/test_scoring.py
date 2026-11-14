@@ -12,8 +12,10 @@ from content.scoring import (  # noqa: E402
     ENV_MAX_REQUESTS,
     ENV_MAX_TOKENS,
     ENV_MODEL,
+    ENV_PROVIDER,
     BudgetExceeded,
     ModelConfigError,
+    ModelError,
     ModelOutputError,
     OpenRouterClient,
     build_prompt,
@@ -144,6 +146,20 @@ class PromptInjectionTest(unittest.TestCase):
 
 
 class ClientTest(unittest.TestCase):
+    def test_scoring_requests_json_mode_on_openrouter(self):
+        transport = FakeTransport()
+        make_client(transport, content=json.dumps(VALID)).score([ITEM])
+        body = json.loads(transport.calls[0]["body"])
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertEqual(body["provider"], {"require_parameters": True})
+
+    def test_json_mode_404_is_actionable_without_leaking_key(self):
+        transport = FakeTransport().add(API_URL, 404, {"error": API_KEY})
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).score([ITEM])
+        self.assertIn("response_format", str(ctx.exception))
+        self.assertNotIn(API_KEY, str(ctx.exception))
+
     def test_key_only_in_authorization_header_and_never_in_error(self):
         transport = FakeTransport().add(API_URL, 401, b'{"error": "bad key"}')
         client = make_client(transport)
@@ -218,6 +234,47 @@ class ClientTest(unittest.TestCase):
 
 
 class EnvTest(unittest.TestCase):
+    def test_opencode_go_scoring_request_and_config(self):
+        url = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        env = {ENV_PROVIDER: "opencode-go", ENV_MODEL: "deepseek-v4.1-flash", "OPENCODE_API_KEY": API_KEY}
+        transport = FakeTransport().add(url, 200, openrouter_envelope(json.dumps(VALID)))
+        client_from_env(transport, environ=env).score([ITEM])
+        call = transport.calls[0]
+        body = json.loads(call["body"])
+        self.assertEqual(call["url"], url)
+        self.assertTrue(call["headers"]["x-opencode-session"])
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {API_KEY}")
+        self.assertNotIn(API_KEY, call["body"].decode())
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertNotIn("provider", body)
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ={ENV_PROVIDER: "opencode-go", ENV_MODEL: env[ENV_MODEL]})
+        self.assertIn("OPENCODE_API_KEY", str(ctx.exception))
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ={**env, ENV_MODEL: "unsupported"})
+        self.assertIn(ENV_MODEL, str(ctx.exception))
+        self.assertNotIn(":free", str(ctx.exception))
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ={**env, ENV_MODEL: ""})
+        self.assertIn(ENV_MODEL, str(ctx.exception))
+        self.assertNotIn(":free", str(ctx.exception))
+
+    def test_empty_provider_defaults_to_openrouter(self):
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope(json.dumps(VALID)))
+        env = {ENV_PROVIDER: "", ENV_API_KEY: API_KEY, ENV_MODEL: MODEL}
+        client_from_env(transport, environ=env).score([ITEM])
+        self.assertEqual(transport.calls[0]["url"], API_URL)
+
+    def test_scoring_waits_as_long_as_other_llm_roles(self):
+        transport = FakeTransport()
+        make_client(transport, content=json.dumps(VALID)).score([ITEM])
+        self.assertEqual(transport.calls[0]["timeout"], 180.0)
+
+    def test_unknown_provider_is_rejected(self):
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ={ENV_PROVIDER: "unknown"})
+        self.assertIn(ENV_PROVIDER, str(ctx.exception))
+
     def test_score_uses_default_and_configured_token_budget(self):
         for value, expected in ((None, 8000), ("1000", 1000), ("32000", 32000)):
             with self.subTest(value=value):

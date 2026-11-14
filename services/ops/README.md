@@ -137,8 +137,8 @@ queue.publish_due(time.time(), platform, package.current_hash_of)
 ## Tìm chuyện và kiểm chứng nguồn (`content/`)
 
 T030 (plan `261110-2211` phase 02): lấy ứng viên chuyện từ API Wikipedia và feed RSS, chấm
-bằng vai trò `cheap` qua OpenRouter, chỉ giữ tình tiết có ≥ 2 nguồn khác tên miền, và quản
-lý tài nguyên có giấy phép. Gói này chạy **thủ công trên máy Giám đốc**; nó không nằm trong
+bằng vai trò `cheap` qua OpenRouter hoặc OpenCode Go, chỉ giữ tình tiết có ≥ 2 nguồn khác
+tên miền, và quản lý tài nguyên có giấy phép. Gói này chạy **thủ công trên máy Giám đốc**; nó không nằm trong
 vòng lặp `runner.py`, không tự đăng bài và không đọc file key.
 
 ### Chạy thử (nghiệm thu thật)
@@ -150,7 +150,9 @@ export MODEL_CHEAP='openrouter/<model>:free'
 python3 -m content stories --limit 10 --top 5
 ```
 
-- Chỉ nhận model có hậu tố `:free` (ngân sách 0 USD). `STORY_LLM_MAX_REQUESTS` (mặc định 2,
+- `STORY_LLM_PROVIDER` chọn `openrouter` (mặc định, model `:free` hỗ trợ JSON mode) hoặc
+  `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`).
+  `STORY_LLM_MAX_REQUESTS` (mặc định 2,
   tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 8000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
@@ -2078,6 +2080,7 @@ Ops:
 ```sh
 python3 -m ops_status
 python3 -m ops_status --json
+python3 -m ops_status timeline <content_id> [--json]
 ```
 
 Nội dung in ra:
@@ -2179,6 +2182,53 @@ mạng, không đọc file key.
 - DB thiếu: `present: false` và các danh sách rỗng, **không** phải lỗi. `failing` là cờ
   quyết định mã thoát 1.
 
+### Dòng thời gian một video (`ops_status timeline`)
+
+Lệnh chỉ đọc dựng lại thời gian Giám đốc bỏ ra cho **một video** (T036) từ dữ liệu đã
+ghi, để dán vào comment của Issue "Nhật ký thời gian"
+(`skills/truong-phong/nhat-ky-thoi-gian.md`):
+
+```sh
+python3 -m ops_status timeline vn-0001
+python3 -m ops_status timeline vn-0001 --json
+```
+
+Nội dung in ra:
+
+- **Bước**: mỗi lần chuyển trạng thái trong `job_events` (append-only, ghi trong cùng
+  giao dịch với job) kèm mốc bắt đầu và độ dài; mốc là lúc chuyển trạng thái thật, nên
+  bước chạy lâu trong một nhịp vẫn có độ dài thật. Chuyển tiếp khớp mã nhật ký thời gian
+  được gắn nhãn `kich-ban` (new → text_done), `giong-doc+dung` (rendering → rendered),
+  `caption` (rendered → packaged). Sự kiện không nối tiếp trạng thái trước (job tạo
+  trước migration, hoặc Ops cũ ghi trong lúc deploy) hiện `chưa có số liệu` và không
+  được gắn mã.
+- **Giám đốc chờ duyệt**: hai dòng `script` và `package`, lấy đúng yêu cầu đã ghim trên
+  job (không có thì yêu cầu mới nhất của loại đó), thời gian `created_at → decided_at`.
+  Yêu cầu còn `pending`/`expired` hiện `chưa có số liệu`.
+- **Đăng**: mỗi job của `content_id` trong các hàng đợi (`OPS_REPORT_QUEUES` và DB chỉ
+  có trong `APPROVAL_TARGET_QUEUES`) kèm thời gian từ `run_at` đến lúc `sent`; job chưa
+  gửi hiện trạng thái và `chưa có số liệu`. `remote_id` được làm sạch và giới hạn độ dài
+  như các trường lỗi khác (bỏ URL, đường dẫn tuyệt đối, chuỗi giống token).
+- **Nhật ký thời gian**: tổng theo mã `kich-ban`, `giong-doc+dung`, `caption`,
+  `duyet-sua` (tổng hai lần chờ duyệt), `dang` (tổng thời gian đăng của các job `sent`),
+  rồi **Tổng** thời gian thực từ đầu chuỗi sự kiện liền mạch cuối cùng đến mốc cuối cùng
+  có số liệu. Tổng này gồm cả thời gian chờ giữa các nhịp Dispatcher nên có thể lớn hơn
+  tổng các mã.
+- Job tạo trước khi có `job_events`, DB/bảng chưa có, hoặc `content_id` không tồn tại:
+  hiện `chưa có số liệu`, **không** phải lỗi (mã thoát `0`).
+
+Lệnh dùng đúng `open_readonly` (`file:<path>?mode=ro`): không migrate, không tạo bảng
+`job_events` trên DB cũ, không đổi byte/mtime của DB. Cấu hình DB và `REPORT_TIMEZONE`
+giống lệnh trạng thái; `timeline` không có khái niệm `failing` nên chỉ trả `0` (đọc
+được) hoặc `2` (cấu hình/DB/đối số sai).
+
+`--json` (version 1) có các khóa `version`, `content_id`, `generated_at`, `timezone`,
+`present`, `state`, `card_number`, `created_at`, `updated_at`, `steps` (mỗi bước
+`from_state`, `to_state`, `start_at`, `end_at`, `duration_seconds`, `code`, `note`),
+`approval_waits`, `publishes`, `codes`, `total_seconds`, `total_start`, `total_end`.
+Mốc thời gian là epoch giây; `duration_seconds`, `codes`, `total_seconds` là `null` khi
+chưa có số liệu.
+
 ### Chạy test
 
 ```sh
@@ -2187,7 +2237,9 @@ python3 -m unittest discover -s services/ops -p 'test_*.py'
 
 `test_ops_status.py` dựng DB tạm bằng chính `OpsQueue`/`DispatcherStore`/`ApprovalStore`
 rồi kiểm tra văn bản, `--json`, mã thoát, DB thiếu, sanitize lỗi và bảo đảm chỉ đọc (byte +
-mtime không đổi, ghi qua kết nối bị `sqlite3.OperationalError`).
+mtime không đổi, ghi qua kết nối bị `sqlite3.OperationalError`). Phần dòng thời gian phủ
+chu kỳ đầy đủ với đồng hồ cố định, hai lần chờ duyệt, thời gian đăng, job cũ không có
+`job_events`, `--json` và việc lệnh không sửa DB.
 
 ## Vận hành service Ops
 

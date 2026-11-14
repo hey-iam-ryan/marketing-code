@@ -23,7 +23,6 @@ VALID_NV_CODES = frozenset(
         "brand-guard",
         "video-factory",
         "analyst",
-        "kiro",
         "claude-code",
         "codex",
     }
