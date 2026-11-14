@@ -41,6 +41,9 @@ AI_VISUALS = {"ai_image", "ai_video"}
 # Ngưỡng là đề xuất của phase 00; T035 chốt lại sau khi thử video unlisted.
 MAX_THIRD_PARTY_RATIO = 0.50
 MAX_CLIP_SECONDS = 5  # mỗi news_clip tối đa 5 giây (design mục 6.1)
+# Tổng thời lượng tối đa theo định dạng (Channel Bible: "kể trong 60 giây"). Worker Video Factory dùng
+# cùng giới hạn cho thời lượng giọng thật, vì duration_s trong kịch bản chỉ là kế hoạch.
+MAX_TOTAL_SECONDS = {"short": 60.0}
 MIN_FACT_SOURCES = 2  # mỗi tình tiết cần ít nhất 2 nguồn độc lập (design mục 6.3)
 LICENSES = {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 # Giá trị giấy phép thực tế hay gặp trong kịch bản cũ, ánh xạ về danh mục (không phân biệt hoa thường).
@@ -253,6 +256,10 @@ def validate(doc: Any) -> list[Finding]:
         if vtype in AI_VISUALS:
             has_ai_visual = True
 
+    limit = max_total_seconds(video.get("format"))
+    if limit is not None and total > limit + 1e-9:
+        out.append(Finding("error", "BG-LENGTH", "$.scenes",
+                           f"tổng thời lượng {total:g} giây, định dạng {video.get('format')} tối đa {limit:g} giây"))
     if total > 0 and third_party > MAX_THIRD_PARTY_RATIO * total + 1e-9:
         out.append(Finding("error", "BG-THIRD-PARTY", "$.scenes",
                            f"nội dung bên thứ ba (stock + news_image + news_clip) chiếm "
@@ -264,6 +271,11 @@ def validate(doc: Any) -> list[Finding]:
         out.append(Finding("error", "BG-AI-LABEL", "$.video.ai_disclosure.label",
                            "có giọng hoặc hình AI thì phải có nhãn AI"))
     return out
+
+
+def max_total_seconds(video_format: Any) -> float | None:
+    """Giới hạn tổng thời lượng của định dạng; ``None`` nếu định dạng không giới hạn."""
+    return MAX_TOTAL_SECONDS.get(video_format) if isinstance(video_format, str) else None
 
 
 def _normalize(text: str) -> str:

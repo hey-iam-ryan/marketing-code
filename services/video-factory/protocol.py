@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Giao thức file giữa Ops và Video Factory trong ``/packages/<id>/``.
 
-Ops (có mạng, có key) ghi ``composition.html`` + ``render.request``. Worker Video
+Luồng giọng trước: Ops ghi ``voice.request``; worker tạo giọng từng câu vào ``voice/``,
+ghi ``voice.json`` (thời lượng đo từ WAV) rồi ``voice.done`` hoặc ``voice.failed``. Ops
+dùng thời lượng đó viết ``composition.html`` + ``render.request``. Worker Video
 Factory lấy **một** yêu cầu mỗi lần, ghi ``video.mp4``, ``captions.srt``,
 ``report.json`` bằng tên tạm rồi ``os.replace``, cuối cùng ghi ``render.done`` hoặc
 ``render.failed``. Chỉ ``render.done`` mới là hoàn tất; file dở dang không bao giờ
@@ -17,7 +19,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 REQUEST_NAME = "render.request"
 DONE_NAME = "render.done"
@@ -29,6 +31,11 @@ TIMING_NAME = "timing.json"
 VIDEO_NAME = "video.mp4"
 CAPTIONS_NAME = "captions.srt"
 REPORT_NAME = "report.json"
+VOICE_REQUEST_NAME = "voice.request"
+VOICE_DONE_NAME = "voice.done"
+VOICE_FAILED_NAME = "voice.failed"
+VOICE_MANIFEST_NAME = "voice.json"
+VOICE_DIR_NAME = "voice"
 
 CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 REQUEST_VERSION = 1
@@ -170,30 +177,46 @@ def _mtime_ns(path: Path) -> int | None:
         return None
 
 
-def request_is_pending(directory: Path) -> bool:
-    """Có yêu cầu mới chưa hoàn tất.
-
-    ``render.done``/``render.failed`` chỉ thắng khi cũ hơn hoặc bằng ``render.request``;
-    request mới hơn (Ops ghi sau khi sửa/preset) phải được dựng lại, nếu không marker
-    cũ sẽ che mất yêu cầu mới.
-    """
-    request = directory / REQUEST_NAME
+def _is_pending(directory: Path, request_name: str, done_name: str, failed_name: str) -> bool:
+    request = directory / request_name
     if request.is_symlink() or not request.is_file():
         return False
     request_time = _mtime_ns(request)
     if request_time is None:
         return False
-    done_time = _mtime_ns(directory / DONE_NAME)
-    if done_time is not None and request_time <= done_time:
-        return False
-    failed_time = _mtime_ns(directory / FAILED_NAME)
-    if failed_time is not None and request_time <= failed_time:
-        return False
+    for marker in (done_name, failed_name):
+        marker_time = _mtime_ns(directory / marker)
+        if marker_time is not None and request_time <= marker_time:
+            return False
     return True
 
 
+def request_is_pending(directory: Path) -> bool:
+    """Có yêu cầu dựng mới chưa hoàn tất.
+
+    ``render.done``/``render.failed`` chỉ thắng khi cũ hơn hoặc bằng ``render.request``;
+    request mới hơn (Ops ghi sau khi sửa/preset) phải được dựng lại, nếu không marker
+    cũ sẽ che mất yêu cầu mới.
+    """
+    return _is_pending(directory, REQUEST_NAME, DONE_NAME, FAILED_NAME)
+
+
+def voice_request_is_pending(directory: Path) -> bool:
+    """Có yêu cầu tạo giọng mới chưa hoàn tất (cùng quy tắc mtime với yêu cầu dựng)."""
+    return _is_pending(directory, VOICE_REQUEST_NAME, VOICE_DONE_NAME, VOICE_FAILED_NAME)
+
+
 def list_request_packages(root: str | os.PathLike[str]) -> list[str]:
-    """Các gói có yêu cầu đang chờ, sắp xếp tăng dần; bỏ qua symlink."""
+    """Các gói có yêu cầu dựng đang chờ, sắp xếp tăng dần; bỏ qua symlink."""
+    return _list_pending(root, request_is_pending)
+
+
+def list_voice_packages(root: str | os.PathLike[str]) -> list[str]:
+    """Các gói có yêu cầu tạo giọng đang chờ, sắp xếp tăng dần; bỏ qua symlink."""
+    return _list_pending(root, voice_request_is_pending)
+
+
+def _list_pending(root: str | os.PathLike[str], is_pending: Callable[[Path], bool]) -> list[str]:
     base = Path(root)
     try:
         entries = list(base.iterdir())
@@ -207,7 +230,7 @@ def list_request_packages(root: str | os.PathLike[str]) -> list[str]:
             continue
         if not CONTENT_ID_RE.fullmatch(entry.name):
             continue
-        if request_is_pending(entry):
+        if is_pending(entry):
             found.append(entry.name)
     return sorted(found)
 
