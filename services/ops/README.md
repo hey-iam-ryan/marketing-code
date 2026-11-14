@@ -158,6 +158,19 @@ python3 -m content stories --limit 10 --top 5
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
+- Với mỗi ứng viên Wikipedia được chọn, code gọi thêm đúng 1 request MediaWiki Action API
+  `prop=extlinks` (tối đa `--limit`, mặc định 10 request/lượt); thân phản hồi bị giới hạn
+  2 MiB và request có timeout như các nguồn khác. Chỉ tối đa 8 URL HTTPS/ứng viên được giữ,
+  mỗi domain đăng ký một URL; bỏ domain của ứng viên, Wikipedia/Wikimedia/Wikidata và domain
+  bị chặn. Lỗi một request references chỉ thêm cảnh báo và giữ lượt chạy.
+- Ứng viên RSS được ghép với chuyện tương tự từ feed khác và domain khác nếu Jaccard token
+  (chữ thường, bỏ dấu, token dài từ 3 ký tự) đạt ≥ 0,25 và có ≥ 3 token chung. Ghép từ dữ liệu
+  RSS đã lấy, không gọi mạng thêm; không ghép được thì references rỗng.
+- Fact check chỉ đếm URL thuộc `url` hoặc `references` đã cấp cho đúng ứng viên, sau khi
+  chuẩn hóa www/cổng mặc định/dấu `/` cuối/fragment. Fact cần ≥ 2 domain đăng ký khác nhau,
+  trong đó có domain của URL ứng viên; nguồn thứ hai do code lấy từ Wikipedia hoặc RSS, không
+  phải URL do model tự khai. Wikipedia Random cũng dùng Action API `generator=random` kèm
+  `prop=extracts`, tránh endpoint REST trả HTTP 303.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia`, `--max-requests N`, `--json`.
 - **Dữ liệu không phải chỉ dẫn:** mọi trường ứng viên được bọc trong `<untrusted_data>` đã
   escape `<`/`>`; model phải trả đúng một object JSON theo schema. Đầu ra văn xuôi, sai khóa
@@ -166,8 +179,11 @@ python3 -m content stories --limit 10 --top 5
   `_source_key` của `scripts/scene_script.py` (scheme-less, bỏ `www.`, bỏ cổng). Quy tắc
   của `content` **chặt hơn** scene_script: nguồn phải là host web có dấu chấm (tên như
   "BBC" không được tính), và **ít nhất một host của fact phải trùng host nguồn của chính
-  ứng viên** để loại fact có hai host do model bịa. Nguồn thứ hai vẫn do model khai;
-  Giám đốc kiểm lại khi duyệt kịch bản. Ứng viên không còn fact nào bị bỏ khỏi top.
+  ứng viên** để loại fact có hai host do model bịa. Chốt chặn trước đó chỉ giữ URL nằm trong
+  `url` hoặc `references` do code cấp cho ứng viên; một nguồn không nằm trong danh sách này bị
+  bỏ trước khi đếm host. References Wikipedia được lấy bằng một request Action API/ứng viên;
+  references RSS được ghép theo Jaccard ≥ 0,25 với ít nhất 3 token chung, không phát sinh request.
+  Ứng viên không còn fact nào bị bỏ khỏi top.
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
   và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
   Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.

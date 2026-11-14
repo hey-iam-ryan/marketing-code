@@ -55,13 +55,14 @@ class StoryRun:
         }
 
 
-def _items(candidates: Sequence[Candidate]) -> list[dict[str, str]]:
+def _items(candidates: Sequence[Candidate]) -> list[dict[str, object]]:
     return [
         {
             "id": f"c{index + 1}",
             "title": candidate.title,
             "summary": candidate.summary,
             "url": candidate.url,
+            "references": list(candidate.references),
             "publisher": candidate.publisher,
         }
         for index, candidate in enumerate(candidates)
@@ -117,7 +118,11 @@ def source_stories(
         if identifier not in by_id:
             continue
         score, reason, facts = by_id[identifier]
-        checked = verified_facts(facts, candidate_url=candidate.url)
+        checked = verified_facts(
+            facts,
+            candidate_url=candidate.url,
+            allowed_sources=(candidate.url, *candidate.references),
+        )
         if not checked:
             dropped_no_fact += 1
             continue

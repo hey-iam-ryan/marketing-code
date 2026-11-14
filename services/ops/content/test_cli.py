@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -21,7 +22,9 @@ except ImportError:  # pragma: no cover
 
 ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
 FEED_URL = "https://news.example.org/rss"
+OTHER_FEED_URL = "https://second-feed.example/rss"
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
+WIKIPEDIA_REFS_URL = "https://en.wikipedia.org/w/api.php?action=query&prop=extlinks"
 UPLOAD_URL = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.jpg"
 MODEL = "openrouter/test-model:free"
 KEY = "test-key-not-real"
@@ -33,8 +36,11 @@ ONTHISDAY = {
     ]
 }
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Thử</title>
-<item><title>Chuyện RSS</title><link>https://news.example.org/a</link>
-<description>Mô tả</description></item></channel></rss>"""
+<item><title>Chuyện RSS bảo tàng cổ</title><link>https://news.example.org/a</link>
+<description>Mô tả chuyện bảo tàng cổ</description></item></channel></rss>"""
+OTHER_RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Hai</title>
+<item><title>Chuyện RSS bảo tàng cổ</title><link>https://d.example/y</link>
+<description>Mô tả chuyện bảo tàng cổ</description></item></channel></rss>"""
 
 SCORES = {
     "candidates": [
@@ -56,7 +62,7 @@ SCORES = {
             "facts": [
                 {
                     "text": "Tình tiết hai",
-                    "sources": ["https://news.example.org/b", "https://d.example/y"],
+                    "sources": ["https://news.example.org/a", "https://d.example/y"],
                 }
             ],
         },
@@ -68,6 +74,12 @@ def transport_for_stories():
     transport = FakeTransport()
     transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
     transport.add(FEED_URL, 200, RSS)
+    transport.add(OTHER_FEED_URL, 200, OTHER_RSS)
+    transport.add(
+        WIKIPEDIA_REFS_URL,
+        200,
+        {"query": {"pages": [{"extlinks": [{"*": "https://b.example/y"}]}]}},
+    )
     transport.add(API_URL, 200, openrouter_envelope(json.dumps(SCORES)))
     return transport
 
@@ -102,7 +114,10 @@ class StoriesCliTest(unittest.TestCase):
     def test_prints_top_stories_with_facts_and_sources(self):
         transport = transport_for_stories()
         code, out, err = self.run_cli(
-            ["stories", "--limit", "2", "--top", "2", "--rss", FEED_URL, "--today", "2026-11-11"],
+            [
+                "stories", "--limit", "2", "--top", "2", "--rss", FEED_URL,
+                "--rss", OTHER_FEED_URL, "--today", "2026-11-11",
+            ],
             transport=transport,
         )
         self.assertEqual(code, 0, err)
@@ -151,6 +166,19 @@ class StoriesCliTest(unittest.TestCase):
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, {"selected": selected})
         transport.add(FEED_URL, 200, empty_feed)
+        def references_for_candidate(call):
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(call["url"]).query)
+            index = params["titles"][0].removeprefix("S")
+            body = {
+                "query": {
+                    "pages": [
+                        {"extlinks": [{"*": f"https://nguon-{index}.example/bai"}]}
+                    ]
+                }
+            }
+            return 200, json.dumps(body).encode("utf-8")
+
+        transport.add_callable(WIKIPEDIA_REFS_URL, references_for_candidate)
         transport.add(API_URL, 200, openrouter_envelope(json.dumps(scores)))
 
         argv = ["stories", "--limit", "10", "--top", "5", "--rss", FEED_URL, "--today", "2026-11-11"]
@@ -181,6 +209,8 @@ class StoriesCliTest(unittest.TestCase):
                 "2",
                 "--rss",
                 FEED_URL,
+                "--rss",
+                OTHER_FEED_URL,
                 "--today",
                 "2026-11-11",
                 "--json",

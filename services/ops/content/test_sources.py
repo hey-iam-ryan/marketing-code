@@ -1,6 +1,7 @@
 """Test bộ lấy ứng viên: Wikipedia API, RSS/Atom, bỏ HTML và chịu lỗi từng nguồn."""
 import pathlib
 import sys
+import urllib.parse
 import unittest
 from datetime import date
 
@@ -9,18 +10,22 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from content.http import USER_AGENT  # noqa: E402
 from content.sources import (  # noqa: E402
     SourceError,
+    Candidate,
     fetch_candidates,
     fetch_news_rss,
+    fetch_wikipedia_references,
     fetch_wikipedia_featured,
     fetch_wikipedia_onthisday,
     fetch_wikipedia_random,
+    filter_reference_urls,
 )
 from content.test_support import FakeTransport  # noqa: E402
 
 DAY = date(2026, 11, 11)
 ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
 FEATURED_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/2026/11/11"
-RANDOM_URL = "https://en.wikipedia.org/api/rest_v1/page/random/summary"
+RANDOM_URL = "https://en.wikipedia.org/w/api.php?action=query&generator=random"
+WIKIPEDIA_REFS_URL = "https://en.wikipedia.org/w/api.php?action=query&prop=extlinks"
 FEED_URL = "https://news.example.org/rss"
 
 ONTHISDAY = {
@@ -59,9 +64,15 @@ FEATURED = {
 }
 
 RANDOM = {
-    "title": "Bài ngẫu nhiên",
-    "extract": "Mô tả ngẫu nhiên.",
-    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Bai_ngau_nhien"}},
+    "query": {
+        "pages": [
+            {
+                "title": "Bài ngẫu nhiên",
+                "extract": "Mô tả ngẫu nhiên.",
+                "pageid": 5,
+            }
+        ]
+    }
 }
 
 RSS = """<?xml version="1.0" encoding="UTF-8"?>
@@ -110,6 +121,76 @@ class WikipediaTest(unittest.TestCase):
         transport = FakeTransport().add(RANDOM_URL, 200, RANDOM)
         items = fetch_wikipedia_random(transport)
         self.assertEqual(items[0].title, "Bài ngẫu nhiên")
+        self.assertEqual(items[0].summary, "Mô tả ngẫu nhiên.")
+        self.assertNotIn("/page/random/summary", transport.calls[0]["url"])
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+        self.assertEqual(params["generator"], ["random"])
+        self.assertEqual(params["grnnamespace"], ["0"])
+        self.assertEqual(params["prop"], ["extracts"])
+
+    def test_wikipedia_references_use_action_api_and_filter_urls(self):
+        candidate = Candidate(
+            "Bài thử", "Tóm tắt", "https://en.wikipedia.org/wiki/Test", "Wikipedia"
+        )
+        payload = {
+            "query": {
+                "pages": [
+                    {
+                        "extlinks": [
+                            {"*": "https://www.example.org/a"},
+                            {"*": "https://news.example.org/b"},
+                            {"*": "http://http.example/a"},
+                            {"*": "https://wikimedia.org/a"},
+                        ]
+                    }
+                ]
+            }
+        }
+        transport = FakeTransport().add(WIKIPEDIA_REFS_URL, 200, payload)
+        references = fetch_wikipedia_references(transport, candidate)
+        self.assertEqual(references, ("https://www.example.org/a",))
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(transport.calls[0]["url"]).query)
+        self.assertEqual(params["action"], ["query"])
+        self.assertEqual(params["prop"], ["extlinks"])
+        self.assertEqual(params["titles"], ["Test"])
+        self.assertEqual(params["ellimit"], ["50"])
+        self.assertEqual(params["elprotocol"], ["https"])
+        self.assertEqual(transport.calls[0]["max_bytes"], 2 * 1024 * 1024)
+
+    def test_reference_filter_requires_https_blocks_dedupes_and_caps(self):
+        urls = [
+            "http://insecure.example/a",
+            "https://en.wikipedia.org/wiki/Another",
+            "https://sub.wikimedia.org/a",
+            "https://entity.wikidata.org/a",
+            "https://www.youtube.com/watch?v=1",
+            "https://www.tiktok.com/@user/video/1",
+            "https://www.facebook.com/story/1",
+            "https://x.com/user/status/1",
+            "https://t.co/short",
+            "https://first.example.co.uk/a",
+            "https://second.example.co.uk/b",
+        ] + [f"https://source{index}.example/article" for index in range(10)]
+        references = filter_reference_urls(
+            urls, "https://en.wikipedia.org/wiki/Candidate"
+        )
+        self.assertEqual(len(references), 8)
+        self.assertNotIn("https://second.example.co.uk/b", references)
+        self.assertTrue(all(url.startswith("https://") for url in references))
+        self.assertFalse(
+            any(
+                blocked in url
+                for url in references
+                for blocked in ("youtube.com", "tiktok.com", "facebook.com", "x.com", "t.co")
+            )
+        )
+        self.assertEqual(
+            filter_reference_urls(
+                ["https://www.example.co.uk/reference"],
+                "https://news.example.co.uk/candidate",
+            ),
+            (),
+        )
 
     def test_onthisday_bad_shape_raises_source_error(self):
         transport = FakeTransport().add(ONTHISDAY_URL, 200, {"selected": "sai"})
@@ -195,6 +276,31 @@ class RssTest(unittest.TestCase):
         self.assertEqual(items[0].summary, "Năm 1900: Sự kiện lạ")
         self.assertIn(USER_AGENT, transport.calls[0]["headers"].values())
 
+    def test_related_rss_items_get_cross_feed_reference_without_extra_request(self):
+        first_feed = "https://feed-one.example/rss"
+        second_feed = "https://feed-two.example/rss"
+        first = """<rss><channel><title>Feed One</title><item>
+          <title>Rare museum clock found in ancient library</title>
+          <link>https://one-news.example/story</link>
+          <description>Rare museum clock found in ancient library after decades.</description>
+        </item></channel></rss>"""
+        second = """<rss><channel><title>Feed Two</title><item>
+          <title>Rare museum clock found in ancient library</title>
+          <link>https://two-news.example/story</link>
+          <description>Rare museum clock found in ancient library after decades.</description>
+        </item></channel></rss>"""
+        transport = FakeTransport().add(first_feed, 200, first).add(second_feed, 200, second)
+        result = fetch_candidates(
+            transport,
+            limit=1,
+            rss_feeds=[first_feed, second_feed],
+            include_wikipedia=False,
+        )
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(
+            result.candidates[0].references, ("https://two-news.example/story",)
+        )
+
 
 class FetchCandidatesTest(unittest.TestCase):
     def test_continues_when_some_sources_fail(self):
@@ -202,6 +308,7 @@ class FetchCandidatesTest(unittest.TestCase):
         transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
         transport.add(FEATURED_URL, 500, b"down")
         transport.add(RANDOM_URL, 500, b"down")
+        transport.add(WIKIPEDIA_REFS_URL, 200, {"query": {"pages": [{"extlinks": []}]}})
         transport.add("https://bad.example.org/rss", 500, b"down")
         transport.add(FEED_URL, 200, RSS)
 
@@ -215,6 +322,25 @@ class FetchCandidatesTest(unittest.TestCase):
         self.assertGreaterEqual(len(result.candidates), 2)
         self.assertEqual(len(result.warnings), 3)
         self.assertTrue(any("Featured" in warning for warning in result.warnings))
+
+    def test_reference_failure_is_warning_and_other_candidates_continue(self):
+        transport = FakeTransport()
+        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEATURED_URL, 500, b"down")
+        transport.add(RANDOM_URL, 500, b"down")
+        transport.add(WIKIPEDIA_REFS_URL, 503, b"down")
+        transport.add(FEED_URL, 200, RSS)
+        result = fetch_candidates(
+            transport,
+            limit=3,
+            rss_feeds=[FEED_URL],
+            include_wikipedia=True,
+            day=DAY,
+        )
+        self.assertEqual(len(result.candidates), 3)
+        self.assertTrue(
+            any("Wikipedia references" in warning for warning in result.warnings)
+        )
 
     def test_limit_dedupes_by_url(self):
         transport = FakeTransport()

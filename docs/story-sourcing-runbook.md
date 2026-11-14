@@ -85,6 +85,15 @@ fi
   Guardian World, NPR World. Đổi bằng `--rss <url>` (lặp lại được) hoặc
   `STORY_RSS_FEEDS`; giới hạn nguồn bằng `--no-wikipedia`; chọn ngày bằng
   `--today YYYY-MM-DD`.
+- Với mỗi ứng viên Wikipedia được chọn, code tạo thêm 1 request MediaWiki Action API
+  `prop=extlinks`; lượt mặc định `--limit 10` có tối đa 10 request bổ sung (ít hơn nếu ít
+  ứng viên Wikipedia được chọn, bằng 0 với `--no-wikipedia`). Mỗi response tối đa 2 MiB và
+  timeout theo cấu hình HTTP chung. Code lọc references còn tối đa 8 URL HTTPS mỗi ứng viên,
+  mỗi domain đăng ký một URL; loại URL cùng domain ứng viên, Wikipedia/Wikimedia/Wikidata
+  và domain bị chặn. Lỗi từng request là cảnh báo, không dừng lượt.
+- Với RSS, code chỉ dùng các ứng viên đã lấy trong cùng lượt: ghép nếu feed và domain bài viết
+  khác nhau, Jaccard trên token chữ thường/bỏ dấu đạt ≥ 0,25 và có ≥ 3 token chung. Không có
+  request mạng bổ sung cho bước ghép; không đủ ngưỡng thì references rỗng.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
 - Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
@@ -122,8 +131,11 @@ vào repo, không đính kèm media.
 
 `stories.json` giữ đủ trường; bảng in ở mục 2 dựng từ đúng file đó: hạng, điểm 1–5, tiêu
 đề, URL nguồn, lý do chấm và "Tình tiết đã kiểm chứng" kèm từng nguồn. CLI chỉ giữ tình
-tiết có ≥ 2 host khác nhau và ít nhất một host trùng nguồn của ứng viên; nguồn thứ hai
-vẫn do model khai nên Giám đốc đọc lại.
+tiết có ≥ 2 host khác nhau và ít nhất một host trùng nguồn của ứng viên. Trước khi đếm host,
+code chỉ giữ source trùng (sau chuẩn hóa www, cổng mặc định, slash cuối và fragment) với
+`url` hoặc `references` đã cấp cho chính ứng viên; source ngoài danh sách bị loại. Vì vậy
+nguồn thứ hai là URL thật do code lấy từ Wikipedia hoặc ghép từ RSS, không thể do model tự bịa.
+Giám đốc vẫn đọc lại các URL và tình tiết trước khi duyệt kịch bản.
 
 | Mã thoát của `content stories` | Nghĩa |
 |---|---|

@@ -66,8 +66,10 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - "score": số nguyên 1–5 (5 = rất đáng kể, có twist, hợp kênh; 1 = nhạt/không phù hợp).
 - "reason": chuỗi ngắn gọn vì sao điểm đó, tối đa 240 ký tự.
 - "facts": danh sách tình tiết cụ thể, mỗi tình tiết là một câu khẳng định và "sources" là
-  các URL công khai độc lập. Chỉ ghi nguồn có thật trong dữ liệu hoặc nguồn công khai đáng tin;
-  không bịa URL. Tình tiết chỉ có một nguồn vẫn được trả về (bộ lọc sau sẽ loại).
+  các URL được chọn **chỉ** từ "url" và "references" của đúng ứng viên đó. Không bịa URL,
+  không lấy URL của ứng viên khác. Chỉ ghi fact khi có ít nhất hai tên miền đăng ký khác nhau,
+  gồm tên miền của "url" ứng viên và tối thiểu một tên miền khác trong "references"; nếu không,
+  bỏ fact.
 - Không nêu tên người thường, nạn nhân hoặc trẻ em; hạ điểm các chuyện nhạy cảm.
 """
 
@@ -76,7 +78,7 @@ def build_prompt(items: Sequence[Mapping[str, object]]) -> tuple[str, str]:
     """Trả ``(system, user)``; mọi trường ứng viên nằm trong khối dữ liệu đã escape."""
     if not items:
         raise ValueError("cần ít nhất một ứng viên để chấm")
-    data: list[dict[str, str]] = []
+    data: list[dict[str, object]] = []
     seen: set[str] = set()
     for item in items:
         identifier = item.get("id")
@@ -85,12 +87,18 @@ def build_prompt(items: Sequence[Mapping[str, object]]) -> tuple[str, str]:
         if identifier in seen:
             raise ValueError(f"id ứng viên bị trùng: {identifier!r}")
         seen.add(identifier)
+        references = item.get("references", ())
+        if not isinstance(references, (list, tuple)) or not all(
+            isinstance(reference, str) for reference in references
+        ):
+            raise ValueError("'references' phải là danh sách URL dạng chuỗi")
         data.append(
             {
                 "id": identifier,
                 "title": clean_text(str(item.get("title", ""))),
                 "summary": clean_text(str(item.get("summary", ""))),
                 "url": clean_text(str(item.get("url", ""))),
+                "references": [clean_text(reference) for reference in references],
                 "publisher": clean_text(str(item.get("publisher", ""))),
             }
         )

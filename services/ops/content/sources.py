@@ -3,7 +3,7 @@
 Nguồn hỗ trợ:
 - Wikipedia "On this day" (Wikimedia Feed API).
 - Wikipedia "Featured" (bài nổi bật + tin trong ngày).
-- Wikipedia "Random" (REST summary).
+- Wikipedia "Random" (Action API generator + plain-text extract).
 - RSS/Atom của báo, danh sách feed do nơi gọi cấu hình.
 
 Mọi văn bản lấy về được **làm sạch** (bỏ HTML, gộp khoảng trắng, cắt độ dài) và chỉ được
@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from html.parser import HTMLParser
 
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_RESPONSE_BYTES,
     USER_AGENT,
     HttpError,
     Transport,
@@ -29,14 +31,21 @@ from content.http import (
     fetch_text,
 )
 from content.policy import is_blocked_domain
+from content.domains import source_host
 from content.textutil import clean_text
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
-WIKIPEDIA_REST_BASE = "https://{language}.wikipedia.org/api/rest_v1"
+WIKIPEDIA_API_BASE = "https://{language}.wikipedia.org/w/api.php"
 
 TITLE_MAX = 300
 SUMMARY_MAX = 1200
 MAX_ITEMS_PER_SOURCE = 20
+MAX_REFERENCES_PER_CANDIDATE = 8
+WIKIPEDIA_REFERENCE_FETCH_LIMIT = 50
+RSS_REFERENCE_MIN_JACCARD = 0.25
+RSS_REFERENCE_MIN_SHARED_TOKENS = 3
+_WIKIMEDIA_DOMAINS = frozenset({"wikipedia.org", "wikimedia.org", "wikidata.org"})
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 # Feed công khai mẫu; Giám đốc có thể thay bằng --rss hoặc STORY_RSS_FEEDS.
 DEFAULT_RSS_FEEDS = (
@@ -58,6 +67,8 @@ class Candidate:
     summary: str
     url: str
     publisher: str
+    feed_url: str = ""
+    references: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,7 +155,14 @@ def _page_url(page: object, language: str) -> str:
     return ""
 
 
-def _candidate(title: object, summary: object, url: object, publisher: str) -> Candidate | None:
+def _candidate(
+    title: object,
+    summary: object,
+    url: object,
+    publisher: str,
+    *,
+    feed_url: str = "",
+) -> Candidate | None:
     clean_title = _clean(title, TITLE_MAX)
     clean_url = _safe_url(url)
     if not clean_title or not clean_url:
@@ -154,7 +172,188 @@ def _candidate(title: object, summary: object, url: object, publisher: str) -> C
         summary=_clean(summary, SUMMARY_MAX),
         url=clean_url,
         publisher=publisher,
+        feed_url=feed_url,
     )
+
+
+def filter_reference_urls(
+    urls: Iterable[object],
+    candidate_url: str,
+    *,
+    limit: int = MAX_REFERENCES_PER_CANDIDATE,
+) -> tuple[str, ...]:
+    """Chỉ giữ tham chiếu HTTPS an toàn, tối đa một URL mỗi domain đăng ký."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ValueError("limit phải là số nguyên >= 0")
+    if limit == 0:
+        return ()
+
+    candidate_domain = source_host(candidate_url)
+    seen_domains: set[str] = set()
+    accepted: list[str] = []
+    for value in urls:
+        safe = _safe_url(value)
+        if not safe:
+            continue
+        try:
+            parsed = urllib.parse.urlsplit(safe)
+            # URL tham chiếu đến prompt không được chứa credentials hoặc port lỗi.
+            if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
+                continue
+            parsed.port
+        except ValueError:
+            continue
+
+        domain = source_host(safe)
+        if (
+            not domain
+            or domain == candidate_domain
+            or domain in _WIKIMEDIA_DOMAINS
+            or is_blocked_domain(safe)
+            or domain in seen_domains
+        ):
+            continue
+        seen_domains.add(domain)
+        accepted.append(safe)
+        if len(accepted) >= limit:
+            break
+    return tuple(accepted)
+
+
+def _wikipedia_language(language: str) -> str:
+    normalized = language.casefold()
+    if len(normalized) > 32 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized):
+        raise SourceError("Wikipedia references: mã ngôn ngữ không hợp lệ")
+    return normalized
+
+
+def fetch_wikipedia_references(
+    transport: Transport,
+    candidate: Candidate,
+    *,
+    language: str = "en",
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> tuple[str, ...]:
+    """Lấy external links của đúng một bài bằng một Action API request giới hạn."""
+    language = _wikipedia_language(language)
+    page_url = urllib.parse.urlsplit(candidate.url)
+    if (
+        page_url.scheme.casefold() != "https"
+        or page_url.hostname != f"{language}.wikipedia.org"
+        or not page_url.path.startswith("/wiki/")
+    ):
+        raise SourceError("Wikipedia references: URL bài không thuộc Wikipedia đã chọn")
+    page_title = urllib.parse.unquote(page_url.path[len("/wiki/") :]).replace("_", " ").strip()
+    if not page_title:
+        raise SourceError("Wikipedia references: URL bài thiếu tiêu đề")
+    url = WIKIPEDIA_API_BASE.format(language=language)
+    url += "?" + urllib.parse.urlencode(
+        {
+            "action": "query",
+            "prop": "extlinks",
+            "titles": page_title,
+            "ellimit": WIKIPEDIA_REFERENCE_FETCH_LIMIT,
+            "elprotocol": "https",
+            "format": "json",
+            "formatversion": 2,
+        }
+    )
+    try:
+        payload = fetch_json(
+            transport,
+            url,
+            headers=_headers(),
+            timeout=timeout,
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+    except HttpError as exc:
+        raise SourceError(f"Wikipedia references: {exc}") from None
+
+    query = payload.get("query") if isinstance(payload, dict) else None
+    pages = query.get("pages") if isinstance(query, dict) else None
+    if isinstance(pages, dict):
+        page_values = list(pages.values())
+    elif isinstance(pages, list):
+        page_values = pages
+    else:
+        raise SourceError("Wikipedia references: phản hồi thiếu danh sách trang")
+
+    links: list[object] = []
+    for page in page_values:
+        if not isinstance(page, dict):
+            continue
+        extlinks = page.get("extlinks")
+        if not isinstance(extlinks, list):
+            continue
+        for item in extlinks:
+            if isinstance(item, str):
+                links.append(item)
+            elif isinstance(item, dict):
+                links.append(item.get("*", item.get("url")))
+    return filter_reference_urls(links, candidate.url)
+
+
+def _normalized_tokens(candidate: Candidate) -> set[str]:
+    text = unicodedata.normalize(
+        "NFKD", f"{candidate.title} {candidate.summary}".casefold()
+    ).replace("đ", "d")
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return {token for token in _TOKEN_RE.findall(text) if len(token) >= 3}
+
+
+def _rss_similarity(left: Candidate, right: Candidate) -> tuple[float, int]:
+    left_tokens = _normalized_tokens(left)
+    right_tokens = _normalized_tokens(right)
+    shared = left_tokens & right_tokens
+    union = left_tokens | right_tokens
+    return (len(shared) / len(union) if union else 0.0, len(shared))
+
+
+def _feed_identity(feed_url: str) -> tuple[str, str, int | None, str, str]:
+    parsed = urllib.parse.urlsplit(feed_url)
+    return (
+        parsed.scheme.casefold(),
+        (parsed.hostname or "").casefold(),
+        parsed.port,
+        parsed.path.rstrip("/"),
+        parsed.query,
+    )
+
+
+def _add_rss_references(
+    candidates: Sequence[Candidate], *, pool: Sequence[Candidate] | None = None
+) -> list[Candidate]:
+    """Ghép RSS cùng chuyện từ feed/domain khác, chỉ bằng nội dung đã lấy trong lượt."""
+    source_pool = pool if pool is not None else candidates
+    rss_candidates = [item for item in source_pool if item.feed_url]
+    result: list[Candidate] = []
+    for candidate in candidates:
+        if not candidate.feed_url:
+            result.append(candidate)
+            continue
+        reference_urls: list[str] = list(candidate.references)
+        candidate_domain = source_host(candidate.url)
+        candidate_feed = _feed_identity(candidate.feed_url)
+        for other in rss_candidates:
+            if other is candidate or _feed_identity(other.feed_url) == candidate_feed:
+                continue
+            if source_host(other.url) == candidate_domain:
+                continue
+            similarity, shared_tokens = _rss_similarity(candidate, other)
+            if (
+                similarity >= RSS_REFERENCE_MIN_JACCARD
+                and shared_tokens >= RSS_REFERENCE_MIN_SHARED_TOKENS
+            ):
+                reference_urls.append(other.url)
+        result.append(
+            replace(
+                candidate,
+                references=filter_reference_urls(
+                    reference_urls, candidate.url, limit=MAX_REFERENCES_PER_CANDIDATE
+                ),
+            )
+        )
+    return result
 
 
 def _feed_url(language: str, path: str) -> str:
@@ -251,16 +450,38 @@ def fetch_wikipedia_random(
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> list[Candidate]:
-    """Một bài Wikipedia ngẫu nhiên (REST summary)."""
-    url = f"{WIKIPEDIA_REST_BASE.format(language=language)}/page/random/summary"
+    """Bài ngẫu nhiên + extract qua Action API, không gọi endpoint REST redirect."""
+    language = _wikipedia_language(language)
+    url = WIKIPEDIA_API_BASE.format(language=language) + "?" + urllib.parse.urlencode(
+        {
+            "action": "query",
+            "generator": "random",
+            "grnnamespace": 0,
+            "grnlimit": 1,
+            "prop": "extracts",
+            "exintro": 1,
+            "explaintext": 1,
+            "exchars": SUMMARY_MAX,
+            "format": "json",
+            "formatversion": 2,
+        }
+    )
     try:
         payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
     except HttpError as exc:
         raise SourceError(f"Wikipedia Random: {exc}") from None
-    if not isinstance(payload, dict):
-        raise SourceError("Wikipedia Random: phản hồi không phải object JSON")
+    query = payload.get("query") if isinstance(payload, dict) else None
+    pages = query.get("pages") if isinstance(query, dict) else None
+    if isinstance(pages, dict):
+        page = next(iter(pages.values()), None)
+    elif isinstance(pages, list):
+        page = pages[0] if pages else None
+    else:
+        raise SourceError("Wikipedia Random: phản hồi thiếu danh sách trang")
+    if not isinstance(page, dict):
+        return []
     candidate = _candidate(
-        payload.get("title"), payload.get("extract"), _page_url(payload, language), "Wikipedia"
+        page.get("title"), page.get("extract"), _page_url(page, language), "Wikipedia"
     )
     return [candidate] if candidate is not None else []
 
@@ -333,7 +554,9 @@ def _parse_feed(text: str, feed_url: str) -> list[Candidate]:
         if not link:
             guid = _first_child_text(item, ("guid", "id"))
             link = guid if _safe_url(guid) else ""
-        candidate = _candidate(title, description or title, link, publisher)
+        candidate = _candidate(
+            title, description or title, link, publisher, feed_url=feed_url
+        )
         if candidate is not None:
             found.append(candidate)
     return found
@@ -443,7 +666,26 @@ def fetch_candidates(
         if items:
             groups.append(items)
 
+    selected = _interleave(groups, limit)
+    fetched_rss_candidates = [item for group in groups for item in group if item.feed_url]
+    with_references: list[Candidate] = []
+    for index, candidate in enumerate(selected, start=1):
+        if candidate.publisher.casefold() != "wikipedia":
+            with_references.append(candidate)
+            continue
+        try:
+            references = fetch_wikipedia_references(
+                transport, candidate, language=language, timeout=timeout
+            )
+        except SourceError as exc:
+            warnings.append(f"Wikipedia references cho ứng viên {index}: {exc}")
+            with_references.append(candidate)
+            continue
+        with_references.append(replace(candidate, references=references))
+
     return FetchResult(
-        candidates=tuple(_interleave(groups, limit)),
+        candidates=tuple(
+            _add_rss_references(with_references, pool=fetched_rss_candidates)
+        ),
         warnings=tuple(warnings),
     )

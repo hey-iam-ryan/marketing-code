@@ -18,4 +18,7 @@ Trong `services/ops/content/`: lấy ứng viên chuyện từ nguồn có API/R
 
 Nguồn: `plans/261110-2211-storytelling-channel-direction/phase-02-story-and-asset-sourcing.md`.
 
-Tiến độ: đủ bằng chứng về test (PR #101). Còn lại: chạy thật 10 ứng viên → top 5 để Giám đốc chọn.
+Tiến độ: đủ bằng chứng về test (PR #101). T030 bổ sung references xác định từ Wikipedia Action API
+(tối đa 8 HTTPS/domain đăng ký, 1 request/ứng viên Wikipedia được chọn) và RSS (Jaccard ≥ 0,25,
+ít nhất 3 token chung, không thêm request); fact check chỉ nhận URL đã cấp cho ứng viên. Còn lại:
+chạy thật 10 ứng viên → top 5 để Giám đốc chọn.
