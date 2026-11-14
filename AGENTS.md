@@ -145,7 +145,7 @@ chỉnh sửa nhỏ), Claude giao cho worker qua Orca thay vì tự làm hết.
 Công việc của worker gồm code và test. Reviewer chỉ review diff, không sửa file.
 Khi giao worker Codex, không truyền `--model`; model lấy từ `~/.codex/config.toml`.
 
-Cả ba chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
+Claude, Codex và OpenCode chạy ở **auto mode** (không hỏi xin phép từng lệnh), bật trong Settings > Agents
 của Orca desktop. Repo không commit cấu hình bỏ qua quyền. Không tự đổi agent/model khi gặp lỗi quyền truy cập hoặc hết
 quota; báo lỗi cụ thể và chờ quyết định.
 
@@ -169,7 +169,7 @@ hoặc `path:` của worktree đó), rồi Claude đọc kết quả và review 
 orca orchestration worker-start --worktree current \
   --agent opencode --model opencode-go/deepseek-v4.1-flash \
   --task-title "review <tên ngắn>" \
-  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files."
+  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files; do not commit or push."
 ```
 
 Với thay đổi rủi ro cao (luồng duyệt/đăng, state machine, migration, bảo mật), thêm một lượt

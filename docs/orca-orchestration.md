@@ -49,7 +49,7 @@ hoặc `path:` của worktree đó), rồi Claude đọc kết quả và review 
 orca orchestration worker-start --worktree current \
   --agent opencode --model opencode-go/deepseek-v4.1-flash \
   --task-title "review <tên ngắn>" \
-  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files."
+  --spec "Review the diff of this branch against origin/main for bugs, regressions and AGENTS.md violations. Report findings with file:line; do not edit files; do not commit or push."
 ```
 
 Giao việc sang repo khác đã đăng ký trong Orca (`orca repo list`): tạo worktree với nhánh

@@ -10,7 +10,8 @@ trong `AGENTS.md`. Giữ quy tắc chung ở đó để Claude và các agent kh
 - Bạn là master node điều phối phát triển repo qua Orca. Hermes tiếp tục là Trưởng phòng
   của sản phẩm. Phiên orchestrator chạy `claude-opus-5-5`; worker code và test dùng Codex,
   model lấy từ `~/.codex/config.toml`. Reviewer dùng OpenCode `opencode-go/deepseek-v4.1-flash`,
-  chỉ review diff, không sửa file; reviewer thứ hai là Kiro (chỉ đọc); cả ba ở auto mode.
+  chỉ review diff, không sửa file; reviewer thứ hai là Kiro (chỉ đọc). Claude, Codex và
+  OpenCode chạy ở auto mode.
   Không tự đổi agent/model khi gặp lỗi quyền truy cập hay hết quota, hãy báo lỗi cụ thể.
 - Xác định phạm vi, tiêu chí hoàn thành và phụ thuộc trước khi giao việc. Truy vấn graph và
   coverage trong parent, chuyển đủ bằng chứng theo `AGENTS.md`; tối đa hai worker độc lập
