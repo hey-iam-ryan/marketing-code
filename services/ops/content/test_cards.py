@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -634,6 +635,23 @@ class CardsApplyTest(unittest.TestCase):
         self.assertIn("Đã tạo Issue #2", out)
         self.assertIn("Bỏ qua", out2)
         self.assertNotIn(TOKEN, out + err + out2 + err2)
+
+    def test_apply_lists_issues_in_all_states(self):
+        transport = FakeGitHub([])
+        environ = {"PLANNER_REPO": REPO, "PLANNER_GITHUB_TOKEN": TOKEN}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_saved(tmp)
+            code, _, err = run_cli(
+                ["cards", "--from", str(path), "--pick", "1", "--apply"],
+                transport=transport,
+                environ=environ,
+            )
+        self.assertEqual(code, 0, err)
+        gets = [call[1] for call in transport.calls if call[0] == "GET"]
+        self.assertTrue(gets)
+        for url in gets:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            self.assertEqual(query.get("state"), ["all"], url)
 
     def test_apply_requires_repo_and_token(self):
         with tempfile.TemporaryDirectory() as tmp:
