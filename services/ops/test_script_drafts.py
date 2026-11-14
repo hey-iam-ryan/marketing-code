@@ -49,9 +49,64 @@ class DraftTest(unittest.TestCase):
         self.assertIn('BẢN NHÁP CHƯA DUYỆT', body['text'])
         self.assertNotIn('parse_mode', body)
         self.assertEqual(self.service.list_script_drafts()['drafts'][0]['score'], 4)
-        self.service.send_script_draft('vn-0001')
+        self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = '1'
+        self.service.send_script_draft('vn-0001')  # Gửi khi tạo không tính vào hạn mức gửi lại.
+        with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+            self.service.send_script_draft('vn-0001')
         with self.assertRaisesRegex(DraftError, 'hết lượt'):
             self.service.create_script_draft('brief')
+
+    def test_resend_quota_refunds_failure_and_resets_in_local_timezone(self):
+        from datetime import datetime, timezone
+        now = [datetime(2026, 1, 1, 16, 59, tzinfo=timezone.utc)]
+        self.service.clock = lambda zone: now[0]
+        self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = '1'
+        with mock.patch.object(self.service, '_directory', return_value=self.root), \
+             mock.patch.object(self.service, '_send', side_effect=[DraftError('Lỗi Telegram'), 1, 1]) as send:
+            with self.assertRaises(DraftError):
+                self.service.send_script_draft('vn-0001')
+            self.assertEqual(self.service.send_script_draft('vn-0001')['messages_sent'], 1)
+            with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+                self.service.send_script_draft('vn-0001')
+            now[0] = datetime(2026, 1, 1, 17, 1, tzinfo=timezone.utc)
+            self.service.send_script_draft('vn-0001')
+            self.assertEqual(send.call_count, 3)
+
+    def test_resend_limit_validation_and_default(self):
+        with mock.patch.object(self.service, '_directory', return_value=self.root), \
+             mock.patch.object(self.service, '_send', return_value=1):
+            for value in ('0', '51', 'invalid'):
+                self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = value
+                with self.subTest(value=value), self.assertRaisesRegex(DraftError, 'hạn mức'):
+                    self.service.send_script_draft('vn-0001')
+            self.service.settings.pop('SCRIPT_DRAFT_DAILY_SEND_LIMIT')
+            for _ in range(10):
+                self.service.send_script_draft('vn-0001')
+            with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+                self.service.send_script_draft('vn-0001')
+
+    def test_resend_quota_is_atomic_across_instances(self):
+        self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = '1'
+        other = ScriptDrafts(self.service.settings)
+        barrier = threading.Barrier(2)
+        outcomes = []
+        def attempt(service):
+            barrier.wait()
+            try:
+                service.send_script_draft('vn-0001')
+                outcomes.append('sent')
+            except DraftError:
+                outcomes.append('limited')
+        with mock.patch.object(ScriptDrafts, '_sender'), \
+             mock.patch.object(ScriptDrafts, '_directory', return_value=self.root), \
+             mock.patch.object(ScriptDrafts, '_send', return_value=1):
+            workers = [threading.Thread(target=attempt, args=(service,)) for service in (self.service, other)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+        self.assertCountEqual(outcomes, ['sent', 'limited'])
 
     def test_below_threshold_still_sent(self):
         import yaml

@@ -85,9 +85,11 @@ class ScriptDrafts:
         except ValueError:
             raise DraftError("Cấu hình đích gửi Telegram không hợp lệ") from None
 
-    def _quota(self, delta, day=None):
+    def _quota(self, delta, day=None, *, sending=False):
         try:
-            limit = int(self.settings.get("SCRIPT_DRAFT_DAILY_LIMIT") or "5")
+            key = "SCRIPT_DRAFT_DAILY_SEND_LIMIT" if sending else "SCRIPT_DRAFT_DAILY_LIMIT"
+            limit = int(self.settings.get(key) or ("10" if sending else "5"))
+            table = "daily_sends" if sending else "daily"
             if not 1 <= limit <= 50:
                 raise ValueError()
             zone = ZoneInfo(self.settings.get("REPORT_TIMEZONE") or "Asia/Saigon")
@@ -95,14 +97,14 @@ class ScriptDrafts:
             db = Path(self.settings.get("SCRIPT_DRAFT_STATE_DB") or "/data/script-drafts.db")
             db.parent.mkdir(parents=True, exist_ok=True)
             with sqlite3.connect(db, timeout=10) as con:
-                con.execute("CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, count INTEGER NOT NULL)")
+                con.execute(f"CREATE TABLE IF NOT EXISTS {table} (day TEXT PRIMARY KEY, count INTEGER NOT NULL)")
                 con.execute("BEGIN IMMEDIATE")
-                row = con.execute("SELECT count FROM daily WHERE day = ?", (day,)).fetchone()
+                row = con.execute(f"SELECT count FROM {table} WHERE day = ?", (day,)).fetchone()
                 count = row[0] if row else 0
                 if delta > 0 and count >= limit:
-                    raise DraftError("Đã hết lượt tạo kịch bản hôm nay")
+                    raise DraftError("Đã hết lượt gửi lại kịch bản hôm nay" if sending else "Đã hết lượt tạo kịch bản hôm nay")
                 count = max(0, count + delta)
-                con.execute("INSERT INTO daily VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count=excluded.count", (day, count))
+                con.execute(f"INSERT INTO {table} VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count=excluded.count", (day, count))
             return limit - count, day
         except DraftError:
             raise
@@ -188,7 +190,13 @@ class ScriptDrafts:
 
     def send_script_draft(self, content_id):
         sender = self._sender()
-        sent = self._send(self._directory(content_id), sender)
+        directory = self._directory(content_id)
+        _, day = self._quota(1, sending=True)
+        try:
+            sent = self._send(directory, sender)
+        except Exception:
+            self._quota(-1, day, sending=True)
+            raise
         return {"content_id": content_id, "messages_sent": sent}
 
     def get_bot_info(self):
