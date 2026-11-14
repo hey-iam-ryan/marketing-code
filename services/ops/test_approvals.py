@@ -673,6 +673,68 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
         self.assertIn("không hợp lệ", self.fake.answers[-1]["text"])
 
+    def legacy_request(self, *, targets=("telegram-main", "telegram-channel")):
+        current = package.current_hash_of(CONTENT_ID, str(self.root))
+        self.assertIsNotNone(current)
+        self.store.create_request(
+            short_id="legacy01",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW,
+            package_hash=current,
+            targets=targets,
+        )
+        self.store.set_message_id("legacy01", "55")
+        request = self.store.get_request("legacy01")
+        self.assertIsNone(request.video_message_id)
+        return request
+
+    def test_legacy_package_request_without_video_is_expired_on_approve(self):
+        write_package(self.root)
+        request = self.legacy_request()
+
+        outcomes = self.press(request)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(outcomes[0].action, ACTION_APPROVE)
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertIn("video", self.fake.answers[-1]["text"])
+        self.assertIn("hết hiệu lực", self.fake.answers[-1]["text"])
+
+    def test_legacy_request_for_a_video_target_without_video_is_expired(self):
+        write_package(
+            self.root, include_video=False, targets=("youtube-main",)
+        )
+        request = self.legacy_request(targets=("youtube-main",))
+
+        outcomes = self.press(request)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertIn("video", self.fake.answers[-1]["text"])
+
+    def test_legacy_text_only_request_still_approves(self):
+        write_package(self.root, include_video=False)
+        request = self.legacy_request()
+
+        outcomes = self.press(request)
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(
+            outcomes[0].accounts, ("telegram-main", "telegram-channel")
+        )
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
     def test_owner_approves_and_enqueues_each_target_with_press_time_hash(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)

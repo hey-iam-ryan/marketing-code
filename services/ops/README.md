@@ -832,7 +832,11 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
   suông. Yêu cầu `pending` cũ không có `video_message_id` (tạo trước bản này) không được
   tái dùng: Dispatcher gửi yêu cầu thay thế kèm video và đánh dấu yêu cầu cũ `expired`,
-  nên nút cũ trả lời "hết hiệu lực".
+  nên nút cũ trả lời "hết hiệu lực". Job đã ở `package_review` với yêu cầu cũ như vậy
+  cũng bị đưa về `packaged` để gửi lại kèm video; bấm ✅ trên yêu cầu cũ bị từ chối,
+  expire ngay và không xếp hàng. Việc expire yêu cầu bị thay thế là idempotent và chạy
+  lại mỗi lần gửi/tái dùng yêu cầu, nên tiến trình chết giữa lúc gửi yêu cầu mới và lúc
+  expire sẽ được bù ở lần chạy sau.
 - Tin nhắn duyệt gửi vào đúng topic cấu hình, có hai nút ✅ Duyệt / ❌ Từ chối.
   `callback_data` chỉ chứa `hành_động:loại:mã_ngắn` (≤ 64 byte, ví dụ
   `approve:package:AbCdEfGh`), không chứa đường dẫn hay `content_id` thật; mã ngắn tra

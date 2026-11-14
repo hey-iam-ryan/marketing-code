@@ -2971,6 +2971,149 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertIn("Hash nội dung không khớp", job.last_error)
 
 
+LEGACY_APPROVAL_SCHEMA = """
+CREATE TABLE approval_requests (
+    short_id    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    content_id  TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('pending','approved','rejected')),
+    message_id  TEXT,
+    package_hash TEXT,
+    targets     TEXT,
+    created_at  REAL NOT NULL,
+    decided_at  REAL,
+    decided_by  INTEGER
+);
+CREATE TABLE approval_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
+    """DB duyệt tạo trước bản video: yêu cầu pending không có video_message_id."""
+
+    def setUp(self):
+        super().setUp()
+        write_package(self.packages)
+        self.current_hash = package.current_hash_of(
+            CONTENT_ID, str(self.packages)
+        )
+        self.assertIsNotNone(self.current_hash)
+        self.queue_path = str(self.root / "ops.db")
+        self.queue = OpsQueue(self.queue_path)
+        self.addCleanup(self.queue.close)
+        self.telegram = FakeTelegram()
+        approvals_db = str(self.root / "approvals.db")
+        conn = sqlite3.connect(approvals_db)
+        conn.executescript(LEGACY_APPROVAL_SCHEMA)
+        conn.execute(
+            "INSERT INTO approval_requests"
+            " (short_id, kind, content_id, state, message_id, package_hash,"
+            " targets, created_at)"
+            " VALUES ('legacy01', 'package', ?, 'pending', '55', ?, ?, ?)",
+            (
+                CONTENT_ID,
+                self.current_hash,
+                '["telegram-main"]',
+                NOW,
+            ),
+        )
+        conn.commit()
+        conn.close()
+        self.approval_store = ApprovalStore(approvals_db)
+        self.addCleanup(self.approval_store.close)
+        self.service = ApprovalService(
+            ApprovalSettings(
+                chat_id=CHAT_ID,
+                message_thread_id=THREAD_ID,
+                owner_id=OWNER,
+                target_queues={"telegram-main": self.queue_path},
+                state_db=approvals_db,
+            ),
+            self.approval_store,
+            {"telegram-main": self.queue},
+            bot_token=TOKEN,
+            transport=self.telegram,
+            packages_root=str(self.packages),
+            clock=lambda: NOW,
+        )
+        self.approvals = TelegramApprovalChannel(self.service)
+        self.seed(PACKAGE_REVIEW)
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=PACKAGE_REVIEW,
+                now=NOW,
+                package_hash=self.current_hash,
+                package_request="legacy01",
+            )
+        )
+
+    def sent(self, method):
+        return [call for call in self.telegram.calls if call["method"] == method]
+
+    def test_legacy_video_request_is_replaced_by_one_request_with_video(self):
+        dispatcher = self.dispatcher(approvals=self.approvals)
+
+        self.tick(dispatcher, 0)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.state, PACKAGE_REVIEW)
+        self.assertEqual(
+            self.approval_store.get_request("legacy01").state, "expired"
+        )
+        new = self.approval_store.get_request(job.package_request)
+        self.assertIsNotNone(new)
+        self.assertNotEqual(new.short_id, "legacy01")
+        self.assertEqual(new.state, "pending")
+        self.assertIsNotNone(new.video_message_id)
+        self.assertEqual(len(self.sent("sendVideo")), 1)
+        self.assertEqual(len(self.sent("sendMessage")), 1)
+
+        self.tick(dispatcher, 60)
+
+        self.assertEqual(self.store.get(CONTENT_ID).package_request, new.short_id)
+        self.assertEqual(len(self.sent("sendVideo")), 1)
+        self.assertEqual(len(self.sent("sendMessage")), 1)
+
+    def test_pressing_the_legacy_button_after_upgrade_creates_no_job(self):
+        dispatcher = self.dispatcher(approvals=self.approvals)
+        self.tick(dispatcher, 0)
+        self.telegram.updates.append(
+            callback_update(
+                1,
+                "approve:package:legacy01",
+                message_id=55,
+            )
+        )
+
+        outcomes = self.service.tick(NOW + 1)
+
+        self.assertEqual(outcomes[0].accounts, ())
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(
+            self.approval_store.get_request("legacy01").state, "expired"
+        )
+        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+
+    def test_a_reused_request_still_expires_a_stale_pending_legacy_one(self):
+        # Mô phỏng chết giữa lúc gửi yêu cầu mới và lúc expire yêu cầu cũ: lần
+        # post_package sau (sau khởi động) phải thử expire lại, không bỏ mất.
+        new = self.service.post_request(CONTENT_ID, now=NOW)
+
+        short_id = self.approvals.post_package(
+            CONTENT_ID, self.current_hash, NOW + 1
+        )
+
+        self.assertEqual(short_id, new.short_id)
+        self.assertEqual(
+            self.approval_store.get_request("legacy01").state, "expired"
+        )
+        self.assertEqual(len(self.sent("sendVideo")), 1)
+
+
 class GitHubCardAdapterTest(BaseDispatcherTest):
     class _HTTP:
         def __init__(self, issue):

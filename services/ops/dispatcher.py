@@ -1378,6 +1378,10 @@ class Dispatcher:
             return self._reset_package_request(job, now, events)
         if status != "pending":
             return False
+        if self._package_request_needs_video(job):
+            # Yêu cầu tạo trước bản có video: Giám đốc chưa xem video nên không thể
+            # duyệt yêu cầu này; expire và về packaged để gửi yêu cầu mới kèm video.
+            return self._reset_package_request(job, now, events)
         fingerprint = self._package_fingerprint(job.content_id)
         current = self._current_package_hash(job)
         if current is None:
@@ -1397,6 +1401,22 @@ class Dispatcher:
             self._clear_step_hold(job, now)
             return False
         return self._reset_package_request(job, now, events, current, fingerprint)
+
+    def _package_request_needs_video(self, job: DispatcherJob) -> bool:
+        """Yêu cầu đang chờ là gói video nhưng chưa có tin video (tạo trước bản này)."""
+        if not job.package_request:
+            return False
+        reader = getattr(self._approvals, "needs_video_preview", None)
+        if not callable(reader):
+            return False
+        try:
+            return bool(reader(job.package_request))
+        except Exception:
+            self._log.debug(
+                "Dispatcher: không đọc được trạng thái video của yêu cầu duyệt gói",
+                exc_info=True,
+            )
+            return False
 
     def _package_targets_changed(self, job: DispatcherJob) -> bool:
         """``targets`` hiện tại khác danh sách đã ghim trong yêu cầu duyệt gói.
@@ -2576,13 +2596,6 @@ class TelegramApprovalChannel:
         existing = self._latest(KIND_PACKAGE, content_id)
         needs_video = self._service.package_needs_video(content_id)
         same_hash = existing is not None and existing.pinned_hash == package_hash
-        missing_video = (
-            existing is not None
-            and existing.state == "pending"
-            and same_hash
-            and needs_video
-            and existing.video_message_id is None
-        )
         if (
             existing is not None
             and existing.state == "pending"
@@ -2592,15 +2605,23 @@ class TelegramApprovalChannel:
             # Gói video mà yêu cầu cũ chưa có video (DB trước bản này) thì không tái
             # dùng: Giám đốc phải xem được video trước khi duyệt. Gói chữ tái dùng
             # bình thường vì không có video để xem.
-            return existing.short_id
-        request = self._service.post_request(
-            content_id, kind=KIND_PACKAGE, now=now
-        )
-        if missing_video:
-            # Nút của yêu cầu cũ không còn hiệu lực: tránh Giám đốc duyệt nhầm một
-            # yêu cầu không có video trong khi yêu cầu mới đã kèm video.
-            self._service.expire(existing.short_id)
-        return request.short_id
+            short_id = existing.short_id
+        else:
+            short_id = self._service.post_request(
+                content_id, kind=KIND_PACKAGE, now=now
+            ).short_id
+        # Idempotent và chạy lại mỗi lần gửi/tái dùng: nút của yêu cầu cũ (kể cả yêu
+        # cầu không có video tạo trước bản này) mất hiệu lực, và nếu tiến trình chết
+        # giữa lúc gửi yêu cầu mới và lúc expire thì lần sau vẫn bù được.
+        self._service.expire_other_package_requests(content_id, short_id)
+        return short_id
+
+    def needs_video_preview(self, short_id: str) -> bool:
+        """Yêu cầu duyệt gói cần video nhưng chưa có tin video (DB trước bản này)."""
+        reader = getattr(self._service, "request_needs_video", None)
+        if not callable(reader):
+            return False
+        return bool(reader(short_id))
 
     def expire(self, short_id: str) -> None:
         if not isinstance(short_id, str) or not short_id.strip():

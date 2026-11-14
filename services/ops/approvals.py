@@ -492,6 +492,25 @@ class ApprovalStore:
                 (message_id, short_id),
             )
 
+    def expire_pending_except(
+        self, kind: str, content_id: str, keep_short_id: str
+    ) -> int:
+        """Đánh dấu ``expired`` mọi yêu cầu ``pending`` khác của cùng nội dung.
+
+        Idempotent: chạy lại không đổi gì thêm. Dùng khi gửi/tái dùng yêu cầu duyệt
+        gói để nút của yêu cầu cũ (kể cả yêu cầu không có video tạo trước bản này)
+        không còn hiệu lực, và để lần chạy sau bù được nếu tiến trình chết giữa lúc
+        gửi yêu cầu mới và lúc expire yêu cầu cũ.
+        """
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET state = 'expired'"
+                " WHERE kind = ? AND content_id = ? AND state = 'pending'"
+                " AND short_id != ?",
+                (kind, content_id, keep_short_id),
+            )
+            return cursor.rowcount
+
     def delete_request(self, short_id: str) -> None:
         """Bỏ yêu cầu chưa gửi được (gửi tin nhắn lỗi); không đụng yêu cầu đã có."""
         with self._lock:
@@ -943,6 +962,31 @@ class ApprovalService:
         manifest = package.read_manifest(self._root, content_id)
         return package_requires_video_preview(manifest)
 
+    def request_needs_video(self, short_id: str) -> bool:
+        """Yêu cầu ``package`` đang chờ cần video nhưng chưa có ``video_message_id``.
+
+        Dispatcher dùng để phát hiện yêu cầu tạo trước bản có video: yêu cầu đó không
+        được tái dùng và phải chuyển ``expired`` để gửi yêu cầu mới kèm video.
+        """
+        if not isinstance(short_id, str) or not short_id.strip():
+            return False
+        request = self._store.get_request(short_id)
+        if request is None:
+            return False
+        return self._request_requires_video(request)
+
+    def expire_other_package_requests(
+        self, content_id: str, keep_short_id: str
+    ) -> int:
+        """Expire mọi yêu cầu duyệt gói ``pending`` khác của ``content_id``."""
+        if not isinstance(content_id, str) or not content_id.strip():
+            return 0
+        if not isinstance(keep_short_id, str) or not keep_short_id.strip():
+            return 0
+        return self._store.expire_pending_except(
+            KIND_PACKAGE, content_id.strip(), keep_short_id
+        )
+
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
         return self._store.get_request(short_id)
@@ -1056,6 +1100,30 @@ class ApprovalService:
             )
             return CallbackOutcome(
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
+            )
+
+        if (
+            action == ACTION_APPROVE
+            and request.state == "pending"
+            and self._request_requires_video(request)
+        ):
+            # Yêu cầu tạo trước bản có video: Giám đốc chưa từng xem video, nên
+            # không được xếp hàng. Đánh dấu hết hiệu lực để Dispatcher gửi yêu cầu
+            # mới kèm video (reset job về packaged).
+            self._store.expire(short_id)
+            logging.getLogger(__name__).warning(
+                "Yêu cầu duyệt gói %s không có video; đã hết hiệu lực",
+                request.content_id,
+            )
+            self._answer(
+                callback_id,
+                f"Yêu cầu {request.content_id} không có video nên đã hết hiệu lực."
+                " Yêu cầu duyệt mới kèm video sẽ được gửi.",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
             )
 
         if action == ACTION_REJECT:
@@ -1305,6 +1373,23 @@ class ApprovalService:
         if message_id is None:
             raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
         return str(message_id)
+
+    def _request_requires_video(self, request: ApprovalRequest) -> bool:
+        """Yêu cầu gói cần video nhưng được tạo trước khi có phần xem video.
+
+        Đọc manifest hiện tại (hash đã chốt nghĩa là nội dung không đổi) và danh sách
+        đích đã ghim; manifest không đọc được thì không coi là thiếu video để nhánh
+        kiểm hash hiện có từ chối như cũ.
+        """
+        if request.kind != KIND_PACKAGE or request.video_message_id is not None:
+            return False
+        if targets_need_video_preview(request.targets):
+            return True
+        try:
+            manifest = package.read_manifest(self._root, request.content_id)
+        except package.PackageError:
+            return False
+        return package_requires_video_preview(manifest)
 
     def _current_targets_and_hash(
         self, request: ApprovalRequest
