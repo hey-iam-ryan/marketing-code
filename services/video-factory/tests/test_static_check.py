@@ -1,5 +1,6 @@
 """Test checker tĩnh: chặn từng mẫu mạng/tài nguyên ngoài và chấp nhận kit mẫu."""
 import pathlib
+import re
 import unittest
 
 from tests import support
@@ -451,6 +452,54 @@ class KitSamplesTest(unittest.TestCase):
         self.assertEqual([scene.scene_id for scene in scenes], ["s6", "s7"])
         self.assertNotIn('data-scene-id="s7"', scenes[0].fragment)
         self.assertIn('data-scene-id="s7"', scenes[1].fragment)
+
+    def test_motion_design_utilities_are_defined_in_the_kit(self):
+        css = (KIT / "animations.css").read_text(encoding="utf-8")
+        for selector in (
+            ".word-reveal",
+            ".emphasis-marker",
+            ".emphasis-underline",
+            ".scene-progress",
+            ".cta-lockup",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, css)
+
+    def test_text_positions_respect_shorts_safe_bands(self):
+        styles = (KIT / "styles.css").read_text(encoding="utf-8")
+        animations = (KIT / "animations.css").read_text(encoding="utf-8")
+
+        def declarations(css, selector):
+            match = re.search(re.escape(selector) + r"\s*\{([^{}]*)\}", css)
+            self.assertIsNotNone(match, f"missing CSS rule for {selector}")
+            return match.group(1)
+
+        standfirst = declarations(styles, ".news-standfirst")
+        bottom = re.search(r"\bbottom\s*:\s*(\d+(?:\.\d+)?)px", standfirst)
+        self.assertIsNotNone(bottom)
+        self.assertGreaterEqual(float(bottom.group(1)), 1920 * 0.20)
+
+        caption = declarations(styles, ".preset-image .caption")
+        self.assertNotRegex(caption, r"\bposition\s*:\s*absolute")
+        self.assertIn("font-size: 48px", caption)
+        image = declarations(styles, ".preset-image img")
+        self.assertIn("max-height: 940px", image)
+        scene = declarations(styles, ".scene")
+        self.assertIn("align-items: center", scene)
+
+        progress = declarations(animations, ".scene-progress")
+        top = re.search(r"\btop\s*:\s*(\d+(?:\.\d+)?)px", progress)
+        self.assertIsNotNone(top)
+        self.assertGreaterEqual(float(top.group(1)), 1920 * 0.12)
+
+        compact_number = declarations(animations, ".big-number-value.compact")
+        self.assertIn("font-size: clamp(112px, 13vw, 144px)", compact_number)
+
+        self.assertEqual(animations.count("@keyframes sweep-x"), 1)
+        marker = declarations(animations, ".emphasis-marker::before")
+        self.assertIn(
+            "color-mix(in srgb, var(--brand-accent) 42%, transparent)", marker
+        )
 
     def test_empty_composition(self):
         self.assertEqual(static_check.check_html("", []), [static_check.Finding("EMPTY", "", "composition rỗng")])
