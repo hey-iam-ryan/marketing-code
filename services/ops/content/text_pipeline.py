@@ -487,10 +487,18 @@ def write_package(
     bible: Mapping[str, Any],
     targets: Sequence[str],
     previous_status: str | None = None,
+    allow_approved_revision: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
-    """Ghi gói draft nguyên tử và trả ``(thư mục, manifest)``; không ghi đè gói đã duyệt."""
+    """Ghi gói draft nguyên tử và trả ``(thư mục, manifest)``; không ghi đè gói đã duyệt.
+
+    ``allow_approved_revision`` chỉ dùng khi Dispatcher yêu cầu viết lại vì giọng thật
+    vượt giới hạn: bản ``script_approved`` được thay bằng draft mới và phải được duyệt
+    lại; mọi trạng thái khác vẫn bị từ chối.
+    """
     state = _existing_state(out_root, brief.content_id)
-    if state is not None and state != "draft":
+    if state is not None and state != "draft" and not (
+        allow_approved_revision and state == "script_approved"
+    ):
         raise package.PackageError(
             f"gói {brief.content_id} đang ở state '{state}', không ghi đè bằng bản nháp mới; "
             "tạo content_id khác hoặc xử lý gói cũ trước"
@@ -610,7 +618,8 @@ def run_text_pipeline(
 
     generated_at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     previous_status = _existing_state(out_root, brief.content_id)
-    if previous_status is not None and previous_status != "draft":
+    revision_allowed = revision_hint is not None and previous_status == "script_approved"
+    if previous_status is not None and previous_status != "draft" and not revision_allowed:
         raise package.PackageError(
             f"gói {brief.content_id} đang ở state '{previous_status}', không ghi đè bằng "
             "bản nháp mới; tạo content_id khác hoặc xử lý gói cũ trước"
@@ -702,6 +711,7 @@ def run_text_pipeline(
         bible=bible,
         targets=brief.targets,
         previous_status=previous_status,
+        allow_approved_revision=revision_allowed,
     )
     return TextRunResult(
         content_id=brief.content_id,

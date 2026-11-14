@@ -2660,10 +2660,12 @@ class TextPipelineStep:
 
         if not isinstance(brief, Brief):
             raise StepError("brief không phải content.brief.Brief")
-        existing = self._existing_draft(brief.content_id)
-        if existing is not None and revision_hint is None:
+        existing = (
+            self._existing_draft(brief.content_id) if revision_hint is None else None
+        )
+        if existing is not None:
             # Ghi gói xong nhưng chết trước khi lưu trạng thái: dùng lại bản draft,
-            # không gọi model lần hai. Có ghi chú viết lại thì phải tạo bản mới.
+            # không gọi model lần hai.
             guard = existing.get("brand_guard")
             digest = _script_digest(self._out_root, brief.content_id)
             if digest is None:
