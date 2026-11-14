@@ -553,12 +553,18 @@ _LAST_TICK_KEY = "last_tick"
 class DispatcherStore:
     """SQLite bền cho job và thẻ đã xử lý; một tiến trình ghi (giả định Phase 3)."""
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(
+        self, db_path: str, *, clock: Callable[[], float] = time.time
+    ) -> None:
         if not isinstance(db_path, str) or not db_path.strip():
             raise ValueError("db_path phải là chuỗi không rỗng")
+        if not callable(clock):
+            raise TypeError("clock phải là hàm gọi được")
         self._path = db_path
         self._closed = False
         self._lock = threading.RLock()
+        # Sự kiện bước ghi lúc chuyển trạng thái thật, không dùng mốc đầu nhịp.
+        self._clock = clock
         # Bước chạy trong thread nền của runner; khóa tuần tự hóa thao tác SQLite.
         self._conn = sqlite3.connect(
             db_path, isolation_level=None, check_same_thread=False
@@ -648,7 +654,7 @@ class DispatcherStore:
                     "INSERT INTO job_events"
                     " (content_id, at, from_state, to_state, note)"
                     " VALUES (?, ?, NULL, ?, ?)",
-                    (content_id, float(now), NEW, "tạo job"),
+                    (content_id, float(self._clock()), NEW, "tạo job"),
                 )
             row = conn.execute(
                 "SELECT * FROM dispatcher_jobs WHERE content_id = ? OR card_number = ?",
@@ -697,6 +703,8 @@ class DispatcherStore:
 
         Chuyển trạng thái phải nằm trong ``ALLOWED_TRANSITIONS``; ``new_state`` bằng
         trạng thái hiện tại được phép để ghi kết quả/id của bước mà không đổi bước.
+        ``updated_at`` giữ mốc ``now`` của nhịp, còn sự kiện ``job_events`` ghi
+        ``clock`` của store tại đúng lúc chuyển (bước dài không bị 0 giây).
         """
         if expected_state not in STATES:
             raise ValueError(f"trạng thái không hợp lệ: {expected_state!r}")
@@ -734,7 +742,7 @@ class DispatcherStore:
                     "INSERT INTO job_events"
                     " (content_id, at, from_state, to_state, note)"
                     " VALUES (?, ?, ?, ?, NULL)",
-                    (content_id, float(now), expected_state, new_state),
+                    (content_id, float(self._clock()), expected_state, new_state),
                 )
             return changed
 

@@ -628,6 +628,43 @@ class SettingsTest(unittest.TestCase):
 
 
 class StateMachineTest(BaseDispatcherTest):
+    def test_event_time_is_taken_when_the_transition_is_written(self):
+        clock = {"now": NOW}
+        store = DispatcherStore(
+            str(self.root / "events-timing.db"), clock=lambda: clock["now"]
+        )
+        self.addCleanup(store.close)
+
+        class SlowTextStep(FakeTextStep):
+            def run(self, card, brief, now, *, revision_hint=None):
+                # Bước chữ chạy 10 phút trong cùng nhịp; sự kiện phải ghi lúc xong.
+                clock["now"] += 600
+                return super().run(card, brief, now, revision_hint=revision_hint)
+
+        dispatcher = Dispatcher(
+            self.settings,
+            store,
+            cards=self.cards,
+            updater=self.updater,
+            text=SlowTextStep(),
+            render=self.render,
+            package_step=self.package_step,
+            approvals=self.approvals,
+            clock=lambda: clock["now"],
+        )
+
+        dispatcher.tick(NOW)
+
+        events = store.events(CONTENT_ID)
+        self.assertEqual(
+            [(event.from_state, event.to_state) for event in events],
+            [(None, NEW), (NEW, TEXT_DONE)],
+        )
+        self.assertEqual(events[0].at, NOW)
+        self.assertEqual(events[1].at, NOW + 600)
+        # ``updated_at`` vẫn mang mốc nhịp cũ; chỉ sự kiện đo thời gian thực.
+        self.assertEqual(store.get(CONTENT_ID).updated_at, NOW)
+
     def test_full_flow_requires_both_owner_approvals(self):
         write_package(self.packages)
         self.package_step.package_hash = package.current_hash_of(
@@ -3636,7 +3673,6 @@ class StoreTest(unittest.TestCase):
             [(event.from_state, event.to_state) for event in events],
             [(None, NEW)] + [(old, new) for old, new, _ in chain],
         )
-        self.assertEqual([event.at for event in events], [1.0] + [at for _, _, at in chain])
 
     def test_events_are_scoped_to_their_content(self):
         self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
