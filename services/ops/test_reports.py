@@ -18,6 +18,9 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import dispatcher  # noqa: E402
+from approvals import ApprovalStore  # noqa: E402
+from dispatcher import DispatcherStore  # noqa: E402
 from ops_queue import (  # noqa: E402
     Job,
     OpsQueue,
@@ -36,10 +39,12 @@ from reports import (  # noqa: E402
     ReportStateStore,
     WEEKLY_WINDOW_SECONDS,
     aggregate,
+    build_pipeline_section,
     build_report,
     format_message,
     parse_time_of_day,
     parse_weekday,
+    pipeline_section_from_env,
     read_queue_jobs,
     report_settings_from_env,
 )
@@ -843,6 +848,388 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("không tìm thấy DB hàng đợi", err.getvalue())
         self.assertFalse(pathlib.Path(missing).exists())
+
+
+PIPELINE_RAW_ERROR = (
+    "gọi https://api.example.test/x lỗi tại /srv/ops/secret.db"
+    " token=abcdefghijklmnopqrstuvwxyz0123456789"
+)
+
+
+class PipelinePlatform:
+    """Nền tảng giả: vn-0003 lỗi tạm thời, các nội dung khác đăng thành công."""
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        if payload["content_id"] == "vn-0003":
+            raise TransientError(PIPELINE_RAW_ERROR)
+        return "remote-1"
+
+
+class PipelineReportTest(unittest.TestCase):
+    """Phần đường ống đọc DB thật ở chế độ chỉ đọc và nằm trong tin báo cáo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.dispatcher_db = str(self.root / "ops-dispatcher.db")
+        self.approvals_db = str(self.root / "ops-approvals.db")
+        self.queue_db = str(self.root / "ops.db")
+        self.env = {
+            "DISPATCHER_STATE_DB": self.dispatcher_db,
+            "APPROVAL_STATE_DB": self.approvals_db,
+            "OPS_REPORT_QUEUES": f"telegram={self.queue_db}",
+            "DISPATCHER_MAX_STEP_ATTEMPTS": "5",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+
+    def advance(self, store, content_id):
+        state = dispatcher.NEW
+        for next_state in (
+            dispatcher.TEXT_DONE,
+            dispatcher.SCRIPT_REVIEW,
+            dispatcher.RENDERING,
+            dispatcher.RENDERED,
+            dispatcher.PACKAGED,
+            dispatcher.PACKAGE_REVIEW,
+            dispatcher.QUEUED,
+        ):
+            self.assertTrue(
+                store.update(
+                    content_id,
+                    expected_state=state,
+                    new_state=next_state,
+                    now=NOW - 9000,
+                )
+            )
+            state = next_state
+
+    def build_databases(self):
+        store = DispatcherStore(self.dispatcher_db)
+        try:
+            store.create(content_id="vn-0001", card_number=11, now=NOW - 7200)
+            self.assertTrue(
+                store.update(
+                    "vn-0001",
+                    expected_state=dispatcher.NEW,
+                    now=NOW - 3600,
+                    last_error=PIPELINE_RAW_ERROR,
+                    step_attempts=5,
+                    next_attempt_at=None,
+                )
+            )
+            store.create(content_id="vn-0002", card_number=12, now=NOW - 7200)
+            self.advance(store, "vn-0002")
+            store.create(content_id="vn-0003", card_number=13, now=NOW - 7200)
+            self.assertTrue(
+                store.update(
+                    "vn-0003",
+                    expected_state=dispatcher.NEW,
+                    new_state=dispatcher.TEXT_DONE,
+                    now=NOW - 1800,
+                )
+            )
+            store.create(content_id="vn-0004", card_number=14, now=NOW - 7200)
+            self.assertTrue(
+                store.update(
+                    "vn-0004",
+                    expected_state=dispatcher.NEW,
+                    new_state=dispatcher.REJECTED,
+                    now=NOW - 1800,
+                )
+            )
+        finally:
+            store.close()
+
+        approvals = ApprovalStore(self.approvals_db)
+        try:
+            approvals.create_request(
+                short_id="AbCdEfGh",
+                kind="package",
+                content_id="vn-0001",
+                created_at=NOW - 7200,
+            )
+            approvals.create_request(
+                short_id="IjKlMnOp",
+                kind="script",
+                content_id="vn-0002",
+                created_at=NOW - 1800,
+            )
+            approvals.decide(
+                "IjKlMnOp", "approved", decided_by=123, decided_at=NOW - 900
+            )
+        finally:
+            approvals.close()
+
+        queue = OpsQueue(self.queue_db, max_retries=0)
+        try:
+            queue.approve("vn-0002", "telegram-main", "h2", run_at=NOW - 200)
+            queue.approve("vn-0003", "telegram-main", "h3", run_at=NOW - 100)
+            hashes = {"vn-0002": "h2", "vn-0003": "h3"}
+            queue.publish_due(
+                NOW, PipelinePlatform(), lambda content_id: hashes.get(content_id)
+            )
+        finally:
+            queue.close()
+
+    def fingerprint(self, path):
+        data = pathlib.Path(path).read_bytes()
+        return hashlib.sha256(data).hexdigest(), pathlib.Path(path).stat().st_mtime_ns
+
+    def test_pipeline_section_is_present_and_renders_real_databases(self):
+        self.build_databases()
+
+        section = pipeline_section_from_env(self.env, NOW)
+
+        self.assertIsNotNone(section)
+        self.assertEqual(section["counts"]["new"], 1)
+        self.assertEqual(section["counts"]["text_done"], 1)
+        self.assertEqual(section["counts"]["queued"], 1)
+        self.assertEqual(section["counts"]["rejected"], 1)
+        self.assertEqual(len(section["failing"]), 1)
+        self.assertEqual(section["failing"][0]["content_id"], "vn-0001")
+        self.assertEqual(section["failing"][0]["card_number"], 11)
+        self.assertEqual(len(section["pending_approvals"]), 1)
+        self.assertEqual(section["pending_approvals"][0]["kind"], "package")
+        self.assertEqual(section["failed_jobs"][0]["platform"], "telegram")
+
+        message = format_message(
+            build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
+        )
+
+        self.assertIn("Đường ống nội dung:", message)
+        self.assertIn(
+            "Theo trạng thái: new: 1 · text_done: 1 · queued: 1 · rejected: 1",
+            message,
+        )
+        self.assertNotIn("script_review: 0", message)
+        self.assertIn("Lỗi/dừng:", message)
+        self.assertIn("vn-0001 · thẻ #11 · new · lỗi:", message)
+        self.assertIn("đã dừng sau 5 lần thử", message)
+        self.assertIn("Chờ duyệt:", message)
+        self.assertIn("package · vn-0001 · 2 giờ 0 phút", message)
+        self.assertIn("Lỗi đăng:", message)
+        self.assertIn("telegram · vn-0003 · telegram-main · 1 lần thử", message)
+        for secret in (
+            "https://",
+            "/srv/",
+            "abcdefghijklmnopqrstuvwxyz0123456789",
+            self.dispatcher_db,
+            self.approvals_db,
+            self.queue_db,
+        ):
+            self.assertNotIn(secret, message)
+
+    def test_pipeline_section_is_omitted_when_databases_are_missing(self):
+        missing = self.root / "missing"
+        env = {
+            "DISPATCHER_STATE_DB": str(missing / "dispatcher.db"),
+            "APPROVAL_STATE_DB": str(missing / "approvals.db"),
+            "OPS_REPORT_QUEUES": f"telegram={missing / 'ops.db'}",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            section = pipeline_section_from_env(env, NOW)
+
+        self.assertIsNone(section)
+        self.assertEqual(len(logs.records), 1)
+        for path in env.values():
+            self.assertNotIn(path, str(logs.output))
+        report = build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
+        self.assertNotIn("pipeline", report)
+        self.assertNotIn("Đường ống nội dung:", format_message(report))
+        self.assertFalse(missing.exists())
+
+    def test_pipeline_section_is_omitted_when_paths_are_not_configured(self):
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            section = pipeline_section_from_env(
+                {"OPS_REPORT_QUEUES": "telegram=:memory:"}, NOW
+            )
+
+        self.assertIsNone(section)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("chưa cấu hình DB", logs.output[0])
+
+    def test_unreadable_database_omits_the_section_without_a_path_in_the_log(self):
+        broken = self.root / "broken.db"
+        broken.write_bytes(b"not a sqlite database")
+        env = dict(self.env, DISPATCHER_STATE_DB=str(broken))
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            section = pipeline_section_from_env(env, NOW)
+
+        self.assertIsNone(section)
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn(str(broken), str(logs.output))
+
+    def test_pipeline_section_can_be_disabled(self):
+        self.build_databases()
+
+        self.assertIsNone(
+            pipeline_section_from_env(
+                dict(self.env, REPORT_PIPELINE_ENABLED="0"), NOW
+            )
+        )
+
+    def test_databases_are_unchanged_after_building_the_report(self):
+        self.build_databases()
+        paths = (self.dispatcher_db, self.approvals_db, self.queue_db)
+        before = {path: self.fingerprint(path) for path in paths}
+
+        section = pipeline_section_from_env(self.env, NOW)
+        format_message(build_report(ReportKind.WEEKLY, {}, NOW, pipeline=section))
+
+        self.assertEqual({path: self.fingerprint(path) for path in paths}, before)
+
+    def test_cli_preview_includes_the_pipeline_section(self):
+        self.build_databases()
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("Đường ống nội dung:", out.getvalue())
+        self.assertIn("vn-0001 · thẻ #11", out.getvalue())
+
+    def test_long_lists_are_capped_per_section(self):
+        status = {
+            "version": 1,
+            "dispatcher": {
+                "present": True,
+                "counts": {"new": 8, "text_done": 1},
+                "jobs": [
+                    {
+                        "content_id": f"c{index:02d}",
+                        "card_number": index,
+                        "state": "new",
+                        "step_attempts": 1,
+                        "stopped": False,
+                        "last_error": "lỗi " + "x" * 900,
+                    }
+                    for index in range(1, 9)
+                ],
+            },
+            "approvals": {
+                "present": True,
+                "pending": [
+                    {
+                        "kind": "package",
+                        "content_id": f"c{index:02d}",
+                        "age_seconds": index * 60,
+                    }
+                    for index in range(1, 9)
+                ],
+            },
+            "queues": {
+                "telegram": {
+                    "present": True,
+                    "failed": [
+                        {
+                            "content_id": f"c{index:02d}",
+                            "account": "telegram-main",
+                            "attempts": 1,
+                            "next_attempt_at": None,
+                            "last_error": "lỗi tạm thời",
+                        }
+                        for index in range(1, 13)
+                    ],
+                }
+            },
+        }
+
+        section = build_pipeline_section(status)
+        message = format_message(
+            build_report(ReportKind.WEEKLY, {}, NOW, pipeline=section)
+        )
+
+        self.assertEqual(message.count("thẻ #"), 5)
+        self.assertEqual(message.count("package · c"), 5)
+        self.assertEqual(message.count("telegram · c"), 5)
+        self.assertEqual(message.count("và 3 mục khác"), 2)
+        self.assertEqual(message.count("và 7 mục khác"), 1)
+        self.assertNotIn("x" * 900, message)
+        self.assertLessEqual(
+            len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH
+        )
+
+
+class RunnerPipelineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(pathlib.Path(self.tmp.name) / "reports.db")
+        self.messages = []
+
+    def settings(self, **schedule):
+        return ReportSettings(
+            schedule=ReportSchedule(**schedule),
+            chat_id="-100123",
+            message_thread_id=7,
+            state_db=self.path,
+            queues={"telegram": ":memory:"},
+        )
+
+    def test_pipeline_source_is_used_for_morning_and_weekly_reports(self):
+        calls = []
+        section = {"counts": {"new": 1}}
+
+        def source(now):
+            calls.append(now)
+            return section
+
+        runner = ReportRunner(
+            self.settings(
+                morning_time=dt.time(7, 30), weekly_day=2, weekly_time=dt.time(7, 30)
+            ),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            pipeline_source=source,
+        )
+        self.addCleanup(runner.close)
+
+        self.assertEqual(
+            runner.tick(NOW), [ReportKind.MORNING, ReportKind.WEEKLY]
+        )
+        self.assertEqual(calls, [NOW])
+        self.assertEqual(len(self.messages), 2)
+        for message in self.messages:
+            self.assertIn("Đường ống nội dung:", message)
+            self.assertIn("Theo trạng thái: new: 1", message)
+
+    def test_pipeline_source_failure_does_not_block_the_report(self):
+        def broken(_now):
+            raise RuntimeError("secret-value-123 in /tmp/private.db")
+
+        runner = ReportRunner(
+            self.settings(morning_time=dt.time(7, 30)),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            pipeline_source=broken,
+        )
+        self.addCleanup(runner.close)
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            sent = runner.tick(NOW)
+
+        self.assertEqual(sent, [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("Báo cáo sáng Ops", self.messages[0])
+        self.assertNotIn("Đường ống nội dung:", self.messages[0])
+        self.assertNotIn("secret-value-123", str(logs.output))
+        self.assertNotIn("/tmp/private.db", str(logs.output))
 
 
 if __name__ == "__main__":

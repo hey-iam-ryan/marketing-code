@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from dispatcher import InlineExecutor
+from dispatcher import DispatcherStore, InlineExecutor
 from ops_queue import OpsQueue, State
 from reports import ReportKind
 import runner as runner_module
@@ -299,6 +299,41 @@ class BuildReportsTest(unittest.TestCase):
         self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)
+
+    def test_report_includes_pipeline_section_from_env_databases(self):
+        dispatcher_db = str(self.root / 'dispatcher.db')
+        store = DispatcherStore(dispatcher_db)
+        try:
+            store.create(content_id='vn-0001', card_number=1, now=NOW - 100)
+            self.assertTrue(
+                store.update(
+                    'vn-0001',
+                    expected_state='new',
+                    now=NOW - 50,
+                    last_error='lỗi tạm thời',
+                )
+            )
+        finally:
+            store.close()
+        transport = FakeTransport()
+        reports = build_reports(
+            self.env(
+                DISPATCHER_STATE_DB=dispatcher_db,
+                APPROVAL_STATE_DB=str(self.root / 'missing-approvals.db'),
+            ),
+            transport=transport,
+        )
+        self.assertIsNotNone(reports)
+        self.addCleanup(reports.close)
+
+        reports.tick(at(2026, 11, 11, 7, 30))
+
+        text = transport.calls[0]['body']['text']
+        self.assertIn('Đường ống nội dung:', text)
+        self.assertIn('vn-0001 · thẻ #1', text)
+        self.assertIn('lỗi tạm thời', text)
+        self.assertNotIn(dispatcher_db, text)
+        self.assertNotIn('missing-approvals.db', text)
 
 
 class BuildApprovalsTest(unittest.TestCase):

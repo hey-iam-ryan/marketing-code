@@ -92,6 +92,8 @@ services:
       REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
       REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
       OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
+      # Phần đường ống trong báo cáo; mặc định bật, đặt 0/false/no/off để tắt.
+      REPORT_PIPELINE_ENABLED: ${REPORT_PIPELINE_ENABLED:-1}
       # Nút duyệt trên Telegram (T021); mặc định tắt. TELEGRAM_OWNER_ID nằm trong ops.env.
       APPROVAL_ENABLED: ${APPROVAL_ENABLED:-}
       APPROVAL_TELEGRAM_CHAT_ID: ${APPROVAL_TELEGRAM_CHAT_ID:-}
