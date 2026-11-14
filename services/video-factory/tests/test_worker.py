@@ -655,6 +655,21 @@ class _FailsAfterFirstTTS(support.RecordingTTS):
         return super().tts(text, voice)
 
 
+class _BadWavTTS:
+    name = "bad-wav"
+
+    def __init__(self, directory):
+        self.directory = pathlib.Path(directory)
+
+    def tts(self, text, voice):
+        from tts import TTSResult
+
+        path = self.directory / "bad.wav"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not a wav")
+        return TTSResult(path=path, duration=0.0)
+
+
 class TtsFailureTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -679,6 +694,21 @@ class TtsFailureTest(unittest.TestCase):
         self.assertEqual(outcome.reason, "tts_unavailable")
         self.assertEqual(list((directory / "tts").glob("*.wav")), [])
         self.assertFalse((directory / protocol.VIDEO_NAME).exists())
+
+    def test_invalid_wav_is_removed_before_the_worker_fails(self):
+        directory = support.make_package(self.root)
+        tts_dir = directory / "tts-bad"
+        instance = worker_module.RenderWorker(
+            self.root,
+            tts=_BadWavTTS(tts_dir),
+            renderer=support.FakeRenderer(),
+            scene_script=load_scene_script(),
+        )
+        outcome = instance.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "tts_error")
+        self.assertEqual(list(tts_dir.glob("*.wav")), [])
 
     def test_vieneu_missing_model_records_tts_unavailable_without_paths(self):
         directory = support.make_package(self.root)

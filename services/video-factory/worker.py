@@ -313,10 +313,11 @@ class RenderWorker:
                         path = Path(result.path)
                         if not path.is_file():
                             raise TTSError(f"TTS không tạo file WAV cho cảnh '{scene_id}'")
+                        # Đưa vào danh sách xóa trước khi đo để file hỏng cũng được dọn.
+                        wavs.append(path)
                         # Đo độ dài thật của WAV; không tin duration do engine tự báo.
                         length = wav_duration(path)
                         scene_durations.append(length)
-                        wavs.append(path)
                     durations[scene_id] = scene_durations
                 timeline = timing.build_timeline(scenes, durations)
                 protocol.atomic_write_json(directory / protocol.TIMING_NAME, timing.timeline_report(timeline))
