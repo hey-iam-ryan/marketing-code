@@ -2,7 +2,7 @@
 id: T048
 title: "Nâng trần token mặc định khi chấm chuyện lên 16000"
 stream: S2
-issue:
+issue: 219
 status: xong
 wait: [T030]
 ---
