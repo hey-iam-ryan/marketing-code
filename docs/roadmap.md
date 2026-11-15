@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 27/48 task xong.
+Tiến độ chung: 27/49 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -65,7 +65,7 @@ Tiến độ: 6/10
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 3/9
+Tiến độ: 3/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -78,3 +78,4 @@ Tiến độ: 3/9
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
 | T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | #172 |
+| T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | cho-duyet | T030, T033 | — |
