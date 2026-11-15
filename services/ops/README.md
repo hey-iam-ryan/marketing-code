@@ -1855,8 +1855,9 @@ từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `Perm
 - **Chỉ chữ**: chưa gửi media/album, chưa hỗ trợ topic; caption dài quá 4096 đơn vị
   UTF-16 bị `TelegramChannel` chặn (job `failed`), không tự cắt.
 - **Một hàng đợi một nền tảng**: `publish_due` không lọc theo tài khoản, nên DB gắn
-  Telegram chỉ được chứa tài khoản Telegram. YouTube (T014), X Web Intent (T016) và
-  Facebook Page (T015) **chưa** gắn vào vòng lặp; tiếp tục chạy tay theo mục của chúng.
+  Telegram chỉ được chứa tài khoản Telegram. YouTube đã gắn vào vòng lặp ở T053 (binding
+  thứ hai, DB riêng); X Web Intent (T016) và Facebook Page (T015) **chưa** gắn, tiếp tục
+  chạy tay theo mục của chúng.
 - **Không tra cứu được, nên fail closed**: Telegram Bot API không có khóa tra cứu. Job
   còn `sending` sau khi tiến trình chết giữa lúc gửi bị đánh `failed` (không tự đăng lại);
   người vận hành kiểm tra kênh và đăng tay nếu cần. Vì cùng lý do, một job đã lỗi tạm
@@ -1865,6 +1866,95 @@ từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `Perm
 - **Chưa đăng thử lên kênh thật trong repo này**; cần kênh thử + bot token + một lượt
   duyệt của Giám đốc. Gói không có `captions/telegram.txt` (ví dụ gói chỉ có text và
   chưa chạy `content.run_package`) sẽ `failed` thay vì đăng nội dung khác.
+
+## Đăng gói đã duyệt lên YouTube (`runner.py`, T053)
+
+Nền tảng thứ hai nối vào vòng lặp Ops (sau Telegram Channel ở T038): một gói đã duyệt có
+đích `youtube-*` đi trọn tới `sent`, không có đường nào khác gọi publisher.
+`build_youtube_channel()` dựng thêm **một** binding `(OpsQueue, _RefreshingYoutube,
+current_hash_of)` và `main()` truyền cả hai binding vào `run_loop`; thiếu cấu hình thì
+không có binding YouTube và Ops vẫn chạy heartbeat, báo cáo, duyệt, Dispatcher và Telegram.
+
+- **Dùng chung hàng đợi với phần duyệt**: binding lấy đúng đối tượng `OpsQueue` mà
+  `build_approvals()` mở cho tài khoản đích, không mở kết nối thứ hai trên cùng DB.
+- **Một DB một nền tảng**: `publish_due` không lọc job theo tài khoản, nên binding
+  **từ chối** khi `YOUTUBE_TARGET` và `TELEGRAM_CHANNEL_TARGET` trỏ vào cùng một DB
+  (so đường dẫn thật) — nếu không, job Telegram sẽ bị đẩy qua client YouTube và ngược
+  lại. Đây là lý do phải khai `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db,youtube-main=/data/youtube.db`
+  với hai DB khác nhau.
+- **`load_video`**: đọc `<PACKAGES_ROOT>/<content_id>/video.mp4` (phải có trong
+  `manifest.files`) và `captions/youtube.txt` do `content.run_package` ghi; **dòng đầu**
+  của caption là tiêu đề, phần còn lại (đã cắt khoảng trắng) là mô tả, hashtag nằm trong
+  mô tả. Nhãn AI lấy từ `manifest.ai_disclosure`: `synthetic_voice` **hoặc**
+  `synthetic_images` bật `containsSyntheticMedia` cho **video đó**. Sai `content_id`,
+  manifest thiếu/sai, `video.mp4` không được khai, caption/video thiếu, symlink, thoát
+  kho gói, hỏng UTF-8, rỗng hoặc thiếu tiêu đề đều ném `PermanentError`: job `failed`,
+  không gọi mạng, không bao giờ tải một video rỗng.
+- **Access token tự làm mới**: `YoutubeChannel` nhận token tĩnh, nên binding bọc trong
+  `_RefreshingYoutube`: mỗi lượt `find_by_key`/`publish` lấy access token từ
+  `_YoutubeTokens`, cache tới `expires_in - 300` giây rồi làm mới bằng refresh token qua
+  helper dùng chung `oauth_refresh.refresh_access_token()` (Analyst dùng đúng helper này).
+  Lỗi mạng, 408/429/5xx là `TransientError` (job thử lại theo backoff); 400/401
+  `invalid_grant` và phản hồi sai là `PermanentError` (job dừng, cần cấp lại quyền).
+  Token, client secret và refresh token không vào `repr`/`str`/log/`last_error`.
+- **`current_hash_of`**: `package.current_hash_of(content_id, PACKAGES_ROOT)`, tức
+  `package_hash` tính lại từ file thật (kể cả `video.mp4`); gói đổi sau khi duyệt thì job
+  `failed` và không gọi mạng.
+- **`find_by_key` thật**: dùng `YoutubeChannel.find_by_key` (`search.list` +
+  `videos.list`, dấu `[ops-key: …]`) nên job còn `sending` sau khi tiến trình chết được
+  `recover_inflight` đối chiếu và **không** tải lên lần hai khi video đã có.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `YOUTUBE_CLIENT_ID` | — | OAuth client của Google Cloud (bí mật, `secrets/ops.env`); bắt buộc để đăng |
+| `YOUTUBE_CLIENT_SECRET` | — | Client secret (bí mật, `secrets/ops.env`); bắt buộc để đăng |
+| `YOUTUBE_REFRESH_TOKEN` | — | Refresh token đã cấp quyền **`youtube.upload`** (bí mật); bắt buộc để đăng |
+| `YOUTUBE_TARGET` | `youtube-main` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng video |
+| `YOUTUBE_PRIVACY_STATUS` | `private` | `private`/`unlisted`/`public`; giá trị khác thì tắt binding |
+| `YOUTUBE_ALLOW_PUBLIC` | trống = không | `1`/`true`/`yes`/`on` mới cho phép `public` (POC T004 chưa có kết luận) |
+| `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
+| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi YouTube; DB của nó phải **khác** DB của Telegram |
+| `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/video.mp4` và `captions/youtube.txt` |
+
+Thiếu bất kỳ bí mật nào, thiếu phần duyệt, `YOUTUBE_TARGET` không có trong
+`APPROVAL_TARGET_QUEUES`, DB trùng DB Telegram, `YOUTUBE_PRIVACY_STATUS` sai hoặc
+`public` khi chưa bật `YOUTUBE_ALLOW_PUBLIC`: Ops ghi **một dòng log** chỉ nêu **tên
+biến** (không có token/giá trị) và chạy tiếp. Dòng log khởi động liệt kê các nền tảng đã
+gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-main và YouTube
+qua tài khoản youtube-main".
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+`test_runner_youtube.py` (37 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
+hình → binding YouTube dùng lại `OpsQueue` của phần duyệt và `main` gắn **hai** binding;
+thiếu từng bí mật/thiếu hàng đợi/trùng DB Telegram/public khi chưa cho phép/privacy sai →
+không binding + đúng một dòng log; token cache tới `expires_in - 300`, thiếu `expires_in`
+thì làm mới mỗi lần, 429/5xx/mạng → `TransientError`, 400/401 → `PermanentError`, token
+không lộ trong `str`/`repr`/log/`last_error`; đọc `video.mp4` + caption thật (tiêu đề/mô
+tả/nhãn AI, thiếu file, không khai trong manifest, symlink file **và** thư mục, rỗng, hỏng
+UTF-8, sai `content_id`); đăng qua wrapper gửi đúng `privacyStatus`, `containsSyntheticMedia`,
+`Authorization: Bearer` và byte video; lỗi làm mới token giữ job `queued` để thử lại.
+
+### Giới hạn còn lại
+
+- **Chưa đăng thật lên YouTube trong repo này**: cần refresh token có scope
+  `youtube.upload`, project Google Cloud bật YouTube Data API v3 và một gói thật; đây là
+  việc kiểm trên server, không phải test cục bộ.
+- **Chưa có nhãn AI mức kênh**: `containsSyntheticMedia` chỉ đi theo từng video từ
+  manifest; kênh không có cờ mặc định (giữ tương thích `YoutubeChannel`).
+- **Mặc định không công khai**: `public` chỉ khi `YOUTUBE_ALLOW_PUBLIC=1`; POC T004 (Q5)
+  vẫn chưa có kết luận về video từ project chưa audit.
+- **`find_by_key` phụ thuộc chỉ mục tìm kiếm của YouTube** (độ trễ vài phút), nên một
+  video vừa tải lên có thể chưa được thấy ngay; khi đó lần thử lại có thể tải lên lần hai
+  nếu job đã lỗi tạm thời — cùng giới hạn đã ghi ở mục YouTube phía trên.
+- **Caption YouTube lấy nguyên dòng đầu làm tiêu đề**: caption do `content.run_package`
+  ghi luôn đúng dạng; caption viết tay sai dạng sẽ `failed` thay vì đoán.
 
 ## Facebook Page (`facebook_page.py`)
 
@@ -2346,13 +2436,16 @@ không ghi được bởi user Ops, service ghi một dòng cảnh báo.
 Thiếu `ops.env` không cản khởi động; nếu có file, deploy đặt quyền 600 và không yêu
 cầu key YouTube/Meta. Khi đủ cấu hình T038 (`TELEGRAM_CHANNEL_BOT_TOKEN`,
 `TELEGRAM_CHANNEL_CHAT_ID` và `APPROVAL_TARGET_QUEUES`), vòng lặp đăng các job đã duyệt
-lên Telegram Channel; thiếu cấu hình thì chỉ ghi heartbeat và không đăng. Chưa có nguồn
-hạn token phù hợp nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần đã nối vào
-vòng lặp nhưng chỉ gửi khi `settings.env` đặt giờ, chat id và thread id, và `ops.env` có
-bot token; chưa xác minh với topic thật vì T019 (dry-run) chưa chạy. Trạng thái healthy
-chỉ chứng minh tiến trình đang chạy, không chứng minh khả năng đăng, cảnh báo token hoặc
-gửi báo cáo. Quy trình kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng chứng để tick
-T022): xem mục "Chạy thật trên server" ở phần Báo cáo phía trên.
+lên Telegram Channel; khi đủ thêm cấu hình T053 (`YOUTUBE_CLIENT_ID`,
+`YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_TARGET` có hàng đợi riêng
+trong `APPROVAL_TARGET_QUEUES`), vòng lặp cũng đăng video lên YouTube. Thiếu cấu hình của
+nền tảng nào thì nền tảng đó không có binding, Ops vẫn ghi heartbeat và không đăng.
+Chưa có nguồn hạn token phù hợp nên chưa lên lịch cảnh báo hạn token. Báo cáo sáng/tuần
+đã nối vào vòng lặp nhưng chỉ gửi khi `settings.env` đặt giờ, chat id và thread id, và
+`ops.env` có bot token; chưa xác minh với topic thật vì T019 (dry-run) chưa chạy. Trạng
+thái healthy chỉ chứng minh tiến trình đang chạy, không chứng minh khả năng đăng, cảnh báo
+token hoặc gửi báo cáo. Quy trình kiểm tra thật (biến, topic `#báo-cáo`, dry-run, bằng
+chứng để tick T022): xem mục "Chạy thật trên server" ở phần Báo cáo phía trên.
 
 ### Chạy thử và xác minh sau deploy
 
