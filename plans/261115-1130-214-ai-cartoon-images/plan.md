@@ -36,8 +36,8 @@ created: 2026-11-15
 
 | Model | Giấy phép | Thương mại | Truy cập | Ghi chú | Quyết định |
 |---|---|---|---|---|---|
-| FLUX.1 [schnell] (`black-forest-labs/FLUX.1-schnell`) | Apache-2.0 | Có ("personal, scientific, and commercial purposes") | **Gated**: tài khoản HF phải chấp nhận điều kiện trước khi tải | 12B, BF16, 1–4 bước; model card gợi ý `enable_model_cpu_offload()` để giảm VRAM | **Chính** |
-| SDXL base 1.0 (`stabilityai/stable-diffusion-xl-base-1.0`) | CreativeML Open RAIL++-M | Có (giấy phép cấp quyền royalty-free; phải chuyển tiếp hạn chế Attachment A) | Không gated | ~3B, nhẹ hơn; model card ghi hạn chế về mặt người và chữ | **Dự phòng** nếu VRAM không đủ cho FLUX |
+| FLUX.1 [schnell] (`black-forest-labs/FLUX.1-schnell`, rev `741f7c3`) | Apache-2.0 | Có ("personal, scientific, and commercial purposes") | **Gated** (`auto`): tài khoản HF chấp nhận điều kiện là tải được | 12B, BF16, 1–4 bước. Tải bản diffusers **33,7 GB** (bỏ 2 file đơn ở gốc; cả repo 57,8 GB). Riêng transformer 23,8 GB: **không vừa 12 GB kể cả CPU offload theo thành phần**, phải nén (NF4/fp8) hoặc offload tuần tự (chậm) | **Chính nếu benchmark đạt** |
+| SDXL base 1.0 (`stabilityai/stable-diffusion-xl-base-1.0`, rev `4621659`) | CreativeML Open RAIL++-M | Có (giấy phép cấp quyền royalty-free; phải chuyển tiếp hạn chế Attachment A) | Không gated | ~3B; bản fp16 **7,1 GB**, vừa 12 GB; model card ghi hạn chế về mặt người và chữ | **Dự phòng**, khả năng cao được dùng |
 | SD 3.5 Large Turbo | Stability Community License | Miễn phí khi doanh thu < 1M USD/năm, trên mức đó cần Enterprise | Gated | 8B, 4 bước | Loại: điều kiện doanh thu gắn với kinh doanh sau này |
 | FLUX.1 [dev] | Giấy phép phi thương mại | Không | — | — | Loại |
 
@@ -63,7 +63,7 @@ Không có cảnh `ai_image` thì không có `image.request`, luồng giữ nguy
 |---|---|---|---|
 | [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trong 12 GB VRAM | Vuong + Hậu | pending |
 | [02](phase-02-image-factory-container.md) | Container `image-factory`: giao thức file, kiểu hoạt hình, chặn hình người thật | Vuong | worker + giao thức + test xong; Dockerfile/compose/model thật làm cùng phase 01 |
-| [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | pending |
+| [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | code + test xong, sau công tắc `IMAGE_FACTORY_ENABLED` (tắt) |
 | [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending |
 
 Thứ tự: 01 quyết định đi tiếp hay dừng (giới hạn 15 phút/video). 02 và 03 test được bằng model giả, không cần GPU.

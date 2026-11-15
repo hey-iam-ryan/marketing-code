@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import struct
 import sys
@@ -269,6 +270,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="xử lý tối đa một yêu cầu rồi thoát")
     args = parser.parse_args(argv)
 
+    # Kho gói dùng chung với Ops: file/thư mục mới phải ghi được cho nhóm (Ops dọn hình cũ).
+    os.umask(0o002)
     worker = ImageWorker(args.packages, generator=build_generator(args.generator))
     while True:
         outcome = worker.run_once()
