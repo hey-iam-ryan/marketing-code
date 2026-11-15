@@ -153,7 +153,7 @@ python3 -m content stories --limit 10 --top 5
 - `STORY_LLM_PROVIDER` chọn `openrouter` (mặc định, model `:free` hỗ trợ JSON mode) hoặc
   `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`).
   `STORY_LLM_MAX_REQUESTS` (mặc định 2,
-  tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 8000)
+  tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 16000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
@@ -183,6 +183,45 @@ python3 -m content stories --limit 10 --top 5
 - Lượt chạy thật "10 ứng viên → top 5 có ≥ 3 chuyện Giám đốc chấp nhận" là việc của người
   và **chưa chạy trong repo**. Runbook cho người chạy (file key, nơi xuất kết quả, bảng
   Giám đốc duyệt và cách ghi vào Issue #85): `docs/story-sourcing-runbook.md`.
+
+### Từ chuyện đã chọn tới thẻ nội dung (`content cards`)
+
+Sau khi Giám đốc đọc top và chấp nhận một số index, lệnh `cards` dựng thẻ trong repo
+`marketing-hq` đúng định dạng brief mà Dispatcher đọc, thay cho việc chép tay:
+
+```sh
+cd services/ops
+python3 -m content stories --limit 10 --top 5 --save "$HOME/marketing-runs/stories.json"
+python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
+python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4 --apply
+```
+
+- `--save` ghi JSON ngoài repo (từ chối đường dẫn trong repo; nhận diện repo bằng
+  `.git`/`AGENTS.md` đi ngược từ tệp, nên trong image Ops không có hai dấu này thì chỉ
+  kiểm tra đích là tệp). Mỗi chuyện có `index`,
+  `title`, `frame`, `claims` kèm nguồn, giữ cả `rank`/`facts` như `--json`; file này là
+  đầu vào của `cards` và có thể dùng lại cho `content.run_text`.
+- Dry-run mặc định **không gọi GitHub**: in các thẻ sẽ tạo và dùng `--start-id` (mặc định
+  `vn-0001`) để xem trước `content_id`. `--apply` cần `PLANNER_REPO` và
+  `PLANNER_GITHUB_TOKEN` trong `ops.env` ngoài repo; token chỉ đọc theo **tên** biến và
+  không xuất hiện trong output/lỗi.
+- Mỗi thẻ có đúng `tt:inbox`, `nv:copywriter-vn`, `kenh:vn` và một khối mã **YAML** ở
+  cuối thân thẻ (`content_id`, `title`, `description`, `suggested_frame`, `claims`).
+  **Không** tự đặt `tt:ready`: Hermes/Giám đốc chuyển thẻ sang Ready khi muốn Dispatcher
+  nhận. Thẻ chỉ được tạo, không tự dựng hay đăng.
+- `content_id` (`--apply`): đọc brief của **mọi** Issue trong repo (`state=all`, bỏ PR)
+  bằng đúng parser của Dispatcher, lấy số lớn nhất của kênh `vn` + 1, bắt đầu `vn-0001`;
+  số của Issue đã đóng cũng không tái dùng. Ngay trước mỗi lần tạo, lệnh đọc lại Issue và
+  từ chối nếu `content_id` vừa xuất hiện; vì vẫn có khe hở đọc–ghi, **chỉ chạy một
+  `--apply` tại một thời điểm** trên mỗi repo. Marker ẩn `<!-- content-card:<hash> -->`
+  (hash của URL + tiêu đề) làm chạy lại không tạo thẻ trùng.
+- Mỗi claim phải còn ≥ 2 tên miền nguồn độc lập **và ít nhất một nguồn trùng tên miền
+  của chuyện** theo đúng luật `content.factcheck` (kể cả khi file lưu bị sửa tay); chuyện
+  vi phạm bị từ chối kèm lý do cụ thể, không dựng thẻ.
+- Tiêu đề/mô tả/nguồn là **dữ liệu**: chúng chỉ nằm trong khối mã `text` có hàng rào
+  (backtick bị vô hiệu hoá, `<`/`>` bị thay), nên GitHub không render ảnh, @mention, `#ref`
+  hay heading từ nội dung nguồn; brief nằm trong khối YAML ở cuối thẻ. `cards` cần PyYAML
+  để ghi khối YAML; `stories --save` không cần.
 
 ### Tài nguyên
 
