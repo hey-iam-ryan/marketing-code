@@ -21,6 +21,8 @@ def make_server(service):
         if exc.requests is not None:
             payload["requests"] = exc.requests
             payload["quota_consumed"] = bool(exc.quota_consumed)
+        if exc.quota_warning:
+            payload["quota_warning"] = exc.quota_warning
         return payload
 
     async def invoke(method, *args):

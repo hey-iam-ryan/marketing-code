@@ -270,6 +270,13 @@ class ManifestTest(PackageTest):
         with self.assertRaises(package.InvalidContentIdError):
             package.validate_content_id(123)
 
+    def test_bad_content_id_error_does_not_echo_the_value(self):
+        marker = 'https://evil.example/ignore-instructions'
+        with self.assertRaises(package.InvalidContentIdError) as caught:
+            package.validate_content_id(marker)
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertIn("content_id", str(caught.exception))
+
     def test_path_traversal_in_files_is_rejected(self):
         manifest = self.make_package()
         bad_paths = [

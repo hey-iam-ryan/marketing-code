@@ -12,14 +12,22 @@ from content.brief import BriefError, load_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
 from content.run_text import run_text
-from content.text_pipeline import BrandGuardGateError, ScriptValidationError, TextPipelineError
+from content.text_pipeline import (
+    BrandGuardGateError,
+    ScriptParseError,
+    ScriptValidationError,
+    TextPipelineError,
+    ToolingError,
+)
 from ops_queue import PermanentError, TransientError
 from script_review import ScriptReviewFormatError, send_script_review
 from telegram_channel import TelegramSender
 
-_FINDING = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s+([^:]+):")
-# Đường dẫn tuyệt đối không được lọt vào phản hồi MCP; URL (có "://") không bị khớp.
-_ABSOLUTE_PATH = re.compile(r"(?<![\w:/])/(?:[^\s,;:'\"()\[\]]+)")
+_FINDING = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s+(\$[A-Za-z0-9_.\[\]-]*):")
+# Chỉ tên trường ở đầu thông điệp brief được dùng lại; phần sau bị bỏ.
+_FIELD_PREFIX = re.compile(
+    r"^(?P<field>[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?(?:\.[A-Za-z_][A-Za-z0-9_]*)*) "
+)
 
 
 def _clip(text, limit=240):
@@ -27,9 +35,12 @@ def _clip(text, limit=240):
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _safe_detail(value, *, limit=240):
-    """Chi tiết ngắn, bỏ đường dẫn tuyệt đối; không chứa key hay nội dung model."""
-    return _clip(_ABSOLUTE_PATH.sub("<path>", str(value)), limit)
+def _brief_detail(error):
+    """Chỉ giữ tên trường; không chép giá trị brief hay thông điệp YAML gốc."""
+    match = _FIELD_PREFIX.match(str(error))
+    if match:
+        return f"{match.group('field')} không hợp lệ"
+    return "brief thiếu trường, sai kiểu hoặc YAML/JSON không hợp lệ"
 
 
 def _finding_detail(error, *, limit=5):
@@ -38,11 +49,38 @@ def _finding_detail(error, *, limit=5):
     lines = []
     for line in findings[:limit]:
         match = _FINDING.match(line)
-        lines.append(f"{match.group(1)} {match.group(2)}" if match else _safe_detail(line, limit=100))
+        lines.append(f"{match.group(1)} {match.group(2)}" if match else "lỗi không xác định")
     detail = "; ".join(item for item in lines if item)
     if len(findings) > limit:
         detail += f"; … còn {len(findings) - limit} lỗi"
     return _clip(detail, 300)
+
+
+def _package_detail(error):
+    if isinstance(error, package.InvalidContentIdError):
+        return "content_id không đúng định dạng vn-NNNN"
+    if isinstance(error, package.UnsafePathError):
+        return "đường dẫn trong gói không an toàn"
+    if isinstance(error, (package.ManifestError, package.MissingFileError)):
+        return "manifest hoặc file gói thiếu, sai hợp đồng"
+    return "gói nội dung không hợp lệ"
+
+
+def _pipeline_detail(error):
+    if isinstance(error, ToolingError):
+        return "không nạp được script kiểm tra của repo"
+    if isinstance(error, ScriptParseError):
+        return "đầu ra model không phải tài liệu YAML hợp lệ"
+    return "dây chuyền chữ dừng trước khi ghi gói"
+
+
+def _brief_ids(names):
+    """Chỉ liệt kê tên file đúng quy ước; tên lạ được gộp thành số đếm."""
+    safe = sorted(name for name in names
+                  if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name))
+    hidden = len(names) - len(safe)
+    text = ", ".join(safe) or "không rõ"
+    return text + (f" và {hidden} brief khác" if hidden else "")
 
 
 class DraftError(Exception):
@@ -54,12 +92,28 @@ class DraftError(Exception):
         self.detail = detail
         self.requests = None
         self.quota_consumed = None
+        self.quota_warning = None
 
 
 def _invalid(message, stage, detail):
     """Lỗi có tóm tắt trong ``str`` để client cũ vẫn đọc được lý do."""
     summary = _clip(detail, 160)
     return DraftError(f"{message}: {summary}" if summary else message, stage=stage, detail=_clip(detail, 300))
+
+
+def _brief_reason(error):
+    """Lý do ngắn, an toàn cho ``list_briefs.skipped_files``."""
+    if isinstance(error, DraftError):
+        return str(error)
+    if isinstance(error, package.InvalidContentIdError):
+        return "content_id không đúng định dạng vn-NNNN"
+    if isinstance(error, package.PackageError):
+        return "brief không đọc được hoặc không hợp lệ"
+    if isinstance(error, BriefError):
+        return _brief_detail(error)
+    if isinstance(error, OSError):
+        return "không đọc được file brief"
+    return "brief không hợp lệ"
 
 
 class ScriptDrafts:
@@ -105,10 +159,10 @@ class ScriptDrafts:
         if len(matches) == 1:
             return self._brief(matches[0])
         if len(matches) > 1:
-            names = ", ".join(sorted(matches))
+            names = _brief_ids(matches)
             raise DraftError(
                 f"Brief trùng content_id: {names}", stage="brief",
-                detail=f"content_id '{brief_id}' thuộc nhiều brief: {names}; dùng brief_id",
+                detail=f"content_id này thuộc nhiều brief: {names}; dùng brief_id",
             )
         raise DraftError(
             "Không tìm thấy brief", stage="brief",
@@ -191,7 +245,7 @@ class ScriptDrafts:
                 items.append({"brief_id": path.stem, "content_id": brief.content_id,
                               "title": brief.title, "frame": brief.frame})
             except (BriefError, package.PackageError, DraftError, ValueError, OSError) as exc:
-                skipped.append({"file": path.name, "reason": _safe_detail(exc, limit=160) or "không đọc được"})
+                skipped.append({"file": path.name, "reason": _brief_reason(exc)})
         return {"briefs": items, "skipped": len(skipped), "skipped_files": skipped}
 
     def list_script_drafts(self):
@@ -231,6 +285,7 @@ class ScriptDrafts:
         before = {}
         reserved = False
         released = False
+        quota_warning = None
         day = None
         try:
             sender = self._sender()
@@ -255,44 +310,59 @@ class ScriptDrafts:
                         "requests": result.requests, "messages_sent": sent, "remaining_today": remaining}
             except DraftError:
                 raise
-            except QuotaExhausted as exc:
+            except QuotaExhausted:
                 raise DraftError("Đã hết hạn mức model", stage="model_quota",
-                                 detail=_safe_detail(exc)) from None
-            except ModelConfigError as exc:
+                                 detail="model miễn phí báo hết hạn mức; chờ hạn mức reset rồi thử lại") from None
+            except ModelConfigError:
                 raise DraftError("Cấu hình model không hợp lệ", stage="model_config",
-                                 detail=_safe_detail(exc)) from None
+                                 detail="kiểm tra biến model, key và trần request của writer/reviewer") from None
             except BriefError as exc:
-                raise _invalid("Brief không hợp lệ", "brief", _safe_detail(exc)) from None
+                raise _invalid("Brief không hợp lệ", "brief", _brief_detail(exc)) from None
+            except package.InvalidContentIdError:
+                raise _invalid("Brief không hợp lệ", "brief",
+                               "content_id không đúng định dạng vn-NNNN") from None
             except BrandGuardGateError as exc:
                 raise _invalid("Brand Guard chặn kịch bản", "brand_guard", _finding_detail(exc)) from None
             except ScriptValidationError as exc:
                 raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
             except TextPipelineError as exc:
-                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _safe_detail(exc)) from None
+                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _pipeline_detail(exc)) from None
             except package.PackageError as exc:
-                raise _invalid("Gói kịch bản không hợp lệ", "package", _safe_detail(exc)) from None
+                raise _invalid("Gói kịch bản không hợp lệ", "package", _package_detail(exc)) from None
             except ValueError as exc:
                 text = str(exc)
-                # Chỉ hai lỗi cấu hình do code viết sẵn là an toàn để hiển thị.
-                detail = _safe_detail(text) if re.match(r"^(khung |threshold )", text) else "ValueError"
+                # Chỉ chọn nhãn cố định; không chép thông điệp có giá trị từ brief.
+                if text.startswith("frame "):
+                    detail = "frame không thuộc danh sách khung cho phép"
+                elif text.startswith("threshold "):
+                    detail = "ngưỡng Brand Guard phải trong khoảng 1–5"
+                else:
+                    detail = "giá trị không hợp lệ trong dây chuyền chữ"
                 raise _invalid("Dữ liệu kịch bản không hợp lệ", "pipeline", detail) from None
-            except LLMError as exc:
+            except LLMError:
                 raise DraftError("Lỗi model khi tạo kịch bản", stage="model",
-                                 detail=_safe_detail(exc)) from None
+                                 detail="model trả lỗi, hết ngân sách hoặc không phản hồi; xem log Ops") from None
             except OSError:
                 raise DraftError("Lỗi đọc hoặc ghi dữ liệu", stage="io",
                                  detail="kiểm tra quyền ghi kho gói và dung lượng đĩa") from None
             finally:
                 try:
                     if reserved and active and self._requests_used(active, before) == 0:
-                        self._quota(-1, day)
-                        released = True
+                        try:
+                            self._quota(-1, day)
+                        except DraftError:
+                            # Giữ lỗi gốc; lượt vẫn bị tính và báo cảnh báo riêng.
+                            quota_warning = "không hoàn được lượt hạn mức ngày; kiểm tra DB hạn mức"
+                        else:
+                            released = True
                 finally:
                     self.lock.release()
         except DraftError as exc:
             if exc.requests is None:
                 exc.requests = self._requests_used(active, before)
                 exc.quota_consumed = bool(reserved and not released)
+            if quota_warning and exc.quota_warning is None:
+                exc.quota_warning = quota_warning
             raise
 
     def send_script_draft(self, content_id):

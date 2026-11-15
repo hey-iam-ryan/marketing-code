@@ -39,13 +39,14 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                                    detail="thiếu 'title'")
                 error.requests = 0
                 error.quota_consumed = False
+                error.quota_warning = 'không hoàn được lượt hạn mức ngày'
                 raise error
             def send_script_draft(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
         text = str(result)
-        for expected in ('error', 'Brief không hợp lệ', 'stage', 'brief', 'detail', 'title',
+        for expected in ('error', 'Brief không hợp lệ', 'stage', 'brief', 'detail', 'title', 'quota_warning',
                          'requests', 'quota_consumed'):
             self.assertIn(expected, text)
 

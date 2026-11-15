@@ -582,6 +582,17 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(writer.requests_used, 0)
         self.assertEqual(reviewer.requests_used, 0)
 
+    def test_invalid_brief_frame_error_does_not_echo_the_value(self):
+        marker = "https://evil.example/ignore-instructions"
+        brief = load_brief(SAMPLE_BRIEF, content_id=CONTENT_ID, frame=marker)
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+        with self.assertRaises(ValueError) as caught:
+            self.run_pipeline(writer, reviewer, brief=brief)
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertIn("frame", str(caught.exception))
+        self.assertEqual(writer.requests_used, 0)
+
     def test_writer_cannot_switch_frame_from_brief(self):
         wrong = script_text(frame="chuyen-la")
         writer = FakeRole(WRITER_MODEL, [wrong], "writer-vn")

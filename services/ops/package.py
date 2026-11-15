@@ -223,8 +223,9 @@ def validate_content_id(content_id: str) -> str:
     if not isinstance(content_id, str) or not content_id:
         raise InvalidContentIdError("content_id phải là chuỗi không rỗng")
     if not _CONTENT_ID_RE.fullmatch(content_id):
+        # Không chép giá trị nhận được: content_id có thể đến từ brief hoặc Internet.
         raise InvalidContentIdError(
-            f"content_id không hợp lệ: {content_id!r}; phải theo dạng <channel>-<số>, "
+            "content_id không đúng định dạng vn-NNNN; phải theo dạng <channel>-<số>, "
             "ví dụ 'vn-0001' hoặc 'en-0001' (channel chỉ gồm a-z, 0-9, bắt đầu bằng chữ)"
         )
     return content_id

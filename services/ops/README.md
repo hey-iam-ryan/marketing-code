@@ -2335,24 +2335,26 @@ Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường s
 
 ```json
 {
-  "error": "Brief không hợp lệ: title phải là chuỗi",
+  "error": "Brief không hợp lệ: title không hợp lệ",
   "stage": "brief",
-  "detail": "title phải là chuỗi",
+  "detail": "title không hợp lệ",
   "requests": 0,
   "quota_consumed": false
 }
 ```
 
-- `stage` cho biết bước hỏng: `request` (job bận/mã sai), `config` (thiếu đích gửi hoặc token),
-  `brief` (đọc/validate brief), `quota` (hạn mức ngày), `model_config`, `model_quota`, `model`,
-  `script` (schema/pacing của kịch bản), `brand_guard` (cổng xác định), `pipeline` (dây chuyền,
-  gồm lỗi YAML/Channel Bible), `package`, `send` hoặc `io`.
-- `detail` ngắn và an toàn: nêu tên trường/rule với brief, hoặc mã lỗi và đường dẫn trường
-  (`BG-UNIQUE $.video.unique_value`) với kịch bản. Không chứa token, chat id, nội dung model
-  hay đường dẫn tuyệt đối.
+- `stage` cho biết bước hỏng: `request` (job bận), `config` (thiếu đích gửi hoặc token),
+  `brief` (mã brief sai/không tìm thấy hoặc đọc/validate brief), `quota` (hạn mức ngày),
+  `model_config`, `model_quota`, `model`, `script` (schema/pacing của kịch bản), `brand_guard`
+  (cổng xác định), `pipeline` (dây chuyền, gồm lỗi YAML/Channel Bible), `package`, `send` hoặc `io`.
+- `detail` ngắn và an toàn: chỉ gồm chữ cố định do code viết, tên trường/đường dẫn trường của
+  finding kịch bản (`BG-UNIQUE $.video.unique_value`) và số đếm. Không chứa giá trị lấy từ brief,
+  kịch bản, model hay dữ liệu Internet, cũng không có token, chat id hay đường dẫn tuyệt đối.
 - `requests` là tổng request model đã dùng trong lần gọi đó (0 nếu lỗi trước lời gọi model).
 - `quota_consumed` cho biết lượt tạo trong ngày đã bị trừ hay chưa. Lỗi trước lời gọi model
   được hoàn lượt; lỗi sau khi đã gọi model vẫn tính lượt (không tự gọi lại).
+- `quota_warning` chỉ có khi lỗi gốc xảy ra nhưng không hoàn được lượt hạn mức ngày; lỗi gốc vẫn
+  nằm ở `error`/`stage`/`detail` và lượt vẫn bị tính.
 
 Phản hồi thành công giữ nguyên các khóa cũ: `content_id`, `status`, `score`, `passed`,
 `requests` (số request theo vai trò), `messages_sent`, `remaining_today`.
