@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 26/43 task xong.
+Tiến độ chung: 26/47 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -21,7 +21,7 @@ Tiến độ: 5/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 12/15
+Tiến độ: 12/19
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -40,6 +40,10 @@ Tiến độ: 12/15
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
 | T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
+| T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | ready | — | — |
+| T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | — |
+| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | — |
+| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | ready | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
