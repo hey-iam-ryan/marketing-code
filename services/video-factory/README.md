@@ -2,11 +2,12 @@
 
 Container riêng, **không mạng, không key**, chỉ đọc/ghi volume `/packages`; nhận
 `render.request` do Ops ghi và trả `video.mp4`, `captions.srt`, `report.json` cùng
-`render.done` hoặc `render.failed`. Ops (có mạng) gọi LLM vai trò `motion` để viết
-`composition.html`; worker trong đây kiểm tra tĩnh rồi gọi HyperFrames.
+`render.done` hoặc `render.failed`. Ops (có mạng) gọi LLM vai trò `motion` để lập kế
+hoạch cảnh JSON rồi dựng `composition.html` bằng code của Video Factory; worker trong đây
+kiểm tra tĩnh rồi gọi HyperFrames.
 
 ```
-script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + render.request
+script.yaml + scene durations ──(Ops: LLM motion + code dựng)──> composition.html + render.request
                                               │
                     container video-factory (network_mode: none)
                       TTS theo câu → timing → checker tĩnh → HyperFrames → ffmpeg audio mix/mux
@@ -65,7 +66,7 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   `kit/lottie-runner.js` khi có cảnh `illustrated-narrator` dùng Lottie.
 
 Cảnh `custom` chỉ được kiểm tra hình dạng ở đây; HTML tự do của nó vẫn đi qua
-`static_check` và vòng sửa cảnh như trước (phase 2 nối vào `content/motion.py`).
+`static_check` và vòng sửa cảnh của Ops (`services/ops/content/motion.py`).
 
 ## Giao thức file
 
@@ -74,8 +75,9 @@ Ba lượt trên cùng thư mục gói (chi tiết: `docs/video-factory-spec.md`
 1. **Giọng:** Ops ghi `voice.request` (version 1, ghim `script_hash`). Worker TTS từng câu, lưu
    `voice/sentence-NN.wav` + `voice.json` (thời lượng thật từng câu/cảnh), rồi ghi `voice.done` hoặc
    `voice.failed`. Yêu cầu giọng được xử lý trước yêu cầu dựng.
-2. **Motion (Ops):** đọc `voice.json`, LLM `motion` viết `composition.html` theo thời lượng thật (preset nếu
-   lỗi/hết hạn mức/thiếu key), rồi ghi `render.request` ghim cùng digest.
+2. **Motion (Ops):** đọc `voice.json`, LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể +
+   slot, hoặc cảnh `custom`); code dựng `composition.html` theo thời lượng thật (preset nếu kế hoạch/
+   cảnh lỗi, model lỗi, hết hạn mức hoặc thiếu key), rồi ghi `render.request` ghim cùng digest.
 3. **Dựng:** worker dùng lại WAV đã lưu (không khớp digest/giọng → `voice_stale`); gói không có lượt giọng
    thì TTS ngay trong lượt dựng.
 
@@ -90,7 +92,9 @@ Ba lượt trên cùng thư mục gói (chi tiết: `docs/video-factory-spec.md`
   "script_hash": "sha256:<hex>",
   "voice": "vieneu-default",
   "scene_durations": {"s1": 4.0},
-  "motion": {"model": "<model>:free", "requests": 1, "tokens": 1200, "tokens_estimated": true},
+  "motion": {"role": "motion", "model": "<model>:free", "requests": 1,
+             "tokens": 1200, "tokens_estimated": true,
+             "template_scenes": ["s1", "s3"], "custom_scenes": []},
   "repairs": 0,
   "preset_scenes": []
 }
@@ -113,7 +117,8 @@ cùng `assets/`/`kit/` vào thư mục dựng riêng, kiểm tra và dựng trê
 TOCTOU khi Ops ghi đè file).
 
 `report.json` gồm thời lượng từng cảnh/câu, lệch (drift), `repairs`,
-`preset_scenes`, `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba, tài nguyên
+`preset_scenes`, `motion.requests/tokens` cùng `motion.template_scenes`/`motion.custom_scenes`
+(số cảnh dựng từ template vs. HTML custom), tỷ lệ nội dung bên thứ ba, tài nguyên
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
 `video.file`, `subtitles.file`. Key cộng thêm `audio` ghi mood, trạng thái trộn,

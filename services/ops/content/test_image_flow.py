@@ -20,7 +20,6 @@ for path in (OPS_DIR, VIDEO_FACTORY):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-import presets  # noqa: E402
 import protocol  # noqa: E402
 from dispatcher import VideoFactoryRenderStep  # noqa: E402
 from scene_gate import load_scene_script  # noqa: E402
@@ -64,12 +63,39 @@ class FakeMotionClient:
         self.requests_used = 0
         self.assets: list[str] = []
 
-    def reply(self, messages, *, max_tokens=1000, temperature=0.0):  # noqa: ANN001
+    def reply(self, messages, *, max_tokens=1000, temperature=0.0, response_format=None):  # noqa: ANN001
         self.requests_used += 1
         text = json.dumps(messages, ensure_ascii=False)
         self.assets = [name for name in ("assets/ai-s1.png",) if name in text]
-        return presets.build_preset_composition(
-            support.script_doc(), self.durations, ["assets/ai-s1.png"]
+        return json.dumps(
+            {
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "template": "news-image-zoom",
+                        "variant": "full",
+                        "slots": {
+                            "asset": "assets/ai-s1.png",
+                            "caption": "Hình minh họa tạo bằng AI.",
+                        },
+                    },
+                    {
+                        "id": "s2",
+                        "template": "news-image-zoom",
+                        "variant": "split",
+                        "slots": {
+                            "asset": "assets/s2-news.jpg",
+                            "caption": "Ảnh tin tức cho thấy sự việc.",
+                        },
+                    },
+                    {
+                        "id": "s3",
+                        "template": "map",
+                        "slots": {"caption": "Bản đồ cho thấy vị trí."},
+                    },
+                ]
+            },
+            ensure_ascii=False,
         )
 
 

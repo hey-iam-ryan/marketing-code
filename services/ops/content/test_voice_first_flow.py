@@ -18,7 +18,6 @@ for path in (OPS_DIR, VIDEO_FACTORY):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-import presets  # noqa: E402
 import protocol  # noqa: E402
 from content.llm import QuotaExhausted  # noqa: E402
 from dispatcher import DispatcherStore, VideoFactoryRenderStep  # noqa: E402
@@ -40,8 +39,40 @@ def voice_script(**durations: float) -> dict:
     return script
 
 
+def motion_plan() -> str:
+    """Kế hoạch cảnh hợp lệ cho kịch bản mẫu (mọi cảnh dùng template có sẵn)."""
+    return json.dumps(
+        {
+            "scenes": [
+                {
+                    "id": "s1",
+                    "template": "kinetic-quote",
+                    "variant": "left",
+                    "slots": {"lines": ["Mở đầu câu chuyện."]},
+                },
+                {
+                    "id": "s2",
+                    "template": "news-image-zoom",
+                    "variant": "split",
+                    "slots": {
+                        "asset": "assets/s2-news.jpg",
+                        "caption": "Ảnh tin tức cho thấy sự việc.",
+                    },
+                },
+                {
+                    "id": "s3",
+                    "template": "transition",
+                    "variant": "cta",
+                    "slots": {"headline": "Theo dõi kênh nhé"},
+                },
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+
 class FakeMotionClient:
-    """Model ``motion`` giả: trả composition khớp đúng thời lượng giọng được gửi."""
+    """Model ``motion`` giả: trả kế hoạch cảnh khớp đúng thời lượng giọng được gửi."""
 
     model = "fake/motion-flow:free"
 
@@ -50,19 +81,19 @@ class FakeMotionClient:
         self.error = error
         self.requests_used = 0
 
-    def reply(self, messages, *, max_tokens=1000, temperature=0.0):  # noqa: ANN001
+    def reply(self, messages, *, max_tokens=1000, temperature=0.0, response_format=None):  # noqa: ANN001
         self.requests_used += 1
         if self.error is not None:
             raise self.error
-        return presets.build_preset_composition(support.script_doc(), self.durations, ASSETS)
+        return motion_plan()
 
 
 class RepairingMotionClient(FakeMotionClient):
-    """Mỗi lượt motion tốn 3 request (1 lần viết + 2 lần sửa) dù trả composition đúng."""
+    """Mỗi lượt motion tốn 3 request (1 lần viết + 2 lần sửa) dù trả kế hoạch đúng."""
 
-    def reply(self, messages, *, max_tokens=1000, temperature=0.0):  # noqa: ANN001
+    def reply(self, messages, *, max_tokens=1000, temperature=0.0, response_format=None):  # noqa: ANN001
         self.requests_used += 3
-        return presets.build_preset_composition(support.script_doc(), self.durations, ASSETS)
+        return motion_plan()
 
 
 class VoiceFirstFlowTest(unittest.TestCase):

@@ -44,7 +44,7 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
   voice.json         # worker ghi: digest kịch bản, giọng, thời lượng thật từng câu/cảnh
   voice.done         # worker ghi CUỐI CÙNG của lượt giọng
   voice.failed       # worker ghi khi lượt giọng lỗi: reason, errors
-  composition.html   # Ops ghi: LLM motion viết theo voice.json (hoặc preset), 1080x1920
+  composition.html   # Ops ghi: code dựng từ kế hoạch cảnh của LLM motion theo voice.json (hoặc preset), 1080x1920
   render.request     # Ops ghi: yêu cầu dựng (version 1), ghim cùng digest
   timing.json        # worker ghi: start/end từng cảnh/câu, lệch so với kế hoạch
   video.mp4          # worker ghi
@@ -65,8 +65,9 @@ không đổi.
    Worker chạy cổng kịch bản, TTS từng câu, đo **độ dài WAV thật**, lưu `voice/sentence-NN.wav` +
    `voice.json`, rồi ghi `voice.done` (hoặc `voice.failed`). Worker xử lý yêu cầu giọng trước yêu cầu dựng.
 2. **Lượt motion (Ops, có mạng):** khi có `voice.done`, Ops kiểm tra `voice.json` khớp digest, gọi vai trò
-   LLM `motion` với thời lượng thật trong `voice.json`, rồi ghi `composition.html` và `render.request`
-   ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
+   LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`) với thời lượng
+   thật trong `voice.json`; code của Video Factory (`scene_templates.py`) dựng `composition.html`, rồi Ops
+   ghi `render.request` ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
    `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest kịch bản + digest `voice.json` → **preset cho mọi
    cảnh** (D4, 0 USD), lý do ghi ở `render.request.motion.reason`.
 3. **Lượt dựng (worker):** dùng lại giọng đã lưu nếu `voice.json` khớp digest `script.yaml` và giọng được
@@ -79,8 +80,9 @@ không đổi.
   `render.done`. File dở dang không bao giờ được tính là xong.
 - Lỗi: `voice.failed`/`render.failed` gồm `reason` (`script_gate`, `bad_script`, `too_long`,
   `tts_unavailable`, `static_check`, `voice_stale`, `render_error`, `bad_request`, `worker_error`...),
-  `failing_scenes` và `errors`. Trong lượt motion, Ops gửi LLM sửa **chỉ cảnh lỗi** của kiểm tra tĩnh, tối
-  đa 2 lần; vẫn lỗi thì cảnh đó dùng preset.
+  `failing_scenes` và `errors`. Trong lượt motion, kế hoạch sai được gửi sửa **một** lần (chỉ các entry
+  lỗi); cảnh `custom` trượt kiểm tra tĩnh được gửi sửa **chỉ đoạn HTML của cảnh đó**. Tổng số lần sửa
+  (kế hoạch + HTML) tối đa 2 và tổng request trong trần của vai trò; vẫn lỗi thì cảnh đó dùng preset.
 - Thử lại sau lỗi: lỗi **lúc dựng** (renderer, timeout, hết bộ nhớ) giữ `composition.html` +
   `render.request`, lần sau chỉ dựng lại. Lỗi composition/kịch bản (`static_check`, `bad_script`) bỏ
   composition và viết lại theo giọng đã lưu; `voice_stale` bỏ cả giọng và làm lại lượt giọng. Digest kịch
@@ -112,7 +114,8 @@ không đổi.
   "assets": ["assets/s2-news.jpg"],
   "scene_durations": {"s1": 4.0},
   "motion": {"role": "motion", "model": "<model>:free", "requests": 1,
-             "tokens": 1200, "tokens_estimated": true},
+             "tokens": 1200, "tokens_estimated": true,
+             "template_scenes": ["s1", "s3"], "custom_scenes": []},
   "repairs": 0,
   "preset_scenes": []
 }
@@ -135,7 +138,8 @@ không đổi.
 `ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
-`motion.requests/tokens`, tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`.
+`motion.requests/tokens`, `motion.template_scenes`/`motion.custom_scenes`, tỷ lệ nội dung bên thứ ba và
+cảnh `fair-use-claim`.
 `kit_assets[]` ghi nguồn, giấy phép, phiên bản, hash nguồn và `shipped_sha256` của tài
 nguyên kit mà composition dùng (nhân vật Open Peeps, animation Lottie, runner). Worker đọc
 `kit/asset-manifest.json`, kiểm tra tệp trong kit tồn tại và hash nguồn khớp, rồi dừng
@@ -173,14 +177,17 @@ với `too_long`.
 2. **Giọng đọc (⑤, lượt giọng của worker):** `tts` từng câu, lưu WAV; worker đo `wav_duration` (không tin
    số engine tự báo), từ chối `nan`/`inf`/`<= 0`, ghi `voice.json`.
 3. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh **từ
-   `voice.json`**, danh sách asset local và toàn bộ kit dưới dạng dữ liệu JSON-escape; trả **một**
-   `composition.html`.
+   `voice.json`**, danh sách asset local và danh mục template (`scene_templates.catalog()`, không dump
+   toàn bộ kit) dưới dạng dữ liệu JSON-escape; trả **một kế hoạch cảnh JSON** (template + biến thể +
+   slot, hoặc cảnh `custom` HTML). Code của Video Factory dựng `composition.html` từ kế hoạch, ghi lại
+   `data-start`/`data-duration`/`--start`/`--d` theo đúng thời lượng giọng.
 4. **Kiểm tra tĩnh (Ops + worker):** allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp và `on*`,
    không inline `<script>` (chỉ `<script src>` trong kit), không `<meta>`/`<form>`/`<base>`/SVG/
    iframe/object/embed, `url()`/`src`/`href`/`srcset` ngoài kit/gói sau HTML-unescape và percent-decode
    lặp, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp
-   timeline; tổng `data-duration` khớp giọng đã lưu (≤ 0,2 giây). Lỗi ở cảnh nào thì Ops chỉ gửi lại cảnh
-   đó kèm lỗi, tối đa 2 lần; sau đó preset (kể cả id cảnh lạ do LLM gõ nhầm: rebuild preset toàn bộ).
+   timeline; tổng `data-duration` khớp giọng đã lưu (≤ 0,2 giây). Kế hoạch sai được gửi sửa một lần
+   (chỉ các entry lỗi); cảnh `custom` trượt kiểm tra tĩnh được gửi sửa chỉ HTML của cảnh đó. Tổng số lần
+   sửa tối đa 2, sau đó cảnh lỗi dùng preset (kể cả id cảnh lạ: rebuild preset toàn bộ).
 5. **Dựng (⑥–⑦, lượt dựng của worker, dùng lại WAV đã lưu):** worker gọi HyperFrames (`hyperframes render <thư mục dựng> -o video.mp4`, thư mục
    dựng chứa `index.html`, `HYPERFRAMES_RENDER_LOCK=off`, `TMPDIR` trên volume gói) trong container
    `network_mode: none`; ffmpeg ghép narration và kiểm định dạng.
