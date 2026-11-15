@@ -18,7 +18,7 @@ Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>`. Labe
 | Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |
 | Script, tự động hóa, sửa lỗi, Dispatcher | `codex` | `claude-code` | Bình luận `@codex` trên Issue |
 
-Thẻ của `claude-code`, `codex` nằm trong repo **`marketing-code`**. Mọi thẻ khác nằm trong **`marketing-hq`**.
+Mọi thẻ nằm trong repo **`marketing-code`**. Thẻ nội dung (kể cả của nhân viên nội dung) phải có label **`loai:noi-dung`**; thẻ dev của `claude-code`, `codex` có `tt:*` chiếu từ `tasks/` và không có label này.
 
 ## Quy tắc chọn
 1. Chọn **nhân viên chính**. Chỉ dùng dự phòng khi xử lý sự cố (xem `xu-ly-su-co.md`).

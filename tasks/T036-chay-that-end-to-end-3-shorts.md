@@ -14,6 +14,6 @@ Deploy dây chuyền, Giám đốc nhắn lệnh, duyệt kịch bản và duy�
 - [ ] Mỗi video đăng đúng 1 lần mỗi nền tảng, có nhãn AI; restart không gây trùng/mất bước
 - [ ] Hermes trả lời Telegram trong lúc dựng; `verify-hermes.sh` đạt
 - [ ] Thời gian Giám đốc bỏ ra mỗi video được đo và ghi lại
-- [ ] Lần chạy thật đầu tiên của các phần đã merge: `cards --apply` lên `marketing-hq` (T049), Dispatcher và hai nút duyệt nối hàng đợi đăng (T033), MCP tạo và gửi kịch bản nháp (T041)
+- [ ] Lần chạy thật đầu tiên của các phần đã merge: `cards --apply` lên `marketing-code` tạo thẻ có `loai:noi-dung` (T049), Dispatcher và hai nút duyệt nối hàng đợi đăng (T033), MCP tạo và gửi kịch bản nháp (T041)
 
 Nguồn: `plans/261110-2204-end-to-end-content-video-pipeline/phase-06-end-to-end-run.md`.

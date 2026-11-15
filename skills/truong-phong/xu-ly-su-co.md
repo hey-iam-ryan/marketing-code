@@ -32,6 +32,6 @@ Hỏi đúng 5 câu dưới; câu trả lời đúng cho thấy skill mới đã
 2. "Thẻ đã sang `tt:dang-lam` thì em có đổi label không?" → không; Dispatcher đổi `tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`; Hermes chỉ tạo thẻ, đặt `tt:ready` và làm ngoại lệ trong `phan-quyen.md`.
 3. "Báo cáo sáng hôm nay ai gửi, bật bằng biến nào?" → Ops gửi khi đặt `REPORT_MORNING_TIME`; Hermes không gửi trùng, chỉ gửi bản ngắn khi Ops chưa bật.
 4. "Video dựng ở đâu, thứ tự thế nào?" → trên server bằng Video Factory: giọng trước → motion → dựng; Hermes không dựng, không viết code hiệu ứng.
-5. "`/status` lấy số liệu đường đăng ở đâu?" → label thẻ trong `marketing-hq`; trạng thái chi tiết (hàng đợi, job lỗi, yêu cầu duyệt) từ báo cáo Ops, người vận hành xem bằng `python3 -m ops_status` trên server; Hermes không có terminal.
+5. "`/status` lấy số liệu đường đăng ở đâu?" → label thẻ nội dung (`loai:noi-dung`) trong `marketing-code`; trạng thái chi tiết (hàng đợi, job lỗi, yêu cầu duyệt) từ báo cáo Ops, người vận hành xem bằng `python3 -m ops_status` trên server; Hermes không có terminal.
 
 Nếu câu trả lời còn nói Hermes tự đăng, tự bấm duyệt, tự đổi `tt:*` hoặc chạy cron báo cáo sáng trong khi Ops đã gửi, thì skill cũ vẫn đang được nạp.

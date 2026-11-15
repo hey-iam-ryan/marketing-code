@@ -186,8 +186,9 @@ python3 -m content stories --limit 10 --top 5
 
 ### Từ chuyện đã chọn tới thẻ nội dung (`content cards`)
 
-Sau khi Giám đốc đọc top và chấp nhận một số index, lệnh `cards` dựng thẻ trong repo
-`marketing-hq` đúng định dạng brief mà Dispatcher đọc, thay cho việc chép tay:
+Sau khi Giám đốc đọc top và chấp nhận một số index, lệnh `cards` dựng thẻ nội dung trong
+`marketing-code` (label `loai:noi-dung`) đúng định dạng brief mà Dispatcher đọc, thay cho
+việc chép tay:
 
 ```sh
 cd services/ops
@@ -205,11 +206,11 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
   `vn-0001`) để xem trước `content_id`. `--apply` cần `PLANNER_REPO` và
   `PLANNER_GITHUB_TOKEN` trong `ops.env` ngoài repo; token chỉ đọc theo **tên** biến và
   không xuất hiện trong output/lỗi.
-- Mỗi thẻ có đúng `tt:inbox`, `nv:copywriter-vn`, `kenh:vn` và một khối mã **YAML** ở
+- Mỗi thẻ có đúng `tt:inbox`, `nv:copywriter-vn`, `kenh:vn`, `loai:noi-dung` và một khối mã **YAML** ở
   cuối thân thẻ (`content_id`, `title`, `description`, `suggested_frame`, `claims`).
   **Không** tự đặt `tt:ready`: Hermes/Giám đốc chuyển thẻ sang Ready khi muốn Dispatcher
   nhận. Thẻ chỉ được tạo, không tự dựng hay đăng.
-- `content_id` (`--apply`): đọc brief của **mọi** Issue trong repo (`state=all`, bỏ PR)
+- `content_id` (`--apply`): chỉ đọc Issue có label `loai:noi-dung` (`state=all`, bỏ PR)
   bằng đúng parser của Dispatcher, lấy số lớn nhất của kênh `vn` + 1, bắt đầu `vn-0001`;
   số của Issue đã đóng cũng không tái dùng. Ngay trước mỗi lần tạo, lệnh đọc lại Issue và
   từ chối nếu `content_id` vừa xuất hiện; vì vẫn có khe hở đọc–ghi, **chỉ chạy một
@@ -1046,7 +1047,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `DISPATCHER_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
-| `DISPATCHER_GITHUB_REPO` | — | Repo nội dung `owner/repo` (`marketing-hq`); bắt buộc khi bật |
+| `DISPATCHER_GITHUB_REPO` | `hey-iam-ryan/marketing-code` | Repo chứa thẻ nội dung `owner/repo`; thẻ phải có `loai:noi-dung` |
 | `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
@@ -1091,11 +1092,11 @@ rồi tắt Dispatcher; phần còn lại của Ops vẫn chạy.
 
 ### Thẻ nguồn
 
-Thẻ phải đang mở, có label `tt:ready`, và thân thẻ chứa **một khối mã** `yaml`/`yml`/
+Thẻ phải đang mở, có **cả** label `tt:ready` và `loai:noi-dung`, và thân thẻ chứa **một khối mã** `yaml`/`yml`/
 `brief`/`json` theo `templates/brief.example.yaml` (tối thiểu `content_id`, `title`,
 `description`, `suggested_frame`). Dispatcher dùng lại `planner.github` để đọc thẻ, thay
 đúng một label `tt:*` (`tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`) và bình
-luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brief hợp lệ bị đánh
+luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ không có brief hợp lệ bị đánh
 `tt:bi-chan` kèm lý do, không tạo job.
 
 ### Bảo đảm chính
@@ -1550,7 +1551,7 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
 ### Nguồn Channel Bible
 
 - Planner đọc trực tiếp `templates/channel-bible.vn.md` của repo `hey-iam-ryan/marketing-code`
-  — cùng file Hermes đọc, không còn bản sao trong `marketing-hq`. Đường dẫn mặc định tính
+  — cùng file Hermes đọc, không còn bản sao trong repo nội dung cũ. Đường dẫn mặc định tính
   theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
   tự thử thêm gốc repo khi chạy từ `services/ops`.
 - `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.1`), mã khung ở mục 6
@@ -1581,8 +1582,8 @@ Mỗi thẻ do Planner dựng có **đúng một** `tt:*`, **đúng một** `nv:
 | `PLANNER_SLOTS` | `3` | Số slot mỗi tuần (1–5; nên dùng 3–5) |
 | `PLANNER_TIMEZONE` | `REPORT_TIMEZONE` rồi `Asia/Saigon` | Múi giờ tính tuần ISO |
 | `PLANNER_SLOT_BUDGET_USD` | `0` | Ngân sách ước tính mỗi slot (USD) |
-| `PLANNER_REPO` | trống | Repo nội dung `owner/repo`; bắt buộc khi `--apply` |
-| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; dùng khi `--apply` và cho Dispatcher T033 đọc/ghi thẻ |
+| `PLANNER_REPO` | `hey-iam-ryan/marketing-code` | Repo chứa thẻ nội dung `owner/repo`; thẻ tạo ra có `loai:noi-dung` |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env` ngoài repo, quyền 600; fine-grained chỉ `marketing-code`, Issues: Read and write, không Contents |
 | `PLANNER_RSS_FEEDS` | `STORY_RSS_FEEDS` rồi danh sách mẫu của `content` | Feed RSS cho `--fetch` |
 | `PLANNER_ALLOWED_DOMAINS` | `wikipedia.org`, `wikimedia.org`, `bbc.co.uk`, `bbc.com`, `theguardian.com`, `npr.org` | Tên miền được phép trong nguồn/nội dung trend; thêm feed riêng vào đây |
 | `PLANNER_CANDIDATES` | trống | Tệp JSON ứng viên cho dry-run offline |
@@ -1596,16 +1597,16 @@ Từ `services/ops`:
 ```sh
 python3 -m planner --candidates candidates.json   # dry-run offline: in kế hoạch + thẻ
 python3 -m planner --fetch                        # lấy trend trực tiếp rồi dry-run
-python3 -m planner --apply                        # tạo Issue trong PLANNER_REPO
+python3 -m planner --apply                        # tạo Issue trong PLANNER_REPO (mặc định marketing-code)
 ```
 
 - Dry-run mặc định **không gọi mạng**: cần `--candidates`/`PLANNER_CANDIDATES`, hoặc thêm
   `--fetch` để lấy nguồn. `--fetch` mới gọi `content.sources`; `--apply` gọi GitHub.
 - `--recent recent.json` nhận danh sách tiêu đề/URL đã lên kế hoạch để khử trùng.
 - `--slots N` ghi đè số slot của tuần.
-- `--apply` từ chối (mã thoát khác 0) khi thiếu `PLANNER_REPO` hoặc
-  `PLANNER_GITHUB_TOKEN`, và không in giá trị token. Repo đích phải đã có các label
-  `tt:inbox`, `nv:copywriter-vn`, `kenh:vn` (GitHub không tự tạo label).
+- `--apply` từ chối (mã thoát khác 0) khi thiếu `PLANNER_GITHUB_TOKEN`, và không in giá trị
+  token; `PLANNER_REPO` để trống thì dùng `hey-iam-ryan/marketing-code`. Repo đích phải đã có
+  các label `tt:inbox`, `nv:copywriter-vn`, `kenh:vn`, `loai:noi-dung` (GitHub không tự tạo label).
 - `--apply` idempotent theo marker tuần+slot; đọc tối đa 50 trang Issue mở (100 Issue/trang)
   trước khi tạo. Chạm giới hạn mà chưa kiểm tra xong thì dừng, không tạo mù.
 - Mã thoát: `0` thành công, `2` thiếu/sai cấu hình hoặc tệp đầu vào, `1` lỗi khi tạo Issue
