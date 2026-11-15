@@ -36,8 +36,18 @@ VOICE_DONE_NAME = "voice.done"
 VOICE_FAILED_NAME = "voice.failed"
 VOICE_MANIFEST_NAME = "voice.json"
 VOICE_DIR_NAME = "voice"
+# Lượt tạo hình AI (image-factory, T045): chạy song song với lượt giọng nên có marker riêng.
+IMAGE_REQUEST_NAME = "image.request"
+IMAGE_DONE_NAME = "images.done"
+IMAGE_FAILED_NAME = "images.failed"
+IMAGE_MANIFEST_NAME = "images.json"
+IMAGE_INPROGRESS_NAME = ".image.inprogress"
+ASSETS_DIR_NAME = "assets"
+MAX_IMAGES_PER_REQUEST = 6
+MAX_IMAGE_PROMPT_CHARS = 600
 
 CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
+SCENE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$", re.ASCII)
 REQUEST_VERSION = 1
 
 
@@ -147,13 +157,13 @@ def read_json(path: str | os.PathLike[str]) -> Any:
         raise ProtocolError(f"không đọc được JSON {Path(path).name}: {exc}") from None
 
 
-def acquire_inprogress(directory: Path) -> tuple[Path, bool]:
+def acquire_inprogress(directory: Path, name: str = INPROGRESS_NAME) -> tuple[Path, bool]:
     """Tạo marker đang dựng; marker cũ nghĩa là lần chạy trước bị tắt giữa chừng.
 
-    Một worker duy nhất nên marker cũ luôn là stale: xóa rồi dựng lại. Trả
-    ``(marker, resumed)``.
+    Mỗi loại worker có một marker riêng (``name``) và chỉ một tiến trình mỗi loại, nên marker
+    cũ luôn là stale: xóa rồi làm lại. Trả ``(marker, resumed)``.
     """
-    marker = directory / INPROGRESS_NAME
+    marker = directory / name
     resumed = marker.exists()
     if resumed:
         if marker.is_dir() and not marker.is_symlink():
@@ -204,6 +214,16 @@ def request_is_pending(directory: Path) -> bool:
 def voice_request_is_pending(directory: Path) -> bool:
     """Có yêu cầu tạo giọng mới chưa hoàn tất (cùng quy tắc mtime với yêu cầu dựng)."""
     return _is_pending(directory, VOICE_REQUEST_NAME, VOICE_DONE_NAME, VOICE_FAILED_NAME)
+
+
+def image_request_is_pending(directory: Path) -> bool:
+    """Có yêu cầu tạo hình mới chưa hoàn tất (cùng quy tắc mtime với yêu cầu dựng)."""
+    return _is_pending(directory, IMAGE_REQUEST_NAME, IMAGE_DONE_NAME, IMAGE_FAILED_NAME)
+
+
+def list_image_packages(root: str | os.PathLike[str]) -> list[str]:
+    """Các gói có yêu cầu tạo hình đang chờ, sắp xếp tăng dần; bỏ qua symlink."""
+    return _list_pending(root, image_request_is_pending)
 
 
 def list_request_packages(root: str | os.PathLike[str]) -> list[str]:
@@ -273,3 +293,56 @@ def read_voice_request(root: str | os.PathLike[str], content_id: str) -> dict[st
     if not directory.is_dir():
         raise ProtocolError(f"thư mục gói không tồn tại: {content_id}")
     return payload
+
+
+def read_image_request(root: str | os.PathLike[str], content_id: str) -> dict[str, Any]:
+    """Đọc và kiểm chặt ``image.request``: danh sách ``images`` gồm ``scene_id``, ``prompt``, ``seed``.
+
+    Trả payload với ``images`` đã chuẩn hóa. Tên file hình suy ra từ ``scene_id``
+    (``assets/ai-<scene_id>.png``), nên Ops không chọn được đường dẫn ghi.
+    """
+    directory = package_dir(root, content_id)
+    path = safe_file(root, content_id, IMAGE_REQUEST_NAME, must_exist=True)
+    payload = read_json(path)
+    if not isinstance(payload, dict):
+        raise ProtocolError("image.request phải là object JSON")
+    if payload.get("version") != REQUEST_VERSION:
+        raise ProtocolError(f"image.request version phải bằng {REQUEST_VERSION}")
+    if payload.get("content_id") not in (None, content_id):
+        raise ProtocolError("content_id trong image.request không khớp thư mục gói")
+    script_hash = payload.get("script_hash")
+    if script_hash is not None and not isinstance(script_hash, str):
+        raise ProtocolError("'script_hash' trong image.request phải là chuỗi")
+    images = payload.get("images")
+    if not isinstance(images, list) or not images:
+        raise ProtocolError("image.request phải có danh sách 'images' không rỗng")
+    if len(images) > MAX_IMAGES_PER_REQUEST:
+        raise ProtocolError(f"image.request có quá {MAX_IMAGES_PER_REQUEST} hình")
+    clean: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in images:
+        if not isinstance(item, dict):
+            raise ProtocolError("mỗi hình trong image.request phải là object")
+        scene_id, prompt, seed = item.get("scene_id"), item.get("prompt"), item.get("seed")
+        if not isinstance(scene_id, str) or not SCENE_ID_RE.fullmatch(scene_id):
+            raise ProtocolError(f"scene_id không hợp lệ: {scene_id!r}")
+        if scene_id in seen:
+            raise ProtocolError(f"scene_id bị lặp: {scene_id}")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ProtocolError(f"prompt của cảnh {scene_id} phải là chuỗi không rỗng")
+        if len(prompt) > MAX_IMAGE_PROMPT_CHARS:
+            raise ProtocolError(f"prompt của cảnh {scene_id} dài quá {MAX_IMAGE_PROMPT_CHARS} ký tự")
+        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
+            raise ProtocolError(f"seed của cảnh {scene_id} phải là số nguyên 0..2^32-1")
+        seen.add(scene_id)
+        clean.append({"scene_id": scene_id, "prompt": prompt.strip(), "seed": seed})
+    if not directory.is_dir():
+        raise ProtocolError(f"thư mục gói không tồn tại: {content_id}")
+    return {**payload, "images": clean}
+
+
+def image_asset_name(scene_id: str) -> str:
+    """Tên file hình AI của một cảnh, tương đối với thư mục gói."""
+    if not isinstance(scene_id, str) or not SCENE_ID_RE.fullmatch(scene_id):
+        raise ProtocolError(f"scene_id không hợp lệ: {scene_id!r}")
+    return f"{ASSETS_DIR_NAME}/ai-{scene_id}.png"
