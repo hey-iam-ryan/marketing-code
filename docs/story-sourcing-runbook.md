@@ -78,9 +78,10 @@ fi
 ```
 
 - Lấy `status=$?` ngay sau lệnh: không dùng `| tee` vì pipeline trả mã thoát của `tee`,
-  che mã của `content stories`. `--save` từ chối đường dẫn trong repo và ghi JSON đúng dữ
-  liệu `--json` đã in; `--json` vẫn dùng được khi chỉ muốn đọc stdout. Đối chiếu `exit=`
-  với bảng ở mục 3.
+  che mã của `content stories`. `--save` từ chối đường dẫn trong repo (nhận diện bằng
+  `.git`/`AGENTS.md`; trong image Ops không có hai dấu này thì không chặn) và ghi JSON
+  đúng dữ liệu `--json` đã in; `--json` vẫn dùng được khi chỉ muốn đọc stdout. Đối chiếu
+  `exit=` với bảng ở mục 3.
 - `--limit 10 --top 5` là mặc định của CLI; ghi rõ để không nhầm với lượt thử.
 - **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
 - Nguồn mặc định: Wikipedia ("On this day", "Featured", "Random") và RSS BBC World,

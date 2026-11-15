@@ -100,9 +100,27 @@ class SavedStory:
     claims: tuple[SavedClaim, ...]
 
 
-def repository_root() -> Path:
-    """Thư mục gốc repo (ba cấp trên tệp ``services/ops/content/cards.py``)."""
-    return Path(__file__).resolve().parents[3]
+def repository_root(start: str | Path | None = None) -> Path | None:
+    """Tìm gốc repo bằng cách đi ngược lên tìm ``.git`` hoặc ``AGENTS.md``.
+
+    Trả ``None`` khi không có dấu repo (ví dụ image Ops chỉ có ``/app/content``):
+    khi đó không có repo nào cần bảo vệ và ``--save`` được phép ghi. Không dùng đếm
+    cấp thư mục nên không bao giờ ném ``IndexError`` với layout nông.
+    """
+    current = Path(start).expanduser() if start is not None else Path(__file__)
+    try:
+        current = current.resolve()
+    except (OSError, RuntimeError):
+        current = Path(os.path.abspath(current))
+    if not current.is_dir():
+        current = current.parent
+    for candidate in (current, *current.parents):
+        try:
+            if (candidate / ".git").exists() or (candidate / "AGENTS.md").is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def _inside_repo(path: Path, root: Path) -> bool:
@@ -136,8 +154,14 @@ def save_story_run(
     if not callable(as_dict):
         raise TypeError("run phải có as_dict() như StoryRun")
     target = Path(path).expanduser()
-    root = repository_root() if repo_root is None else Path(repo_root)
-    if _inside_repo(target, root):
+    try:
+        root = repository_root() if repo_root is None else Path(repo_root)
+        inside_repo = root is not None and _inside_repo(target, root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise StoryPathError(
+            f"không kiểm tra được vị trí repo cho {target}: {exc}"
+        ) from None
+    if inside_repo:
         raise StoryPathError(
             f"từ chối ghi {target} trong repo; chọn đường dẫn ngoài repo"
             " (ví dụ $HOME/marketing-runs/...)"

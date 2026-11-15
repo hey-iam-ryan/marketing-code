@@ -312,6 +312,51 @@ class StoriesSaveTest(unittest.TestCase):
         self.assertEqual(first["claims"], first["facts"])
         self.assertEqual(first["claims"][0]["sources"], [NEWS_A, WIKI_NEWS])
 
+    def test_repository_root_returns_none_without_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shallow = pathlib.Path(tmp) / "app" / "content" / "cards.py"
+            shallow.parent.mkdir(parents=True)
+            shallow.write_text("", encoding="utf-8")
+            self.assertIsNone(repository_root(shallow))
+
+    def test_shallow_image_layout_saves_without_repo_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = pathlib.Path(tmp) / "data" / "stories.json"
+            with unittest.mock.patch("content.cards.__file__", "/app/content/cards.py"):
+                self.assertIsNone(repository_root())
+                saved = save_story_run(EmptyRun(), target)
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved, target.resolve())
+        self.assertEqual(payload["stories"], [])
+
+    def test_save_unexpected_error_is_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "stories.json"
+            with unittest.mock.patch(
+                "content.cards.save_story_run", side_effect=RuntimeError("boom")
+            ):
+                code, out, err = run_cli(
+                    [
+                        "stories",
+                        "--limit",
+                        "1",
+                        "--top",
+                        "1",
+                        "--rss",
+                        RSS_URL,
+                        "--today",
+                        "2026-11-11",
+                        "--save",
+                        str(path),
+                    ],
+                    transport=FakeStoryTransport(),
+                    environ=env_for_stories(),
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("boom", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse(path.exists())
+
     def test_save_refuses_case_variant_path_inside_repo(self):
         root = repository_root()
         variant = case_variant_of(root)

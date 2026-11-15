@@ -196,7 +196,9 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
 python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4 --apply
 ```
 
-- `--save` ghi JSON ngoài repo (từ chối đường dẫn trong repo). Mỗi chuyện có `index`,
+- `--save` ghi JSON ngoài repo (từ chối đường dẫn trong repo; nhận diện repo bằng
+  `.git`/`AGENTS.md` đi ngược từ tệp, nên trong image Ops không có hai dấu này thì chỉ
+  kiểm tra đích là tệp). Mỗi chuyện có `index`,
   `title`, `frame`, `claims` kèm nguồn, giữ cả `rank`/`facts` như `--json`; file này là
   đầu vào của `cards` và có thể dùng lại cho `content.run_text`.
 - Dry-run mặc định **không gọi GitHub**: in các thẻ sẽ tạo và dùng `--start-id` (mặc định

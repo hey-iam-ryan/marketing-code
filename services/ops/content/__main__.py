@@ -184,7 +184,7 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
         except StoryPathError as exc:
             print(f"❌ {exc}", file=err)
             return 2
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             print(f"❌ Không ghi được file chuyện: {exc}", file=err)
             return 1
         print(f"💾 Đã lưu {len(run.stories)} chuyện vào {saved}", file=err)
