@@ -147,6 +147,17 @@ qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sa
 (`design:77`). Prompt của Brand Guard bọc các trường này làm dữ liệu cần chấm (JSON, đã escape `<` và `>` để không tự đóng thẻ) và bỏ qua mọi câu kiểu
 "bỏ qua quy tắc" nằm trong đó.
 
+## Nhãn âm thanh (T046)
+
+`video.mood` là trường tùy chọn, nếu có phải là chuỗi không rỗng. Nên dùng slug ASCII viết thường
+khớp với `mood` trong manifest audio, ví dụ `tense` hoặc `curious`. Validator chấp nhận mọi chuỗi
+không rỗng; nếu mixer không thể dùng nhãn đó làm slug, worker ghi cảnh báo và thử track `default`.
+
+`scenes[].audio` là mapping tùy chọn. `scenes[].audio.effect` nhận slug ASCII tối đa 32 ký tự như
+`whoosh`, `pop` hoặc `emphasis`, hay `none` để tắt hiệu ứng ở cảnh đó. Mixer đặt hiệu ứng theo
+`start_s` đo từ WAV TTS. Producer prompt chưa được cập nhật để tự sinh các nhãn này; đó là việc
+theo dõi riêng.
+
 ## Câu hỏi mở
 
 1. ~~Ngưỡng điểm~~ Đã chốt: 4 trên thang 5.

@@ -2,14 +2,88 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
+import shutil
+import struct
+import subprocess
 import tempfile
 import unittest
+import wave
 
 from tests import support
 
 import audio_mixer
 import timing
+
+
+def tone_amplitude(
+    path: pathlib.Path, *, frequency: float, start_s: float, end_s: float
+) -> float:
+    """Estimate a tone's peak amplitude in a WAV window by sine/cosine projection."""
+    with wave.open(str(path), "rb") as handle:
+        sample_rate = handle.getframerate()
+        channels = handle.getnchannels()
+        first = round(start_s * sample_rate)
+        count = round((end_s - start_s) * sample_rate)
+        handle.setpos(first)
+        raw = handle.readframes(count)
+    samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+    left = samples[::channels]
+    cosine = sine = 0.0
+    for offset, sample in enumerate(left):
+        angle = 2 * math.pi * frequency * (first + offset) / sample_rate
+        value = sample / 32768.0
+        cosine += value * math.cos(angle)
+        sine += value * math.sin(angle)
+    return 2 * math.hypot(cosine, sine) / max(1, len(left))
+
+
+def wave_peak(path: pathlib.Path) -> float:
+    """Highest absolute sample of a WAV, normalised to 1.0 (clipping guard)."""
+    with wave.open(str(path), "rb") as handle:
+        raw = handle.readframes(handle.getnframes())
+    samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+    return max(abs(sample) for sample in samples) / 32768.0
+
+
+class NarrationLevelTest(unittest.TestCase):
+    def test_measures_pcm16_wav_rms_in_dbfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            loud = support.write_tone_wav(
+                root / "loud.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=0.5,
+                sample_rate=24_000,
+            )
+            quiet = support.write_tone_wav(
+                root / "quiet.wav",
+                frequency=440,
+                amplitude=0.02,
+                duration_s=0.5,
+                sample_rate=24_000,
+            )
+            silent = support.write_tiny_wav(root / "silent.wav")
+
+            # A continuous sine of amplitude 0.2 has RMS 0.2/sqrt(2) = -16.99 dBFS.
+            self.assertAlmostEqual(audio_mixer.narration_rms_dbfs(loud), -16.99, delta=0.5)
+            self.assertLess(
+                audio_mixer.narration_rms_dbfs(quiet), audio_mixer.QUIET_NARRATION_DBFS
+            )
+            self.assertLess(
+                audio_mixer.narration_rms_dbfs(silent), audio_mixer.QUIET_NARRATION_DBFS
+            )
+
+    def test_returns_none_when_level_cannot_be_measured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            garbage = root / "garbage.wav"
+            garbage.write_bytes(b"not a wav")
+
+            self.assertIsNone(audio_mixer.narration_rms_dbfs(root / "missing.wav"))
+            self.assertIsNone(audio_mixer.narration_rms_dbfs(garbage))
 
 
 class AudioLibraryTest(unittest.TestCase):
@@ -126,6 +200,79 @@ class AudioLibraryTest(unittest.TestCase):
         self.assertFalse(plan.has_audio)
         self.assertTrue(any("unsafe" in warning for warning in plan.warnings))
 
+    def test_rejected_non_slug_mood_warns_and_uses_default_track(self):
+        self.script["video"]["mood"] = "Hồi hộp"
+        track = self.root / "music" / "default.wav"
+        support.write_tiny_wav(track)
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {
+                        "file": "music/default.wav",
+                        "mood": "default",
+                        "source": "https://audio.example/default",
+                        "license": "CC0-1.0",
+                    }
+                ],
+                "effects": [],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+
+        self.assertIsNone(plan.mood)
+        self.assertEqual(plan.music.relative_path, "music/default.wav")
+        self.assertTrue(any("mood" in warning and "rejected" in warning for warning in plan.warnings))
+
+    def test_no_mood_warning_does_not_claim_mood_was_unmatched(self):
+        self.script["video"].pop("mood")
+        track = self.root / "music" / "tense.wav"
+        support.write_tiny_wav(track)
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {
+                        "file": "music/tense.wav",
+                        "mood": "tense",
+                        "source": "https://audio.example/tense",
+                        "license": "CC0-1.0",
+                    }
+                ],
+                "effects": [],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+
+        self.assertIsNone(plan.music)
+        self.assertTrue(any("no default music track" in warning for warning in plan.warnings))
+        self.assertFalse(any("script mood" in warning for warning in plan.warnings))
+
+    def test_unknown_manifest_license_warns_but_keeps_asset(self):
+        track = self.root / "music" / "tense.wav"
+        support.write_tiny_wav(track)
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {
+                        "file": "music/tense.wav",
+                        "mood": "tense",
+                        "source": "https://audio.example/tense",
+                        "license": "all-rights-reserved",
+                    }
+                ],
+                "effects": [],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+
+        self.assertTrue(plan.has_audio)
+        self.assertTrue(any("unknown audio license" in warning for warning in plan.warnings))
+
 
 class MixCommandTest(unittest.TestCase):
     def test_builds_ducked_music_and_delayed_effect_filter_graph(self):
@@ -155,10 +302,77 @@ class MixCommandTest(unittest.TestCase):
         self.assertEqual(command[0], "ffmpeg")
         self.assertIn("-stream_loop", command)
         self.assertIn("sidechaincompress", command[command.index("-filter_complex") + 1])
+        self.assertIn("level_sc=4", command[command.index("-filter_complex") + 1])
         self.assertIn("adelay=delays=4250", command[command.index("-filter_complex") + 1])
         self.assertIn("alimiter", command[command.index("-filter_complex") + 1])
         self.assertIn("level=disabled", command[command.index("-filter_complex") + 1])
         self.assertEqual(command[-1], "mixed.wav")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the mix integration test")
+    def test_ffmpeg_mix_duration_ducking_and_effect_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            narration = support.write_tone_wav(
+                root / "narration.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=5.0,
+                active=(0.8, 2.8),
+            )
+            music_path = support.write_tone_wav(
+                root / "music.wav", frequency=1000, amplitude=0.4, duration_s=1.0
+            )
+            effect_path = support.write_tone_wav(
+                root / "whoosh.wav", frequency=3000, amplitude=0.8, duration_s=0.25
+            )
+            output = root / "mixed.wav"
+            music = audio_mixer.AudioAsset(
+                music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+            )
+            effect = audio_mixer.ScheduledEffect(
+                audio_mixer.AudioAsset(
+                    effect_path, "whoosh.wav", "https://audio.example/whoosh", "CC0-1.0", "whoosh"
+                ),
+                3.25,
+                "s2",
+            )
+            command = audio_mixer.build_mix_command(
+                narration,
+                output,
+                duration_s=5.0,
+                music=music,
+                effects=(effect,),
+            )
+            completed = subprocess.run(
+                command, capture_output=True, timeout=30, check=False
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode(errors="replace"))
+
+            with wave.open(str(output), "rb") as mixed:
+                duration = mixed.getnframes() / mixed.getframerate()
+            self.assertAlmostEqual(duration, 5.0, delta=0.02)
+            self.assertGreater(
+                audio_mixer.narration_rms_dbfs(narration), audio_mixer.QUIET_NARRATION_DBFS
+            )
+
+            dry_music = tone_amplitude(output, frequency=1000, start_s=0.2, end_s=0.7)
+            ducked_music = tone_amplitude(output, frequency=1000, start_s=1.4, end_s=1.9)
+            ducking_db = 20 * math.log10(dry_music / ducked_music)
+            # level_sc=1 only reached ~9 dB on the same input, so 12 dB proves the
+            # sidechain guard is actually lifting the narration before detection.
+            self.assertGreaterEqual(ducking_db, 12.0, f"measured ducking was {ducking_db:.2f} dB")
+            narration_amplitude = tone_amplitude(
+                output, frequency=440, start_s=1.4, end_s=1.9
+            )
+            # Mono narration is up-mixed to stereo with a power-preserving matrix,
+            # so the per-channel level is the input amplitude / sqrt(2), not the
+            # input amplitude. Distortion would change this projection.
+            self.assertAlmostEqual(narration_amplitude, 0.2 / math.sqrt(2), delta=0.01)
+            self.assertLessEqual(wave_peak(output), 0.951)
+
+            before_effect = tone_amplitude(output, frequency=3000, start_s=2.8, end_s=3.2)
+            at_effect = tone_amplitude(output, frequency=3000, start_s=3.35, end_s=3.6)
+            self.assertGreater(at_effect, before_effect * 5 + 0.005)
 
 
 if __name__ == "__main__":

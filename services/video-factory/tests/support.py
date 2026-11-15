@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
+import struct
 import sys
 import wave
 from typing import Mapping
@@ -119,6 +121,41 @@ def write_tiny_wav(path: str | pathlib.Path) -> pathlib.Path:
     return target
 
 
+def write_tone_wav(
+    path: str | pathlib.Path,
+    *,
+    frequency: float,
+    amplitude: float,
+    duration_s: float,
+    active: tuple[float, float] | None = None,
+    sample_rate: int = 48_000,
+) -> pathlib.Path:
+    """Write a short, non-silent 16-bit PCM tone; ``active`` windows it in time.
+
+    Integration tests need a measurable signal: loudness, ducking depth and the
+    delayed effect can only be asserted on audio that is not silence.
+    """
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    count = round(duration_s * sample_rate)
+    samples = bytearray()
+    for index in range(count):
+        time_s = index / sample_rate
+        enabled = active is None or active[0] <= time_s < active[1]
+        sample = (
+            round(32767 * amplitude * math.sin(2 * math.pi * frequency * time_s))
+            if enabled
+            else 0
+        )
+        samples.extend(struct.pack("<h", sample))
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(samples)
+    return target
+
+
 class RecordingTTS:
     """TTS giả ghi WAV im lặng; chia đều duration_s của cảnh cho các câu."""
 
@@ -185,7 +222,8 @@ class FakeRenderer:
         out.write_bytes(b"FAKE-MP4" + pathlib.Path(composition).read_bytes()[:16])
         from renderer import AudioRenderResult
 
-        return AudioRenderResult(audio_mixed=bool(audio_plan and audio_plan.has_audio))
+        # This renderer writes a placeholder MP4 and never runs the audio mix.
+        return AudioRenderResult()
 
 
 def make_package(

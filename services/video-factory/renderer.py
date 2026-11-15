@@ -17,14 +17,15 @@ subprocess danh sách tham số, không shell.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Sequence
+from typing import Protocol, Sequence
 
 import audio_mixer
 
@@ -74,6 +75,56 @@ class AudioRenderResult:
 
     audio_mixed: bool = False
     warnings: tuple[str, ...] = ()
+    included_effects: tuple[audio_mixer.ScheduledEffect, ...] = ()
+
+
+class RendererProtocol(Protocol):
+    """Contract implemented by production and test renderers used by the worker."""
+
+    def render(
+        self,
+        composition: str | Path,
+        out: str | Path,
+        *,
+        audio: str | Path | None = None,
+        audio_plan: audio_mixer.AudioPlan | None = None,
+        duration_s: float | None = None,
+    ) -> AudioRenderResult: ...
+
+
+def _usable_audio_plan(
+    plan: audio_mixer.AudioPlan | None, duration_s: float | None
+) -> tuple[audio_mixer.AudioPlan | None, tuple[str, ...]]:
+    """Remove malformed/unreadable effects before they can abort the music mix."""
+    if plan is None:
+        return None, ()
+    try:
+        duration = float(duration_s) if duration_s is not None else None
+    except (TypeError, ValueError):
+        return plan, ()
+    if duration is None or not math.isfinite(duration) or duration <= 0:
+        return plan, ()
+
+    valid: list[audio_mixer.ScheduledEffect] = []
+    warnings: list[str] = []
+    for effect in plan.effects:
+        try:
+            start_s = float(effect.start_s)
+            asset_path = Path(effect.asset.path)
+            with asset_path.open("rb") as handle:
+                readable = bool(handle.read(1))
+            usable = math.isfinite(start_s) and 0 <= start_s < duration and readable
+        except (OSError, TypeError, ValueError):
+            usable = False
+        if usable:
+            valid.append(effect)
+        else:
+            warnings.append(
+                f"dropped an unusable sound effect at scene {effect.scene_id}"
+            )
+    if not warnings:
+        return plan, ()
+    return replace(plan, effects=tuple(valid)), tuple(warnings)
 
 
 def _looks_secret(name: str) -> bool:
@@ -279,12 +330,27 @@ class HyperFramesRenderer:
             silent = Path(tmp) / "silent.mp4"
             self._render_silent(project_dir, silent, deadline=deadline)
             self._require_output(silent)
+            audio_plan, effect_warnings = _usable_audio_plan(audio_plan, duration_s)
             audio_input = narration
-            audio_result = AudioRenderResult()
+            audio_warnings = list(effect_warnings)
+            if audio_plan is not None and audio_plan.music is not None and narration is not None:
+                narration_dbfs = audio_mixer.narration_rms_dbfs(narration)
+                if narration_dbfs is None:
+                    audio_warnings.append(
+                        "could not measure narration loudness; sidechain ducking may be weak"
+                    )
+                elif narration_dbfs < audio_mixer.QUIET_NARRATION_DBFS:
+                    audio_warnings.append(
+                        "narration is too quiet for reliable sidechain ducking "
+                        f"({narration_dbfs:.1f} dBFS)"
+                    )
+            audio_result = AudioRenderResult(warnings=tuple(audio_warnings))
             if audio_plan is not None and audio_plan.has_audio:
                 if narration is None or duration_s is None:
                     audio_result = AudioRenderResult(
-                        warnings=("audio mix needs narration and measured duration; kept original audio",)
+                        warnings=tuple(
+                            (*audio_warnings, "audio mix needs narration and measured duration; kept original audio")
+                        )
                     )
                 else:
                     mixed = Path(tmp) / "mixed.wav"
@@ -305,7 +371,13 @@ class HyperFramesRenderer:
                         )
                         self._require_output(mixed)
                         audio_input = mixed
-                        audio_result = AudioRenderResult(audio_mixed=True)
+                        audio_result = AudioRenderResult(
+                            audio_mixed=True,
+                            warnings=tuple(audio_warnings),
+                            included_effects=audio_plan.effects,
+                        )
+                    except RenderTimeout:
+                        raise
                     except (
                         audio_mixer.AudioMixError,
                         RenderError,
@@ -314,7 +386,9 @@ class HyperFramesRenderer:
                     ) as exc:
                         warning = "audio mixing failed; rendered with narration only"
                         logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
-                        audio_result = AudioRenderResult(warnings=(warning,))
+                        audio_result = AudioRenderResult(
+                            warnings=tuple((*audio_warnings, warning))
+                        )
             if narration is None:
                 os.replace(silent, target)
             else:

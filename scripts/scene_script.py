@@ -50,10 +50,14 @@ LICENSES = {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair
 LICENSE_ALIASES = {
     "cc by 4.0": "cc-by",
     "cc0": "public-domain",
+    "cc0-1.0": "public-domain",
+    "cc-by-4.0": "cc-by",
+    "cc-by-sa-4.0": "cc-by-sa",
     "pexels license": "licensed",
     "pixabay license": "licensed",
 }
 HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
+_AUDIO_EFFECT_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z", re.ASCII)
 
 
 class Finding(NamedTuple):
@@ -94,6 +98,28 @@ def _req_enum(obj: dict, key: str, allowed: set[str], path: str, out: list[Findi
     return value
 
 
+def _check_audio(scene: dict, path: str, out: list[Finding]) -> None:
+    """Validate the optional effect marker consumed by the Video Factory mixer."""
+    if "audio" not in scene:
+        return
+    audio = scene.get("audio")
+    if not isinstance(audio, dict):
+        out.append(Finding("error", "SCHEMA", f"{path}.audio", "nếu có thì phải là mapping"))
+        return
+    if "effect" not in audio:
+        return
+    effect = audio.get("effect")
+    if not isinstance(effect, str) or not effect.strip() or not _AUDIO_EFFECT_SLUG.fullmatch(effect):
+        out.append(
+            Finding(
+                "error",
+                "SCHEMA",
+                f"{path}.audio.effect",
+                "phải là slug ASCII (tối đa 32 ký tự) hoặc 'none'",
+            )
+        )
+
+
 def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> tuple[float, str | None]:
     """Trả về (thời lượng hợp lệ hoặc 0, loại hình ảnh)."""
     path = f"$.scenes[{i}]"
@@ -110,6 +136,7 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
         out.append(Finding("error", "SCHEMA", f"{path}.duration_s", "bắt buộc, là số giây > 0"))
         duration = 0.0
     _req_str(scene, "narration", path, out)
+    _check_audio(scene, path, out)
 
     visual = scene.get("visual")
     if not isinstance(visual, dict):
@@ -221,6 +248,10 @@ def validate(doc: Any) -> list[Finding]:
         video = {}
     for key in ("id", "title", "hook"):
         _req_str(video, key, "$.video", out)
+    if "mood" in video and not _s(video.get("mood")):
+        out.append(
+            Finding("error", "SCHEMA", "$.video.mood", "nếu có thì phải là chuỗi không rỗng")
+        )
     if not _s(video.get("unique_value")):
         out.append(Finding("error", "BG-UNIQUE", "$.video.unique_value", "mỗi video cần một giá trị riêng"))
     _req_enum(video, "channel", CHANNELS, "$.video", out)

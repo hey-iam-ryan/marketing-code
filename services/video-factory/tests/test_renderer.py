@@ -204,6 +204,139 @@ class HyperFramesRendererTest(unittest.TestCase):
         mux_command = runner.calls[2]["command"]
         self.assertTrue(any("mixed.wav" in argument for argument in mux_command))
 
+    def test_drops_an_unusable_effect_but_keeps_music_mix(self):
+        runner = Runner()
+        narration = support.write_tiny_wav(self.dir / "narration.wav")
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        good_effect_path = support.write_tiny_wav(self.dir / "good-whoosh.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        good_effect = audio_mixer.ScheduledEffect(
+            audio_mixer.AudioAsset(
+                good_effect_path,
+                "good-whoosh.wav",
+                "https://audio.example/good-sfx",
+                "CC0-1.0",
+                "whoosh",
+            ),
+            3.0,
+            "s2",
+        )
+        missing_effect = audio_mixer.ScheduledEffect(
+            audio_mixer.AudioAsset(
+                self.dir / "missing.wav", "missing.wav", "https://audio.example/sfx", "CC0-1.0", "whoosh"
+            ),
+            4.0,
+            "s2",
+        )
+        late_effect = audio_mixer.ScheduledEffect(
+            audio_mixer.AudioAsset(
+                good_effect_path,
+                "late-whoosh.wav",
+                "https://audio.example/late-sfx",
+                "CC0-1.0",
+                "whoosh",
+            ),
+            13.0,
+            "s3",
+        )
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=audio_mixer.AudioPlan(
+                mood="tense", music=music, effects=(good_effect, missing_effect, late_effect)
+            ),
+            duration_s=13.0,
+        )
+
+        self.assertTrue(result.audio_mixed)
+        self.assertEqual(result.included_effects, (good_effect,))
+        self.assertTrue(any("dropped an unusable sound effect" in warning for warning in result.warnings))
+        mix_command = runner.calls[1]["command"]
+        self.assertIn(str(music_path), mix_command)
+        self.assertIn(str(good_effect_path), mix_command)
+        self.assertNotIn(str(missing_effect.asset.path), mix_command)
+        self.assertEqual(mix_command.count(str(good_effect_path)), 1)
+
+    def _quiet_narration(self) -> pathlib.Path:
+        return support.write_tone_wav(
+            self.dir / "quiet-narration.wav",
+            frequency=440,
+            amplitude=0.02,
+            duration_s=0.5,
+            sample_rate=24_000,
+        )
+
+    def test_warns_when_narration_is_too_quiet_for_reliable_ducking(self):
+        runner = Runner()
+        narration = self._quiet_narration()
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=audio_mixer.AudioPlan(mood="tense", music=music),
+            duration_s=13.0,
+        )
+
+        self.assertTrue(any("narration is too quiet" in warning for warning in result.warnings))
+
+    def test_loud_narration_does_not_warn_about_ducking(self):
+        runner = Runner()
+        narration = support.write_tone_wav(
+            self.dir / "loud-narration.wav",
+            frequency=440,
+            amplitude=0.2,
+            duration_s=0.5,
+            sample_rate=24_000,
+        )
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=audio_mixer.AudioPlan(mood="tense", music=music),
+            duration_s=13.0,
+        )
+
+        self.assertTrue(result.audio_mixed)
+        self.assertEqual(result.warnings, ())
+
+    def test_mix_timeout_is_not_reported_as_a_fallback(self):
+        class MixTimeoutRunner(Runner):
+            def __call__(self, command, **kwargs):
+                if "-filter_complex" in command:
+                    self.calls.append({"command": list(command), **kwargs})
+                    raise subprocess.TimeoutExpired(cmd=command, timeout=kwargs["timeout"])
+                return super().__call__(command, **kwargs)
+
+        runner = MixTimeoutRunner()
+        narration = support.write_tiny_wav(self.dir / "narration.wav")
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        plan = audio_mixer.AudioPlan(mood="tense", music=music)
+
+        with self.assertRaises(RenderTimeout):
+            HyperFramesRenderer(runner=runner).render(
+                self.composition,
+                self.out,
+                audio=narration,
+                audio_plan=plan,
+                duration_s=13.0,
+            )
+
+        self.assertEqual(len(runner.calls), 2)
+
     def test_audio_mix_failure_falls_back_to_narration(self):
         calls = []
 

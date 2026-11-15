@@ -41,7 +41,7 @@ import stat
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -53,12 +53,18 @@ try:
 except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
     grp = None  # type: ignore[assignment]
 
+import audio_mixer
 import protocol
 import scene_gate
 import static_check
 import timing
-import audio_mixer
-from renderer import RENDER_ENTRY_NAME, HyperFramesRenderer, RenderError
+from renderer import (
+    AudioRenderResult,
+    HyperFramesRenderer,
+    RENDER_ENTRY_NAME,
+    RenderError,
+    RendererProtocol,
+)
 from tts import (
     SilentTTS,
     TTSEngine,
@@ -241,7 +247,7 @@ class RenderWorker:
         packages_root: str | os.PathLike[str],
         *,
         tts: TTSEngine,
-        renderer: Any,
+        renderer: RendererProtocol,
         scene_script: Any = None,
         audio_library_dir: str | os.PathLike[str] | None = None,
         now=_now_iso,
@@ -607,8 +613,8 @@ class RenderWorker:
             except RenderError:
                 tmp_video.unlink(missing_ok=True)
                 raise
-            audio_mixed = bool(getattr(render_audio, "audio_mixed", False))
-            audio_warnings = tuple(getattr(render_audio, "warnings", ()))
+            audio_mixed = render_audio.audio_mixed
+            audio_warnings = render_audio.warnings
             for warning in audio_warnings:
                 logging.warning("Video Factory audio: %s", warning)
             try:
@@ -630,7 +636,12 @@ class RenderWorker:
                 narration_s=narration,
                 tts_name=getattr(self.tts, "name", type(self.tts).__name__),
             )
-            report["audio"] = audio_plan.report(
+            report_audio_plan = (
+                replace(audio_plan, effects=render_audio.included_effects)
+                if audio_mixed
+                else audio_plan
+            )
+            report["audio"] = report_audio_plan.report(
                 audio_mixed=audio_mixed, warnings=audio_warnings
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
@@ -1226,7 +1237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     duration_s=None,
                 ):  # noqa: ANN001
                     Path(out).write_bytes(b"FAKE-MP4")
-                    return None
+                    return AudioRenderResult()
 
             renderer = _FakeRenderer()
         else:

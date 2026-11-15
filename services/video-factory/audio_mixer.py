@@ -11,6 +11,8 @@ import json
 import math
 import os
 import re
+import struct
+import wave
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
@@ -22,6 +24,27 @@ SUPPORTED_AUDIO_SUFFIXES = frozenset({".aac", ".flac", ".m4a", ".mp3", ".ogg", "
 MAX_MANIFEST_ITEMS = 256
 MUSIC_VOLUME = 0.14
 EFFECT_VOLUME = 0.24
+# Narration is the sidechain input and the compressor detects its RMS against an
+# absolute threshold, so quiet TTS stops ducking the bed. level_sc lifts the
+# sidechain before detection; measured in the ffmpeg 5.1 image, below
+# QUIET_NARRATION_DBFS narration the shipping graph cannot reach ~7 dB of ducking,
+# so the renderer warns instead of reporting a silent mix as success.
+SIDECHAIN_LEVEL = 4
+QUIET_NARRATION_DBFS = -35.0
+# Keep in sync with scripts/scene_script.py: package QA normalizes audio licences
+# against that catalogue, so the mixer must warn about exactly the same values.
+AUDIO_LICENSES = frozenset(
+    {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
+)
+AUDIO_LICENSE_ALIASES = {
+    "cc0": "public-domain",
+    "cc0-1.0": "public-domain",
+    "cc by 4.0": "cc-by",
+    "cc-by-4.0": "cc-by",
+    "cc-by-sa-4.0": "cc-by-sa",
+    "pexels license": "licensed",
+    "pixabay license": "licensed",
+}
 
 
 @dataclass(frozen=True)
@@ -108,6 +131,36 @@ def _slug(value: object) -> str | None:
     return text
 
 
+def _license_key(value: str) -> str:
+    text = value.strip().casefold()
+    return AUDIO_LICENSE_ALIASES.get(text, text)
+
+
+def narration_rms_dbfs(path: str | os.PathLike[str]) -> float | None:
+    """Measure PCM16 WAV narration loudness without loading the whole voice track.
+
+    The worker's TTS contract writes uncompressed PCM WAV. Other encodings return
+    ``None`` so the renderer can surface that it could not assess the ducking guard.
+    """
+    try:
+        with wave.open(str(path), "rb") as handle:
+            if handle.getcomptype() != "NONE" or handle.getsampwidth() != 2:
+                return None
+            squared_sum = 0
+            sample_count = 0
+            while frames := handle.readframes(max(handle.getframerate(), 1)):
+                usable = len(frames) - (len(frames) % 2)
+                for (sample,) in struct.iter_unpack("<h", frames[:usable]):
+                    squared_sum += sample * sample
+                sample_count += usable // 2
+    except (OSError, EOFError, wave.Error, struct.error):
+        return None
+    if sample_count == 0:
+        return None
+    rms = math.sqrt(squared_sum / sample_count) / 32768.0
+    return 20.0 * math.log10(max(rms, 1e-12))
+
+
 def _inside_library(root: Path, relative: object) -> tuple[Path, str] | None:
     if not isinstance(relative, str) or not relative or "\\" in relative or "\x00" in relative:
         return None
@@ -144,6 +197,7 @@ def _asset(
         return None, f"ignored a {section} entry without source or license"
     if category is None:
         return None, f"ignored a {section} entry with an invalid category"
+    license_key = _license_key(license_name)
     file = _inside_library(root, raw.get("file"))
     if file is None:
         return None, f"ignored an unsafe or missing {section} file"
@@ -156,7 +210,9 @@ def _asset(
             license=license_name.strip(),
             category=category,
         ),
-        None,
+        None
+        if license_key in AUDIO_LICENSES
+        else f"unknown audio license '{license_name.strip()}' on {section} entry",
     )
 
 
@@ -191,19 +247,24 @@ def _read_library(root: Path) -> tuple[list[AudioAsset], list[AudioAsset], list[
             entry, warning = _asset(root, raw, section=section)
             if entry is not None:
                 result[section].append(entry)
-            elif warning:
+            if warning:
                 warnings.append(warning)
     return result["music"], result["effects"], list(dict.fromkeys(warnings))
 
 
-def _video_mood(script: Mapping[str, Any]) -> str | None:
+def _video_mood(script: Mapping[str, Any], warnings: list[str]) -> str | None:
     video = script.get("video")
     if not isinstance(video, Mapping):
         return None
     for key in ("mood", "emotion", "audio_mood"):
-        value = _slug(video.get(key))
+        if key not in video:
+            continue
+        raw = video.get(key)
+        value = _slug(raw)
         if value is not None:
             return value
+        warnings.append(f"rejected video.{key} as an audio mood slug")
+        return None
     return None
 
 
@@ -227,7 +288,7 @@ def select_audio(
     """
     root = Path(library_dir) if library_dir is not None else configured_audio_dir()
     music, effects, warnings = _read_library(root)
-    mood = _video_mood(script)
+    mood = _video_mood(script, warnings)
     requested_mood = mood or "default"
     music.sort(key=lambda item: item.relative_path)
     matching = [item for item in music if item.category == requested_mood]
@@ -237,7 +298,10 @@ def select_audio(
             warnings.append("no music matched the script mood; used the default track")
     chosen_music = matching[0] if matching else None
     if music and chosen_music is None:
-        warnings.append("no music matched the script mood; rendered without background music")
+        if mood is None:
+            warnings.append("no default music track matched; rendered without background music")
+        else:
+            warnings.append("no music matched the script mood; rendered without background music")
 
     effects.sort(key=lambda item: (item.category, item.relative_path))
     by_kind: dict[str, AudioAsset] = {}
@@ -322,7 +386,8 @@ def build_mix_command(
             "asetpts=PTS-STARTPTS[music]"
         )
         graph.append(
-            "[music][sidechain]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300[ducked]"
+            "[music][sidechain]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300:"
+            f"level_sc={SIDECHAIN_LEVEL}[ducked]"
         )
         mix_inputs = ["[narr]", "[ducked]"]
     else:

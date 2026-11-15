@@ -50,6 +50,44 @@ class ValidateTest(unittest.TestCase):
         doc["scenes"][1]["visual"]["type"] = "hologram"
         self.assertEqual(codes(scene_script.validate(doc)), ["SCHEMA", "SCHEMA", "SCHEMA"])
 
+    def test_optional_video_mood_must_be_a_non_empty_string(self):
+        doc = load_example()
+        self.assertEqual(scene_script.validate(doc), [])
+        # The gate only requires a non-empty string; the mixer warns when it cannot
+        # use the value as an audio mood slug (see test_audio_mixer).
+        for mood in ("tense", "Hồi hộp"):
+            with self.subTest(accepted=mood):
+                doc["video"]["mood"] = mood
+                self.assertEqual(scene_script.validate(doc), [])
+
+        for mood in ("", "   ", ["tense"], {"name": "tense"}, 1):
+            with self.subTest(mood=mood):
+                doc["video"]["mood"] = mood
+                findings = scene_script.validate(doc)
+                self.assertEqual(codes(findings), ["SCHEMA"])
+                self.assertEqual(findings[0].path, "$.video.mood")
+
+    def test_optional_scene_audio_effect_must_be_a_slug_or_none(self):
+        doc = load_example()
+        self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][0]["audio"] = {"effect": "whoosh-2"}
+        self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][0]["audio"] = {"effect": "none"}
+        self.assertEqual(scene_script.validate(doc), [])
+
+        invalid_values = ("", "   ", "Hồi hộp", "bad effect", "../effect", [], {})
+        for effect in invalid_values:
+            with self.subTest(effect=effect):
+                doc["scenes"][0]["audio"] = {"effect": effect}
+                findings = scene_script.validate(doc)
+                self.assertEqual(codes(findings), ["SCHEMA"])
+                self.assertEqual(findings[0].path, "$.scenes[0].audio.effect")
+
+        doc["scenes"][0]["audio"] = "whoosh"
+        findings = scene_script.validate(doc)
+        self.assertEqual(codes(findings), ["SCHEMA"])
+        self.assertEqual(findings[0].path, "$.scenes[0].audio")
+
     def test_duplicate_scene_id(self):
         doc = load_example()
         doc["scenes"][1]["id"] = "s1"
@@ -185,7 +223,15 @@ class StorytellingTest(unittest.TestCase):
 
     def test_license_aliases(self):
         doc = load_example()
-        for alias in ("CC BY 4.0", "cc0", "Pexels License", "Pixabay License"):
+        for alias in (
+            "CC BY 4.0",
+            "cc0",
+            "CC0-1.0",
+            "CC-BY-4.0",
+            "CC-BY-SA-4.0",
+            "Pexels License",
+            "Pixabay License",
+        ):
             doc["scenes"][1]["visual"]["asset"]["license"] = alias
             with self.subTest(alias=alias):
                 self.assertEqual(scene_script.validate(doc), [])

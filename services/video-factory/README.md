@@ -96,6 +96,11 @@ file. `file` là đường dẫn tương đối bên trong mount, không đượ
 khỏi thư viện. `mood` là nhãn cho track nhạc; `kind` là `transition`, `whoosh`,
 `pop`, `emphasis` hoặc nhãn hiệu ứng khác.
 
+Giấy phép audio dùng cùng các giá trị chuẩn và alias với danh mục ở `scripts/scene_script.py`
+(`public-domain`, `cc-by`, `cc-by-sa`, `licensed`, `press-kit`, `fair-use-claim`, cùng alias CC0/CC-BY phổ biến).
+Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh báo; Package QA kiểm tra lại
+`report.json.audio.files` và chặn gói nếu nguồn hoặc giấy phép không hợp lệ.
+
 ```json
 {
   "version": 1,
@@ -123,7 +128,10 @@ Worker khớp mood theo `video.mood` (chấp nhận thêm `video.emotion` hoặc
 khớp mood tường minh, worker thử `default`. Mỗi cảnh sau cảnh đầu nhận hiệu ứng
 `transition` (hoặc `whoosh`) tại `start_s` đo từ WAV TTS; `scene.audio.effect` có thể
 chọn loại khác hoặc đặt `none`. Nhạc chạy ở mức thấp, được sidechain-compress khi có
-lời kể; hiệu ứng được delay tới mốc cảnh, rồi toàn bộ mix qua limiter trước khi mux.
+lời kể với `level_sc=4`; nếu RMS lời kể dưới -35 dBFS hoặc không đo được, report ghi cảnh báo
+vì ducking sẽ yếu (dưới khoảng 7 dB) dù mix vẫn chạy.
+Hiệu ứng được delay tới mốc cảnh; file thiếu, không đọc được hoặc nằm ngoài timeline bị bỏ riêng,
+rồi toàn bộ mix qua limiter trước khi mux.
 Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép riêng lời kể. Tổng
 deadline HyperFrames + trộn + mux là 900 giây.
 
@@ -330,6 +338,22 @@ dùng nhóm chung `content` (GID 10010, cố định trong Dockerfile): `/packag
 đã tồn tại trên server được **mỗi bên tự sửa phần do user của mình sở hữu** khi khởi động
 (`ensure_shared_store`); nếu `/packages` không ghi được bởi user hiện tại, hai bên ghi một dòng
 cảnh báo.
+
+Thư viện audio mặc định lấy từ `/srv/marketing/audio` trên host (`VIDEO_FACTORY_AUDIO_HOST_DIR`)
+và mount chỉ đọc tại `/opt/video-factory/audio`. Vì Compose tạo thư mục thiếu với `create_host_path: true`,
+hãy tạo thư mục và giao quyền cho user chạy lệnh tải file trước khi khởi động:
+
+```sh
+sudo mkdir -p /srv/marketing/audio
+sudo chown "$(id -un):$(id -gn)" /srv/marketing/audio
+```
+
+Thay đường dẫn trong hai lệnh nếu đặt `VIDEO_FACTORY_AUDIO_HOST_DIR` khác mặc định. Worker chỉ cần
+quyền đọc; người vận hành cần quyền ghi để chép manifest và audio vào thư viện.
+
+| Biến | Mặc định | Việc |
+|---|---|---|
+| `VIDEO_FACTORY_AUDIO_HOST_DIR` | `/srv/marketing/audio` | Thư mục audio trên host, mount read-only vào Video Factory; tạo và cấp quyền cho user vận hành trước khi khởi động |
 
 Build context là repo root; `Dockerfile.dockerignore` chỉ cho vào những file mà Dockerfile COPY.
 Font thương hiệu **đã có trong image** tại `/opt/video-factory/fonts/` (Be Vietnam Pro,
