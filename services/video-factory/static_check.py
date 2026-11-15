@@ -461,25 +461,28 @@ def _is_lottie_animation_ref(raw: str) -> bool:
     return str(raw) == TRUSTED_LOTTIE_ANIMATION
 
 
+def _relative_kit_path(normalized: str) -> str | None:
+    """Đổi giá trị đã chuẩn hóa thành đường dẫn kit tương đối, nếu là tài nguyên kit."""
+    if normalized.startswith(TRUSTED_ABSOLUTE_KIT):
+        return TRUSTED_RELATIVE_KIT + normalized[len(TRUSTED_ABSOLUTE_KIT):]
+    if normalized.startswith(TRUSTED_RELATIVE_KIT):
+        return normalized
+    return None
+
+
 def referenced_kit_paths(html_text: str) -> list[str]:
     """Đường dẫn kit đã chuẩn hóa mà composition dùng, để ghi nguồn tài nguyên.
 
-    Dùng cùng phép chuẩn hóa với checker (HTML-unescape, percent-decode, normpath) nên
-    ``report.json`` không thể ghi một tài nguyên khác với tài nguyên đã kiểm tra.
+    Dùng đúng phép trích xuất và chuẩn hóa của checker (HTML-unescape, percent-decode,
+    normpath; ``srcset``, ``poster`` và ``url()``/``image-set()`` trong ``style`` và
+    ``<style>``) nên ``report.json`` không thể ghi một tài nguyên khác với tài nguyên
+    đã kiểm tra.
     """
     found: set[str] = set()
-    for tag in _parse(html_text).tags:
-        for name in ("src", "href", "data-lottie-src"):
-            raw = tag.attrs.get(name)
-            if not raw:
-                continue
-            normalized, code = normalize_reference(raw, allow_relative_kit=True)
-            if code or not normalized:
-                continue
-            if normalized.startswith(TRUSTED_ABSOLUTE_KIT):
-                normalized = TRUSTED_RELATIVE_KIT + normalized[len(TRUSTED_ABSOLUTE_KIT):]
-            if normalized.startswith(TRUSTED_RELATIVE_KIT):
-                found.add(normalized)
+    parser = _parse(html_text)
+    scene_at = lambda offset: ""  # noqa: E731
+    _check_tags(parser, scene_at=scene_at, findings=[], seen=set(), kit_paths=found)
+    _check_code_blocks(html_text, scene_at=scene_at, findings=[], seen=set(), kit_paths=found)
     return sorted(found)
 
 
@@ -511,8 +514,13 @@ def _add_ref_finding(
     attr: str,
     scene_id: str,
     offset: int,
+    kit_paths: set[str] | None = None,
 ) -> None:
-    _, code = normalize_reference(raw, allow_relative_kit=True)
+    normalized, code = normalize_reference(raw, allow_relative_kit=True)
+    if kit_paths is not None and normalized is not None and not code:
+        path = _relative_kit_path(normalized)
+        if path is not None:
+            kit_paths.add(path)
     if not code:
         return
     message = f"{attr}={raw!r} trỏ ra ngoài kit và tài nguyên của gói"
@@ -559,6 +567,7 @@ def _check_css(
     offset: int,
     findings: list[Finding],
     seen: set[tuple[str, str]],
+    kit_paths: set[str] | None = None,
 ) -> None:
     decoded = _decode_css_escapes(css)
     for match in _CSS_IMPORT_RE.finditer(decoded):
@@ -607,6 +616,7 @@ def _check_css(
             attr="url()",
             scene_id=scene_id,
             offset=offset + match.start(),
+            kit_paths=kit_paths,
         )
     for match in _CSS_IMAGE_SET_RE.finditer(decoded):
         inner = _css_call_arguments(decoded, match.end())
@@ -633,6 +643,7 @@ def _check_css(
                 attr="image-set()",
                 scene_id=scene_id,
                 offset=offset + match.start(),
+                kit_paths=kit_paths,
             )
 
 
@@ -643,6 +654,7 @@ def _check_srcset(
     offset: int,
     findings: list[Finding],
     seen: set[tuple[str, str]],
+    kit_paths: set[str] | None = None,
 ) -> None:
     for candidate in str(raw).split(","):
         candidate = candidate.strip()
@@ -650,7 +662,13 @@ def _check_srcset(
             continue
         url = candidate.split()[0]
         _add_ref_finding(
-            findings, seen, raw=url, attr="srcset", scene_id=scene_id, offset=offset
+            findings,
+            seen,
+            raw=url,
+            attr="srcset",
+            scene_id=scene_id,
+            offset=offset,
+            kit_paths=kit_paths,
         )
 
 
@@ -676,6 +694,7 @@ def _check_tags(
     scene_at: object,
     findings: list[Finding],
     seen: set[tuple[str, str]],
+    kit_paths: set[str] | None = None,
 ) -> None:
     scripts = [tag for tag in parser.tags if tag.name == "script"]
     for tag in scripts[1:]:
@@ -755,8 +774,18 @@ def _check_tags(
                 )
                 continue
             if name in ("srcset", "imagesrcset"):
-                _check_srcset(value, scene_id=scene_id, offset=tag.start, findings=findings, seen=seen)
+                _check_srcset(
+                    value,
+                    scene_id=scene_id,
+                    offset=tag.start,
+                    findings=findings,
+                    seen=seen,
+                    kit_paths=kit_paths,
+                )
             elif name in URL_ATTRS:
+                target_kit_paths = kit_paths
+                if name == "data-lottie-src" and not _is_lottie_animation_ref(value):
+                    target_kit_paths = None
                 _add_ref_finding(
                     findings,
                     seen,
@@ -764,6 +793,7 @@ def _check_tags(
                     attr=name,
                     scene_id=scene_id,
                     offset=tag.start,
+                    kit_paths=target_kit_paths,
                 )
                 if name == "data-lottie-src" and not _is_lottie_animation_ref(value):
                     normalized, code = normalize_reference(value, allow_relative_kit=True)
@@ -785,6 +815,7 @@ def _check_tags(
                     offset=tag.start,
                     findings=findings,
                     seen=seen,
+                    kit_paths=kit_paths,
                 )
             if name not in GLOBAL_ATTRS and name not in allowed:
                 _add(
@@ -857,6 +888,7 @@ def _check_code_blocks(
     scene_at: object,
     findings: list[Finding],
     seen: set[tuple[str, str]],
+    kit_paths: set[str] | None = None,
 ) -> None:
     for match in _CODE_BLOCK_RE.finditer(html_text):
         kind = match.group(1).casefold()
@@ -870,6 +902,7 @@ def _check_code_blocks(
                 offset=content_start,
                 findings=findings,
                 seen=seen,
+                kit_paths=kit_paths,
             )
             continue
         if content.strip():

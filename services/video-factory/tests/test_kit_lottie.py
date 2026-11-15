@@ -7,8 +7,11 @@ import unittest
 
 from tests import support
 
+import static_check
+import worker as worker_module
+
 KIT = support.VIDEO_FACTORY / "kit"
-EMBEDDED_PREFIX = b"window.__VIDEO_FACTORY_LOTTIE_DATA__ = "
+EMBEDDED_PREFIX = worker_module.KIT_EMBEDDED_PREFIX
 
 
 def source_digest(path) -> str:
@@ -56,6 +59,26 @@ class LottieKitTest(unittest.TestCase):
         self.assertIsNone(forbidden.search(source))
         self.assertIn("window.__VIDEO_FACTORY_LOTTIE_DATA__", source)
         self.assertIn('"kit/animations/mood-sparkle.json"', source)
+
+    def test_build_and_shipped_runner_share_the_worker_embedded_contract(self):
+        prefix = worker_module.KIT_EMBEDDED_PREFIX.decode("utf-8")
+        build = (KIT / "build-lottie-runner.js").read_text(encoding="utf-8")
+        runner = (KIT / "lottie-runner.js").read_text(encoding="utf-8")
+
+        build_prefix = re.search(
+            r'const embeddedPrefix = Buffer\.from\("([^"]+)", "utf8"\);', build
+        )
+        self.assertIsNotNone(build_prefix, "build script must declare the embedded prefix")
+        self.assertEqual(build_prefix.group(1), prefix)
+        self.assertIn(prefix.split(" = ", 1)[0], runner)
+
+        build_key = re.search(r'const assetPath = "([^"]+)";', build)
+        runner_key = re.search(r'var animationPath = "([^"]+)";', runner)
+        self.assertIsNotNone(build_key, "build script must declare the embedded key")
+        self.assertIsNotNone(runner_key, "runner must declare the embedded key")
+        self.assertEqual(build_key.group(1), runner_key.group(1))
+        self.assertEqual(build_key.group(1), static_check.TRUSTED_LOTTIE_ANIMATION)
+        self.assertIn(build_key.group(1), manifest_entries())
 
     def test_asset_manifest_has_source_and_license_for_character_and_runner(self):
         entries = manifest_entries()

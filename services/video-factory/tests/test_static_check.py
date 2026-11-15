@@ -147,6 +147,45 @@ class ForbiddenPatternTest(unittest.TestCase):
             ],
         )
 
+    def test_every_accepted_reference_shape_is_tracked(self):
+        cases = {
+            "srcset": '<img srcset="kit/characters/peep-37.svg 1x" alt="Người kể">',
+            "srcset-normalized": (
+                '<img srcset="kit/%63haracters/peep-37.svg 2x, '
+                '/opt/video-factory/kit/characters/peep-37.svg 1x" alt="Người kể">'
+            ),
+            "poster": '<video poster="kit/characters/peep-37.svg"></video>',
+            "style-url": '<div style="background: url(kit/characters/peep-37.svg)">x</div>',
+            "style-image-set": (
+                '<div style="background: image-set(\'kit/characters/peep-37.svg\' 1x)">x</div>'
+            ),
+            "style-block-url": (
+                '<style>.scene { background-image: url("kit/characters/peep-37.svg"); }</style>'
+            ),
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                composition = html_with(body)
+                self.assertEqual(
+                    static_check.check_html(composition, [("s1", 4), ("s2", 5)]),
+                    [],
+                )
+                self.assertIn(
+                    "kit/characters/peep-37.svg",
+                    static_check.referenced_kit_paths(composition),
+                )
+
+    def test_non_kit_references_are_not_tracked(self):
+        composition = html_with(
+            '<img src="assets/photo.jpg" '
+            'srcset="assets/a.png 1x" '
+            'style="background: url(assets/bg.png)">'
+        )
+        self.assertEqual(
+            static_check.referenced_kit_paths(composition),
+            ["kit/animations.css", "kit/styles.css"],
+        )
+
     def test_external_refs_and_css(self):
         cases = [
             ('<img src="assets/ok.png" style="background: url(https://evil.example/a.png)">', "EXTERNAL_URL"),
