@@ -381,9 +381,12 @@ volume bind `:ro` **bị comment** (mẫu ở `infra/docker-compose.yml`, cùng 
 và model VieNeu): bật thư viện thì bỏ comment volume, đặt hai biến trong
 `infra/settings.env`, rồi deploy/chạy lại service `video-factory`. Thiếu thư mục, thư
 mục rỗng, manifest hỏng hay ffmpeg lỗi đều **không làm hỏng video**: worker dựng với
-`narration.wav` như trước và ghi cảnh báo vào `report.json` (`audio.status` =
-`disabled`/`missing`/`empty`/`mix_failed`). Không có file âm thanh nào được commit vào
-repo.
+`narration.wav` như trước và ghi cảnh báo vào `report.json`. `audio.status` nhận:
+`ready` (đã trộn nhạc/SFX), `no_tracks` (manifest dùng được nhưng không chọn được file
+nào), `disabled` (không đặt `VIDEO_FACTORY_AUDIO_LIBRARY`), `missing` (thiếu thư mục
+hoặc manifest hỏng), `empty` (manifest không có file dùng được), `mix_failed` (ffmpeg
+lỗi). Mọi trạng thái trừ `ready` đều có `audio.mixed=false` và `warnings`. Không có
+file âm thanh nào được commit vào repo.
 
 ### Dựng thư viện (khoảng 10 bản nhạc, 20 hiệu ứng)
 

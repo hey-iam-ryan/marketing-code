@@ -166,6 +166,34 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(library.status, "empty")
         self.assertTrue(library.warnings)
 
+    def test_absolute_path_that_resolves_inside_the_library_is_refused(self):
+        # pathlib ghép đường dẫn tuyệt đối vào root nên containment check vẫn qua;
+        # manifest phải bị từ chối ngay vì report sẽ ghi đường dẫn tuyệt đối.
+        self.root.mkdir(parents=True, exist_ok=True)
+        inside = write_silent_wav(self.root / "music" / "a.mp3")
+        (self.root / audio.MANIFEST_NAME).write_text(
+            json.dumps(manifest([entry(str(inside), "music")])), encoding="utf-8"
+        )
+        library = audio.load_library(self.root)
+        self.assertEqual(library.status, "empty")
+        self.assertTrue(
+            any("tuyệt đối" in warning for warning in library.warnings), library.warnings
+        )
+
+    def test_relative_library_root_resolves_to_absolute_paths(self):
+        make_library(
+            self.root,
+            [entry("music/a.mp3", "music"), entry("sfx/pop.wav", "sfx", tags=["pop"])],
+        )
+        relative = pathlib.Path(os.path.relpath(self.root, pathlib.Path.cwd()))
+        self.assertFalse(relative.is_absolute())
+        library = audio.load_library(relative)
+        self.assertEqual(library.status, "ready")
+        for item in (*library.music, *library.sfx):
+            self.assertTrue(item.path.is_absolute(), item.path)
+            # report giữ đường dẫn tương đối trong manifest.
+            self.assertFalse(item.relative_path.startswith("/"))
+
     @unittest.skipUnless(os.name == "posix", "symlink chỉ có trên POSIX")
     def test_symlinked_file_is_refused(self):
         outside = write_silent_wav(pathlib.Path(self.tmp.name) / "outside.mp3")
@@ -366,6 +394,20 @@ class CommandTest(unittest.TestCase):
         start = float(graph.split("afade=t=out:st=")[1].split(":")[0])
         self.assertGreaterEqual(start, 0.0)
 
+    def test_command_uses_absolute_inputs_for_a_relative_library_root(self):
+        relative = pathlib.Path(os.path.relpath(self.root, pathlib.Path.cwd()))
+        plan = audio.plan_audio(
+            audio.load_library(relative), self.doc, self.timeline, seed=CONTENT_ID
+        )
+        command = audio.FfmpegMixer().build_command(
+            self.voice, plan, self.out, self.timeline.total_s
+        )
+        self.assertTrue(plan.music.entry.path.is_absolute())
+        self.assertIn(str(plan.music.entry.path), command)
+        for pick in plan.sfx:
+            self.assertTrue(pick.entry.path.is_absolute())
+            self.assertIn(str(pick.entry.path), command)
+
     def test_mixer_runs_ffmpeg_without_a_shell_and_a_timeout(self):
         calls = []
 
@@ -461,6 +503,19 @@ class RealMixTest(unittest.TestCase):
             duration = handle.getnframes() / float(handle.getframerate())
         self.assertAlmostEqual(duration, self.timeline.total_s, delta=0.1)
 
+    def test_mix_works_with_a_relative_library_root(self):
+        relative = pathlib.Path(os.path.relpath(self.root, pathlib.Path.cwd()))
+        plan = audio.plan_audio(
+            audio.load_library(relative), self.doc, self.timeline, seed=CONTENT_ID
+        )
+        # Đích nằm trong thư mục con để cwd của ffmpeg khác cwd lúc nạp thư viện;
+        # trước đây path tương đối được resolve theo cwd đó nên trộn lỗi và
+        # nhạc/SFX bị bỏ im lặng (status mix_failed).
+        out = self.dir / "nested" / "narration-mix.wav"
+        audio.FfmpegMixer().mix(self.voice, plan, out, self.timeline.total_s)
+        self.assertTrue(out.is_file())
+        self.assertGreater(out.stat().st_size, 0)
+
     def test_music_is_looped_when_shorter_than_the_video(self):
         short = self._tone(self.root / "music" / "short.wav", 300, duration=0.3)
         (self.root / audio.MANIFEST_NAME).write_text(
@@ -469,7 +524,7 @@ class RealMixTest(unittest.TestCase):
         plan = audio.plan_audio(
             audio.load_library(self.root), self.doc, self.timeline, seed=CONTENT_ID
         )
-        self.assertEqual(plan.music.entry.path, short)
+        self.assertEqual(plan.music.entry.path, short.resolve())
         audio.FfmpegMixer().mix(self.voice, plan, self.out, self.timeline.total_s)
         with wave.open(str(self.out), "rb") as handle:
             duration = handle.getnframes() / float(handle.getframerate())

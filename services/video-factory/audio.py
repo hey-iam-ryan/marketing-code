@@ -178,6 +178,10 @@ def _warning(name: str, reason: str) -> str:
 def _safe_entry_path(root: Path, name: object) -> Path:
     """Đường dẫn tương đối an toàn trong thư viện; từ chối ``..``/tuyệt đối/symlink."""
     text = _text(name)
+    if text.startswith("/"):
+        # pathlib ghép đường dẫn tuyệt đối vào root nên containment check vẫn qua;
+        # report sẽ ghi đường dẫn tuyệt đối, trái với hợp đồng manifest.
+        raise ValueError("không nhận đường dẫn tuyệt đối")
     if not text or not _SAFE_NAME_RE.fullmatch(text) or "\\" in text or "\x00" in text:
         raise ValueError("tên file không hợp lệ")
     parts = PurePosixPath(text).parts
@@ -272,6 +276,15 @@ def load_library(root: str | os.PathLike[str] | None) -> AudioLibrary:
         return AudioLibrary(
             STATUS_MISSING,
             warnings=(_warning(base.name or "?", "không thấy thư viện âm thanh"),),
+        )
+    try:
+        # Chuẩn hoá một lần: ffmpeg chạy với cwd là thư mục đích, nên mọi đường dẫn
+        # file phải tuyệt đối thì mới trộn được (biến môi trường có thể là tương đối).
+        base = base.resolve()
+    except OSError:
+        return AudioLibrary(
+            STATUS_MISSING,
+            warnings=(_warning(base.name or "?", "không kiểm tra được đường dẫn"),),
         )
     try:
         files, warnings = _load_manifest(base)
