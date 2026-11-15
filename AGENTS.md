@@ -8,8 +8,9 @@ phát triển repo qua Orca; hai vai trò này có trách nhiệm khác nhau.
 
 Trước khi sửa, đọc `README.md`, phần liên quan trong `docs/design-phong-marketing-ai.md`
 và hướng dẫn gần file đang sửa nhất. Mục 9 của tài liệu thiết kế quyết định thứ tự
-triển khai; các mục 2–8 mô tả đích đến. Hiện repo đang chuẩn bị Phase 1: Telegram + Hermes.
-Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu cầu.
+triển khai; các mục 2–8 mô tả đích đến. Hiện Phase 1–3 đã chạy trên server và repo đang chạy thật
+Phase 2–4 (T035, T036, T019); trạng thái từng việc xem `docs/roadmap.md`, tóm tắt ở mục "Trạng thái"
+của `README.md`. Không triển khai thành phần ngoài phạm vi nếu nhiệm vụ chưa yêu cầu.
 
 | Đường dẫn | Trách nhiệm |
 |---|---|
@@ -18,9 +19,11 @@ Không triển khai thành phần của phase sau nếu nhiệm vụ chưa yêu 
 | `docs/credentials.md` | Quản lý credentials; chỉ ghi tên key |
 | `skills/truong-phong/` | Skill vận hành Hermes và phân quyền |
 | `infra/` | Docker Compose, cấu hình mẫu và healthcheck |
+| `services/` | Ops (`ops/`), Video Factory (`video-factory/`), Image Factory (`image-factory/`); mỗi service có README |
+| `plans/` | Plan và báo cáo của từng việc lớn; trạng thái phase ghi trong plan |
 | `scripts/` | Kiểm tra repo, secrets, deploy, thông báo, roadmap và cài hook |
 | `.githooks/` | Hook git (pre-push); bật bằng `scripts/install-hooks.sh` |
-| `.github/workflows/` | CI, CD và đồng bộ roadmap hai chiều với Issue |
+| `.github/workflows/` | CI, CD, đồng bộ roadmap hai chiều với Issue, và Server check (kiểm tra trên server không cần SSH) |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `streams/`, `tasks/` | Nguồn sự thật về epic và TODO dev (mỗi việc một file) |
 | `docs/roadmap.md` | Bản xem sinh tự động từ `streams/` và `tasks/`; không sửa tay |
