@@ -93,7 +93,9 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.transport.calls, [])
         self.assertIn("=== Thẻ Kanban sẽ tạo (2) ===", out)
-        self.assertIn("Labels: tt:inbox, nv:copywriter-vn, kenh:vn", out)
+        self.assertIn(
+            "Labels: tt:inbox, nv:copywriter-vn, kenh:vn, loai:noi-dung", out
+        )
         self.assertIn("Ghi chú an toàn", out)
 
     def test_week_key_changes_across_sunday_monday_boundary(self):
@@ -136,23 +138,11 @@ class DryRunTest(unittest.TestCase):
 
 
 class ApplyGuardTest(unittest.TestCase):
-    def test_apply_without_repo_refuses_before_network(self):
-        transport = FakeTransport()
-        code, out, err = run_cli(
-            ["--apply"],
-            env={"PLANNER_GITHUB_TOKEN": TOKEN_VALUE},
-            transport=transport,
-        )
-        self.assertNotEqual(code, 0)
-        self.assertEqual(transport.calls, [])
-        self.assertIn("PLANNER_REPO", err)
-        self.assertNotIn(TOKEN_VALUE, out + err)
-
     def test_apply_without_token_refuses_without_printing_secret(self):
         transport = FakeTransport()
         code, out, err = run_cli(
             ["--apply"],
-            env={"PLANNER_REPO": "owner/marketing-hq"},
+            env={"PLANNER_REPO": "owner/marketing-code"},
             transport=transport,
         )
         self.assertNotEqual(code, 0)

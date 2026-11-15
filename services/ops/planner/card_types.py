@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Sequence
 
-from planner.labels import TT_LABELS
+from planner.labels import CONTENT_LABEL, TT_LABELS
 
 VALID_NV_CODES = frozenset(
     {
@@ -74,7 +74,7 @@ class KanbanCard:
 
 
 def validate_labels(labels: Sequence[str]) -> None:
-    """Kiểm tra bất biến label: đúng 1 ``tt:*``, 1 ``nv:<mã>``, 1 ``kenh:*``."""
+    """Kiểm tra bất biến label: đúng 1 ``tt:*``, 1 ``nv:<mã>``, 1 ``kenh:*``, 1 ``loai:*`` nội dung."""
     if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence):
         raise ValueError("labels phải là danh sách chuỗi")
     values = list(labels)
@@ -84,12 +84,17 @@ def validate_labels(labels: Sequence[str]) -> None:
     status = [label for label in values if label.startswith("tt:")]
     staff = [label for label in values if label.startswith("nv:")]
     channels = [label for label in values if label.startswith("kenh:")]
+    content = [label for label in values if label == CONTENT_LABEL]
     if len(status) != 1:
         raise ValueError("mỗi thẻ phải có đúng 1 label tt:*")
     if len(staff) != 1:
         raise ValueError("mỗi thẻ phải có đúng 1 label nv:*")
     if len(channels) != 1:
         raise ValueError("mỗi thẻ phải có đúng 1 label kenh:*")
+    if len(content) != 1:
+        raise ValueError(
+            f"mỗi thẻ nội dung phải có đúng 1 label {CONTENT_LABEL}"
+        )
 
     if status[0] not in TT_LABELS:
         raise ValueError(f"label trạng thái không hợp lệ: {status[0]!r}")

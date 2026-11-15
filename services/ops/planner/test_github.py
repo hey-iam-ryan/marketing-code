@@ -15,6 +15,7 @@ from content.sources import Candidate  # noqa: E402
 from planner.__main__ import main  # noqa: E402
 from planner.cards import render_cards  # noqa: E402
 from planner.github import apply_cards  # noqa: E402
+from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO  # noqa: E402
 from planner.plan import build_plan  # noqa: E402
 from planner.settings import PlannerSettings  # noqa: E402
 from planner.trends import detect_trends  # noqa: E402
@@ -50,6 +51,7 @@ class FakeGitHub:
                 "number": len(self.issues) + 1,
                 "title": payload["title"],
                 "body": payload["body"],
+                "labels": [{"name": name} for name in payload.get("labels", [])],
             }
             self.issues.append(issue)
             return 201, json.dumps(issue).encode("utf-8")
@@ -79,13 +81,13 @@ class ApplyIdempotencyTest(unittest.TestCase):
         transport = FakeGitHub()
         cards = cards_for(2)
         first = apply_cards(
-            transport, repo="owner/marketing-hq", token=TOKEN, cards=cards
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
         )
         self.assertEqual(first.counts(), (2, 0, 0))
         self.assertEqual(sum(1 for call in transport.calls if call[0] == "POST"), 2)
 
         second = apply_cards(
-            transport, repo="owner/marketing-hq", token=TOKEN, cards=cards
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
         )
         self.assertEqual(second.counts(), (0, 2, 0))
         self.assertEqual(sum(1 for call in transport.calls if call[0] == "POST"), 2)
@@ -96,7 +98,7 @@ class ApplyIdempotencyTest(unittest.TestCase):
         transport = FakeGitHub(fail_post_numbers={1})
         cards = cards_for(2)
         first = apply_cards(
-            transport, repo="owner/marketing-hq", token=TOKEN, cards=cards
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
         )
         self.assertEqual(first.counts(), (1, 0, 1))
         self.assertFalse(first.ok)
@@ -104,7 +106,7 @@ class ApplyIdempotencyTest(unittest.TestCase):
 
         transport.fail_post_numbers.clear()
         second = apply_cards(
-            transport, repo="owner/marketing-hq", token=TOKEN, cards=cards
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
         )
         self.assertEqual(second.counts(), (1, 1, 0))
         self.assertTrue(second.ok)
@@ -128,7 +130,7 @@ class ApplyIdempotencyTest(unittest.TestCase):
             code = main(
                 ["--apply", "--candidates", "ignored.json"],
                 env={
-                    "PLANNER_REPO": "owner/marketing-hq",
+                    "PLANNER_REPO": "owner/marketing-code",
                     "PLANNER_GITHUB_TOKEN": TOKEN,
                     "PLANNER_TIMEZONE": "Asia/Saigon",
                     "PLANNER_SLOTS": "2",
@@ -145,6 +147,41 @@ class ApplyIdempotencyTest(unittest.TestCase):
         self.assertNotIn(TOKEN, out.getvalue() + err.getvalue())
         self.assertIn("<!-- planner:2026-W46:slot", err.getvalue())
 
+    def test_cli_apply_uses_the_default_repo_when_variable_is_unset(self):
+        transport = FakeGitHub()
+        candidates = [
+            Candidate(
+                title="Chuyện lạ số 1",
+                summary="Một chuyện kỳ lạ.",
+                url="https://en.wikipedia.org/wiki/Chuyen_1",
+                publisher="Wikipedia",
+            )
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with patch("planner.__main__.load_candidates", return_value=(tuple(candidates), {})):
+            code = main(
+                ["--apply", "--candidates", "ignored.json"],
+                env={
+                    "PLANNER_GITHUB_TOKEN": TOKEN,
+                    "PLANNER_TIMEZONE": "Asia/Saigon",
+                    "PLANNER_SLOTS": "1",
+                },
+                clock=lambda: NOW,
+                transport=transport,
+                stdout=out,
+                stderr=err,
+            )
+        self.assertEqual(code, 0, err.getvalue())
+        posts = [call[1] for call in transport.calls if call[0] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertIn("/repos/" + DEFAULT_CONTENT_REPO + "/issues", posts[0])
+        payload = json.loads(
+            next(call[3] for call in transport.calls if call[0] == "POST").decode(
+                "utf-8"
+            )
+        )
+        self.assertIn(CONTENT_LABEL, payload["labels"])
+
     def test_marker_search_skips_pull_requests(self):
         transport = FakeGitHub()
         cards = cards_for(1)
@@ -152,11 +189,40 @@ class ApplyIdempotencyTest(unittest.TestCase):
             {
                 "number": 9,
                 "body": cards[0].marker,
+                "labels": [{"name": CONTENT_LABEL}],
                 "pull_request": {"url": "https://api.github.com/pulls/9"},
             }
         )
         report = apply_cards(
-            transport, repo="owner/marketing-hq", token=TOKEN, cards=cards
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
+        )
+        self.assertEqual(report.counts(), (1, 0, 0))
+
+    def test_created_issues_carry_the_content_label(self):
+        transport = FakeGitHub()
+        report = apply_cards(
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards_for(1)
+        )
+        self.assertEqual(report.counts(), (1, 0, 0))
+        payload = json.loads(
+            next(call[3] for call in transport.calls if call[0] == "POST").decode(
+                "utf-8"
+            )
+        )
+        self.assertIn(CONTENT_LABEL, payload["labels"])
+
+    def test_marker_on_a_dev_issue_does_not_block_a_content_card(self):
+        transport = FakeGitHub()
+        cards = cards_for(1)
+        transport.issues.append(
+            {
+                "number": 9,
+                "body": cards[0].marker,
+                "labels": [{"name": "tt:ready"}],
+            }
+        )
+        report = apply_cards(
+            transport, repo="owner/marketing-code", token=TOKEN, cards=cards
         )
         self.assertEqual(report.counts(), (1, 0, 0))
 

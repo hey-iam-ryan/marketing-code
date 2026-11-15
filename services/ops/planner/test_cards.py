@@ -20,6 +20,7 @@ from planner.cards import (  # noqa: E402
     trend_in_data_block,
     validate_labels,
 )
+from planner.labels import CONTENT_LABEL  # noqa: E402
 from planner.plan import build_plan  # noqa: E402
 from planner.settings import PlannerSettings  # noqa: E402
 from planner.trends import TrendItem, detect_trends  # noqa: E402
@@ -70,7 +71,9 @@ class LabelInvariantTest(unittest.TestCase):
     def test_card_has_exactly_one_of_each_label(self):
         plan = make_plan(one_candidate())
         card = render_cards(plan)[0]
-        self.assertEqual(card.labels, ("tt:inbox", "nv:copywriter-vn", "kenh:vn"))
+        self.assertEqual(
+            card.labels, ("tt:inbox", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL)
+        )
         validate_labels(card.labels)
 
     def test_cards_wait_in_inbox_until_director_approves_plan(self):
@@ -81,27 +84,39 @@ class LabelInvariantTest(unittest.TestCase):
 
     def test_two_status_labels_are_rejected(self):
         with self.assertRaises(ValueError):
-            validate_labels(("tt:inbox", "tt:ready", "nv:copywriter-vn", "kenh:vn"))
+            validate_labels(
+                ("tt:inbox", "tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL)
+            )
 
     def test_missing_staff_label_is_rejected(self):
         with self.assertRaises(ValueError):
-            validate_labels(("tt:inbox", "kenh:vn"))
+            validate_labels(("tt:inbox", "kenh:vn", CONTENT_LABEL))
 
     def test_unknown_staff_code_is_rejected(self):
         with self.assertRaises(ValueError):
-            validate_labels(("tt:inbox", "nv:khong-co", "kenh:vn"))
+            validate_labels(("tt:inbox", "nv:khong-co", "kenh:vn", CONTENT_LABEL))
 
     def test_two_channel_labels_are_rejected(self):
         with self.assertRaises(ValueError):
-            validate_labels(("tt:inbox", "nv:copywriter-vn", "kenh:vn", "kenh:en"))
+            validate_labels(
+                ("tt:inbox", "nv:copywriter-vn", "kenh:vn", "kenh:en", CONTENT_LABEL)
+            )
 
     def test_invalid_status_is_rejected(self):
         with self.assertRaises(ValueError):
-            validate_labels(("tt:sai", "nv:copywriter-vn", "kenh:vn"))
+            validate_labels(("tt:sai", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL))
 
     def test_invalid_card_cannot_be_constructed(self):
         with self.assertRaises(ValueError):
-            KanbanCard(title="Thẻ", body="Nội dung", labels=("tt:inbox", "kenh:vn"))
+            KanbanCard(
+                title="Thẻ",
+                body="Nội dung",
+                labels=("tt:inbox", "kenh:vn", CONTENT_LABEL),
+            )
+
+    def test_missing_content_label_is_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_labels(("tt:inbox", "nv:copywriter-vn", "kenh:vn"))
 
     def test_builder_refuses_ready_status(self):
         plan = make_plan(one_candidate())

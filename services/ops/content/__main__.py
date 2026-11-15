@@ -8,9 +8,9 @@ Chạy từ ``services/ops``::
     python3 -m content assets-fetch --package /packages/vn-0001 --query "Tên sự kiện"
 
 ``stories`` là lệnh nghiệm thu thật của Giám đốc: lấy 10 ứng viên và in top 5 kèm
-tình tiết đã kiểm chứng. ``cards`` dựng thẻ ``tt:inbox`` trong repo nội dung từ đúng
-file ``stories --save``; mặc định chỉ in, ``--apply`` mới tạo Issue và tự tính
-``content_id`` từ các thẻ hiện có (marker ẩn chống tạo trùng). Không lệnh nào tự đặt
+tình tiết đã kiểm chứng. ``cards`` dựng thẻ ``tt:inbox`` có label ``loai:noi-dung`` trong
+repo nội dung từ đúng file ``stories --save``; mặc định chỉ in, ``--apply`` mới tạo Issue
+và tự tính ``content_id`` từ các thẻ nội dung hiện có (marker ẩn chống tạo trùng). Không lệnh nào tự đặt
 ``tt:ready`` hay tự đăng. Không in key; key/model chỉ đọc theo **tên** biến môi trường
 ``OPENROUTER_API_KEY``, ``MODEL_CHEAP``, ``PLANNER_GITHUB_TOKEN``.
 """
@@ -33,6 +33,7 @@ from content.scoring import (
     client_from_env,
 )
 from content.sources import DEFAULT_RSS_FEEDS
+from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO
 
 ENV_PLANNER_REPO = "PLANNER_REPO"
 ENV_PLANNER_TOKEN = "PLANNER_GITHUB_TOKEN"
@@ -98,7 +99,10 @@ def _build_parser() -> argparse.ArgumentParser:
     stories.add_argument("--save", metavar="PATH",
                          help="ghi kết quả JSON ra PATH ngoài repo (để Giám đốc chọn)")
 
-    cards = sub.add_parser("cards", help="dựng thẻ nội dung marketing-hq từ chuyện đã chọn")
+    cards = sub.add_parser(
+        "cards",
+        help="dựng thẻ nội dung có label loai:noi-dung từ chuyện đã chọn",
+    )
     cards.add_argument("--from", dest="source", type=Path, required=True, metavar="PATH",
                        help="tệp JSON của `stories --save` (hoặc `stories --json`)")
     cards.add_argument("--pick", required=True, metavar="1,3,4",
@@ -224,10 +228,7 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
 
     from planner import github as planner_github
 
-    repo = (environ.get(ENV_PLANNER_REPO) or "").strip()
-    if not repo:
-        print(f"Từ chối --apply: thiếu {ENV_PLANNER_REPO}.", file=err)
-        return 2
+    repo = (environ.get(ENV_PLANNER_REPO) or DEFAULT_CONTENT_REPO).strip()
     try:
         repo = planner_github.validate_repo(repo)
     except ValueError as exc:
@@ -244,7 +245,12 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
 
     try:
         issues = planner_github.list_issues(
-            transport, repo=repo, token=token, state="all", timeout=args.timeout
+            transport,
+            repo=repo,
+            token=token,
+            state="all",
+            label=CONTENT_LABEL,
+            timeout=args.timeout,
         )
     except (planner_github.PlannerGitHubError, ValueError, TypeError) as exc:
         print(f"❌ Không đọc được thẻ hiện có: {exc}", file=err)
@@ -275,7 +281,12 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
         content_id = card_builder.content_id_of_card(card)
         try:
             latest = planner_github.list_issues(
-                transport, repo=repo, token=token, state="all", timeout=args.timeout
+                transport,
+                repo=repo,
+                token=token,
+                state="all",
+                label=CONTENT_LABEL,
+                timeout=args.timeout,
             )
         except (planner_github.PlannerGitHubError, ValueError, TypeError) as exc:
             failures += 1

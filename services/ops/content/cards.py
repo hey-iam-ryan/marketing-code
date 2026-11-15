@@ -11,9 +11,9 @@ issue ref hay heading. Brief nằm trong một khối mã YAML ở cuối thân 
 ít nhất một nguồn trùng tên miền chuyện** theo quy tắc của ``content.factcheck``; file lưu
 bị sửa tay cũng bị từ chối.
 
-``content_id`` do ``--apply`` cấp tuần tự: liệt kê Issue hiện có của repo nội dung, đọc
-brief bằng đúng parser của Dispatcher, lấy số lớn nhất đã dùng của kênh ``vn`` rồi cộng
-một (bắt đầu ``vn-0001``). Không tái dùng số đã cấp kể cả khi Issue đã đóng. Ngay trước
+Mọi thẻ mang label ``loai:noi-dung`` để tách khỏi thẻ dev trong cùng repo. ``content_id``
+do ``--apply`` cấp tuần tự: chỉ liệt kê Issue có label này, đọc brief bằng đúng parser của
+Dispatcher, lấy số lớn nhất đã dùng của kênh ``vn`` rồi cộng một (bắt đầu ``vn-0001``). Không tái dùng số đã cấp kể cả khi Issue đã đóng. Ngay trước
 mỗi lần tạo, lệnh đọc lại Issue và **từ chối** nếu ``content_id`` vừa xuất hiện; vì vẫn
 có khe hở giữa đọc và ghi, chỉ chạy **một** ``--apply`` tại một thời điểm. Marker ẩn
 ``<!-- content-card:<hash> -->`` trong thân thẻ (khoá theo URL + tiêu đề chuyện) làm lần
@@ -34,12 +34,12 @@ from content.domains import distinct_hosts, source_host
 from content.factcheck import MIN_SOURCES, Fact, is_verified
 from content.textutil import clean_text
 from planner.card_types import KanbanCard
-from planner.labels import TT_INBOX
+from planner.labels import CONTENT_LABEL, TT_INBOX
 
 DEFAULT_FRAME = "chuyen-la"
 WRITER_CODE = "copywriter-vn"
 CHANNEL_LABEL = "kenh:vn"
-CARD_LABELS = (TT_INBOX, f"nv:{WRITER_CODE}", CHANNEL_LABEL)
+CARD_LABELS = (TT_INBOX, f"nv:{WRITER_CODE}", CHANNEL_LABEL, CONTENT_LABEL)
 
 SAVED_STORY_FRAME_KEY = "frame"
 MAX_TITLE_CHARS = 300
@@ -592,6 +592,7 @@ def build_content_cards(
 
 __all__ = [
     "CARD_LABELS",
+    "CONTENT_LABEL",
     "CardBuildError",
     "DATA_BLOCK_END",
     "DATA_BLOCK_START",

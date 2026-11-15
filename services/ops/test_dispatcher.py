@@ -55,6 +55,7 @@ from dispatcher import (  # noqa: E402
     parse_card_brief,
 )
 from ops_queue import OpsQueue, State  # noqa: E402
+from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO  # noqa: E402
 
 CONTENT_ID = "vn-0001"
 SCRIPT_DIGEST = "sha256:" + "a" * 64
@@ -90,7 +91,7 @@ def card(number=7, content_id=CONTENT_ID):
         number=number,
         title="Viết kịch bản VN",
         body=body,
-        labels=("tt:ready", "nv:copywriter-vn", "kenh:vn"),
+        labels=("tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL),
     )
 
 
@@ -442,7 +443,7 @@ class BaseDispatcherTest(unittest.TestCase):
         self.store = DispatcherStore(self.db)
         self.addCleanup(self.store.close)
         self.settings = DispatcherSettings(
-            repo="acme/marketing-hq",
+            repo="acme/marketing-code",
             interval_seconds=INTERVAL,
             state_db=self.db,
             packages_root=str(self.packages),
@@ -540,13 +541,13 @@ class SettingsTest(unittest.TestCase):
         settings = dispatcher_settings_from_env(
             {
                 "DISPATCHER_ENABLED": "1",
-                "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+                "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
                 "DISPATCHER_INTERVAL_SECONDS": "30",
                 "DISPATCHER_STATE_DB": "/tmp/dispatcher.db",
                 "PACKAGES_ROOT": "/tmp/packages",
             }
         )
-        self.assertEqual(settings.repo, "acme/marketing-hq")
+        self.assertEqual(settings.repo, "acme/marketing-code")
         self.assertEqual(settings.interval_seconds, 60)
         self.assertEqual(settings.state_db, "/tmp/dispatcher.db")
         self.assertEqual(settings.packages_root, "/tmp/packages")
@@ -554,7 +555,7 @@ class SettingsTest(unittest.TestCase):
         slow = dispatcher_settings_from_env(
             {
                 "DISPATCHER_ENABLED": "true",
-                "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+                "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
                 "DISPATCHER_INTERVAL_SECONDS": "600",
             }
         )
@@ -563,22 +564,21 @@ class SettingsTest(unittest.TestCase):
     def test_invalid_config_fails_closed(self):
         base = {
             "DISPATCHER_ENABLED": "1",
-            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
         }
-        for missing in ("DISPATCHER_GITHUB_REPO",):
-            env = dict(base)
-            env.pop(missing)
-            with self.subTest(missing=missing), self.assertRaises(ValueError):
-                dispatcher_settings_from_env(env)
         with self.assertRaises(ValueError):
             dispatcher_settings_from_env(
                 dict(base, DISPATCHER_INTERVAL_SECONDS="không-phải-số")
+            )
+        with self.assertRaises(ValueError):
+            dispatcher_settings_from_env(
+                dict(base, DISPATCHER_GITHUB_REPO="không-có-dấu-gạch")
             )
 
     def test_max_step_attempts_defaults_and_rejects_invalid_values(self):
         base = {
             "DISPATCHER_ENABLED": "1",
-            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
         }
         self.assertEqual(dispatcher_settings_from_env(base).max_step_attempts, 5)
         tuned = dispatcher_settings_from_env(
@@ -594,7 +594,7 @@ class SettingsTest(unittest.TestCase):
     def test_render_timeout_defaults_and_rejects_invalid_values(self):
         base = {
             "DISPATCHER_ENABLED": "1",
-            "DISPATCHER_GITHUB_REPO": "acme/marketing-hq",
+            "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
         }
         self.assertEqual(
             dispatcher_settings_from_env(base).render_timeout_seconds, 3600
@@ -617,10 +617,17 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(settings.render_timeout_seconds, expected)
             self.assertIn("DISPATCHER_RENDER_TIMEOUT_SECONDS", " ".join(logs.output))
 
-    def test_missing_repo_error_names_the_dispatcher_setting(self):
+    def test_missing_repo_falls_back_to_the_content_default(self):
+        settings = dispatcher_settings_from_env({"DISPATCHER_ENABLED": "1"})
+        self.assertEqual(settings.repo, DEFAULT_CONTENT_REPO)
+
+    def test_invalid_repo_error_names_the_dispatcher_setting(self):
         with self.assertRaises(ValueError) as caught:
             dispatcher_settings_from_env(
-                {"DISPATCHER_ENABLED": "1", "DISPATCHER_GITHUB_REPO": ""}
+                {
+                    "DISPATCHER_ENABLED": "1",
+                    "DISPATCHER_GITHUB_REPO": "không-có-dấu-gạch",
+                }
             )
         message = str(caught.exception)
         self.assertIn("DISPATCHER_GITHUB_REPO", message)
@@ -739,7 +746,7 @@ class StateMachineTest(BaseDispatcherTest):
                 approvals = FakeApprovals()
                 updater = FakeCardUpdater()
                 settings = DispatcherSettings(
-                    repo="acme/marketing-hq",
+                    repo="acme/marketing-code",
                     interval_seconds=INTERVAL,
                     state_db=db,
                     packages_root=str(root / "packages"),
@@ -853,7 +860,7 @@ class StateMachineTest(BaseDispatcherTest):
     def test_failures_stop_at_the_attempt_limit(self):
         self.text.fail_times = 100
         self.settings = DispatcherSettings(
-            repo="acme/marketing-hq",
+            repo="acme/marketing-code",
             interval_seconds=INTERVAL,
             state_db=self.db,
             packages_root=str(self.packages),
@@ -880,7 +887,7 @@ class StateMachineTest(BaseDispatcherTest):
     def test_relabelling_the_card_ready_resumes_a_stopped_job(self):
         self.text.fail_times = 100
         self.settings = DispatcherSettings(
-            repo="acme/marketing-hq",
+            repo="acme/marketing-code",
             interval_seconds=INTERVAL,
             state_db=self.db,
             packages_root=str(self.packages),
@@ -1203,7 +1210,7 @@ class StateMachineTest(BaseDispatcherTest):
         self.seed(RENDERING)
         self.render.state = "failed"
         self.settings = DispatcherSettings(
-            repo="acme/marketing-hq",
+            repo="acme/marketing-code",
             interval_seconds=INTERVAL,
             state_db=self.db,
             packages_root=str(self.packages),
@@ -2066,7 +2073,7 @@ class StateMachineTest(BaseDispatcherTest):
                 approvals = FakeApprovals()
                 dispatcher = Dispatcher(
                     DispatcherSettings(
-                        repo="acme/marketing-hq",
+                        repo="acme/marketing-code",
                         interval_seconds=INTERVAL,
                         state_db=str(root / "db.sqlite"),
                     ),
@@ -2907,7 +2914,7 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
                 self.addCleanup(restarted_jobs.close)
                 dispatcher = Dispatcher(
                     DispatcherSettings(
-                        repo="acme/marketing-hq",
+                        repo="acme/marketing-code",
                         interval_seconds=INTERVAL,
                         state_db=job_db,
                         packages_root=str(packages),
@@ -3227,46 +3234,70 @@ class GitHubCardAdapterTest(BaseDispatcherTest):
                 return 201, json.dumps({"id": 99}).encode("utf-8")
             return 200, b"[]"
 
-    def issue(self):
+    def issue(self, labels=None):
         return {
             "number": 7,
             "title": "Viết kịch bản VN",
             "body": card().body,
             "labels": [
-                {"name": "tt:ready"},
-                {"name": "nv:copywriter-vn"},
-                {"name": "kenh:vn"},
+                {"name": name}
+                for name in (
+                    labels
+                    if labels is not None
+                    else ("tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL)
+                )
             ],
         }
 
     def test_source_reads_ready_cards_and_get_card_by_number(self):
         http = self._HTTP(self.issue())
-        source = GitHubCardSource(http, repo="acme/marketing-hq", token="fake")
+        source = GitHubCardSource(http, repo="acme/marketing-code", token="fake")
 
         cards = source.ready_cards()
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].number, 7)
-        self.assertEqual(cards[0].labels, ("tt:ready", "nv:copywriter-vn", "kenh:vn"))
+        self.assertEqual(
+            cards[0].labels,
+            ("tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL),
+        )
         self.assertIn("labels=tt%3Aready", http.calls[0]["url"].split("?")[1])
 
         by_number = source.get_card(7)
         self.assertEqual(by_number.number, 7)
         self.assertFalse(by_number.closed)
 
+    def test_dev_issue_without_content_label_never_becomes_a_job(self):
+        http = self._HTTP(self.issue(labels=("tt:ready", "phase-4")))
+        source = GitHubCardSource(http, repo="acme/marketing-code", token="fake")
+
+        self.assertEqual(source.ready_cards(), ())
+        self.assertIsNone(source.get_card(7))
+
     def test_get_card_marks_a_closed_issue(self):
         issue = self.issue()
         issue["state"] = "closed"
         http = self._HTTP(issue)
-        source = GitHubCardSource(http, repo="acme/marketing-hq", token="fake")
+        source = GitHubCardSource(http, repo="acme/marketing-code", token="fake")
 
         card = source.get_card(7)
 
         self.assertIsNotNone(card)
         self.assertTrue(card.closed)
 
+    def test_updater_refuses_a_dev_issue(self):
+        http = self._HTTP(self.issue(labels=("tt:ready", "phase-4")))
+        updater = GitHubCardUpdater(http, repo="acme/marketing-code", token="fake")
+
+        with self.assertRaises(ValueError):
+            updater.update(card(), status="tt:dang-lam")
+
+        self.assertEqual(
+            [call for call in http.calls if call["method"] == "PUT"], []
+        )
+
     def test_updater_replaces_only_status_label_and_comments(self):
         http = self._HTTP(self.issue())
-        updater = GitHubCardUpdater(http, repo="acme/marketing-hq", token="fake")
+        updater = GitHubCardUpdater(http, repo="acme/marketing-code", token="fake")
 
         updater.update(card(), status="tt:dang-lam", comment="🔴 lỗi bước chữ")
 
@@ -3274,7 +3305,7 @@ class GitHubCardAdapterTest(BaseDispatcherTest):
         payload = json.loads(put["data"].decode("utf-8"))
         self.assertEqual(
             payload["labels"],
-            ["tt:dang-lam", "nv:copywriter-vn", "kenh:vn"],
+            ["tt:dang-lam", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL],
         )
         post = [call for call in http.calls if call["method"] == "POST"][0]
         self.assertIn("🔴", json.loads(post["data"].decode("utf-8"))["body"])

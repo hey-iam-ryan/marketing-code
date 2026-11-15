@@ -53,6 +53,8 @@ import package
 from approvals import KIND_PACKAGE, KIND_SCRIPT
 from planner.github import validate_repo
 from planner.labels import (
+    CONTENT_LABEL,
+    DEFAULT_CONTENT_REPO,
     TT_BI_CHAN,
     TT_CHO_DUYET,
     TT_DANG_LAM,
@@ -385,7 +387,7 @@ def dispatcher_settings_from_env(
         return None
 
     try:
-        repo = validate_repo(_env_text(env, REPO_ENV))
+        repo = validate_repo(_env_text(env, REPO_ENV) or DEFAULT_CONTENT_REPO)
     except ValueError as exc:
         # ``validate_repo`` dùng tên biến của Planner; Dispatcher đọc biến riêng.
         raise ValueError(str(exc).replace("PLANNER_REPO", REPO_ENV)) from None
@@ -2541,7 +2543,7 @@ def parse_card_brief(card: ContentCard) -> CardBrief:
 
 
 class GitHubCardSource:
-    """Đọc thẻ ``tt:ready`` của repo nội dung qua helper Planner (T020)."""
+    """Đọc thẻ ``tt:ready`` có label nội dung của repo qua helper Planner (T020)."""
 
     def __init__(
         self,
@@ -2570,7 +2572,11 @@ class GitHubCardSource:
             label=self._label,
             timeout=self._timeout,
         )
-        return tuple(_content_card(issue) for issue in issues)
+        return tuple(
+            _content_card(issue)
+            for issue in issues
+            if issue.has_label(CONTENT_LABEL)
+        )
 
     def get_card(self, number: int) -> ContentCard | None:
         from planner import github
@@ -2602,6 +2608,8 @@ class GitHubCardSource:
                 timeout=self._timeout,
             )
         except github.PlannerGitHubError:
+            return None
+        if not issue.has_label(CONTENT_LABEL):
             return None
         card = _content_card(issue)
         if (
@@ -2657,6 +2665,11 @@ class GitHubCardUpdater:
             number=card.number,
             timeout=self._timeout,
         )
+        if not issue.has_label(CONTENT_LABEL):
+            raise ValueError(
+                f"Issue #{card.number} không có label {CONTENT_LABEL};"
+                " Dispatcher không ghi lên thẻ dev"
+            )
         kept = [label for label in issue.labels if not label.startswith("tt:")]
         labels = tuple([status, *kept])
         github.replace_issue_labels(

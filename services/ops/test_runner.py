@@ -402,7 +402,7 @@ class BuildDispatcherTest(unittest.TestCase):
     def env(self, **overrides):
         env = {
             'DISPATCHER_ENABLED': '1',
-            'DISPATCHER_GITHUB_REPO': 'acme/marketing-hq',
+            'DISPATCHER_GITHUB_REPO': 'acme/marketing-code',
             'PLANNER_GITHUB_TOKEN': 'fake-token',
             'DISPATCHER_STATE_DB': str(self.root / 'dispatcher.db'),
             'PACKAGES_ROOT': str(self.root / 'packages'),
@@ -428,7 +428,7 @@ class BuildDispatcherTest(unittest.TestCase):
         with self.assertLogs(level=logging.ERROR):
             self.assertIsNone(
                 build_dispatcher(
-                    self.env(DISPATCHER_GITHUB_REPO=''),
+                    self.env(DISPATCHER_GITHUB_REPO='khong-co-dau-gach'),
                     approvals=mock.Mock(service=mock.Mock()),
                 )
             )
@@ -513,7 +513,7 @@ class BuildDispatcherTest(unittest.TestCase):
             )
         self.assertIsNotNone(built)
         self.addCleanup(built.close)
-        self.assertEqual(built.settings.repo, 'acme/marketing-hq')
+        self.assertEqual(built.settings.repo, 'acme/marketing-code')
         self.assertEqual(built.settings.interval_seconds, 90)
         self.assertTrue(Path(built.settings.state_db).is_file())
 

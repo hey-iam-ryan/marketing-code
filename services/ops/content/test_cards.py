@@ -35,8 +35,9 @@ from content.cards import (  # noqa: E402
 from dispatcher import ContentCard, parse_card_brief  # noqa: E402
 from planner import github as planner_github  # noqa: E402
 from planner.cards import validate_labels  # noqa: E402
+from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO  # noqa: E402
 
-REPO = "owner/marketing-hq"
+REPO = "owner/marketing-code"
 TOKEN = "planner-token-for-test-not-real"
 RSS_URL = "https://news.example.org/rss"
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -74,7 +75,7 @@ SCORES = {
 EXPECTED_DRY_RUN = """=== Thẻ nội dung sẽ tạo (1) ===
 
 --- Viết kịch bản VN: Chuyện lạ <b>một</b> `nháy`
-Labels: tt:inbox, nv:copywriter-vn, kenh:vn
+Labels: tt:inbox, nv:copywriter-vn, kenh:vn, loai:noi-dung
 <!-- content-card:cf5c4d4dccf9b5dc -->
 # Viết kịch bản VN (chuyện index 1)
 
@@ -245,7 +246,7 @@ class RacingGitHub(FakeGitHub):
                         "number": 9,
                         "title": "Thẻ từ lượt chạy khác",
                         "body": brief_body(self.injected_id),
-                        "labels": [{"name": "tt:inbox"}],
+                        "labels": [{"name": "tt:inbox"}, {"name": CONTENT_LABEL}],
                     }
                 )
         return super().__call__(method, url, headers, data, timeout, max_bytes)
@@ -464,7 +465,7 @@ class BuildCardsTest(unittest.TestCase):
             labels = card.labels
             validate_labels(labels)
             self.assertEqual(
-                labels, ("tt:inbox", "nv:copywriter-vn", "kenh:vn")
+                labels, ("tt:inbox", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL)
             )
             parsed = parse_card_brief(
                 ContentCard(number=offset + 1, title=card.title, body=card.body)
@@ -585,7 +586,9 @@ class CardsDryRunTest(unittest.TestCase):
             )
         self.assertEqual(code, 0, err)
         self.assertIn("=== Thẻ nội dung sẽ tạo (2) ===", out)
-        self.assertIn("Labels: tt:inbox, nv:copywriter-vn, kenh:vn", out)
+        self.assertIn(
+            "Labels: tt:inbox, nv:copywriter-vn, kenh:vn, loai:noi-dung", out
+        )
         self.assertIn("content_id: vn-0007", out)
         self.assertIn("content_id: vn-0008", out)
         self.assertNotIn("Chuyện hai", out)
@@ -649,7 +652,7 @@ class CardsApplyTest(unittest.TestCase):
                 "number": 1,
                 "title": "Thẻ cũ",
                 "body": brief_body("vn-0009"),
-                "labels": [{"name": "tt:inbox"}],
+                "labels": [{"name": "tt:inbox"}, {"name": CONTENT_LABEL}],
             }
         ]
         transport = FakeGitHub(existing)
@@ -680,7 +683,10 @@ class CardsApplyTest(unittest.TestCase):
         ids = []
         for payload in transport.posts:
             body = payload["body"]
-            self.assertEqual(payload["labels"], ["tt:inbox", "nv:copywriter-vn", "kenh:vn"])
+            self.assertEqual(
+                payload["labels"],
+                ["tt:inbox", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL],
+            )
             parsed = parse_card_brief(ContentCard(number=1, title=payload["title"], body=body))
             ids.append(parsed.content_id)
         self.assertEqual(ids, ["vn-0010", "vn-0011"])
@@ -704,20 +710,52 @@ class CardsApplyTest(unittest.TestCase):
         for url in gets:
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
             self.assertEqual(query.get("state"), ["all"], url)
+            self.assertEqual(query.get("labels"), [CONTENT_LABEL], url)
 
-    def test_apply_requires_repo_and_token(self):
+    def test_apply_ignores_issues_without_the_content_label(self):
+        dev_issue = {
+            "number": 1,
+            "title": "Thẻ dev",
+            "body": brief_body("vn-0009"),
+            "labels": [{"name": "tt:inbox"}],
+        }
+        transport = FakeGitHub([dev_issue])
+        environ = {"PLANNER_REPO": REPO, "PLANNER_GITHUB_TOKEN": TOKEN}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_saved(tmp)
+            code, out, err = run_cli(
+                ["cards", "--from", str(path), "--pick", "1", "--apply"],
+                transport=transport,
+                environ=environ,
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            parse_card_brief(
+                ContentCard(
+                    number=1, title="", body=transport.posts[0]["body"]
+                )
+            ).content_id,
+            "vn-0001",
+        )
+
+    def test_apply_requires_only_the_token_and_uses_the_default_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = write_saved(tmp)
             argv = ["cards", "--from", str(path), "--pick", "1", "--apply"]
-            cases = (
-                ({}, "PLANNER_REPO"),
-                ({"PLANNER_REPO": REPO}, "PLANNER_GITHUB_TOKEN"),
+            code, _, err = run_cli(argv, transport=FakeGitHub(), environ={})
+            self.assertEqual(code, 2)
+            self.assertIn("PLANNER_GITHUB_TOKEN", err)
+
+            transport = FakeGitHub()
+            code, _, err = run_cli(
+                argv,
+                transport=transport,
+                environ={"PLANNER_GITHUB_TOKEN": TOKEN},
             )
-            for environ, expected in cases:
-                with self.subTest(environ=environ):
-                    code, _, err = run_cli(argv, transport=FakeGitHub(), environ=environ)
-                    self.assertEqual(code, 2)
-                    self.assertIn(expected, err)
+        self.assertEqual(code, 0, err)
+        posts = [call[1] for call in transport.calls if call[0] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertIn("/repos/" + DEFAULT_CONTENT_REPO + "/issues", posts[0])
 
     def test_apply_never_prints_token_on_github_failure(self):
         class Broken(FakeGitHub):

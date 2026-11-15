@@ -5,8 +5,9 @@ Chỉ chạy khi người vận hành gọi ``--apply``. Token chỉ đọc theo
 ``repr`` hay thông điệp lỗi. Mọi lời gọi mạng đi qua ``content.http.Transport`` tiêm
 được, nên test không cần mạng.
 
-``apply_cards`` **idempotent**: trước khi tạo, đọc các Issue đang mở trong repo và tìm
-marker ẩn ``<!-- planner:WEEKKEY:slotN -->`` trong thân Issue. Marker đã có thì bỏ qua;
+``apply_cards`` **idempotent**: trước khi tạo, đọc các Issue đang mở **có label
+``loai:noi-dung``** trong repo và tìm marker ẩn ``<!-- planner:WEEKKEY:slotN -->`` trong
+thân Issue. Marker đã có thì bỏ qua;
 nhờ vậy lần chạy lại sau lỗi một phần không tạo thẻ trùng. Lỗi khi tìm marker được coi
 là lỗi hẳn để không tạo trùng một cách mù quáng.
 """
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from content.http import DEFAULT_TIMEOUT_SECONDS, HttpError, Transport, fetch_bytes
+from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO
 
 if TYPE_CHECKING:  # pragma: no cover - chỉ để type checker, tránh nạp chuỗi nặng
     from planner.card_types import KanbanCard
@@ -89,7 +91,9 @@ class ApplyReport:
 def validate_repo(repo: str) -> str:
     """Kiểm tra ``owner/repo`` của repo nội dung."""
     if not isinstance(repo, str) or not repo.strip():
-        raise ValueError("PLANNER_REPO chưa được đặt (ví dụ owner/marketing-hq)")
+        raise ValueError(
+            f"PLANNER_REPO chưa được đặt (ví dụ {DEFAULT_CONTENT_REPO})"
+        )
     value = repo.strip()
     if not _REPO_RE.fullmatch(value):
         raise ValueError("PLANNER_REPO phải có dạng owner/repo")
@@ -217,18 +221,13 @@ def find_existing_markers(
         payload = _request_json(transport, "GET", url, token=token, timeout=timeout)
         if not isinstance(payload, list):
             raise PlannerGitHubError("GitHub không trả danh sách Issue hợp lệ")
-        for issue in payload:
-            if not isinstance(issue, dict) or "pull_request" in issue:
-                continue
-            body = issue.get("body")
-            number = issue.get("number")
-            if not isinstance(body, str):
-                continue
-            if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        for item in payload:
+            issue = _issue_from_payload(item)
+            if issue is None or not issue.has_label(CONTENT_LABEL):
                 continue
             for marker in wanted - found.keys():
-                if marker in body:
-                    found[marker] = number
+                if marker in issue.body:
+                    found[marker] = issue.number
         if len(payload) < ISSUE_PAGE_SIZE:
             break
         page += 1
@@ -313,8 +312,11 @@ def list_issues(
             raise PlannerGitHubError("GitHub không trả danh sách Issue hợp lệ")
         for item in payload:
             issue = _issue_from_payload(item)
-            if issue is not None:
-                issues.append(issue)
+            if issue is None:
+                continue
+            if label is not None and not issue.has_label(label.strip()):
+                continue
+            issues.append(issue)
         if len(payload) < ISSUE_PAGE_SIZE:
             return tuple(issues)
         page += 1
