@@ -1,0 +1,198 @@
+"""Test worker Image Factory với bộ tạo hình giả: không GPU, không model, không mạng."""
+import json
+import os
+import pathlib
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import worker  # noqa: E402  (worker tự thêm services/video-factory vào sys.path cho protocol)
+from worker import FakeGenerator, ImageWorker, NEGATIVE_PROMPT, STYLE_PREFIX  # noqa: E402
+
+import protocol  # noqa: E402
+
+CONTENT_ID = "vn-0042"
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    return struct.unpack(">II", data[16:24])
+
+
+class ImageWorkerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.package = self.root / CONTENT_ID
+        self.package.mkdir()
+        self.generator = FakeGenerator()
+        self.worker = ImageWorker(self.root, generator=self.generator)
+
+    def write_request(self, images, *, mtime=None, **extra):
+        payload = {"version": 1, "content_id": CONTENT_ID, "script_hash": "sha256:abc", "images": images, **extra}
+        path = self.package / protocol.IMAGE_REQUEST_NAME
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def read(self, name):
+        return json.loads((self.package / name).read_text(encoding="utf-8"))
+
+    def test_request_makes_styled_png_per_scene_then_done(self):
+        self.write_request([
+            {"scene_id": "s2", "prompt": "tên cướp ngơ ngác bôi nước chanh lên mặt", "seed": 7},
+            {"scene_id": "s4", "prompt": "camera an ninh nhìn xuống quầy ngân hàng", "seed": 8},
+        ])
+
+        outcome = self.worker.run_once()
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertEqual(outcome.reason, "images_done")
+        for scene in ("s2", "s4"):
+            data = (self.package / "assets" / f"ai-{scene}.png").read_bytes()
+            self.assertEqual(png_size(data), (worker.WIDTH, worker.HEIGHT))
+        manifest = self.read(protocol.IMAGE_MANIFEST_NAME)
+        self.assertEqual([i["file"] for i in manifest["images"]], ["assets/ai-s2.png", "assets/ai-s4.png"])
+        self.assertEqual(manifest["script_hash"], "sha256:abc")
+        self.assertEqual(manifest["model"], "fake/solid-color")
+        self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 2)
+        # Mọi prompt gửi model đều có tiền tố hoạt hình và negative prompt chặn ảnh thật.
+        for call in self.generator.calls:
+            self.assertTrue(call["prompt"].startswith(STYLE_PREFIX))
+            self.assertEqual(call["negative_prompt"], NEGATIVE_PROMPT)
+        self.assertEqual([c["seed"] for c in self.generator.calls], [7, 8])
+        self.assertFalse((self.package / protocol.IMAGE_INPROGRESS_NAME).exists())
+        self.assertEqual(self.worker.run_once().reason, "idle")
+
+    def test_realistic_prompt_is_rejected_before_any_generation(self):
+        self.write_request([
+            {"scene_id": "s1", "prompt": "bản đồ thành phố kiểu vẽ tay", "seed": 1},
+            {"scene_id": "s2", "prompt": "Photorealistic portrait of the robber", "seed": 2},
+            {"scene_id": "s3", "prompt": "ảnh chụp người thật ở ngân hàng", "seed": 3},
+        ])
+
+        outcome = self.worker.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "prompt_rejected")
+        self.assertEqual(outcome.failing_scenes, ("s2", "s3"))
+        self.assertEqual(self.generator.calls, [])
+        self.assertFalse((self.package / "assets").exists())
+        failed = self.read(protocol.IMAGE_FAILED_NAME)
+        self.assertEqual(failed["reason"], "prompt_rejected")
+        self.assertEqual(failed["failing_scenes"], ["s2", "s3"])
+
+    def test_words_containing_a_blocked_term_are_not_rejected(self):
+        self.assertIsNone(worker.check_prompt("máy photocopy cũ trong văn phòng"))
+        self.assertIsNotNone(worker.check_prompt("a lifelike scene"))
+
+    def test_bad_requests_fail_with_bad_request(self):
+        cases = {
+            "no images": [],
+            "bad scene id": [{"scene_id": "../x", "prompt": "a", "seed": 1}],
+            "duplicate scene": [{"scene_id": "s1", "prompt": "a", "seed": 1}, {"scene_id": "s1", "prompt": "b", "seed": 2}],
+            "bad seed": [{"scene_id": "s1", "prompt": "a", "seed": -1}],
+            "bool seed": [{"scene_id": "s1", "prompt": "a", "seed": True}],
+            "empty prompt": [{"scene_id": "s1", "prompt": "  ", "seed": 1}],
+            "too many": [{"scene_id": f"s{i}", "prompt": "a", "seed": i} for i in range(7)],
+            "long prompt": [{"scene_id": "s1", "prompt": "a" * 601, "seed": 1}],
+        }
+        for label, images in cases.items():
+            with self.subTest(label):
+                (self.package / protocol.IMAGE_FAILED_NAME).unlink(missing_ok=True)
+                self.write_request(images)
+                outcome = self.worker.run_once()
+                self.assertEqual(outcome.reason, "bad_request", outcome.as_dict())
+                self.assertEqual(self.read(protocol.IMAGE_FAILED_NAME)["reason"], "bad_request")
+        self.assertEqual(self.generator.calls, [])
+
+    def test_done_closes_request_and_newer_request_runs_again(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}], mtime=1000)
+        self.assertTrue(self.worker.run_once().ok)
+        os.utime(self.package / protocol.IMAGE_DONE_NAME, (1001, 1001))
+        self.assertEqual(self.worker.run_once().reason, "idle")
+
+        self.write_request([{"scene_id": "s1", "prompt": "a dog", "seed": 2}], mtime=1002)
+        outcome = self.worker.run_once()
+        self.assertTrue(outcome.ok)
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["images"][0]["prompt"], "a dog")
+
+    def test_success_clears_an_older_failure(self):
+        self.write_request([{"scene_id": "s1", "prompt": "photo of a cat", "seed": 1}], mtime=1000)
+        self.assertFalse(self.worker.run_once().ok)
+        os.utime(self.package / protocol.IMAGE_FAILED_NAME, (1001, 1001))
+        self.write_request([{"scene_id": "s1", "prompt": "a cartoon cat", "seed": 1}], mtime=1002)
+        self.assertTrue(self.worker.run_once().ok)
+        self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())
+
+    def test_marker_is_separate_from_the_video_worker(self):
+        video_marker = self.package / protocol.INPROGRESS_NAME
+        video_marker.write_text('{"pid": 1}\n', encoding="utf-8")
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+
+        self.assertTrue(self.worker.run_once().ok)
+        self.assertTrue(video_marker.exists())
+
+    def test_interrupted_run_is_redone_and_leftovers_removed(self):
+        (self.package / protocol.IMAGE_INPROGRESS_NAME).write_text('{"pid": 1}\n', encoding="utf-8")
+        assets = self.package / "assets"
+        assets.mkdir()
+        leftover = assets / ".ai-s1.png.abc123.tmp"
+        leftover.write_bytes(b"partial")
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+
+        outcome = self.worker.run_once()
+
+        self.assertTrue(outcome.ok)
+        self.assertTrue(outcome.resumed)
+        self.assertFalse(leftover.exists())
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "symlink cần POSIX")
+    def test_symlinked_assets_dir_is_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.package / "assets").symlink_to(outside, target_is_directory=True)
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+
+        outcome = self.worker.run_once()
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_generator_that_returns_no_png_is_model_unavailable(self):
+        class Broken(FakeGenerator):
+            def generate(self, *args, **kwargs):
+                return b"not a png"
+
+        self.worker = ImageWorker(self.root, generator=Broken())
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        outcome = self.worker.run_once()
+        self.assertEqual(outcome.reason, "model_unavailable")
+        self.assertFalse((self.package / protocol.IMAGE_DONE_NAME).exists())
+
+    def test_out_of_memory_is_reported_as_oom(self):
+        class OutOfMemoryError(RuntimeError):
+            pass
+
+        class Full(FakeGenerator):
+            def generate(self, *args, **kwargs):
+                raise OutOfMemoryError("CUDA out of memory")
+
+        self.worker = ImageWorker(self.root, generator=Full())
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        self.assertEqual(self.worker.run_once().reason, "oom")
+
+    def test_cli_once_returns_status(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        self.assertEqual(worker.main(["--packages", str(self.root), "--once"]), 0)
+        self.assertTrue((self.package / protocol.IMAGE_DONE_NAME).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

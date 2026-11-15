@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Container image-factory"
-status: pending
+status: in-progress
 owner: vuongnguyen-se
 ---
 

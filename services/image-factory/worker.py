@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Worker Image Factory: tạo hình minh họa hoạt hình cho cảnh ``ai_image`` (T045).
+
+Chạy trong container riêng, **không mạng, không key**, dùng một GPU. Ops ghi ``image.request``
+(danh sách ``scene_id``, ``prompt``, ``seed``); worker kiểm prompt, ghép tiền tố phong cách hoạt
+hình, tạo ``assets/ai-<scene_id>.png`` (1080×1920) bằng tên tạm rồi ``os.replace``, ghi
+``images.json`` rồi cuối cùng ``images.done``; lỗi thì ``images.failed``. Chạy song song với lượt
+giọng của Video Factory trên cùng gói nên dùng marker riêng ``.image.inprogress``.
+
+Prompt đòi ảnh thật/ảnh chụp bị từ chối (``prompt_rejected``) dù Ops đã lọc: worker không tin đầu
+vào. Bộ tạo hình là một đối tượng có ``generate(prompt, negative_prompt, seed, width, height)``
+trả byte PNG; ``fake`` (thư viện chuẩn) dùng cho test và kiểm tra luồng, model thật thêm khi
+đo trên GPU (phase 01 của plan T045).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import struct
+import sys
+import time
+import zlib
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol, Sequence
+
+_HERE = Path(__file__).resolve().parent
+# Trong image, protocol.py được chép cạnh worker; trong repo thì nằm ở services/video-factory.
+if not (_HERE / "protocol.py").is_file():
+    sys.path.insert(0, str(_HERE.parent / "video-factory"))
+
+import protocol  # noqa: E402
+
+WIDTH, HEIGHT = 1080, 1920
+DEFAULT_POLL_SECONDS = 5.0
+STYLE_PREFIX = (
+    "flat 2D cartoon illustration, hand-drawn editorial style, bold clean outlines, simple shapes, "
+    "limited palette of deep navy #0F172A and amber #F59E0B with soft neutrals, no text, no letters"
+)
+NEGATIVE_PROMPT = (
+    "photo, photograph, photorealistic, realistic skin, realistic face, 3d render, "
+    "text, letters, watermark, logo, signature"
+)
+# Từ chỉ ảnh thật/chân dung thật (Anh + Việt, so không phân biệt hoa thường).
+_REALISM_TERMS = (
+    "photo", "photograph", "photorealistic", "photo-realistic", "hyperrealistic", "hyper-realistic",
+    "realistic", "lifelike", "real person", "real people", "dslr", "35mm",
+    "ảnh thật", "ảnh chụp", "chân thực", "như thật", "người thật",
+)
+_REALISM_RE = re.compile(
+    r"(?<![\w])(" + "|".join(re.escape(term) for term in _REALISM_TERMS) + r")(?![\w])",
+    re.IGNORECASE,
+)
+
+
+class PromptRejected(Exception):
+    reason = "prompt_rejected"
+
+    def __init__(self, failing: dict[str, str]) -> None:
+        super().__init__("; ".join(f"{scene}: {why}" for scene, why in failing.items()))
+        self.failing = failing
+
+
+class GeneratorUnavailable(Exception):
+    reason = "model_unavailable"
+
+
+class Generator(Protocol):
+    name: str
+    model: str
+    license: str
+
+    def generate(self, prompt: str, negative_prompt: str, seed: int, width: int, height: int) -> bytes: ...
+
+
+def check_prompt(prompt: str) -> str | None:
+    """Lý do từ chối prompt, hoặc ``None`` nếu được phép."""
+    found = _REALISM_RE.search(prompt)
+    if found:
+        return f"prompt đòi hình như ảnh thật: '{found.group(1)}'"
+    return None
+
+
+def styled_prompt(prompt: str) -> str:
+    return f"{STYLE_PREFIX}. {prompt.strip()}"
+
+
+def png_bytes(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """PNG một màu bằng thư viện chuẩn (RGB 8 bit)."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    row = b"\x00" + bytes(rgb) * width
+    raw = zlib.compress(row * height, 6)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+
+
+@dataclass
+class FakeGenerator:
+    """Bộ tạo hình giả: PNG một màu theo seed. Không GPU, không model; ghi lại lời gọi."""
+
+    name: str = "fake"
+    model: str = "fake/solid-color"
+    license: str = "n/a"
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def generate(self, prompt: str, negative_prompt: str, seed: int, width: int, height: int) -> bytes:
+        self.calls.append({"prompt": prompt, "negative_prompt": negative_prompt, "seed": seed})
+        rgb = ((seed * 67) % 256, (seed * 131) % 256, (seed * 197) % 256)
+        return png_bytes(width, height, rgb)
+
+
+@dataclass
+class ImageOutcome:
+    content_id: str | None
+    ok: bool
+    reason: str
+    failing_scenes: tuple[str, ...] = ()
+    resumed: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "content_id": self.content_id,
+            "ok": self.ok,
+            "reason": self.reason,
+            "failing_scenes": list(self.failing_scenes),
+            "resumed": self.resumed,
+        }
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _failure_reason(exc: BaseException) -> str:
+    if isinstance(exc, (PromptRejected, GeneratorUnavailable)):
+        return exc.reason
+    if isinstance(exc, protocol.ProtocolError):
+        return "bad_request"
+    if type(exc).__name__ == "OutOfMemoryError" or isinstance(exc, MemoryError):
+        return "oom"
+    return "worker_error"
+
+
+class ImageWorker:
+    def __init__(self, root: str | Path, *, generator: Generator) -> None:
+        self.root = Path(root)
+        self.generator = generator
+
+    def run_once(self) -> ImageOutcome:
+        """Xử lý tối đa một ``image.request`` đang chờ."""
+        pending = protocol.list_image_packages(self.root)
+        if not pending:
+            return ImageOutcome(None, True, "idle")
+        return self.process(pending[0])
+
+    def process(self, content_id: str) -> ImageOutcome:
+        marker: Path | None = None
+        resumed = False
+        interrupted = False
+        try:
+            directory = protocol.package_dir(self.root, content_id)
+            marker, resumed = protocol.acquire_inprogress(directory, protocol.IMAGE_INPROGRESS_NAME)
+            self._clean_leftovers(directory)
+            request = protocol.read_image_request(self.root, content_id)
+            images = request["images"]
+            failing = {item["scene_id"]: why for item in images if (why := check_prompt(item["prompt"]))}
+            if failing:
+                raise PromptRejected(failing)
+
+            entries: list[dict[str, Any]] = []
+            for item in images:
+                started = time.monotonic()
+                data = self.generator.generate(
+                    styled_prompt(item["prompt"]), NEGATIVE_PROMPT, item["seed"], WIDTH, HEIGHT
+                )
+                if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise GeneratorUnavailable("bộ tạo hình không trả PNG")
+                name = protocol.image_asset_name(item["scene_id"])
+                protocol.atomic_write_bytes(directory / name, data)
+                entries.append({
+                    "scene_id": item["scene_id"],
+                    "file": name,
+                    "seed": item["seed"],
+                    "prompt": item["prompt"],
+                    "seconds": round(time.monotonic() - started, 3),
+                })
+
+            protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
+                "version": protocol.REQUEST_VERSION,
+                "content_id": content_id,
+                "script_hash": request.get("script_hash"),
+                "generator": self.generator.name,
+                "model": self.generator.model,
+                "license": self.generator.license,
+                "style_prefix": STYLE_PREFIX,
+                "width": WIDTH,
+                "height": HEIGHT,
+                "images": entries,
+                "generated_at": _now(),
+            })
+            protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
+                "version": protocol.REQUEST_VERSION,
+                "content_id": content_id,
+                "status": "done",
+                "images": len(entries),
+                "resumed": resumed,
+                "generated_at": _now(),
+            })
+            (directory / protocol.IMAGE_FAILED_NAME).unlink(missing_ok=True)
+            return ImageOutcome(content_id, True, "images_done", (), resumed)
+        except (KeyboardInterrupt, SystemExit):
+            interrupted = True
+            raise
+        except Exception as exc:  # noqa: BLE001 - mọi lỗi đều thành images.failed, worker sống tiếp
+            reason = _failure_reason(exc)
+            failing = tuple(getattr(exc, "failing", {}) or ())
+            self._write_failed(content_id, reason, failing, str(exc))
+            return ImageOutcome(content_id, False, reason, failing, resumed)
+        finally:
+            # Bị tắt giữa chừng thì giữ marker để lần sau biết là làm lại.
+            if marker is not None and not interrupted:
+                protocol.release_inprogress(marker)
+
+    def _clean_leftovers(self, directory: Path) -> None:
+        """Xóa file tạm của lần chạy bị tắt giữa chừng (chỉ file của worker này)."""
+        assets = directory / protocol.ASSETS_DIR_NAME
+        candidates = list(directory.glob(f".{protocol.IMAGE_MANIFEST_NAME}.*.tmp"))
+        candidates += list(directory.glob(f".{protocol.IMAGE_DONE_NAME}.*.tmp"))
+        candidates += list(directory.glob(f".{protocol.IMAGE_FAILED_NAME}.*.tmp"))
+        if assets.is_dir() and not assets.is_symlink():
+            candidates += list(assets.glob(".ai-*.png.*.tmp"))
+        for path in candidates:
+            if path.is_file() and not path.is_symlink():
+                path.unlink(missing_ok=True)
+
+    def _write_failed(self, content_id: str, reason: str, failing: Sequence[str], message: str) -> None:
+        try:
+            directory = protocol.package_dir(self.root, content_id)
+            if not directory.is_dir():
+                return
+            protocol.atomic_write_json(directory / protocol.IMAGE_FAILED_NAME, {
+                "version": protocol.REQUEST_VERSION,
+                "content_id": content_id,
+                "status": "failed",
+                "reason": reason,
+                "failing_scenes": list(failing),
+                "errors": [{"message": message[:500]}],
+                "generated_at": _now(),
+            })
+        except Exception:  # noqa: BLE001 - không ghi được thì Ops thấy timeout
+            pass
+
+
+def build_generator(kind: str) -> Generator:
+    if kind == "fake":
+        return FakeGenerator()
+    raise GeneratorUnavailable(f"bộ tạo hình chưa hỗ trợ: {kind}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--packages", type=Path, default=Path("/packages"), help="kho gói dùng chung")
+    parser.add_argument("--generator", choices=("fake",), default="fake")
+    parser.add_argument("--poll", type=float, default=DEFAULT_POLL_SECONDS)
+    parser.add_argument("--once", action="store_true", help="xử lý tối đa một yêu cầu rồi thoát")
+    args = parser.parse_args(argv)
+
+    worker = ImageWorker(args.packages, generator=build_generator(args.generator))
+    while True:
+        outcome = worker.run_once()
+        if outcome.reason != "idle" or args.once:
+            print(json.dumps(outcome.as_dict(), ensure_ascii=False), flush=True)
+        if args.once:
+            return 0 if outcome.ok else 1
+        if outcome.reason == "idle":
+            time.sleep(max(0.5, args.poll))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

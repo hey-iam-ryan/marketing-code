@@ -1,4 +1,5 @@
 """Test giao thức file: yêu cầu giọng và yêu cầu dựng đang chờ theo mtime, bỏ qua symlink."""
+import json
 import os
 import pathlib
 import tempfile
@@ -62,3 +63,52 @@ class VoicePendingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImageRequestTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.package = self.root / "vn-0001"
+        self.package.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, payload):
+        (self.package / protocol.IMAGE_REQUEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_image_request_is_pending_on_its_own_markers(self):
+        touch(self.package / protocol.IMAGE_REQUEST_NAME, 1000)
+        self.assertEqual(protocol.list_image_packages(self.root), ["vn-0001"])
+        self.assertEqual(protocol.list_voice_packages(self.root), [])
+        touch(self.package / protocol.IMAGE_DONE_NAME, 1001)
+        self.assertEqual(protocol.list_image_packages(self.root), [])
+
+    def test_valid_request_is_normalised(self):
+        self.write({"version": 1, "images": [{"scene_id": "s1", "prompt": "  a cat  ", "seed": 3}]})
+        request = protocol.read_image_request(self.root, "vn-0001")
+        self.assertEqual(request["images"], [{"scene_id": "s1", "prompt": "a cat", "seed": 3}])
+
+    def test_wrong_version_or_content_id_is_refused(self):
+        for payload in (
+            {"version": 2, "images": [{"scene_id": "s1", "prompt": "a", "seed": 1}]},
+            {"version": 1, "content_id": "vn-0002", "images": [{"scene_id": "s1", "prompt": "a", "seed": 1}]},
+        ):
+            with self.subTest(payload=payload):
+                self.write(payload)
+                with self.assertRaises(protocol.ProtocolError):
+                    protocol.read_image_request(self.root, "vn-0001")
+
+    def test_asset_name_is_derived_from_a_safe_scene_id(self):
+        self.assertEqual(protocol.image_asset_name("s1"), "assets/ai-s1.png")
+        for bad in ("../s1", "S1", "", "s/1"):
+            with self.subTest(bad=bad), self.assertRaises(protocol.ProtocolError):
+                protocol.image_asset_name(bad)
+
+    def test_markers_of_different_workers_do_not_collide(self):
+        render_marker, _ = protocol.acquire_inprogress(self.package)
+        image_marker, resumed = protocol.acquire_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME)
+        self.assertNotEqual(render_marker, image_marker)
+        self.assertFalse(resumed)
+        self.assertTrue(render_marker.exists())
