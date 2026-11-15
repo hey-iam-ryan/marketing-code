@@ -121,7 +121,8 @@ ROWS=""
 LOGS=""
 SAMPLES=""
 SAMPLE_DIR="$DEPLOY_DIR/shared/bench/image/$CONTENT_ID"
-for spec in image-factory:none image-factory:lightning image-factory:lcm image-factory-gpu1:lightning; do
+# Chỉ GPU0 (quyết định 15/11: GPU1 dành cho việc khác). Muốn đo GPU1 thì thêm image-factory-gpu1:lightning.
+for spec in image-factory:none image-factory:lightning image-factory:lcm; do
   service="${spec%%:*}"
   mode="${spec#*:}"
   write_request

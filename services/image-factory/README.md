@@ -6,8 +6,9 @@ không mạng, 0 USD. Plan: [`plans/261115-1130-214-ai-cartoon-images/`](../../p
 ## Trạng thái
 
 - **Có:** hai worker dùng chung hàng đợi, SDXL base với VAE fp16-fix, Lightning hoặc LCM, LoRA phong cách tùy chọn và benchmark lưu ảnh mẫu.
-- **Chưa bật:** chạy benchmark thực tế trước khi bật profile `image` và `image-gpu1`; Ops vẫn chỉ gửi
-  `image.request` khi `IMAGE_FACTORY_ENABLED` bật. Giới hạn lần lượt 12 GB và 9 GB VRAM, tối đa 15 phút/video.
+- **Chỉ dùng GPU0** (quyết định 15/11: GPU1 dành cho việc khác): bật profile `image`, **không** bật `image-gpu1`.
+  Benchmark 15/11 trên GPU0: `lightning` 5,2 s/hình, VRAM đỉnh 8,9 GB / 12 GB (#214). Ops chỉ gửi `image.request`
+  khi `IMAGE_FACTORY_ENABLED` bật.
 
 ## Model trên server
 
@@ -33,7 +34,8 @@ và scale `(0, 2]` bằng `IMAGE_STYLE_LORA_SCALE` (mặc định 0,8).
 | `lightning` (mặc định) | 8 | 0 | không |
 | `lcm` | 8 | 1,5 | có |
 
-Bật `COMPOSE_PROFILES=video,image,image-gpu1` để chạy cả hai; bỏ `image-gpu1` nếu GPU1 bận.
+Bật `COMPOSE_PROFILES=video,image` (chỉ GPU0). Service `image-factory-gpu1` (profile `image-gpu1`) vẫn có sẵn nếu sau
+này được dùng GPU1; khi đó đo lại bằng `image-bench` trước khi bật.
 GPU0 dùng `IMAGE_FACTORY_GPU`/`IMAGE_FACTORY_VRAM_GB` (0/12), GPU1 dùng
 `IMAGE_FACTORY_GPU1`/`IMAGE_FACTORY_GPU1_VRAM_GB` (1/9). VAE tiling bật khi giới hạn dưới 11 GB;
 `IMAGE_SDXL_COMPILE=1` bật compile tùy chọn. Benchmark `image-bench` lưu ảnh theo service và chế độ
