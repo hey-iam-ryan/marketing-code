@@ -365,3 +365,327 @@ body {
   border-radius: 48px;
   border: 8px solid var(--brand-accent);
 }
+
+/* ---------------------------------------------------------------------------
+   T051: vùng an toàn + biến thể bố cục cho bộ dựng cảnh xác định.
+
+   `scene_templates.py` dựng cảnh template bằng các class dưới đây; model chỉ chọn
+   template/biến thể và gửi chữ. Biến thể là class modifier
+   `tpl-<template>--<variant>` nên markup giống nhau giữa các biến thể, và code
+   không bao giờ chèn CSS do model gửi.
+
+   Vùng an toàn Shorts: UI của YouTube che 12% trên và 20% dưới khung 1920px.
+   `.scene-safe` giữ chữ trong khoảng 260px..1500px (13,5% và 21,9%), chừa chỗ cho
+   thanh tiến độ ở `top: 270px`. Các lớp chữ mới đều >= 44px; tiêu đề dùng
+   `.headline` (104px) nên luôn >= 64px.
+
+   Modifier đặt cạnh `.scene-body` nên quy tắc ở đây có độ ưu tiên cao hơn class
+   gốc của kit trong `animations.css` (file đó nạp sau `styles.css`).
+--------------------------------------------------------------------------- */
+.scene-safe {
+  align-items: stretch;
+  padding: 260px 96px 420px;
+}
+
+.scene-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 40px;
+}
+
+.tpl-kicker {
+  color: var(--brand-accent);
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.tpl-support {
+  color: var(--brand-muted);
+  font-size: 48px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.tpl-caption {
+  margin-top: 24px;
+  font-size: 48px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.kinetic-quote .tpl-support {
+  margin-top: 44px;
+}
+
+.map-label {
+  padding: 14px 30px;
+  border-radius: 999px;
+  background: rgba(11, 18, 32, 0.88);
+  color: var(--brand-accent);
+  font-size: 44px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.map-road-a {
+  left: 8%;
+  top: 32%;
+  width: 78%;
+  transform: rotate(14deg);
+}
+
+.map-road-b {
+  left: 22%;
+  top: 74%;
+  width: 62%;
+  transform: rotate(-24deg);
+}
+
+/* big-number: số rất lớn / gọn cho số dài / căn trái. */
+.scene-body.tpl-big-number--center {
+  text-align: center;
+}
+
+.scene-body.tpl-big-number--left {
+  margin-right: auto;
+  text-align: left;
+}
+
+.scene-body.tpl-big-number--left .big-number-value {
+  font-size: 208px;
+}
+
+.scene-body.tpl-big-number--compact .big-number-value {
+  font-size: 144px;
+  letter-spacing: -0.04em;
+}
+
+/* clip-in-frame: đầy khung / trong khung viền / clip cạnh chú thích. */
+.scene-body.tpl-clip-in-frame--full {
+  width: 100%;
+}
+
+.scene-body.tpl-clip-in-frame--framed {
+  width: 92%;
+}
+
+.scene-body.tpl-clip-in-frame--side {
+  width: 100%;
+  flex-direction: row;
+  gap: 48px;
+}
+
+.scene-body.tpl-clip-in-frame--side .preset-clip {
+  flex: 1 1 58%;
+  min-width: 0;
+}
+
+.scene-body.tpl-clip-in-frame--side .tpl-caption {
+  flex: 0 1 38%;
+  margin: 0;
+  text-align: left;
+}
+
+/* illustrated-narrator: thẻ nhân vật chuẩn / gọn / rộng. */
+.scene-body.tpl-illustrated-narrator--card .character-narrator {
+  width: 850px;
+}
+
+.scene-body.tpl-illustrated-narrator--tight .character-narrator {
+  width: 720px;
+  margin-right: auto;
+}
+
+.scene-body.tpl-illustrated-narrator--tight .character-caption {
+  text-align: left;
+}
+
+.scene-body.tpl-illustrated-narrator--full .character-narrator {
+  width: 940px;
+}
+
+/* kinetic-quote: căn trái / giữa / phải, cùng một markup. */
+.scene-body.tpl-kinetic-quote--left {
+  margin-right: auto;
+  text-align: left;
+}
+
+.scene-body.tpl-kinetic-quote--center {
+  width: 920px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.scene-body.tpl-kinetic-quote--right {
+  margin-left: auto;
+  text-align: right;
+}
+
+/* map: ghim giữa / lệch trái / lệch phải. */
+.scene-body.tpl-map--focus-center .map-grid {
+  width: 860px;
+  height: 860px;
+}
+
+.scene-body.tpl-map--focus-center .map-pin {
+  left: 48%;
+  top: 46%;
+}
+
+.scene-body.tpl-map--focus-left .map-grid {
+  width: 900px;
+  height: 900px;
+}
+
+.scene-body.tpl-map--focus-left .map-pin {
+  left: 30%;
+  top: 52%;
+}
+
+.scene-body.tpl-map--focus-right .map-grid {
+  width: 800px;
+  height: 800px;
+}
+
+.scene-body.tpl-map--focus-right .map-pin {
+  left: 68%;
+  top: 40%;
+}
+
+/* news-image-zoom: ảnh đầy khung / ảnh trên chữ dưới / ảnh thụt vào. */
+.scene-body.tpl-news-image-zoom--full .preset-image {
+  width: 100%;
+}
+
+.scene-body.tpl-news-image-zoom--split .preset-image img {
+  max-height: 720px;
+}
+
+.scene-body.tpl-news-image-zoom--split .news-standfirst {
+  position: static;
+  margin: 36px 0 0;
+}
+
+.scene-body.tpl-news-image-zoom--inset {
+  width: 84%;
+}
+
+.scene-body.tpl-news-image-zoom--inset .preset-image img {
+  max-height: 720px;
+}
+
+.scene-body.tpl-news-image-zoom--inset .news-standfirst {
+  position: static;
+  margin: 32px 0 0;
+  padding: 0;
+  border-left: none;
+  background: none;
+  color: var(--brand-muted);
+  font-size: 44px;
+}
+
+/* split-compare: hai cột / xếp dọc / cột lệch. */
+.scene-body.tpl-split-compare--split {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  gap: 32px;
+}
+
+.scene-body.tpl-split-compare--stacked {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr;
+  gap: 28px;
+}
+
+.scene-body.tpl-split-compare--stacked .compare-panel {
+  min-height: 430px;
+}
+
+.scene-body.tpl-split-compare--asym {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1.4fr 1fr;
+  align-items: stretch;
+  gap: 32px;
+}
+
+/* sticker-pop: nghiêng trái / nghiêng phải / phẳng. */
+.scene-body.tpl-sticker-pop--tilt-left .sticker {
+  width: 460px;
+  height: 460px;
+  transform: rotate(-7deg);
+}
+
+.scene-body.tpl-sticker-pop--tilt-right .sticker {
+  width: 460px;
+  height: 460px;
+  transform: rotate(6deg);
+}
+
+.scene-body.tpl-sticker-pop--flat .sticker {
+  width: 420px;
+  height: 420px;
+  transform: none;
+}
+
+/* timeline: cột dọc / gọn / thẻ có nền. */
+.scene-body.tpl-timeline--vertical {
+  height: auto;
+  min-height: 620px;
+  justify-content: center;
+  gap: 44px;
+}
+
+.scene-body.tpl-timeline--compact {
+  height: auto;
+  min-height: 0;
+  justify-content: center;
+  gap: 22px;
+}
+
+.scene-body.tpl-timeline--compact .timeline-event {
+  padding-left: 112px;
+  font-size: 44px;
+}
+
+.scene-body.tpl-timeline--boxed {
+  height: auto;
+  min-height: 620px;
+  justify-content: center;
+  gap: 28px;
+}
+
+.scene-body.tpl-timeline--boxed .timeline-event {
+  padding: 28px 36px 28px 132px;
+  border: 3px solid rgba(248, 250, 252, 0.12);
+  border-radius: 28px;
+  background: rgba(17, 28, 49, 0.92);
+}
+
+/* transition: wipe / thẻ giữa / cta (dùng .cta-lockup của kit). */
+.scene-body.tpl-transition--wipe {
+  width: 880px;
+  text-align: left;
+}
+
+.scene-body.tpl-transition--card {
+  width: 900px;
+  text-align: center;
+}
+
+.scene-body.tpl-transition--card .headline {
+  font-size: 92px;
+}
+
+.scene-body.tpl-transition--cta {
+  width: 100%;
+}

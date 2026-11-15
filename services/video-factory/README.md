@@ -27,7 +27,45 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
-| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu |
+| `scene_templates.py` | Bộ dựng cảnh xác định từ kế hoạch JSON (T051 phase 1): `catalog()`, `validate_scene_plan()`, `render_scene()`, `build_document()`; 10 template kit x 30 biến thể bố cục, slot chữ được escape/cắt giới hạn, timing chỉ từ tham số |
+| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu, vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` |
+
+## Kế hoạch cảnh JSON (T051 phase 1)
+
+Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế hoạch** (JSON mode):
+
+```json
+{
+  "scenes": [
+    {"id": "s1", "template": "kinetic-quote", "variant": "left",
+     "slots": {"kicker": "HỒ SƠ ĐẦU TIÊN", "lines": ["Thành phố đã bán", "cầu thang"]}},
+    {"id": "s2", "template": "custom", "reason": "ý này cần bố cục riêng",
+     "html": "<section class=\"scene clip\" data-scene-id=\"s2\">...</section>"}
+  ]
+}
+```
+
+`scene_templates.py` kiểm tra rồi dựng cảnh template bằng code:
+
+- `catalog()` — 10 template (2–3 biến thể mỗi template, tổng 30): `big-number`,
+  `clip-in-frame`, `illustrated-narrator` (kèm mood), `kinetic-quote`, `map`,
+  `news-image-zoom`, `split-compare`, `sticker-pop`, `timeline`, `transition`. Mỗi
+  template khai báo slot (`text`, `text_list`, `emphasis`, `asset`) với giới hạn ký tự
+  và cờ bắt buộc; đây là dữ liệu Ops đưa vào prompt thay cho toàn bộ kit.
+- `validate_scene_plan(plan, scene_ids, assets)` — trả `(scenes, errors)`; mỗi lỗi là
+  `{"scene_id", "code", "message"}` nên Ops chỉ sửa hoặc thay preset đúng cảnh sai.
+  Id cảnh phải khớp kịch bản, đúng thứ tự, không lặp; template/variant/slot phải có
+  trong danh mục; asset phải nằm trong danh sách của gói và đúng loại ảnh/clip.
+- `render_scene(entry, *, scene_id, start_s, duration_s, assets)` — một
+  `<section class="scene clip scene-safe">`; thân cảnh là `.scene-body` cộng đúng một
+  modifier `.tpl-<template>--<variant>`. Mọi chữ được HTML-escape (`quote=True`) và cắt
+  theo `max_chars`; không chuỗi model nào vào thuộc tính/CSS. Timing (`data-start`,
+  `data-duration`, `--start`, `--d`) chỉ đến từ tham số đo TTS.
+- `build_document(sections, total_s)` — ghép bằng `presets.build_shell`; nạp đúng một
+  `kit/lottie-runner.js` khi có cảnh `illustrated-narrator` dùng Lottie.
+
+Cảnh `custom` chỉ được kiểm tra hình dạng ở đây; HTML tự do của nó vẫn đi qua
+`static_check` và vòng sửa cảnh như trước (phase 2 nối vào `content/motion.py`).
 
 ## Giao thức file
 
