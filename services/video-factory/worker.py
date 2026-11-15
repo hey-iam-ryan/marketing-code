@@ -102,6 +102,8 @@ LEGACY_KIT_PREFIX = "/opt/video-factory/kit/"
 LEGACY_FONTS_PREFIX = "/opt/video-factory/fonts/"
 RELATIVE_KIT_PREFIX = "kit/"
 RELATIVE_FONTS_PREFIX = "fonts/"
+# Image build nhúng animation vào runner; hash nguồn trong manifest bỏ đúng dòng này.
+KIT_EMBEDDED_PREFIX = b"window.__VIDEO_FACTORY_LOTTIE_DATA__ = "
 VOICE_FILE_RE = re.compile(r"^sentence-[0-9]{2,4}\.wav$", re.ASCII)
 
 
@@ -188,6 +190,20 @@ def _digest(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return "sha256:" + digest.hexdigest()
+
+
+def _kit_asset_hashes(path: Path) -> tuple[str, str]:
+    """``(hash file nguồn, hash file thực tế)`` của một tài nguyên kit.
+
+    Runner trong image có thêm dòng dữ liệu Lottie do build nhúng; manifest ghi hash
+    của file nguồn trong repo nên phải bỏ đúng dòng đó trước khi so sánh.
+    """
+    data = path.read_bytes()
+    shipped = hashlib.sha256(data).hexdigest()
+    if data.startswith(KIT_EMBEDDED_PREFIX):
+        newline = data.find(b"\n")
+        data = b"" if newline == -1 else data[newline + 1:]
+    return hashlib.sha256(data).hexdigest(), shipped
 
 
 def _normalize_render_paths(text: str) -> str:
@@ -559,6 +575,9 @@ class RenderWorker:
             self._copy_fonts(workdir)
             composition_copy = workdir / RENDER_ENTRY_NAME
             composition_text = self._copy_composition(composition_src, composition_copy)
+            # Kiểm tra nguồn và hash tài nguyên kit trước khi gọi TTS: manifest hoặc tệp
+            # sai thì dừng ngay, không đốt một lượt giọng rồi mới phát hiện.
+            kit_assets = self._kit_assets_used(composition_text)
 
             voice = str(request.get("voice") or DEFAULT_VOICE)
             temporary: list[Path] = []
@@ -581,9 +600,6 @@ class RenderWorker:
                         failing_scenes=static_check.failing_scene_ids(static_findings),
                         details=[finding.as_dict() for finding in static_findings],
                     )
-                # Ghi nguồn tài nguyên kit trước khi dựng: manifest thiếu thì dừng sớm,
-                # không đốt một lượt TTS + render.
-                kit_assets = self._kit_assets_used(composition_text)
 
                 narration = concat_wavs(wavs, workdir / "narration.wav")
             finally:
@@ -798,10 +814,13 @@ class RenderWorker:
         }
 
     def _kit_assets_used(self, composition_text: str) -> list[dict[str, str]]:
-        """Nguồn và giấy phép của tài nguyên kit mà composition dùng.
+        """Nguồn, giấy phép và hash của tài nguyên kit mà composition dùng.
 
-        Manifest trong kit là nguồn sự thật duy nhất; thiếu hoặc sai thì dừng trước khi
-        dựng thay vì ghi ``report.json`` thiếu giấy phép.
+        Manifest trong kit là nguồn sự thật duy nhất. Worker kiểm tra tệp thật trong
+        kit tồn tại và khớp hash nguồn **trước** khi gọi TTS/dựng; thiếu hoặc lệch là
+        ``RequestError`` để ``report.json`` không bao giờ ghi giấy phép chưa kiểm chứng.
+        Runner trong image có thêm dữ liệu Lottie do build nhúng nên hash nguồn bỏ đúng
+        dòng đó; ``shipped_sha256`` ghi hash của tệp thực tế trong kit.
         """
         tracked = {
             path
@@ -813,7 +832,8 @@ class RenderWorker:
         if not tracked:
             return []
 
-        manifest_path = self._kit_directory() / "asset-manifest.json"
+        kit_root = self._kit_directory()
+        manifest_path = kit_root / "asset-manifest.json"
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -843,14 +863,34 @@ class RenderWorker:
             if not all(isinstance(value, str) and value for value in record.values()):
                 raise RequestError("manifest giấy phép kit thiếu nguồn hoặc giấy phép")
             path = record["path"]
+            if not path.startswith(RELATIVE_KIT_PREFIX):
+                raise RequestError("manifest giấy phép kit có đường dẫn ngoài kit")
             if path in by_path:
                 raise RequestError("manifest giấy phép kit có đường dẫn trùng")
             by_path[path] = record  # type: ignore[assignment]
 
         missing = tracked - by_path.keys()
         if missing:
-            raise RequestError("manifest giấy phép kit thiếu tài nguyên được dùng")
-        return [by_path[path] for path in sorted(tracked)]
+            raise RequestError(
+                "manifest giấy phép kit thiếu mục cho: " + ", ".join(sorted(missing))
+            )
+
+        resolved_root = kit_root.resolve()
+        records: list[dict[str, str]] = []
+        for path in sorted(tracked):
+            asset_path = kit_root / path[len(RELATIVE_KIT_PREFIX):]
+            resolved = asset_path.resolve()
+            if resolved != resolved_root and resolved_root not in resolved.parents:
+                raise RequestError(f"tài nguyên kit nằm ngoài kit: {path}")
+            if asset_path.is_symlink() or not asset_path.is_file():
+                raise RequestError(f"thiếu tài nguyên kit: {path}")
+            source_hash, shipped_hash = _kit_asset_hashes(asset_path)
+            record = dict(by_path[path])
+            if source_hash != record["source_sha256"]:
+                raise RequestError(f"hash tài nguyên kit không khớp manifest: {path}")
+            record["shipped_sha256"] = shipped_hash
+            records.append(record)
+        return records
 
     def _local_assets(self, directory: Path) -> list[str]:
         assets_dir = directory / "assets"

@@ -92,6 +92,21 @@ class ForbiddenPatternTest(unittest.TestCase):
             '<script src="kit/%6cottie-runner.js"></script>', "EXTERNAL_SCRIPT"
         )
 
+    def test_script_must_be_unique_and_have_no_type(self):
+        runner = '<script src="kit/lottie-runner.js"></script>'
+        findings = static_check.check_html(
+            html_with(runner + runner), [("s1", 4), ("s2", 5)]
+        )
+        self.assertIn("SCRIPT_DUPLICATE", codes(findings))
+        self.assertNotIn("EXTERNAL_SCRIPT", codes(findings))
+
+        for attribute in ('type="module"', 'type="text/javascript"'):
+            with self.subTest(attribute=attribute):
+                self.assert_blocked(
+                    f'<script src="kit/lottie-runner.js" {attribute}></script>',
+                    "ATTR_NOT_ALLOWED",
+                )
+
     def test_lottie_data_source_must_be_bundled_animation_json(self):
         body = '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>'
         findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])

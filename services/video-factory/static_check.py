@@ -10,9 +10,10 @@ gửi lại đúng đoạn HTML của cảnh lỗi.
 
 - Chỉ các thẻ và thuộc tính trong ``ALLOWED_TAGS`` được phép. Không ``<meta>``,
   ``<form>``/``formaction``, ``<base>``, SVG, ``iframe``/``object``/``embed``/``frame``.
-- Không inline ``<script>`` và không thuộc tính ``on*``. ``<script src>`` chỉ được trỏ
-  tới đúng runner Lottie được đóng gói: ``kit/lottie-runner.js`` (hoặc đường dẫn tuyệt
-  đối legacy tới chính file đó). Mọi script khác, kể cả file khác trong kit, đều bị chặn.
+- Không inline ``<script>`` và không thuộc tính ``on*``. Đúng một ``<script src>`` được
+  phép, không có thuộc tính ``type``, chỉ trỏ tới runner Lottie được đóng gói:
+  ``kit/lottie-runner.js`` (hoặc đường dẫn tuyệt đối legacy tới chính file đó). Mọi
+  script khác, kể cả file khác trong kit, và thẻ script lặp đều bị chặn.
 - Mọi thuộc tính giữ URL (``src``, ``href``, ``srcset``, ``imagesrcset``, ``poster``,
   ``background``, ``action``, ``data``, ``data-lottie-src``, ``style``) được
   HTML-unescape rồi kiểm tra.
@@ -144,7 +145,7 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
     "track": frozenset({"src", "kind", "srclang", "label", "default"}),
     "link": frozenset({"rel", "href", "type", "media"}),
     "style": frozenset({"media"}),
-    "script": frozenset({"src", "type"}),
+    "script": frozenset({"src"}),
     "a": frozenset({"href"}),
 }
 
@@ -676,6 +677,18 @@ def _check_tags(
     findings: list[Finding],
     seen: set[tuple[str, str]],
 ) -> None:
+    scripts = [tag for tag in parser.tags if tag.name == "script"]
+    for tag in scripts[1:]:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCRIPT_DUPLICATE",
+                scene_at(tag.start),  # type: ignore[operator]
+                f"chỉ được dùng một <script> duy nhất (đang có {len(scripts)})",
+                tag.start,
+            ),
+        )
     for tag in parser.tags:
         scene_id = scene_at(tag.start)  # type: ignore[operator]
         if tag.name in EXPLICITLY_FORBIDDEN_TAGS:

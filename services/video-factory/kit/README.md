@@ -11,7 +11,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 | `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` |
 | `scenes/*.html` | 10 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare`, `illustrated-narrator` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
-| `asset-manifest.json` | Nguồn, giấy phép, phiên bản và checksum tài nguyên nhân vật/Lottie được dùng trong `report.json` |
+| `asset-manifest.json` | Nguồn, giấy phép, phiên bản và checksum nguồn của tài nguyên nhân vật/Lottie; worker kiểm tra rồi ghi vào `report.json` |
 | `build-lottie-runner.js` | Ghép JSON Lottie đã kiểm tra vào runner seekable khi build image; file build bị gỡ khỏi image |
 
 ## Quy ước composition
@@ -46,10 +46,10 @@ trong image; runner và tài nguyên đều được copy trước khi container
 
 Đây là allowlist, không phải blacklist. Không `<meta>`, `<form>`/`formaction`, `<base>`,
 SVG, `<iframe>`/`<object>`/`<embed>`/`<frame>`, `<canvas>`, `<template>`. Không inline
-`<script>` và không thuộc tính `on*`; chỉ `<script src="kit/lottie-runner.js">` được
-phép. Mọi script khác, kể cả đường dẫn khác trong kit, đều bị chặn. `data-lottie-src`
-chỉ được trỏ đúng `kit/animations/mood-sparkle.json`. Không thuộc tính lạ trên thẻ;
-thuộc tính lặp bị từ chối.
+`<script>` và không thuộc tính `on*`; đúng một `<script src="kit/lottie-runner.js">`
+không có thuộc tính `type` được phép. Mọi script khác, kể cả đường dẫn khác trong kit,
+và thẻ script lặp đều bị chặn. `data-lottie-src` chỉ được trỏ đúng
+`kit/animations/mood-sparkle.json`. Không thuộc tính lạ trên thẻ; thuộc tính lặp bị từ chối.
 
 Không dùng `<meta charset>`: worker thêm BOM UTF-8 khi copy composition vào thư mục
 dựng riêng nên tiếng Việt vẫn đúng. Motion chủ yếu dùng CSS keyframes; Lottie chỉ dành
@@ -74,6 +74,11 @@ openpeeps.com (tác giả Pablo Stanley, "free for commercial and personal use")
 CC0 chính thức; file tải cùng ngày khớp đúng SHA-256 trong `Dockerfile`.
 `licenses/OPEN_PEEPS-CC0-1.0.txt` giữ nguyên văn giấy phép. Không lưu SVG nhị phân/tài
 nguyên tải về trong repo.
+
+Trong repo **không có** `characters/peep-37.svg`, và `lottie-runner.js` trong repo không
+kèm dữ liệu animation: cả hai chỉ tồn tại trong image đã build. Vì vậy dựng ngoài image
+sẽ thiếu ảnh nhân vật và hiệu ứng Lottie. Worker kiểm tra tệp trong kit tồn tại và hash
+nguồn khớp manifest trước khi gọi TTS; thiếu hoặc lệch là dừng với `bad_request`.
 
 `lottie-runner.js` là runner do dự án viết, chỉ hỗ trợ Lottie JSON
 `kit/animations/mood-sparkle.json`. Image build nhúng JSON đã kiểm tra vào runner; runner

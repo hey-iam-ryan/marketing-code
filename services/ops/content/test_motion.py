@@ -84,7 +84,9 @@ class MotionDesignGuidanceTest(unittest.TestCase):
             "#F59E0B",
             "#F8FAFC",
             '<script src="kit/lottie-runner.js"></script>',
+            "không thêm thuộc tính `type`",
             '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>',
+            "chỉ có trong image đã build, không có trong",
         )
         for guidance in required_guidance:
             with self.subTest(guidance=guidance):

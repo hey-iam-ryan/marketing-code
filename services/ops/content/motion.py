@@ -248,8 +248,10 @@ QUY TẮC KỸ THUẬT:
   Bible: xanh đen `#0F172A`, hổ phách `#F59E0B`, trắng `#F8FAFC`; chỉ đưa nhân vật vào cảnh khi
   nó giúp kể chuyện, tối đa một nhân vật mỗi cảnh.
 - Chỉ khi cảnh có Lottie, thêm đúng một `<script src="kit/lottie-runner.js"></script>` trong
-  `<head>` và đặt đúng một `<div data-lottie-src="kit/animations/mood-sparkle.json"></div>`
-  trong cảnh. Không dùng script nào khác hoặc đường dẫn animation khác.
+  `<head>` (không thêm thuộc tính `type`) và đặt đúng một
+  `<div data-lottie-src="kit/animations/mood-sparkle.json"></div>`
+  trong cảnh. Ảnh nhân vật và dữ liệu Lottie chỉ có trong image đã build, không có trong
+  repo; cứ dùng đúng hai đường dẫn này. Không dùng script nào khác hoặc đường dẫn animation khác.
 - Ảnh/clip chỉ dùng đúng đường dẫn trong danh sách <tai-nguyen> (dạng assets/...).
 - Chữ trên hình là chữ thật trong HTML, không nhờ AI vẽ; tiếng Việt đủ dấu.
 - Không dùng http(s)://, //host, fetch, XMLHttpRequest, WebSocket, EventSource,

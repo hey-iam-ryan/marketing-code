@@ -251,7 +251,20 @@ kiểm tra `kit/animations/mood-sparkle.json`; runner chuyển keyframe tuyến 
 keyframes để HyperFrames seek theo từng frame. Runner chỉ hỗ trợ animation này, không
 dùng timer, thời gian hệ thống, số ngẫu nhiên hay mạng. Chỉ file runner này được checker
 cho phép. Cả runner lẫn JSON do dự án tự tạo. `report.json` ghi nguồn, giấy phép, phiên
-bản và hash của mọi tài nguyên T044 được composition dùng trong `kit_assets`.
+bản, hash nguồn và `shipped_sha256` của mọi tài nguyên T044 được composition dùng trong
+`kit_assets`; worker kiểm tra tệp trong kit tồn tại và hash nguồn khớp manifest trước khi
+gọi TTS, thiếu hoặc lệch là dừng. Ảnh nhân vật và dữ liệu Lottie chỉ có trong image đã
+build: repo không có `kit/characters/peep-37.svg` và runner trong repo không kèm dữ liệu
+animation, nên dựng ngoài image sẽ thiếu ảnh và hiệu ứng.
+
+Build cần mạng và phụ thuộc CDN Webflow của Open Peeps. URL dùng upload revision bất biến
+và SHA-256 nên nội dung không đổi, nhưng nếu CDN gỡ file hoặc chặn request thì build fail.
+Rủi ro đã chấp nhận: `curl` cài trong layer build không ghim phiên bản (purge ngay sau
+đó), phụ thuộc CDN bên thứ ba, và request phải giả lập `Referer`/User-Agent trình duyệt
+vì CDN chỉ trả file cho request giống trình duyệt — đây không phải kiểm soát truy cập và
+có thể hỏng nếu CDN đổi chính sách. Khi cần bỏ phụ thuộc, tải SVG một lần rồi đưa vào kho
+tài nguyên nội bộ (object storage/mirror do nhóm kiểm soát), đổi URL trong Dockerfile và
+giữ nguyên SHA-256; không commit SVG vào repo.
 
 Kiểm tra SDK có trong image (không cần model, không cần mạng):
 
