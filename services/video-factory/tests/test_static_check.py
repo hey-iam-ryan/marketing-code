@@ -547,6 +547,35 @@ class CompositionShellTest(unittest.TestCase):
         text = (KIT / "base.html").read_text(encoding="utf-8")
         self.assertEqual(static_check.check_html(text, []), [])
 
+    def test_section_timing_without_a_scene_id_is_reported(self):
+        # HyperFrames chỉ đặt cảnh vào timeline qua data-scene-id; một <section> lồng
+        # mang data-start/data-duration là cảnh lậu, không được kiểm tra thời lượng.
+        body = (
+            '<section class="clip" data-start="50" data-duration="999">'
+            '<p class="caption">Cảnh lồng</p></section>'
+        )
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn("ORPHAN_TIMING", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), ["s2"])
+
+    def test_top_level_section_timing_without_a_scene_id_is_reported(self):
+        text = presets.build_shell(
+            support.scene_section("s1", 4, 0)
+            + "\n"
+            + support.scene_section("s2", 5, 4)
+            + '\n<section class="clip" data-start="50" data-duration="999"></section>',
+            9,
+        )
+        findings = static_check.check_html(text, [("s1", 4), ("s2", 5)])
+        self.assertIn("ORPHAN_TIMING", codes(findings))
+
+    def test_kit_preset_samples_still_pass_the_orphan_timing_rule(self):
+        # presets/ dựng section có data-scene-id; quy tắc mới không được bắt oan.
+        for path in sorted((KIT / "presets").glob("*.html")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("ORPHAN_TIMING", [f.code for f in static_check.check_html(text, [])])
+
 
 class KitSamplesTest(unittest.TestCase):
     def test_samples_pass(self):

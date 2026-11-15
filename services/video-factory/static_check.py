@@ -710,6 +710,25 @@ def _check_tags(
         )
     for tag in parser.tags:
         scene_id = scene_at(tag.start)  # type: ignore[operator]
+        orphan_timing = (
+            tag.name == "section"
+            and not tag.attrs.get(SCENE_ATTR, "").strip()
+            and (START_ATTR in tag.attrs or DURATION_ATTR in tag.attrs)
+        )
+        if orphan_timing:
+            # Chỉ section có data-scene-id mới được đặt vào timeline và kiểm thời lượng;
+            # một section mang data-start/data-duration mà thiếu id là cảnh lậu (T051).
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "ORPHAN_TIMING",
+                    scene_id,
+                    f"section mang {START_ATTR}/{DURATION_ATTR} nhưng thiếu {SCENE_ATTR}: "
+                    f"HyperFrames chỉ đặt cảnh vào timeline qua {SCENE_ATTR}",
+                    tag.start,
+                ),
+            )
         if tag.name in EXPLICITLY_FORBIDDEN_TAGS:
             _add(
                 findings,
