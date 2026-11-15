@@ -35,7 +35,7 @@ Tiếp nối `plans/261115-1130-214-ai-cartoon-images/` (Issue #214, T045). Khô
 |---|---|---|---|
 | [01](phase-01-multi-worker-claim.md) | Claim nguyên tử để nhiều worker image cùng chạy | Codex cook | completed |
 | [02](phase-02-sdxl-optimizations.md) | VAE fp16-fix, chế độ tăng tốc, LoRA phong cách | Codex cook | completed |
-| [03](phase-03-compose-bench-docs.md) | Compose 2 GPU, image-bench theo chế độ + ảnh mẫu, tài liệu | Codex cook | pending |
+| [03](phase-03-compose-bench-docs.md) | Compose 2 GPU, image-bench theo chế độ + ảnh mẫu, tài liệu | Codex cook | completed |
 | [04](phase-04-host-on-server.md) | Tải model, chạy image-bench, bật profile | Master (Claude) | pending |
 
 01 → 02 → 03 nối tiếp (một worker cook), rồi worker test Codex, review OpenCode + Claude Sonnet, master review,

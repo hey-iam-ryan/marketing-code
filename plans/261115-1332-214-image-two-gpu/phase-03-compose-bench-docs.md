@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Compose 2 GPU, image-bench theo chế độ, tài liệu"
-status: pending
+status: completed
 ---
 
 # Phase 03 — Compose 2 GPU, image-bench, tài liệu

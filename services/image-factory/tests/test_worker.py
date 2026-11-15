@@ -5,6 +5,7 @@ import pathlib
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -161,6 +162,34 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertTrue(marker.exists())
         protocol.release_owned_inprogress(marker, "gpu1")
         self.assertFalse(marker.exists())
+
+    def test_two_workers_do_not_generate_the_same_request(self):
+        started, resume = threading.Event(), threading.Event()
+
+        class BlockingGenerator(FakeGenerator):
+            def generate(self, *args, **kwargs):
+                started.set()
+                if not resume.wait(5):
+                    raise RuntimeError("worker không được tiếp tục")
+                return super().generate(*args, **kwargs)
+
+        generator = BlockingGenerator()
+        first = ImageWorker(self.root, generator=generator, owner="gpu0")
+        second = ImageWorker(self.root, generator=generator, owner="gpu1")
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        outcomes = []
+        thread = threading.Thread(target=lambda: outcomes.append(first.run_once()))
+        thread.start()
+        try:
+            self.assertTrue(started.wait(5))
+            self.assertEqual(second.run_once().reason, "idle")
+        finally:
+            resume.set()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(outcomes[0].ok)
+        self.assertEqual(second.run_once().reason, "idle")
+        self.assertEqual(len(generator.calls), 1)
 
     def test_done_between_listing_and_claim_is_not_generated(self):
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}], mtime=1000)
