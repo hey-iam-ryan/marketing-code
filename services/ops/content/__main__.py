@@ -242,6 +242,7 @@ def _run_cards(args, *, transport: Transport, environ: dict[str, str], out, err)
             file=err,
         )
         return 2
+    print(f"Content cards --apply sẽ tạo thẻ trong {repo}.", file=err)
 
     try:
         issues = planner_github.list_issues(

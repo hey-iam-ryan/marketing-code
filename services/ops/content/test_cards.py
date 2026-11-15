@@ -753,6 +753,7 @@ class CardsApplyTest(unittest.TestCase):
                 environ={"PLANNER_GITHUB_TOKEN": TOKEN},
             )
         self.assertEqual(code, 0, err)
+        self.assertIn(DEFAULT_CONTENT_REPO, err)
         posts = [call[1] for call in transport.calls if call[0] == "POST"]
         self.assertEqual(len(posts), 1)
         self.assertIn("/repos/" + DEFAULT_CONTENT_REPO + "/issues", posts[0])

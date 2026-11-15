@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from planner.__main__ import main  # noqa: E402
+from planner.labels import DEFAULT_CONTENT_REPO  # noqa: E402
 
 TZ = ZoneInfo("Asia/Saigon")
 ENV = {"PLANNER_TIMEZONE": "Asia/Saigon", "PLANNER_SLOTS": "3"}
@@ -163,6 +164,21 @@ class ApplyGuardTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(transport.calls, [])
         self.assertIn("owner/repo", err)
+
+    def test_apply_announces_the_repo_it_will_write(self):
+        transport = FakeTransport()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "empty.json"
+            path.write_text("[]", encoding="utf-8")
+            code, out, err = run_cli(
+                ["--apply", "--candidates", str(path)],
+                env={"PLANNER_GITHUB_TOKEN": TOKEN_VALUE},
+                transport=transport,
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(DEFAULT_CONTENT_REPO, err)
+        self.assertNotIn(TOKEN_VALUE, out + err)
+        self.assertEqual(transport.calls, [])
 
 
 if __name__ == "__main__":
