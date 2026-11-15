@@ -35,7 +35,7 @@ scenes:
     narration: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
     visual:
       type: text_card
-      description: "Thẻ chữ mở đầu, nền màu thương hiệu, tiêu đề chạy vào từ trái"
+      description: "Cảnh người kể chuyện minh họa (scenes/illustrated-narrator.html, nhân vật Open Peeps, vẻ tò mò) cạnh tiêu đề chạy vào từ trái"
       on_screen_text: "Bán luôn cầu thang?"
       text_render: template   # chữ trên hình luôn chèn bằng template, không để AI vẽ chữ
     audio:
@@ -81,6 +81,6 @@ scenes:
     narration: "Biết thêm một chuyện rồi nhé. Bạn nghĩ sao về vụ này?"
     visual:
       type: text_card
-      description: "Thẻ kết với câu hỏi cho người xem"
+      description: "Thẻ kết với câu hỏi cho người xem, người kể chuyện minh họa (illustrated-narrator, character-mood-reassuring) mỉm cười trấn an"
       on_screen_text: "Bạn nghĩ sao?"
       text_render: template
