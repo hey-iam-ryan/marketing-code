@@ -6,7 +6,7 @@ priority: P2
 effort: "~3 ngày code + 2 lần chạy server"
 branch: feat/214-image-factory
 tags: [video-factory, ops, t045, gpu]
-blockedBy: ["Trả lời của Hậu trên #214 (GPU, chỗ lưu model, cách tải)"]
+blockedBy: []
 blocks: [T045]
 created: 2026-11-15
 ---
@@ -28,6 +28,8 @@ created: 2026-11-15
   GPU 1 ~13,6 GB / 100 % lúc đo.
 - Thiết kế (`docs/design-phong-marketing-ai.md`): ảnh AI chỉ cho cảnh "đinh", luôn gắn nhãn AI
   (YouTube `containsSyntheticMedia`). Chữ, bản đồ, timeline, biểu đồ vẫn dựng bằng code.
+- **Hậu (15/11, qua Vuong):** GPU còn dư, được dùng; **giới hạn 12 GB VRAM**. Mọi lựa chọn model và cấu hình
+  phải chạy trong 12 GB (đo ở phase 01).
 - Giám đốc (14/11): không có GPU phù hợp thì giữ T044 + ảnh thật, báo lại; **không** chuyển sang API trả phí.
 
 ## Chọn model (giấy phép đọc từ model card/LICENSE, 2026-11-15)
@@ -59,7 +61,7 @@ Không có cảnh `ai_image` thì không có `image.request`, luồng giữ nguy
 
 | # | Phase | Người | Trạng thái |
 |---|---|---|---|
-| [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trên GPU được phép | Vuong + Hậu | chờ Hậu |
+| [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trong 12 GB VRAM | Vuong + Hậu | pending |
 | [02](phase-02-image-factory-container.md) | Container `image-factory`: giao thức file, kiểu hoạt hình, chặn hình người thật | Vuong | pending |
 | [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | pending |
 | [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending |
@@ -70,7 +72,7 @@ Thứ tự: 01 quyết định đi tiếp hay dừng (giới hạn 15 phút/vide
 
 - Một kịch bản có 1–3 cảnh `ai_image` đi hết luồng trên server: hình hoạt hình nằm trong gói, video dựng xong.
 - Tổng thời gian tạo hình của một video ≤ 15 phút (số đo ghi vào #214).
-- Container không mạng, model mount chỉ đọc, chỉ thấy đúng GPU được phép, giới hạn VRAM theo Hậu.
+- Container không mạng, model mount chỉ đọc, chỉ thấy đúng GPU được phép, VRAM đỉnh ≤ 12 GB (đo trên server).
 - Prompt luôn có tiền tố phong cách hoạt hình; prompt có tên người thật hoặc từ "ảnh thật/photorealistic" bị từ chối.
 - `report.json` liệt kê từng hình AI (cảnh, model, giấy phép, seed); `ai_disclosure.synthetic_images: true`.
 - Test dùng model giả trong CI; không tải model, không bí mật trong code.
@@ -81,7 +83,8 @@ Video AI (`ai_video`); hình người thật; API trả phí; chữ trong hình 
 
 ## Câu hỏi mở
 
-1. Hậu (#214): GPU nào, giới hạn VRAM, chỗ lưu và cách tải model (FLUX gated: cần tài khoản HF chấp nhận điều kiện).
+1. ~~Hậu: GPU, giới hạn VRAM~~ **Đã trả lời 15/11:** GPU còn dư, giới hạn 12 GB VRAM. Còn cần chốt khi tải model:
+   ai tải (FLUX gated: tài khoản HF phải chấp nhận điều kiện) và GPU nào (`device_ids`).
 2. Giám đốc: tối đa mấy cảnh `ai_image` mỗi video (đề xuất 1–3 cảnh "đinh"), phong cách (phẳng/vẽ tay/màu Channel Bible).
 3. `asset.license` cho hình AI: danh mục hiện có không có giá trị riêng; đề xuất thêm `ai-generated` vào `scene_script.py`
    (ghi model + giấy phép model ở `asset.source`) thay vì dùng `licensed`.
