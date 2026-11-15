@@ -2,6 +2,8 @@
 
 Chạy: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
+import contextlib
+import io
 import pathlib
 import sys
 import tempfile
@@ -161,6 +163,23 @@ class ContentOverlapCheck(unittest.TestCase):
             " không được dùng cho việc dev"
         ])
         self.assertEqual(roadmap.check(repo.root, doc, {4: ["tt:ready"]}), [])
+
+
+class LabelsJson(unittest.TestCase):
+    def test_parses_gh_issue_list_output(self):
+        raw = [
+            {"number": 4, "labels": [{"name": roadmap.CONTENT_LABEL}, {"name": "tt:ready"}]},
+            {"number": 5, "labels": []},
+        ]
+        self.assertEqual(roadmap.parse_labels_json(raw), {
+            4: [roadmap.CONTENT_LABEL, "tt:ready"],
+            5: [],
+        })
+
+    def test_rejects_shapes_gh_does_not_output(self):
+        for raw in ({4: [roadmap.CONTENT_LABEL]}, [{"labels": []}], [{"number": 4, "labels": ["x"]}]):
+            with self.assertRaises(ValueError):
+                roadmap.parse_labels_json(raw)
 
 
 class PlanSync(unittest.TestCase):
@@ -536,14 +555,18 @@ class PullContent(unittest.TestCase):
         roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("title",))
         self.assertIn("Chi tiết.", self.read())
 
-    def test_content_card_is_never_pulled(self):
+    def test_content_card_is_skipped_with_a_note_and_exit_zero(self):
         self.gh.issues[3]["labels"] = [roadmap.CONTENT_LABEL, "tt:ready"]
         self.gh.issues[3]["state"] = "CLOSED"
         self.gh.issues[3]["stateReason"] = "COMPLETED"
         before = self.read()
-        self.assertEqual(
-            roadmap.pull(self.repo.root, self.doc, 3, True, self.gh), 1
-        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(
+                roadmap.pull(self.repo.root, self.doc, 3, True, self.gh), 0
+            )
+        self.assertIn("thẻ nội dung", out.getvalue())
+        self.assertNotIn("::error", out.getvalue())
         self.assertEqual(self.read(), before)
         self.assertEqual(
             [c for c in self.gh.calls if c[:2] == ["issue", "edit"]], []

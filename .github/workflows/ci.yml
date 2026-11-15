@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
   pull-requests: read
 
 concurrency:
@@ -43,7 +44,13 @@ jobs:
           python3 scripts/check_repo.py
 
       - name: Roadmap (streams/, tasks/) hợp lệ và còn mới
-        run: python3 scripts/roadmap.py check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          labels="$RUNNER_TEMP/roadmap-issue-labels.json"
+          gh issue list --state all --limit 1000 --json number,labels >"$labels"
+          python3 scripts/roadmap.py check --labels-json "$labels"
 
       - name: Kiểm thử hook push và roadmap
         run: |

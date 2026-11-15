@@ -3,8 +3,9 @@
 
 Lệnh:
   check [--labels-json PATH]
-                   kiểm tra hợp lệ + docs/roadmap.md còn mới; kèm bản đồ số Issue -> label
-                   (JSON) thì báo lỗi nếu file tasks/ trỏ tới thẻ nội dung loai:noi-dung
+                   kiểm tra hợp lệ + docs/roadmap.md còn mới; kèm JSON của
+                   `gh issue list --state all --limit 1000 --json number,labels` (PATH) thì báo lỗi
+                   nếu file tasks/ trỏ tới thẻ nội dung loai:noi-dung
   render           ghi lại docs/roadmap.md từ streams/ và tasks/
   sync [--apply] [--changed-since REV]
                    chiếu trạng thái sang label tt:*, tiêu đề và khối mô tả của Issue (mặc định chỉ in
@@ -13,7 +14,8 @@ Lệnh:
                    tạo Issue cho file chưa có `issue:` và ghi số Issue vào file
   pull --issue N [--fields status,title,body] [--apply]
                    cập nhật file theo MỘT Issue vừa bị đóng/mở lại/đổi label/sửa; chỉ kéo các trường
-                   trong --fields (mặc định status), tức các trường sự kiện thật sự đổi
+                   trong --fields (mặc định status), tức các trường sự kiện thật sự đổi; bỏ qua thẻ
+                   nội dung loai:noi-dung
 
 Mỗi file có frontmatter phẳng `khóa: giá trị` (danh sách viết `[T001, T002]`), không cần thư viện ngoài.
 Trạng thái, tiêu đề và mô tả đi file -> Issue (`sync`). Chiều ngược (`pull`) chỉ nhận MỘT Issue theo sự kiện,
@@ -234,13 +236,33 @@ def content_overlap(rm: Roadmap, labels_by_issue: dict) -> list:
     for it in rm.items:
         if it.issue is None:
             continue
-        labels = labels_by_issue.get(it.issue, labels_by_issue.get(str(it.issue), []))
+        labels = labels_by_issue.get(it.issue, [])
         if CONTENT_LABEL in labels:
             errors.append(
                 f"{it.file}: Issue #{it.issue} có label {CONTENT_LABEL} (thẻ nội dung),"
                 " không được dùng cho việc dev"
             )
     return errors
+
+
+def parse_labels_json(raw: object) -> dict:
+    """Chuyển JSON của `gh issue list --state all --json number,labels` thành {số: [label]}."""
+    if not isinstance(raw, list):
+        raise ValueError("cần mảng JSON của `gh issue list --json number,labels`")
+    labels_by_issue: dict = {}
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("number"), int):
+            raise ValueError("mỗi mục cần `number` là số nguyên")
+        labels = entry.get("labels") or []
+        if not isinstance(labels, list):
+            raise ValueError(f"Issue #{entry['number']} có `labels` không phải mảng")
+        names = []
+        for label in labels:
+            if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+                raise ValueError(f"Issue #{entry['number']} có label không có `name`")
+            names.append(label["name"])
+        labels_by_issue[entry["number"]] = names
+    return labels_by_issue
 
 
 def check(
@@ -531,10 +553,10 @@ def pull(root: pathlib.Path, doc: pathlib.Path, number: int, apply: bool, gh: Ca
         labels = [x["name"] for x in data["labels"]]
         if CONTENT_LABEL in labels:
             print(
-                f"::error::Issue #{number} có label {CONTENT_LABEL} (thẻ nội dung);"
-                " roadmap không cập nhật thẻ nội dung"
+                f"Issue #{number} có label {CONTENT_LABEL} (thẻ nội dung);"
+                " roadmap bỏ qua, không cập nhật"
             )
-            return 1
+            return 0
         warnings: list = []
         updates: dict = {}
         if "status" in fields:
@@ -704,11 +726,8 @@ def main(argv: list) -> int:
                 return 2
             try:
                 raw = json.loads(pathlib.Path(rest[0]).read_text(encoding="utf-8"))
-                labels_by_issue = {
-                    int(number): [str(name) for name in names]
-                    for number, names in raw.items()
-                }
-            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                labels_by_issue = parse_labels_json(raw)
+            except (OSError, ValueError, TypeError) as exc:
                 print(f"Không đọc được --labels-json: {exc}")
                 return 2
         errors = check(ROOT, DOC, labels_by_issue)
