@@ -74,11 +74,17 @@ class RenderFailed(RenderError):
 
 @dataclass(frozen=True)
 class AudioRenderResult:
-    """Whether optional library audio was included in the final video."""
+    """Whether optional library audio was included in the final video.
+
+    ``loudness`` is the measured output of the normalisation pass applied to the
+    audio stream that was muxed (mix or voice-only), or ``None`` when the render
+    kept un-normalised narration after a fallback.
+    """
 
     audio_mixed: bool = False
     warnings: tuple[str, ...] = ()
     included_effects: tuple[audio_mixer.ScheduledEffect, ...] = ()
+    loudness: audio_mixer.Loudness | None = None
 
 
 class RendererProtocol(Protocol):
@@ -245,7 +251,7 @@ class HyperFramesRenderer:
         cwd: Path,
         env: dict[str, str],
         deadline: float,
-    ) -> None:
+    ) -> subprocess.CompletedProcess[bytes]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RenderTimeout(
@@ -273,6 +279,7 @@ class HyperFramesRenderer:
                 f"{Path(command[0]).name} trả mã {completed.returncode}"
                 + (f": {detail}" if detail else "")
             )
+        return completed
 
     def _render_silent(self, project_dir: Path, target: Path, *, deadline: float) -> None:
         """Dựng video câm từ ``project_dir``; TMPDIR tạm nằm trong thư mục dựng, dọn sau."""
@@ -300,6 +307,42 @@ class HyperFramesRenderer:
             raise RenderFailed(f"renderer không tạo file đầu ra: {path.name}") from None
         if size <= 0:
             raise RenderFailed(f"file đầu ra rỗng: {path.name}")
+
+    def _normalise_audio(
+        self, source: Path, target: Path, *, deadline: float
+    ) -> audio_mixer.Loudness:
+        """Chuẩn hoá ``source`` về -14 LUFS / -1.5 dBTP và trả số đo đầu ra.
+
+        Hai lượt loudnorm: lượt đầu chỉ đo (null muxer) để lượt hai scale tuyến
+        tính, tránh bơm/nén động lực lời kể. Với ffmpeg 9.0.2, cả hai lượt đo được
+        khoảng 0,4 giây cho clip 13 giây và 1,4 giây cho clip 60 giây, vẫn nằm
+        trong ngân sách 900 giây.
+        """
+        environment = minimal_environment()
+        measured = self._run(
+            audio_mixer.build_loudness_measure_command(source, ffmpeg=self._ffmpeg),
+            cwd=target.parent,
+            env=environment,
+            deadline=deadline,
+        )
+        measurement = audio_mixer.parse_loudnorm_measurement(measured.stderr)
+        applied = self._run(
+            audio_mixer.build_loudnorm_command(
+                source, target, measurement=measurement, ffmpeg=self._ffmpeg
+            ),
+            cwd=target.parent,
+            env=environment,
+            deadline=deadline,
+        )
+        self._require_output(target)
+        loudness = audio_mixer.parse_loudness(
+            applied.stderr, mode="two-pass" if measurement else "single-pass"
+        )
+        if loudness is None:
+            raise audio_mixer.AudioMixError(
+                "không đọc được số đo loudness sau khi chuẩn hoá"
+            )
+        return loudness
 
     def render(
         self,
@@ -341,66 +384,95 @@ class HyperFramesRenderer:
             silent = Path(tmp) / "silent.mp4"
             self._render_silent(project_dir, silent, deadline=deadline)
             self._require_output(silent)
-            audio_plan, effect_warnings = _usable_audio_plan(audio_plan, duration_s)
             audio_input = narration
-            audio_warnings = list(effect_warnings)
-            if audio_plan is not None and audio_plan.music is not None and narration is not None:
-                narration_dbfs = audio_mixer.narration_rms_dbfs(narration)
-                if narration_dbfs is None:
-                    audio_warnings.append(
-                        "could not measure narration loudness; sidechain ducking may be weak"
+            audio_warnings: list[str] = []
+            audio_mixed = False
+            included_effects: tuple[audio_mixer.ScheduledEffect, ...] = ()
+            loudness: audio_mixer.Loudness | None = None
+            if audio_plan is not None:
+                try:
+                    # Planning, effect pruning, the mix subprocess and its output
+                    # check all live in one fallback: a wedged or slow ffmpeg must
+                    # only lose the optional library audio, never the package.
+                    audio_plan, effect_warnings = _usable_audio_plan(audio_plan, duration_s)
+                    audio_warnings.extend(effect_warnings)
+                    if audio_plan.music is not None and narration is not None:
+                        narration_dbfs = audio_mixer.narration_rms_dbfs(narration)
+                        if narration_dbfs is None:
+                            audio_warnings.append(
+                                "could not measure narration loudness; sidechain ducking may be weak"
+                            )
+                        elif narration_dbfs < audio_mixer.QUIET_NARRATION_DBFS:
+                            audio_warnings.append(
+                                "narration is below the reviewed ducking threshold "
+                                f"({narration_dbfs:.1f} dBFS < "
+                                f"{audio_mixer.QUIET_NARRATION_DBFS:g} dBFS); check the music bed"
+                            )
+                    if audio_plan.has_audio:
+                        if narration is None or duration_s is None:
+                            audio_warnings.append(
+                                "audio mix needs narration and measured duration; kept original audio"
+                            )
+                        else:
+                            mixed = Path(tmp) / "mixed.wav"
+                            command = audio_mixer.build_mix_command(
+                                narration,
+                                mixed,
+                                duration_s=duration_s,
+                                music=audio_plan.music,
+                                effects=audio_plan.effects,
+                                ffmpeg=self._ffmpeg,
+                            )
+                            self._run(
+                                command,
+                                cwd=target.parent,
+                                env=minimal_environment(),
+                                deadline=deadline,
+                            )
+                            self._require_output(mixed)
+                            audio_input = mixed
+                            audio_mixed = True
+                            included_effects = audio_plan.effects
+                except Exception as exc:  # noqa: BLE001 - optional audio must never fail a render
+                    warning = (
+                        "audio mix timed out; rendered with narration only"
+                        if isinstance(exc, RenderTimeout)
+                        else "audio mixing failed; rendered with narration only"
                     )
-                elif narration_dbfs < audio_mixer.QUIET_NARRATION_DBFS:
-                    audio_warnings.append(
-                        "narration is below the reviewed ducking threshold "
-                        f"({narration_dbfs:.1f} dBFS < "
-                        f"{audio_mixer.QUIET_NARRATION_DBFS:g} dBFS); check the music bed"
+                    logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
+                    audio_warnings.append(warning)
+                    audio_input = narration
+                    audio_mixed = False
+                    included_effects = ()
+
+            if narration is not None:
+                normalised = Path(tmp) / "normalised.wav"
+                try:
+                    # Cùng một chuẩn -14 LUFS cho bản có thư viện và bản chỉ lời
+                    # kể, để video đổi độ lớn đúng một lần dù thư viện có hay không.
+                    loudness = self._normalise_audio(
+                        audio_input, normalised, deadline=deadline
                     )
-            audio_result = AudioRenderResult(warnings=tuple(audio_warnings))
-            if audio_plan is not None and audio_plan.has_audio:
-                if narration is None or duration_s is None:
-                    audio_result = AudioRenderResult(
-                        warnings=tuple(
-                            (*audio_warnings, "audio mix needs narration and measured duration; kept original audio")
-                        )
+                    audio_input = normalised
+                except Exception as exc:  # noqa: BLE001 - loudness is best-effort
+                    warning = (
+                        "loudness normalisation timed out; rendered with narration only"
+                        if isinstance(exc, RenderTimeout)
+                        else "loudness normalisation failed; rendered with narration only"
                     )
-                else:
-                    mixed = Path(tmp) / "mixed.wav"
-                    try:
-                        command = audio_mixer.build_mix_command(
-                            narration,
-                            mixed,
-                            duration_s=duration_s,
-                            music=audio_plan.music,
-                            effects=audio_plan.effects,
-                            ffmpeg=self._ffmpeg,
-                        )
-                        self._run(
-                            command,
-                            cwd=target.parent,
-                            env=minimal_environment(),
-                            deadline=deadline,
-                        )
-                        self._require_output(mixed)
-                        audio_input = mixed
-                        audio_result = AudioRenderResult(
-                            audio_mixed=True,
-                            warnings=tuple(audio_warnings),
-                            included_effects=audio_plan.effects,
-                        )
-                    except RenderTimeout:
-                        raise
-                    except (
-                        audio_mixer.AudioMixError,
-                        RenderError,
-                        TypeError,
-                        ValueError,
-                    ) as exc:
-                        warning = "audio mixing failed; rendered with narration only"
-                        logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
-                        audio_result = AudioRenderResult(
-                            warnings=tuple((*audio_warnings, warning))
-                        )
+                    logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
+                    audio_warnings.append(warning)
+                    audio_input = narration
+                    audio_mixed = False
+                    included_effects = ()
+                    loudness = None
+
+            audio_result = AudioRenderResult(
+                audio_mixed=audio_mixed,
+                warnings=tuple(audio_warnings),
+                included_effects=included_effects,
+                loudness=loudness,
+            )
             if narration is None:
                 os.replace(silent, target)
             else:

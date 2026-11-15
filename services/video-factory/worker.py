@@ -679,7 +679,9 @@ class RenderWorker:
                 else audio_plan
             )
             report["audio"] = report_audio_plan.report(
-                audio_mixed=audio_mixed, warnings=audio_warnings
+                audio_mixed=audio_mixed,
+                warnings=audio_warnings,
+                loudness=render_audio.loudness,
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
             report_path.write_text(

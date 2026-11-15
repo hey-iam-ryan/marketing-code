@@ -1,13 +1,16 @@
 """Audio library selection and FFmpeg mix command tests; no media binaries committed."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import os
 import pathlib
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 
@@ -356,13 +359,22 @@ class MixCommandTest(unittest.TestCase):
             effects=(effect,),
         )
 
+        graph = command[command.index("-filter_complex") + 1]
+
         self.assertEqual(command[0], "ffmpeg")
         self.assertIn("-stream_loop", command)
-        self.assertIn("sidechaincompress", command[command.index("-filter_complex") + 1])
-        self.assertIn("level_sc=4", command[command.index("-filter_complex") + 1])
-        self.assertIn("adelay=delays=4250", command[command.index("-filter_complex") + 1])
-        self.assertIn("alimiter", command[command.index("-filter_complex") + 1])
-        self.assertIn("level=disabled", command[command.index("-filter_complex") + 1])
+        self.assertEqual(graph.count("sidechaincompress"), 2)
+        self.assertIn("level_sc=4", graph)
+        self.assertIn("adelay=delays=4250", graph)
+        self.assertIn("alimiter", graph)
+        self.assertIn("level=disabled", graph)
+        # Narration feeds the music ducking plus one sidechain per effect.
+        self.assertIn("asplit=3", graph)
+        # A 1.5 s cap and fade keep a long whoosh from running into the scene.
+        self.assertIn("atrim=end=1.500", graph)
+        self.assertIn("afade=t=out:st=1.250:d=0.250", graph)
+        # Music fades out over the last 1.5 s instead of being hard-cut by -t.
+        self.assertIn("afade=t=out:st=11.500:d=1.500", graph)
         self.assertEqual(command[-1], "mixed.wav")
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the mix integration test")
@@ -430,6 +442,340 @@ class MixCommandTest(unittest.TestCase):
             before_effect = tone_amplitude(output, frequency=3000, start_s=2.8, end_s=3.2)
             at_effect = tone_amplitude(output, frequency=3000, start_s=3.35, end_s=3.6)
             self.assertGreater(at_effect, before_effect * 5 + 0.005)
+
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the SFX masking test")
+    def test_ffmpeg_ducks_a_long_effect_under_the_first_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            narration = support.write_tone_wav(
+                root / "narration.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=3.0,
+                active=(0.0, 1.5),
+            )
+            effect = audio_mixer.ScheduledEffect(
+                audio_mixer.AudioAsset(
+                    support.write_tone_wav(
+                        root / "whoosh.wav",
+                        frequency=3000,
+                        amplitude=0.8,
+                        duration_s=3.0,
+                    ),
+                    "whoosh.wav",
+                    "https://audio.example/whoosh",
+                    "CC0-1.0",
+                    "whoosh",
+                ),
+                1.0,
+                "s2",
+            )
+            output = root / "mixed.wav"
+            command = audio_mixer.build_mix_command(
+                narration,
+                output,
+                duration_s=3.0,
+                music=None,
+                effects=(effect,),
+            )
+            completed = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode(errors="replace"))
+
+            # Narration keeps its level in the first 300 ms of the scene; the
+            # 3000 Hz whoosh is ducked under it instead of masking the words.
+            narration_level = tone_amplitude(output, frequency=440, start_s=1.05, end_s=1.3)
+            self.assertAlmostEqual(narration_level, 0.2 / math.sqrt(2), delta=0.01)
+            ducked_effect = tone_amplitude(output, frequency=3000, start_s=1.05, end_s=1.3)
+            dry_effect = tone_amplitude(output, frequency=3000, start_s=1.6, end_s=1.9)
+            self.assertGreater(dry_effect, 0.01)
+            self.assertLess(ducked_effect, dry_effect * 0.8)
+            # The effect is capped at 1.5 s after its start (2.5 s) and faded out.
+            after_effect = tone_amplitude(output, frequency=3000, start_s=2.6, end_s=2.9)
+            self.assertLess(after_effect, 0.005)
+
+
+class LoudnessNormalisationTest(unittest.TestCase):
+    def test_builds_two_pass_loudnorm_commands_for_shorts_target(self):
+        measure = audio_mixer.build_loudness_measure_command("narration.wav")
+        self.assertEqual(measure[0], "ffmpeg")
+        measure_filter = measure[measure.index("-af") + 1]
+        self.assertTrue(measure_filter.startswith("loudnorm="))
+        self.assertIn("I=-14", measure_filter)
+        self.assertIn("TP=-1.5", measure_filter)
+        self.assertIn("print_format=json", measure_filter)
+        self.assertEqual(measure[-1], "-")
+
+        measurement = audio_mixer.LoudnessMeasurement(
+            integrated_lufs=-19.0,
+            true_peak_dbtp=-4.0,
+            lra=4.0,
+            threshold_lufs=-29.0,
+            offset=-0.4,
+        )
+        command = audio_mixer.build_loudnorm_command(
+            "narration.wav", "normalised.wav", measurement=measurement
+        )
+        normalise_filter = command[command.index("-af") + 1]
+        self.assertIn("measured_I=-19.00", normalise_filter)
+        self.assertIn("linear=true", normalise_filter)
+        self.assertEqual(command[-1], "normalised.wav")
+
+        single_pass = audio_mixer.build_loudnorm_command(
+            "narration.wav", "normalised.wav"
+        )
+        single_filter = single_pass[single_pass.index("-af") + 1]
+        self.assertNotIn("measured_I", single_filter)
+        self.assertNotIn("linear=true", single_filter)
+
+    def test_parses_loudnorm_measurement_and_output_blocks(self):
+        measured = audio_mixer.parse_loudnorm_measurement(
+            b"""[Parsed_loudnorm_0 @ 0x1]
+{
+\t"input_i" : "-19.10",
+\t"input_tp" : "-4.20",
+\t"input_lra" : "4.00",
+\t"input_thresh" : "-29.10",
+\t"output_i" : "-13.80",
+\t"output_tp" : "-8.00",
+\t"target_offset" : "-0.30"
+}
+"""
+        )
+        self.assertIsNotNone(measured)
+        self.assertAlmostEqual(measured.integrated_lufs, -19.1)
+        self.assertAlmostEqual(measured.true_peak_dbtp, -4.2)
+        self.assertAlmostEqual(measured.offset, -0.3)
+
+        loudness = audio_mixer.parse_loudness(
+            b"""[Parsed_loudnorm_0 @ 0x1]
+{
+\t"input_i" : "-19.10",
+\t"output_i" : "-14.02",
+\t"output_tp" : "-2.30"
+}
+""",
+            mode="two-pass",
+        )
+        self.assertIsNotNone(loudness)
+        self.assertAlmostEqual(loudness.integrated_lufs, -14.02)
+        self.assertAlmostEqual(loudness.true_peak_dbtp, -2.3)
+        self.assertEqual(loudness.mode, "two-pass")
+
+    def test_silent_input_has_no_linear_measurement(self):
+        silent = b"""{
+\t"input_i" : "-inf",
+\t"input_tp" : "-inf",
+\t"input_lra" : "0.00",
+\t"input_thresh" : "-70.00",
+\t"target_offset" : "inf"
+}
+"""
+        self.assertIsNone(audio_mixer.parse_loudnorm_measurement(silent))
+        self.assertIsNone(audio_mixer.parse_loudness(silent, mode="single-pass"))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the loudness integration test")
+    def test_ffmpeg_two_pass_normalises_the_mix_to_short_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            narration = support.write_tone_wav(
+                root / "narration.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=5.0,
+            )
+            music = audio_mixer.AudioAsset(
+                support.write_tone_wav(
+                    root / "music.wav", frequency=1000, amplitude=0.4, duration_s=1.0
+                ),
+                "music.wav",
+                "https://audio.example/music",
+                "CC0-1.0",
+                "tense",
+            )
+            effect = audio_mixer.ScheduledEffect(
+                audio_mixer.AudioAsset(
+                    support.write_tone_wav(
+                        root / "whoosh.wav",
+                        frequency=3000,
+                        amplitude=0.8,
+                        duration_s=0.25,
+                    ),
+                    "whoosh.wav",
+                    "https://audio.example/whoosh",
+                    "CC0-1.0",
+                    "whoosh",
+                ),
+                2.0,
+                "s2",
+            )
+            mixed = root / "mixed.wav"
+            mix = subprocess.run(
+                audio_mixer.build_mix_command(
+                    narration,
+                    mixed,
+                    duration_s=5.0,
+                    music=music,
+                    effects=(effect,),
+                ),
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(mix.returncode, 0, mix.stderr.decode(errors="replace"))
+
+            measured = subprocess.run(
+                audio_mixer.build_loudness_measure_command(mixed),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                measured.returncode, 0, measured.stderr.decode(errors="replace")
+            )
+            measurement = audio_mixer.parse_loudnorm_measurement(measured.stderr)
+            self.assertIsNotNone(measurement, measured.stderr.decode(errors="replace"))
+
+            normalised = root / "normalised.wav"
+            started = time.monotonic()
+            applied = subprocess.run(
+                audio_mixer.build_loudnorm_command(
+                    mixed, normalised, measurement=measurement
+                ),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(
+                applied.returncode, 0, applied.stderr.decode(errors="replace")
+            )
+            loudness = audio_mixer.parse_loudness(applied.stderr, mode="two-pass")
+            self.assertIsNotNone(loudness, applied.stderr.decode(errors="replace"))
+            self.assertAlmostEqual(loudness.integrated_lufs, -14.0, delta=1.0)
+            self.assertLessEqual(loudness.true_peak_dbtp, -1.5)
+            self.assertEqual(loudness.mode, "two-pass")
+            self.assertLess(elapsed, 10.0)
+            with wave.open(str(normalised), "rb") as handle:
+                self.assertAlmostEqual(
+                    handle.getnframes() / handle.getframerate(), 5.0, delta=0.02
+                )
+                self.assertEqual(handle.getnchannels(), 2)
+
+            # Measure the file itself instead of trusting the pass that wrote it.
+            verified = subprocess.run(
+                audio_mixer.build_loudness_measure_command(normalised),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                verified.returncode, 0, verified.stderr.decode(errors="replace")
+            )
+            verified_measurement = audio_mixer.parse_loudnorm_measurement(
+                verified.stderr
+            )
+            self.assertIsNotNone(
+                verified_measurement, verified.stderr.decode(errors="replace")
+            )
+            self.assertAlmostEqual(
+                verified_measurement.integrated_lufs, -14.0, delta=1.0
+            )
+
+
+class AudioLibraryContainmentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = pathlib.Path(self.tmp.name)
+        self.library = self.base / "audio"
+        (self.library / "music").mkdir(parents=True)
+        self.script = support.script_doc()
+        self.script["video"]["mood"] = "tense"
+        self.timeline = timing.build_timeline(
+            self.script["scenes"], support.sentence_durations(self.script)
+        )
+        self.outside = self.base / "outside.wav"
+        support.write_tiny_wav(self.outside)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_manifest(self, file_path):
+        (self.library / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "music": [
+                        {
+                            "file": file_path,
+                            "mood": "tense",
+                            "source": "https://audio.example/tense",
+                            "license": "CC0-1.0",
+                        }
+                    ],
+                    "effects": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def assert_rejected(self, plan):
+        self.assertIsNone(plan.music)
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(any("unsafe" in warning for warning in plan.warnings))
+
+    def test_absolute_manifest_path_is_rejected(self):
+        self.write_manifest(str(self.outside))
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_file_is_rejected(self):
+        link = self.library / "music" / "tense.wav"
+        os.symlink(self.outside, link)
+        self.write_manifest("music/tense.wav")
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_directory_is_rejected(self):
+        real_dir = self.base / "real-music"
+        real_dir.mkdir()
+        support.write_tiny_wav(real_dir / "tense.wav")
+        (self.library / "music").rmdir()
+        os.symlink(real_dir, self.library / "music")
+        self.write_manifest("music/tense.wav")
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_library_root_is_rejected(self):
+        support.write_tiny_wav(self.library / "music" / "tense.wav")
+        self.write_manifest("music/tense.wav")
+        link = self.base / "audio-link"
+        os.symlink(self.library, link)
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, link)
+
+        self.assertIsNone(plan.music)
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(any("manifest unavailable" in warning for warning in plan.warnings))
+
+
+class LicenceCatalogueSyncTest(unittest.TestCase):
+    def test_audio_catalogue_matches_the_scene_script_catalogue(self):
+        path = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "scripts"
+            / "scene_script.py"
+        )
+        spec = importlib.util.spec_from_file_location("scene_script_catalogue", path)
+        self.assertIsNotNone(spec)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        self.assertEqual(audio_mixer.AUDIO_LICENSES, module.LICENSES)
+        self.assertEqual(audio_mixer.AUDIO_LICENSE_ALIASES, module.LICENSE_ALIASES)
 
 
 if __name__ == "__main__":
