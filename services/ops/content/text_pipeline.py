@@ -27,7 +27,6 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -39,7 +38,6 @@ from content.llm import ChatClient, QuotaExhausted, ensure_distinct_vendors
 from content.textutil import clean_text
 
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
-REPO_ROOT = Path(__file__).resolve().parents[3]
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
 SCRIPT_OUTPUT_MAX_TOKENS = 8000
@@ -179,10 +177,24 @@ def _writer_system_prompt(story_frames: Sequence[str]) -> str:
     return WRITER_SYSTEM_PROMPT_TEMPLATE.replace("{STORY_FRAMES}", ", ".join(sorted(story_frames)))
 
 
-@lru_cache(maxsize=1)
+# Dự phòng khi writer được gọi mà không truyền story_frames và không tìm thấy scripts/.
+# Hai caller trong pipeline luôn truyền STORY_FRAMES của scripts/scene_script.py.
+_FALLBACK_STORY_FRAMES = ("cai-ket-bat-ngo", "chuyen-la", "cu-lua", "doi-doi", "su-that-dang-sau")
+
+
 def _default_story_frames() -> tuple[str, ...]:
-    """Khung kể chuyện từ ``scripts/scene_script.py`` để prompt không lệch nguồn sự thật."""
-    return tuple(sorted(load_repo_tools(REPO_ROOT).scene_script.STORY_FRAMES))
+    """Khung kể chuyện từ ``scripts/scene_script.py`` khi tìm được repo; không thì dùng dự phòng.
+
+    Trong image ops file nằm ở ``/app/content`` (không có ``scripts/``), nên không được
+    giả định ``parents[3]`` tồn tại, kể cả lúc import module.
+    """
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 3:
+        try:
+            return tuple(sorted(load_repo_tools(parents[3]).scene_script.STORY_FRAMES))
+        except (ToolingError, OSError, ImportError):
+            pass
+    return _FALLBACK_STORY_FRAMES
 
 
 def _data_block(value: object) -> str:
