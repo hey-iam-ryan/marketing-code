@@ -49,6 +49,7 @@ from types import ModuleType
 from typing import Any, Mapping, Sequence
 
 from content.llm import (
+    BudgetExceeded,
     ChatClient,
     ModelOutputError,
     extract_json_text,
@@ -617,43 +618,33 @@ def _merge_plan(
     allowed_ids: set[str],
     order: Sequence[str],
 ) -> dict[str, object]:
-    """Ghép entry sửa vào kế hoạch cũ; kế hoạch cũ hỏng thì nhận cả kế hoạch sửa.
+    """Ghép entry sửa vào kế hoạch cũ và **xếp lại theo thứ tự kịch bản**.
 
     Chỉ nhận thay thế cho cảnh nằm trong ``allowed_ids`` (các cảnh đã báo lỗi), nên một
-    phản hồi sửa ẩu không thể làm hỏng cảnh vốn đã đúng. Cảnh bị thiếu trong kế hoạch
-    được chèn đúng vị trí kịch bản; nếu vị trí đó đang bị một entry id lạ chiếm (model
-    gõ nhầm id) thì entry lạ bị thay — id lạ không bao giờ dựng được.
+    phản hồi sửa ẩu không thể làm hỏng cảnh vốn đã đúng. Entry được tra theo ``id`` thay
+    vì theo vị trí, nên lượt sửa trả cảnh theo thứ tự khác (hoặc chèn id lạ) vẫn dùng
+    được; id lặp thì bản đầu thắng (trong kế hoạch cũ và trong lượt sửa); id ngoài kịch
+    bản bị bỏ. Kết quả luôn theo đúng thứ tự ``order`` — thứ tự model trả về không quyết
+    định vị trí cảnh trên timeline.
     """
-    if not entries:
-        return {"scenes": list(replacements)}
-    merged = list(entries)
     order_index = {scene_id: index for index, scene_id in enumerate(order)}
-
-    def positions() -> dict[str, int]:
-        found: dict[str, int] = {}
-        for index, entry in enumerate(merged):
-            scene_id = _entry_id(entry)
-            if scene_id:
-                found.setdefault(scene_id, index)
-        return found
-
-    position = positions()
+    chosen: dict[str, object] = {}
+    for entry in entries:
+        scene_id = _entry_id(entry)
+        if scene_id in order_index:
+            chosen.setdefault(scene_id, entry)
+    replaced: set[str] = set()
     for entry in replacements:
         scene_id = _entry_id(entry)
-        if not scene_id or scene_id not in allowed_ids:
+        if scene_id not in allowed_ids or scene_id not in order_index:
             continue
-        if scene_id in position:
-            merged[position[scene_id]] = entry
-        else:
-            target = order_index.get(scene_id)
-            if target is None:
-                continue
-            if target < len(merged) and _entry_id(merged[target]) not in order_index:
-                merged[target] = entry
-            else:
-                merged.insert(min(target, len(merged)), entry)
-        position = positions()
-    return {"scenes": merged}
+        if scene_id in replaced:
+            continue
+        chosen[scene_id] = entry
+        replaced.add(scene_id)
+    # Giữ đúng một entry cho mỗi vị trí kịch bản: cảnh thiếu nhận entry rỗng để các cảnh
+    # sau không bị coi là sai thứ tự (validate so vị trí với kịch bản).
+    return {"scenes": [chosen.get(scene_id, {}) for scene_id in order]}
 
 
 def parse_scene_replacement(raw: str, scene_id: str, checker: ModuleType) -> str:
@@ -1064,28 +1055,34 @@ def compose_scene_plan(
             complete=plan_level,
         )
         chars += _chars(messages)
-        raw = client.reply(
-            messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS, response_format=JSON_MODE
-        )
-        chars += len(str(raw))
-        repairs += 1
         try:
-            replacement = parse_scene_plan(raw)
-        except MotionOutputError:
-            # Lượt sửa hỏng vẫn tính là một lần; lỗi cũ giữ nguyên để preset cảnh lỗi.
+            raw = client.reply(
+                messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS, response_format=JSON_MODE
+            )
+        except BudgetExceeded:
+            # Trần request của lượt chạy đã hết (không phải lỗi model): kế hoạch đang có
+            # vẫn dùng được — cảnh đã đúng giữ nguyên, chỉ cảnh lỗi đi preset.
             pass
         else:
-            merged = _merge_plan(
-                entries, _plan_entries(replacement), allowed, scene_ids
-            )
-            prepared, kinds, errors = _apply_plan(
-                scene_templates,
-                merged,
-                scene_ids=scene_ids,
-                assets=asset_list,
-                starts=starts,
-                durations=measured,
-            )
+            chars += len(str(raw))
+            repairs += 1
+            try:
+                replacement = parse_scene_plan(raw)
+            except MotionOutputError:
+                # Lượt sửa hỏng vẫn tính là một lần; lỗi cũ giữ nguyên để preset cảnh lỗi.
+                pass
+            else:
+                merged = _merge_plan(
+                    entries, _plan_entries(replacement), allowed, scene_ids
+                )
+                prepared, kinds, errors = _apply_plan(
+                    scene_templates,
+                    merged,
+                    scene_ids=scene_ids,
+                    assets=asset_list,
+                    starts=starts,
+                    durations=measured,
+                )
     if errors:
         # Cảnh vẫn lỗi sau lượt sửa (hoặc kế hoạch lỗi toàn bộ) không được dùng bản đã
         # dựng: nó phải đi preset như hợp đồng, kể cả khi entry đầu tiên của nó hợp lệ.
@@ -1139,7 +1136,11 @@ def compose_scene_plan(
             findings=scene_findings,
         )
         chars += _chars(messages)
-        raw = client.reply(messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS)
+        try:
+            raw = client.reply(messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS)
+        except BudgetExceeded:
+            # Hết trần request: dừng sửa, cảnh lỗi đi preset, cảnh đã đúng được giữ.
+            break
         chars += len(str(raw))
         repairs += 1
         try:

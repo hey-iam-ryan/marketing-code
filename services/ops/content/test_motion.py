@@ -830,6 +830,72 @@ class MotionTest(PackageCase):
         self.assertEqual(static_check.check_html(html, self.expected()), [])
         self.assertEqual(self.request()["preset_scenes"], ["s2"])
 
+    def test_shuffled_plan_repair_is_applied_in_script_order(self):
+        # Kế hoạch đầu đúng id nhưng sai thứ tự; lượt sửa trả đúng hai cảnh đó, thứ tự ngược.
+        bad = plan_json(hook_entry(), cta_entry("s3"), news_entry("s2"))
+        fixed = plan_json(news_entry("s2"), cta_entry("s3"))
+        client = FakeMotionClient([bad, fixed])
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertEqual(result.repairs, 1)
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_stray_scene_id_in_the_plan_does_not_swallow_the_repair(self):
+        # Entry id lạ chiếm chỗ của s3; lượt sửa trả đúng s3 nhưng vẫn bị đặt sai vị trí.
+        bad = plan_json(
+            hook_entry(), news_entry("s2"), scene_entry("s9", "map", {"caption": "Sai id"}), cta_entry("s3")
+        )
+        fixed = plan_json(cta_entry("s3"))
+        client = FakeMotionClient([bad, fixed])
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertEqual(result.repairs, 1)
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertNotIn("s9", result.html)
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_stray_scene_id_in_the_plan_repair_is_dropped(self):
+        bad = plan_json(hook_entry(), scene_entry("s2", "khong-co", {}), cta_entry())
+        fixed = plan_json(scene_entry("s7x", "map", {"caption": "Lạ"}), news_entry("s2"))
+        client = FakeMotionClient([bad, fixed])
+        result = self.run_motion(client)
+
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertNotIn("s7x", result.html)
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_duplicate_scene_id_in_the_plan_repair_keeps_the_first(self):
+        bad = plan_json(hook_entry(), scene_entry("s2", "khong-co", {}), cta_entry())
+        fixed = plan_json(news_entry("s2"), scene_entry("s2", "cung-khong-co", {}))
+        client = FakeMotionClient([bad, fixed])
+        result = self.run_motion(client)
+
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_duplicate_scene_id_in_the_plan_is_repaired_once(self):
+        bad = plan_json(
+            hook_entry(),
+            scene_entry("s2", "khong-co", {}),
+            scene_entry("s2", "cung-khong-co", {}),
+            cta_entry(),
+        )
+        fixed = plan_json(news_entry("s2"), cta_entry("s3"))
+        client = FakeMotionClient([bad, fixed])
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
     def test_repairs_are_shared_between_plan_and_html_and_the_cap_holds(self):
         # Kế hoạch lỗi (sửa #1) → cảnh custom hỏng (sửa #2) → vẫn hỏng: preset, không gọi lần 4.
         bad_plan = plan_json(hook_entry(), scene_entry("s2", "khong-co", {}), cta_entry())
@@ -842,6 +908,37 @@ class MotionTest(PackageCase):
         self.assertEqual(result.repairs, 2)
         self.assertEqual(result.preset_scenes, ("s2",))
         self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_budget_exhausted_after_a_valid_plan_keeps_the_valid_scenes(self):
+        # Trần request của lượt chạy hết ngay ở lượt sửa kế hoạch: cảnh đã đúng giữ
+        # nguyên, chỉ cảnh lỗi đi preset — không kéo cả video về preset.
+        bad = plan_json(hook_entry(), scene_entry("s2", "khong-co", {}), cta_entry())
+        client = FakeMotionClient([bad], max_requests=1)
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(result.requests, 1)
+        self.assertEqual(result.repairs, 0)
+        self.assertEqual(result.preset_scenes, ("s2",))
+        self.assertEqual(result.template_scenes, ("s1", "s3"))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_budget_exhausted_before_the_html_repair_keeps_the_valid_scenes(self):
+        client = FakeMotionClient([custom_plan(broken_custom_section())], max_requests=1)
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(result.custom_scenes, ())
+        self.assertEqual(result.preset_scenes, ("s2",))
+        self.assertEqual(result.template_scenes, ("s1", "s3"))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+
+    def test_budget_exhausted_on_the_first_plan_request_writes_nothing(self):
+        client = FakeMotionClient([], max_requests=0)
+        with self.assertRaises(BudgetExceeded):
+            self.run_motion(client)
+        self.assertFalse((self.package / "composition.html").exists())
+        self.assertFalse((self.package / "render.request").exists())
 
     def test_quota_on_the_plan_repair_leaves_no_files(self):
         bad_plan = plan_json(hook_entry(), scene_entry("s2", "khong-co", {}), cta_entry())
