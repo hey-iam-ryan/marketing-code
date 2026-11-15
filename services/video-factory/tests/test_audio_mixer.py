@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import shutil
 import struct
@@ -431,6 +432,85 @@ class MixCommandTest(unittest.TestCase):
             before_effect = tone_amplitude(output, frequency=3000, start_s=2.8, end_s=3.2)
             at_effect = tone_amplitude(output, frequency=3000, start_s=3.35, end_s=3.6)
             self.assertGreater(at_effect, before_effect * 5 + 0.005)
+
+
+class AudioLibraryContainmentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = pathlib.Path(self.tmp.name)
+        self.library = self.base / "audio"
+        (self.library / "music").mkdir(parents=True)
+        self.script = support.script_doc()
+        self.script["video"]["mood"] = "tense"
+        self.timeline = timing.build_timeline(
+            self.script["scenes"], support.sentence_durations(self.script)
+        )
+        self.outside = self.base / "outside.wav"
+        support.write_tiny_wav(self.outside)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_manifest(self, file_path):
+        (self.library / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "music": [
+                        {
+                            "file": file_path,
+                            "mood": "tense",
+                            "source": "https://audio.example/tense",
+                            "license": "CC0-1.0",
+                        }
+                    ],
+                    "effects": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def assert_rejected(self, plan):
+        self.assertIsNone(plan.music)
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(any("unsafe" in warning for warning in plan.warnings))
+
+    def test_absolute_manifest_path_is_rejected(self):
+        self.write_manifest(str(self.outside))
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_file_is_rejected(self):
+        link = self.library / "music" / "tense.wav"
+        os.symlink(self.outside, link)
+        self.write_manifest("music/tense.wav")
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_directory_is_rejected(self):
+        real_dir = self.base / "real-music"
+        real_dir.mkdir()
+        support.write_tiny_wav(real_dir / "tense.wav")
+        (self.library / "music").rmdir()
+        os.symlink(real_dir, self.library / "music")
+        self.write_manifest("music/tense.wav")
+
+        self.assert_rejected(audio_mixer.select_audio(self.script, self.timeline, self.library))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink cần POSIX")
+    def test_symlinked_library_root_is_rejected(self):
+        support.write_tiny_wav(self.library / "music" / "tense.wav")
+        self.write_manifest("music/tense.wav")
+        link = self.base / "audio-link"
+        os.symlink(self.library, link)
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, link)
+
+        self.assertIsNone(plan.music)
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(any("manifest unavailable" in warning for warning in plan.warnings))
 
 
 class LicenceCatalogueSyncTest(unittest.TestCase):
