@@ -2,6 +2,7 @@
 id: T049
 title: "Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher"
 stream: S4
+issue: 221
 status: cho-duyet
 wait: [T030, T033]
 ---
