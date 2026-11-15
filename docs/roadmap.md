@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 25/44 task xong.
+Tiến độ chung: 26/47 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 5/8
+Tiến độ: 5/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -17,10 +17,11 @@ Tiến độ: 5/8
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
+| T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | dang-lam | — | #201 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 11/17
+Tiến độ: 12/19
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -30,7 +31,7 @@ Tiến độ: 11/17
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
-| T027 | Điền Channel Bible VN cho kênh kể chuyện | dang-lam | T026 | #82 |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | cho-duyet | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | xong | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
@@ -38,9 +39,11 @@ Tiến độ: 11/17
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | xong | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
-| T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | dang-lam | — | — |
+| T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
 | T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | ready | — | — |
 | T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | — |
+| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | — |
+| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | ready | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -73,4 +76,4 @@ Tiến độ: 3/9
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
-| T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | — |
+| T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | #172 |

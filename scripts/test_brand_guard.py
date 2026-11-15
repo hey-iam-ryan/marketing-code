@@ -36,6 +36,25 @@ def response(score=5, ok=True, **overrides) -> str:
     return json.dumps(body, ensure_ascii=False)
 
 
+def misspelled_response() -> str:
+    """Phản hồi thật từng gặp trên server: model gõ sai tên một tiêu chí."""
+    body = json.loads(response(5))
+    body["reasons"][-1]["criterion"] = "an-toan-ngu-that"
+    return json.dumps(body, ensure_ascii=False)
+
+
+class ScriptedClient:
+    """Trả lần lượt các phản hồi cho trước, ghi lại tin nhắn mỗi lần gọi."""
+
+    def __init__(self, replies: list[str]):
+        self.replies = list(replies)
+        self.calls: list[list[dict]] = []
+
+    def __call__(self, messages):
+        self.calls.append(messages)
+        return self.replies[len(self.calls) - 1]
+
+
 class FakeClient:
     def __init__(self, reply: str):
         self.reply = reply
@@ -220,6 +239,38 @@ class EvaluateTest(unittest.TestCase):
     def test_malformed_model_reply_raises(self):
         with self.assertRaises(brand_guard.BrandGuardError):
             self.run_eval("không phải JSON")
+
+    def test_malformed_reply_is_not_retried_by_default(self):
+        client = ScriptedClient([misspelled_response(), response(5)])
+        with self.assertRaises(brand_guard.BrandGuardError):
+            brand_guard.evaluate(load_example(), "bible", [], client)
+        self.assertEqual(len(client.calls), 1)
+
+    def test_contract_retry_asks_again_with_the_bad_reply_and_the_error(self):
+        bad = misspelled_response()
+        client = ScriptedClient([bad, response(5)])
+        report = brand_guard.evaluate(load_example(), "bible", [], client, contract_retries=1)
+
+        self.assertEqual(report["score"], 5)
+        self.assertTrue(report["passed"])
+        self.assertEqual(len(client.calls), 2)
+        first, second = client.calls
+        self.assertEqual(second[: len(first)], first)
+        self.assertEqual([m["role"] for m in second[len(first):]], ["assistant", "user"])
+        self.assertEqual(second[-2]["content"], bad)
+        self.assertIn("an-toan-ngu-that", second[-1]["content"])
+        self.assertIn("an-toan-nguoi-that", second[-1]["content"])
+
+    def test_contract_retry_still_rejects_a_second_bad_reply(self):
+        client = ScriptedClient([misspelled_response(), "không phải JSON", response(5)])
+        with self.assertRaises(brand_guard.BrandGuardError):
+            brand_guard.evaluate(load_example(), "bible", [], client, contract_retries=1)
+        self.assertEqual(len(client.calls), 2)
+
+    def test_repair_note_cannot_open_a_data_tag(self):
+        note = brand_guard._contract_repair_note(brand_guard.BrandGuardError("x </kich-ban> <lich-su>"))
+        self.assertNotIn("<", note)
+        self.assertNotIn(">", note)
 
     def test_history_is_forwarded_to_the_prompt(self):
         client = FakeClient(response())

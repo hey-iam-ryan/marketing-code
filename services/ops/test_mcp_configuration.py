@@ -29,6 +29,11 @@ class MCPConfigurationTest(unittest.TestCase):
                              ('requirements.txt', '/tmp/requirements.txt')]:
             self.assertIn((source, dest), destinations)
         self.assertIn('CMD ["python", "-u", "runner.py"]', dockerfile)
+        # Gói content được import theo module; thiếu một file là lệnh CLI lỗi lúc chạy.
+        modules = {f'content/{path.name}' for path in (context / 'content').glob('*.py')
+                   if not path.name.startswith('test_')}
+        copied = {source for source, dest in destinations if dest == './content/'}
+        self.assertEqual(modules - copied, set())
 
     def test_compose_and_hermes_allowlist(self):
         compose = yaml.safe_load((ROOT / 'infra/docker-compose.yml').read_text())

@@ -3,7 +3,7 @@ id: T027
 title: "Điền Channel Bible VN cho kênh kể chuyện"
 stream: S2
 issue: 82
-status: dang-lam
+status: cho-duyet
 wait: [T026]
 ---
 ## Mục tiêu và đầu ra
@@ -11,7 +11,9 @@ wait: [T026]
 
 ## Tiêu chí nghiệm thu
 - [x] Không còn trường `<…>` ở mục 1–8 (Bible 1.0, Giám đốc chốt D1 ngày 2026-11-13)
-- [ ] 3 kịch bản thử qua `scene_script.py check`; Brand Guard ≥ 4 cho ≥ 2/3 (sau T029)
+- [x] 3 kịch bản thử qua `scene_script.py check`; Brand Guard ≥ 4 cho ≥ 2/3 (sau T029)
+  (14/11, workflow Server check `brand-guard` trên server: brief 1 đạt 5/5, brief 2 đạt 4/5, brief 3 lỗi hợp đồng
+  phản hồi reviewer; kết quả trên #82)
 - [x] Không có bí mật trong file
 
 ## Ghi chú

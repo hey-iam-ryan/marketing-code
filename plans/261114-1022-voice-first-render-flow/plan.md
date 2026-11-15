@@ -1,7 +1,7 @@
 ---
 title: "Dựng video theo giọng trước: giọng → motion → dựng"
 description: "Nối Ops và worker Video Factory để kịch bản đã duyệt tự thành video trên server, với thời lượng lấy từ giọng thật"
-status: in-progress
+status: done
 priority: P1
 effort: "~3 ngày code + 1 lần chạy server"
 branch: feat/voice-first-render
@@ -56,10 +56,10 @@ Kịch bản đã duyệt
 
 | # | Phase | Người | Trạng thái |
 |---|---|---|---|
-| [01](phase-01-protocol-and-spec.md) | Hợp đồng file lượt giọng + đổi quy tắc thời lượng trong spec | Vuong | code xong; spec/README chờ #153 |
+| [01](phase-01-protocol-and-spec.md) | Hợp đồng file lượt giọng + đổi quy tắc thời lượng trong spec | Vuong | xong (spec/README cập nhật sau #153) |
 | [02](phase-02-worker-voice-pass.md) | Worker: lượt giọng, lượt dựng dùng lại WAV, kiểm tra hình–tiếng | Vuong | xong |
 | [03](phase-03-ops-voice-motion-render.md) | Ops: bước dựng chạy giọng → motion (preset dự phòng) → dựng | Vuong | xong |
-| [04](phase-04-server-run.md) | Chạy thật trên server với VieNeu (T028) | Hậu + Vuong | pending |
+| [04](phase-04-server-run.md) | Chạy thật trên server với VieNeu (T028) | Hậu + Vuong | xong: T037 (#155), T028 (#80, Giám đốc duyệt) |
 
 Thứ tự: PR #144 (adapter VieNeu) đã merge 14/11. Phase 01 sửa `docs/video-factory-spec.md` và README Video Factory,
 trùng file với PR #153 (SDK trong image), nên bắt đầu phần code phase 01 trước và sửa spec/README sau khi #153

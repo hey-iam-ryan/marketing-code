@@ -8,12 +8,14 @@ scene_script, vốn vẫn đếm chuỗi tên không phải URL như một "ngu�
 Tên miền con cùng một tên miền đăng ký được tính là một nguồn, theo quy tắc ước lượng
 trong ``domains.source_host``. Ngoài quy tắc cấu trúc ≥ 2 tên miền, fact chỉ được giữ khi
 **ít nhất một tên miền khai báo trùng tên miền của ứng viên** (``candidate_url``), tránh
-fact có hai host bịa hoàn toàn. Nguồn thứ hai vẫn do model khai; Giám đốc kiểm lại khi duyệt kịch bản.
+fact có hai host bịa hoàn toàn. Khi có danh sách URL đã lấy, chỉ những URL đó được tính;
+Giám đốc kiểm lại nội dung khi duyệt.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 from content.domains import distinct_hosts, source_host
 
@@ -28,12 +30,51 @@ class Fact:
     sources: tuple[str, ...]
 
 
-def is_verified(fact: Fact, *, candidate_url: str | None = None) -> bool:
-    """Fact đủ điều kiện vào kịch bản khi có ≥ 2 tên miền và không phải hai host bịa.
+def normalize_source(url: str) -> str:
+    """Chuẩn hóa biến thể URL nhưng giữ nguyên đường dẫn, query và cổng."""
+    raw = url.strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    try:
+        parsed = urlsplit(raw)
+        if (
+            parsed.scheme.casefold() not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return ""
+        host = parsed.hostname.casefold()
+        if host.startswith("www."):
+            host = host[4:]
+        if ":" in host:
+            host = f"[{host}]"
+        if parsed.port is not None:
+            host += f":{parsed.port}"
+        return urlunsplit(("https", host, parsed.path.rstrip("/"), parsed.query, ""))
+    except ValueError:
+        return ""
 
-    Khi truyền ``candidate_url``, fact phải có ít nhất một tên miền trùng ứng viên;
-    nhờ vậy fact chỉ có hai tên miền do model tự nghĩ ra sẽ bị loại.
-    """
+
+def _allowed_fact(fact: Fact, allowed_sources: Iterable[str]) -> Fact:
+    allowed = {}
+    for source in allowed_sources:
+        key = normalize_source(source)
+        if key:
+            allowed.setdefault(key, source)
+    sources = tuple(
+        allowed[key] for source in fact.sources
+        if (key := normalize_source(source)) in allowed
+    )
+    return Fact(fact.text, sources)
+
+
+def is_verified(
+    fact: Fact, *, candidate_url: str | None = None, allowed_sources: Iterable[str] | None = None
+) -> bool:
+    """Kiểm tra hai tên miền và host ứng viên, tùy chọn giới hạn URL đã lấy."""
+    if allowed_sources is not None:
+        fact = _allowed_fact(fact, allowed_sources)
     hosts = distinct_hosts(fact.sources)
     if len(hosts) < MIN_SOURCES:
         return False
@@ -44,12 +85,15 @@ def is_verified(fact: Fact, *, candidate_url: str | None = None) -> bool:
 
 
 def verified_facts(
-    facts: Iterable[Fact], *, candidate_url: str | None = None
+    facts: Iterable[Fact], *, candidate_url: str | None = None,
+    allowed_sources: Iterable[str] | None = None,
 ) -> tuple[Fact, ...]:
-    """Giữ lại các fact đủ điều kiện, giữ nguyên thứ tự."""
-    return tuple(
-        fact for fact in facts if is_verified(fact, candidate_url=candidate_url)
-    )
+    """Giữ fact đủ điều kiện; khi có allow-list trả URL gốc đã lấy."""
+    if allowed_sources is None:
+        return tuple(fact for fact in facts if is_verified(fact, candidate_url=candidate_url))
+    allowed = tuple(allowed_sources)
+    checked = (_allowed_fact(fact, allowed) for fact in facts)
+    return tuple(fact for fact in checked if is_verified(fact, candidate_url=candidate_url))
 
 
 def source_summary(fact: Fact) -> str:
@@ -59,7 +103,8 @@ def source_summary(fact: Fact) -> str:
 
 
 def check_facts(
-    facts: Sequence[Fact], *, candidate_url: str | None = None
+    facts: Sequence[Fact], *, candidate_url: str | None = None,
+    allowed_sources: Iterable[str] | None = None,
 ) -> tuple[Fact, ...]:
     """Bí danh rõ nghĩa cho ``verified_facts`` khi dùng ở pipeline."""
-    return verified_facts(facts, candidate_url=candidate_url)
+    return verified_facts(facts, candidate_url=candidate_url, allowed_sources=allowed_sources)

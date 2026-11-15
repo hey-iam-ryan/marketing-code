@@ -56,7 +56,7 @@ SCORES = {
             "facts": [
                 {
                     "text": "Tình tiết hai",
-                    "sources": ["https://news.example.org/b", "https://d.example/y"],
+                    "sources": ["https://news.example.org/a", "https://en.wikipedia.org/wiki/News"],
                 }
             ],
         },
@@ -68,6 +68,8 @@ def transport_for_stories():
     transport = FakeTransport()
     transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
     transport.add(FEED_URL, 200, RSS)
+    transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", 200, {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": "Fact<ref>[https://b.example/y source]</ref>"}}}]}]}})
+    transport.add("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&list=search", 200, {"query": {"search": [{"title": "News", "snippet": "Mô tả"}]}})
     transport.add(API_URL, 200, openrouter_envelope(json.dumps(SCORES)))
     return transport
 
@@ -81,6 +83,20 @@ def env():
 
 
 class StoriesCliTest(unittest.TestCase):
+    def test_main_wraps_only_default_transport(self):
+        default, wrapped, injected = object(), object(), FakeTransport()
+        with unittest.mock.patch("content.__main__.default_transport", return_value=default) as make_default, \
+             unittest.mock.patch("content.__main__.wikimedia_throttled", return_value=wrapped) as throttle, \
+             unittest.mock.patch("content.__main__._run_stories", return_value=0) as run:
+            self.assertEqual(main(["stories"], environ={}), 0)
+            make_default.assert_called_once_with()
+            throttle.assert_called_once_with(default)
+            self.assertIs(run.call_args.kwargs["transport"], wrapped)
+            self.assertEqual(main(["stories"], transport=injected, environ={}), 0)
+            self.assertEqual(make_default.call_count, 1)
+            self.assertEqual(throttle.call_count, 1)
+            self.assertIs(run.call_args.kwargs["transport"], injected)
+
     def run_cli(self, argv, transport=None, environ=None):
         out, err = io.StringIO(), io.StringIO()
         code = main(
@@ -150,6 +166,12 @@ class StoriesCliTest(unittest.TestCase):
         )
         transport = FakeTransport()
         transport.add(ONTHISDAY_URL, 200, {"selected": selected})
+        from urllib.parse import parse_qs, urlsplit
+        def evidence_route(call):
+            title = parse_qs(urlsplit(call["url"]).query)["titles"][0]
+            index = int(title[1:])
+            return 200, json.dumps({"query": {"pages": [{"revisions": [{"slots": {"main": {"content": f"Fact<ref>[https://nguon-{index}.example/bai source]</ref>"}}}]}]}}).encode()
+        transport.add_callable("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=", evidence_route)
         transport.add(FEED_URL, 200, empty_feed)
         transport.add(API_URL, 200, openrouter_envelope(json.dumps(scores)))
 
