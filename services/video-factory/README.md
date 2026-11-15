@@ -123,14 +123,15 @@ Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh b
 }
 ```
 
-Worker khớp mood theo `video.mood` (chấp nhận thêm `video.emotion` hoặc
-`video.audio_mood`); không có nhãn thì chỉ chọn track `default`. Nếu không có track
+Worker khớp mood theo `video.mood`; không có nhãn thì chỉ chọn track `default`. Nếu không có track
 khớp mood tường minh, worker thử `default`. Nhiều track cùng mood thì chọn track đầu
 theo thứ tự tên file, ổn định giữa các lần dựng (chưa xoay vòng track). Mỗi cảnh sau cảnh đầu nhận hiệu ứng
 `transition` (hoặc `whoosh`) tại `start_s` đo từ WAV TTS; `scene.audio.effect` có thể
 chọn loại khác hoặc đặt `none`. Nhạc chạy ở mức thấp, được sidechain-compress khi có
-lời kể với `level_sc=4`; nếu RMS lời kể dưới -35 dBFS hoặc không đo được, report ghi cảnh báo
-vì ducking sẽ yếu (dưới khoảng 7 dB) dù mix vẫn chạy.
+lời kể với `level_sc=4`. Bảng đo review của graph gốc cho thấy ducking giảm dưới ~3 dB khi lời kể
+dưới -25 dBFS (-27,1 dBFS → 1,04 dB; -23,1 dBFS → 3,64 dB), nên report cảnh báo từ mức đó trở xuống
+hoặc khi không đo được. `level_sc=4` nâng sidechain 12 dB nên graph hiện tại còn duck mạnh hơn ở cùng
+mức lời kể; ngưỡng cảnh báo vẫn giữ theo bảng đo đã duyệt vì mức TTS thật chưa đo.
 Hiệu ứng được delay tới mốc cảnh; file thiếu, không đọc được hoặc nằm ngoài timeline bị bỏ riêng,
 rồi toàn bộ mix qua limiter trước khi mux.
 Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép riêng lời kể. Tổng
@@ -476,4 +477,8 @@ hình, không đọc `settings.env`; dùng chung concurrency group với deploy 
   phải thêm file, sha256 trong `Dockerfile` và `@font-face` trong kit. Video T028 dựng trước thay
   đổi này dùng DejaVu; cần dựng lại trên server để xác nhận Be Vietnam Pro hiển thị đúng.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
+- CI không cài ffmpeg nên test tích hợp trộn audio (`skipUnless(shutil.which("ffmpeg"))`) chỉ chạy ở
+  local/image; CI vẫn kiểm tra filter graph và các nhánh lỗi bằng unit test.
+- Mixer vẫn giữ file có giấy phép lạ và chỉ ghi cảnh báo; Package QA (`report.json.audio.files`) là
+  lớp chặn cuối, và manifest do người vận hành quản lý nên giấy phép chỉ đúng như khai báo.
 - Cache Chrome/HyperFrames bake dưới `/opt/video-factory/browser-cache` là read-only; runtime có thể cần chỗ ghi lock/temp trong cache, phải xác minh ở lần chạy server T028.

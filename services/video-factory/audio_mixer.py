@@ -24,13 +24,14 @@ SUPPORTED_AUDIO_SUFFIXES = frozenset({".aac", ".flac", ".m4a", ".mp3", ".ogg", "
 MAX_MANIFEST_ITEMS = 256
 MUSIC_VOLUME = 0.14
 EFFECT_VOLUME = 0.24
-# Narration is the sidechain input and the compressor detects its RMS against an
-# absolute threshold, so quiet TTS stops ducking the bed. level_sc lifts the
-# sidechain before detection; measured in the ffmpeg 5.1 image, below
-# QUIET_NARRATION_DBFS narration the shipping graph cannot reach ~7 dB of ducking,
-# so the renderer warns instead of reporting a silent mix as success.
+# REVIEW measured the graph at level_sc=1: ducking collapses to about 1 dB at
+# -27.1 dBFS and 3.64 dB at -23.1 dBFS, so below QUIET_NARRATION_DBFS the bed no
+# longer audibly ducks. SIDECHAIN_LEVEL=4 lifts the sidechain 12 dB and the
+# shipped graph ducks deeper at the same narration level; the guard deliberately
+# follows the reviewed table because the real VieNeu level is unmeasured and a
+# warning is cheaper than an inaudible bed.
 SIDECHAIN_LEVEL = 4
-QUIET_NARRATION_DBFS = -35.0
+QUIET_NARRATION_DBFS = -25.0
 # Keep in sync with scripts/scene_script.py: package QA normalizes audio licences
 # against that catalogue, so the mixer must warn about exactly the same values.
 AUDIO_LICENSES = frozenset(
@@ -254,17 +255,12 @@ def _read_library(root: Path) -> tuple[list[AudioAsset], list[AudioAsset], list[
 
 def _video_mood(script: Mapping[str, Any], warnings: list[str]) -> str | None:
     video = script.get("video")
-    if not isinstance(video, Mapping):
+    if not isinstance(video, Mapping) or "mood" not in video:
         return None
-    for key in ("mood", "emotion", "audio_mood"):
-        if key not in video:
-            continue
-        raw = video.get(key)
-        value = _slug(raw)
-        if value is not None:
-            return value
-        warnings.append(f"rejected video.{key} as an audio mood slug")
-        return None
+    value = _slug(video.get("mood"))
+    if value is not None:
+        return value
+    warnings.append("rejected video.mood as an audio mood slug")
     return None
 
 
@@ -281,10 +277,10 @@ def select_audio(
 ) -> AudioPlan:
     """Choose a mood-matched bed and scene-start effects from a local manifest.
 
-    ``video.mood`` (or ``video.emotion`` / ``video.audio_mood``) is optional. When it
-    is absent, only a manifest track tagged ``default`` is eligible. Each scene after
-    the first gets a ``transition`` effect at its measured timeline start unless the
-    scene overrides ``audio.effect`` or sets it to ``none``.
+    ``video.mood`` is optional. When it is absent, only a manifest track tagged
+    ``default`` is eligible. Each scene after the first gets a ``transition``
+    effect at its measured timeline start unless the scene overrides
+    ``audio.effect`` or sets it to ``none``.
     """
     root = Path(library_dir) if library_dir is not None else configured_audio_dir()
     music, effects, warnings = _read_library(root)

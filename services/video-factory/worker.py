@@ -596,9 +596,26 @@ class RenderWorker:
                 # WAV tạo ngay trong lượt dựng chỉ cần tới lúc ghép narration; xóa để tmpfs
                 # /tmp không tích lũy. Giọng đã lưu của lượt giọng được giữ nguyên.
                 _remove_files(temporary)
-            audio_plan = audio_mixer.select_audio(
-                doc, timeline, library_dir=self.audio_library_dir
-            )
+            try:
+                audio_plan = audio_mixer.select_audio(
+                    doc, timeline, library_dir=self.audio_library_dir
+                )
+            except Exception as exc:  # noqa: BLE001 - optional audio must never fail a render
+                # The library is operator-supplied data; an unexpected shape or I/O
+                # error is reported as a warning and the render continues silently.
+                logging.warning(
+                    "Video Factory audio: audio library unusable (%s); "
+                    "rendering without music or effects",
+                    type(exc).__name__,
+                )
+                audio_plan = audio_mixer.AudioPlan(
+                    mood=None,
+                    music=None,
+                    warnings=(
+                        "audio library could not be read "
+                        f"({type(exc).__name__}); rendered without music or effects",
+                    ),
+                )
             for warning in audio_plan.warnings:
                 logging.warning("Video Factory audio: %s", warning)
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)

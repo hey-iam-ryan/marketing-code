@@ -341,8 +341,9 @@ class HyperFramesRenderer:
                     )
                 elif narration_dbfs < audio_mixer.QUIET_NARRATION_DBFS:
                     audio_warnings.append(
-                        "narration is too quiet for reliable sidechain ducking "
-                        f"({narration_dbfs:.1f} dBFS)"
+                        "narration is below the reviewed ducking threshold "
+                        f"({narration_dbfs:.1f} dBFS < "
+                        f"{audio_mixer.QUIET_NARRATION_DBFS:g} dBFS); check the music bed"
                     )
             audio_result = AudioRenderResult(warnings=tuple(audio_warnings))
             if audio_plan is not None and audio_plan.has_audio:

@@ -174,6 +174,30 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["audio"]["mood"], "tense")
         self.assertEqual(report["audio"]["files"], [])
 
+    def test_unexpected_audio_library_error_warns_and_renders_without_audio(self):
+        directory = support.make_package(self.root)
+        renderer = support.FakeRenderer()
+        with mock.patch.object(
+            worker_module.audio_mixer,
+            "select_audio",
+            side_effect=ValueError("bad manifest"),
+        ):
+            _, outcome = run_worker(self.root, directory, renderer=renderer)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertFalse(report["audio"]["mixed"])
+        self.assertEqual(report["audio"]["files"], [])
+        self.assertTrue(
+            any(
+                "audio library could not be read" in warning and "ValueError" in warning
+                for warning in report["audio"]["warnings"]
+            )
+        )
+        plan = renderer.calls[0]["audio_plan"]
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(plan.warnings)
+
     def test_report_lists_only_audio_files_included_in_the_mix(self):
         script = support.script_doc()
         script["video"]["mood"] = "tense"

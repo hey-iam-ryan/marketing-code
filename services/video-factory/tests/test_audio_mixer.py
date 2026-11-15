@@ -61,7 +61,7 @@ class NarrationLevelTest(unittest.TestCase):
             quiet = support.write_tone_wav(
                 root / "quiet.wav",
                 frequency=440,
-                amplitude=0.02,
+                amplitude=0.042,
                 duration_s=0.5,
                 sample_rate=24_000,
             )
@@ -69,6 +69,8 @@ class NarrationLevelTest(unittest.TestCase):
 
             # A continuous sine of amplitude 0.2 has RMS 0.2/sqrt(2) = -16.99 dBFS.
             self.assertAlmostEqual(audio_mixer.narration_rms_dbfs(loud), -16.99, delta=0.5)
+            # The REVIEW table's quietest row (-30.5 dBFS) ducked only 0.08 dB.
+            self.assertAlmostEqual(audio_mixer.narration_rms_dbfs(quiet), -30.55, delta=0.5)
             self.assertLess(
                 audio_mixer.narration_rms_dbfs(quiet), audio_mixer.QUIET_NARRATION_DBFS
             )
@@ -112,6 +114,61 @@ class AudioLibraryTest(unittest.TestCase):
         self.assertEqual(plan.effects, ())
         self.assertTrue(plan.warnings)
         self.assertFalse(plan.has_audio)
+
+    def test_manifest_entry_without_source_or_license_is_ignored(self):
+        (self.root / "music").mkdir()
+        support.write_tiny_wav(self.root / "music" / "tense.wav")
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {"file": "music/tense.wav", "mood": "tense"},
+                    {
+                        "file": "music/tense.wav",
+                        "mood": "tense",
+                        "source": "https://audio.example/tense",
+                        "license": "   ",
+                    },
+                ],
+                "effects": [],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+
+        self.assertIsNone(plan.music)
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(
+            any("without source or license" in warning for warning in plan.warnings)
+        )
+
+    def test_emotion_and_audio_mood_are_not_mood_aliases(self):
+        self.script["video"].pop("mood")
+        self.script["video"]["emotion"] = "tense"
+        self.script["video"]["audio_mood"] = "tense"
+        (self.root / "music").mkdir()
+        support.write_tiny_wav(self.root / "music" / "tense.wav")
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {
+                        "file": "music/tense.wav",
+                        "mood": "tense",
+                        "source": "https://audio.example/tense",
+                        "license": "CC0-1.0",
+                    }
+                ],
+                "effects": [],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+
+        # Only video.mood selects a track; the dropped aliases must not leak in.
+        self.assertIsNone(plan.mood)
+        self.assertIsNone(plan.music)
+        self.assertTrue(any("no default music track" in warning for warning in plan.warnings))
 
     def test_selects_music_by_script_mood_and_effects_at_scene_starts(self):
         (self.root / "music").mkdir()

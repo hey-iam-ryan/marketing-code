@@ -261,10 +261,11 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertEqual(mix_command.count(str(good_effect_path)), 1)
 
     def _quiet_narration(self) -> pathlib.Path:
+        # REVIEW's quietest measured row: -30.5 dBFS RMS ducked only 0.08 dB.
         return support.write_tone_wav(
             self.dir / "quiet-narration.wav",
             frequency=440,
-            amplitude=0.02,
+            amplitude=0.042,
             duration_s=0.5,
             sample_rate=24_000,
         )
@@ -284,7 +285,9 @@ class HyperFramesRendererTest(unittest.TestCase):
             duration_s=13.0,
         )
 
-        self.assertTrue(any("narration is too quiet" in warning for warning in result.warnings))
+        self.assertTrue(
+            any("below the reviewed ducking threshold" in warning for warning in result.warnings)
+        )
 
     def test_loud_narration_does_not_warn_about_ducking(self):
         runner = Runner()
