@@ -129,7 +129,7 @@ class TextRunResult:
         }
 
 
-WRITER_SYSTEM_PROMPT_TEMPLATE = """Bạn là Copywriter của kênh video ngắn tiếng Việt "Biết Thêm".
+WRITER_SYSTEM_PROMPT_TEMPLATE = """Bạn là Copywriter của kênh video ngắn tiếng Việt "B52 Blast".
 Viết một kịch bản theo cảnh bằng tiếng Việt, đúng schema `scene-script` version 1.
 
 QUY TẮC BẢO MẬT (bắt buộc):
