@@ -131,10 +131,13 @@ CUSTOM_SCENE_CLASSES: tuple[str, ...] = (
 CUSTOM_SCENE_HTML_RULES = """QUY TẮC HTML CHO CẢNH CUSTOM (chỉ khi template = "custom"):
 - `html` là đúng MỘT thẻ <section class="scene clip scene-safe" data-scene-id="<id>">
   ... </section>, không có <html>, <head>, <body>, <main>, <link> và không có script.
-  Code ghi lại data-start, data-duration và --start/--d theo thời lượng TTS đo được,
-  nên đừng dựa vào giá trị thời gian trong HTML.
+  Giữ HTML ngắn (tối đa 8.000 ký tự). Code ghi lại data-start, data-duration và
+  --start/--d theo thời lượng TTS đo được, nên đừng dựa vào giá trị thời gian trong HTML.
 - Chỉ dùng class trong <bo-do-nghe> và CSS tối giản trong thuộc tính style hoặc một thẻ
-  <style> không có url(), @import hay font ngoài. Không gọi mạng, không iframe/object/embed.
+  <style> không có url(), @import hay font ngoài. Trên <section> chỉ dùng class, id và
+  style; trong cảnh chỉ dùng thẻ chữ/ảnh của kit: p, h1–h6, span, strong, em, b, i, small,
+  br, hr, ul, ol, li, blockquote, figure, figcaption, img, video, source, div, style.
+  Không gọi mạng, không iframe/object/embed.
 - Ảnh/clip chỉ dùng đúng đường dẫn trong <tai-nguyen> (dạng assets/...). Không dùng
   http(s)://, //host, fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, import().
 - Chữ trên hình là chữ thật, tiếng Việt đủ dấu; escape &, <, > thành &amp;, &lt;, &gt;.
@@ -358,16 +361,22 @@ QUY TẮC BẢO MẬT (bắt buộc):
 ĐỊNH DẠNG ĐẦU RA (JSON):
 {"scenes": [
   {"id": "<id trong thoi-luong>", "template": "<template trong danh-muc>",
-   "variant": "<biến thể của template>", "slots": {"<slot>": "<chữ>"}, "mood": "<mood>"},
+   "variant": "<biến thể của template>", "slots": {"<slot>": "<chữ>"}},
   {"id": "<id>", "template": "custom", "reason": "<lý do ngắn>", "html": "<section ...>"}
 ]}
 - Đúng các cảnh trong <thoi-luong>, đúng thứ tự, mỗi id đúng một lần; không thêm, bớt,
   tách hay gộp cảnh.
 - Mỗi cảnh dùng một template + variant có trong <danh-muc> và chỉ các slot template đó
   khai báo; slot bắt buộc phải có; tôn trọng max_chars; slot `asset` phải là đường dẫn
-  trong <tai-nguyen>. Bỏ `variant` thì dùng biến thể mặc định.
-- Slot `emphasis` là các cụm con có thật trong chữ của cảnh để code nhấn; không bịa cụm
-  không xuất hiện trong chữ.
+  trong <tai-nguyen>. Bỏ `variant` thì dùng biến thể mặc định. Không thêm slot mà template
+  không khai báo.
+- Slot `text_list` là danh sách chuỗi (mỗi dòng một phần tử), số phần tử trong
+  min_items–max_items mà danh mục khai báo.
+- `mood` chỉ dùng cho template `illustrated-narrator` (curious, surprised, humorous,
+  reassuring); template khác không có trường này.
+- Slot `emphasis` (chỉ template nào khai báo, ví dụ split-compare) là các cụm con có thật
+  trong chữ của cảnh để code nhấn; không bịa cụm không xuất hiện trong chữ. Template khác
+  tự nhấn theo `emphasis_style` của từng slot, không cần khai báo.
 - Chỉ dùng "custom" khi không template nào diễn tả được ý; tối đa 2 cảnh custom mỗi video,
   và `html` theo đúng quy tắc HTML cho cảnh custom trong tin nhắn người dùng.
 - Không markdown, không giải thích ngoài JSON.
@@ -385,8 +394,9 @@ QUY TẮC BẢO MẬT (bắt buộc):
   compact cho số dài); câu hỏi/punchline ngắn → sticker-pop; người kể chuyện →
   illustrated-narrator với mood theo tình tiết (curious, surprised, humorous, reassuring).
 - Ưu tiên template có sẵn hơn custom: chỉ khi cả 10 template đều không diễn tả được ý.
-- Nhấn năm, số liệu và tên riêng bằng slot `emphasis` (code gắn .emphasis-marker hoặc
-  .emphasis-underline theo khai báo của template).
+- Nhấn năm, số liệu và tên riêng: dùng slot `emphasis` ở template khai báo nó
+  (split-compare); template khác tự gắn .emphasis-marker hoặc .emphasis-underline theo
+  `emphasis_style` của slot.
 - Vùng an toàn Shorts: chữ phải ngắn, tôn trọng max_chars, thay vì nhồi câu dài; không
   đặt chữ trong 12% trên cùng và 20% dưới cùng.
 - Mỗi cảnh tối đa 3 nhóm chuyển động chính; template đã có nhịp sẵn, chỉ cần viết chữ.
@@ -475,6 +485,8 @@ def build_plan_repair_messages(
             f"<danh-muc>\n{json_data_text(dict(catalog))}\n</danh-muc>",
             f"<canh-loi>\n{json_data_text(failing)}\n</canh-loi>",
             f"<loi-kiem-tra>\n{json_data_text(list(errors))}\n</loi-kiem-tra>",
+            CUSTOM_SCENE_HTML_RULES,
+            f"<bo-do-nghe>\n{json_data_text(list(CUSTOM_SCENE_CLASSES))}\n</bo-do-nghe>",
         ]
     )
     return [
@@ -706,9 +718,11 @@ def _custom_scene_section(
     rebuilt.append(f' data-duration="{duration_s:.3f}"')
     style = _scene_style(attrs.get("style"), start_s, duration_s)
     rebuilt.append(f' style="{html.escape(style, quote=True)}"')
+    seen = {"class", "data-scene-id", "data-start", "data-duration", "style"}
     for name, value in parser.attrs:
-        if name in {"class", "data-scene-id", "data-start", "data-duration", "style"}:
+        if name in seen:
             continue
+        seen.add(name)
         if not _ATTR_NAME_RE.match(name):
             continue
         if value is None:

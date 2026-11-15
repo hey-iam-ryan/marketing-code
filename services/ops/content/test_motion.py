@@ -1,6 +1,7 @@
 """Test vai trò motion T051: kế hoạch cảnh JSON, sửa ≤ 2 lần, preset, quota, injection."""
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -37,7 +38,7 @@ DURATIONS = support.planned_durations(SCRIPT)
 ASSETS = ["assets/s2-news.jpg"]
 CONTENT_ID = support.CONTENT_ID
 CATALOG = scene_templates.catalog()
-# Payload mới đo được 13.153 ký tự (prompt cũ 38.617 vì dump cả kit); trần 16K giữ ~20%
+# Payload mới đo được 13.405 ký tự (prompt cũ 38.617 vì dump cả kit); trần 16K giữ ~19%
 # chỗ thở cho kịch bản dài hơn mà vẫn chặn việc quay lại dump kit vào prompt.
 MOTION_USER_MESSAGE_BUDGET_CHARS = 16_000
 JSON_MODE = {"type": "json_object"}
@@ -157,6 +158,7 @@ class MotionPromptTest(unittest.TestCase):
             "Không markdown, không giải thích ngoài JSON",
             "code của",
             "dựng HTML từ kế hoạch",
+            "Slot `text_list` là danh sách chuỗi",
         )
         for item in required:
             with self.subTest(item=item):
@@ -205,6 +207,9 @@ class MotionPromptTest(unittest.TestCase):
             "Ưu tiên template có sẵn hơn custom",
             "tối đa 2 cảnh custom",
             "slot `emphasis`",
+            "emphasis_style",
+            "split-compare",
+            "`mood` chỉ dùng cho template `illustrated-narrator`",
             "12% trên cùng",
             "20% dưới cùng",
             "tối đa 3 nhóm chuyển động",
@@ -236,6 +241,8 @@ class MotionPromptTest(unittest.TestCase):
             'đúng MỘT thẻ <section class="scene clip scene-safe"',
             "Code ghi lại data-start, data-duration",
             "Chỉ dùng class trong <bo-do-nghe>",
+            "Trên <section> chỉ dùng class, id và",
+            "thẻ chữ/ảnh của kit",
             "Ảnh/clip chỉ dùng đúng đường dẫn trong <tai-nguyen>",
             "12% trên cùng và 20% dưới cùng",
             "64px",
@@ -255,8 +262,6 @@ class MotionPromptTest(unittest.TestCase):
         self.assertEqual(json.loads(classes_block), list(CUSTOM_SCENE_CLASSES))
 
     def test_kit_class_list_matches_the_kit_stylesheets(self):
-        import re
-
         kit = load_kit(VIDEO_FACTORY / "kit")
         selectors = set()
         for name in ("styles.css", "animations.css"):
@@ -266,6 +271,14 @@ class MotionPromptTest(unittest.TestCase):
         selectors.add("clip")  # class bắt buộc của HyperFrames, không có selector riêng
         missing = sorted(set(CUSTOM_SCENE_CLASSES) - selectors)
         self.assertEqual(missing, [], "class quảng cáo cho cảnh custom không có trong kit")
+
+    def test_custom_html_limit_in_the_prompt_matches_the_renderer(self):
+        import re
+
+        match = re.search(r"tối đa ([\d.]+) ký tự", self.user_payload())
+        self.assertIsNotNone(match, "prompt phải nêu giới hạn HTML của cảnh custom")
+        limit = int(match.group(1).replace(".", ""))
+        self.assertEqual(limit, scene_templates.MAX_CUSTOM_HTML_CHARS)
 
     def test_motion_user_payload_stays_within_the_prompt_budget(self):
         user_payload_chars = len(self.user_payload())
@@ -288,6 +301,8 @@ class MotionPromptTest(unittest.TestCase):
         self.assertNotIn('"s1"', block)
         self.assertNotIn('"s3"', block)
         self.assertIn("template_unknown", user)
+        self.assertIn("QUY TẮC HTML CHO CẢNH CUSTOM", user)
+        self.assertIn('class="scene clip scene-safe"', user)
         self.assertEqual(messages[0]["content"], MOTION_SYSTEM_PROMPT)
 
     def test_plan_repair_prompt_asks_for_the_whole_plan_when_json_is_broken(self):
