@@ -1,4 +1,5 @@
 """Kiểm tra hợp đồng cấu hình MCP mà không cần Docker hoặc bí mật."""
+import ast
 import pathlib
 import shlex
 import unittest
@@ -34,6 +35,67 @@ class MCPConfigurationTest(unittest.TestCase):
                    if not path.name.startswith('test_')}
         copied = {source for source, dest in destinations if dest == './content/'}
         self.assertEqual(modules - copied, set())
+
+    def test_image_copies_every_local_module_used_by_content_cards(self):
+        context = ROOT / 'services/ops'
+        dockerfile = (context / 'Dockerfile').read_text()
+        copied = set()
+        for line in dockerfile.splitlines():
+            if not line.startswith('COPY '):
+                continue
+            words = [word for word in shlex.split(line)[1:] if not word.startswith('--')]
+            *sources, _destination = words
+            copied.update(sources)
+
+        def local_imports(path):
+            tree = ast.parse(path.read_text())
+
+            class Visitor(ast.NodeVisitor):
+                def __init__(self):
+                    self.names = set()
+
+                def visit_If(self, node):
+                    if isinstance(node.test, ast.Name) and node.test.id == 'TYPE_CHECKING':
+                        return
+                    self.generic_visit(node)
+
+                def visit_Import(self, node):
+                    for alias in node.names:
+                        if alias.name.startswith(('content', 'planner')):
+                            self.names.add(alias.name)
+
+                def visit_ImportFrom(self, node):
+                    if node.level:
+                        return
+                    module = node.module or ''
+                    if not module.startswith(('content', 'planner')):
+                        return
+                    self.names.add(module)
+                    for alias in node.names:
+                        candidate = f'{module}.{alias.name}'
+                        if (context / (candidate.replace('.', '/') + '.py')).is_file():
+                            self.names.add(candidate)
+
+            visitor = Visitor()
+            visitor.visit(tree)
+            return visitor.names
+
+        pending = [context / 'content' / '__main__.py']
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            for module in local_imports(path):
+                target = context / (module.replace('.', '/') + '.py')
+                if not target.is_file():
+                    target = context / module.replace('.', '/') / '__init__.py'
+                if not target.is_file():
+                    continue
+                relative = target.relative_to(context).as_posix()
+                self.assertIn(relative, copied, f'{path.name} imports {module}')
+                pending.append(target)
 
     def test_compose_and_hermes_allowlist(self):
         compose = yaml.safe_load((ROOT / 'infra/docker-compose.yml').read_text())
