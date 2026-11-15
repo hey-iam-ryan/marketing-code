@@ -187,10 +187,12 @@ với `too_long`.
    lặp, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp
    timeline; tổng `data-duration` khớp giọng đã lưu (≤ 0,2 giây); `section` mang
    `data-start`/`data-duration` mà thiếu `data-scene-id` là lỗi (cảnh lậu, không được kiểm thời lượng).
-   Cảnh `custom` còn bị Ops chặn trước ở mức section của nó (`<style>`, `id`, class lạ, lồng
-   `<section>`, thuộc tính thời gian trên phần tử con, `position: fixed`, `audio`/`track`/`a`/`link`/
-   `script`/`iframe`/`object`/`embed`/`form`/`main`, `<video>` phải `muted` không `controls`).
-   Kế hoạch sai được gửi sửa một lần
+   Trong vùng một cảnh không được có chú thích/`<!DOCTYPE>`/CDATA/`<?` (trình duyệt đóng bogus comment
+   ở `>` đầu tiên nên `<![CDATA[ > <audio>` là thẻ thật) và không có `html`/`head`/`body`/`title`/`main`
+   (HTML5 parser gộp thuộc tính vào khung thật). Cảnh `custom` còn bị Ops chặn trước ở mức section của
+   nó: allowlist thẻ (chỉ `<section>` ngoài cùng, thẻ chữ/ảnh của kit, `<source>` trực tiếp trong
+   `<video>`), không `<!`/`<?`, không `id`, class lạ, lồng `<section>`, thuộc tính thời gian trên phần tử
+   con, `position: fixed`, `!important`, `<video>` phải `muted` không `controls`. Kế hoạch sai được gửi sửa một lần
    (chỉ các entry lỗi); cảnh `custom` trượt kiểm tra tĩnh được gửi sửa chỉ HTML của cảnh đó. Tổng số lần
    sửa tối đa 2, sau đó cảnh lỗi dùng preset (kể cả id cảnh lạ: rebuild preset toàn bộ).
 5. **Dựng (⑥–⑦, lượt dựng của worker, dùng lại WAV đã lưu):** worker gọi HyperFrames (`hyperframes render <thư mục dựng> -o video.mp4`, thư mục
