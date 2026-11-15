@@ -4,7 +4,7 @@
 # SSH_KNOWN_HOSTS. Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm
 # trên server rồi chạy; báo cáo Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
-# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render> <tag> <timeout_s> <keep>
+# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench> <tag> <timeout_s> <keep>
 # Biến môi trường: SSH_HOST, SSH_USER, SSHPASS, SSH_KNOWN_HOSTS (bắt buộc); SSH_PORT, DEPLOY_DIR,
 #   REPORT_FILE (tùy chọn). Không bao giờ in mật khẩu hay giá trị key.
 set -euo pipefail
@@ -17,6 +17,7 @@ case "$CHECK" in
   brand-guard) REMOTE_SCRIPT="$SRC/scripts/server-brand-guard-check.sh" ;;
   hardware) REMOTE_SCRIPT="$SRC/scripts/server-hardware-check.sh" ;;
   render) REMOTE_SCRIPT="$SRC/scripts/server-render-check.sh" ;;
+  image-bench) REMOTE_SCRIPT="$SRC/scripts/server-image-bench-check.sh" ;;
   *) echo "❌ Kiểm tra không hỗ trợ: $CHECK"; exit 2 ;;
 esac
 for arg in "$@"; do

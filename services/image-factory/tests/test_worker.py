@@ -188,6 +188,18 @@ class ImageWorkerTest(unittest.TestCase):
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
         self.assertEqual(self.worker.run_once().reason, "oom")
 
+    def test_real_generator_without_gpu_stack_is_model_unavailable(self):
+        # CI và máy dev không có torch/GPU: nạp model thật phải báo rõ, không làm chết worker.
+        with self.assertRaises(worker.GeneratorUnavailable):
+            worker.build_generator("sdxl")
+        with self.assertRaises(worker.GeneratorUnavailable):
+            worker.build_generator("nope")
+
+    def test_cli_with_unavailable_model_fails_each_request_with_a_reason(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        self.assertEqual(worker.main(["--packages", str(self.root), "--once", "--generator", "flux"]), 1)
+        self.assertEqual(self.read(protocol.IMAGE_FAILED_NAME)["reason"], "model_unavailable")
+
     def test_cli_once_returns_status(self):
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
         self.assertEqual(worker.main(["--packages", str(self.root), "--once"]), 0)

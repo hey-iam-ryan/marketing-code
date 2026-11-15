@@ -13,6 +13,9 @@
 #   report.json (kit, audio, cảnh, warnings) và đường dẫn video trên server; chọn "keep_package"
 #   để giữ gói và tải video về. Một lượt dựng đầy đủ có thể lâu hơn các check khác: đặt
 #   timeout_seconds cao (tối đa 1500) và chỉ giữ gói khi thật sự cần xem lại.
+#   Kiểm tra "image-bench": build image image-factory (profile "image"), tạo 3 hình bằng SDXL rồi FLUX
+#   trên GPU (không mạng, VRAM chặn 12 GB), báo thời gian nạp model, mỗi hình và VRAM đỉnh (T045,
+#   #214). timeout_seconds áp cho mỗi model; lần đầu build tải PyTorch nên cần job dài hơn.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -23,7 +26,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render]
+        options: [voice, brand-guard, hardware, render, image-bench]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
@@ -50,7 +53,8 @@ jobs:
     name: Kiểm tra trên server
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # image-bench: build image GPU lần đầu (tải PyTorch) + 2 model, mỗi model tới timeout_seconds.
+    timeout-minutes: 75
     permissions:
       contents: read
       issues: write

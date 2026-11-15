@@ -118,6 +118,8 @@ services:
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
       DISPATCHER_RENDER_TIMEOUT_SECONDS: ${DISPATCHER_RENDER_TIMEOUT_SECONDS:-3600}
       DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
+      # Lượt hình AI (T045): tắt cho tới khi container image-factory chạy trên server.
+      IMAGE_FACTORY_ENABLED: ${IMAGE_FACTORY_ENABLED:-}
       # Analyst (báo cáo tuần) và Planner (CLI) đọc cấu hình không bí mật từ env;
       # để trống dùng mặc định trong code.
       ANALYST_ENABLED: ${ANALYST_ENABLED:-}
@@ -321,6 +323,53 @@ services:
         bind:
           create_host_path: false
     # Không ports, không docker socket, không env key (chỉ đường dẫn/giới hạn CPU ở trên).
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Image Factory (T045, #214): tạo hình minh họa hoạt hình cho cảnh ai_image trên GPU, không mạng.
+  # Chỉ chạy khi bật profile "image" (COMPOSE_PROFILES chưa có `image` nên deploy không build/khởi
+  # động). Ops chỉ gửi image.request khi IMAGE_FACTORY_ENABLED bật. Thử trên server:
+  #   docker compose --profile image build image-factory
+  #   docker compose --profile image run --rm image-factory python -u worker.py --once
+  # VRAM chặn cứng trong tiến trình bằng IMAGE_FACTORY_VRAM_GB (chủ server cho phép 12 GB, 15/11).
+  image-factory:
+    profiles: ["image"]
+    build:
+      context: ..
+      dockerfile: services/image-factory/Dockerfile
+    restart: on-failure:3
+    network_mode: none
+    # FLUX nén + CPU offload giữ phần model không trên GPU ở RAM; RAM host dư nhiều (409 GB).
+    mem_limit: ${IMAGE_FACTORY_MEM_LIMIT:-32g}
+    read_only: true
+    environment:
+      IMAGE_GENERATOR: ${IMAGE_GENERATOR:-sdxl}
+      IMAGE_FACTORY_VRAM_GB: ${IMAGE_FACTORY_VRAM_GB:-12}
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    tmpfs:
+      - /tmp:size=2g
+      - /home/imgf:size=256m
+    volumes:
+      - content-data:/packages
+      # Cache Hugging Face tải sẵn trên server (FLUX.1 schnell + SDXL base 1.0, ghim revision);
+      # chỉ đọc, thiếu thư mục host thì compose báo lỗi thay vì tạo thư mục rỗng.
+      - type: bind
+        source: ${IMAGE_MODEL_HOST_DIR:-/srv/marketing/models/image}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${IMAGE_FACTORY_GPU:-0}"]
+              capabilities: [gpu]
     security_opt:
       - no-new-privileges:true
     logging:
