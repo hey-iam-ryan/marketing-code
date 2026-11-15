@@ -56,6 +56,7 @@ jobs:
           bash scripts/test-write-hermes-env.sh
           bash scripts/test-write-ops-env.sh
           bash scripts/test-write-settings-env.sh
+          bash scripts/test-check-deploy-config.sh
           bash scripts/test-deploy-ssh.sh
           bash scripts/test-server-render-check.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
