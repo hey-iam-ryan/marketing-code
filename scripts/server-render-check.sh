@@ -7,7 +7,7 @@
 #
 # Luồng:
 #   1. Kiểm tra ops và video-factory đang chạy.
-#   2. Ops tạo gói thử <content_id> từ templates/scene-script.example.yaml của bản đang chạy.
+#   2. Ops tạo gói thử <content_id> từ templates/scene-script.render-check.yaml của bản đang chạy.
 #   3. Một lượt `ops python3 -` dùng đúng bước dựng của Dispatcher (services/ops/dispatcher.py,
 #      VideoFactoryRenderStep): start() ghi voice.request ghim digest script.yaml, rồi poll
 #      status() mỗi 3 giây. Bước này tự gọi vai trò LLM `motion` bằng model/key của Ops; thiếu
@@ -28,8 +28,8 @@ DEPLOY_DIR="${DEPLOY_DIR:-$HOME/marketing-deploy}"
 [[ "$TIMEOUT_S" =~ ^[0-9]+$ ]] || { echo "❌ timeout phải là số giây"; exit 2; }
 
 cd "$DEPLOY_DIR/current/infra"
-TEMPLATE="$DEPLOY_DIR/current/templates/scene-script.example.yaml"
-[ -f "$TEMPLATE" ] || { echo "❌ Bản đang chạy không có templates/scene-script.example.yaml"; exit 1; }
+TEMPLATE="$DEPLOY_DIR/current/templates/scene-script.render-check.yaml"
+[ -f "$TEMPLATE" ] || { echo "❌ Bản đang chạy không có templates/scene-script.render-check.yaml"; exit 1; }
 
 dc() { docker compose --profile video "$@"; }
 ops() { dc exec -T ops "$@"; }
@@ -313,7 +313,7 @@ echo "=====REPORT-BEGIN====="
 cat <<EOF
 ### Kiểm tra dựng video thật trên server: $HEAD
 
-- Bản đang chạy: \`$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)\` · gói thử \`$CONTENT_ID\` (kịch bản \`templates/scene-script.example.yaml\`)
+- Bản đang chạy: \`$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)\` · gói thử \`$CONTENT_ID\` (kịch bản \`templates/scene-script.render-check.yaml\`)
 - Video trên server: \`/packages/$CONTENT_ID/video.mp4\` trong container \`video-factory\`
 - Thời gian từ lúc ghi \`voice.request\` đến lúc có kết quả: ${ELAPSED} s
 - Thời lượng video (ffprobe): ${DURATION}

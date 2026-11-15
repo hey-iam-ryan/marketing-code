@@ -1,0 +1,86 @@
+# Kịch bản thử CHỈ DÙNG CHỮ/CODE (không cần ảnh hay clip ngoài) cho `Server check` mode render.
+# Biến thể của templates/scene-script.example.yaml: cảnh news_image/news_clip đổi thành text_card.
+# Mẫu kịch bản theo cảnh cho thể loại kể chuyện. Mọi nội dung, nhân vật, địa danh
+# và số liệu dưới đây là GIẢ LẬP để minh họa cấu trúc, không dùng để đăng.
+# Giải thích từng trường và bảng quy tắc: docs/scene-script.md
+# Kiểm tra: python3 scripts/scene_script.py check templates/scene-script.example.yaml
+version: 1
+video:
+  id: vn-0003
+  mood: curious
+  title: "Chuyện lạ: thành phố bán luôn cầu thang công cộng (ví dụ minh họa)"
+  channel: vn            # vn | en
+  format: short          # short | long
+  frame: chuyen-la       # khung kể chuyện; danh sách đầy đủ trong docs/scene-script.md
+  hook: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
+  unique_value: "Kể lại từ hai nguồn gốc khác tên miền, thêm bản đồ và timeline dựng bằng code"
+  ai_disclosure:
+    synthetic_voice: true
+    synthetic_images: false
+    label: "Giọng đọc được tạo bằng AI (giọng clone của chủ kênh)"
+  # Khung kể chuyện bắt buộc có facts: mỗi tình tiết >= 2 nguồn khác tên miền.
+  facts:
+    - text: "Một hội đồng thành phố giả lập bán một cầu thang công cộng không ai dùng (dữ liệu giả lập)."
+      sources:
+        - "https://example.org/bai-bao-a"
+        - "https://example.net/bai-bao-b"
+    - text: "Người mua sau đó đòi thành phố trả tiền thuê chỗ đặt cầu thang (dữ liệu giả lập)."
+      sources:
+        - "https://example.com/tai-lieu-c"
+        - "https://example.net/bai-bao-b"
+
+scenes:
+  - id: s1
+    duration_s: 4
+    narration: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
+    visual:
+      type: text_card
+      description: "Thẻ chữ mở đầu, nền màu thương hiệu, tiêu đề chạy vào từ trái"
+      on_screen_text: "Bán luôn cầu thang?"
+      text_render: template   # chữ trên hình luôn chèn bằng template, không để AI vẽ chữ
+    audio:
+      effect: whoosh
+
+  - id: s2
+    duration_s: 8
+    narration: "Chuyện là thế này: hội đồng thành phố giả lập bán một cầu thang không ai dùng."
+    visual:
+      type: text_card
+      description: "Thẻ chữ nêu tình tiết chính"
+      on_screen_text: "Bán cho người lạ"
+      text_render: template
+    claims:
+      - text: "Cầu thang được bán với giá tượng trưng trong hồ sơ giả lập"
+        source: "https://example.org/bai-bao-a"
+
+  - id: s3
+    duration_s: 5
+    narration: "Đoạn clip ngắn cho thấy cầu thang nằm ngay giữa vỉa hè."
+    visual:
+      type: text_card
+      description: "Thẻ chữ nêu vị trí cầu thang"
+      on_screen_text: "Giữa vỉa hè"
+      text_render: template
+
+  - id: s4
+    duration_s: 8
+    narration: "Một bản đồ dựng bằng code cho thấy cầu thang nằm ở đâu trong thành phố."
+    visual:
+      type: map_code
+      description: "Bản đồ tối giản dựng bằng code, đánh dấu vị trí cầu thang"
+
+  - id: s5
+    duration_s: 7
+    narration: "Timeline cho thấy vụ việc kéo dài nhiều năm trước khi có kết cục."
+    visual:
+      type: timeline_code
+      description: "Timeline ngang dựng bằng code, ba mốc thời gian"
+
+  - id: s6
+    duration_s: 5
+    narration: "Biết thêm một chuyện rồi nhé. Bạn nghĩ sao về vụ này?"
+    visual:
+      type: text_card
+      description: "Thẻ kết với câu hỏi cho người xem"
+      on_screen_text: "Bạn nghĩ sao?"
+      text_render: template
