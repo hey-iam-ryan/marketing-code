@@ -16,6 +16,8 @@
 #   Kiểm tra "image-bench": build image image-factory (profile "image"), tạo 3 hình bằng SDXL rồi FLUX
 #   trên GPU (không mạng, VRAM chặn 12 GB), báo thời gian nạp model, mỗi hình và VRAM đỉnh (T045,
 #   #214). timeout_seconds áp cho mỗi model; lần đầu build tải PyTorch nên cần job dài hơn.
+#   Kiểm tra "hermes-skills": chỉ đọc mount, /opt/skills, skill riêng, `hermes skills list` và log skill
+#   của container hermes để tìm vì sao mất skill truong-phong (T043, #201); không in bí mật.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -26,7 +28,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
