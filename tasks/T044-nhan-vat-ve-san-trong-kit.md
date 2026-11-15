@@ -2,6 +2,7 @@
 id: T044
 title: "Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline"
 stream: S2
+issue: 213
 status: ready
 wait: []
 ---

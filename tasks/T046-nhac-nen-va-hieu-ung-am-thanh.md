@@ -2,6 +2,7 @@
 id: T046
 title: "Nhạc nền và hiệu ứng âm thanh có giấy phép trong video"
 stream: S2
+issue: 215
 status: ready
 wait: []
 ---

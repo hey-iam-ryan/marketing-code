@@ -2,6 +2,7 @@
 id: T047
 title: "Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây"
 stream: S2
+issue: 216
 status: ready
 wait: []
 ---
