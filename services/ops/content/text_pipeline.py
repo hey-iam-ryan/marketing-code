@@ -182,7 +182,7 @@ def _audio_rules(moods: Sequence[str], effects: Sequence[str]) -> str:
     mood_list = ", ".join(sorted(moods)) or "danh mục âm thanh của repo (xem docs/scene-script.md)"
     effect_list = ", ".join(sorted(effects)) or "danh mục âm thanh của repo (xem docs/scene-script.md)"
     return (
-        f"- video.mood: bắt buộc chọn đúng một nhãn cảm xúc cho cả video trong: {mood_list}.\n"
+        f"- video.mood: nên chọn đúng một nhãn cảm xúc cho cả video (bỏ trống thì nhạc nền dùng track mặc định) trong: {mood_list}.\n"
         f"- scenes[].audio.effect: tùy chọn; cảnh cần hiệu ứng thì chọn một trong: {effect_list}. "
         "Cảnh không cần hiệu ứng thì bỏ trống trường audio; dùng none để tắt hiệu ứng ở cảnh đó."
     )
