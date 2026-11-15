@@ -71,8 +71,65 @@ class ForbiddenPatternTest(unittest.TestCase):
             '<script src="https://evil.example/a.js"></script>', "EXTERNAL_SCRIPT"
         )
         self.assert_blocked('<script src="assets/a.js"></script>', "EXTERNAL_SCRIPT")
+        self.assert_blocked('<script src="kit/other.js"></script>', "EXTERNAL_SCRIPT")
+        self.assert_blocked('<script src="kit/lottie.min.js"></script>', "EXTERNAL_SCRIPT")
         self.assert_blocked(
             '<link rel="stylesheet" href="assets/theme.css">', "EXTERNAL_STYLESHEET"
+        )
+
+    def test_only_the_exact_bundled_lottie_runner_is_allowed(self):
+        body = '<script src="kit/lottie-runner.js"></script>'
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+
+        self.assert_blocked(
+            '<script src="kit/nested/../other.js"></script>', "EXTERNAL_SCRIPT"
+        )
+        self.assert_blocked(
+            '<script src="kit/../kit/lottie-runner.js"></script>', "EXTERNAL_SCRIPT"
+        )
+        self.assert_blocked(
+            '<script src="kit/%6cottie-runner.js"></script>', "EXTERNAL_SCRIPT"
+        )
+
+    def test_lottie_data_source_must_be_bundled_animation_json(self):
+        body = '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>'
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertEqual(findings, [])
+        self.assert_blocked(
+            '<div data-lottie-src="https://evil.example/a.json"></div>', "EXTERNAL_URL"
+        )
+        self.assert_blocked(
+            '<div data-lottie-src="kit/other.json"></div>', "INVALID_REF"
+        )
+        self.assert_blocked(
+            '<div data-lottie-src="kit/animations/other.json"></div>', "INVALID_REF"
+        )
+        self.assert_blocked(
+            '<div data-lottie-src="kit/animations/../animations/mood-sparkle.json"></div>',
+            "INVALID_REF",
+        )
+
+    def test_illustrated_narrator_kit_scene_passes_checker(self):
+        composition = (KIT / "scenes" / "illustrated-narrator.html").read_text(encoding="utf-8")
+        findings = static_check.check_html(composition, [("s1", 4)])
+        self.assertEqual(findings, [])
+
+    def test_referenced_kit_paths_match_the_checkers_normalisation(self):
+        composition = html_with(
+            '<img src="/opt/video-factory/kit/characters/peep-37.svg" alt="Người kể">'
+            '<img src="kit/%63haracters/peep-37.svg" alt="trùng">'
+            '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>'
+            '<a href="#s2">neo</a>'
+        )
+        self.assertEqual(
+            static_check.referenced_kit_paths(composition),
+            [
+                "kit/animations.css",
+                "kit/animations/mood-sparkle.json",
+                "kit/characters/peep-37.svg",
+                "kit/styles.css",
+            ],
         )
 
     def test_external_refs_and_css(self):

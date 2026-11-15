@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "path": "kit/animations/mood-sparkle.json",
+      "source": "Original Video Factory Lottie animation",
+      "source_url": "in-repository",
+      "version": "1.0",
+      "source_sha256": "63290abf04191358a59739df6072c198e6a0d48a780ffd33b5933b274370c7da",
+      "license": "Project-authored"
+    },
+    {
+      "path": "kit/characters/peep-37.svg",
+      "source": "Open Peeps by Pablo Stanley",
+      "source_url": "https://cdn.prod.website-files.com/5e51c674258ffe10d286d30a/5e5355ed4600809f5a8dad51_peep-37.svg",
+      "version": "asset revision 5e5355ed4600809f5a8dad51",
+      "source_sha256": "b0043fdd7c6d83d0b01399b5557a16cf34efb6f9ebc85ddc2f153e6e28c6bee3",
+      "license": "CC0 1.0 Universal"
+    },
+    {
+      "path": "kit/lottie-runner.js",
+      "source": "Project-authored deterministic Lottie subset runner",
+      "source_url": "in-repository",
+      "version": "Video Factory Lottie runner 1.0",
+      "source_sha256": "6115b835836c79fe460a27f85bd485be83390b822721c354dfa420c1f216e62f",
+      "license": "Project-authored"
+    }
+  ]
+}

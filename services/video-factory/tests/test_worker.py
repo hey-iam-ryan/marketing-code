@@ -64,6 +64,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["motion"]["requests"], 1)
         self.assertEqual(report["repairs"], 0)
         self.assertEqual(report["preset_scenes"], [])
+        self.assertEqual(report["kit_assets"], [])
         self.assertEqual(report["fair_use_scenes"], ["s2"])
         self.assertEqual(report["assets"][0]["license"], "fair-use-claim")
         self.assertAlmostEqual(report["third_party"]["ratio"], round(5 / 13, 4))
@@ -95,6 +96,43 @@ class HappyPathTest(unittest.TestCase):
         self.assertTrue(done["files"][protocol.VIDEO_NAME].startswith("sha256:"))
         self.assertEqual(len(renderer.calls), 1)
         self.assertTrue(pathlib.Path(renderer.calls[0]["audio"]).name == "narration.wav")
+
+    def test_report_records_provenance_for_used_character_and_lottie_assets(self):
+        directory = support.make_package(self.root)
+        composition = (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8")
+        composition = composition.replace(
+            "</head>",
+            '<script src="kit/lottie-runner.js"></script>\n</head>',
+            1,
+        )
+        composition = composition.replace(
+            "</section>",
+            '<img src="kit/characters/peep-37.svg" alt="Người kể chuyện" />'
+            '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>\n</section>',
+            1,
+        )
+        (directory / protocol.COMPOSITION_NAME).write_text(composition, encoding="utf-8")
+
+        _, outcome = run_worker(self.root, directory)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        assets = {item["path"]: item for item in report["kit_assets"]}
+        self.assertEqual(
+            set(assets),
+            {
+                "kit/animations/mood-sparkle.json",
+                "kit/characters/peep-37.svg",
+                "kit/lottie-runner.js",
+            },
+        )
+        self.assertEqual(assets["kit/characters/peep-37.svg"]["license"], "CC0 1.0 Universal")
+        self.assertEqual(assets["kit/lottie-runner.js"]["license"], "Project-authored")
+        for item in assets.values():
+            self.assertTrue(item["source"])
+            self.assertTrue(item["source_url"])
+            self.assertTrue(item["version"])
+            self.assertTrue(item["source_sha256"])
 
     def test_removes_per_sentence_tts_wavs_after_render(self):
         directory = support.make_package(self.root)

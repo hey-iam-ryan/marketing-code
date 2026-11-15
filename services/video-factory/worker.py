@@ -581,6 +581,9 @@ class RenderWorker:
                         failing_scenes=static_check.failing_scene_ids(static_findings),
                         details=[finding.as_dict() for finding in static_findings],
                     )
+                # Ghi nguồn tài nguyên kit trước khi dựng: manifest thiếu thì dừng sớm,
+                # không đốt một lượt TTS + render.
+                kit_assets = self._kit_assets_used(composition_text)
 
                 narration = concat_wavs(wavs, workdir / "narration.wav")
             finally:
@@ -605,6 +608,7 @@ class RenderWorker:
                 request=request,
                 doc=doc,
                 scenes=scenes,
+                kit_assets=kit_assets,
                 timeline=timeline,
                 static_findings=static_findings,
                 gate_findings=findings,
@@ -672,6 +676,7 @@ class RenderWorker:
         request: Mapping[str, Any],
         doc: Mapping[str, Any],
         scenes: Sequence[Mapping[str, object]],
+        kit_assets: Sequence[Mapping[str, str]],
         timeline: timing.Timeline,
         static_findings: Sequence[static_check.Finding],
         gate_findings: Sequence[Mapping[str, object]],
@@ -778,6 +783,7 @@ class RenderWorker:
                 "types": sorted(str(item) for item in third_party_types),
             },
             "assets": assets,
+            "kit_assets": kit_assets,
             "local_assets": local_assets,
             "fair_use_scenes": fair_use,
             "static_check": {
@@ -790,6 +796,61 @@ class RenderWorker:
             },
             "timing": timing.timeline_report(timeline),
         }
+
+    def _kit_assets_used(self, composition_text: str) -> list[dict[str, str]]:
+        """Nguồn và giấy phép của tài nguyên kit mà composition dùng.
+
+        Manifest trong kit là nguồn sự thật duy nhất; thiếu hoặc sai thì dừng trước khi
+        dựng thay vì ghi ``report.json`` thiếu giấy phép.
+        """
+        tracked = {
+            path
+            for path in static_check.referenced_kit_paths(composition_text)
+            if path == "kit/lottie-runner.js"
+            or path.startswith("kit/characters/")
+            or path.startswith("kit/animations/")
+        }
+        if not tracked:
+            return []
+
+        manifest_path = self._kit_directory() / "asset-manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RequestError(
+                f"không đọc được manifest giấy phép kit: {type(exc).__name__}"
+            ) from None
+
+        if not isinstance(manifest, Mapping) or manifest.get("version") != 1:
+            raise RequestError("manifest giấy phép kit sai phiên bản")
+        entries = manifest.get("assets")
+        if not isinstance(entries, list):
+            raise RequestError("manifest giấy phép kit thiếu danh sách assets")
+
+        by_path: dict[str, dict[str, str]] = {}
+        required_fields = (
+            "path",
+            "source",
+            "source_url",
+            "version",
+            "source_sha256",
+            "license",
+        )
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                raise RequestError("manifest giấy phép kit có mục không hợp lệ")
+            record = {key: entry.get(key) for key in required_fields}
+            if not all(isinstance(value, str) and value for value in record.values()):
+                raise RequestError("manifest giấy phép kit thiếu nguồn hoặc giấy phép")
+            path = record["path"]
+            if path in by_path:
+                raise RequestError("manifest giấy phép kit có đường dẫn trùng")
+            by_path[path] = record  # type: ignore[assignment]
+
+        missing = tracked - by_path.keys()
+        if missing:
+            raise RequestError("manifest giấy phép kit thiếu tài nguyên được dùng")
+        return [by_path[path] for path in sorted(tracked)]
 
     def _local_assets(self, directory: Path) -> list[str]:
         assets_dir = directory / "assets"

@@ -136,6 +136,9 @@ không đổi.
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
 `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`.
+`kit_assets[]` ghi nguồn, giấy phép, phiên bản và checksum của tài nguyên kit mà
+composition dùng (nhân vật Open Peeps, animation Lottie, runner); worker đọc từ
+`kit/asset-manifest.json` và dừng trước khi dựng nếu manifest thiếu mục.
 
 ## 4. Cảnh và loại hình ảnh ở v1
 

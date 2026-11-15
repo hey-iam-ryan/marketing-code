@@ -26,7 +26,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
-| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 6 cảnh mẫu |
+| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu |
 
 ## Giao thức file
 
@@ -236,6 +236,22 @@ trỏ tới thư mục thiếu/sai thì worker ghi **một** dòng cảnh báo (
 lộ đường dẫn host) rồi vẫn dùng font trong image, không rơi về DejaVu. Worker chỉ copy
 file thường, bỏ qua symlink; chỉ khi cả override lẫn font image đều thiếu (máy dev,
 image cũ) mới dựng với DejaVu. Mount `:ro` không phá `read_only: true` của compose.
+
+### Nhân vật minh họa và Lottie
+
+Kit có mẫu `scenes/illustrated-narrator.html`, lấy màu từ Channel Bible (`#0F172A`,
+`#F59E0B`, `#F8FAFC`) và dùng một nhân vật Open Peeps phi thực tế. Hình `peep-37.svg`
+được tải lúc image build từ Open Peeps theo upload revision `5e5355ed4600809f5a8dad51`;
+SHA-256 được kiểm tra trong `Dockerfile`. [Open Peeps](https://www.openpeeps.com/) công bố
+hình theo [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/), cho phép sử dụng thương mại (đọc ngày 2026-11-15). Nguyên văn giấy phép nằm trong
+`kit/licenses/OPEN_PEEPS-CC0-1.0.txt`.
+
+`kit/lottie-runner.js` là runner do dự án viết, được build nhúng animation Lottie đã
+kiểm tra `kit/animations/mood-sparkle.json`; runner chuyển keyframe tuyến tính thành CSS
+keyframes để HyperFrames seek theo từng frame. Runner chỉ hỗ trợ animation này, không
+dùng timer, thời gian hệ thống, số ngẫu nhiên hay mạng. Chỉ file runner này được checker
+cho phép. Cả runner lẫn JSON do dự án tự tạo. `report.json` ghi nguồn, giấy phép, phiên
+bản và hash của mọi tài nguyên T044 được composition dùng trong `kit_assets`.
 
 Kiểm tra SDK có trong image (không cần model, không cần mạng):
 
