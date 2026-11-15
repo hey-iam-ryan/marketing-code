@@ -182,6 +182,35 @@ class VoiceFirstFlowTest(unittest.TestCase):
         self.assertAlmostEqual(first["planned_s"], 4.0, places=3)
         self.assertAlmostEqual(first["duration_s"], 6.0, places=3)
 
+    def test_motion_provider_env_runs_the_step_on_opencode_go(self):
+        # Mối nối deploy: MOTION_LLM_PROVIDER trong ops.env đi qua Dispatcher tới ChatClient.
+        from content.test_support import FakeTransport, openrouter_envelope
+
+        url = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        transport = FakeTransport().add(url, 200, openrouter_envelope(motion_plan()))
+        environ = {
+            "MOTION_LLM_PROVIDER": "opencode-go",
+            "OPENCODE_API_KEY": "fake-opencode-key",
+            "MODEL_MOTION": "deepseek-v4.1-flash",
+        }
+        voice = voice_script(s1=6.0)
+
+        self.run_flow(self.step(environ=environ, transport=transport), voice)
+
+        request = self.request()
+        self.assertEqual(request["motion"]["role"], "motion")
+        self.assertEqual(request["motion"]["model"], "deepseek-v4.1-flash")
+        self.assertEqual(request["motion"]["requests"], 1)
+        self.assertEqual(request["preset_scenes"], [])
+        self.assertEqual(len(transport.calls), 1)
+        call = transport.calls[0]
+        self.assertEqual(call["url"], url)
+        self.assertEqual(call["headers"]["Authorization"], "Bearer fake-opencode-key")
+        self.assertTrue(call["headers"]["x-opencode-session"])
+        self.assertEqual(
+            json.loads(call["body"])["response_format"], {"type": "json_object"}
+        )
+
     def test_motion_failure_falls_back_to_presets(self):
         voice = voice_script(s1=6.0)
         client = FakeMotionClient(support.planned_durations(voice), error=QuotaExhausted("hết hạn mức free"))
