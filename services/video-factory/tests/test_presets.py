@@ -47,6 +47,48 @@ class PresetTest(unittest.TestCase):
         self.assertNotIn('data-no-timeline="', html)
         self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
 
+    def test_shell_without_lottie_is_the_original_bytes(self):
+        """``lottie`` mặc định False: preset cũ giữ nguyên từng byte."""
+        section = support.scene_section("s1", 4, 0)
+        expected = (
+            "<!DOCTYPE html>\n"
+            '<html lang="vi">\n'
+            "<head>\n"
+            '  <link rel="stylesheet" href="kit/styles.css">\n'
+            '  <link rel="stylesheet" href="kit/animations.css">\n'
+            "  <title>Video Factory preset</title>\n"
+            "</head>\n"
+            "<body>\n"
+            '  <main id="composition" data-composition-id="main" data-start="0" '
+            'data-no-timeline data-width="1080" data-height="1920" '
+            'data-duration="4.000" data-total-duration="4.000">\n'
+            f"{section}\n"
+            "  </main>\n"
+            "</body>\n"
+            "</html>\n"
+        )
+        self.assertEqual(presets.build_shell(section, 4), expected)
+        self.assertEqual(presets.build_shell(section, 4, lottie=False), expected)
+        self.assertNotIn("<script", expected)
+
+    def test_shell_adds_exactly_one_lottie_runner_when_asked(self):
+        section = support.scene_section("s1", 4, 0)
+        html = presets.build_shell(section, 4, lottie=True)
+        self.assertEqual(
+            html.count(f'<script src="{presets.LOTTIE_RUNNER}"></script>'), 1
+        )
+        self.assertIn(
+            '  <script src="kit/lottie-runner.js"></script>\n</head>', html
+        )
+        self.assertEqual(static_check.check_html(html, [("s1", 4)]), [])
+
+    def test_preset_composition_still_has_no_lottie_script(self):
+        script = support.script_doc()
+        durations = support.planned_durations(script)
+        html = presets.build_preset_composition(script, durations, ["assets/s2-news.jpg"])
+        self.assertNotIn("lottie-runner", html)
+        self.assertNotIn("<script", html)
+
     def test_fragment_alone_is_valid_scene(self):
         script = support.script_doc()
         section = presets.build_scene_section(

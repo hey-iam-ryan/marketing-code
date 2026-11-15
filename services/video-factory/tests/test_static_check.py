@@ -6,9 +6,28 @@ import unittest
 from tests import support
 
 import presets
+import scene_templates
 import static_check
 
 KIT = support.VIDEO_FACTORY / "kit"
+
+
+def sample_template_slots(name: str) -> dict[str, object]:
+    """Slot mẫu tối thiểu (theo catalog) để dựng mọi template x biến thể."""
+    slots: dict[str, object] = {}
+    for slot_name, spec in scene_templates.catalog()["templates"][name]["slots"].items():
+        kind = spec["type"]
+        if kind == "text_list":
+            slots[slot_name] = ["Chữ mẫu"] * int(spec.get("min_items", 1))
+        elif kind == "emphasis":
+            slots[slot_name] = ["mẫu"]
+        elif kind == "asset":
+            slots[slot_name] = (
+                "assets/s2-clip.mp4" if spec.get("media") == "clip" else "assets/s1-news.jpg"
+            )
+        else:
+            slots[slot_name] = "Chữ mẫu"
+    return slots
 
 
 def html_with(body: str, *, s1_body: str = "") -> str:
@@ -546,6 +565,142 @@ class CompositionShellTest(unittest.TestCase):
     def test_empty_base_template_is_accepted(self):
         text = (KIT / "base.html").read_text(encoding="utf-8")
         self.assertEqual(static_check.check_html(text, []), [])
+
+    def test_section_timing_without_a_scene_id_is_reported(self):
+        # HyperFrames chỉ đặt cảnh vào timeline qua data-scene-id; một <section> lồng
+        # mang data-start/data-duration là cảnh lậu, không được kiểm tra thời lượng.
+        body = (
+            '<section class="clip" data-start="50" data-duration="999">'
+            '<p class="caption">Cảnh lồng</p></section>'
+        )
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn("ORPHAN_TIMING", codes(findings))
+        self.assertEqual(static_check.failing_scene_ids(findings), ["s2"])
+
+    def test_top_level_section_timing_without_a_scene_id_is_reported(self):
+        text = presets.build_shell(
+            support.scene_section("s1", 4, 0)
+            + "\n"
+            + support.scene_section("s2", 5, 4)
+            + '\n<section class="clip" data-start="50" data-duration="999"></section>',
+            9,
+        )
+        findings = static_check.check_html(text, [("s1", 4), ("s2", 5)])
+        self.assertIn("ORPHAN_TIMING", codes(findings))
+
+    def test_kit_preset_samples_still_pass_the_orphan_timing_rule(self):
+        # presets/ dựng section có data-scene-id; quy tắc mới không được bắt oan.
+        for path in sorted((KIT / "presets").glob("*.html")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("ORPHAN_TIMING", [f.code for f in static_check.check_html(text, [])])
+
+
+class SceneMarkupTest(unittest.TestCase):
+    """HIGH-1/HIGH-2 (T052 fix 2): markup khai báo và thẻ khung tài liệu trong cảnh.
+
+    Trình duyệt (HTML5 parser) là nguồn sự thật: ``<![CDATA[ >`` là một bogus comment
+    kết thúc ở ``>`` đầu tiên nên phần sau là thẻ thật, còn ``html.parser`` của Python gom
+    cả khối vào một declaration. Một ``<body style="visibility:hidden">`` lạc trong cảnh
+    được HTML5 parser gộp thuộc tính vào ``<body>`` thật của composition.
+    """
+
+    def assert_blocked(self, body: str, code: str) -> None:
+        findings = static_check.check_html(html_with(body), [("s1", 4), ("s2", 5)])
+        self.assertIn(code, codes(findings), msg=f"{body!r} -> {findings}")
+        self.assertIn("s2", static_check.failing_scene_ids(findings))
+
+    def test_cdata_cannot_hide_markup_from_python_while_the_browser_reads_it(self):
+        for body in (
+            '<![CDATA[ > <audio src="assets/a.mp3"></audio> ]]>',
+            '<![CDATA[ > <style>body{display:none}</style> ]]>',
+            '<![CDATA[ > <iframe src="assets/a.html"></iframe> ]]>',
+            '<![CDATA[ > <link rel="stylesheet" href="assets/a.css"> ]]>',
+        ):
+            with self.subTest(body=body):
+                self.assert_blocked(body, "MARKUP_DECLARATION")
+
+    def test_abrupt_comments_are_rejected_on_py312_and_py314(self):
+        # py3.12: ``<!-->`` nuốt tới ``-->``; py3.14: comment rỗng rồi đọc thẻ. Trình duyệt
+        # luôn đóng bogus comment ở ``>`` đầu tiên nên thẻ sau nó là thật.
+        for body in (
+            '<!--> <audio src="assets/a.mp3"></audio> -->',
+            '<!---> <audio src="assets/a.mp3"></audio> -->',
+            '<!-- ghi chú --> <audio src="assets/a.mp3"></audio>',
+        ):
+            with self.subTest(body=body):
+                self.assert_blocked(body, "MARKUP_DECLARATION")
+
+    def test_doctype_and_processing_instructions_inside_a_scene_are_rejected(self):
+        self.assert_blocked("<!DOCTYPE html><p>x</p>", "MARKUP_DECLARATION")
+        self.assert_blocked('<?xml version="1.0"?><p>x</p>', "MARKUP_DECLARATION")
+
+    def test_document_shell_tags_inside_a_scene_are_rejected(self):
+        for tag in ("html", "head", "body", "title", "main"):
+            with self.subTest(tag=tag):
+                self.assert_blocked(
+                    f'<{tag} style="display:none"></{tag}><p>x</p>', "DOCUMENT_TAG_IN_SCENE"
+                )
+
+    def test_the_document_shell_keeps_its_own_markup(self):
+        # <!DOCTYPE>, html/head/body/main và chú thích ngoài vùng cảnh vẫn hợp lệ: quy tắc
+        # chỉ áp cho HTML bên trong một cảnh.
+        sections = (
+            support.scene_section("s1", 4, 0)
+            + "\n<!-- ghi chú giữa hai cảnh -->\n"
+            + support.scene_section("s2", 5, 4)
+        )
+        text = presets.build_shell(sections, 9)
+        self.assertEqual(static_check.check_html(text, [("s1", 4), ("s2", 5)]), [])
+
+    def test_kit_samples_presets_and_every_template_variant_stay_green(self):
+        blocked = {"MARKUP_DECLARATION", "DOCUMENT_TAG_IN_SCENE"}
+        paths = sorted(KIT.glob("scenes/*.html")) + [KIT / "base.html"]
+        for path in paths:
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                expected = [
+                    (scene.scene_id, scene.duration)
+                    for scene in static_check.extract_scenes(text)
+                    if scene.duration is not None
+                ]
+                findings = static_check.check_html(text, expected)
+                self.assertEqual([item for item in findings if item.code in blocked], [])
+        for path in sorted((KIT / "presets").glob("*.html")):
+            with self.subTest(path=path.name, kind="preset"):
+                findings = static_check.check_html(
+                    path.read_text(encoding="utf-8"), []
+                )
+                self.assertEqual([item for item in findings if item.code in blocked], [])
+
+        templates = scene_templates.catalog()["templates"]
+        sections: list[str] = []
+        expected: list[tuple[str, float]] = []
+        cursor = 0.0
+        for name, item in templates.items():
+            for variant in item["variants"]:
+                scene_id = f"s{len(expected) + 1}"
+                with self.subTest(template=name, variant=variant):
+                    sections.append(
+                        scene_templates.render_scene(
+                            {
+                                "id": scene_id,
+                                "template": name,
+                                "variant": variant,
+                                "slots": sample_template_slots(name),
+                            },
+                            scene_id=scene_id,
+                            start_s=cursor,
+                            duration_s=4.0,
+                            assets=["assets/s2-clip.mp4", "assets/s1-news.jpg"],
+                        )
+                    )
+                expected.append((scene_id, 4.0))
+                cursor += 4.0
+        self.assertEqual(len(expected), 30)
+        document = scene_templates.build_document(sections, cursor)
+        findings = static_check.check_html(document, expected)
+        self.assertEqual([item.as_dict() for item in findings], [])
 
 
 class KitSamplesTest(unittest.TestCase):

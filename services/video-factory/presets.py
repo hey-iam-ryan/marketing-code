@@ -20,6 +20,7 @@ PLACEHOLDER_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
 # đường dẫn tương đối; đường dẫn tuyệt đối /opt/... chỉ còn để đọc composition cũ.
 SHARED_STYLESHEET = "kit/styles.css"
 ANIMATIONS_STYLESHEET = "kit/animations.css"
+LOTTIE_RUNNER = "kit/lottie-runner.js"
 COMPOSITION_ID = "main"
 STAGE_WIDTH = 1080
 STAGE_HEIGHT = 1920
@@ -165,7 +166,7 @@ def _scene_duration(scene: Mapping[str, object], index: int) -> float:
     return value
 
 
-def build_shell(sections: str, total_s: float) -> str:
+def build_shell(sections: str, total_s: float, *, lottie: bool = False) -> str:
     """Khung HTML chuẩn của HyperFrames: ``<main>`` gốc giữ id, khung hình và độ dài video.
 
     ``data-duration`` trên ``<main>`` là tổng độ dài video; ``data-total-duration``
@@ -175,7 +176,14 @@ def build_shell(sections: str, total_s: float) -> str:
     khai báo composition không có timeline GSAP. Thiếu chúng, lint của HyperFrames
     0.9.26 báo lỗi và bước dựng chờ ``window.__timelines`` tới 45 giây trước khi tiếp
     tục, nên preset phải mang đủ hai thuộc tính này.
+
+    ``lottie=True`` nạp đúng một ``kit/lottie-runner.js`` trong ``<head>`` cho
+    composition có cảnh người kể chuyện dùng ``data-lottie-src``; không có cảnh nào
+    dùng Lottie thì tài liệu không mang script (kit chỉ cho phép đúng runner này).
     """
+    script = (
+        f'  <script src="{LOTTIE_RUNNER}"></script>\n' if lottie else ""
+    )
     return (
         "<!DOCTYPE html>\n"
         '<html lang="vi">\n'
@@ -183,6 +191,7 @@ def build_shell(sections: str, total_s: float) -> str:
         '  <link rel="stylesheet" href="' + SHARED_STYLESHEET + '">\n'
         '  <link rel="stylesheet" href="' + ANIMATIONS_STYLESHEET + '">\n'
         "  <title>Video Factory preset</title>\n"
+        f"{script}"
         "</head>\n"
         "<body>\n"
         f'  <main id="composition" data-composition-id="{COMPOSITION_ID}"'

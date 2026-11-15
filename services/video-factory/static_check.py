@@ -19,6 +19,12 @@ gửi lại đúng đoạn HTML của cảnh lỗi.
   HTML-unescape rồi kiểm tra.
 - CSS trong ``<style>`` và ``style=`` được giải mã escape CSS (``\\HH..`` và ``\\char``)
   trước khi chặn ``@import``, ``url()``/``image-set()`` và mọi scheme lạ.
+- Trong vùng của một cảnh: không chú thích HTML, declaration (``<!DOCTYPE>``), CDATA hay
+  chỉ thị xử lý (``<?``) — trình duyệt đóng bogus comment ở ``>`` đầu tiên nên phần sau
+  ``<![CDATA[ >`` là thẻ thật, còn ``html.parser`` của Python không thấy thẻ nào; cũng
+  không có thẻ khung tài liệu (``html``, ``head``, ``body``, ``title``, ``main``) vì HTML5
+  parser gộp thuộc tính của chúng vào khung thật của composition. Ngoài vùng cảnh (khung
+  ``<html>``/``<head>``/``<body>``/``<main>`` và chú thích giữa các cảnh) vẫn hợp lệ.
 - Đường dẫn được percent-decode lặp tới ổn định, từ chối ký tự điều khiển/khoảng trắng,
   chuẩn hóa bằng ``posixpath.normpath`` và phải nằm dưới ``assets/``, ``kit/``, ``fonts/``
   (tương đối) hoặc ``/opt/video-factory/kit/``, ``/opt/video-factory/fonts/`` (tuyệt đối,
@@ -197,6 +203,14 @@ VOID_TAGS = frozenset(
     }
 )
 
+# Thẻ khung tài liệu: chỉ hợp lệ ngoài vùng cảnh. Một <html>/<body> lạc trong cảnh bị HTML5
+# parser gộp thuộc tính còn thiếu vào phần tử thật của composition (stray body/html start
+# tag trong "in body" copy attributes onto the real element), nên cảnh có thể ẩn hoặc đổi
+# kiểu cả video thay vì chỉ cửa sổ của nó.
+DOCUMENT_TAGS = frozenset({"html", "head", "body", "title", "main"})
+
+_MARKUP_DECLARATION_RE = re.compile(r"<[!?]")
+
 _URL_RE = re.compile(r"https?://", re.IGNORECASE)
 _PROTOCOL_RELATIVE_RE = re.compile(r"(?<!:)//[A-Za-z0-9]")
 _CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]*?)\1\s*\)", re.IGNORECASE)
@@ -264,6 +278,14 @@ class SceneRange:
     css_class: str = ""
 
 
+@dataclass(frozen=True)
+class _Declaration:
+    """Markup khai báo/chú thích mà ``html.parser`` báo: comment, declaration, CDATA, PI."""
+
+    kind: str
+    start: int
+
+
 class _Parser(html.parser.HTMLParser):
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=False)
@@ -273,6 +295,7 @@ class _Parser(html.parser.HTMLParser):
             self._line_starts.append(self._line_starts[-1] + len(line))
         self.tags: list[_Tag] = []
         self.stack: list[_Tag] = []
+        self.declarations: list[_Declaration] = []
 
     def _offset(self) -> int:
         line, column = self.getpos()
@@ -309,6 +332,19 @@ class _Parser(html.parser.HTMLParser):
                 item.end = len(self.text) if close_end == -1 else close_end + 1
                 del self.stack[index:]
                 return
+
+    def handle_comment(self, data: str) -> None:
+        self.declarations.append(_Declaration("comment", self._offset()))
+
+    def handle_decl(self, decl: str) -> None:
+        self.declarations.append(_Declaration("declaration", self._offset()))
+
+    def unknown_decl(self, data: str) -> None:
+        kind = "cdata" if data[:5].casefold() == "cdata" else "declaration"
+        self.declarations.append(_Declaration(kind, self._offset()))
+
+    def handle_pi(self, data: str) -> None:
+        self.declarations.append(_Declaration("pi", self._offset()))
 
     def unclosed_names(self) -> set[str]:
         return {item.name for item in self.stack}
@@ -710,6 +746,39 @@ def _check_tags(
         )
     for tag in parser.tags:
         scene_id = scene_at(tag.start)  # type: ignore[operator]
+        orphan_timing = (
+            tag.name == "section"
+            and not tag.attrs.get(SCENE_ATTR, "").strip()
+            and (START_ATTR in tag.attrs or DURATION_ATTR in tag.attrs)
+        )
+        if orphan_timing:
+            # Chỉ section có data-scene-id mới được đặt vào timeline và kiểm thời lượng;
+            # một section mang data-start/data-duration mà thiếu id là cảnh lậu (T052).
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "ORPHAN_TIMING",
+                    scene_id,
+                    f"section mang {START_ATTR}/{DURATION_ATTR} nhưng thiếu {SCENE_ATTR}: "
+                    f"HyperFrames chỉ đặt cảnh vào timeline qua {SCENE_ATTR}",
+                    tag.start,
+                ),
+            )
+        if tag.name in DOCUMENT_TAGS and scene_id:
+            # Stray <html>/<head>/<body>/<title>/<main> trong cảnh: HTML5 parser gộp thuộc
+            # tính còn thiếu vào phần tử thật của composition (HIGH-2 T052).
+            _add(
+                findings,
+                seen,
+                Finding(
+                    "DOCUMENT_TAG_IN_SCENE",
+                    scene_id,
+                    f"cảnh không được dùng thẻ <{tag.name}> của khung tài liệu: HTML5 "
+                    "parser gộp thuộc tính của nó vào khung thật của composition",
+                    tag.start,
+                ),
+            )
         if tag.name in EXPLICITLY_FORBIDDEN_TAGS:
             _add(
                 findings,
@@ -880,6 +949,63 @@ def _check_tags(
                         tag.start,
                     ),
                 )
+
+
+_DECLARATION_LABELS = {
+    "comment": "chú thích HTML",
+    "declaration": "khai báo HTML (<!DOCTYPE> hoặc CDATA)",
+    "cdata": "khối CDATA (<![CDATA[...]]>)",
+    "pi": "chỉ thị xử lý (<? ...>)",
+}
+
+
+def _check_markup_declarations(
+    html_text: str,
+    parser: _Parser,
+    *,
+    scene_at: object,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    """Báo markup khai báo nằm trong vùng cảnh (HIGH-1 T052).
+
+    Hai nguồn: sự kiện của parser (đặt đúng tên loại: comment/declaration/CDATA/PI) và
+    phép quét chuỗi thô cho mọi ``<!``/``<?``. Chuỗi thô bắt cả trường hợp tokenizer của
+    Python nuốt mất đoạn HTML mà HTML5 parser của trình duyệt vẫn đọc thành thẻ thật.
+    """
+    for item in parser.declarations:
+        scene_id = scene_at(item.start)  # type: ignore[operator]
+        if not scene_id:
+            continue
+        label = _DECLARATION_LABELS.get(item.kind, "markup khai báo")
+        _add(
+            findings,
+            seen,
+            Finding(
+                "MARKUP_DECLARATION",
+                scene_id,
+                f"cảnh không được chứa {label}: HTML5 parser coi đó là bogus comment "
+                "rồi đọc phần sau thành thẻ thật",
+                item.start,
+            ),
+        )
+    for match in _MARKUP_DECLARATION_RE.finditer(html_text):
+        scene_id = scene_at(match.start())  # type: ignore[operator]
+        if not scene_id:
+            continue
+        marker = html_text[match.start() : match.start() + 2]
+        label = "markup khai báo <!" if marker == "<!" else "chỉ thị xử lý <?"
+        _add(
+            findings,
+            seen,
+            Finding(
+                "MARKUP_DECLARATION",
+                scene_id,
+                f"cảnh không được chứa {label}: HTML5 parser coi đó là bogus comment "
+                "rồi đọc phần sau thành thẻ thật",
+                match.start(),
+            ),
+        )
 
 
 def _check_code_blocks(
@@ -1229,6 +1355,9 @@ def check_html(
             )
 
     _check_tags(parser, scene_at=scene_at, findings=findings, seen=seen)
+    _check_markup_declarations(
+        html_text, parser, scene_at=scene_at, findings=findings, seen=seen
+    )
     _check_code_blocks(html_text, scene_at=scene_at, findings=findings, seen=seen)
 
     actual: dict[str, float] = {}

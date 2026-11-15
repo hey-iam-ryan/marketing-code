@@ -105,7 +105,8 @@ MODEL_WRITER_VN|Model|0|
 MODEL_REVIEWER|Model|0|
 MODEL_MOTION|Model|0|
 TEXT_LLM_PROVIDER|Model|0|
-OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER=opencode-go
+MOTION_LLM_PROVIDER|Model|0|provider riêng của vai trò motion, mặc định openrouter
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER hoặc MOTION_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
 YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035
