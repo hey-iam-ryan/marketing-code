@@ -74,11 +74,17 @@ class RenderFailed(RenderError):
 
 @dataclass(frozen=True)
 class AudioRenderResult:
-    """Whether optional library audio was included in the final video."""
+    """Whether optional library audio was included in the final video.
+
+    ``loudness`` is the measured output of the normalisation pass applied to the
+    audio stream that was muxed (mix or voice-only), or ``None`` when the render
+    kept un-normalised narration after a fallback.
+    """
 
     audio_mixed: bool = False
     warnings: tuple[str, ...] = ()
     included_effects: tuple[audio_mixer.ScheduledEffect, ...] = ()
+    loudness: audio_mixer.Loudness | None = None
 
 
 class RendererProtocol(Protocol):
@@ -302,6 +308,42 @@ class HyperFramesRenderer:
         if size <= 0:
             raise RenderFailed(f"file đầu ra rỗng: {path.name}")
 
+    def _normalise_audio(
+        self, source: Path, target: Path, *, deadline: float
+    ) -> audio_mixer.Loudness:
+        """Chuẩn hoá ``source`` về -14 LUFS / -1.5 dBTP và trả số đo đầu ra.
+
+        Hai lượt loudnorm: lượt đầu chỉ đo (null muxer) để lượt hai scale tuyến
+        tính, tránh bơm/nén động lực lời kể. Với ffmpeg 9.0.2, cả hai lượt đo được
+        khoảng 0,4 giây cho clip 13 giây và 1,4 giây cho clip 60 giây, vẫn nằm
+        trong ngân sách 900 giây.
+        """
+        environment = minimal_environment()
+        measured = self._run(
+            audio_mixer.build_loudness_measure_command(source, ffmpeg=self._ffmpeg),
+            cwd=target.parent,
+            env=environment,
+            deadline=deadline,
+        )
+        measurement = audio_mixer.parse_loudnorm_measurement(measured.stderr)
+        applied = self._run(
+            audio_mixer.build_loudnorm_command(
+                source, target, measurement=measurement, ffmpeg=self._ffmpeg
+            ),
+            cwd=target.parent,
+            env=environment,
+            deadline=deadline,
+        )
+        self._require_output(target)
+        loudness = audio_mixer.parse_loudness(
+            applied.stderr, mode="two-pass" if measurement else "single-pass"
+        )
+        if loudness is None:
+            raise audio_mixer.AudioMixError(
+                "không đọc được số đo loudness sau khi chuẩn hoá"
+            )
+        return loudness
+
     def render(
         self,
         composition: str | Path,
@@ -346,6 +388,7 @@ class HyperFramesRenderer:
             audio_warnings: list[str] = []
             audio_mixed = False
             included_effects: tuple[audio_mixer.ScheduledEffect, ...] = ()
+            loudness: audio_mixer.Loudness | None = None
             if audio_plan is not None:
                 try:
                     # Planning, effect pruning, the mix subprocess and its output
@@ -402,10 +445,33 @@ class HyperFramesRenderer:
                     audio_mixed = False
                     included_effects = ()
 
+            if narration is not None:
+                normalised = Path(tmp) / "normalised.wav"
+                try:
+                    # Cùng một chuẩn -14 LUFS cho bản có thư viện và bản chỉ lời
+                    # kể, để video đổi độ lớn đúng một lần dù thư viện có hay không.
+                    loudness = self._normalise_audio(
+                        audio_input, normalised, deadline=deadline
+                    )
+                    audio_input = normalised
+                except Exception as exc:  # noqa: BLE001 - loudness is best-effort
+                    warning = (
+                        "loudness normalisation timed out; rendered with narration only"
+                        if isinstance(exc, RenderTimeout)
+                        else "loudness normalisation failed; rendered with narration only"
+                    )
+                    logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
+                    audio_warnings.append(warning)
+                    audio_input = narration
+                    audio_mixed = False
+                    included_effects = ()
+                    loudness = None
+
             audio_result = AudioRenderResult(
                 audio_mixed=audio_mixed,
                 warnings=tuple(audio_warnings),
                 included_effects=included_effects,
+                loudness=loudness,
             )
             if narration is None:
                 os.replace(silent, target)

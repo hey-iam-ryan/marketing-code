@@ -77,6 +77,26 @@ class ScheduledEffect:
 
 
 @dataclass(frozen=True)
+class LoudnessMeasurement:
+    """First-pass loudnorm numbers reused by the linear second pass."""
+
+    integrated_lufs: float
+    true_peak_dbtp: float
+    lra: float
+    threshold_lufs: float
+    offset: float
+
+
+@dataclass(frozen=True)
+class Loudness:
+    """Measured output loudness recorded in ``report.json.audio``."""
+
+    integrated_lufs: float
+    true_peak_dbtp: float
+    mode: str
+
+
+@dataclass(frozen=True)
 class AudioPlan:
     mood: str | None
     music: AudioAsset | None
@@ -88,12 +108,18 @@ class AudioPlan:
         return self.music is not None or bool(self.effects)
 
     def report(
-        self, *, audio_mixed: bool, warnings: Sequence[str] = ()
+        self,
+        *,
+        audio_mixed: bool,
+        warnings: Sequence[str] = (),
+        loudness: Loudness | None = None,
     ) -> dict[str, object]:
         """Return the additive ``report.json.audio`` object.
 
         List only assets actually included in the final mixed stream; a failed mix
-        must not claim that the selected licensed files were used.
+        must not claim that the selected licensed files were used. ``loudness`` is
+        the measured output of the normalisation pass (``None`` when it could not
+        be measured and the un-normalised audio was muxed instead).
         """
         files: list[dict[str, object]] = []
         if audio_mixed and self.music is not None:
@@ -123,6 +149,15 @@ class AudioPlan:
             "mixed": audio_mixed,
             "files": files,
             "warnings": list(dict.fromkeys((*self.warnings, *warnings))),
+            "loudness": None
+            if loudness is None
+            else {
+                "target_lufs": LOUDNESS_TARGET_LUFS,
+                "target_true_peak_dbtp": TRUE_PEAK_TARGET_DBTP,
+                "integrated_lufs": round(loudness.integrated_lufs, 2),
+                "true_peak_dbtp": round(loudness.true_peak_dbtp, 2),
+                "mode": loudness.mode,
+            },
         }
 
 
@@ -342,6 +377,149 @@ def select_audio(
         music=chosen_music,
         effects=tuple(scheduled),
         warnings=tuple(dict.fromkeys(warnings)),
+    )
+
+
+# Shorts/Reels target: mono/stereo mix at -14 LUFS integrated, true peak -1.5 dBTP.
+# loudnorm two-pass (measure then linear gain) keeps narration from pumping; with
+# ffmpeg 9.0.2 the two passes measured ~0.4 s for a 13 s clip and ~1.4 s for 60 s,
+# cheap enough for the 900 s render budget.
+LOUDNESS_TARGET_LUFS = -14.0
+TRUE_PEAK_TARGET_DBTP = -1.5
+LOUDNESS_LRA = 11.0
+
+_LOUDNORM_TARGET = (
+    f"loudnorm=I={LOUDNESS_TARGET_LUFS:g}:TP={TRUE_PEAK_TARGET_DBTP:g}:"
+    f"LRA={LOUDNESS_LRA:g}"
+)
+_LOUDNORM_JSON = re.compile(r"\{[^{}]*\}", re.DOTALL)
+_LOUDNORM_NUMBER_KEYS = (
+    "input_i",
+    "input_tp",
+    "input_lra",
+    "input_thresh",
+    "output_i",
+    "output_tp",
+    "target_offset",
+)
+
+
+def build_loudness_measure_command(
+    source: str | os.PathLike[str], *, ffmpeg: str = "ffmpeg"
+) -> list[str]:
+    """Build the loudnorm analysis pass used to feed a linear second pass.
+
+    Output goes to the null muxer, so this only decodes ``source``; loudnorm prints
+    the measured values as JSON on stderr.
+    """
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-nostdin",
+        "-i",
+        str(source),
+        "-af",
+        f"{_LOUDNORM_TARGET}:print_format=json",
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def build_loudnorm_command(
+    source: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    measurement: LoudnessMeasurement | None = None,
+    ffmpeg: str = "ffmpeg",
+) -> list[str]:
+    """Build the loudness normalisation pass that writes ``output``.
+
+    With a first-pass measurement loudnorm runs in linear mode, so the whole mix is
+    scaled instead of having its dynamics reshaped. Without one it falls back to a
+    single dynamic pass (still bounded by the true-peak target).
+    """
+    audio_filter = _LOUDNORM_TARGET
+    if measurement is not None:
+        audio_filter += (
+            f":measured_I={measurement.integrated_lufs:.2f}"
+            f":measured_TP={measurement.true_peak_dbtp:.2f}"
+            f":measured_LRA={measurement.lra:.2f}"
+            f":measured_thresh={measurement.threshold_lufs:.2f}"
+            f":offset={measurement.offset:.2f}:linear=true"
+        )
+    audio_filter += ":print_format=json"
+    # print_format=json is emitted at info level; the caller captures stderr.
+    return [
+        ffmpeg,
+        "-y",
+        "-nostdin",
+        "-loglevel",
+        "info",
+        "-i",
+        str(source),
+        "-af",
+        audio_filter,
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "wav",
+        str(output),
+    ]
+
+
+def _loudnorm_values(raw: object) -> dict[str, float]:
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+    values: dict[str, float] = {}
+    for match in _LOUDNORM_JSON.finditer(text):
+        try:
+            document = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(document, Mapping):
+            continue
+        for key in _LOUDNORM_NUMBER_KEYS:
+            try:
+                value = float(document[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                values[key] = value
+    return values
+
+
+def parse_loudnorm_measurement(raw: object) -> LoudnessMeasurement | None:
+    """Read the first-pass numbers from ffmpeg stderr; ``None`` when unusable.
+
+    Silent input reports ``-inf`` for integrated loudness and true peak, so it has
+    no linear measurement and the caller must use the dynamic single-pass command.
+    """
+    values = _loudnorm_values(raw)
+    required = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+    if not all(key in values for key in required):
+        return None
+    return LoudnessMeasurement(
+        integrated_lufs=values["input_i"],
+        true_peak_dbtp=values["input_tp"],
+        lra=values["input_lra"],
+        threshold_lufs=values["input_thresh"],
+        offset=values["target_offset"],
+    )
+
+
+def parse_loudness(raw: object, *, mode: str) -> Loudness | None:
+    """Read the measured output loudness from the normalisation pass stderr."""
+    values = _loudnorm_values(raw)
+    if "output_i" not in values or "output_tp" not in values:
+        return None
+    return Loudness(
+        integrated_lufs=values["output_i"],
+        true_peak_dbtp=values["output_tp"],
+        mode=mode,
     )
 
 

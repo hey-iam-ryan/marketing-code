@@ -1,7 +1,9 @@
 """Test renderer: lệnh dạng danh sách (không shell), thư mục dựng + index.html, TMPDIR
-trên volume gói, render lock tắt, timeout, lỗi và mux lời kể."""
+trên volume gói, render lock tắt, timeout, lỗi, loudness và mux lời kể."""
+import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -38,6 +40,30 @@ ALLOWLISTED_ENV = {
 }
 
 
+def loudnorm_stderr(command):
+    """Giả lập JSON loudnorm của ffmpeg để test không cần binary thật."""
+    if "-af" not in command:
+        return None
+    audio_filter = command[command.index("-af") + 1]
+    if not audio_filter.startswith("loudnorm="):
+        return None
+    target = re.search(r"(?:^|:)I=(-?[0-9.]+)", audio_filter)
+    peak = re.search(r"(?:^|:)TP=(-?[0-9.]+)", audio_filter)
+    payload = {
+        "input_i": "-19.00",
+        "input_tp": "-4.00",
+        "input_lra": "4.00",
+        "input_thresh": "-29.00",
+        "output_i": target.group(1) if target else "-14.00",
+        "output_tp": f"{float(peak.group(1)) - 0.5:.2f}" if peak else "-2.00",
+        "output_lra": "4.00",
+        "output_thresh": "-24.00",
+        "normalization_type": "linear" if "measured_I=" in audio_filter else "dynamic",
+        "target_offset": "0.00",
+    }
+    return json.dumps(payload).encode()
+
+
 class Runner:
     def __init__(self, *, code=0, stderr=b"", create=True):
         self.code = code
@@ -51,13 +77,19 @@ class Runner:
         tmpdir = env.get("TMPDIR")
         call["tmpdir_exists"] = bool(tmpdir) and pathlib.Path(tmpdir).is_dir()
         self.calls.append(call)
+        loudnorm = loudnorm_stderr(command) if self.code == 0 else None
         if self.create:
             output = pathlib.Path(
                 command[command.index("-o") + 1] if "-o" in command else command[-1]
             )
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(b"MP4")
-        return SimpleNamespace(returncode=self.code, stdout=b"", stderr=self.stderr)
+            if str(output) != "-":
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"WAV" if loudnorm else b"MP4")
+        return SimpleNamespace(
+            returncode=self.code,
+            stdout=b"",
+            stderr=loudnorm if loudnorm is not None else self.stderr,
+        )
 
 
 class HyperFramesRendererTest(unittest.TestCase):
@@ -135,8 +167,9 @@ class HyperFramesRendererTest(unittest.TestCase):
             clear=True,
         ):
             HyperFramesRenderer(runner=runner).render(self.composition, self.out, audio=audio)
-        self.assertEqual(len(runner.calls), 2)
-        render_call, mux_call = runner.calls
+        self.assertEqual(len(runner.calls), 4)
+        render_call = runner.calls[0]
+        mux_call = runner.calls[-1]
         for call in runner.calls:
             self.assertNotIn("OPENROUTER_API_KEY", call["env"])
         self.assertEqual(
@@ -159,13 +192,15 @@ class HyperFramesRendererTest(unittest.TestCase):
         audio = self.dir / "narration.wav"
         audio.write_bytes(b"WAV")
         renderer = HyperFramesRenderer(runner=runner)
-        renderer.render(self.composition, self.out, audio=audio)
-        self.assertEqual(len(runner.calls), 2)
-        mux = runner.calls[1]["command"]
+        result = renderer.render(self.composition, self.out, audio=audio)
+        self.assertEqual(len(runner.calls), 4)
+        mux = runner.calls[-1]["command"]
         self.assertEqual(mux[0], "ffmpeg")
-        self.assertIn(str(audio), mux)
         self.assertIn("-shortest", mux)
         self.assertIn("-c:v", mux)
+        # Voice-only cũng qua loudnorm trước khi mux để đồng bộ độ lớn với bản có nhạc.
+        self.assertTrue(any("normalised.wav" in argument for argument in mux))
+        self.assertEqual(result.loudness.mode, "two-pass")
         # Đích là file tạm .tmp nên ffmpeg phải được chỉ rõ container.
         self.assertEqual(mux[-3:], ["-f", "mp4", str(self.out)])
         self.assertTrue(self.out.is_file())
@@ -197,12 +232,16 @@ class HyperFramesRendererTest(unittest.TestCase):
         )
 
         self.assertTrue(result.audio_mixed)
-        self.assertEqual(len(runner.calls), 3)
-        mix_command = runner.calls[1]["command"]
+        self.assertEqual(len(runner.calls), 5)
+        mix_command = next(
+            call["command"] for call in runner.calls if "-filter_complex" in call["command"]
+        )
         self.assertIn("sidechaincompress", mix_command[mix_command.index("-filter_complex") + 1])
         self.assertIn("adelay=delays=4000", mix_command[mix_command.index("-filter_complex") + 1])
-        mux_command = runner.calls[2]["command"]
-        self.assertTrue(any("mixed.wav" in argument for argument in mux_command))
+        mux_command = runner.calls[-1]["command"]
+        self.assertTrue(any("normalised.wav" in argument for argument in mux_command))
+        self.assertIsNotNone(result.loudness)
+        self.assertAlmostEqual(result.loudness.integrated_lufs, -14.0, delta=0.01)
 
     def test_drops_an_unusable_effect_but_keeps_music_mix(self):
         runner = Runner()
@@ -254,7 +293,9 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(result.audio_mixed)
         self.assertEqual(result.included_effects, (good_effect,))
         self.assertTrue(any("dropped an unusable sound effect" in warning for warning in result.warnings))
-        mix_command = runner.calls[1]["command"]
+        mix_command = next(
+            call["command"] for call in runner.calls if "-filter_complex" in call["command"]
+        )
         self.assertIn(str(music_path), mix_command)
         self.assertIn(str(good_effect_path), mix_command)
         self.assertNotIn(str(missing_effect.asset.path), mix_command)
@@ -341,8 +382,10 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(
             any("timed out" in warning and "narration only" in warning for warning in result.warnings)
         )
-        self.assertEqual(len(runner.calls), 3)
-        self.assertIn(str(narration), runner.calls[-1]["command"])
+        self.assertEqual(len(runner.calls), 5)
+        self.assertTrue(
+            any("normalised.wav" in argument for argument in runner.calls[-1]["command"])
+        )
         self.assertTrue(self.out.is_file())
 
     def test_audio_planning_error_falls_back_to_narration(self):
@@ -369,7 +412,9 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(
             any("narration only" in warning for warning in result.warnings)
         )
-        self.assertIn(str(narration), runner.calls[-1]["command"])
+        self.assertTrue(
+            any("normalised.wav" in argument for argument in runner.calls[-1]["command"])
+        )
         self.assertTrue(self.out.is_file())
 
     def test_audio_mix_failure_falls_back_to_narration(self):
@@ -380,8 +425,9 @@ class HyperFramesRendererTest(unittest.TestCase):
             if "-filter_complex" in command:
                 return SimpleNamespace(returncode=1, stdout=b"", stderr=b"bad audio")
             output = pathlib.Path(command[command.index("-o") + 1] if "-o" in command else command[-1])
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(b"MP4")
+            if str(output) != "-":
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"MP4")
             return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
         narration = self.dir / "narration.wav"
@@ -405,6 +451,40 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertIn(str(narration), calls[-1]["command"])
         self.assertTrue(self.out.is_file())
 
+    def test_normalisation_failure_falls_back_to_narration(self):
+        class NormaliseFailRunner(Runner):
+            def __call__(self, command, **kwargs):
+                if "-af" in command and command[-1] != "-":
+                    audio_filter = command[command.index("-af") + 1]
+                    if audio_filter.startswith("loudnorm="):
+                        self.calls.append({"command": list(command), **kwargs})
+                        return SimpleNamespace(returncode=1, stdout=b"", stderr=b"bad norm")
+                return super().__call__(command, **kwargs)
+
+        runner = NormaliseFailRunner()
+        narration = support.write_tiny_wav(self.dir / "narration.wav")
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        plan = audio_mixer.AudioPlan(mood="tense", music=music)
+
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=plan,
+            duration_s=13.0,
+        )
+
+        self.assertFalse(result.audio_mixed)
+        self.assertIsNone(result.loudness)
+        self.assertTrue(
+            any("normalis" in warning for warning in result.warnings)
+        )
+        self.assertIn(str(narration), runner.calls[-1]["command"])
+        self.assertTrue(self.out.is_file())
+
     def test_render_stages_share_one_900_second_deadline(self):
         runner = Runner()
         narration = support.write_tiny_wav(self.dir / "narration.wav")
@@ -413,7 +493,7 @@ class HyperFramesRendererTest(unittest.TestCase):
             music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
         )
         plan = audio_mixer.AudioPlan(mood="tense", music=music)
-        clock = iter((0.0, 0.0, 500.0, 800.0))
+        clock = iter((0.0, 0.0, 500.0, 800.0, 850.0, 860.0))
 
         with mock.patch.object(renderer_module.time, "monotonic", side_effect=lambda: next(clock)):
             HyperFramesRenderer(runner=runner).render(
@@ -424,7 +504,10 @@ class HyperFramesRendererTest(unittest.TestCase):
                 duration_s=13.0,
             )
 
-        self.assertEqual([call["timeout"] for call in runner.calls], [900.0, 400.0, 100.0])
+        self.assertEqual(
+            [call["timeout"] for call in runner.calls],
+            [900.0, 400.0, 100.0, 50.0, 40.0],
+        )
 
     def test_timeout_is_explicit(self):
         def runner(*args, **kwargs):

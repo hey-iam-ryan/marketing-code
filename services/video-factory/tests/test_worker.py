@@ -14,6 +14,7 @@ from tests import support
 
 from tts import TTSUnavailableError, VieNeuTTS
 
+import audio_mixer
 import protocol
 import scene_gate
 import static_check
@@ -112,6 +113,9 @@ class MixingRenderer(support.FakeRenderer):
             audio_mixed=True,
             warnings=("dropped an unusable sound effect at scene s3",),
             included_effects=included,
+            loudness=audio_mixer.Loudness(
+                integrated_lufs=-14.02, true_peak_dbtp=-2.4, mode="two-pass"
+            ),
         )
 
 
@@ -158,6 +162,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertFalse(report["audio"]["mixed"])
         self.assertEqual(report["audio"]["files"], [])
         self.assertTrue(report["audio"]["warnings"])
+        self.assertIsNone(report["audio"]["loudness"])
         # Hợp đồng với T034 (package QA): các khóa report cấp gói.
         self.assertEqual(report["video"], {"file": "video.mp4"})
         self.assertEqual(report["subtitles"]["file"], "captions.srt")
@@ -294,6 +299,16 @@ class HappyPathTest(unittest.TestCase):
         )
         # Only the effect the renderer included is reported; the dropped one is not.
         self.assertEqual(report["audio"]["files"][1]["scene_id"], "s2")
+        self.assertEqual(
+            report["audio"]["loudness"],
+            {
+                "target_lufs": -14.0,
+                "target_true_peak_dbtp": -1.5,
+                "integrated_lufs": -14.02,
+                "true_peak_dbtp": -2.4,
+                "mode": "two-pass",
+            },
+        )
         self.assertIn(
             "dropped an unusable sound effect at scene s3",
             report["audio"]["warnings"],

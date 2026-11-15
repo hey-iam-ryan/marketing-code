@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import wave
 
@@ -492,6 +493,194 @@ class MixCommandTest(unittest.TestCase):
             # The effect is capped at 1.5 s after its start (2.5 s) and faded out.
             after_effect = tone_amplitude(output, frequency=3000, start_s=2.6, end_s=2.9)
             self.assertLess(after_effect, 0.005)
+
+
+class LoudnessNormalisationTest(unittest.TestCase):
+    def test_builds_two_pass_loudnorm_commands_for_shorts_target(self):
+        measure = audio_mixer.build_loudness_measure_command("narration.wav")
+        self.assertEqual(measure[0], "ffmpeg")
+        measure_filter = measure[measure.index("-af") + 1]
+        self.assertTrue(measure_filter.startswith("loudnorm="))
+        self.assertIn("I=-14", measure_filter)
+        self.assertIn("TP=-1.5", measure_filter)
+        self.assertIn("print_format=json", measure_filter)
+        self.assertEqual(measure[-1], "-")
+
+        measurement = audio_mixer.LoudnessMeasurement(
+            integrated_lufs=-19.0,
+            true_peak_dbtp=-4.0,
+            lra=4.0,
+            threshold_lufs=-29.0,
+            offset=-0.4,
+        )
+        command = audio_mixer.build_loudnorm_command(
+            "narration.wav", "normalised.wav", measurement=measurement
+        )
+        normalise_filter = command[command.index("-af") + 1]
+        self.assertIn("measured_I=-19.00", normalise_filter)
+        self.assertIn("linear=true", normalise_filter)
+        self.assertEqual(command[-1], "normalised.wav")
+
+        single_pass = audio_mixer.build_loudnorm_command(
+            "narration.wav", "normalised.wav"
+        )
+        single_filter = single_pass[single_pass.index("-af") + 1]
+        self.assertNotIn("measured_I", single_filter)
+        self.assertNotIn("linear=true", single_filter)
+
+    def test_parses_loudnorm_measurement_and_output_blocks(self):
+        measured = audio_mixer.parse_loudnorm_measurement(
+            b"""[Parsed_loudnorm_0 @ 0x1]
+{
+\t"input_i" : "-19.10",
+\t"input_tp" : "-4.20",
+\t"input_lra" : "4.00",
+\t"input_thresh" : "-29.10",
+\t"output_i" : "-13.80",
+\t"output_tp" : "-8.00",
+\t"target_offset" : "-0.30"
+}
+"""
+        )
+        self.assertIsNotNone(measured)
+        self.assertAlmostEqual(measured.integrated_lufs, -19.1)
+        self.assertAlmostEqual(measured.true_peak_dbtp, -4.2)
+        self.assertAlmostEqual(measured.offset, -0.3)
+
+        loudness = audio_mixer.parse_loudness(
+            b"""[Parsed_loudnorm_0 @ 0x1]
+{
+\t"input_i" : "-19.10",
+\t"output_i" : "-14.02",
+\t"output_tp" : "-2.30"
+}
+""",
+            mode="two-pass",
+        )
+        self.assertIsNotNone(loudness)
+        self.assertAlmostEqual(loudness.integrated_lufs, -14.02)
+        self.assertAlmostEqual(loudness.true_peak_dbtp, -2.3)
+        self.assertEqual(loudness.mode, "two-pass")
+
+    def test_silent_input_has_no_linear_measurement(self):
+        silent = b"""{
+\t"input_i" : "-inf",
+\t"input_tp" : "-inf",
+\t"input_lra" : "0.00",
+\t"input_thresh" : "-70.00",
+\t"target_offset" : "inf"
+}
+"""
+        self.assertIsNone(audio_mixer.parse_loudnorm_measurement(silent))
+        self.assertIsNone(audio_mixer.parse_loudness(silent, mode="single-pass"))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the loudness integration test")
+    def test_ffmpeg_two_pass_normalises_the_mix_to_short_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            narration = support.write_tone_wav(
+                root / "narration.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=5.0,
+            )
+            music = audio_mixer.AudioAsset(
+                support.write_tone_wav(
+                    root / "music.wav", frequency=1000, amplitude=0.4, duration_s=1.0
+                ),
+                "music.wav",
+                "https://audio.example/music",
+                "CC0-1.0",
+                "tense",
+            )
+            effect = audio_mixer.ScheduledEffect(
+                audio_mixer.AudioAsset(
+                    support.write_tone_wav(
+                        root / "whoosh.wav",
+                        frequency=3000,
+                        amplitude=0.8,
+                        duration_s=0.25,
+                    ),
+                    "whoosh.wav",
+                    "https://audio.example/whoosh",
+                    "CC0-1.0",
+                    "whoosh",
+                ),
+                2.0,
+                "s2",
+            )
+            mixed = root / "mixed.wav"
+            mix = subprocess.run(
+                audio_mixer.build_mix_command(
+                    narration,
+                    mixed,
+                    duration_s=5.0,
+                    music=music,
+                    effects=(effect,),
+                ),
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(mix.returncode, 0, mix.stderr.decode(errors="replace"))
+
+            measured = subprocess.run(
+                audio_mixer.build_loudness_measure_command(mixed),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                measured.returncode, 0, measured.stderr.decode(errors="replace")
+            )
+            measurement = audio_mixer.parse_loudnorm_measurement(measured.stderr)
+            self.assertIsNotNone(measurement, measured.stderr.decode(errors="replace"))
+
+            normalised = root / "normalised.wav"
+            started = time.monotonic()
+            applied = subprocess.run(
+                audio_mixer.build_loudnorm_command(
+                    mixed, normalised, measurement=measurement
+                ),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(
+                applied.returncode, 0, applied.stderr.decode(errors="replace")
+            )
+            loudness = audio_mixer.parse_loudness(applied.stderr, mode="two-pass")
+            self.assertIsNotNone(loudness, applied.stderr.decode(errors="replace"))
+            self.assertAlmostEqual(loudness.integrated_lufs, -14.0, delta=1.0)
+            self.assertLessEqual(loudness.true_peak_dbtp, -1.5)
+            self.assertEqual(loudness.mode, "two-pass")
+            self.assertLess(elapsed, 10.0)
+            with wave.open(str(normalised), "rb") as handle:
+                self.assertAlmostEqual(
+                    handle.getnframes() / handle.getframerate(), 5.0, delta=0.02
+                )
+                self.assertEqual(handle.getnchannels(), 2)
+
+            # Measure the file itself instead of trusting the pass that wrote it.
+            verified = subprocess.run(
+                audio_mixer.build_loudness_measure_command(normalised),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                verified.returncode, 0, verified.stderr.decode(errors="replace")
+            )
+            verified_measurement = audio_mixer.parse_loudnorm_measurement(
+                verified.stderr
+            )
+            self.assertIsNotNone(
+                verified_measurement, verified.stderr.decode(errors="replace")
+            )
+            self.assertAlmostEqual(
+                verified_measurement.integrated_lufs, -14.0, delta=1.0
+            )
 
 
 class AudioLibraryContainmentTest(unittest.TestCase):

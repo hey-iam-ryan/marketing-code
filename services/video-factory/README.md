@@ -23,7 +23,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; tổng deadline 900 giây; ffmpeg trộn/ghép audio; injectable cho test |
-| `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS và tạo lệnh FFmpeg duck nhạc/hiệu ứng dưới lời kể |
+| `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS, tạo lệnh FFmpeg duck nhạc/hiệu ứng dưới lời kể và chuẩn hoá loudness hai lượt về -14 LUFS / -1.5 dBTP |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
@@ -79,8 +79,11 @@ TOCTOU khi Ops ghi đè file).
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
 `video.file`, `subtitles.file`. Key cộng thêm `audio` ghi mood, trạng thái trộn,
-cảnh báo và `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
-được đưa vào video.
+cảnh báo, `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
+được đưa vào video và `loudness` với số đo đầu ra của lượt chuẩn hoá
+(`integrated_lufs`, `true_peak_dbtp`, `mode`, cùng mức đích `target_lufs` /
+`target_true_peak_dbtp`). `loudness: null` nghĩa là lượt chuẩn hoá thất bại và video
+ghép lời kể gốc.
 
 Muốn biết audio có thật sự vào video hay không, đọc `report.json` của gói: `audio.mixed`
 phải là `true`, `audio.files` phải có track/hiệu ứng, và `audio.warnings` phải rỗng
@@ -154,9 +157,19 @@ Hiệu ứng được delay tới mốc cảnh; file thiếu, không đọc đư
 rồi toàn bộ mix qua limiter trước khi mux. Hiệu ứng dài bị cắt còn tối đa 1,5 giây với fade-out
 0,25 giây, và duck theo sidechain dưới lời kể nên không che từ đầu tiên của cảnh; nhạc nền
 fade-out 1,5 giây cuối thay vì bị `-t` cắt cứng.
-Mọi lỗi audio tùy chọn — file hỏng, kế hoạch mix sai, hoặc ffmpeg trộn quá thời gian — chỉ
-ghi cảnh báo và quay về ghép lời kể, không làm hỏng gói. Deadline tổng HyperFrames + trộn + mux
-vẫn là 900 giây; hết deadline ở bước mux vẫn dừng render như trước.
+
+Sau khi trộn (hoặc khi không có thư viện, với chính lời kể), renderer chạy hai lượt
+`loudnorm` của ffmpeg: lượt đầu chỉ đo, lượt hai scale tuyến tính về **-14 LUFS integrated,
+true peak -1.5 dBTP** (mức Shorts/Reels). Nhờ vậy video có hay không có nhạc đều cùng độ lớn;
+số đo đầu ra nằm ở `report.json.audio.loudness`. Trên clip thử 48 kHz stereo tại máy phát
+triển với ffmpeg 9.0.2, lượt đo + lượt chuẩn hoá tốn khoảng **0,4 giây cho clip 13 giây** và
+**1,4 giây cho clip 60 giây** (dưới 3% thời lượng), không đáng kể so với ngân sách 900 giây;
+máy chủ chậm hơn có thể lâu hơn.
+
+Mọi lỗi audio tùy chọn — file hỏng, kế hoạch mix sai, ffmpeg trộn quá thời gian, hoặc lượt
+chuẩn hoá loudness lỗi — chỉ ghi cảnh báo và quay về ghép lời kể (đã chuẩn hoá nếu lượt đó
+thành công), không làm hỏng gói. Deadline tổng HyperFrames + trộn + chuẩn hoá + mux vẫn là
+900 giây; hết deadline ở bước mux vẫn dừng render như trước.
 
 Thư viện thật chưa được tải; `video.mood` và `scene.audio.effect` là metadata tùy
 chọn ở gói script. Prompt writer (T050) đã sinh hai nhãn này từ tập đóng ở
@@ -551,8 +564,8 @@ không đọc `settings.env`, không chép gì ra khỏi server ngoài báo cáo
   phải thêm file, sha256 trong `Dockerfile` và `@font-face` trong kit. Video T028 dựng trước thay
   đổi này dùng DejaVu; cần dựng lại trên server để xác nhận Be Vietnam Pro hiển thị đúng.
 - Checker là lớp phòng thủ tĩnh, không thay sandbox mạng của container.
-- CI không cài ffmpeg nên test tích hợp trộn audio (`skipUnless(shutil.which("ffmpeg"))`) chỉ chạy ở
-  local/image; CI vẫn kiểm tra filter graph và các nhánh lỗi bằng unit test.
+- CI không cài ffmpeg nên test tích hợp trộn/chuẩn hoá audio (`skipUnless(shutil.which("ffmpeg"))`) chỉ
+  chạy ở local/image; CI vẫn kiểm tra filter graph, lệnh loudnorm và các nhánh lỗi bằng unit test.
 - Mixer vẫn giữ file có giấy phép lạ và chỉ ghi cảnh báo; Package QA (`report.json.audio.files`) là
   lớp chặn cuối, và manifest do người vận hành quản lý nên giấy phép chỉ đúng như khai báo.
 - Cache Chrome/HyperFrames bake dưới `/opt/video-factory/browser-cache` là read-only; runtime có thể cần chỗ ghi lock/temp trong cache, phải xác minh ở lần chạy server T028.
