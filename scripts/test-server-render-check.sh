@@ -115,8 +115,13 @@ check "thiếu ffprobe thì nói rõ không đo được" \
 # --- ca 6: nối workflow → script (một lựa chọn mới mà thiếu case là lỗi im lặng) ----------
 check "server-check-ssh.sh ánh xạ render → server-render-check.sh" \
   'grep -q "render) REMOTE_SCRIPT=\"\$SRC/scripts/server-render-check.sh\"" "$ROOT/scripts/server-check-ssh.sh"'
+# Chỉ kiểm có "render" trong danh sách, không khóa cả danh sách để thêm kiểm tra khác không làm hỏng ca này.
 check "workflow có lựa chọn render" \
-  'grep -q "options: \[voice, brand-guard, hardware, render\]" "$ROOT/.github/workflows/server-check.yml"'
+  'grep -Eq "options: \[([a-z-]+, )*render(, [a-z-]+)*\]" "$ROOT/.github/workflows/server-check.yml"'
+check "server-check-ssh.sh ánh xạ image-bench → server-image-bench-check.sh" \
+  'grep -q "image-bench) REMOTE_SCRIPT=\"\$SRC/scripts/server-image-bench-check.sh\"" "$ROOT/scripts/server-check-ssh.sh"'
+check "workflow có lựa chọn image-bench" \
+  'grep -Eq "options: \[([a-z-]+, )*image-bench(, [a-z-]+)*\]" "$ROOT/.github/workflows/server-check.yml"'
 if bash "$ROOT/scripts/server-check-ssh.sh" bogus tag 60 0 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 check "server-check-ssh.sh chặn kiểm tra không hỗ trợ (nhận $rc)" '[ "$rc" = "2" ]'
 
