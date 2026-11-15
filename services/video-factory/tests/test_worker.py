@@ -64,6 +64,25 @@ def composition_with_kit_assets(directory):
     (directory / protocol.COMPOSITION_NAME).write_text(composition, encoding="utf-8")
 
 
+SECONDARY_KIT_REFERENCES = {
+    "srcset": '<img srcset="kit/characters/peep-37.svg 1x" alt="Người kể chuyện" />',
+    "poster": '<video poster="kit/characters/peep-37.svg"></video>',
+    "style-url": '<div style="background: url(kit/characters/peep-37.svg)"></div>',
+    "style-image-set": (
+        '<div style="background: image-set(\'kit/characters/peep-37.svg\' 1x)"></div>'
+    ),
+    "style-block-url": (
+        '<style>.scene { background-image: url("kit/characters/peep-37.svg"); }</style>'
+    ),
+}
+
+
+def composition_with_secondary_kit_reference(directory, fragment):
+    composition = (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8")
+    composition = composition.replace("</section>", fragment + "\n</section>", 1)
+    (directory / protocol.COMPOSITION_NAME).write_text(composition, encoding="utf-8")
+
+
 def run_worker(root, directory, *, renderer=None, script=None, audio_library_dir=None):
     tts = support.RecordingTTS(script or support.script_doc(), directory / "tts")
     instance = worker_module.RenderWorker(
@@ -325,6 +344,44 @@ class HappyPathTest(unittest.TestCase):
             assets["kit/lottie-runner.js"]["source_sha256"],
             assets["kit/lottie-runner.js"]["shipped_sha256"],
         )
+
+    def test_secondary_kit_references_are_tracked_with_their_manifest_hash(self):
+        for index, (name, fragment) in enumerate(SECONDARY_KIT_REFERENCES.items()):
+            with self.subTest(reference=name):
+                directory = support.make_package(self.root, content_id=f"vn-{1000 + index}")
+                kit = image_like_kit(self.root.parent / f"kit-{name}")
+                composition_with_secondary_kit_reference(directory, fragment)
+
+                with mock.patch.dict(os.environ, {"VIDEO_FACTORY_KIT": str(kit)}):
+                    _, outcome = run_worker(self.root, directory)
+
+                self.assertTrue(outcome.ok, outcome.as_dict())
+                report = json.loads(
+                    (directory / protocol.REPORT_NAME).read_text(encoding="utf-8")
+                )
+                assets = {item["path"]: item for item in report["kit_assets"]}
+                self.assertEqual(set(assets), {"kit/characters/peep-37.svg"})
+                self.assertEqual(
+                    assets["kit/characters/peep-37.svg"]["source_sha256"],
+                    hashlib.sha256(IMAGE_ART).hexdigest(),
+                )
+
+    def test_tampered_secondary_kit_reference_fails_before_tts_and_render(self):
+        for index, (name, fragment) in enumerate(SECONDARY_KIT_REFERENCES.items()):
+            with self.subTest(reference=name):
+                directory = support.make_package(self.root, content_id=f"vn-{2000 + index}")
+                kit = image_like_kit(self.root.parent / f"kit-bad-{name}")
+                (kit / "characters" / "peep-37.svg").write_bytes(IMAGE_ART + b"tampered")
+                composition_with_secondary_kit_reference(directory, fragment)
+                renderer = support.FakeRenderer()
+
+                with mock.patch.dict(os.environ, {"VIDEO_FACTORY_KIT": str(kit)}):
+                    instance, outcome = run_worker(self.root, directory, renderer=renderer)
+
+                self.assertFalse(outcome.ok)
+                self.assertEqual(outcome.reason, "bad_request")
+                self.assertEqual(instance.tts.calls, [])
+                self.assertEqual(renderer.calls, [])
 
     def test_missing_kit_asset_fails_before_tts_and_render(self):
         directory = support.make_package(self.root)
