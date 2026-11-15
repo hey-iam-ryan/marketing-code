@@ -1,8 +1,10 @@
 """Test worker file protocol: happy path, checker, cổng, restart, symlink, retry."""
+import hashlib
 import io
 import json
 import os
 import pathlib
+import shutil
 import stat
 import tempfile
 import unittest
@@ -20,6 +22,46 @@ import worker as worker_module
 
 def load_scene_script():
     return scene_gate.load_scene_script()
+
+
+IMAGE_ART = b'<svg xmlns="http://www.w3.org/2000/svg"><title>peep</title></svg>'
+
+
+def image_like_kit(destination):
+    """Kit giống image build: có ảnh tải lúc build và runner đã nhúng dữ liệu Lottie."""
+    kit = pathlib.Path(destination)
+    shutil.copytree(support.VIDEO_FACTORY / "kit", kit)
+    artwork = kit / "characters" / "peep-37.svg"
+    artwork.parent.mkdir(parents=True, exist_ok=True)
+    artwork.write_bytes(IMAGE_ART)
+    runner = kit / "lottie-runner.js"
+    runner.write_bytes(
+        worker_module.KIT_EMBEDDED_PREFIX
+        + b'{"kit/animations/mood-sparkle.json": {}};\n'
+        + runner.read_bytes()
+    )
+    manifest = json.loads((kit / "asset-manifest.json").read_text(encoding="utf-8"))
+    for entry in manifest["assets"]:
+        if entry["path"] == "kit/characters/peep-37.svg":
+            entry["source_sha256"] = hashlib.sha256(IMAGE_ART).hexdigest()
+    (kit / "asset-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return kit
+
+
+def composition_with_kit_assets(directory):
+    composition = (directory / protocol.COMPOSITION_NAME).read_text(encoding="utf-8")
+    composition = composition.replace(
+        "</head>",
+        '<script src="kit/lottie-runner.js"></script>\n</head>',
+        1,
+    )
+    composition = composition.replace(
+        "</section>",
+        '<img src="kit/characters/peep-37.svg" alt="Người kể chuyện" />'
+        '<div data-lottie-src="kit/animations/mood-sparkle.json"></div>\n</section>',
+        1,
+    )
+    (directory / protocol.COMPOSITION_NAME).write_text(composition, encoding="utf-8")
 
 
 def run_worker(root, directory, *, renderer=None, script=None, audio_library_dir=None):
@@ -84,6 +126,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["motion"]["requests"], 1)
         self.assertEqual(report["repairs"], 0)
         self.assertEqual(report["preset_scenes"], [])
+        self.assertEqual(report["kit_assets"], [])
         self.assertEqual(report["fair_use_scenes"], ["s2"])
         self.assertEqual(report["assets"][0]["license"], "fair-use-claim")
         self.assertAlmostEqual(report["third_party"]["ratio"], round(5 / 13, 4))
@@ -236,6 +279,82 @@ class HappyPathTest(unittest.TestCase):
             "dropped an unusable sound effect at scene s3",
             report["audio"]["warnings"],
         )
+
+    def test_report_records_provenance_for_used_character_and_lottie_assets(self):
+        directory = support.make_package(self.root)
+        kit = image_like_kit(self.root.parent / "kit-image")
+        composition_with_kit_assets(directory)
+
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_KIT": str(kit)}):
+            _, outcome = run_worker(self.root, directory)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        assets = {item["path"]: item for item in report["kit_assets"]}
+        self.assertEqual(
+            set(assets),
+            {
+                "kit/animations/mood-sparkle.json",
+                "kit/characters/peep-37.svg",
+                "kit/lottie-runner.js",
+            },
+        )
+        self.assertEqual(assets["kit/characters/peep-37.svg"]["license"], "CC0 1.0 Universal")
+        self.assertEqual(assets["kit/lottie-runner.js"]["license"], "Project-authored")
+        for item in assets.values():
+            self.assertTrue(item["source"])
+            self.assertTrue(item["source_url"])
+            self.assertTrue(item["version"])
+            self.assertRegex(item["source_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(item["shipped_sha256"], r"^[0-9a-f]{64}$")
+        manifest = {
+            item["path"]: item
+            for item in json.loads(
+                (kit / "asset-manifest.json").read_text(encoding="utf-8")
+            )["assets"]
+        }
+        for path, item in assets.items():
+            with self.subTest(path=path):
+                self.assertEqual(item["source_sha256"], manifest[path]["source_sha256"])
+        for path in ("kit/animations/mood-sparkle.json", "kit/characters/peep-37.svg"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    assets[path]["source_sha256"], assets[path]["shipped_sha256"]
+                )
+        self.assertNotEqual(
+            assets["kit/lottie-runner.js"]["source_sha256"],
+            assets["kit/lottie-runner.js"]["shipped_sha256"],
+        )
+
+    def test_missing_kit_asset_fails_before_tts_and_render(self):
+        directory = support.make_package(self.root)
+        kit = image_like_kit(self.root.parent / "kit-missing")
+        (kit / "characters" / "peep-37.svg").unlink()
+        composition_with_kit_assets(directory)
+        renderer = support.FakeRenderer()
+
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_KIT": str(kit)}):
+            instance, outcome = run_worker(self.root, directory, renderer=renderer)
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "bad_request")
+        self.assertEqual(instance.tts.calls, [])
+        self.assertEqual(renderer.calls, [])
+
+    def test_kit_asset_hash_mismatch_fails_before_tts_and_render(self):
+        directory = support.make_package(self.root)
+        kit = image_like_kit(self.root.parent / "kit-mismatch")
+        (kit / "characters" / "peep-37.svg").write_bytes(IMAGE_ART + b"tampered")
+        composition_with_kit_assets(directory)
+        renderer = support.FakeRenderer()
+
+        with mock.patch.dict(os.environ, {"VIDEO_FACTORY_KIT": str(kit)}):
+            instance, outcome = run_worker(self.root, directory, renderer=renderer)
+
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.reason, "bad_request")
+        self.assertEqual(instance.tts.calls, [])
+        self.assertEqual(renderer.calls, [])
 
     def test_removes_per_sentence_tts_wavs_after_render(self):
         directory = support.make_package(self.root)

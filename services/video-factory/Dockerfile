@@ -123,6 +123,33 @@ COPY --chown=vf:vf services/video-factory/*.py /app/
 COPY --chown=vf:vf services/video-factory/kit /opt/video-factory/kit
 COPY --chown=vf:vf scripts/scene_script.py /app/scripts/scene_script.py
 
+ARG OPEN_PEEPS_ASSET_REVISION=5e5355ed4600809f5a8dad51
+ARG OPEN_PEEPS_SHA256=b0043fdd7c6d83d0b01399b5557a16cf34efb6f9ebc85ddc2f153e6e28c6bee3
+
+# Open Peeps sample artwork (CC0) is fetched only while building the image. Open Peeps
+# has no semantic release tag, so its immutable CDN upload revision and content checksum
+# pin the exact SVG. The project-owned Lottie runner embeds its checked-in animation as
+# a deterministic CSS keyframe; no animation player is downloaded at runtime.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
+    mkdir -p /opt/video-factory/kit/characters; \
+    curl -fsSL --retry 3 --retry-delay 2 \
+        -e 'https://www.openpeeps.com/' -A 'Mozilla/5.0' \
+        -o /opt/video-factory/kit/characters/peep-37.svg \
+        "https://cdn.prod.website-files.com/5e51c674258ffe10d286d30a/${OPEN_PEEPS_ASSET_REVISION}_peep-37.svg"; \
+    printf '%s  %s\n' \
+        "${OPEN_PEEPS_SHA256}" 'characters/peep-37.svg' \
+        'a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499' 'licenses/OPEN_PEEPS-CC0-1.0.txt' \
+        | (cd /opt/video-factory/kit && sha256sum -c -); \
+    node /opt/video-factory/kit/build-lottie-runner.js; \
+    rm /opt/video-factory/kit/build-lottie-runner.js; \
+    node --check /opt/video-factory/kit/lottie-runner.js; \
+    node -e 'JSON.parse(require("fs").readFileSync("/opt/video-factory/kit/animations/mood-sparkle.json", "utf8"))'; \
+    chown -R vf:vf /opt/video-factory/kit; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONUNBUFFERED=1 \
     PACKAGES_ROOT=/packages \
     SCENE_SCRIPT_PATH=/app/scripts/scene_script.py \

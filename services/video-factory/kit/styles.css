@@ -21,7 +21,7 @@
 }
 
 :root {
-  --brand-bg: #0b1220;
+  --brand-bg: #0f172a;
   --brand-bg-soft: #111c31;
   --brand-fg: #f8fafc;
   --brand-muted: #cbd5e1;
@@ -232,6 +232,93 @@ body {
   line-height: 1.05;
   transform: rotate(-6deg);
   box-shadow: 0 36px 0 rgba(0, 0, 0, 0.28);
+}
+
+.character-narrator {
+  position: relative;
+  display: flex;
+  width: 850px;
+  min-height: 1050px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  padding: 72px;
+  overflow: hidden;
+  border: 6px solid var(--brand-fg);
+  border-radius: 64px;
+  background: var(--brand-fg);
+  color: var(--brand-bg);
+  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.38);
+}
+
+.character-narrator::before {
+  position: absolute;
+  top: 180px;
+  width: 560px;
+  height: 560px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  content: "";
+}
+
+.character-art {
+  z-index: 1;
+  display: block;
+  width: 440px;
+  max-height: 620px;
+  object-fit: contain;
+}
+
+.character-sparkle {
+  position: absolute;
+  z-index: 2;
+  top: 130px;
+  right: 120px;
+  width: 150px;
+  height: 150px;
+}
+
+.character-narrator[class*="character-mood-"]::after {
+  position: absolute;
+  z-index: 3;
+  top: 170px;
+  right: 235px;
+  display: grid;
+  width: 96px;
+  height: 96px;
+  place-items: center;
+  border: 5px solid var(--brand-bg);
+  border-radius: 50%;
+  background: var(--brand-fg);
+  color: var(--brand-bg);
+  font-size: 64px;
+  font-weight: 700;
+}
+
+.character-mood-curious::after {
+  content: "?";
+}
+
+.character-mood-surprised::after {
+  content: "!";
+}
+
+.character-mood-humorous::after {
+  content: "✦";
+}
+
+.character-mood-reassuring::after {
+  content: "♥";
+}
+
+.character-caption {
+  z-index: 1;
+  margin: 18px 0 0;
+  color: var(--brand-bg);
+  font-size: 54px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .preset-card {

@@ -10,10 +10,13 @@ gửi lại đúng đoạn HTML của cảnh lỗi.
 
 - Chỉ các thẻ và thuộc tính trong ``ALLOWED_TAGS`` được phép. Không ``<meta>``,
   ``<form>``/``formaction``, ``<base>``, SVG, ``iframe``/``object``/``embed``/``frame``.
-- Không inline ``<script>`` và không thuộc tính ``on*``. ``<script src>`` chỉ được trỏ
-  vào kit (``kit/...`` hoặc ``/opt/video-factory/kit/...``); kit hiện không có JavaScript.
+- Không inline ``<script>`` và không thuộc tính ``on*``. Đúng một ``<script src>`` được
+  phép, không có thuộc tính ``type``, chỉ trỏ tới runner Lottie được đóng gói:
+  ``kit/lottie-runner.js`` (hoặc đường dẫn tuyệt đối legacy tới chính file đó). Mọi
+  script khác, kể cả file khác trong kit, và thẻ script lặp đều bị chặn.
 - Mọi thuộc tính giữ URL (``src``, ``href``, ``srcset``, ``imagesrcset``, ``poster``,
-  ``background``, ``action``, ``data``, ``style``) được HTML-unescape rồi kiểm tra.
+  ``background``, ``action``, ``data``, ``data-lottie-src``, ``style``) được
+  HTML-unescape rồi kiểm tra.
 - CSS trong ``<style>`` và ``style=`` được giải mã escape CSS (``\\HH..`` và ``\\char``)
   trước khi chặn ``@import``, ``url()``/``image-set()`` và mọi scheme lạ.
 - Đường dẫn được percent-decode lặp tới ổn định, từ chối ký tự điều khiển/khoảng trắng,
@@ -70,9 +73,20 @@ TRUSTED_ABSOLUTE_PREFIXES = (TRUSTED_ABSOLUTE_KIT, TRUSTED_ABSOLUTE_FONTS)
 TRUSTED_RELATIVE_ASSETS = "assets/"
 TRUSTED_RELATIVE_KIT = "kit/"
 TRUSTED_RELATIVE_FONTS = "fonts/"
+TRUSTED_LOTTIE_ANIMATION = "kit/animations/mood-sparkle.json"
 
 URL_ATTRS = frozenset(
-    {"src", "href", "srcset", "imagesrcset", "poster", "background", "action", "data"}
+    {
+        "src",
+        "href",
+        "srcset",
+        "imagesrcset",
+        "poster",
+        "background",
+        "action",
+        "data",
+        "data-lottie-src",
+    }
 )
 GLOBAL_ATTRS = frozenset({"class", "id", "style"})
 # Thuộc tính boolean của HTML: chỉ được để trống hoặc mang đúng tên thuộc tính.
@@ -100,7 +114,7 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
         }
     ),
     "section": frozenset({"data-scene-id", "data-duration", "data-start"}),
-    "div": frozenset(),
+    "div": frozenset({"data-lottie-src"}),
     "p": frozenset(),
     "h1": frozenset(),
     "h2": frozenset(),
@@ -131,7 +145,7 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
     "track": frozenset({"src", "kind", "srclang", "label", "default"}),
     "link": frozenset({"rel", "href", "type", "media"}),
     "style": frozenset({"media"}),
-    "script": frozenset({"src", "type"}),
+    "script": frozenset({"src"}),
     "a": frozenset({"href"}),
 }
 
@@ -436,6 +450,39 @@ def _is_kit_ref(raw: str) -> bool:
     return normalized.startswith(TRUSTED_RELATIVE_KIT) or normalized.startswith(TRUSTED_ABSOLUTE_KIT)
 
 
+def _is_lottie_runner_ref(raw: str) -> bool:
+    return str(raw) in {
+        "kit/lottie-runner.js",
+        f"{TRUSTED_ABSOLUTE_KIT}lottie-runner.js",
+    }
+
+
+def _is_lottie_animation_ref(raw: str) -> bool:
+    return str(raw) == TRUSTED_LOTTIE_ANIMATION
+
+
+def referenced_kit_paths(html_text: str) -> list[str]:
+    """Đường dẫn kit đã chuẩn hóa mà composition dùng, để ghi nguồn tài nguyên.
+
+    Dùng cùng phép chuẩn hóa với checker (HTML-unescape, percent-decode, normpath) nên
+    ``report.json`` không thể ghi một tài nguyên khác với tài nguyên đã kiểm tra.
+    """
+    found: set[str] = set()
+    for tag in _parse(html_text).tags:
+        for name in ("src", "href", "data-lottie-src"):
+            raw = tag.attrs.get(name)
+            if not raw:
+                continue
+            normalized, code = normalize_reference(raw, allow_relative_kit=True)
+            if code or not normalized:
+                continue
+            if normalized.startswith(TRUSTED_ABSOLUTE_KIT):
+                normalized = TRUSTED_RELATIVE_KIT + normalized[len(TRUSTED_ABSOLUTE_KIT):]
+            if normalized.startswith(TRUSTED_RELATIVE_KIT):
+                found.add(normalized)
+    return sorted(found)
+
+
 def _scene_for_offset(scenes: Sequence[SceneRange], offset: int) -> str:
     match = ""
     match_len = None
@@ -630,6 +677,18 @@ def _check_tags(
     findings: list[Finding],
     seen: set[tuple[str, str]],
 ) -> None:
+    scripts = [tag for tag in parser.tags if tag.name == "script"]
+    for tag in scripts[1:]:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "SCRIPT_DUPLICATE",
+                scene_at(tag.start),  # type: ignore[operator]
+                f"chỉ được dùng một <script> duy nhất (đang có {len(scripts)})",
+                tag.start,
+            ),
+        )
     for tag in parser.tags:
         scene_id = scene_at(tag.start)  # type: ignore[operator]
         if tag.name in EXPLICITLY_FORBIDDEN_TAGS:
@@ -706,6 +765,19 @@ def _check_tags(
                     scene_id=scene_id,
                     offset=tag.start,
                 )
+                if name == "data-lottie-src" and not _is_lottie_animation_ref(value):
+                    normalized, code = normalize_reference(value, allow_relative_kit=True)
+                    if not code and normalized is not None:
+                        _add(
+                            findings,
+                            seen,
+                            Finding(
+                                "INVALID_REF",
+                                scene_id,
+                                f"data-lottie-src chỉ được trỏ tới {TRUSTED_LOTTIE_ANIMATION}",
+                                tag.start,
+                            ),
+                        )
             if name == "style":
                 _check_css(
                     value,
@@ -766,14 +838,14 @@ def _check_tags(
                         tag.start,
                     ),
                 )
-            elif not _is_kit_ref(src):
+            elif not _is_lottie_runner_ref(src):
                 _add(
                     findings,
                     seen,
                     Finding(
                         "EXTERNAL_SCRIPT",
                         scene_id,
-                        f"script phải nằm trong kit: {src!r}",
+                        f"chỉ cho phép kit/lottie-runner.js: {src!r}",
                         tag.start,
                     ),
                 )
