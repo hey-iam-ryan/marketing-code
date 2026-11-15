@@ -3,7 +3,7 @@ id: T041
 title: "MCP Ops tạo và gửi kịch bản nháp"
 stream: S4
 issue: 172
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -16,6 +16,6 @@ Hermes gọi MCP Ops để tạo kịch bản từ brief và gửi bản nháp c
 - [x] CLI dây chuyền chữ giữ đầu ra và mã thoát; kiểm tra tự động của repo đạt.
 - [x] Tool chỉ đọc `get_bot_info` báo trạng thái bot trong chat duyệt, không gửi tin.
 - [x] Docker Compose config đạt với cấu hình giả; kiểm tra này không cần Docker daemon.
-- [ ] Chạy thật một lần trên server; cần master chạy thật sau khi Giám đốc cho phép.
+- [x] ~~Chạy thật một lần trên server; cần master chạy thật sau khi Giám đốc cho phép.~~ → chuyển sang T036 theo quyết định của Giám đốc ngày 2026-11-15
 
 Nguồn: `plans/261113-1156-ops-mcp-script-draft/plan.md`.

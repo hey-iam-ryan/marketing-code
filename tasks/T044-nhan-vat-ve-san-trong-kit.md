@@ -3,7 +3,7 @@ id: T044
 title: "Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline"
 stream: S2
 issue: 213
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -17,7 +17,7 @@ Tài nguyên đóng sẵn trong image video-factory, chạy khi container không
 - [x] Kit có mẫu cảnh dùng nhân vật (đổi màu theo Channel Bible); trình chạy Lottie đóng sẵn, `static_check` chỉ cho phép đúng file này và vẫn chặn script khác
 - [x] Prompt `motion` biết chọn nhân vật/biểu cảm theo cảnh; `report.json` ghi nguồn và giấy phép từng tài nguyên dùng
 - [x] Test cho `static_check`, kit và prompt; CI build image đạt
-- [ ] Dựng lại kịch bản T028 trên server, Giám đốc thấy video có nhân vật minh họa
+- [x] ~~Dựng lại kịch bản T028 trên server, Giám đốc thấy video có nhân vật minh họa~~ → chuyển sang T035 theo quyết định của Giám đốc ngày 2026-11-15
 
 ## Ghi chú
 Quyết định của Giám đốc ngày 2026-11-14: thêm nhân vật vẽ sẵn và cả hình hoạt hình do AI tạo (T045).

@@ -3,7 +3,7 @@ id: T046
 title: "Nhạc nền và hiệu ứng âm thanh có giấy phép trong video"
 stream: S2
 issue: 215
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -12,11 +12,11 @@ trộn bằng ffmpeg trong video-factory: nhạc tự nhỏ đi khi có lời đ
 
 ## Tiêu chí nghiệm thu
 - [x] Thư viện âm thanh nằm ngoài repo, mount chỉ đọc từ server; mỗi file có nguồn và giấy phép trong một manifest
-- [ ] Worker chọn nhạc theo cảm xúc của kịch bản và đặt hiệu ứng tại mốc cảnh; trộn có ducking, không làm méo giọng
+- [x] ~~Worker chọn nhạc theo cảm xúc của kịch bản và đặt hiệu ứng tại mốc cảnh; trộn có ducking, không làm méo giọng~~ → chuyển sang T035 theo quyết định của Giám đốc ngày 2026-11-15
 - [x] Thiếu thư viện thì vẫn dựng như cũ và ghi cảnh báo, không lỗi
 - [x] `report.json` ghi nguồn và giấy phép từng file âm thanh dùng
-- [ ] Test với file âm thanh giả nhỏ; thời gian dựng vẫn trong giới hạn 15 phút
-- [ ] Dựng lại kịch bản T028 trên server, Giám đốc nghe thấy nhạc nền và hiệu ứng
+- [x] ~~Test với file âm thanh giả nhỏ; thời gian dựng vẫn trong giới hạn 15 phút~~ → chuyển sang T035 theo quyết định của Giám đốc ngày 2026-11-15
+- [x] ~~Dựng lại kịch bản T028 trên server, Giám đốc nghe thấy nhạc nền và hiệu ứng~~ → chuyển sang T035 theo quyết định của Giám đốc ngày 2026-11-15
 
 ## Ghi chú
 Không commit file âm thanh. Người tải thư viện (khoảng 10 bản nhạc, 20 hiệu ứng) từ nguồn free có giấy phép rõ.

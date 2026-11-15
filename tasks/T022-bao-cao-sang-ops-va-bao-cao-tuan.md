@@ -3,14 +3,14 @@ id: T022
 title: "Báo cáo sáng (Ops) và báo cáo tuần"
 stream: S4
 issue: 30
-status: cho-duyet
+status: xong
 wait: [T019]
 ---
 ## Mục tiêu và đầu ra
 Ops gửi báo cáo sáng; báo cáo tuần tổng hợp kết quả.
 
 ## Tiêu chí nghiệm thu
-- [ ] Báo cáo gửi đúng giờ theo cấu hình
+- [x] ~~Báo cáo gửi đúng giờ theo cấu hình~~ → chuyển sang T019 theo quyết định của Giám đốc ngày 2026-11-15
 - [x] Việc định kỳ chạy bằng code, không gọi LLM (`services/ops/reports.py` không gọi model; lập lịch theo mốc, bù đúng một lần)
 - [x] Có test hoặc hướng dẫn chạy thử (`services/ops/test_reports.py`, `services/ops/README.md`)
 - [x] Không có bí mật trong code (CI quét gitleaks đạt)
