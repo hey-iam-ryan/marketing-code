@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
@@ -131,6 +132,45 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertTrue(self.worker.run_once().ok)
         self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())
 
+    def test_claim_skips_active_worker_and_processes_next_package(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        marker, _ = protocol.claim_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME, "gpu0", 900)
+        second = self.root / "vn-0043"
+        second.mkdir()
+        (second / protocol.IMAGE_REQUEST_NAME).write_text(json.dumps({
+            "version": 1, "images": [{"scene_id": "s1", "prompt": "a dog", "seed": 2}]
+        }))
+        other = ImageWorker(self.root, generator=self.generator, owner="gpu1")
+        self.assertEqual(other.run_once().content_id, "vn-0043")
+        self.assertEqual(len(self.generator.calls), 1)
+        protocol.release_owned_inprogress(marker, "gpu0")
+        self.assertEqual(other.run_once().content_id, CONTENT_ID)
+        self.assertEqual(other.run_once().reason, "idle")
+        self.assertEqual(len(self.generator.calls), 2)
+
+    def test_stale_and_same_owner_claims_and_owned_release(self):
+        marker, _ = protocol.claim_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME, "gpu0", 900)
+        self.assertIsNone(protocol.claim_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME, "gpu1", 900))
+        self.assertTrue(protocol.claim_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME, "gpu0", 900)[1])
+        os.utime(marker, (1, 1))
+        self.assertTrue(protocol.claim_inprogress(self.package, protocol.IMAGE_INPROGRESS_NAME, "gpu1", 900)[1])
+        protocol.release_owned_inprogress(marker, "gpu0")
+        self.assertTrue(marker.exists())
+        protocol.release_owned_inprogress(marker, "gpu1")
+        self.assertFalse(marker.exists())
+
+    def test_done_between_listing_and_claim_is_not_generated(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}], mtime=1000)
+        original = protocol.claim_inprogress
+        def claim_then_finish(*args):
+            claim = original(*args)
+            (self.package / protocol.IMAGE_DONE_NAME).write_text("{}")
+            return claim
+        with mock.patch.object(protocol, "claim_inprogress", side_effect=claim_then_finish):
+            self.assertEqual(self.worker.run_once().reason, "idle")
+        self.assertEqual(self.generator.calls, [])
+        self.assertFalse((self.package / protocol.IMAGE_INPROGRESS_NAME).exists())
+
     def test_marker_is_separate_from_the_video_worker(self):
         video_marker = self.package / protocol.INPROGRESS_NAME
         video_marker.write_text('{"pid": 1}\n', encoding="utf-8")
@@ -140,7 +180,7 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertTrue(video_marker.exists())
 
     def test_interrupted_run_is_redone_and_leftovers_removed(self):
-        (self.package / protocol.IMAGE_INPROGRESS_NAME).write_text('{"pid": 1}\n', encoding="utf-8")
+        (self.package / protocol.IMAGE_INPROGRESS_NAME).write_text(json.dumps({"owner": self.worker.owner, "pid": 1}), encoding="utf-8")
         assets = self.package / "assets"
         assets.mkdir()
         leftover = assets / ".ai-s1.png.abc123.tmp"

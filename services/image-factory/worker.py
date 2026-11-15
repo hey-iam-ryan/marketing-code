@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import struct
 import sys
 import time
@@ -150,16 +151,21 @@ def _failure_reason(exc: BaseException) -> str:
 
 
 class ImageWorker:
-    def __init__(self, root: str | Path, *, generator: Generator) -> None:
+    def __init__(self, root: str | Path, *, generator: Generator, owner: str | None = None,
+                 stale_after_s: float | None = None) -> None:
         self.root = Path(root)
         self.generator = generator
+        self.owner = owner or os.environ.get("IMAGE_WORKER_ID") or socket.gethostname()
+        self.stale_after_s = stale_after_s if stale_after_s is not None else float(os.environ.get("IMAGE_CLAIM_STALE_SECONDS", "900"))
 
     def run_once(self) -> ImageOutcome:
         """Xử lý tối đa một ``image.request`` đang chờ."""
         pending = protocol.list_image_packages(self.root)
-        if not pending:
-            return ImageOutcome(None, True, "idle")
-        return self.process(pending[0])
+        for content_id in pending:
+            outcome = self.process(content_id)
+            if outcome.reason != "idle":
+                return outcome
+        return ImageOutcome(None, True, "idle")
 
     def process(self, content_id: str) -> ImageOutcome:
         marker: Path | None = None
@@ -167,7 +173,12 @@ class ImageWorker:
         interrupted = False
         try:
             directory = protocol.package_dir(self.root, content_id)
-            marker, resumed = protocol.acquire_inprogress(directory, protocol.IMAGE_INPROGRESS_NAME)
+            claim = protocol.claim_inprogress(directory, protocol.IMAGE_INPROGRESS_NAME, self.owner, self.stale_after_s)
+            if claim is None:
+                return ImageOutcome(None, True, "idle")
+            marker, resumed = claim
+            if not protocol.image_request_is_pending(directory):
+                return ImageOutcome(None, True, "idle")
             self._clean_leftovers(directory)
             request = protocol.read_image_request(self.root, content_id)
             images = request["images"]
@@ -185,6 +196,7 @@ class ImageWorker:
                     raise GeneratorUnavailable("bộ tạo hình không trả PNG")
                 name = protocol.image_asset_name(item["scene_id"])
                 protocol.atomic_write_bytes(directory / name, data)
+                protocol.touch_inprogress(marker)
                 entries.append({
                     "scene_id": item["scene_id"],
                     "file": name,
@@ -198,6 +210,7 @@ class ImageWorker:
                 "content_id": content_id,
                 "script_hash": request.get("script_hash"),
                 "generator": self.generator.name,
+                "worker_id": self.owner,
                 "model": self.generator.model,
                 "license": self.generator.license,
                 "style_prefix": STYLE_PREFIX,
@@ -230,7 +243,7 @@ class ImageWorker:
         finally:
             # Bị tắt giữa chừng thì giữ marker để lần sau biết là làm lại.
             if marker is not None and not interrupted:
-                protocol.release_inprogress(marker)
+                protocol.release_owned_inprogress(marker, self.owner)
 
     def _clean_leftovers(self, directory: Path) -> None:
         """Xóa file tạm của lần chạy bị tắt giữa chừng (chỉ file của worker này)."""

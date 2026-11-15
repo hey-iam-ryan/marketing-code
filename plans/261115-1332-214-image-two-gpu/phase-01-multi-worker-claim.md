@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Claim nguyên tử cho nhiều worker image"
-status: pending
+status: completed
 ---
 
 # Phase 01 — Claim nguyên tử cho nhiều worker image

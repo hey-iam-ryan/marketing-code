@@ -180,6 +180,68 @@ def release_inprogress(marker: Path) -> None:
         pass
 
 
+def _locked_directory(directory: Path):
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def lock():
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+    return lock()
+
+
+def claim_inprogress(directory: Path, name: str, owner: str, stale_after_s: float) -> tuple[Path, bool] | None:
+    """Claim một marker; serialize việc thu hồi để hai worker không cùng nhận lại."""
+    import time
+
+    marker = directory / name
+    with _locked_directory(directory):
+        resumed = False
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if marker.is_symlink() or not marker.is_file():
+                raise UnsafePathError("marker đang dựng không phải file thường, từ chối")
+            try:
+                current_owner = json.loads(marker.read_text(encoding="utf-8")).get("owner")
+            except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+                current_owner = None
+            if current_owner != owner and time.time() - info.st_mtime <= stale_after_s:
+                return None
+            marker.unlink()
+            resumed = True
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o664)
+        except FileExistsError:
+            return None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"owner": owner, "pid": os.getpid()}, handle)
+        return marker, resumed
+
+
+def touch_inprogress(marker: Path) -> None:
+    os.utime(marker, None, follow_symlinks=False)
+
+
+def release_owned_inprogress(marker: Path, owner: str) -> None:
+    """Chỉ nhả marker còn thuộc worker này; giữ nguyên API Video Factory."""
+    try:
+        with _locked_directory(marker.parent):
+            if marker.is_symlink() or not marker.is_file():
+                return
+            if json.loads(marker.read_text(encoding="utf-8")).get("owner") == owner:
+                marker.unlink(missing_ok=True)
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+        pass
+
+
 def _mtime_ns(path: Path) -> int | None:
     try:
         return path.stat().st_mtime_ns
