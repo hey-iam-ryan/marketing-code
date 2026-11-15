@@ -2,6 +2,7 @@
 id: T050
 title: "Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền"
 stream: S2
+issue: 233
 status: dang-lam
 wait: []
 ---

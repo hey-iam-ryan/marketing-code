@@ -45,7 +45,7 @@ Tiến độ: 18/21
 | T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | xong | — | #215 |
 | T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | xong | — | #216 |
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
-| T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | dang-lam | — | — |
+| T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | dang-lam | — | #233 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
