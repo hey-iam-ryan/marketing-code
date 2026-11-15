@@ -19,12 +19,17 @@ import static_check  # noqa: E402
 from content.llm import BudgetExceeded, QuotaExhausted  # noqa: E402
 from content.motion import (  # noqa: E402
     CUSTOM_SCENE_CLASSES,
+    CUSTOM_SCENE_FORBIDDEN_TAGS,
+    CUSTOM_SCENE_HTML_RULES,
+    CUSTOM_SCENE_TIMING_ATTRS,
+    CUSTOM_SCENE_TIMING_STYLES,
     MOTION_SYSTEM_PROMPT,
     MotionError,
     MotionOutputError,
     build_motion_messages,
     build_plan_repair_messages,
     build_repair_messages,
+    custom_scene_violations,
     load_kit,
     parse_scene_plan,
     run_motion,
@@ -87,10 +92,15 @@ def custom_section(scene_id: str = "s2", inner: str | None = None) -> str:
 
 
 def broken_custom_section(scene_id: str = "s2") -> str:
+    """Cảnh custom qua được quy tắc Ops nhưng trượt ``static_check`` (ảnh ngoài kit).
+
+    Lỗi phải nằm ở tầng ``static_check`` để test đúng vòng sửa HTML; HTML vi phạm quy tắc
+    Ops bị chặn ngay ở bước kế hoạch.
+    """
     return custom_section(
         scene_id,
         '<div class="scene-body"><h1 class="headline">Ảnh</h1>'
-        "<script>fetch('/x')</script></div>",
+        '<img src="https://evil.example/a.png" alt="Ảnh"></div>',
     )
 
 
@@ -105,6 +115,147 @@ def custom_plan(section: str | None = None) -> str:
         },
         cta_entry(),
     )
+
+
+def scene_html(
+    inner: str = "",
+    *,
+    scene_id: str = "s2",
+    style: str = "--start: 4.000s; --d: 5.000s;",
+    attrs: str = "",
+    classes: str = "scene clip scene-safe",
+) -> str:
+    """Một <section> custom thô như model có thể trả, không qua chuẩn hóa của Ops."""
+    body = inner or '<div class="scene-body"><h1 class="headline">Ảnh tin tức</h1></div>'
+    return (
+        f'<section class="{classes}"{attrs} data-scene-id="{scene_id}" data-start="4.000" '
+        f'data-duration="5.000" style="{style}">{body}</section>'
+    )
+
+
+CLEAN_CUSTOM_BODY = '<div class="scene-body"><h1 class="headline">Ảnh tin tức</h1></div>'
+
+# Mỗi ca: (tên, `<section>` thô, chuỗi phải xuất hiện trong lỗi Ops trả về).
+HOSTILE_CUSTOM_SCENES = (
+    (
+        "style element",
+        scene_html(f'<style>.scene{{--d:0.1s}} main{{display:none}}</style>{CLEAN_CUSTOM_BODY}'),
+        "<style>",
+    ),
+    (
+        "scene duration variable on a child",
+        scene_html('<div class="scene-body" style="--d: 0.1s"><h1 class="headline">x</h1></div>'),
+        "--d",
+    ),
+    (
+        "scene start variable on a child",
+        scene_html('<div class="scene-body" style="--start: 0s">x</div>'),
+        "--start",
+    ),
+    (
+        "animation delay override",
+        scene_html('<h1 class="headline" style="animation-delay: 99s">x</h1>'),
+        "animation-delay",
+    ),
+    (
+        "animation duration override",
+        scene_html('<h1 class="headline" style="animation-duration: 99s">x</h1>'),
+        "animation-duration",
+    ),
+    (
+        "animation shorthand override",
+        scene_html('<h1 class="headline" style="animation: scene-show 99s both 42s">x</h1>'),
+        "animation",
+    ),
+    (
+        "fixed positioning",
+        scene_html('<div class="scene-body" style="position: fixed">x</div>'),
+        "position: fixed",
+    ),
+    (
+        "hidden section",
+        scene_html(style="--start: 4s; --d: 5s; display: none;"),
+        "display: none",
+    ),
+    (
+        "invisible section",
+        scene_html(style="--start: 4s; --d: 5s; visibility: hidden;"),
+        "visibility: hidden",
+    ),
+    (
+        "css comment before a hidden section",
+        scene_html(style="--start: 4s; --d: 5s; /* an */ display: none;"),
+        "display: none",
+    ),
+    (
+        "css escape in the property name",
+        scene_html(style="--start: 4s; --d: 5s; \\64 isplay: none;"),
+        "display: none",
+    ),
+    ("unknown class", scene_html('<div class="scene-body evil">x</div>'), "'evil'"),
+    (
+        "template modifier class",
+        scene_html('<div class="scene-body tpl-map--wide">x</div>'),
+        "tpl-map--wide",
+    ),
+    ("id on the section", scene_html(attrs=' id="composition"'), "thuộc tính id"),
+    (
+        "id on a child",
+        scene_html('<div class="scene-body" id="composition">x</div>'),
+        "thuộc tính id",
+    ),
+    ("audio", scene_html('<audio src="assets/a.mp3" loop></audio>'), "<audio>"),
+    (
+        "track",
+        scene_html('<video src="assets/a.mp4" muted><track src="assets/t.vtt" kind="captions"></video>'),
+        "<track>",
+    ),
+    ("link", scene_html('<link rel="stylesheet" href="kit/styles.css">'), "<link>"),
+    ("anchor", scene_html('<a href="assets/a.html">x</a>'), "<a>"),
+    ("script", scene_html('<script src="kit/lottie-runner.js"></script>'), "<script>"),
+    ("iframe", scene_html('<iframe src="assets/a.html"></iframe>'), "<iframe>"),
+    ("object", scene_html('<object data="assets/a.svg"></object>'), "<object>"),
+    ("embed", scene_html('<embed src="assets/a.svg">'), "<embed>"),
+    ("form", scene_html("<form><p>x</p></form>"), "<form>"),
+    ("main", scene_html('<main data-duration="999">x</main>'), "<main>"),
+    (
+        "video without muted",
+        scene_html('<video src="assets/a.mp4" autoplay></video>'),
+        "muted",
+    ),
+    (
+        "video with controls",
+        scene_html('<video src="assets/a.mp4" muted controls></video>'),
+        "controls",
+    ),
+    (
+        "nested section",
+        scene_html('<section class="clip" data-start="50" data-duration="999"><p>x</p></section>'),
+        "<section>",
+    ),
+    ("nested clip class", scene_html('<div class="clip">x</div>'), "'clip'"),
+    ("nested scene class", scene_html('<div class="scene">x</div>'), "'scene'"),
+    (
+        "start attribute on a child",
+        scene_html('<div class="scene-body" data-start="50">x</div>'),
+        "data-start",
+    ),
+    (
+        "duration attribute on a child",
+        scene_html('<div class="scene-body" data-duration="999">x</div>'),
+        "data-duration",
+    ),
+    (
+        "scene id attribute on a child",
+        scene_html('<div class="scene-body" data-scene-id="s3">x</div>'),
+        "data-scene-id",
+    ),
+    (
+        "no-timeline attribute on a child",
+        scene_html('<div class="scene-body" data-no-timeline>x</div>'),
+        "data-no-timeline",
+    ),
+)
 
 
 class FakeMotionClient:
@@ -241,7 +392,7 @@ class MotionPromptTest(unittest.TestCase):
             'đúng MỘT thẻ <section class="scene clip scene-safe"',
             "Code ghi lại data-start, data-duration",
             "Chỉ dùng class trong <bo-do-nghe>",
-            "Trên <section> chỉ dùng class, id và",
+            "Trên <section> chỉ dùng class và style; KHÔNG dùng thuộc tính id",
             "thẻ chữ/ảnh của kit",
             "Ảnh/clip chỉ dùng đúng đường dẫn trong <tai-nguyen>",
             "12% trên cùng và 20% dưới cùng",
@@ -341,7 +492,9 @@ class MotionPromptTest(unittest.TestCase):
         self.assertIn("NETWORK_FETCH", user)
 
 
-class MotionTest(unittest.TestCase):
+class PackageCase(unittest.TestCase):
+    """Gói nội dung tối thiểu (script + asset) cho một lượt ``run_motion``."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.packages = pathlib.Path(self.tmp.name) / "packages"
@@ -373,6 +526,125 @@ class MotionTest(unittest.TestCase):
         values = durations or DURATIONS
         return [(str(scene["id"]), float(values[str(scene["id"])])) for scene in SCRIPT["scenes"]]
 
+
+class CustomSceneConfinementTest(PackageCase):
+    """T051 fix: HTML tự do của cảnh custom không được ảnh hưởng ngoài section của nó."""
+
+    def test_hostile_custom_scene_html_is_rejected_and_falls_back_to_preset(self):
+        for name, html, hint in HOSTILE_CUSTOM_SCENES:
+            with self.subTest(name=name):
+                client = FakeMotionClient([custom_plan(html), custom_plan(html)])
+                result = self.run_motion(client)
+
+                self.assertEqual(client.requests_used, 2)
+                self.assertEqual(result.preset_scenes, ("s2",), msg=name)
+                self.assertEqual(result.template_scenes, ("s1", "s3"), msg=name)
+                self.assertEqual(result.custom_scenes, (), msg=name)
+                # Lượt sửa kế hoạch phải thấy lỗi của cảnh custom để sửa được.
+                repair_user = client.calls[1]["messages"][1]["content"]
+                self.assertIn("custom_html", repair_user, msg=name)
+                self.assertEqual(static_check.check_html(result.html, self.expected()), [], msg=name)
+
+    def test_every_hostile_case_is_named_in_the_ops_rule_error(self):
+        for name, html, hint in HOSTILE_CUSTOM_SCENES:
+            with self.subTest(name=name):
+                problems = custom_scene_violations(html)
+                self.assertTrue(problems, msg=f"{name} phải bị quy tắc Ops chặn")
+                self.assertIn(hint, " ".join(problems), msg=name)
+
+    def test_clean_custom_scene_passes_the_ops_rules(self):
+        self.assertEqual(custom_scene_violations(custom_section()), [])
+        self.assertEqual(
+            custom_scene_violations(
+                scene_html(
+                    '<div class="scene-body">'
+                    '<h1 class="headline anim-fade-up">Ảnh tin tức</h1>'
+                    '<p class="caption delay-1">Mô tả</p>'
+                    '<img src="assets/s2-news.jpg" alt="Ảnh tin tức">'
+                    '<video src="assets/a.mp4" muted loop playsinline>'
+                    '<source src="assets/a.mp4">'
+                    "</video>"
+                    "</div>"
+                )
+            ),
+            [],
+        )
+
+    def test_section_keeps_only_the_attributes_the_checker_accepts(self):
+        # aria-*/title trên <section> bị static_check từ chối (ATTR_NOT_ALLOWED); Ops chỉ
+        # giữ đúng bộ thuộc tính mà checker chấp nhận nên không có vòng sửa vô ích.
+        html = scene_html(
+            CLEAN_CUSTOM_BODY,
+            attrs=' aria-label="Ảnh tin tức" title="cảnh" lang="vi" data-start="0"',
+        )
+        client = FakeMotionClient([custom_plan(html)])
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(result.custom_scenes, ("s2",))
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+        section = next(
+            scene.fragment
+            for scene in static_check.extract_scenes(result.html)
+            if scene.scene_id == "s2"
+        )
+        for dropped in ("aria-label", "title=", "lang="):
+            with self.subTest(attribute=dropped):
+                self.assertNotIn(dropped, section)
+        for kept in ('class="scene clip scene-safe"', 'data-scene-id="s2"', 'data-start="', "style="):
+            with self.subTest(attribute=kept):
+                self.assertIn(kept, section)
+
+    def test_markup_after_the_custom_section_is_rejected(self):
+        html = custom_section() + '<div class="scene-body">Ngoài cảnh</div>'
+        client = FakeMotionClient([custom_plan(html), custom_plan(html)])
+        result = self.run_motion(client)
+
+        self.assertEqual(result.preset_scenes, ("s2",))
+        self.assertNotIn("Ngoài cảnh", result.html)
+        self.assertIn("custom_html", client.calls[1]["messages"][1]["content"])
+
+    def test_open_tag_is_located_with_the_html_parser_not_a_quote_scan(self):
+        # HTMLParser chấp nhận dấu nháy đơn trong giá trị không trích dẫn; bộ quét nháy
+        # thủ công cũ bỏ cuộc và từ chối oan cảnh này.
+        html = scene_html(CLEAN_CUSTOM_BODY, attrs=" data-note=it's")
+        self.assertEqual(custom_scene_violations(html), [])
+        client = FakeMotionClient([custom_plan(html)])
+        result = self.run_motion(client)
+
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(result.custom_scenes, ("s2",))
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+        self.assertNotIn("data-note", result.html)
+
+    def test_custom_scene_rules_document_every_rule_the_code_enforces(self):
+        rules = " ".join(CUSTOM_SCENE_HTML_RULES.split())
+        for tag in CUSTOM_SCENE_FORBIDDEN_TAGS:
+            with self.subTest(tag=tag):
+                self.assertIn(f"<{tag}>", rules)
+        for name in CUSTOM_SCENE_TIMING_STYLES:
+            with self.subTest(style=name):
+                self.assertIn(name, rules)
+        for name in CUSTOM_SCENE_TIMING_ATTRS:
+            with self.subTest(attribute=name):
+                self.assertIn(name, rules)
+        for rule in (
+            "không có nội dung nào sau </section>",
+            "KHÔNG dùng thuộc tính id",
+            "KHÔNG dùng thẻ <style>",
+            "position: fixed",
+            "display: none",
+            "visibility: hidden",
+            "phải có muted",
+            "không có controls",
+            "không lồng <section>",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules)
+
+
+class MotionTest(PackageCase):
     def test_all_template_plan_writes_the_composition_and_request(self):
         client = FakeMotionClient([valid_plan()])
         result = self.run_motion(client)
@@ -530,7 +802,7 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(result.custom_scenes, ("s2",))
         self.assertEqual(result.preset_scenes, ())
         html = (self.package / "composition.html").read_text(encoding="utf-8")
-        self.assertNotIn("fetch('/x')", html)
+        self.assertNotIn("evil.example", html)
         self.assertEqual(static_check.check_html(html, self.expected()), [])
         repair_user = client.calls[1]["messages"][1]["content"]
         self.assertIn("<canh-loi>", repair_user)
@@ -538,7 +810,7 @@ class MotionTest(unittest.TestCase):
         self.assertIn("data-scene-id", scene_block)
         self.assertIn("s2", scene_block)
         self.assertNotIn("s1", scene_block)
-        self.assertIn("NETWORK_FETCH", repair_user)
+        self.assertIn("EXTERNAL_URL", repair_user)
         self.assertIsNone(client.calls[1]["response_format"])
 
     def test_custom_scene_still_failing_falls_back_to_preset(self):
@@ -553,7 +825,7 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(result.custom_scenes, ())
         self.assertEqual(result.template_scenes, ("s1", "s3"))
         html = (self.package / "composition.html").read_text(encoding="utf-8")
-        self.assertNotIn("fetch('/x')", html)
+        self.assertNotIn("evil.example", html)
         self.assertIn("preset-image", html)
         self.assertEqual(static_check.check_html(html, self.expected()), [])
         self.assertEqual(self.request()["preset_scenes"], ["s2"])

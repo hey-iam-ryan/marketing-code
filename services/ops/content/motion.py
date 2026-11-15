@@ -64,7 +64,6 @@ VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
 DEFAULT_VOICE = "vieneu-default"
 CUSTOM_TEMPLATE = "custom"
 _FENCE_RE = re.compile(r"^```[A-Za-z0-9_-]*\s*\n(.*)\n```$", re.DOTALL)
-_ATTR_NAME_RE = re.compile(r"^[A-Za-z_:][-A-Za-z0-9_:.]*$")
 
 # Class CSS của kit mà cảnh ``custom`` được dùng. Đây là danh sách **chọn lọc** (không
 # phải toàn bộ selector trong kit: modifier ``tpl-*`` thuộc về template do code dựng).
@@ -124,22 +123,64 @@ CUSTOM_SCENE_CLASSES: tuple[str, ...] = (
     "news-standfirst",
 )
 
+# Thẻ bị chặn riêng trong cảnh custom: chúng mang âm thanh/tài nguyên/hành vi ra ngoài
+# phạm vi một section, hoặc đụng vào khung tài liệu (main/link/style/script).
+CUSTOM_SCENE_FORBIDDEN_TAGS: tuple[str, ...] = (
+    "a",
+    "audio",
+    "embed",
+    "form",
+    "iframe",
+    "link",
+    "main",
+    "object",
+    "script",
+    "style",
+    "track",
+)
+# Thuộc tính thời gian chỉ được nằm trên <section> ngoài cùng; code ghi lại chúng từ
+# timeline đo TTS, phần tử con mang chúng là cảnh lậu.
+CUSTOM_SCENE_TIMING_ATTRS: tuple[str, ...] = (
+    "data-start",
+    "data-duration",
+    "data-scene-id",
+    "data-no-timeline",
+)
+# Khai báo CSS đặt lại thời gian. Trên <section> ngoài cùng, --start/--d bị ghi lại theo
+# timeline; mọi khai báo còn lại (kể cả shorthand `animation`) làm cảnh lệch nhịp.
+CUSTOM_SCENE_TIMING_STYLES: tuple[str, ...] = (
+    "--start",
+    "--d",
+    "animation",
+    "animation-delay",
+    "animation-duration",
+)
+
 # Quy tắc HTML cho **một** <section> custom; nằm trong tin nhắn người dùng của prompt
 # kế hoạch và trong system prompt của lượt sửa HTML. Đây là bản rút gọn của các quy tắc
 # HTML cũ, chỉ giữ thứ một cảnh đơn lẻ cần (khung <main>, tổng thời lượng, data-* của
 # tài liệu do code lo).
 CUSTOM_SCENE_HTML_RULES = """QUY TẮC HTML CHO CẢNH CUSTOM (chỉ khi template = "custom"):
 - `html` là đúng MỘT thẻ <section class="scene clip scene-safe" data-scene-id="<id>">
-  ... </section>, không có <html>, <head>, <body>, <main>, <link> và không có script.
-  Giữ HTML ngắn (tối đa 8.000 ký tự). Code ghi lại data-start, data-duration và
-  --start/--d theo thời lượng TTS đo được, nên đừng dựa vào giá trị thời gian trong HTML.
-- Chỉ dùng class trong <bo-do-nghe> và CSS tối giản trong thuộc tính style hoặc một thẻ
-  <style> không có url(), @import hay font ngoài. Trên <section> chỉ dùng class, id và
-  style; trong cảnh chỉ dùng thẻ chữ/ảnh của kit: p, h1–h6, span, strong, em, b, i, small,
-  br, hr, ul, ol, li, blockquote, figure, figcaption, img, video, source, div, style.
-  Không gọi mạng, không iframe/object/embed.
+  ... </section>, không có <html>, <head>, <body>, <main>, <link> và không có script;
+  không có nội dung nào sau </section>. Giữ HTML ngắn (tối đa 8.000 ký tự). Code ghi lại
+  data-start, data-duration và --start/--d theo thời lượng TTS đo được, nên đừng dựa vào
+  giá trị thời gian trong HTML.
+- Chỉ dùng class trong <bo-do-nghe>; class lạ làm cảnh không hợp lệ. Trên <section> chỉ
+  dùng class và style; KHÔNG dùng thuộc tính id ở bất kỳ thẻ nào (khung tài liệu đã có id).
+  Trong cảnh chỉ dùng thẻ chữ/ảnh của kit: p, h1–h6, span, strong, em, b, i, small, br,
+  hr, ul, ol, li, blockquote, figure, figcaption, img, video, source, div.
+- Không dùng các thẻ <audio>, <track>, <a>, <link>, <script>, <style>, <iframe>, <object>,
+  <embed>, <form>, <main>; không lồng <section>, không đặt class "clip"/"scene" lên phần
+  tử con, không mang data-start, data-duration, data-scene-id, data-no-timeline trên phần
+  tử con. <video> phải có muted và không có controls.
+- KHÔNG dùng thẻ <style>: CSS trong đó áp cho cả tài liệu chứ không riêng cảnh này. Chỉ
+  CSS tĩnh trong thuộc tính style (không url(), @import hay font ngoài) và không đặt lại
+  thời gian: không --start, --d, animation, animation-delay, animation-duration; không
+  position: fixed; trên <section> không display: none hay visibility: hidden.
 - Ảnh/clip chỉ dùng đúng đường dẫn trong <tai-nguyen> (dạng assets/...). Không dùng
   http(s)://, //host, fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, import().
+  Không gọi mạng, không iframe/object/embed.
 - Chữ trên hình là chữ thật, tiếng Việt đủ dấu; escape &, <, > thành &amp;, &lt;, &gt;.
 - Vùng an toàn Shorts: không đặt chữ trong khoảng 12% trên cùng và 20% dưới cùng (UI
   YouTube che); giữ tiêu đề ít nhất 64px, chữ hỗ trợ ít nhất 40px; rút gọn câu nếu chật.
@@ -164,6 +205,14 @@ class MotionError(Exception):
 
 class MotionOutputError(MotionError):
     """Model trả nội dung không dùng được làm kế hoạch cảnh hoặc cảnh sửa."""
+
+
+class _CustomSceneError(MotionOutputError):
+    """Cảnh custom sai quy tắc; ``code`` đi vào danh sách lỗi để lượt sửa đọc được."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class VideoFactoryToolsError(MotionError):
@@ -621,35 +670,176 @@ def parse_scene_replacement(raw: str, scene_id: str, checker: ModuleType) -> str
     raise MotionOutputError(f"model không trả cảnh '{scene_id}' thay thế")
 
 
-class _OpenTagParser(html.parser.HTMLParser):
-    """Đọc thuộc tính của thẻ mở đầu tiên (giá trị đã unescape như HTML)."""
+class _ScannedTag:
+    """Một thẻ mở trong cảnh custom: tên (chữ thường) và thuộc tính (giá trị đầu tiên)."""
 
-    def __init__(self) -> None:
+    __slots__ = ("name", "attrs")
+
+    def __init__(self, name: str, attrs: dict[str, str | None]) -> None:
+        self.name = name
+        self.attrs = attrs
+
+
+class _SceneTagScanner(html.parser.HTMLParser):
+    """Gom mọi thẻ mở của một cảnh custom + raw/vị trí của thẻ mở đầu tiên.
+
+    Vị trí thẻ mở lấy từ ``getpos()``/``get_starttag_text()`` của HTMLParser thay vì tự
+    quét dấu nháy: tokenizer của HTMLParser mới là nơi biết thẻ mở kết thúc ở đâu, kể cả
+    khi giá trị thuộc tính chứa ``>`` hay dấu nháy.
+    """
+
+    def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=True)
-        self.tag: str | None = None
-        self.attrs: list[tuple[str, str | None]] = []
+        self.text = text
+        # HTMLParser tăng dòng ở mỗi '\n' của chuỗi str; giữ đúng phép đếm đó.
+        self._line_starts = [0]
+        for line in text.split("\n")[:-1]:
+            self._line_starts.append(self._line_starts[-1] + len(line) + 1)
+        self.tags: list[_ScannedTag] = []
+        self.tag = ""
+        self.start = 0
+        self.raw = ""
+
+    def _offset(self) -> int:
+        line, column = self.getpos()
+        if 1 <= line <= len(self._line_starts):
+            return self._line_starts[line - 1] + column
+        return len(self.text)
+
+    def _record(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if not self.tags:
+            self.tag = tag.casefold()
+            self.start = self._offset()
+            self.raw = self.get_starttag_text() or ""
+        values: dict[str, str | None] = {}
+        for name, value in attrs:
+            values.setdefault(name.casefold(), value)
+        self.tags.append(_ScannedTag(tag.casefold(), values))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self.tag is None:
-            self.tag = tag
-            self.attrs = list(attrs)
+        self._record(tag, attrs)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
+        self._record(tag, attrs)
 
 
-def _open_tag_end(text: str) -> int:
-    """Vị trí ``>`` đóng thẻ mở đầu, bỏ qua ``>`` nằm trong giá trị thuộc tính."""
-    quote = ""
-    for index, char in enumerate(text):
-        if quote:
-            if char == quote:
-                quote = ""
-        elif char in ("'", '"'):
-            quote = char
-        elif char == ">":
-            return index
-    return -1
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+# Bản rút gọn của ``static_check._decode_css_escapes``: bộ kiểm tra tĩnh giải mã escape
+# cho cả tài liệu, còn Ops cần giải mã ngay trong thuộc tính style của cảnh custom để
+# ``\64 isplay: none`` không lách được quy tắc (không import được static_check ở đây vì
+# module đó chỉ có trong ``VIDEO_FACTORY_DIR`` lúc chạy).
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})(?:\s)?|\\(.)", re.DOTALL)
+
+
+def _decode_css_escapes(text: str) -> str:
+    """Giải mã escape CSS (``\\HH..`` và ``\\char``) tới khi ổn định."""
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            code = int(match.group(1), 16)
+            if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                return "\uFFFD"
+            return chr(code)
+        char = match.group(2) or ""
+        return "" if char == "\n" else char
+
+    value = str(text or "")
+    for _ in range(6):
+        decoded = _CSS_ESCAPE_RE.sub(replace, value)
+        if decoded == value:
+            break
+        value = decoded
+    return value
+
+
+def _style_declarations(raw: object) -> list[tuple[str, str]]:
+    """Các cặp ``(tên, giá trị)`` của một thuộc tính ``style`` (tách theo ``;``).
+
+    Bỏ chú thích CSS và giải mã escape trước khi tách: ``/* x */ display: none`` hay
+    ``\\64 isplay: none`` vẫn là một khai báo thật với trình duyệt.
+    """
+    text = _decode_css_escapes(_CSS_COMMENT_RE.sub(" ", str(raw or "")))
+    declarations: list[tuple[str, str]] = []
+    for part in text.split(";"):
+        name, _, value = part.partition(":")
+        name = name.strip().casefold()
+        if name:
+            declarations.append((name, value.strip()))
+    return declarations
+
+
+def _css_value(raw: str) -> str:
+    """Giá trị CSS đã bỏ ``!important`` và khoảng trắng để so khớp từ khoá."""
+    return re.sub(r"\s+", "", str(raw or "").split("!important")[0]).casefold()
+
+
+def custom_scene_violations(text: str) -> list[str]:
+    """Vi phạm quy tắc HTML của một cảnh ``custom``; rỗng nghĩa là hợp lệ.
+
+    Danh sách nằm ở :data:`CUSTOM_SCENE_FORBIDDEN_TAGS`, :data:`CUSTOM_SCENE_TIMING_ATTRS`
+    và :data:`CUSTOM_SCENE_TIMING_STYLES`; chúng là hợp đồng với
+    :data:`CUSTOM_SCENE_HTML_RULES` trong prompt (test đối chiếu hai bên). Cảnh custom là
+    HTML do model viết, nên mọi thứ có thể ảnh hưởng ra ngoài section của nó — CSS toàn
+    cục, thời gian, thẻ tài nguyên, id của khung — đều bị chặn ở đây.
+    """
+    problems: list[str] = []
+    scanner = _SceneTagScanner(str(text or ""))
+    scanner.feed(str(text or ""))
+    scanner.close()
+    for index, tag in enumerate(scanner.tags):
+        outer = index == 0
+        if tag.name in CUSTOM_SCENE_FORBIDDEN_TAGS:
+            problems.append(f"không được dùng thẻ <{tag.name}> trong cảnh custom")
+        if not outer and tag.name == "section":
+            problems.append("không được lồng <section> trong cảnh custom")
+        classes = str(tag.attrs.get("class") or "").split()
+        for token in classes:
+            if token not in CUSTOM_SCENE_CLASSES:
+                problems.append(
+                    f"class {token!r} không có trong danh sách class của cảnh custom "
+                    "(<bo-do-nghe>)"
+                )
+        if not outer:
+            for token in ("scene", "clip"):
+                if token in classes:
+                    problems.append(
+                        f"chỉ <section> ngoài cùng được mang class {token!r}"
+                    )
+            for name in CUSTOM_SCENE_TIMING_ATTRS:
+                if name in tag.attrs:
+                    problems.append(
+                        f"phần tử bên trong cảnh custom không được mang {name}"
+                    )
+        if "id" in tag.attrs:
+            problems.append(
+                "không được dùng thuộc tính id trong cảnh custom (chỉ khung tài liệu có id)"
+            )
+        if tag.name == "video":
+            if "muted" not in tag.attrs:
+                problems.append("thẻ <video> trong cảnh custom phải có muted")
+            if "controls" in tag.attrs:
+                problems.append("thẻ <video> trong cảnh custom không có controls")
+        for name, value in _style_declarations(tag.attrs.get("style")):
+            if name in CUSTOM_SCENE_TIMING_STYLES and not (
+                outer and name in ("--start", "--d")
+            ):
+                problems.append(
+                    f"style không được đặt lại thời gian bằng {name} (thời lượng do code "
+                    "ghi từ TTS)"
+                )
+            if name == "position" and _css_value(value) == "fixed":
+                problems.append("không được dùng position: fixed trong cảnh custom")
+            if outer and name == "display" and _css_value(value) == "none":
+                problems.append("cảnh custom không được ẩn chính nó bằng display: none")
+            if outer and name == "visibility" and _css_value(value) == "hidden":
+                problems.append(
+                    "cảnh custom không được ẩn chính nó bằng visibility: hidden"
+                )
+    unique: list[str] = []
+    for problem in problems:
+        if problem not in unique:
+            unique.append(problem)
+    return unique
 
 
 def _scene_classes(raw: object) -> str:
@@ -683,34 +873,52 @@ def _custom_scene_section(
     """Chuẩn hóa một cảnh custom: đúng một <section>, thời gian ghi lại từ timeline đo.
 
     HTML tự do của model là đường duy nhất nội dung không đi qua renderer escape; nó vẫn
-    phải là **một** section của đúng cảnh và sẽ qua ``static_check`` trước khi dựng.
-    Thuộc tính thời gian do model đặt luôn bị thay bằng số đo TTS.
+    phải là **một** section của đúng cảnh, không mang gì ảnh hưởng ra ngoài section đó
+    (:func:`custom_scene_violations`), và sẽ qua ``static_check`` trước khi dựng. Section
+    được dựng lại đúng bộ thuộc tính mà checker chấp nhận — class, data-scene-id,
+    data-start, data-duration, style — nên không có thuộc tính nào bị gửi lại cho model
+    sửa mà checker luôn từ chối.
     """
     text = str(raw or "").strip()
     if not text.casefold().startswith("<section"):
-        raise MotionOutputError(
-            f"cảnh custom '{scene_id}' phải bắt đầu bằng <section ...> của đúng cảnh"
+        raise _CustomSceneError(
+            "custom_html_shell",
+            f"cảnh custom '{scene_id}' phải bắt đầu bằng <section ...> của đúng cảnh",
         )
-    end = _open_tag_end(text)
-    if end == -1:
-        raise MotionOutputError(f"cảnh custom '{scene_id}' có thẻ <section> không đóng")
+    if not text.casefold().endswith("</section>"):
+        raise _CustomSceneError(
+            "custom_html_shell",
+            f"cảnh custom '{scene_id}' phải đóng bằng </section>",
+        )
+    scanner = _SceneTagScanner(text)
+    scanner.feed(text)
+    scanner.close()
+    if scanner.tag != "section" or not scanner.raw.endswith(">"):
+        raise _CustomSceneError(
+            "custom_html_shell", f"cảnh custom '{scene_id}' phải là thẻ <section>"
+        )
     checker = _load_tool("static_check")
     found = checker.extract_scenes(text)
     if len(found) != 1 or found[0].scene_id != scene_id:
         seen = ", ".join(scene.scene_id for scene in found) or "không có data-scene-id"
-        raise MotionOutputError(
-            f"cảnh custom '{scene_id}' phải là đúng một <section data-scene-id=\"{scene_id}\">; "
-            f"nhận được: {seen}"
+        raise _CustomSceneError(
+            "custom_html_shell",
+            f"cảnh custom '{scene_id}' phải là đúng một <section "
+            f'data-scene-id="{scene_id}">; nhận được: {seen}',
         )
-    open_tag = text[: end + 1]
-    parser = _OpenTagParser()
-    parser.feed(open_tag)
-    parser.close()
-    if parser.tag != "section":
-        raise MotionOutputError(f"cảnh custom '{scene_id}' phải là thẻ <section>")
-    attrs: dict[str, str | None] = {}
-    for name, value in parser.attrs:
-        attrs.setdefault(name, value)
+    if found[0].start != 0 or text[found[0].end :].strip():
+        raise _CustomSceneError(
+            "custom_html_shell",
+            f"cảnh custom '{scene_id}' chỉ được có đúng một <section> và không có nội "
+            "dung nào sau </section>",
+        )
+    problems = custom_scene_violations(text)
+    if problems:
+        raise _CustomSceneError(
+            "custom_html_rules",
+            f"cảnh custom '{scene_id}' vi phạm quy tắc HTML: " + "; ".join(problems),
+        )
+    attrs = scanner.tags[0].attrs
     rebuilt = ["<section"]
     rebuilt.append(f' class="{html.escape(_scene_classes(attrs.get("class")), quote=True)}"')
     rebuilt.append(f' data-scene-id="{html.escape(scene_id, quote=True)}"')
@@ -718,19 +926,8 @@ def _custom_scene_section(
     rebuilt.append(f' data-duration="{duration_s:.3f}"')
     style = _scene_style(attrs.get("style"), start_s, duration_s)
     rebuilt.append(f' style="{html.escape(style, quote=True)}"')
-    seen = {"class", "data-scene-id", "data-start", "data-duration", "style"}
-    for name, value in parser.attrs:
-        if name in seen:
-            continue
-        seen.add(name)
-        if not _ATTR_NAME_RE.match(name):
-            continue
-        if value is None:
-            rebuilt.append(f" {name}")
-        else:
-            rebuilt.append(f' {name}="{html.escape(str(value), quote=True)}"')
     rebuilt.append(">")
-    return "".join(rebuilt) + text[end + 1 :]
+    return "".join(rebuilt) + text[scanner.start + len(scanner.raw) :]
 
 
 def _error(scene_id: str, code: str, message: str) -> dict[str, str]:
@@ -765,7 +962,9 @@ def _apply_plan(
                     float(durations[scene_id]),
                 )
             except MotionOutputError as exc:
-                errors.append(_error(scene_id, "custom_html_shell", str(exc)))
+                errors.append(
+                    _error(scene_id, getattr(exc, "code", "custom_html_shell"), str(exc))
+                )
             else:
                 kinds[scene_id] = "custom"
             continue
@@ -1189,7 +1388,10 @@ def _write_render_request(
 
 __all__ = [
     "CUSTOM_SCENE_CLASSES",
+    "CUSTOM_SCENE_FORBIDDEN_TAGS",
     "CUSTOM_SCENE_HTML_RULES",
+    "CUSTOM_SCENE_TIMING_ATTRS",
+    "CUSTOM_SCENE_TIMING_STYLES",
     "CompositionOutcome",
     "MAX_REPAIRS",
     "MotionError",
@@ -1201,6 +1403,7 @@ __all__ = [
     "build_repair_messages",
     "compose_scene_plan",
     "compose_with_repairs",
+    "custom_scene_violations",
     "kit_dir",
     "load_kit",
     "parse_scene_plan",
