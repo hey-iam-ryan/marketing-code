@@ -125,7 +125,8 @@ Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh b
 
 Worker khớp mood theo `video.mood` (chấp nhận thêm `video.emotion` hoặc
 `video.audio_mood`); không có nhãn thì chỉ chọn track `default`. Nếu không có track
-khớp mood tường minh, worker thử `default`. Mỗi cảnh sau cảnh đầu nhận hiệu ứng
+khớp mood tường minh, worker thử `default`. Nhiều track cùng mood thì chọn track đầu
+theo thứ tự tên file, ổn định giữa các lần dựng (chưa xoay vòng track). Mỗi cảnh sau cảnh đầu nhận hiệu ứng
 `transition` (hoặc `whoosh`) tại `start_s` đo từ WAV TTS; `scene.audio.effect` có thể
 chọn loại khác hoặc đặt `none`. Nhạc chạy ở mức thấp, được sidechain-compress khi có
 lời kể với `level_sc=4`; nếu RMS lời kể dưới -35 dBFS hoặc không đo được, report ghi cảnh báo
