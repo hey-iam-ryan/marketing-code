@@ -13,7 +13,10 @@ Deploy chỉ đẩy `hermes.env`; `ops.env` và các key `APPROVAL_*`/`TELEGRAM_
 - [x] `scripts/merge-env-patch.sh` (server) chỉ thay/thêm key trong patch, giữ key và chú thích khác, backup `settings.env.bak-<thời gian>`, quyền 600, ghi nguyên tử
 - [x] Allowlist `infra/settings.env.managed` tường minh; từ chối `HERMES_*`, `SECRETS_MODE`, tên dạng TOKEN/_KEY/SECRET/PASSWORD
 - [x] Test: `test-write-ops-env.sh`, `test-write-settings-env.sh`, `test-deploy-ssh.sh` chạy trong CI; `docs/credentials.md` cập nhật
-- [ ] Chạy thật trên server: tạo GitHub Secrets/Variables, deploy, Ops log báo "đã gắn Telegram Channel" (việc của chủ dự án)
+- [x] Chạy thật trên server: tạo GitHub Secrets/Variables, deploy, Ops log báo "đã gắn Telegram Channel" (việc của chủ dự án)
+  (14/11: deploy `bcbed65` đã có code này, log deploy ghi đã merge file env của Ops và settings từ GitHub
+  Secrets/Variables; Ops lúc khởi động gắn Telegram Channel qua `telegram-main` (T019 giai đoạn A). Deploy `f0f9e35`
+  ngày 15/11 vẫn merge cả hai file)
 
 ## Ghi chú
 Key managed có Secret/Variable thì bị thay mỗi lần deploy (sửa tay key đó trên server sẽ bị ghi đè). Chưa chạy SSH/server thật trong kiểm tra.
