@@ -28,11 +28,14 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 _HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 # Trong image, protocol.py được chép cạnh worker; trong repo thì nằm ở services/video-factory.
 if not (_HERE / "protocol.py").is_file():
     sys.path.insert(0, str(_HERE.parent / "video-factory"))
 
 import protocol  # noqa: E402
+from generators import GENERATORS, GeneratorUnavailable  # noqa: E402  (chỉ thư viện chuẩn lúc import)
 
 WIDTH, HEIGHT = 1080, 1920
 DEFAULT_POLL_SECONDS = 5.0
@@ -62,10 +65,6 @@ class PromptRejected(Exception):
     def __init__(self, failing: dict[str, str]) -> None:
         super().__init__("; ".join(f"{scene}: {why}" for scene, why in failing.items()))
         self.failing = failing
-
-
-class GeneratorUnavailable(Exception):
-    reason = "model_unavailable"
 
 
 class Generator(Protocol):
@@ -136,6 +135,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _rounded(value: object) -> float | None:
+    return round(float(value), 3) if isinstance(value, (int, float)) else None
+
+
 def _failure_reason(exc: BaseException) -> str:
     if isinstance(exc, (PromptRejected, GeneratorUnavailable)):
         return exc.reason
@@ -198,6 +201,9 @@ class ImageWorker:
                 "model": self.generator.model,
                 "license": self.generator.license,
                 "style_prefix": STYLE_PREFIX,
+                "vram_cap_gb": getattr(self.generator, "vram_cap_gb", None),
+                "peak_vram_gb": _rounded(getattr(self.generator, "peak_vram_gb", None)),
+                "load_seconds": _rounded(getattr(self.generator, "load_seconds", None)),
                 "width": WIDTH,
                 "height": HEIGHT,
                 "images": entries,
@@ -257,22 +263,50 @@ class ImageWorker:
 
 
 def build_generator(kind: str) -> Generator:
+    """``fake`` cho test; ``sdxl``/``flux`` nạp model thật (cần GPU, torch, model mount)."""
     if kind == "fake":
         return FakeGenerator()
-    raise GeneratorUnavailable(f"bộ tạo hình chưa hỗ trợ: {kind}")
+    factory = GENERATORS.get(kind)
+    if factory is None:
+        raise GeneratorUnavailable(f"bộ tạo hình chưa hỗ trợ: {kind}")
+    started = time.monotonic()
+    generator = factory()
+    generator.load_seconds = time.monotonic() - started
+    return generator
+
+
+class _UnavailableGenerator:
+    """Model không nạp được: mỗi yêu cầu ghi ``images.failed`` (``model_unavailable``), worker không chết."""
+
+    name = "unavailable"
+    model = ""
+    license = ""
+
+    def __init__(self, error: GeneratorUnavailable) -> None:
+        self.error = error
+
+    def generate(self, *args: object, **kwargs: object) -> bytes:
+        raise GeneratorUnavailable(str(self.error))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--packages", type=Path, default=Path("/packages"), help="kho gói dùng chung")
-    parser.add_argument("--generator", choices=("fake",), default="fake")
+    parser.add_argument(
+        "--generator", choices=("fake", *GENERATORS), default=os.environ.get("IMAGE_GENERATOR", "fake")
+    )
     parser.add_argument("--poll", type=float, default=DEFAULT_POLL_SECONDS)
     parser.add_argument("--once", action="store_true", help="xử lý tối đa một yêu cầu rồi thoát")
     args = parser.parse_args(argv)
 
     # Kho gói dùng chung với Ops: file/thư mục mới phải ghi được cho nhóm (Ops dọn hình cũ).
     os.umask(0o002)
-    worker = ImageWorker(args.packages, generator=build_generator(args.generator))
+    try:
+        generator = build_generator(args.generator)
+    except GeneratorUnavailable as exc:
+        print(json.dumps({"ok": False, "reason": "model_unavailable", "error": str(exc)}, ensure_ascii=False), flush=True)
+        generator = _UnavailableGenerator(exc)
+    worker = ImageWorker(args.packages, generator=generator)
     while True:
         outcome = worker.run_once()
         if outcome.reason != "idle" or args.once:

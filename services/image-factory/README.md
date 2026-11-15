@@ -5,9 +5,28 @@ không mạng, 0 USD. Plan: [`plans/261115-1130-214-ai-cartoon-images/`](../../p
 
 ## Trạng thái
 
-- **Có:** `worker.py` (giao thức file, kiểm prompt, tiền tố phong cách, marker riêng), bộ tạo hình giả `fake`, test.
-- **Chưa có:** Dockerfile, service compose và bộ tạo hình model thật (FLUX.1 [schnell], dự phòng SDXL base 1.0).
-  Thêm cùng phase 01 của plan, khi đo được trên GPU của server trong giới hạn **12 GB VRAM**.
+- **Có:** `worker.py` (giao thức file, kiểm prompt, tiền tố phong cách, marker riêng), `generators.py` (SDXL base 1.0
+  fp16 mặc định; FLUX.1 [schnell] nén NF4 + CPU offload), `Dockerfile` (torch 2.14.1 CUDA 13.0, thư viện ghim trong
+  `requirements-image.txt`), service compose `image-factory` sau profile `image`, kiểm tra `image-bench` trong workflow
+  Server check, test với bộ tạo hình giả.
+- **Chưa bật:** deploy không build/khởi động service (profile `image` chưa có trong `COMPOSE_PROFILES`), Ops chỉ gửi
+  `image.request` khi `IMAGE_FACTORY_ENABLED` bật. Bật cả hai sau khi `image-bench` đạt (≤ 12 GB VRAM, ≤ 15 phút/video).
+
+## Model trên server
+
+Tải một lần bằng tài khoản Hugging Face của chủ server (FLUX.1 [schnell] gated: chấp nhận điều kiện trên trang model;
+token chỉ đọc, giữ riêng, nằm ở `~/.cache` chứ không trong thư mục model), ghim revision:
+
+```sh
+M="$HOME/marketing-deploy/shared/models/image"; mkdir -p "$M/hub"
+hf download black-forest-labs/FLUX.1-schnell --revision 741f7c3ce8b383c54771c7003378a50191e9efe9   --exclude "flux1-schnell.safetensors" "ae.safetensors" --cache-dir "$M/hub"          # 33,7 GB
+hf download stabilityai/stable-diffusion-xl-base-1.0 --revision 462165984030d82259a11f4367a4eed129e94a7b   --include "*.json" "*.txt" "*/*.fp16.safetensors" --cache-dir "$M/hub"                # 7,1 GB
+chmod -R a+rX "$M"; find "$M" -name token    # phải không in gì
+```
+
+Đặt `IMAGE_MODEL_HOST_DIR` trong `settings.env` trỏ tới thư mục đó; compose mount chỉ đọc vào `/models`
+(`HF_HOME=/models`, `HF_HUB_OFFLINE=1`). GPU và giới hạn VRAM: `IMAGE_FACTORY_GPU` (mặc định 0),
+`IMAGE_FACTORY_VRAM_GB` (mặc định 12, chặn cứng trong tiến trình bằng `set_per_process_memory_fraction`).
 
 ## Giao thức file (trong `/packages/<content_id>/`)
 
@@ -33,6 +52,6 @@ cùng gói nên dùng marker riêng `.image.inprogress`.
 ## Chạy và test
 
 ```sh
-python3 services/image-factory/worker.py --packages /packages --once    # bộ tạo hình giả
+python3 services/image-factory/worker.py --packages /packages --once --generator fake
 python3 -m unittest discover -s services/image-factory -p 'test_*.py'
 ```
