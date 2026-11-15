@@ -6,6 +6,7 @@
 #   Kiểm tra "voice": một lượt giọng VieNeu trên gói thử tạm, đo thời gian và RAM (T037, #155).
 #   Kiểm tra "brand-guard": dây chuyền chữ thật (model/key của Ops) trên 3 brief thử của T027,
 #   chấm Brand Guard, gói ghi vào thư mục tạm (#82). Tốn ~24 lượt model free.
+#   Kiểm tra "hardware": chỉ đọc CPU, RAM, đĩa, GPU và runtime GPU của Docker (T045, #214).
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -16,7 +17,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard]
+        options: [voice, brand-guard, hardware]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
