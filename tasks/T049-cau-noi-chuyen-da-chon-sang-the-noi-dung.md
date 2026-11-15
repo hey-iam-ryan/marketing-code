@@ -3,7 +3,7 @@ id: T049
 title: "Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher"
 stream: S4
 issue: 221
-status: cho-duyet
+status: xong
 wait: [T030, T033]
 ---
 ## Mục tiêu và đầu ra
@@ -31,5 +31,5 @@ PR: #197. Không tự đặt `tt:ready`, không tự đăng nội dung.
   tệp không phân biệt
 - [x] Test: Dockerfile copy đủ module nội bộ mà `content/__main__.py` dùng; listing thẻ
   dùng `state=all`
-- [ ] Chạy `--apply` thật lên `marketing-hq` (cần `PLANNER_REPO`/`PLANNER_GITHUB_TOKEN`
+- [x] ~~Chạy `--apply` thật lên `marketing-hq` (cần `PLANNER_REPO`/`PLANNER_GITHUB_TOKEN`~~ → chuyển sang T036 theo quyết định của Giám đốc ngày 2026-11-15
   trong `ops.env` ngoài repo)

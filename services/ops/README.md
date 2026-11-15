@@ -2211,11 +2211,17 @@ Nội dung in ra:
 
 - **Bước**: mỗi lần chuyển trạng thái trong `job_events` (append-only, ghi trong cùng
   giao dịch với job) kèm mốc bắt đầu và độ dài; mốc là lúc chuyển trạng thái thật, nên
-  bước chạy lâu trong một nhịp vẫn có độ dài thật. Chuyển tiếp khớp mã nhật ký thời gian
-  được gắn nhãn `kich-ban` (new → text_done), `giong-doc+dung` (rendering → rendered),
-  `caption` (rendered → packaged). Sự kiện không nối tiếp trạng thái trước (job tạo
-  trước migration, hoặc Ops cũ ghi trong lúc deploy) hiện `chưa có số liệu` và không
-  được gắn mã.
+  bước chạy lâu trong một nhịp vẫn có độ dài thật. Chỉ sự kiện tạo job (`from_state`
+  rỗng) là mốc bắt đầu; bước `new → text_done` tính từ mốc đó. Chuyển tiếp khớp mã nhật
+  ký thời gian được gắn nhãn `kich-ban` (new → text_done), `giong-doc+dung`
+  (rendering → rendered), `caption` (rendered → packaged).
+- **Lịch sử thiếu**: `job_events` chỉ có dữ liệu từ khi bảng được ghi, nên job tạo trước
+  đó (hoặc do Ops cũ tạo trong lúc deploy) có thể bắt đầu bằng một chuyển trạng thái
+  thường thay vì sự kiện tạo. Chuyển tiếp đầu tiên ấy vẫn hiện thành bước nhưng mốc bắt
+  đầu là `chưa có số liệu` (`start_at: null` trong `--json`); chỗ đứt giữa hai sự kiện
+  không nối tiếp trạng thái cũng vậy, thay vì lấy mốc của sự kiện trước. Các bước thiếu
+  mốc không được gắn mã và không được cộng vào tổng theo mã; **Tổng** chỉ tính chuỗi sự
+  kiện liền mạch cuối cùng.
 - **Giám đốc chờ duyệt**: hai dòng `script` và `package`, lấy đúng yêu cầu đã ghim trên
   job (không có thì yêu cầu mới nhất của loại đó), thời gian `created_at → decided_at`.
   Yêu cầu còn `pending`/`expired` hiện `chưa có số liệu`.
@@ -2240,8 +2246,8 @@ giống lệnh trạng thái; `timeline` không có khái niệm `failing` nên 
 `present`, `state`, `card_number`, `created_at`, `updated_at`, `steps` (mỗi bước
 `from_state`, `to_state`, `start_at`, `end_at`, `duration_seconds`, `code`, `note`),
 `approval_waits`, `publishes`, `codes`, `total_seconds`, `total_start`, `total_end`.
-Mốc thời gian là epoch giây; `duration_seconds`, `codes`, `total_seconds` là `null` khi
-chưa có số liệu.
+Mốc thời gian là epoch giây; `start_at`, `duration_seconds`, `codes`, `total_seconds` là
+`null` khi chưa có số liệu.
 
 ### Chạy test
 
@@ -2253,7 +2259,8 @@ python3 -m unittest discover -s services/ops -p 'test_*.py'
 rồi kiểm tra văn bản, `--json`, mã thoát, DB thiếu, sanitize lỗi và bảo đảm chỉ đọc (byte +
 mtime không đổi, ghi qua kết nối bị `sqlite3.OperationalError`). Phần dòng thời gian phủ
 chu kỳ đầy đủ với đồng hồ cố định, hai lần chờ duyệt, thời gian đăng, job cũ không có
-`job_events`, `--json` và việc lệnh không sửa DB.
+`job_events`, lịch sử bắt đầu giữa chừng, chỗ đứt giữa hai sự kiện, `--json` và việc
+lệnh không sửa DB.
 
 ## Vận hành service Ops
 

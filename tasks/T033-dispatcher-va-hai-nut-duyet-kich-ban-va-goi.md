@@ -3,7 +3,7 @@ id: T033
 title: "Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng"
 stream: S4
 issue: 87
-status: cho-duyet
+status: xong
 wait: [T031, T021]
 ---
 ## Mục tiêu và đầu ra
@@ -107,7 +107,7 @@ một tick tuỳ chọn, mặc định tắt.
 - [x] Token GitHub mới (nếu có) chỉ ghi tên key; không bí mật trong code/log
  (dùng lại `PLANNER_GITHUB_TOKEN`; chỉ tên trong `infra/secrets/ops.env.example` và
  `docs/credentials.md`)
-- [ ] Chạy thật trên server: chưa — chờ T019 dry-run và bổ sung `content/`/`scripts/` vào
+- [x] ~~Chạy thật trên server: chưa — chờ T019 dry-run và bổ sung `content/`/`scripts/` vào~~ → chuyển sang T036 theo quyết định của Giám đốc ngày 2026-11-15
  image Ops (ghi ở phần Giới hạn của `services/ops/README.md`)
 
 ## Ghi chú
