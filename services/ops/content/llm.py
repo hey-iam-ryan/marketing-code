@@ -32,6 +32,9 @@ ENV_API_KEY = "OPENROUTER_API_KEY"
 # Sinh kịch bản dài (hàng nghìn token) mất hơn mốc 20 giây dùng cho fetch nguồn.
 LLM_TIMEOUT_SECONDS = 180.0
 ENV_TEXT_PROVIDER = "TEXT_LLM_PROVIDER"
+# T052: provider riêng cho vai trò motion (kế hoạch cảnh JSON). Tách khỏi dây chuyền chữ
+# để Ops có thể chạy motion trên OpenCode Go trong khi writer/reviewer vẫn OpenRouter.
+ENV_MOTION_PROVIDER = "MOTION_LLM_PROVIDER"
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROVIDERS = {
     "openrouter": {
@@ -427,6 +430,24 @@ def ensure_distinct_vendors(writer_model: str, reviewer_model: str) -> None:
         )
 
 
+def _provider_from_env(role: str, env: Mapping[str, str]) -> str:
+    """Provider của vai trò: writer/reviewer theo TEXT, motion theo MOTION, còn lại OpenRouter.
+
+    Biến rỗng (đúng như ``infra/secrets/ops.env.example`` giao) là **mặc định**
+    ``openrouter``; chỉ giá trị khác rỗng và không hợp lệ mới là lỗi cấu hình.
+    """
+    if role in ("writer-vn", "reviewer"):
+        name = ENV_TEXT_PROVIDER
+    elif role == "motion":
+        name = ENV_MOTION_PROVIDER
+    else:
+        return "openrouter"
+    provider = (env.get(name) or "").strip() or "openrouter"
+    if provider not in PROVIDERS:
+        raise ModelConfigError(f"{name} phải là openrouter hoặc opencode-go")
+    return provider
+
+
 def role_client_from_env(
     role: str,
     transport: Transport | None = None,
@@ -439,12 +460,7 @@ def role_client_from_env(
         raise ValueError(f"vai trò không hỗ trợ: {role!r}")
     env = os.environ if environ is None else environ
     model_env = ROLE_MODEL_ENVS[role]
-    provider = (
-        str(env.get(ENV_TEXT_PROVIDER, "openrouter")).strip()
-        if role in ("writer-vn", "reviewer") else "openrouter"
-    )
-    if provider not in PROVIDERS:
-        raise ModelConfigError(f"{ENV_TEXT_PROVIDER} phải là openrouter hoặc opencode-go")
+    provider = _provider_from_env(role, env)
     key_env = PROVIDERS[provider]["key_env"]
     api_key = str(env.get(key_env) or "").strip()
     model = str(env.get(model_env) or "").strip()

@@ -7,7 +7,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 | File | Dùng để |
 |---|---|
 | `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
-| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn |
+| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` cho bộ dựng cảnh JSON (T052) |
 | `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` |
 | `scenes/*.html` | 10 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare`, `illustrated-narrator` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
@@ -41,6 +41,38 @@ trong image; runner và tài nguyên đều được copy trước khi container
   `data:` URI và neo `#`.
 - Đường dẫn được percent-decode lặp, từ chối ký tự điều khiển/khoảng trắng, chuẩn hóa
   `posixpath.normpath`; `%2e%2e`, `../` và đường dẫn ra ngoài kit/gói bị từ chối.
+
+## Bộ dựng cảnh từ kế hoạch JSON (T052 phase 1)
+
+`scene_templates.py` (cạnh `presets.py`) dựng cảnh bằng code thay vì để model viết tay
+HTML. Model chỉ trả **kế hoạch**: mỗi cảnh chọn một trong 10 template của kit, một
+biến thể bố cục và chữ cho các slot; module kiểm tra kế hoạch rồi dựng `<section>`.
+
+- **Danh mục:** `catalog()` liệt kê từng template (2–3 biến thể, slot kiểu `text`,
+  `text_list`, `emphasis`, `asset`, giới hạn ký tự, bắt buộc hay không, một dòng
+  "dùng khi nào"). Đây là thứ Ops đưa vào prompt, nhỏ hơn nhiều so với dump cả kit.
+  30 biến thể: `big-number` (center, left, compact), `clip-in-frame` (full, framed,
+  side), `illustrated-narrator` (card, tight, full) + mood, `kinetic-quote` (left,
+  center, right), `map` (focus-center, focus-left, focus-right), `news-image-zoom`
+  (full, split, inset), `split-compare` (split, stacked, asym), `sticker-pop`
+  (tilt-left, tilt-right, flat), `timeline` (vertical, compact, boxed), `transition`
+  (wipe, card, cta).
+- **Markup:** mỗi cảnh là `<section class="scene clip scene-safe" data-scene-id=...
+  data-start=... data-duration=... style="--start: ...; --d: ...;">`. Thân cảnh là
+  `.scene-body` cộng class gốc của kit (nếu có) và đúng một modifier
+  `.tpl-<template>--<variant>`; biến thể chỉ đổi CSS nên markup giống nhau. Không còn
+  class `layout-*`.
+- **Vùng an toàn:** `.scene-safe` giữ chữ trong khoảng 260px–1500px của khung 1920px
+  (UI Shorts che 12% trên và 20% dưới); `.scene-body` là cột flex căn giữa. Các lớp
+  chữ dùng chung: `.tpl-kicker`, `.tpl-caption`, `.tpl-support`, cùng class kit sẵn có
+  (`.headline`, `.big-number-value`, `.compare-value`, `.timeline-event`, ...).
+- **An toàn dữ liệu:** mọi chuỗi model gửi được HTML-escape (`quote=True`) và cắt theo
+  `max_chars`; id cảnh chỉ nhận `[A-Za-z0-9_-]`; asset phải nằm trong danh sách của gói
+  và đúng loại ảnh/clip; không có placeholder `{{TEN}}` nào được thay thế. Timing
+  (`data-start`, `data-duration`, `--start`, `--d`) chỉ lấy từ tham số đo TTS.
+- **Tài liệu:** `build_document` dùng lại `presets.build_shell`; tài liệu có cảnh
+  `illustrated-narrator` (dùng `data-lottie-src`) được nạp đúng một
+  `<script src="kit/lottie-runner.js">`.
 
 ## Allowlist của checker
 

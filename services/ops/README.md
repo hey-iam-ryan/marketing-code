@@ -292,7 +292,9 @@ python3 -m content.run_text \
 ```
 
 - Mặc định `TEXT_LLM_PROVIDER=openrouter`: **model id** là slug OpenRouter dạng
-  `<hãng>/<model>:free` (phần trước dấu `/` là hãng).
+  `<hãng>/<model>:free` (phần trước dấu `/` là hãng). Biến để trống (hoặc toàn khoảng
+  trắng) cũng là `openrouter` — đúng như `infra/secrets/ops.env.example` giao; chỉ giá trị
+  khác rỗng và không hợp lệ mới là lỗi cấu hình.
   Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
 - Request OpenRouter mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
@@ -1083,7 +1085,8 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
-| `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
+| `MODEL_MOTION` | — | Model của vai trò `motion` (lập kế hoạch cảnh JSON, T052: `scene_templates.catalog()` + code dựng HTML). Provider theo `MOTION_LLM_PROVIDER`; thiếu key/model thì bước dựng dùng preset |
+| `MOTION_LLM_PROVIDER` | `openrouter` | `openrouter` hoặc `opencode-go` cho riêng vai trò `motion`; `writer-vn`/`reviewer` vẫn theo `TEXT_LLM_PROVIDER`. Để trống (như `ops.env.example` giao) là `openrouter`; giá trị khác rỗng và khác hai lựa chọn này là lỗi cấu hình. Với `opencode-go`, `MODEL_MOTION` là model OpenCode Go (`deepseek-v4.1-flash`, …) và cần `OPENCODE_API_KEY` |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `IMAGE_FACTORY_ENABLED` | tắt | Bật lượt hình AI (T045): cảnh `ai_image` được ghi `image.request` cho container `image-factory`; **để tắt** cho tới khi container chạy trên server, nếu không video có cảnh `ai_image` sẽ chờ tới timeout. Tắt thì cảnh `ai_image` dùng preset như trước |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
@@ -1111,7 +1114,7 @@ Các tệp repo nằm ngoài build context được compose mount **chỉ đọc
 | `scripts/brand_guard.py` | `/app/scripts/brand_guard.py` | Brand Guard ở bước chữ |
 | `templates/channel-bible.vn.md` | `/app/templates/channel-bible.vn.md` | Channel Bible ở bước chữ |
 | `services/video-factory/protocol.py` | `/app/video-factory/protocol.py` | ghi `voice.request`/`render.request`, đọc kết quả giọng và dựng |
-| `services/video-factory/presets.py`, `static_check.py`, `kit/` | `/app/video-factory/...` | vai trò `motion` viết và kiểm composition, preset dự phòng |
+| `services/video-factory/presets.py`, `scene_templates.py`, `static_check.py`, `kit/` | `/app/video-factory/...` | vai trò `motion` dựng cảnh từ kế hoạch JSON, kiểm composition và preset dự phòng; thiếu `scene_templates.py` là mọi video thành preset (0 request) |
 
 `DISPATCHER_REPO_ROOT=/app` để `load_repo_tools` và đường dẫn Bible tìm đúng các mount
 trên. Khi thiếu `protocol.py` tại `VIDEO_FACTORY_DIR`, thiếu `ffprobe` trên `PATH`, thiếu
@@ -1145,9 +1148,12 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   có ✅ trên digest mới thì không dựng.
 - **Dựng ba lượt, giọng trước** (plan `261114-1022-voice-first-render-flow`): bước dựng ghi
   `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
-  Khi có `voice.done`, Ops gọi vai trò `motion` viết `composition.html` theo đúng thời lượng
-  đó rồi ghi `render.request`; model lỗi, hết hạn mức hoặc thiếu key/model thì dùng preset
-  cho mọi cảnh (D4, 0 USD) và ghi lý do trong `render.request.motion.reason`. Worker dựng
+  Khi có `voice.done`, Ops gọi vai trò `motion` lập **kế hoạch cảnh JSON** (template + biến
+  thể + slot, hoặc cảnh `custom` HTML) theo đúng thời lượng đó; code của Video Factory dựng
+  `composition.html` và Ops ghi `render.request`. Kế hoạch hỏng được sửa một lần, cảnh còn
+  lỗi (kể cả cảnh `custom` trượt `static_check`) dùng preset; model lỗi, hết hạn mức hoặc
+  thiếu key/model thì dùng preset cho mọi cảnh (D4, 0 USD) và ghi lý do trong
+  `render.request.motion.reason`. Worker dựng
   bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; lỗi **lúc dựng** giữ
   nguyên `composition.html` + `render.request` để chỉ dựng lại, còn lỗi composition/giọng
   (`static_check`, `bad_script`, `voice_stale`) mới viết lại. Model `motion` tối đa **3**
@@ -1155,6 +1161,26 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   khởi động lại); quá hạn thì dùng preset. **Một** ngân sách
   `DISPATCHER_RENDER_TIMEOUT_SECONDS` phủ cả ba lượt (giọng + motion + dựng); chờ quá hạn
   là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt.
+- **Chia 3 request của `motion`:** 1 request kế hoạch + tối đa 1 request sửa **kế hoạch**
+  (chỉ các entry lỗi) + tối đa 1 request sửa **HTML của một cảnh `custom`** trượt
+  `static_check`. Hai lượt sửa dùng chung hạn mức `MAX_REPAIRS = 2`, nên nếu lượt sửa kế
+  hoạch đã dùng hết 2 lần thì cảnh `custom` lỗi đi preset mà không có lượt sửa HTML. Hết
+  trần request giữa chừng (`BudgetExceeded`) **không** kéo cả video về preset: cảnh đã
+  dựng đúng được giữ, chỉ cảnh lỗi đi preset, và `render.request.motion.repairs` chỉ đếm
+  request thật đã gửi. Cả video chỉ thành preset khi request kế hoạch **đầu tiên** lỗi
+  (hoặc khi composition vẫn lỗi sau preset — khi đó Dispatcher ghi lý do vào
+  `render.request.motion.reason`).
+- **Cảnh `custom` bị giới hạn trong section của nó:** Ops chặn ngay ở bước kế hoạch — thẻ
+  nằm ngoài allowlist (không `<style>`, `<html>`, `<head>`, `<body>`, `<title>`, `<main>`,
+  `<svg>`, `<math>`, `<template>`, `<textarea>`, `<noscript>`, `<audio>`, ...; chỉ
+  `<section>` ngoài cùng, thẻ chữ/ảnh của kit, `<source>` trực tiếp trong `<video>`), không
+  markup khai báo `<!`/`<?` (chú thích, `<!DOCTYPE>`, CDATA, chỉ thị xử lý), không `id`,
+  không class ngoài `<bo-do-nghe>`, không lồng `<section>`/class `clip`/`scene`, không
+  `data-start`/`data-duration`/`data-scene-id`/`data-no-timeline` trên phần tử con, không
+  đặt lại thời gian (`--start`, `--d`, `animation*`) hay `position: fixed`, không
+  `display: none`/`visibility: hidden` trên chính section, không `!important`, và `<video>`
+  phải `muted` không `controls`; danh sách là `CUSTOM_SCENE_HTML_RULES` +
+  `CUSTOM_SCENE_ALLOWED_TAGS` trong `content/motion.py`.
 - **Hình AI (T045, plan `261115-1130-214-ai-cartoon-images`)**: khi `IMAGE_FACTORY_ENABLED` bật và kịch bản có cảnh
   `ai_image`, bước dựng ghi thêm `image.request` (prompt = `visual.description`, seed cố định theo gói + cảnh, ghim
   cùng `script_hash`) song song với `voice.request`. Motion chỉ chạy khi có cả `voice.done` và `images.done`; hình

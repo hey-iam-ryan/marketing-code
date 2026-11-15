@@ -493,7 +493,17 @@ class HappyPathTest(unittest.TestCase):
     def test_preset_and_repair_counts_are_reported(self):
         directory = support.make_package(
             self.root,
-            request={"repairs": 2, "preset_scenes": ["s2"], "motion": {"model": "fake/model:free", "requests": 3, "tokens": 500}},
+            request={
+                "repairs": 2,
+                "preset_scenes": ["s2"],
+                "motion": {
+                    "model": "fake/model:free",
+                    "requests": 3,
+                    "tokens": 500,
+                    "template_scenes": ["s1"],
+                    "custom_scenes": [],
+                },
+            },
         )
         _, outcome = run_worker(self.root, directory)
         self.assertTrue(outcome.ok)
@@ -501,6 +511,8 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["repairs"], 2)
         self.assertEqual(report["preset_scenes"], ["s2"])
         self.assertEqual(report["motion"]["requests"], 3)
+        self.assertEqual(report["motion"]["template_scenes"], ["s1"])
+        self.assertEqual(report["motion"]["custom_scenes"], [])
 
 
 class FailureTest(unittest.TestCase):

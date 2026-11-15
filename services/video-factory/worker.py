@@ -841,6 +841,12 @@ class RenderWorker:
                 "requests": _as_int(motion.get("requests")),
                 "tokens": motion.get("tokens"),
                 "tokens_estimated": bool(motion.get("tokens_estimated")),
+                "template_scenes": [
+                    str(item) for item in _as_sequence(motion.get("template_scenes"))
+                ],
+                "custom_scenes": [
+                    str(item) for item in _as_sequence(motion.get("custom_scenes"))
+                ],
             },
             "repairs": _as_int(request.get("repairs")),
             "preset_scenes": [str(item) for item in _as_sequence(request.get("preset_scenes"))],

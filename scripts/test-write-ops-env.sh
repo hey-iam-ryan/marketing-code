@@ -135,8 +135,11 @@ done < <(awk -F= '/^[A-Z][A-Z0-9_]*=/ { print $1 }' "$EXAMPLE")
 if [ -z "$missing" ]; then ok "deploy.yml truyền đủ key của ops.env.example"; else bad "deploy.yml thiếu key:$missing"; fi
 
 # 13. Chạy đúng hàm trong deploy.sh với file giả, không chạy deploy hoặc đọc key thật.
+# Ghi hàm ra file tạm rồi source: `source <(...)` không đọc được process substitution
+# trên bash 3.2 của macOS (hàm không được định nghĩa), trong khi CI chạy bash mới hơn.
+sed -n '/^write_ops_mcp_env() /,/^}/p' "$ROOT/scripts/deploy.sh" >"$TMP/write_ops_mcp_env.sh"
 # shellcheck disable=SC1090
-source <(sed -n '/^write_ops_mcp_env() /,/^}/p' "$ROOT/scripts/deploy.sh")
+source "$TMP/write_ops_mcp_env.sh"
 printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
   'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \
   'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=excluded' \
