@@ -40,6 +40,10 @@ VF_ID="$(dc ps -q --status running video-factory)"
 [ -n "$VF_ID" ] || { echo "❌ Container video-factory không chạy (cần profile video trong COMPOSE_PROFILES)"; exit 1; }
 
 cleanup() {
+  # Hết giờ mà worker còn dựng: không xoá (tránh đua với worker); báo cáo nói rõ gói còn lại.
+  if [ "${STATE:-}" = "timeout" ]; then
+    KEEP=1
+  fi
   if [ "$KEEP" != "1" ]; then
     # File trong gói do user của worker sở hữu: xoá từ container video-factory.
     dc exec -T video-factory sh -c 'rm -rf "/packages/$1"' sh "$CONTENT_ID" >/dev/null 2>&1 || true
@@ -237,7 +241,10 @@ if os.path.isfile(video):
 else:
     lines.append(f"- Video trong container ops: chưa có `{video}`")
 if state == "done":
-    lines.extend(report_lines())
+    try:
+        lines.extend(report_lines())
+    except Exception as exc:  # report.json lạ không được biến video đã xong thành lỗi
+        lines.append(f"- ⚠️ Không đọc được chi tiết report.json ({type(exc).__name__})")
 finish(state, elapsed, lines)
 PY
 )" || OUT=""
@@ -282,7 +289,11 @@ if [ "$KEEP" = "1" ]; then
 Chưa có bước upload tự động; xoá gói bằng
 \`docker compose --profile video exec -T video-factory rm -rf /packages/$CONTENT_ID\`."
 else
-  KEPT="đã xoá khỏi server (chọn \`keep_package\` để giữ lại)"
+  if [ "$STATE" = "timeout" ]; then
+    KEPT="**còn trên server** vì hết giờ khi worker có thể còn dựng; xoá tay khi xong"
+  else
+    KEPT="đã xoá khỏi server (chọn \`keep_package\` để giữ lại)"
+  fi
   FETCH="Chọn \`keep_package\` ở lần chạy sau để giữ gói thử trên server và tải \`video.mp4\` về xem."
 fi
 
