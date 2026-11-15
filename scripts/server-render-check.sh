@@ -278,8 +278,12 @@ LOGS="$(dc logs --no-color --since "$START_ISO" video-factory 2>&1 | tail -n 40 
 # container cũ có thể còn mount thư mục kit của bản đã bị dọn.
 MOUNT_REL="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/video-factory/kit"}}{{.Source}}{{end}}{{end}}' "$OPS_ID" 2>/dev/null \
   | sed -n 's#.*/releases/\([^/]*\)/.*#\1#p' | cut -c1-7)"
+MOUNT_DESTS="$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$OPS_ID" 2>/dev/null | tr ' ' '\n' | grep -E '^/app/' | tr '\n' ' ' || true)"
+STARTED="$(docker inspect -f '{{.State.StartedAt}}' "$OPS_ID" 2>/dev/null | cut -c1-19 || true)"
+CFG_KIT="$(dc config 2>/dev/null | grep -c 'video-factory/kit' || true)"
 KIT_LS="$(ops sh -c 'ls /app/video-factory/kit/presets 2>&1 | head -n 8' || true)"
 DIAG="- Mount kit của ops trỏ tới bản \`${MOUNT_REL:-không rõ}\`; bản đang chạy \`$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)\`
+- Điểm mount /app/* của ops: ${MOUNT_DESTS:-không rõ}; ops khởi động lúc ${STARTED:-không rõ}; compose config có ${CFG_KIT} dòng chứa video-factory/kit
 - \`ls /app/video-factory/kit/presets\` trong ops: $(printf '%s' "$KIT_LS" | tr '\n' ' ')"
 
 case "$STATE" in
