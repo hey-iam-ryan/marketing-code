@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 40/49 task xong.
+Tiến độ chung: 40/50 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -21,7 +21,7 @@ Tiến độ: 8/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 18/20
+Tiến độ: 18/21
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -45,6 +45,7 @@ Tiến độ: 18/20
 | T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | xong | — | #215 |
 | T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | xong | — | #216 |
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
+| T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | dang-lam | — | #233 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 

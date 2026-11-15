@@ -52,6 +52,8 @@ def script_doc(
     hook="Hóa ra chuyện này lại có một góc nhìn khác.",
     video_id=None,
     unique=True,
+    mood=None,
+    effect=None,
 ):
     video = {
         "id": video_id or content_id,
@@ -78,7 +80,9 @@ def script_doc(
     }
     if unique:
         video["unique_value"] = "Đối chiếu hai nguồn và kể bằng góc nhìn riêng"
-    return {
+    if mood is not None:
+        video["mood"] = mood
+    doc = {
         "version": 1,
         "video": video,
         "scenes": [
@@ -107,6 +111,9 @@ def script_doc(
             },
         ],
     }
+    if effect is not None:
+        doc["scenes"][0]["audio"] = {"effect": effect}
+    return doc
 
 
 def script_text(**kwargs):
@@ -239,6 +246,85 @@ class PipelineTest(unittest.TestCase):
             self.brief, self.bible_text, story_frames=("khung-thu",)
         )[0]["content"]
         self.assertIn("khung kể chuyện khung-thu", system)
+
+    def test_writer_prompt_lists_the_closed_audio_vocabulary_from_scene_script(self):
+        system = build_writer_messages(self.brief, self.bible_text)[0]["content"]
+        moods = ", ".join(sorted(self.tools.scene_script.AUDIO_MOODS))
+        effects = ", ".join(sorted(self.tools.scene_script.AUDIO_EFFECTS))
+
+        self.assertIn("video.mood", system)
+        self.assertIn(moods, system)
+        self.assertIn(effects, system)
+        self.assertIn("bỏ trống trường audio", system)
+        self.assertNotIn("{AUDIO_RULES}", system)
+
+    def test_writer_prompt_uses_the_audio_vocabulary_it_is_given(self):
+        system = build_writer_messages(
+            self.brief,
+            self.bible_text,
+            audio_moods=("mood-thu",),
+            audio_effects=("effect-thu",),
+        )[0]["content"]
+        self.assertIn("mood-thu", system)
+        self.assertIn("effect-thu", system)
+
+    def test_unknown_audio_mood_is_sent_back_and_repaired(self):
+        writer = FakeRole(
+            WRITER_MODEL,
+            [script_text(mood="hopeful"), script_text(mood="tense")],
+            "writer-vn",
+        )
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+
+        result = self.run_pipeline(writer, reviewer)
+
+        self.assertEqual(result.writer_attempts, 2)
+        retry = writer.messages[1][1]["content"]
+        self.assertIn("$.video.mood", retry)
+        self.assertIn("chọn một trong", retry)
+        self.assertIn("tense", retry)
+        script = yaml.safe_load(
+            (self.root / CONTENT_ID / "script.yaml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(script["video"]["mood"], "tense")
+
+    def test_unknown_audio_effect_is_sent_back_and_repaired(self):
+        writer = FakeRole(
+            WRITER_MODEL,
+            [script_text(effect="boom"), script_text(effect="whoosh")],
+            "writer-vn",
+        )
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+
+        result = self.run_pipeline(writer, reviewer)
+
+        self.assertEqual(result.writer_attempts, 2)
+        retry = writer.messages[1][1]["content"]
+        self.assertIn("$.scenes[0].audio.effect", retry)
+        self.assertIn("chọn một trong", retry)
+        self.assertIn("whoosh", retry)
+        script = yaml.safe_load(
+            (self.root / CONTENT_ID / "script.yaml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(script["scenes"][0]["audio"]["effect"], "whoosh")
+
+    def test_audio_labels_do_not_change_the_brand_guard_score(self):
+        scores = {}
+        for label, kwargs in (
+            ("plain", {}),
+            ("labelled", {"mood": "tense", "effect": "whoosh"}),
+        ):
+            with self.subTest(label=label):
+                writer = FakeRole(WRITER_MODEL, [script_text(**kwargs)], "writer-vn")
+                reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+                result = self.run_pipeline(writer, reviewer)
+                self.assertTrue(result.passed)
+                self.assertEqual(
+                    [reason["criterion"] for reason in result.brand_guard["reasons"]],
+                    list(CRITERIA),
+                )
+                scores[label] = result.brand_guard["score"]
+        self.assertEqual(scores["plain"], scores["labelled"])
 
     def test_fake_reviewer_pacing_failure_reduces_score_with_reason(self):
         writer = FakeRole(WRITER_MODEL, [script_text(), script_text()], "writer-vn")

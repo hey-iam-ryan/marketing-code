@@ -58,7 +58,11 @@ LICENSE_ALIASES = {
     "pixabay license": "licensed",
 }
 HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
-_AUDIO_EFFECT_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z", re.ASCII)
+# Tập giá trị đóng cho nhãn âm thanh (T050). Prompt writer đọc thẳng hai tập này nên
+# repo chỉ có một nguồn giá trị; mixer vẫn nhận slug tự do vì thư viện ngoài repo có thể
+# dùng nhãn khác, nhưng kịch bản phải chọn trong tập để khớp manifest đã duyệt.
+AUDIO_MOODS = frozenset({"calm", "curious", "dramatic", "funny", "tense", "warm"})
+AUDIO_EFFECTS = frozenset({"hit", "none", "pop", "transition", "whoosh"})
 
 
 class Finding(NamedTuple):
@@ -141,6 +145,28 @@ def _req_enum(obj: dict, key: str, allowed: set[str], path: str, out: list[Findi
     return value
 
 
+def _optional_enum(
+    obj: dict, key: str, allowed: set[str], path: str, out: list[Finding], *, hint: str = ""
+) -> str | None:
+    """Như ``_req_enum`` nhưng trường được phép vắng; thông báo luôn kèm gợi ý sửa."""
+    if key not in obj:
+        return None
+    suffix = f"; {hint}" if hint else ""
+    value = obj.get(key)
+    if not _s(value):
+        out.append(Finding("error", "SCHEMA", f"{path}.{key}",
+                           "nếu có thì phải là chuỗi không rỗng; chọn một trong: "
+                           f"{', '.join(sorted(allowed))}{suffix}"))
+        return None
+    text = value.strip()
+    if text not in allowed:
+        out.append(Finding("error", "SCHEMA", f"{path}.{key}",
+                           f"'{text}' không hợp lệ; chọn một trong: "
+                           f"{', '.join(sorted(allowed))}{suffix}"))
+        return None
+    return text
+
+
 def _check_audio(scene: dict, path: str, out: list[Finding]) -> None:
     """Validate the optional effect marker consumed by the Video Factory mixer."""
     if "audio" not in scene:
@@ -149,18 +175,14 @@ def _check_audio(scene: dict, path: str, out: list[Finding]) -> None:
     if not isinstance(audio, dict):
         out.append(Finding("error", "SCHEMA", f"{path}.audio", "nếu có thì phải là mapping"))
         return
-    if "effect" not in audio:
-        return
-    effect = audio.get("effect")
-    if not isinstance(effect, str) or not effect.strip() or not _AUDIO_EFFECT_SLUG.fullmatch(effect):
-        out.append(
-            Finding(
-                "error",
-                "SCHEMA",
-                f"{path}.audio.effect",
-                "phải là slug ASCII (tối đa 32 ký tự) hoặc 'none'",
-            )
-        )
+    _optional_enum(
+        audio,
+        "effect",
+        AUDIO_EFFECTS,
+        f"{path}.audio",
+        out,
+        hint="bỏ trống trường audio nếu cảnh không cần hiệu ứng",
+    )
 
 
 def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> tuple[float, str | None]:
@@ -291,10 +313,14 @@ def validate(doc: Any) -> list[Finding]:
         video = {}
     for key in ("id", "title", "hook"):
         _req_str(video, key, "$.video", out)
-    if "mood" in video and not _s(video.get("mood")):
-        out.append(
-            Finding("error", "SCHEMA", "$.video.mood", "nếu có thì phải là chuỗi không rỗng")
-        )
+    _optional_enum(
+        video,
+        "mood",
+        AUDIO_MOODS,
+        "$.video",
+        out,
+        hint="bỏ trống nếu không cần chọn nhạc theo cảm xúc",
+    )
     if not _s(video.get("unique_value")):
         out.append(Finding("error", "BG-UNIQUE", "$.video.unique_value", "mỗi video cần một giá trị riêng"))
     _req_enum(video, "channel", CHANNELS, "$.video", out)
