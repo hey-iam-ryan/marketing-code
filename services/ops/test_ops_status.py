@@ -766,6 +766,7 @@ class TimelineTest(unittest.TestCase):
             steps[("new", "text_done")]["duration_seconds"], 600.0
         )
         gap = steps[("script_review", "rendering")]
+        self.assertIsNone(gap["start_at"])
         self.assertIsNone(gap["duration_seconds"])
         self.assertIsNone(gap["code"])
         self.assertEqual(
@@ -780,8 +781,52 @@ class TimelineTest(unittest.TestCase):
         self.out = io.StringIO()
         code = self.run_timeline()
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertIn("script_review → rendering", self.out.getvalue())
-        self.assertIn("chưa có số liệu", self.out.getvalue())
+        self.assertIn(
+            "script_review → rendering · bắt đầu chưa có số liệu",
+            self.out.getvalue(),
+        )
+
+    def test_history_starting_mid_flight_keeps_the_first_transition(self):
+        self.build_lifecycle()
+        # Job đã chạy từ trước khi có job_events (hoặc Ops cũ tạo trong lúc
+        # deploy): bảng chỉ còn từ chuyển tiếp text_done → script_review.
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.execute(
+                "DELETE FROM job_events WHERE content_id = ?"
+                " AND (from_state IS NULL OR to_state = ?)",
+                (self.CONTENT_ID, dispatcher.TEXT_DONE),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        code = self.run_timeline(["timeline", self.CONTENT_ID, "--json"])
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        first = data["steps"][0]
+        self.assertEqual(
+            (first["from_state"], first["to_state"]),
+            (dispatcher.TEXT_DONE, dispatcher.SCRIPT_REVIEW),
+        )
+        self.assertIsNone(first["start_at"])
+        self.assertEqual(first["end_at"], self.t0 + 660)
+        self.assertIsNone(first["duration_seconds"])
+        self.assertIsNone(first["code"])
+        # Chuyển tiếp sau đó vẫn nối tiếp bình thường.
+        self.assertEqual(data["steps"][1]["start_at"], self.t0 + 660)
+        self.assertEqual(data["steps"][1]["duration_seconds"], 900.0)
+        self.assertIsNone(data["codes"]["kich-ban"])
+        self.assertEqual(data["total_start"], self.t0 + 660)
+
+        self.out = io.StringIO()
+        code = self.run_timeline()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn(
+            "text_done → script_review · bắt đầu chưa có số liệu",
+            self.out.getvalue(),
+        )
 
     def test_unknown_content_id_is_missing_data(self):
         self.build_lifecycle()
