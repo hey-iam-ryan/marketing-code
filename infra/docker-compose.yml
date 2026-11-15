@@ -152,6 +152,9 @@ services:
       YOUTUBE_TARGET: ${YOUTUBE_TARGET:-youtube-main}
       YOUTUBE_PRIVACY_STATUS: ${YOUTUBE_PRIVACY_STATUS:-private}
       YOUTUBE_ALLOW_PUBLIC: ${YOUTUBE_ALLOW_PUBLIC:-}
+      # Trần dung lượng video (byte) và timeout mạng (giây); sai giá trị thì tắt binding.
+      YOUTUBE_MAX_UPLOAD_BYTES: ${YOUTUBE_MAX_UPLOAD_BYTES:-134217728}
+      YOUTUBE_UPLOAD_TIMEOUT_SECONDS: ${YOUTUBE_UPLOAD_TIMEOUT_SECONDS:-120}
       # Dispatcher (T033); mặc định tắt. Token GitHub dùng PLANNER_GITHUB_TOKEN trong ops.env.
       DISPATCHER_ENABLED: ${DISPATCHER_ENABLED:-}
       DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}

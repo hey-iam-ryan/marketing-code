@@ -1875,21 +1875,33 @@ Nền tảng thứ hai nối vào vòng lặp Ops (sau Telegram Channel ở T038
 current_hash_of)` và `main()` truyền cả hai binding vào `run_loop`; thiếu cấu hình thì
 không có binding YouTube và Ops vẫn chạy heartbeat, báo cáo, duyệt, Dispatcher và Telegram.
 
+**Scope OAuth phải cấp trong MỘT lần đồng ý**: `youtube.upload` (đăng video) +
+`youtube.readonly` (cho `search.list`/`videos.list` của `find_by_key`; cũng là scope
+Analyst cần) + `yt-analytics.readonly` (Analyst). `youtube.force-ssl` thay được
+`youtube.upload` + `youtube.readonly`. Chỉ `youtube.upload` là **không đủ**: YouTube từ
+chối `search.list`/`videos.list` với lỗi 403 `insufficientPermissions`, nên
+`recover_inflight` không đối chiếu được và cơ chế chống đăng trùng thành vô dụng — một lần
+tiến trình chết giữa upload sẽ dẫn tới video thứ hai. Vì `YOUTUBE_REFRESH_TOKEN` dùng chung
+với Analyst, hãy cấp đủ cả ba scope trong cùng một consent (chi tiết:
+`docs/credentials.md`).
+
 - **Dùng chung hàng đợi với phần duyệt**: binding lấy đúng đối tượng `OpsQueue` mà
   `build_approvals()` mở cho tài khoản đích, không mở kết nối thứ hai trên cùng DB.
 - **Một DB một nền tảng**: `publish_due` không lọc job theo tài khoản, nên binding
-  **từ chối** khi `YOUTUBE_TARGET` và `TELEGRAM_CHANNEL_TARGET` trỏ vào cùng một DB
-  (so đường dẫn thật) — nếu không, job Telegram sẽ bị đẩy qua client YouTube và ngược
-  lại. Đây là lý do phải khai `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db,youtube-main=/data/youtube.db`
-  với hai DB khác nhau.
-- **`load_video`**: đọc `<PACKAGES_ROOT>/<content_id>/video.mp4` (phải có trong
-  `manifest.files`) và `captions/youtube.txt` do `content.run_package` ghi; **dòng đầu**
-  của caption là tiêu đề, phần còn lại (đã cắt khoảng trắng) là mô tả, hashtag nằm trong
-  mô tả. Nhãn AI lấy từ `manifest.ai_disclosure`: `synthetic_voice` **hoặc**
-  `synthetic_images` bật `containsSyntheticMedia` cho **video đó**. Sai `content_id`,
-  manifest thiếu/sai, `video.mp4` không được khai, caption/video thiếu, symlink, thoát
-  kho gói, hỏng UTF-8, rỗng hoặc thiếu tiêu đề đều ném `PermanentError`: job `failed`,
-  không gọi mạng, không bao giờ tải một video rỗng.
+  **từ chối** khi DB của `YOUTUBE_TARGET` trùng DB của **bất kỳ** tài khoản nào khác trong
+  `APPROVAL_TARGET_QUEUES` (so đường dẫn thật; log nêu tên các tài khoản trùng) — nếu
+  không, job của tài khoản này bị đẩy qua client của tài khoản kia, có khi đăng cùng một
+  gói hai lần dưới hai khóa. Vì vậy `APPROVAL_TARGET_QUEUES` phải khai DB riêng, ví dụ
+  `telegram-main=/data/ops.db,youtube-main=/data/youtube.db`.
+- **`load_video`**: đọc `<PACKAGES_ROOT>/<content_id>/video.mp4` **và**
+  `captions/youtube.txt`, cả hai đều phải được khai trong `manifest.files` (tiêu đề/mô tả
+  trở thành nội dung công khai nên phải nằm trong `package_hash`); **dòng đầu** của caption
+  là tiêu đề, phần còn lại (đã cắt khoảng trắng) là mô tả, hashtag nằm trong mô tả. Nhãn AI
+  lấy từ `manifest.ai_disclosure`: `synthetic_voice` **hoặc** `synthetic_images` bật
+  `containsSyntheticMedia` cho **video đó**. Sai `content_id`, manifest thiếu/sai, một
+  trong hai tệp không được khai, caption/video thiếu, symlink, thoát kho gói, hỏng UTF-8,
+  rỗng, thiếu tiêu đề hoặc caption đã chứa dấu khóa `[ops-key:` đều ném `PermanentError`:
+  job `failed`, không gọi mạng, không bao giờ tải một video rỗng.
 - **Access token tự làm mới**: `YoutubeChannel` nhận token tĩnh, nên binding bọc trong
   `_RefreshingYoutube`: mỗi lượt `find_by_key`/`publish` lấy access token từ
   `_YoutubeTokens`, cache tới `expires_in - 300` giây rồi làm mới bằng refresh token qua
@@ -1897,12 +1909,26 @@ không có binding YouTube và Ops vẫn chạy heartbeat, báo cáo, duyệt, D
   Lỗi mạng, 408/429/5xx là `TransientError` (job thử lại theo backoff); 400/401
   `invalid_grant` và phản hồi sai là `PermanentError` (job dừng, cần cấp lại quyền).
   Token, client secret và refresh token không vào `repr`/`str`/log/`last_error`.
+- **HTTP 401 của API**: token có thể bị thu hồi hoặc hết hạn sớm hơn `expires_in`; binding
+  bỏ token đã cache, làm mới rồi thử lại **đúng một** lần. 401 thứ hai vẫn là lỗi hẳn
+  (job `failed`). Lỗi 401 của chính token endpoint không thuộc đường này.
 - **`current_hash_of`**: `package.current_hash_of(content_id, PACKAGES_ROOT)`, tức
   `package_hash` tính lại từ file thật (kể cả `video.mp4`); gói đổi sau khi duyệt thì job
   `failed` và không gọi mạng.
-- **`find_by_key` thật**: dùng `YoutubeChannel.find_by_key` (`search.list` +
+- **`find_by_key` thật, có giãn nhịp**: dùng `YoutubeChannel.find_by_key` (`search.list` +
   `videos.list`, dấu `[ops-key: …]`) nên job còn `sending` sau khi tiến trình chết được
-  `recover_inflight` đối chiếu và **không** tải lên lần hai khi video đã có.
+  `recover_inflight` đối chiếu và **không** tải lên lần hai khi video đã có. Vì
+  `search.list` chỉ có 100 lượt/ngày còn `recover_inflight` hỏi lại mỗi vòng 10 giây,
+  cùng một khóa chỉ được tra mỗi 300 giây; sớm hơn thì binding ném `TransientError` mà
+  **không** gọi API, job giữ nguyên trạng thái cho lần sau.
+- **Lỗi token khi tra cứu là lỗi tạm thời**: nếu không lấy được access token trong
+  `find_by_key`, chưa biết video có tồn tại hay không nên job **không** bị đánh `failed`
+  (giữ `sending`/`queued`). Khi đăng thì giữ nguyên phân loại: lỗi hẳn dừng job.
+- **Heartbeat trong lúc tải video**: `run_loop` chỉ touch heartbeat mỗi vòng lặp, còn
+  healthcheck của compose đòi tuổi < 45 giây. Trong mỗi lời gọi YouTube, binding chạy một
+  thread daemon touch lại file mỗi 10 giây và dừng ở `finally`; sau 900 giây liên tục
+  (trần busy) thread tự dừng để một lời gọi treo thật vẫn làm container `unhealthy`.
+  Nhờ vậy upload dài không còn báo unhealthy giữa mỗi lần đăng.
 
 ### Cấu hình (biến môi trường)
 
@@ -1910,20 +1936,23 @@ không có binding YouTube và Ops vẫn chạy heartbeat, báo cáo, duyệt, D
 |---|---|---|
 | `YOUTUBE_CLIENT_ID` | — | OAuth client của Google Cloud (bí mật, `secrets/ops.env`); bắt buộc để đăng |
 | `YOUTUBE_CLIENT_SECRET` | — | Client secret (bí mật, `secrets/ops.env`); bắt buộc để đăng |
-| `YOUTUBE_REFRESH_TOKEN` | — | Refresh token đã cấp quyền **`youtube.upload`** (bí mật); bắt buộc để đăng |
+| `YOUTUBE_REFRESH_TOKEN` | — | Refresh token cấp trong **một lần đồng ý**: `youtube.upload` + `youtube.readonly` (+ `yt-analytics.readonly`) (bí mật); bắt buộc để đăng |
 | `YOUTUBE_TARGET` | `youtube-main` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng video |
 | `YOUTUBE_PRIVACY_STATUS` | `private` | `private`/`unlisted`/`public`; giá trị khác thì tắt binding |
 | `YOUTUBE_ALLOW_PUBLIC` | trống = không | `1`/`true`/`yes`/`on` mới cho phép `public` (POC T004 chưa có kết luận) |
+| `YOUTUBE_MAX_UPLOAD_BYTES` | `134217728` (128 MiB) | Trần dung lượng video một lần đọc vào RAM; số nguyên dương, sai thì tắt binding |
+| `YOUTUBE_UPLOAD_TIMEOUT_SECONDS` | `120` | Timeout mỗi thao tác mạng với YouTube (giây); số dương, sai thì tắt binding |
 | `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
-| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi YouTube; DB của nó phải **khác** DB của Telegram |
+| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi YouTube; DB của nó phải **khác** DB của mọi tài khoản khác |
 | `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/video.mp4` và `captions/youtube.txt` |
 
 Thiếu bất kỳ bí mật nào, thiếu phần duyệt, `YOUTUBE_TARGET` không có trong
-`APPROVAL_TARGET_QUEUES`, DB trùng DB Telegram, `YOUTUBE_PRIVACY_STATUS` sai hoặc
-`public` khi chưa bật `YOUTUBE_ALLOW_PUBLIC`: Ops ghi **một dòng log** chỉ nêu **tên
-biến** (không có token/giá trị) và chạy tiếp. Dòng log khởi động liệt kê các nền tảng đã
-gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-main và YouTube
-qua tài khoản youtube-main".
+`APPROVAL_TARGET_QUEUES`, DB trùng DB của tài khoản khác, `YOUTUBE_PRIVACY_STATUS` sai,
+`public` khi chưa bật `YOUTUBE_ALLOW_PUBLIC`, hoặc `YOUTUBE_MAX_UPLOAD_BYTES` /
+`YOUTUBE_UPLOAD_TIMEOUT_SECONDS` không phải số dương: Ops ghi **một dòng log** chỉ nêu
+**tên biến** (không có token/giá trị) và chạy tiếp. Dòng log khởi động liệt kê các nền
+tảng đã gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-main và
+YouTube qua tài khoản youtube-main".
 
 ### Chạy test
 
@@ -1931,21 +1960,30 @@ qua tài khoản youtube-main".
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
-`test_runner_youtube.py` (37 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
-hình → binding YouTube dùng lại `OpsQueue` của phần duyệt và `main` gắn **hai** binding;
-thiếu từng bí mật/thiếu hàng đợi/trùng DB Telegram/public khi chưa cho phép/privacy sai →
-không binding + đúng một dòng log; token cache tới `expires_in - 300`, thiếu `expires_in`
-thì làm mới mỗi lần, 429/5xx/mạng → `TransientError`, 400/401 → `PermanentError`, token
-không lộ trong `str`/`repr`/log/`last_error`; đọc `video.mp4` + caption thật (tiêu đề/mô
-tả/nhãn AI, thiếu file, không khai trong manifest, symlink file **và** thư mục, rỗng, hỏng
-UTF-8, sai `content_id`); đăng qua wrapper gửi đúng `privacyStatus`, `containsSyntheticMedia`,
-`Authorization: Bearer` và byte video; lỗi làm mới token giữ job `queued` để thử lại.
+`test_runner_youtube.py` (63 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
+hình → binding YouTube dùng lại `OpsQueue` của phần duyệt và `main` gắn **hai** binding
+(đúng đường dẫn heartbeat); thiếu từng bí mật/thiếu hàng đợi/trùng DB của **bất kỳ** tài
+khoản khác/`public` khi chưa cho phép/privacy sai/hai giới hạn sai → không binding + đúng
+một dòng log; token cache tới `expires_in - 300`, thiếu `expires_in` thì làm mới mỗi lần,
+429/5xx/mạng → `TransientError`, 400/401 → `PermanentError`, token không lộ trong
+`str`/`repr`/log/`last_error`; 401 của API → bỏ cache, làm mới, thử lại một lần, 401 thứ
+hai → `failed` (kèm test khóa định dạng thông điệp 401 của `YoutubeChannel`); tra cứu
+cùng khóa bị giãn 300 giây và lỗi token khi tra cứu là `TransientError`; heartbeat được
+touch trong lúc gọi chậm và **thôi** touch sau khi gọi xong/treo quá trần; trần dung lượng
+và timeout từ env đi vào client; đọc `video.mp4` + caption thật (tiêu đề/mô tả/nhãn AI,
+thiếu file, không khai trong manifest, caption chứa `[ops-key:`, symlink file **và** thư
+mục, rỗng, hỏng UTF-8, sai `content_id`); đăng qua wrapper gửi đúng `privacyStatus`,
+`containsSyntheticMedia`, `Authorization: Bearer` và byte video; lỗi làm mới token giữ job
+`queued` để thử lại; và job `sending` sau khi "chết" giữa upload được đối chiếu thấy video
+đã đăng → `sent` **không** mở phiên tải lên lần hai. `test_oauth_refresh.py` (6 test) phủ
+phân loại lỗi của helper dùng chung, kể cả mã HTTP không phải số.
 
 ### Giới hạn còn lại
 
 - **Chưa đăng thật lên YouTube trong repo này**: cần refresh token có scope
-  `youtube.upload`, project Google Cloud bật YouTube Data API v3 và một gói thật; đây là
-  việc kiểm trên server, không phải test cục bộ.
+  `youtube.upload` + `youtube.readonly` (+ `yt-analytics.readonly` nếu dùng Analyst),
+  project Google Cloud bật YouTube Data API v3 và một gói thật; đây là việc kiểm trên
+  server, không phải test cục bộ.
 - **Chưa có nhãn AI mức kênh**: `containsSyntheticMedia` chỉ đi theo từng video từ
   manifest; kênh không có cờ mặc định (giữ tương thích `YoutubeChannel`).
 - **Mặc định không công khai**: `public` chỉ khi `YOUTUBE_ALLOW_PUBLIC=1`; POC T004 (Q5)
@@ -1953,6 +1991,8 @@ UTF-8, sai `content_id`); đăng qua wrapper gửi đúng `privacyStatus`, `cont
 - **`find_by_key` phụ thuộc chỉ mục tìm kiếm của YouTube** (độ trễ vài phút), nên một
   video vừa tải lên có thể chưa được thấy ngay; khi đó lần thử lại có thể tải lên lần hai
   nếu job đã lỗi tạm thời — cùng giới hạn đã ghi ở mục YouTube phía trên.
+- **Giãn nhịp tra cứu là 300 giây mỗi khóa**: một job kẹt `sending` có thể mất tới 5 phút
+  mới được đối chiếu lại; đây là giá để giữ hạn mức `search.list` 100 lượt/ngày.
 - **Caption YouTube lấy nguyên dòng đầu làm tiêu đề**: caption do `content.run_package`
   ghi luôn đúng dạng; caption viết tay sai dạng sẽ `failed` thay vì đoán.
 
@@ -2114,8 +2154,11 @@ hai**, và trường hợp `load_video` ném lỗi lạ thì job `failed` chứ 
 
 Chuẩn bị ngoài repo (không commit): access token OAuth của kênh, một tệp video ngắn, và
 `content_id` đã duyệt. Google Cloud project phải bật YouTube Data API v3 và OAuth ở chế độ
-"In production" (mục 7 thiết kế, ghi chú YouTube). Scope OAuth cần là **`youtube.upload`**
-(khai báo và cấp quyền theo `docs/credentials.md`).
+"In production" (mục 7 thiết kế, ghi chú YouTube). Với đoạn mã dưới đây (chỉ `videos.insert`)
+thì **`youtube.upload`** là đủ. Binding Publisher trong `runner.py` (T053) cần thêm
+**`youtube.readonly`** — hoặc dùng **`youtube.force-ssl`** thay cho cả hai — vì nó còn tra
+lại video đã đăng bằng `search.list`/`videos.list`; xem mục "Đăng gói đã duyệt lên YouTube".
+Khai báo và cấp quyền theo `docs/credentials.md`.
 
 ```python
 import time

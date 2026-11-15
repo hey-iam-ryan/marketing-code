@@ -129,6 +129,9 @@ def refresh_access_token(
     if failure:
         raise OAuthRefreshTransientError(failure) from None
 
+    if isinstance(status, bool) or not isinstance(status, int):
+        # Transport lạ trả None/str/bool: giữ hợp đồng lỗi đã phân loại thay vì TypeError.
+        raise OAuthRefreshError('refresh token: mã HTTP không hợp lệ')
     if status in (400, 401):
         # invalid_grant: refresh token bị thu hồi/hết hạn hoặc sai client.
         raise OAuthRefreshError(f"refresh token: HTTP {status}; cần cấp lại quyền")
