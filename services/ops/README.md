@@ -1053,7 +1053,8 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
-| `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
+| `MODEL_MOTION` | — | Model của vai trò `motion` (lập kế hoạch cảnh JSON, T051: `scene_templates.catalog()` + code dựng HTML). Provider theo `MOTION_LLM_PROVIDER`; thiếu key/model thì bước dựng dùng preset |
+| `MOTION_LLM_PROVIDER` | `openrouter` | `openrouter` hoặc `opencode-go` cho riêng vai trò `motion`; `writer-vn`/`reviewer` vẫn theo `TEXT_LLM_PROVIDER`. Với `opencode-go`, `MODEL_MOTION` là model OpenCode Go (`deepseek-v4.1-flash`, …) và cần `OPENCODE_API_KEY`; giá trị khác hai lựa chọn này là lỗi cấu hình |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `IMAGE_FACTORY_ENABLED` | tắt | Bật lượt hình AI (T045): cảnh `ai_image` được ghi `image.request` cho container `image-factory`; **để tắt** cho tới khi container chạy trên server, nếu không video có cảnh `ai_image` sẽ chờ tới timeout. Tắt thì cảnh `ai_image` dùng preset như trước |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
@@ -1115,9 +1116,12 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   có ✅ trên digest mới thì không dựng.
 - **Dựng ba lượt, giọng trước** (plan `261114-1022-voice-first-render-flow`): bước dựng ghi
   `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
-  Khi có `voice.done`, Ops gọi vai trò `motion` viết `composition.html` theo đúng thời lượng
-  đó rồi ghi `render.request`; model lỗi, hết hạn mức hoặc thiếu key/model thì dùng preset
-  cho mọi cảnh (D4, 0 USD) và ghi lý do trong `render.request.motion.reason`. Worker dựng
+  Khi có `voice.done`, Ops gọi vai trò `motion` lập **kế hoạch cảnh JSON** (template + biến
+  thể + slot, hoặc cảnh `custom` HTML) theo đúng thời lượng đó; code của Video Factory dựng
+  `composition.html` và Ops ghi `render.request`. Kế hoạch hỏng được sửa một lần, cảnh còn
+  lỗi (kể cả cảnh `custom` trượt `static_check`) dùng preset; model lỗi, hết hạn mức hoặc
+  thiếu key/model thì dùng preset cho mọi cảnh (D4, 0 USD) và ghi lý do trong
+  `render.request.motion.reason`. Worker dựng
   bằng chính giọng đã lưu. `voice.failed`/`render.failed` báo 🔴; lỗi **lúc dựng** giữ
   nguyên `composition.html` + `render.request` để chỉ dựng lại, còn lỗi composition/giọng
   (`static_check`, `bad_script`, `voice_stale`) mới viết lại. Model `motion` tối đa **3**
