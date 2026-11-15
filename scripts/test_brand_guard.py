@@ -79,9 +79,17 @@ class BuildPromptTest(unittest.TestCase):
 
     def test_system_prompt_describes_the_storytelling_criteria(self):
         system = brand_guard.SYSTEM_PROMPT
-        self.assertIn("năm tiêu chí", system)
+        self.assertIn("bảy tiêu chí", system)
         self.assertIn("bien-doi", system)
         self.assertIn("an-toan-nguoi-that", system)
+
+    def test_system_prompt_checks_hook_and_twist_timing(self):
+        system = brand_guard.SYSTEM_PROMPT
+        self.assertIn("hook-3s", system)
+        self.assertIn("twist-15s", system)
+        self.assertIn("3 giây đầu", system)
+        self.assertIn("trước giây thứ 15", system)
+        self.assertIn("Channel Bible", system)
 
     def test_user_message_contains_script_bible_and_history(self):
         history = [{"frame": "so-sanh", "hook": "Hook cũ số một"}]
@@ -142,7 +150,7 @@ class ParseResponseTest(unittest.TestCase):
                     brand_guard.parse_response(json.dumps(body))
 
     def test_new_criteria_are_accepted_when_present(self):
-        for criterion in ("bien-doi", "an-toan-nguoi-that"):
+        for criterion in ("bien-doi", "an-toan-nguoi-that", "hook-3s", "twist-15s"):
             body = json.loads(response())
             for item in body["reasons"]:
                 if item["criterion"] == criterion:
@@ -152,7 +160,7 @@ class ParseResponseTest(unittest.TestCase):
                 self.assertIn(criterion, [r["criterion"] for r in verdict["reasons"]])
 
     def test_missing_new_criterion_is_rejected(self):
-        for criterion in ("bien-doi", "an-toan-nguoi-that"):
+        for criterion in ("bien-doi", "an-toan-nguoi-that", "hook-3s", "twist-15s"):
             body = json.loads(response())
             body["reasons"] = [r for r in body["reasons"] if r["criterion"] != criterion]
             with self.subTest(criterion=criterion):
@@ -209,9 +217,39 @@ class EvaluateTest(unittest.TestCase):
         report, _ = self.run_eval(self._response_with_ok(5, "an-toan-nguoi-that", True))
         self.assertTrue(report["passed"])
 
+    def test_pacing_failures_deduct_points_and_explain_why(self):
+        hook_report, _ = self.run_eval(self._response_with_ok(5, "hook-3s", False))
+        twist_report, _ = self.run_eval(self._response_with_ok(5, "twist-15s", False))
+        body = json.loads(response(score=5))
+        for reason in body["reasons"]:
+            if reason["criterion"] in ("hook-3s", "twist-15s"):
+                reason.update(ok=False, note=f"{reason['criterion']} chưa đạt")
+        both_report, _ = self.run_eval(json.dumps(body, ensure_ascii=False))
+
+        self.assertEqual(hook_report["score"], 4)
+        self.assertEqual(twist_report["score"], 4)
+        self.assertEqual(both_report["score"], 3)
+        for report, criterion in (
+            (hook_report, "hook-3s"),
+            (twist_report, "twist-15s"),
+            (both_report, "hook-3s"),
+            (both_report, "twist-15s"),
+        ):
+            reason = next(r for r in report["reasons"] if r["criterion"] == criterion)
+            self.assertFalse(reason["ok"])
+            self.assertIn("Trừ 1 điểm", reason["note"])
+
+    def test_pacing_deductions_do_not_drop_score_below_one(self):
+        body = json.loads(response(score=1))
+        for reason in body["reasons"]:
+            if reason["criterion"] in ("hook-3s", "twist-15s"):
+                reason["ok"] = False
+        report, _ = self.run_eval(json.dumps(body, ensure_ascii=False))
+        self.assertEqual(report["score"], 1)
+
     def test_other_failed_criteria_do_not_block_when_score_is_enough(self):
         for criterion in CRITERIA:
-            if criterion in brand_guard.BLOCKING_CRITERIA:
+            if criterion in (*brand_guard.BLOCKING_CRITERIA, *brand_guard.PACING_CRITERIA):
                 continue
             report, _ = self.run_eval(self._response_with_ok(4, criterion, False))
             self.assertTrue(report["passed"], criterion)

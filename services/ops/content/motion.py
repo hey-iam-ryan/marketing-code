@@ -253,6 +253,8 @@ QUY TẮC KỸ THUẬT:
   giữ số tối đa khoảng 5–6 ký tự; viết gọn số dài (ví dụ: 1,2 triệu) hoặc thêm class compact.
 - Hai cảnh liền nhau phải khác bố cục và kiểu chuyển động; luân phiên căn trái/phải,
   toàn màn hình/khung chia và nhịp tĩnh/động để cảnh kế không giống cảnh trước.
+- Đổi cảnh hoặc khung hình mỗi 2–4 giây. Với cảnh dài hơn 4 giây, đổi hình/bố cục trong
+  section nhưng giữ id và thời lượng; luân phiên ảnh/clip, đồ họa/code, thẻ chữ, tránh lặp kiểu.
 - Nhấn năm, số liệu và tên riêng bằng .emphasis-marker hoặc .emphasis-underline.
   Hook và câu then chốt có thể hiện từng từ bằng .word-reveal trên từng span, đặt
   style="--i: N" theo thứ tự từ 0; độ trễ luôn tính từ đầu cảnh.

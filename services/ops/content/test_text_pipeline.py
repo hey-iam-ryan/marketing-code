@@ -32,7 +32,15 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 SAMPLE_BRIEF = REPO_ROOT / "templates" / "brief.example.yaml"
 BIBLE_PATH = REPO_ROOT / "templates" / "channel-bible.vn.md"
 CONTENT_ID = "vn-0001"
-CRITERIA = ("giong-van", "channel-bible", "nguyen-ban", "bien-doi", "an-toan-nguoi-that")
+CRITERIA = (
+    "giong-van",
+    "channel-bible",
+    "nguyen-ban",
+    "bien-doi",
+    "an-toan-nguoi-that",
+    "hook-3s",
+    "twist-15s",
+)
 WRITER_MODEL = "meta-llama/writer-test:free"
 REVIEWER_MODEL = "qwen/reviewer-test:free"
 
@@ -105,8 +113,16 @@ def script_text(**kwargs):
     return yaml.safe_dump(script_doc(**kwargs), allow_unicode=True, sort_keys=False)
 
 
-def guard_response(score=4, ok=True):
-    reasons = [{"criterion": criterion, "ok": ok, "note": "nhận xét"} for criterion in CRITERIA]
+def guard_response(score=4, ok=True, failed_criteria=()):
+    failed = set(failed_criteria)
+    reasons = [
+        {
+            "criterion": criterion,
+            "ok": ok and criterion not in failed,
+            "note": f"thiếu nhịp {criterion}" if criterion in failed else "nhận xét",
+        }
+        for criterion in CRITERIA
+    ]
     return json.dumps({"score": score, "reasons": reasons}, ensure_ascii=False)
 
 
@@ -197,6 +213,33 @@ class PipelineTest(unittest.TestCase):
             FakeRole(WRITER_MODEL, [script_text()], "writer-vn"),
             FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer"),
         )
+
+    def test_writer_prompt_requires_a_fast_hook_and_early_twist_from_the_bible(self):
+        messages = build_writer_messages(self.brief, self.bible_text)
+        system = messages[0]["content"]
+        self.assertIn("hook trong 3 giây đầu", system)
+        self.assertIn("twist/reveal", system)
+        self.assertIn("trước giây thứ 15", system)
+        self.assertIn("mục 6", system)
+
+    def test_fake_reviewer_pacing_failure_reduces_score_with_reason(self):
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(
+            REVIEWER_MODEL,
+            [guard_response(5, failed_criteria={"hook-3s"})],
+            "reviewer",
+        )
+
+        result = self.run_pipeline(writer, reviewer)
+
+        self.assertEqual(result.brand_guard["score"], 4)
+        self.assertTrue(result.passed)
+        hook = next(
+            reason for reason in result.brand_guard["reasons"]
+            if reason["criterion"] == "hook-3s"
+        )
+        self.assertFalse(hook["ok"])
+        self.assertIn("Trừ 1 điểm", hook["note"])
 
     def test_success_writes_valid_draft_package(self):
         writer, reviewer = self.success_clients()

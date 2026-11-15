@@ -160,7 +160,13 @@ scenes:
 Quy tắc nội dung: giọng "mình – các bạn", câu ngắn; nội dung bên thứ ba
 (stock/news_image/news_clip) tối đa 50% tổng thời lượng, mỗi news_clip tối đa 5 giây và
 phải có narration; có ảnh/video AI thì synthetic_images: true; có giọng hoặc hình AI thì
-phải có label. Chỉ trả về YAML, không thêm chữ nào khác."""
+phải có label.
+
+NHỊP KỂ (theo khung ở mục 6 Channel Bible):
+- Mở narration bằng hook trong 3 giây đầu (video.hook cùng ý).
+- Đặt twist/reveal có căn cứ trước giây thứ 15; cộng duration_s theo thứ tự cảnh, không bịa để gây bất ngờ.
+
+Chỉ trả về YAML, không thêm chữ nào khác."""
 
 
 def _data_block(value: object) -> str:
