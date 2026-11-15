@@ -18,7 +18,12 @@ giá trị mặc định, riêng ``assets`` phải là danh sách nếu có):
   "scenes": [{"id": "s1", "duration_s": 4.2, "type": "news_clip"}],
   "assets": [
     {"file": "assets/anh.jpg", "source": "https://...", "license": "cc-by"}
-  ]
+  ],
+  "audio": {
+    "files": [
+      {"file": "music/track.wav", "source": "https://...", "license": "CC0-1.0"}
+    ]
+  }
 }
 ```
 
@@ -495,21 +500,13 @@ def normalized_license(scene_script: Any, value: object) -> str | None:
     return aliases.get(text.casefold(), text)
 
 
-def check_assets(
-    scene_script: Any, report: Mapping[str, Any]
+def _check_asset_entries(
+    scene_script: Any, assets: Sequence[Any], *, path_prefix: str
 ) -> list[QaFinding]:
-    """Luật: mọi tài nguyên trong ``report.json`` có nguồn và giấy phép hợp lệ."""
-    if not isinstance(report, Mapping):
-        return [QaFinding(RULE_ASSETS, "QA-ASSETS", "thiếu hoặc sai report.json")]
-    assets = report.get("assets")
-    if assets is None:
-        return []
-    if not isinstance(assets, list):
-        return [QaFinding(RULE_ASSETS, "QA-ASSETS", "$.assets phải là danh sách")]
     licenses = getattr(scene_script, "LICENSES", set())
     results: list[QaFinding] = []
     for index, asset in enumerate(assets):
-        path = f"$.assets[{index}]"
+        path = f"{path_prefix}[{index}]"
         if not isinstance(asset, Mapping):
             results.append(QaFinding(RULE_ASSETS, "QA-ASSETS", f"{path} phải là object"))
             continue
@@ -538,6 +535,39 @@ def check_assets(
                     f"chọn một trong: {', '.join(sorted(licenses))}",
                 )
             )
+    return results
+
+
+def check_assets(
+    scene_script: Any, report: Mapping[str, Any]
+) -> list[QaFinding]:
+    """Luật: mọi hình và audio asset trong ``report.json`` có nguồn/giấy phép hợp lệ."""
+    if not isinstance(report, Mapping):
+        return [QaFinding(RULE_ASSETS, "QA-ASSETS", "thiếu hoặc sai report.json")]
+    results: list[QaFinding] = []
+    assets = report.get("assets")
+    if assets is not None:
+        if not isinstance(assets, list):
+            results.append(QaFinding(RULE_ASSETS, "QA-ASSETS", "$.assets phải là danh sách"))
+        else:
+            results.extend(_check_asset_entries(scene_script, assets, path_prefix="$.assets"))
+
+    audio = report.get("audio")
+    if audio is not None:
+        if not isinstance(audio, Mapping):
+            results.append(QaFinding(RULE_ASSETS, "QA-ASSETS", "$.audio phải là object"))
+        else:
+            audio_files = audio.get("files")
+            if not isinstance(audio_files, list):
+                results.append(
+                    QaFinding(RULE_ASSETS, "QA-ASSETS", "$.audio.files phải là danh sách")
+                )
+            else:
+                results.extend(
+                    _check_asset_entries(
+                        scene_script, audio_files, path_prefix="$.audio.files"
+                    )
+                )
     return results
 
 

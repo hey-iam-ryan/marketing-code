@@ -135,7 +135,10 @@ không đổi.
 `ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
-`motion.requests/tokens`, tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`.
+`motion.requests/tokens`, tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`. T046 bổ sung
+`audio` gồm `mood`, `mixed`, `warnings` và `files[]`; mỗi file được trộn có `kind`, `file`,
+`source`, `license` và thông tin cảnh/thời điểm nếu là hiệu ứng. Package QA kiểm tra nguồn và
+giấy phép trong `audio.files` như với `assets[]`.
 
 ## 4. Cảnh và loại hình ảnh ở v1
 

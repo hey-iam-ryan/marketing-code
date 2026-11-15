@@ -239,6 +239,36 @@ class QaRuleTest(unittest.TestCase):
         self.assertEqual(len(check_assets(self.scene_script, bad_license)), 1)
         self.assertEqual(len(check_assets(self.scene_script, {"assets": "sai"})), 1)
 
+    def test_audio_files_share_asset_license_qa(self):
+        good = report()
+        good["audio"] = {
+            "files": [
+                {
+                    "file": "music/track.wav",
+                    "source": "https://audio.example/track",
+                    "license": "CC0-1.0",
+                }
+            ]
+        }
+        unknown_license = report()
+        unknown_license["audio"] = {
+            "files": [
+                {
+                    "file": "effects/whoosh.wav",
+                    "source": "https://audio.example/whoosh",
+                    "license": "All rights reserved",
+                }
+            ]
+        }
+        malformed = report()
+        malformed["audio"] = {"files": "not-a-list"}
+
+        self.assertEqual(check_assets(self.scene_script, good), [])
+        invalid = check_assets(self.scene_script, unknown_license)
+        self.assertEqual(len(invalid), 1)
+        self.assertIn("$.audio.files[0].license", invalid[0].message)
+        self.assertEqual(len(check_assets(self.scene_script, malformed)), 1)
+
     def test_captions_pass_and_fail(self):
         self.assertEqual(check_captions(captions()), [])
         self.assertEqual(len(check_captions(captions(x="từ " * 200))), 1)

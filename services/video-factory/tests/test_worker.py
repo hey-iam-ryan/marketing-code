@@ -22,16 +22,36 @@ def load_scene_script():
     return scene_gate.load_scene_script()
 
 
-def run_worker(root, directory, *, renderer=None, script=None):
+def run_worker(root, directory, *, renderer=None, script=None, audio_library_dir=None):
     tts = support.RecordingTTS(script or support.script_doc(), directory / "tts")
     instance = worker_module.RenderWorker(
         root,
         tts=tts,
         renderer=renderer or support.FakeRenderer(),
         scene_script=load_scene_script(),
+        audio_library_dir=audio_library_dir,
         now=lambda: "2026-11-11T00:00:00+00:00",
     )
     return instance, instance.run_once()
+
+
+class MixingRenderer(support.FakeRenderer):
+    """Write a placeholder MP4 but report the result of a real, successful mix."""
+
+    def render(
+        self, composition, out, *, audio=None, audio_plan=None, duration_s=None
+    ):  # noqa: ANN001
+        super().render(
+            composition, out, audio=audio, audio_plan=audio_plan, duration_s=duration_s
+        )
+        from renderer import AudioRenderResult
+
+        included = tuple(audio_plan.effects[:1]) if audio_plan else ()
+        return AudioRenderResult(
+            audio_mixed=True,
+            warnings=("dropped an unusable sound effect at scene s3",),
+            included_effects=included,
+        )
 
 
 class HappyPathTest(unittest.TestCase):
@@ -73,6 +93,9 @@ class HappyPathTest(unittest.TestCase):
         self.assertLessEqual(report["durations"]["max_drift_s"], 0.2)
         self.assertTrue(report["static_check"]["passed"])
         self.assertEqual(report["gate"]["warnings"][0]["code"], "BG-FAIR-USE")
+        self.assertFalse(report["audio"]["mixed"])
+        self.assertEqual(report["audio"]["files"], [])
+        self.assertTrue(report["audio"]["warnings"])
         # Hợp đồng với T034 (package QA): các khóa report cấp gói.
         self.assertEqual(report["video"], {"file": "video.mp4"})
         self.assertEqual(report["subtitles"]["file"], "captions.srt")
@@ -95,6 +118,124 @@ class HappyPathTest(unittest.TestCase):
         self.assertTrue(done["files"][protocol.VIDEO_NAME].startswith("sha256:"))
         self.assertEqual(len(renderer.calls), 1)
         self.assertTrue(pathlib.Path(renderer.calls[0]["audio"]).name == "narration.wav")
+        self.assertTrue(renderer.calls[0]["audio_plan"].warnings)
+
+    def write_audio_library(self) -> pathlib.Path:
+        library = pathlib.Path(self.tmp.name) / "audio"
+        (library / "music").mkdir(parents=True)
+        (library / "sfx").mkdir()
+        support.write_tiny_wav(library / "music" / "tense.wav")
+        support.write_tiny_wav(library / "sfx" / "whoosh.wav")
+        (library / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "music": [
+                        {
+                            "file": "music/tense.wav",
+                            "mood": "tense",
+                            "source": "https://audio.example/tense",
+                            "license": "CC-BY-4.0",
+                        }
+                    ],
+                    "effects": [
+                        {
+                            "file": "sfx/whoosh.wav",
+                            "kind": "whoosh",
+                            "source": "https://audio.example/whoosh",
+                            "license": "CC0-1.0",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return library
+
+    def test_audio_mood_and_licensed_files_are_reported_additively(self):
+        script = support.script_doc()
+        script["video"]["mood"] = "tense"
+        directory = support.make_package(
+            self.root,
+            script=script,
+            html=support.composition(list(support.planned_durations(script).items())),
+        )
+        library = self.write_audio_library()
+
+        renderer = support.FakeRenderer()
+        _, outcome = run_worker(
+            self.root, directory, renderer=renderer, script=script, audio_library_dir=library
+        )
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        # The fake renderer never mixes, so the report must not claim audio files were used.
+        self.assertFalse(report["audio"]["mixed"])
+        self.assertEqual(report["audio"]["mood"], "tense")
+        self.assertEqual(report["audio"]["files"], [])
+
+    def test_unexpected_audio_library_error_warns_and_renders_without_audio(self):
+        directory = support.make_package(self.root)
+        renderer = support.FakeRenderer()
+        with mock.patch.object(
+            worker_module.audio_mixer,
+            "select_audio",
+            side_effect=ValueError("bad manifest"),
+        ):
+            _, outcome = run_worker(self.root, directory, renderer=renderer)
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertFalse(report["audio"]["mixed"])
+        self.assertEqual(report["audio"]["files"], [])
+        self.assertTrue(
+            any(
+                "audio library could not be read" in warning and "ValueError" in warning
+                for warning in report["audio"]["warnings"]
+            )
+        )
+        plan = renderer.calls[0]["audio_plan"]
+        self.assertFalse(plan.has_audio)
+        self.assertTrue(plan.warnings)
+
+    def test_report_lists_only_audio_files_included_in_the_mix(self):
+        script = support.script_doc()
+        script["video"]["mood"] = "tense"
+        directory = support.make_package(
+            self.root,
+            script=script,
+            html=support.composition(list(support.planned_durations(script).items())),
+        )
+        library = self.write_audio_library()
+
+        renderer = MixingRenderer()
+        _, outcome = run_worker(
+            self.root, directory, renderer=renderer, script=script, audio_library_dir=library
+        )
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        planned = renderer.calls[0]["audio_plan"]
+        self.assertEqual(planned.mood, "tense")
+        self.assertEqual([effect.scene_id for effect in planned.effects], ["s2", "s3"])
+
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertTrue(report["audio"]["mixed"])
+        self.assertEqual(
+            [
+                (item["kind"], item["file"], item["source"], item["license"])
+                for item in report["audio"]["files"]
+            ],
+            [
+                ("music", "music/tense.wav", "https://audio.example/tense", "CC-BY-4.0"),
+                ("whoosh", "sfx/whoosh.wav", "https://audio.example/whoosh", "CC0-1.0"),
+            ],
+        )
+        # Only the effect the renderer included is reported; the dropped one is not.
+        self.assertEqual(report["audio"]["files"][1]["scene_id"], "s2")
+        self.assertIn(
+            "dropped an unusable sound effect at scene s3",
+            report["audio"]["warnings"],
+        )
 
     def test_removes_per_sentence_tts_wavs_after_render(self):
         directory = support.make_package(self.root)
@@ -324,7 +465,9 @@ class LyingTTS(support.RecordingTTS):
 
 
 class InterruptingRenderer(support.FakeRenderer):
-    def render(self, composition, out, *, audio=None):  # noqa: ANN001
+    def render(
+        self, composition, out, *, audio=None, audio_plan=None, duration_s=None
+    ):  # noqa: ANN001
         raise KeyboardInterrupt
 
 
@@ -335,7 +478,9 @@ class SwappingRenderer:
         self.package_composition = package_composition
         self.calls = []
 
-    def render(self, composition, out, *, audio=None):  # noqa: ANN001
+    def render(
+        self, composition, out, *, audio=None, audio_plan=None, duration_s=None
+    ):  # noqa: ANN001
         self.package_composition.write_text("TAMPERED-AFTER-CHECK", encoding="utf-8")
         copied = pathlib.Path(composition)
         body = copied.read_text(encoding="utf-8-sig")
@@ -351,6 +496,9 @@ class SwappingRenderer:
             }
         )
         pathlib.Path(out).write_bytes(b"MP4")
+        from renderer import AudioRenderResult
+
+        return AudioRenderResult()
 
 
 class MeasuredDurationTest(unittest.TestCase):
@@ -635,8 +783,10 @@ class PassiveSafetyTest(unittest.TestCase):
                 with self.assertLogs(level="WARNING") as captured:
                     _, outcome = run_worker(self.root, directory, renderer=renderer)
         self.assertTrue(outcome.ok, outcome.as_dict())
-        self.assertEqual(len(captured.output), 1)
-        self.assertNotIn(str(self.root / "nope"), captured.output[0])
+        font_warnings = [line for line in captured.output if "Font thương hiệu" in line]
+        self.assertEqual(len(font_warnings), 1)
+        self.assertTrue(any("audio library manifest unavailable" in line for line in captured.output))
+        self.assertNotIn(str(self.root / "nope"), font_warnings[0])
         self.assertFalse(renderer.calls[0]["fonts"])
 
     def test_render_copy_falls_back_to_image_fonts_when_the_override_is_missing(self):

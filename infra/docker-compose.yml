@@ -283,6 +283,8 @@ services:
       # (thường là mount read-only bên dưới) để đè bằng bộ font riêng. Biến trỏ sai
       # thì worker cảnh báo một dòng và vẫn dùng font trong image.
       VIDEO_FACTORY_FONTS: ${VIDEO_FACTORY_FONTS:-}
+      # Thư viện nhạc/SFX nằm ngoài repo; thiếu manifest thì worker cảnh báo và dựng không nhạc.
+      VIDEO_FACTORY_AUDIO_DIR: /opt/video-factory/audio
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: ${VIENEU_THREADS:-2}
     tmpfs:
@@ -301,6 +303,14 @@ services:
       #   bind:
       #     create_host_path: false
       - content-data:/packages
+      # Thư viện audio do người vận hành tự tải và kiểm tra giấy phép; không commit vào repo.
+      # Tạo thư mục host rỗng nếu chưa có để worker vẫn khởi động và cảnh báo khi thiếu manifest.
+      - type: bind
+        source: ${VIDEO_FACTORY_AUDIO_HOST_DIR:-/srv/marketing/audio}
+        target: /opt/video-factory/audio
+        read_only: true
+        bind:
+          create_host_path: true
       # Cache model VieNeu tải sẵn trên server; chỉ đọc vì container không có mạng
       # và không được sửa model. create_host_path: false để thiếu thư mục host thì
       # compose báo lỗi thay vì tạo thư mục rỗng thuộc root.
