@@ -17,3 +17,4 @@ Deploy chỉ đẩy `hermes.env`; `ops.env` và các key `APPROVAL_*`/`TELEGRAM_
 
 ## Ghi chú
 Key managed có Secret/Variable thì bị thay mỗi lần deploy (sửa tay key đó trên server sẽ bị ghi đè). Chưa chạy SSH/server thật trong kiểm tra.
+Trước khi tạo Secrets/Variables, chạy `scripts/check-deploy-config.sh` để xem tên nào còn thiếu (chỉ đọc tên, thoát 0 khi đủ tên bắt buộc); test `scripts/test-check-deploy-config.sh` chạy trong CI, hướng dẫn lấy giá trị ở `docs/credentials.md` mục «Kiểm tra trước khi deploy (T039)». Script không thay đổi trạng thái của task này.
