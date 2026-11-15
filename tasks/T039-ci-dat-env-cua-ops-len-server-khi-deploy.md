@@ -3,7 +3,7 @@ id: T039
 title: "CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè)"
 stream: S3
 issue: 147
-status: cho-duyet
+status: xong
 ---
 ## Mục tiêu và đầu ra
 Deploy chỉ đẩy `hermes.env`; `ops.env` và các key `APPROVAL_*`/`TELEGRAM_CHANNEL_*` phải đặt tay trên server nên Ops luôn tắt đăng Telegram sau deploy. CI đẩy secret của Ops vào `shared/secrets/ops.env` và một allowlist key không bí mật vào `shared/settings.env`, theo kiểu merge có backup, không ghi đè cả file.

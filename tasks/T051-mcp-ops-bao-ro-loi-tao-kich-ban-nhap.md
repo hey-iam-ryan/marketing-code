@@ -2,7 +2,8 @@
 id: T051
 title: "MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id"
 stream: S4
-status: cho-duyet
+issue: 253
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
