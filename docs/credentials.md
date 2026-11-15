@@ -184,50 +184,60 @@ nguyên dòng đang có trên server.
 
 ## Kiểm tra trước khi deploy (T039)
 
-Chạy trước khi tạo/sửa Secrets để biết còn thiếu tên nào (chỉ đọc **tên**, không gọi API
+Chạy trước khi tạo/sửa Secrets để biết còn thiếu tên nào (chỉ tải **tên**, không gọi API
 riêng để lấy giá trị và không in giá trị):
 
 ```sh
-scripts/check-deploy-config.sh          # repo lấy từ $GITHUB_REPOSITORY hoặc `gh repo view`
+scripts/check-deploy-config.sh
 ```
 
-- Cần `gh` đã đăng nhập và có quyền xem Secrets/Variables của repo; script chỉ gọi
-  `gh secret list` và `gh variable list`.
-- Script đối chiếu tên trong `.github/workflows/deploy.yml`, `infra/secrets/hermes.env.example`,
-  `infra/secrets/ops.env.example` và `infra/settings.env.managed`, rồi in theo nhóm: tên đã có,
-  tên thiếu và tên thiếu có bắt buộc ở phase hiện tại hay không.
+- Repo lấy từ `GITHUB_REPOSITORY`; nếu biến này trống, script dùng `gh repo view`.
+  Cần `gh` đã đăng nhập và có quyền xem Secrets/Variables của repo.
+- Script chỉ gọi `gh secret list --json name` và `gh variable list --json name` (không tải
+  giá trị), đối chiếu với `.github/workflows/deploy.yml`, `infra/secrets/hermes.env.example`,
+  `infra/secrets/ops.env.example` và `infra/settings.env.managed`, rồi in theo nhóm.
+- Mỗi tên có một mức: **bắt buộc** (thiếu là thoát `1`), **khuyến nghị** (không chặn deploy),
+  **khi có lịch báo cáo** (chỉ bắt buộc khi đã đặt `REPORT_MORNING_TIME` hoặc
+  `REPORT_WEEKLY_DAY`/`REPORT_WEEKLY_TIME`) và **không bắt buộc**.
 - Thoát `0` khi đủ mọi tên bắt buộc; thoát `1` khi thiếu tên bắt buộc, tên bắt buộc nằm sai
-  loại (Secret ↔ Variable) hoặc `deploy.yml` dùng tên script chưa khai báo.
+  loại (Secret ↔ Variable) hoặc `deploy.yml` dùng tên script chưa khai báo (kể cả tên gõ sai
+  gần giống tên thật).
 
-Bảng dưới chỉ ghi **tên** và nguồn lấy giá trị. Mọi giá trị thật nằm ngoài repo.
+Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá trị. Mọi giá trị thật nằm ngoài repo.
 
-| Tên (loại) | Nhóm | Dùng để | Lấy ở đâu |
-|---|---|---|---|
-| `SSH_HOST` (Secret) | Deploy/SSH | Địa chỉ server để deploy | IP Tailscale của server (`tailscale ip -4` trên server) hoặc IP/hostname; xem mục Tailscale bên trên |
-| `SSH_USER` (Secret) | Deploy/SSH | Tài khoản SSH chạy `docker` | Tài khoản trên server thuộc nhóm `docker` |
-| `SSH_PASSWORD` (Secret) | Deploy/SSH | Mật khẩu SSH | Trình quản lý mật khẩu của chủ dự án; không dán vào repo/chat |
-| `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Host key, chống gửi mật khẩu cho server giả | `ssh-keyscan -p <SSH_PORT> <SSH_HOST>`; đối chiếu fingerprint với `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy trên server |
-| `DEPLOY_ENABLED` (Variable) | Deploy/SSH | Công tắc CD | Đặt `true` để bật deploy khi push `main`; để trống/tắt thì không deploy |
-| `TELEGRAM_BOT_TOKEN` (Secret) | Hermes | Bot của Hermes | BotFather (`/newbot` hoặc `/token`) |
-| `TELEGRAM_OWNER_ID` (Secret) | Hermes | ID số của Giám đốc; nhận thông báo deploy, là người duy nhất bấm ✅ duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
-| `TELEGRAM_ALLOWED_USERS` (Secret) | Hermes | Allowlist ID số được ra lệnh, cách nhau dấu phẩy; phải chứa `TELEGRAM_OWNER_ID` | Như trên, lấy ID của từng thành viên |
-| `OPENROUTER_API_KEY` (Secret) | Hermes | Model cho Hermes, chấm ứng viên chuyện và dây chuyền chữ | openrouter.ai → Keys; đặt trần chi tiêu, chỉ dùng model `:free` |
-| `HERMES_GITHUB_TOKEN` (Secret) | Hermes | Token GitHub cho Hermes (ghi vào `GITHUB_TOKEN` của `hermes.env`) | Fine-grained token, Issues read/write trên `marketing-hq` và `marketing-code`, Contents read |
-| `APPROVAL_ENABLED` (Variable) | Telegram duyệt | Bật nút ✅ duyệt | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) |
-| `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
-| `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
-| `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-main=/data/ops.db`; tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
-| `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
-| `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
-| `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Mặc định `telegram-main`; phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
-| `DISPATCHER_ENABLED` (Variable) | Dispatcher | Bật Dispatcher | Đặt `true` (code nhận `1`, `true`, `yes`, `on`) |
-| `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Repo nội dung chứa thẻ `tt:ready` | `owner/marketing-hq` (đúng dạng `owner/repo`) |
-| `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Repo nội dung để Planner `--apply` tạo Issue | `owner/marketing-hq` (đúng dạng `owner/repo`) |
-| `PLANNER_GITHUB_TOKEN` (Secret) | Planner/thẻ nội dung | Planner tạo Issue; Dispatcher đọc thẻ, ghi label và bình luận | Fine-grained token, chỉ repo nội dung, quyền **Issues: write** |
-| `REPORT_MORNING_TIME` (Variable) | Báo cáo | Giờ báo cáo sáng | Giờ `HH:MM` (24 giờ) do Giám đốc chọn; múi giờ theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`) |
-| `REPORT_TELEGRAM_CHAT_ID` (Variable) | Báo cáo | Chat/group chứa topic `#báo-cáo` | ID số của group, cùng cách lấy như `APPROVAL_TELEGRAM_CHAT_ID` |
-| `REPORT_TELEGRAM_THREAD_ID` (Variable) | Báo cáo | Topic `#báo-cáo` | Số nguyên dương từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
-| `OPS_DB_ENCRYPTION_KEY` (Secret) | Ops DB | Khóa mã hóa refresh token OAuth trong database của Ops | Chưa có code đọc trong repo (T013 ghi chưa có mã hóa token) nên chưa có định dạng cố định; tạo khóa ngẫu nhiên 32 byte, ví dụ `openssl rand -base64 32`. Giữ cố định; đổi khóa cần mã hóa lại dữ liệu cũ |
+| Tên (loại) | Nhóm | Bắt buộc ở phase này | Dùng để | Lấy ở đâu |
+|---|---|---|---|---|
+| `SSH_HOST` (Secret) | Deploy/SSH | Có | Địa chỉ server để deploy | IP Tailscale của server (`tailscale ip -4` trên server) hoặc IP/hostname; xem mục Tailscale bên trên |
+| `SSH_USER` (Secret) | Deploy/SSH | Có | Tài khoản SSH chạy `docker` | Tài khoản trên server thuộc nhóm `docker` |
+| `SSH_PASSWORD` (Secret) | Deploy/SSH | Có | Mật khẩu SSH | Trình quản lý mật khẩu của chủ dự án; không dán vào repo/chat |
+| `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Có | Host key, chống gửi mật khẩu cho server giả | `ssh-keyscan -p <SSH_PORT> <SSH_HOST>`; đối chiếu fingerprint với `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy trên server |
+| `DEPLOY_ENABLED` (Variable) | Deploy/SSH | Có | Công tắc CD | Đặt `true` để bật deploy khi push `main`; để trống/tắt thì không deploy |
+| `TELEGRAM_BOT_TOKEN` (Secret) | Hermes | Có | Bot của Hermes | BotFather (`/newbot` hoặc `/token`) |
+| `TELEGRAM_OWNER_ID` (Secret) | Hermes | Có | ID số của Giám đốc; nhận thông báo deploy, là người duy nhất bấm ✅ duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
+| `TELEGRAM_ALLOWED_USERS` (Secret) | Hermes | Có | Allowlist ID số được ra lệnh, cách nhau dấu phẩy; phải chứa `TELEGRAM_OWNER_ID` | Như trên, lấy ID của từng thành viên |
+| `OPENROUTER_API_KEY` (Secret) | Hermes | Có | Model cho Hermes, chấm ứng viên chuyện và dây chuyền chữ | openrouter.ai → Keys; đặt trần chi tiêu, chỉ dùng model `:free` |
+| `HERMES_GITHUB_TOKEN` (Secret) | Hermes | Có | Token GitHub cho Hermes (ghi vào `GITHUB_TOKEN` của `hermes.env`) | Fine-grained token, Issues read/write trên `marketing-hq` và `marketing-code`, Contents read |
+| `APPROVAL_ENABLED` (Variable) | Telegram duyệt | Có | Bật nút ✅ duyệt | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) |
+| `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Có | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
+| `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
+| `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-main=/data/ops.db`; tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
+| `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Có | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
+| `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
+| `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-main`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-main`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
+| `DISPATCHER_ENABLED` (Variable) | Dispatcher | Có | Bật Dispatcher | Đặt `true` (code nhận `1`, `true`, `yes`, `on`) |
+| `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Có | Repo nội dung chứa thẻ `tt:ready` | `owner/marketing-hq` (đúng dạng `owner/repo`) |
+| `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Có | Repo nội dung để Planner `--apply` tạo Issue | `owner/marketing-hq` (đúng dạng `owner/repo`) |
+| `PLANNER_GITHUB_TOKEN` (Secret) | Planner/thẻ nội dung | Có | Planner tạo Issue; Dispatcher đọc thẻ, ghi label và bình luận | Fine-grained token, chỉ repo nội dung, quyền **Issues: write** |
+| `REPORT_MORNING_TIME` (Variable) | Báo cáo | Khuyến nghị | Giờ báo cáo sáng | Giờ `HH:MM` (24 giờ) do Giám đốc chọn; múi giờ theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`) |
+| `REPORT_TELEGRAM_CHAT_ID` (Variable) | Báo cáo | Khi có lịch báo cáo | Chat/group chứa topic `#báo-cáo` | ID số của group, cùng cách lấy như `APPROVAL_TELEGRAM_CHAT_ID` |
+| `REPORT_TELEGRAM_THREAD_ID` (Variable) | Báo cáo | Khi có lịch báo cáo | Topic `#báo-cáo` | Số nguyên dương từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
+| `OPS_DB_ENCRYPTION_KEY` (Secret) | Ops DB | Không (chưa dùng) | Khóa mã hóa refresh token OAuth trong database của Ops (theo thiết kế) | Chưa có code đọc trong repo (T013 ghi chưa có mã hóa token) nên chưa có định dạng cố định; tạo khóa ngẫu nhiên 32 byte, ví dụ `openssl rand -base64 32`. Giữ cố định; đổi khóa cần mã hóa lại dữ liệu cũ |
+
+`REPORT_MORNING_TIME` là khuyến nghị (Giám đốc muốn báo cáo sáng ở phase này) nhưng không
+chặn deploy: `services/ops/reports.py` chỉ bật báo cáo khi có lịch, và chỉ khi có lịch mới cần
+`REPORT_TELEGRAM_CHAT_ID`/`REPORT_TELEGRAM_THREAD_ID`. `TELEGRAM_CHANNEL_TARGET` mặc định
+`telegram-main` (`services/ops/runner.py`). `OPS_DB_ENCRYPTION_KEY` chưa được code nào đọc;
+`infra/secrets/ops.env.example` mới chỉ khai báo tên.
 
 Chưa bắt buộc ở phase hiện tại: `YOUTUBE_*` (bắt buộc từ T035; `scripts/check-deploy-config.sh`
 ghi rõ là không bắt buộc), `FB_*`/`META_*` (T015 tạm dừng), `ANALYST_*` (T023, mặc định tắt) và

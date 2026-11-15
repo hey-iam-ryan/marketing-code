@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Kiểm tra trước khi deploy: đối chiếu TÊN GitHub Secret/Variable mà deploy.yml và các
-# script ghi env dùng với tên đang có trên repo. Chỉ trích cột TÊN từ `gh secret list` và
-# `gh variable list`; không gọi API riêng để lấy giá trị và không bao giờ in giá trị.
+# script ghi env dùng với tên đang có trên repo. Chỉ tải TÊN bằng
+# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị);
+# không bao giờ in giá trị.
 #
 # Dùng: scripts/check-deploy-config.sh
-#   Repo: $GITHUB_REPOSITORY, nếu trống thì `gh repo view`.
+#   Repo: $GITHUB_REPOSITORY; nếu biến này trống thì `gh repo view`.
 #   DEPLOY_YML (chỉ dùng cho test): đường dẫn deploy.yml thay thế.
 #   Thoát 0 khi đủ mọi tên bắt buộc ở phase hiện tại; 1 khi thiếu tên bắt buộc, tên bắt
-#   buộc nằm sai loại, hoặc deploy.yml dùng tên mà script chưa khai báo nhóm.
+#   buộc nằm sai loại, hoặc deploy.yml dùng tên mà script chưa khai báo.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,54 +41,89 @@ done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Nhóm hiển thị của từng tên. Tên không khớp nhóm nào là lỗi cấu hình: thêm vào đây và
-# vào required_of() (nếu bắt buộc), kèm test. Cách này để deploy.yml thêm tên mới thì
-# script báo lỗi thay vì bỏ sót.
-group_of() {
-  case "$1" in
-    SSH_*|DEPLOY_*|TS_OAUTH_*) printf '%s' "Deploy/SSH" ;;
-    APPROVAL_*) printf '%s' "Telegram duyệt" ;;
-    TELEGRAM_CHANNEL_*) printf '%s' "Telegram Channel" ;;
-    DISPATCHER_*|VIDEO_FACTORY_DIR|PACKAGES_*|PACKAGE_*) printf '%s' "Dispatcher" ;;
-    PLANNER_*) printf '%s' "Planner/thẻ nội dung" ;;
-    REPORT_*|OPS_REPORT_QUEUES) printf '%s' "Báo cáo" ;;
-    OPS_DB_ENCRYPTION_KEY) printf '%s' "Ops DB" ;;
-    MODEL_*|TEXT_LLM_*|OPENCODE_API_KEY) printf '%s' "Model" ;;
-    YOUTUBE_*) printf '%s' "YouTube" ;;
-    ANALYST_*) printf '%s' "Analyst" ;;
-    META_*|FB_*) printf '%s' "Facebook (tạm dừng)" ;;
-    TELEGRAM_BOT_TOKEN|TELEGRAM_OWNER_ID|TELEGRAM_ALLOWED_USERS|OPENROUTER_API_KEY|HERMES_GITHUB_TOKEN|OPENCODE_GO_API_KEY)
-      printf '%s' "Hermes" ;;
-    *) return 1 ;;
-  esac
-}
+# Bảng tên đã biết: khớp đúng từng tên, không dùng wildcard, để tên gõ sai như
+# REPORT_MORNING_TIM bị bắt thay vì lọt vào nhóm REPORT_*.
+# Cột: tên|nhóm|mức|ghi chú
+#   mức 1          = bắt buộc ở phase hiện tại
+#   mức recommended = khuyến nghị, không chặn deploy
+#   mức schedule    = bắt buộc khi có lịch báo cáo (REPORT_MORNING_TIME hoặc REPORT_WEEKLY_*)
+#   mức 0          = không bắt buộc
+# deploy.yml dùng tên chưa có dòng ở đây sẽ bị báo lỗi (test có ca tên gõ sai).
+cat >"$WORK/known-names.txt" <<'NAMES'
+SSH_HOST|Deploy/SSH|1|
+SSH_USER|Deploy/SSH|1|
+SSH_PASSWORD|Deploy/SSH|1|
+SSH_KNOWN_HOSTS|Deploy/SSH|1|
+SSH_PORT|Deploy/SSH|0|
+DEPLOY_DIR|Deploy/SSH|0|
+DEPLOY_ENABLED|Deploy/SSH|1|
+TS_OAUTH_CLIENT_ID|Deploy/SSH|0|tùy chọn Tailscale
+TS_OAUTH_SECRET|Deploy/SSH|0|tùy chọn Tailscale
+TELEGRAM_BOT_TOKEN|Hermes|1|
+TELEGRAM_OWNER_ID|Hermes|1|
+TELEGRAM_ALLOWED_USERS|Hermes|1|
+OPENROUTER_API_KEY|Hermes|1|
+HERMES_GITHUB_TOKEN|Hermes|1|
+OPENCODE_GO_API_KEY|Hermes|0|chỉ khi dùng OpenCode Go
+APPROVAL_ENABLED|Telegram duyệt|1|
+APPROVAL_TELEGRAM_CHAT_ID|Telegram duyệt|1|
+APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|
+APPROVAL_TARGET_QUEUES|Telegram duyệt|1|
+APPROVAL_STATE_DB|Telegram duyệt|0|
+APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS|Telegram duyệt|0|
+TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
+TELEGRAM_CHANNEL_CHAT_ID|Telegram Channel|1|
+TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-main
+DISPATCHER_ENABLED|Dispatcher|1|
+DISPATCHER_GITHUB_REPO|Dispatcher|1|
+DISPATCHER_INTERVAL_SECONDS|Dispatcher|0|
+DISPATCHER_STATE_DB|Dispatcher|0|
+DISPATCHER_REPO_ROOT|Dispatcher|0|
+VIDEO_FACTORY_DIR|Dispatcher|0|
+DISPATCHER_RENDER_TIMEOUT_SECONDS|Dispatcher|0|
+DISPATCHER_MAX_STEP_ATTEMPTS|Dispatcher|0|
+PACKAGES_ROOT|Dispatcher|0|
+PACKAGE_RETENTION_DAYS|Dispatcher|0|
+PLANNER_REPO|Planner/thẻ nội dung|1|
+PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
+PLANNER_SLOTS|Planner/thẻ nội dung|0|
+PLANNER_TIMEZONE|Planner/thẻ nội dung|0|
+PLANNER_SLOT_BUDGET_USD|Planner/thẻ nội dung|0|
+PLANNER_RSS_FEEDS|Planner/thẻ nội dung|0|
+PLANNER_ALLOWED_DOMAINS|Planner/thẻ nội dung|0|
+REPORT_MORNING_TIME|Báo cáo|recommended|báo cáo sáng; Giám đốc muốn ở phase này
+REPORT_WEEKLY_DAY|Báo cáo|0|báo cáo tuần, tùy chọn
+REPORT_WEEKLY_TIME|Báo cáo|0|báo cáo tuần, tùy chọn
+REPORT_TELEGRAM_CHAT_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
+REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
+REPORT_TIMEZONE|Báo cáo|0|
+REPORT_STATE_DB|Báo cáo|0|
+OPS_REPORT_QUEUES|Báo cáo|0|
+OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
+MODEL_CHEAP|Model|0|
+MODEL_WRITER_VN|Model|0|
+MODEL_REVIEWER|Model|0|
+MODEL_MOTION|Model|0|
+TEXT_LLM_PROVIDER|Model|0|
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER=opencode-go
+YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
+YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
+YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035
+YOUTUBE_ANALYST_ACCESS_TOKEN|YouTube|0|T023, không bắt buộc
+ANALYST_ENABLED|Analyst|0|T023, mặc định tắt
+ANALYST_DB|Analyst|0|
+ANALYST_QUEUES|Analyst|0|
+ANALYST_PROPOSALS_DIR|Analyst|0|
+ANALYST_MONETARY_REVENUE|Analyst|0|
+FB_PAGE_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
+FB_PAGE_TOKEN|Facebook (tạm dừng)|0|tạm dừng (T015)
+META_APP_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
+META_APP_SECRET|Facebook (tạm dừng)|0|tạm dừng (T015)
+NAMES
 
-# Tên bắt buộc ở phase hiện tại (Phase 3: Deploy/SSH + Hermes + duyệt + Telegram Channel
-# + Dispatcher + Planner + báo cáo + khóa DB Ops). YouTube bắt buộc từ T035, Facebook
-# (T015) tạm dừng, Analyst/Model không chặn deploy.
-required_of() {
-  case "$1" in
-    SSH_HOST|SSH_USER|SSH_PASSWORD|SSH_KNOWN_HOSTS|DEPLOY_ENABLED) return 0 ;;
-    TELEGRAM_BOT_TOKEN|TELEGRAM_OWNER_ID|TELEGRAM_ALLOWED_USERS|OPENROUTER_API_KEY|HERMES_GITHUB_TOKEN)
-      return 0 ;;
-    APPROVAL_ENABLED|APPROVAL_TELEGRAM_CHAT_ID|APPROVAL_TELEGRAM_THREAD_ID|APPROVAL_TARGET_QUEUES)
-      return 0 ;;
-    TELEGRAM_CHANNEL_BOT_TOKEN|TELEGRAM_CHANNEL_CHAT_ID|TELEGRAM_CHANNEL_TARGET) return 0 ;;
-    DISPATCHER_ENABLED|DISPATCHER_GITHUB_REPO) return 0 ;;
-    PLANNER_REPO|PLANNER_GITHUB_TOKEN) return 0 ;;
-    REPORT_MORNING_TIME|REPORT_TELEGRAM_CHAT_ID|REPORT_TELEGRAM_THREAD_ID) return 0 ;;
-    OPS_DB_ENCRYPTION_KEY) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-note_of() {
-  case "$1" in
-    YOUTUBE_*) printf '%s' "bắt buộc từ T035" ;;
-    META_*|FB_*) printf '%s' "tạm dừng (T015)" ;;
-    ANALYST_*) printf '%s' "T023, mặc định tắt" ;;
-    *) printf '%s' "" ;;
-  esac
+known_lookup() {  # $1 = tên; in "nhóm|mức|ghi chú"; trả 1 nếu tên lạ
+  awk -F'|' -v n="$1" '$1 == n { print $2 "|" $3 "|" $4; found = 1 } END { exit !found }' \
+    "$WORK/known-names.txt"
 }
 
 REPO="${GITHUB_REPOSITORY:-}"
@@ -102,9 +138,10 @@ fi
 command -v gh >/dev/null 2>&1 || die "Không có gh; cài GitHub CLI và đăng nhập."
 
 list_names() {  # $1 = secret|variable; $2 = file đầu ra (chỉ tên, đã sắp xếp)
-  local raw
-  raw="$(gh "$1" list -R "$REPO" 2>/dev/null)" || return 1
-  printf '%s\n' "$raw" | awk 'NF { print $1 }' \
+  local names
+  # --json name + jq: chỉ tên vào tiến trình, giá trị không bao giờ bị tải (an toàn bash -x).
+  names="$(gh "$1" list -R "$REPO" --json name -q '.[].name' 2>/dev/null)" || return 1
+  printf '%s\n' "$names" | awk 'NF { print $1 }' \
     | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u >"$2" || true
 }
 list_names secret "$WORK/secrets.txt" \
@@ -151,17 +188,30 @@ while IFS= read -r key; do
   expect_in_deploy "$key" Variable "infra/settings.env.managed" || true
 done <"$SETTINGS_MANAGED"
 
-# Bản ghi kỳ vọng: tên, loại, nhóm, bắt buộc, ghi chú. Tên lạ trong deploy.yml là lỗi.
+# Báo cáo chỉ bắt buộc chat/thread khi có lịch (morning hoặc weekly). Preflight chỉ thấy
+# TÊN, nên coi "có tên lịch" là đã đặt; giá trị rỗng vẫn do Ops tự tắt an toàn.
+report_schedule_present=0
+while IFS= read -r name; do
+  case "$name" in
+    REPORT_MORNING_TIME|REPORT_WEEKLY_DAY|REPORT_WEEKLY_TIME) report_schedule_present=1 ;;
+  esac
+done <"$WORK/variables.txt"
+
+# Bản ghi kỳ vọng: tên, loại, nhóm, mức, bắt buộc hiệu lực, ghi chú. Tên lạ là lỗi.
 : >"$WORK/expected.txt"
 while IFS=$'\t' read -r name kind; do
-  if ! group="$(group_of "$name")"; then
-    echo "❌ $DEPLOY_YML dùng $name nhưng scripts/check-deploy-config.sh chưa khai báo nhóm/bắt buộc."
+  if ! meta="$(known_lookup "$name")"; then
+    echo "❌ $DEPLOY_YML dùng $name nhưng scripts/check-deploy-config.sh chưa khai báo trong bảng tên."
     drift=1
     continue
   fi
-  req=0
-  if required_of "$name"; then req=1; fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$group" "$req" "$(note_of "$name")" \
+  IFS='|' read -r group level note <<<"$meta"
+  eff=0
+  case "$level" in
+    1) eff=1 ;;
+    schedule) if [ "$report_schedule_present" = "1" ]; then eff=1; fi ;;
+  esac
+  printf '%s|%s|%s|%s|%s|%s\n' "$name" "$kind" "$group" "$level" "$eff" "$note" \
     >>"$WORK/expected.txt"
 done <"$WORK/deploy-names.txt"
 sort -u "$WORK/expected.txt" -o "$WORK/expected.txt"
@@ -172,10 +222,12 @@ sort -u "$WORK/expected.txt" -o "$WORK/expected.txt"
 total=0
 have=0
 miss_req=0
+miss_rec=0
 miss_opt=0
 miss_req_names=""
+miss_rec_names=""
 miss_opt_names=""
-while IFS=$'\t' read -r name kind group req note; do
+while IFS='|' read -r name kind group level eff note; do
   [ -n "$name" ] || continue
   total=$((total + 1))
   case "$kind" in
@@ -184,61 +236,74 @@ while IFS=$'\t' read -r name kind group req note; do
   esac
   if grep -Fxq "$name" "$present"; then
     have=$((have + 1))
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$group" "$req" "ok" "" >>"$WORK/state.txt"
+    state="ok"; other_label=""
   elif grep -Fxq "$name" "$other"; then
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$group" "$req" "mismatch" "$other_label" \
-      >>"$WORK/state.txt"
-    if [ "$req" = "1" ]; then
-      miss_req=$((miss_req + 1)); miss_req_names="$miss_req_names $name"
-    else
-      miss_opt=$((miss_opt + 1)); miss_opt_names="$miss_opt_names $name"
-    fi
+    state="mismatch"
   else
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$group" "$req" "missing" "" >>"$WORK/state.txt"
-    if [ "$req" = "1" ]; then
+    state="missing"; other_label=""
+  fi
+  printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+    "$name" "$kind" "$group" "$level" "$eff" "$note" "$state" "$other_label" >>"$WORK/state.txt"
+  if [ "$state" != "ok" ]; then
+    if [ "$eff" = "1" ]; then
       miss_req=$((miss_req + 1)); miss_req_names="$miss_req_names $name"
+    elif [ "$level" = "recommended" ]; then
+      miss_rec=$((miss_rec + 1)); miss_rec_names="$miss_rec_names $name"
     else
       miss_opt=$((miss_opt + 1)); miss_opt_names="$miss_opt_names $name"
     fi
   fi
 done <"$WORK/expected.txt"
 
-echo "Kiểm tra cấu hình deploy — chỉ đọc TÊN Secret/Variable, không gọi API riêng để lấy giá trị."
+echo "Kiểm tra cấu hình deploy — chỉ tải TÊN Secret/Variable, không tải hoặc in giá trị."
 echo "Repo: $REPO"
 echo
 
 for g in "${FEATURE_GROUPS[@]}"; do
   # Chỉ in nhóm có ít nhất một tên. Không dùng case trong "$(...)": bash 3.2 (macOS)
   # hiểu nhầm dấu ')' của pattern case là kết thúc command substitution.
-  if ! awk -F'\t' -v group="$g" '$3 == group { found = 1 } END { exit !found }' \
+  if ! awk -F'|' -v group="$g" '$3 == group { found = 1 } END { exit !found }' \
     "$WORK/state.txt"; then
     continue
   fi
   printf '%s\n' "$g"
-  while IFS=$'\t' read -r name kind group req state other; do
+  while IFS='|' read -r name kind group level eff note state other; do
     [ "$group" = "$g" ] || continue
-    note="$(note_of "$name")"
     case "$state" in
-      ok) printf '  ✅ %s (%s)\n' "$name" "$kind" ;;
+      ok)
+        printf '  ✅ %s (%s)' "$name" "$kind"
+        if [ "$level" = "recommended" ]; then
+          printf ' — khuyến nghị'
+          [ -z "$note" ] || printf ' (%s)' "$note"
+        else
+          [ -z "$note" ] || printf ' — %s' "$note"
+        fi
+        printf '\n'
+        ;;
       missing)
-        if [ "$req" = "1" ]; then
-          printf '  ❌ %s (%s) — THIẾU, bắt buộc\n' "$name" "$kind"
+        if [ "$eff" = "1" ]; then
+          printf '  ❌ %s (%s) — THIẾU, bắt buộc' "$name" "$kind"
+        elif [ "$level" = "recommended" ]; then
+          printf '  ⬜ %s (%s) — khuyến nghị, không chặn deploy' "$name" "$kind"
         else
           printf '  ⬜ %s (%s) — không bắt buộc' "$name" "$kind"
-          [ -z "$note" ] || printf ' (%s)' "$note"
-          printf '\n'
         fi
+        [ -z "$note" ] || printf ' (%s)' "$note"
+        printf '\n'
         ;;
       mismatch)
-        if [ "$req" = "1" ]; then
-          printf '  ❌ %s (%s) — THIẾU, bắt buộc: sai loại, đang là %s, phải là %s\n' \
+        if [ "$eff" = "1" ]; then
+          printf '  ❌ %s (%s) — THIẾU, bắt buộc: sai loại, đang là %s, phải là %s' \
+            "$name" "$kind" "$other" "$kind"
+        elif [ "$level" = "recommended" ]; then
+          printf '  ⚠️ %s (%s) — khuyến nghị: sai loại, đang là %s, phải là %s' \
             "$name" "$kind" "$other" "$kind"
         else
           printf '  ⚠️ %s (%s) — không bắt buộc: sai loại, đang là %s, phải là %s' \
             "$name" "$kind" "$other" "$kind"
-          [ -z "$note" ] || printf ' (%s)' "$note"
-          printf '\n'
         fi
+        [ -z "$note" ] || printf ' (%s)' "$note"
+        printf '\n'
         ;;
     esac
   done <"$WORK/state.txt"
@@ -259,6 +324,9 @@ if [ "$miss_req" -gt 0 ]; then
   exit 1
 fi
 
+if [ "$miss_rec" -gt 0 ]; then
+  echo "ℹ️ Khuyến nghị (không chặn deploy):${miss_rec_names}"
+fi
 if [ "$miss_opt" -gt 0 ]; then
   echo "ℹ️ Thiếu ${miss_opt} tên không bắt buộc ở phase hiện tại:${miss_opt_names}"
 fi
