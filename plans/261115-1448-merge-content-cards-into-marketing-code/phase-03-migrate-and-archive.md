@@ -16,6 +16,9 @@ Chạy sau khi PR phase 01–02 merge và deploy xanh. Mỗi bước kiểm xong
 2. **Chuyển 3 thẻ đang mở** bằng `gh issue transfer <số> hey-iam-ryan/marketing-code -R hey-iam-ryan/marketing-hq`:
    #4 (Einstein, `tt:ready`), #3 (Chữa lành, `tt:inbox`), #1 (Nhật ký thời gian). Ghi số mới. Kiểm từng thẻ còn đủ
    label `tt:*`, `kenh:*`, `nv:*`, rồi thêm `loai:noi-dung`. Thẻ đã đóng ở `marketing-hq`: giữ nguyên (archive giữ lại).
+   `marketing-hq` hiện chỉ có đúng 3 Issue #1, #3, #4, tất cả đang mở; chuyển cả 3 nên mọi `content_id` đã dùng
+   vẫn còn, và lời hứa trong `services/ops/content/cards.py` (không tái dùng số đã cấp kể cả khi Issue đã đóng)
+   vẫn đúng.
 3. **Variable**: `DISPATCHER_GITHUB_REPO` và `PLANNER_REPO` = `hey-iam-ryan/marketing-code`.
 4. **Token**: Giám đốc tạo `PLANNER_GITHUB_TOKEN` fine-grained, chỉ repo `marketing-code`, **Issues: Read and write**
    (không Contents). Token của Hermes: bỏ quyền trên `marketing-hq`.
