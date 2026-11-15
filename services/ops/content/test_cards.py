@@ -47,6 +47,8 @@ SECOND_B = "https://d.example/y"
 WIKI_C = "https://en.wikipedia.org/wiki/C"
 SECOND_C = "https://f.example/y"
 NEWS_A = "https://news.example.org/a"
+WIKI_API_URL = "https://en.wikipedia.org/w/api.php"
+WIKI_NEWS = "https://en.wikipedia.org/wiki/News"
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Thử</title>
 <item><title>Chuyện RSS</title><link>https://news.example.org/a</link>
@@ -61,7 +63,7 @@ SCORES = {
             "facts": [
                 {
                     "text": "Tình tiết một",
-                    "sources": [NEWS_A, SECOND_A],
+                    "sources": [NEWS_A, WIKI_NEWS],
                 }
             ],
         },
@@ -172,6 +174,11 @@ class FakeStoryTransport:
             content = json.dumps(self.scores, ensure_ascii=False)
             payload = {"choices": [{"message": {"role": "assistant", "content": content}}]}
             return 200, json.dumps(payload).encode("utf-8")
+        if url.startswith(WIKI_API_URL) and "list=search" in url:
+            return 200, json.dumps(
+                {"query": {"search": [{"title": "News", "snippet": "Mô tả"}]}},
+                ensure_ascii=False,
+            ).encode("utf-8")
         return 404, b"not found"
 
 
@@ -303,7 +310,7 @@ class StoriesSaveTest(unittest.TestCase):
         self.assertEqual(first["title"], "Chuyện RSS")
         self.assertEqual(first["frame"], "chuyen-la")
         self.assertEqual(first["claims"], first["facts"])
-        self.assertEqual(first["claims"][0]["sources"], [NEWS_A, SECOND_A])
+        self.assertEqual(first["claims"][0]["sources"], [NEWS_A, WIKI_NEWS])
 
     def test_save_refuses_case_variant_path_inside_repo(self):
         root = repository_root()
