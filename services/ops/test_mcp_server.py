@@ -28,6 +28,27 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
         self.assertIn('x', str(result))
 
+    async def test_draft_error_response_keeps_error_and_adds_safe_fields(self):
+        from mcp_server import make_server
+        from script_drafts import DraftError
+        class Fake:
+            def list_briefs(self): return {'briefs': []}
+            def list_script_drafts(self): return {'drafts': []}
+            def create_script_draft(self, brief_id):
+                error = DraftError('Brief không hợp lệ: thiếu title', stage='brief',
+                                   detail="thiếu 'title'")
+                error.requests = 0
+                error.quota_consumed = False
+                raise error
+            def send_script_draft(self, content_id): return {'content_id': content_id}
+            def get_bot_info(self): return {'review_chat_status': 'member'}
+        server = make_server(Fake())
+        result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
+        text = str(result)
+        for expected in ('error', 'Brief không hợp lệ', 'stage', 'brief', 'detail', 'title',
+                         'requests', 'quota_consumed'):
+            self.assertIn(expected, text)
+
     async def test_read_tool_remains_responsive_during_create(self):
         from mcp_server import make_server
         started, release = threading.Event(), threading.Event()

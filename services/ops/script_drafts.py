@@ -12,14 +12,54 @@ from content.brief import BriefError, load_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
 from content.run_text import run_text
-from content.text_pipeline import ScriptValidationError, TextPipelineError
+from content.text_pipeline import BrandGuardGateError, ScriptValidationError, TextPipelineError
 from ops_queue import PermanentError, TransientError
 from script_review import ScriptReviewFormatError, send_script_review
 from telegram_channel import TelegramSender
 
+_FINDING = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s+([^:]+):")
+# Đường dẫn tuyệt đối không được lọt vào phản hồi MCP; URL (có "://") không bị khớp.
+_ABSOLUTE_PATH = re.compile(r"(?<![\w:/])/(?:[^\s,;:'\"()\[\]]+)")
+
+
+def _clip(text, limit=240):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _safe_detail(value, *, limit=240):
+    """Chi tiết ngắn, bỏ đường dẫn tuyệt đối; không chứa key hay nội dung model."""
+    return _clip(_ABSOLUTE_PATH.sub("<path>", str(value)), limit)
+
+
+def _finding_detail(error, *, limit=5):
+    """Chỉ giữ mã lỗi và trường của findings, không chép giá trị model trả về."""
+    findings = [str(item) for item in getattr(error, "findings", ())]
+    lines = []
+    for line in findings[:limit]:
+        match = _FINDING.match(line)
+        lines.append(f"{match.group(1)} {match.group(2)}" if match else _safe_detail(line, limit=100))
+    detail = "; ".join(item for item in lines if item)
+    if len(findings) > limit:
+        detail += f"; … còn {len(findings) - limit} lỗi"
+    return _clip(detail, 300)
+
 
 class DraftError(Exception):
-    """Lỗi an toàn để chuyển tới người dùng."""
+    """Lỗi an toàn để chuyển tới người dùng, kèm giai đoạn và chi tiết đã lọc."""
+
+    def __init__(self, message, *, stage=None, detail=None):
+        super().__init__(message)
+        self.stage = stage
+        self.detail = detail
+        self.requests = None
+        self.quota_consumed = None
+
+
+def _invalid(message, stage, detail):
+    """Lỗi có tóm tắt trong ``str`` để client cũ vẫn đọc được lý do."""
+    summary = _clip(detail, 160)
+    return DraftError(f"{message}: {summary}" if summary else message, stage=stage, detail=_clip(detail, 300))
 
 
 class ScriptDrafts:
@@ -36,16 +76,44 @@ class ScriptDrafts:
 
     def _brief(self, brief_id):
         if not isinstance(brief_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", brief_id) or ".." in brief_id:
-            raise DraftError("Mã brief không hợp lệ")
+            raise DraftError(
+                "Mã brief không hợp lệ", stage="brief",
+                detail="chỉ dùng chữ thường ASCII, số, dấu chấm, gạch ngang hoặc gạch dưới; tối đa 64 ký tự",
+            )
         root = Path(self.settings.get("BRIEFS_DIR") or "/briefs").resolve()
         for ext in (".yaml", ".yml"):
             path = root / (brief_id + ext)
             if path.exists():
                 resolved = path.resolve()
                 if root not in resolved.parents or not resolved.is_file():
-                    raise DraftError("Đường dẫn brief không hợp lệ")
+                    raise DraftError(
+                        "Đường dẫn brief không hợp lệ", stage="brief",
+                        detail="file brief phải nằm trong thư mục briefs và không phải symlink ra ngoài",
+                    )
                 return resolved
-        raise DraftError("Không tìm thấy brief")
+        # brief_id là tên file; content_id do brief trả về. Nhận content_id khi chỉ có một brief khớp.
+        matches = []
+        for path in sorted((*root.glob("*.yaml"), *root.glob("*.yml"))):
+            resolved = path.resolve()
+            if root not in resolved.parents or not resolved.is_file():
+                continue
+            try:
+                if load_brief(resolved).content_id == brief_id:
+                    matches.append(path.stem)
+            except (BriefError, package.PackageError, OSError, ValueError):
+                continue
+        if len(matches) == 1:
+            return self._brief(matches[0])
+        if len(matches) > 1:
+            names = ", ".join(sorted(matches))
+            raise DraftError(
+                f"Brief trùng content_id: {names}", stage="brief",
+                detail=f"content_id '{brief_id}' thuộc nhiều brief: {names}; dùng brief_id",
+            )
+        raise DraftError(
+            "Không tìm thấy brief", stage="brief",
+            detail=f"không có file '{brief_id}.yaml' hoặc '{brief_id}.yml', và không brief hợp lệ nào có content_id này",
+        )
 
     def _directory(self, content_id):
         try:
@@ -53,14 +121,14 @@ class ScriptDrafts:
             root = self._root().resolve()
             directory = root / content_id
             if content_id not in package.list_packages(root) or root not in directory.resolve().parents:
-                raise DraftError("Không tìm thấy gói kịch bản")
+                raise DraftError("Không tìm thấy gói kịch bản", stage="package")
             for name in ("script.yaml", "report.json"):
                 path = directory / name
                 if not path.is_file() or directory.resolve() not in path.resolve().parents:
-                    raise DraftError("Gói kịch bản không hợp lệ")
+                    raise DraftError("Gói kịch bản không hợp lệ", stage="package")
             return directory
         except (package.PackageError, TypeError):
-            raise DraftError("Mã gói không hợp lệ") from None
+            raise DraftError("Mã gói không hợp lệ", stage="package") from None
 
     def _target(self):
         """Đích gửi: SCRIPT_REVIEW_* nếu đặt, nếu không dùng topic duyệt APPROVAL_*.
@@ -78,12 +146,12 @@ class ScriptDrafts:
         token = self.settings.get("TELEGRAM_CHANNEL_BOT_TOKEN", "").strip()
         chat, thread = self._target()
         if not token or not chat:
-            raise DraftError("Thiếu cấu hình đích gửi hoặc token Telegram")
+            raise DraftError("Thiếu cấu hình đích gửi hoặc token Telegram", stage="config")
         try:
             return TelegramSender(token, chat, message_thread_id=int(thread) if thread else None,
                                   transport=self.telegram_transport)
         except ValueError:
-            raise DraftError("Cấu hình đích gửi Telegram không hợp lệ") from None
+            raise DraftError("Cấu hình đích gửi Telegram không hợp lệ", stage="config") from None
 
     def _quota(self, delta, day=None, *, sending=False):
         try:
@@ -102,29 +170,29 @@ class ScriptDrafts:
                 row = con.execute(f"SELECT count FROM {table} WHERE day = ?", (day,)).fetchone()
                 count = row[0] if row else 0
                 if delta > 0 and count >= limit:
-                    raise DraftError("Đã hết lượt gửi lại kịch bản hôm nay" if sending else "Đã hết lượt tạo kịch bản hôm nay")
+                    raise DraftError("Đã hết lượt gửi lại kịch bản hôm nay" if sending else "Đã hết lượt tạo kịch bản hôm nay", stage="quota")
                 count = max(0, count + delta)
                 con.execute(f"INSERT INTO {table} VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count=excluded.count", (day, count))
             return limit - count, day
         except DraftError:
             raise
         except Exception:
-            raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ") from None
+            raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota") from None
 
     def list_briefs(self):
         root = Path(self.settings.get("BRIEFS_DIR") or "/briefs")
-        items, skipped = [], 0
+        items, skipped = [], []
         for path in sorted((*root.glob("*.yaml"), *root.glob("*.yml"))):
             try:
                 safe = self._brief(path.stem)
                 if safe != path.resolve():
-                    raise DraftError("Brief trùng mã")
+                    raise DraftError("Brief trùng mã", stage="brief")
                 brief = load_brief(safe)
                 items.append({"brief_id": path.stem, "content_id": brief.content_id,
                               "title": brief.title, "frame": brief.frame})
-            except (BriefError, package.PackageError, DraftError, ValueError):
-                skipped += 1
-        return {"briefs": items, "skipped": skipped}
+            except (BriefError, package.PackageError, DraftError, ValueError, OSError) as exc:
+                skipped.append({"file": path.name, "reason": _safe_detail(exc, limit=160) or "không đọc được"})
+        return {"briefs": items, "skipped": len(skipped), "skipped_files": skipped}
 
     def list_script_drafts(self):
         items = []
@@ -145,48 +213,87 @@ class ScriptDrafts:
             return send_script_review(directory, sender.send)
         except (RuntimeError, ScriptReviewFormatError) as exc:
             # Cả hai thông điệp do mã viết sẵn, không chứa token, chat id hay nội dung.
-            raise DraftError(str(exc)) from None
+            raise DraftError(str(exc), stage="send") from None
         except Exception:
-            raise DraftError("Kịch bản hoặc báo cáo không hợp lệ") from None
+            raise DraftError("Kịch bản hoặc báo cáo không hợp lệ", stage="send") from None
+
+    @staticmethod
+    def _requests_used(active, before):
+        if not active:
+            return 0
+        return sum(
+            max(0, int(getattr(client, "requests_used", 0)) - before.get(role, 0))
+            for role, client in active.items()
+        )
 
     def create_script_draft(self, brief_id):
-        sender = self._sender()
-        if not self.lock.acquire(blocking=False):
-            raise DraftError("Đang có một job tạo kịch bản")
         active = None
+        before = {}
         reserved = False
+        released = False
         day = None
-        before = 0
         try:
-            path = self._brief(brief_id)
-            brief = load_brief(path)
-            active = self.clients or build_text_clients(self.llm_transport or default_transport(), environ=self.settings)
-            before = sum(getattr(c, "requests_used", 0) for c in active.values())
-            remaining, day = self._quota(1)
-            reserved = True
-            result = run_text(card_path=path, out_root=self._root(),
-                              repo_root=Path(self.settings.get("OPS_REPO_ROOT") or "/app"),
-                              environ=self.settings, transport=self.llm_transport, clients=active)
-            sent = self._send(self._directory(brief.content_id), sender)
-            return {"content_id": result.content_id, "status": result.status,
-                    "score": result.brand_guard.get("score"), "passed": result.passed,
-                    "requests": result.requests, "messages_sent": sent, "remaining_today": remaining}
-        except QuotaExhausted:
-            raise DraftError("Đã hết hạn mức model") from None
-        except ModelConfigError:
-            raise DraftError("Cấu hình model không hợp lệ") from None
-        except (BriefError, package.PackageError, ScriptValidationError, TextPipelineError, ValueError):
-            raise DraftError("Brief hoặc kịch bản không hợp lệ") from None
-        except LLMError:
-            raise DraftError("Lỗi model khi tạo kịch bản") from None
-        except OSError:
-            raise DraftError("Lỗi đọc hoặc ghi dữ liệu") from None
-        finally:
+            sender = self._sender()
+            if not self.lock.acquire(blocking=False):
+                raise DraftError("Đang có một job tạo kịch bản", stage="request",
+                                 detail="job khác đang chạy; chờ xong rồi gọi lại")
             try:
-                if reserved and active and sum(getattr(c, "requests_used", 0) for c in active.values()) == before:
-                    self._quota(-1, day)
+                path = self._brief(brief_id)
+                brief = load_brief(path)
+                active = self.clients or build_text_clients(
+                    self.llm_transport or default_transport(), environ=self.settings)
+                before = {role: int(getattr(client, "requests_used", 0))
+                          for role, client in active.items()}
+                remaining, day = self._quota(1)
+                reserved = True
+                result = run_text(card_path=path, out_root=self._root(),
+                                  repo_root=Path(self.settings.get("OPS_REPO_ROOT") or "/app"),
+                                  environ=self.settings, transport=self.llm_transport, clients=active)
+                sent = self._send(self._directory(brief.content_id), sender)
+                return {"content_id": result.content_id, "status": result.status,
+                        "score": result.brand_guard.get("score"), "passed": result.passed,
+                        "requests": result.requests, "messages_sent": sent, "remaining_today": remaining}
+            except DraftError:
+                raise
+            except QuotaExhausted as exc:
+                raise DraftError("Đã hết hạn mức model", stage="model_quota",
+                                 detail=_safe_detail(exc)) from None
+            except ModelConfigError as exc:
+                raise DraftError("Cấu hình model không hợp lệ", stage="model_config",
+                                 detail=_safe_detail(exc)) from None
+            except BriefError as exc:
+                raise _invalid("Brief không hợp lệ", "brief", _safe_detail(exc)) from None
+            except BrandGuardGateError as exc:
+                raise _invalid("Brand Guard chặn kịch bản", "brand_guard", _finding_detail(exc)) from None
+            except ScriptValidationError as exc:
+                raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
+            except TextPipelineError as exc:
+                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _safe_detail(exc)) from None
+            except package.PackageError as exc:
+                raise _invalid("Gói kịch bản không hợp lệ", "package", _safe_detail(exc)) from None
+            except ValueError as exc:
+                text = str(exc)
+                # Chỉ hai lỗi cấu hình do code viết sẵn là an toàn để hiển thị.
+                detail = _safe_detail(text) if re.match(r"^(khung |threshold )", text) else "ValueError"
+                raise _invalid("Dữ liệu kịch bản không hợp lệ", "pipeline", detail) from None
+            except LLMError as exc:
+                raise DraftError("Lỗi model khi tạo kịch bản", stage="model",
+                                 detail=_safe_detail(exc)) from None
+            except OSError:
+                raise DraftError("Lỗi đọc hoặc ghi dữ liệu", stage="io",
+                                 detail="kiểm tra quyền ghi kho gói và dung lượng đĩa") from None
             finally:
-                self.lock.release()
+                try:
+                    if reserved and active and self._requests_used(active, before) == 0:
+                        self._quota(-1, day)
+                        released = True
+                finally:
+                    self.lock.release()
+        except DraftError as exc:
+            if exc.requests is None:
+                exc.requests = self._requests_used(active, before)
+                exc.quota_consumed = bool(reserved and not released)
+            raise
 
     def send_script_draft(self, content_id):
         sender = self._sender()

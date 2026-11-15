@@ -2320,9 +2320,42 @@ không có bài nào được đăng trong lần thử này.
 ## MCP kịch bản nháp
 
 `ops-mcp` cung cấp Streamable HTTP nội bộ `/mcp` cho Hermes. `list_briefs` liệt kê brief
-hợp lệ và số file bỏ qua; `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
+hợp lệ, số file bỏ qua và `skipped_files` gồm `{"file": "<tên file>", "reason": "<lý do ngắn>"}`;
+`list_script_drafts` liệt kê gói có kịch bản và báo cáo.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
 `#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+
+`brief_id` là giá trị `brief_id` do `list_briefs` trả về (tên file không đuôi). Nếu không có
+file trùng nhưng đúng một brief hợp lệ có `content_id` bằng giá trị truyền vào, tool dùng brief
+đó; nếu nhiều brief cùng `content_id`, lỗi liệt kê các `brief_id` để chọn lại. Brief mẫu
+`templates/brief.example.yaml` (mount tại `/briefs`) chạy được với model giả trong
+`test_script_drafts.py`; đây là bài kiểm tra hồi quy cho brief mẫu.
+
+Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường sau, không đổi cấu trúc cũ:
+
+```json
+{
+  "error": "Brief không hợp lệ: title phải là chuỗi",
+  "stage": "brief",
+  "detail": "title phải là chuỗi",
+  "requests": 0,
+  "quota_consumed": false
+}
+```
+
+- `stage` cho biết bước hỏng: `request` (job bận/mã sai), `config` (thiếu đích gửi hoặc token),
+  `brief` (đọc/validate brief), `quota` (hạn mức ngày), `model_config`, `model_quota`, `model`,
+  `script` (schema/pacing của kịch bản), `brand_guard` (cổng xác định), `pipeline` (dây chuyền,
+  gồm lỗi YAML/Channel Bible), `package`, `send` hoặc `io`.
+- `detail` ngắn và an toàn: nêu tên trường/rule với brief, hoặc mã lỗi và đường dẫn trường
+  (`BG-UNIQUE $.video.unique_value`) với kịch bản. Không chứa token, chat id, nội dung model
+  hay đường dẫn tuyệt đối.
+- `requests` là tổng request model đã dùng trong lần gọi đó (0 nếu lỗi trước lời gọi model).
+- `quota_consumed` cho biết lượt tạo trong ngày đã bị trừ hay chưa. Lỗi trước lời gọi model
+  được hoàn lượt; lỗi sau khi đã gọi model vẫn tính lượt (không tự gọi lại).
+
+Phản hồi thành công giữ nguyên các khóa cũ: `content_id`, `status`, `score`, `passed`,
+`requests` (số request theo vai trò), `messages_sent`, `remaining_today`.
 `get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
 duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
