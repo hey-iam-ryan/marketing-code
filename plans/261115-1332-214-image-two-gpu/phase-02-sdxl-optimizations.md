@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: "Tối ưu SDXL: VAE fp16-fix, chế độ tăng tốc, LoRA phong cách"
-status: pending
+status: completed
 ---
 
 # Phase 02 — Tối ưu SDXL

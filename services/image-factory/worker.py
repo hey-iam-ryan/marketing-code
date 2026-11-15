@@ -36,7 +36,7 @@ if not (_HERE / "protocol.py").is_file():
     sys.path.insert(0, str(_HERE.parent / "video-factory"))
 
 import protocol  # noqa: E402
-from generators import GENERATORS, GeneratorUnavailable  # noqa: E402  (chỉ thư viện chuẩn lúc import)
+from generators import GENERATORS, GeneratorUnavailable, InvalidGeneratorConfig  # noqa: E402  (chỉ thư viện chuẩn lúc import)
 
 WIDTH, HEIGHT = 1080, 1920
 DEFAULT_POLL_SECONDS = 5.0
@@ -211,6 +211,7 @@ class ImageWorker:
                 "script_hash": request.get("script_hash"),
                 "generator": self.generator.name,
                 "worker_id": self.owner,
+                "settings": getattr(self.generator, "settings", {}),
                 "model": self.generator.model,
                 "license": self.generator.license,
                 "style_prefix": STYLE_PREFIX,
@@ -316,6 +317,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.umask(0o002)
     try:
         generator = build_generator(args.generator)
+    except InvalidGeneratorConfig as exc:
+        print(json.dumps({"ok": False, "reason": "invalid_config", "error": str(exc)}, ensure_ascii=False), flush=True)
+        return 1
     except GeneratorUnavailable as exc:
         print(json.dumps({"ok": False, "reason": "model_unavailable", "error": str(exc)}, ensure_ascii=False), flush=True)
         generator = _UnavailableGenerator(exc)

@@ -51,6 +51,7 @@ class ImageWorkerTest(unittest.TestCase):
             {"scene_id": "s4", "prompt": "camera an ninh nhìn xuống quầy ngân hàng", "seed": 8},
         ])
 
+        self.generator.settings = {"accel": "lightning", "steps": 8}
         outcome = self.worker.run_once()
 
         self.assertTrue(outcome.ok, outcome.as_dict())
@@ -62,6 +63,8 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertEqual([i["file"] for i in manifest["images"]], ["assets/ai-s2.png", "assets/ai-s4.png"])
         self.assertEqual(manifest["script_hash"], "sha256:abc")
         self.assertEqual(manifest["model"], "fake/solid-color")
+        self.assertEqual(manifest["worker_id"], self.worker.owner)
+        self.assertEqual(manifest["settings"], self.generator.settings)
         self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 2)
         # Mọi prompt gửi model đều có tiền tố hoạt hình và negative prompt chặn ảnh thật.
         for call in self.generator.calls:
