@@ -274,6 +274,14 @@ fi
 
 LOGS="$(dc logs --no-color --since "$START_ISO" video-factory 2>&1 | tail -n 40 || true)"
 
+# Chẩn đoán mount của ops (chỉ tên thư mục bản phát hành, không in đường dẫn host đầy đủ):
+# container cũ có thể còn mount thư mục kit của bản đã bị dọn.
+MOUNT_REL="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/video-factory/kit"}}{{.Source}}{{end}}{{end}}' "$OPS_ID" 2>/dev/null \
+  | sed -n 's#.*/releases/\([^/]*\)/.*#\1#p' | cut -c1-7)"
+KIT_LS="$(ops sh -c 'ls /app/video-factory/kit/presets 2>&1 | head -n 8' || true)"
+DIAG="- Mount kit của ops trỏ tới bản \`${MOUNT_REL:-không rõ}\`; bản đang chạy \`$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)\`
+- \`ls /app/video-factory/kit/presets\` trong ops: $(printf '%s' "$KIT_LS" | tr '\n' ' ')"
+
 case "$STATE" in
   done) HEAD="✅ Video thật dựng xong" ;;
   failed) HEAD="❌ Dựng video lỗi" ;;
@@ -309,6 +317,7 @@ cat <<EOF
 $DETAILS
 
 - Gói thử: $KEPT
+$DIAG
 - Lấy video: $FETCH
 
 <details><summary>Log worker (40 dòng cuối)</summary>
