@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 41/51 task xong.
+Tiến độ chung: 42/51 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 8/9
+Tiến độ: 9/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -17,7 +17,7 @@ Tiến độ: 8/9
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
-| T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | dang-lam | — | #201 |
+| T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | xong | — | #201 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
