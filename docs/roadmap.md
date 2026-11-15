@@ -41,7 +41,7 @@ Tiến độ: 18/20
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
 | T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
 | T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | xong | — | #213 |
-| T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | #214 |
+| T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | dang-lam | — | #214 |
 | T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | xong | — | #215 |
 | T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | xong | — | #216 |
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |

@@ -3,7 +3,7 @@ id: T045
 title: "Hình minh họa hoạt hình do AI tạo bằng model mở trên server"
 stream: S2
 issue: 214
-status: inbox
+status: dang-lam
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -22,3 +22,5 @@ Stable Diffusion), không tốn tiền, để bổ sung cho ảnh thật có gi�
 ## Ghi chú
 Quyết định của Giám đốc ngày 2026-11-14. Nếu server không có GPU phù hợp, giữ T044 và ảnh thật,
 báo lại để Giám đốc quyết định (không tự chuyển sang API trả phí).
+
+Plan: [plans/261115-1130-214-ai-cartoon-images/](../plans/261115-1130-214-ai-cartoon-images/plan.md).
