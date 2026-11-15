@@ -1553,7 +1553,7 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
   — cùng file Hermes đọc, không còn bản sao trong `marketing-hq`. Đường dẫn mặc định tính
   theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
   tự thử thêm gốc repo khi chạy từ `services/ops`.
-- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.0`), mã khung ở mục 6
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.1`), mã khung ở mục 6
   (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
   có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
   `scripts/test_bible_single_source.py` ràng buộc với file.

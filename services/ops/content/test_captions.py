@@ -13,6 +13,7 @@ from content.captions import (  # noqa: E402
     X_MAX,
     YOUTUBE_FILE,
     YOUTUBE_TITLE_MAX,
+    CAPTION_SYSTEM_PROMPT,
     CaptionError,
     build_caption_messages,
     generate_captions,
@@ -93,6 +94,12 @@ class FakeClient:
         if isinstance(item, BaseException):
             raise item
         return item
+
+
+class ChannelIdentityTest(unittest.TestCase):
+    def test_system_prompt_names_the_channel(self):
+        self.assertIn('"B52 Blast"', CAPTION_SYSTEM_PROMPT)
+        self.assertNotIn("Biết Thêm", CAPTION_SYSTEM_PROMPT)
 
 
 class ParseCaptionTest(unittest.TestCase):

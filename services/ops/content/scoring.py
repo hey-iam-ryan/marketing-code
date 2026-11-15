@@ -51,7 +51,7 @@ _ALLOWED_FACT_KEYS = frozenset({"text", "sources"})
 # Giữ tên cũ cho nơi gọi: mọi lỗi LLM của gói ``content`` đều là ``LLMError``.
 ScoringError = LLMError
 
-SYSTEM_PROMPT = """Bạn là người chấm ứng viên chuyện cho kênh video ngắn tiếng Việt "Biết Thêm".
+SYSTEM_PROMPT = """Bạn là người chấm ứng viên chuyện cho kênh video ngắn tiếng Việt "B52 Blast".
 Nhiệm vụ: chấm từng ứng viên và trích ra các tình tiết có thể kiểm chứng.
 
 QUY TẮC BẢO MẬT (bắt buộc):

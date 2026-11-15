@@ -209,7 +209,7 @@ def scene_timeline(script: Mapping[str, Any], durations: Mapping[str, float]) ->
     return timeline
 
 
-MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "Biết Thêm".
+MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "B52 Blast".
 Viết đúng MỘT tài liệu HTML 1080x1920 cho TOÀN BỘ video, dùng bộ đồ nghề được cung cấp.
 
 QUY TẮC BẢO MẬT (bắt buộc):

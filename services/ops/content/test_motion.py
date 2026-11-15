@@ -36,6 +36,10 @@ MOTION_USER_MESSAGE_BUDGET_CHARS = 32_000  # ~12% over the current 28.6K-charact
 
 
 class MotionDesignGuidanceTest(unittest.TestCase):
+    def test_system_prompt_names_the_channel(self):
+        self.assertIn('"B52 Blast"', MOTION_SYSTEM_PROMPT)
+        self.assertNotIn("Biết Thêm", MOTION_SYSTEM_PROMPT)
+
     def test_prompt_maps_visual_types_and_requests_varied_design(self):
         prompt = " ".join(MOTION_SYSTEM_PROMPT.split())
         required_guidance = (
