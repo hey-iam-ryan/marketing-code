@@ -7,6 +7,8 @@
 #   Kiểm tra "brand-guard": dây chuyền chữ thật (model/key của Ops) trên 3 brief thử của T027,
 #   chấm Brand Guard, gói ghi vào thư mục tạm (#82). Tốn ~24 lượt model free.
 #   Kiểm tra "hardware": chỉ đọc CPU, RAM, đĩa, GPU và runtime GPU của Docker (T045, #214).
+#   Kiểm tra "fetch-video": lưu video.mp4 của gói thử check-<số> (đã giữ bằng keep_package) thành
+#   artifact 3 ngày của lần chạy, để tải bằng `gh run download`. Chỉ đọc đúng một file.
 #   Kiểm tra "render": dựng một video thật cho gói thử từ templates/scene-script.example.yaml qua
 #   đúng bước dựng của Dispatcher (giọng → motion → dựng), để Giám đốc xem video T028 mà không
 #   cần luồng Telegram (T044 chữ, T046 âm thanh, T047 nhịp). Báo cáo có kích thước, thời lượng,
@@ -36,6 +38,10 @@ on:
         description: "Thời gian chờ tối đa (giây)"
         required: false
         default: "900"
+      package:
+        description: "fetch-video: content_id gói thử cần tải video (dạng check-<số>)"
+        required: false
+        default: ""
       keep_package:
         description: "Giữ gói thử trên server để xem lại"
         type: boolean
@@ -67,7 +73,12 @@ jobs:
         env:
           ISSUE: ${{ inputs.issue }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
+          CHECK: ${{ inputs.check }}
+          PACKAGE: ${{ inputs.package }}
         run: |
+          if [ "$CHECK" = "fetch-video" ]; then
+            [[ "$PACKAGE" =~ ^check-[0-9]{1,9}$ ]] || { echo "❌ package phải có dạng check-<số>"; exit 1; }
+          fi
           [[ -z "$ISSUE" || "$ISSUE" =~ ^[0-9]+$ ]] || { echo "❌ issue phải là số"; exit 1; }
           [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
             || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
@@ -95,10 +106,24 @@ jobs:
           SSH_PORT: ${{ vars.SSH_PORT }}
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
           REPORT_FILE: ${{ runner.temp }}/report.md
+          VIDEO_FILE: ${{ runner.temp }}/video.mp4
           CHECK: ${{ inputs.check }}
+          PACKAGE: ${{ inputs.package }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
           KEEP: ${{ inputs.keep_package && '1' || '0' }}
-        run: ./scripts/server-check-ssh.sh "$CHECK" "check-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
+        run: |
+          TAG="check-${GITHUB_RUN_NUMBER}"
+          [ "$CHECK" != "fetch-video" ] || TAG="$PACKAGE"
+          ./scripts/server-check-ssh.sh "$CHECK" "$TAG" "$TIMEOUT" "$KEEP"
+
+      - name: Lưu video thành artifact (3 ngày)
+        if: inputs.check == 'fetch-video' && steps.run.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ inputs.package }}
+          path: ${{ runner.temp }}/video.mp4
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Ghi báo cáo
         if: always() && steps.run.outcome != 'skipped'
