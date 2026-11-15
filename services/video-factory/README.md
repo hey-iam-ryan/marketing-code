@@ -154,8 +154,9 @@ Hiệu ứng được delay tới mốc cảnh; file thiếu, không đọc đư
 rồi toàn bộ mix qua limiter trước khi mux. Hiệu ứng dài bị cắt còn tối đa 1,5 giây với fade-out
 0,25 giây, và duck theo sidechain dưới lời kể nên không che từ đầu tiên của cảnh; nhạc nền
 fade-out 1,5 giây cuối thay vì bị `-t` cắt cứng.
-Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép riêng lời kể. Tổng
-deadline HyperFrames + trộn + mux là 900 giây.
+Mọi lỗi audio tùy chọn — file hỏng, kế hoạch mix sai, hoặc ffmpeg trộn quá thời gian — chỉ
+ghi cảnh báo và quay về ghép lời kể, không làm hỏng gói. Deadline tổng HyperFrames + trộn + mux
+vẫn là 900 giây; hết deadline ở bước mux vẫn dừng render như trước.
 
 Thư viện thật chưa được tải; `video.mood` và `scene.audio.effect` là metadata tùy
 chọn ở gói script. Prompt writer (T050) đã sinh hai nhãn này từ tập đóng ở

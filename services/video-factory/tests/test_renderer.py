@@ -313,7 +313,7 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(result.audio_mixed)
         self.assertEqual(result.warnings, ())
 
-    def test_mix_timeout_is_not_reported_as_a_fallback(self):
+    def test_mix_timeout_falls_back_to_narration(self):
         class MixTimeoutRunner(Runner):
             def __call__(self, command, **kwargs):
                 if "-filter_complex" in command:
@@ -329,8 +329,35 @@ class HyperFramesRendererTest(unittest.TestCase):
         )
         plan = audio_mixer.AudioPlan(mood="tense", music=music)
 
-        with self.assertRaises(RenderTimeout):
-            HyperFramesRenderer(runner=runner).render(
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=plan,
+            duration_s=13.0,
+        )
+
+        self.assertFalse(result.audio_mixed)
+        self.assertTrue(
+            any("timed out" in warning and "narration only" in warning for warning in result.warnings)
+        )
+        self.assertEqual(len(runner.calls), 3)
+        self.assertIn(str(narration), runner.calls[-1]["command"])
+        self.assertTrue(self.out.is_file())
+
+    def test_audio_planning_error_falls_back_to_narration(self):
+        runner = Runner()
+        narration = support.write_tiny_wav(self.dir / "narration.wav")
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        plan = audio_mixer.AudioPlan(mood="tense", music=music)
+
+        with mock.patch.object(
+            renderer_module, "_usable_audio_plan", side_effect=TypeError("bad plan")
+        ):
+            result = HyperFramesRenderer(runner=runner).render(
                 self.composition,
                 self.out,
                 audio=narration,
@@ -338,7 +365,12 @@ class HyperFramesRendererTest(unittest.TestCase):
                 duration_s=13.0,
             )
 
-        self.assertEqual(len(runner.calls), 2)
+        self.assertFalse(result.audio_mixed)
+        self.assertTrue(
+            any("narration only" in warning for warning in result.warnings)
+        )
+        self.assertIn(str(narration), runner.calls[-1]["command"])
+        self.assertTrue(self.out.is_file())
 
     def test_audio_mix_failure_falls_back_to_narration(self):
         calls = []
