@@ -92,6 +92,16 @@ class ValidateTest(unittest.TestCase):
                 self.assertIn("chọn một trong", findings[0].message)
                 self.assertIn("tense", findings[0].message)
 
+    def test_mood_vocabulary_matches_the_channel(self):
+        """Tập mood do Giám đốc chốt cho kênh chuyện lạ có thật."""
+        self.assertEqual(
+            scene_script.AUDIO_MOODS,
+            {"calm", "curious", "dramatic", "funny", "mysterious", "tense", "warm"},
+        )
+        doc = load_example()
+        doc["video"]["mood"] = "mysterious"
+        self.assertEqual(scene_script.validate(doc), [])
+
     def test_optional_scene_audio_effect_must_be_in_the_closed_vocabulary(self):
         doc = load_example()
         self.assertEqual(scene_script.validate(doc), [])

@@ -94,7 +94,7 @@ vẫn khởi động. Không tải audio lúc build/runtime và không commit me
 Manifest `manifest.json` phiên bản 1 khai báo một `source` và `license` cho từng
 file. `file` là đường dẫn tương đối bên trong mount, không được là symlink hoặc thoát
 khỏi thư viện. `mood` của track nhạc dùng đúng tập `AUDIO_MOODS` trong
-`scripts/scene_script.py`: `calm`, `curious`, `dramatic`, `funny`, `tense`, `warm`; ngoài ra manifest có thể khai thêm
+`scripts/scene_script.py`: `calm`, `curious`, `dramatic`, `funny`, `mysterious`, `tense`, `warm`; ngoài ra manifest có thể khai thêm
 track `default` (chỉ dùng cho manifest, kịch bản không được ghi `default`).
 `kind` của hiệu ứng dùng các tên trong `AUDIO_EFFECTS`: `whoosh`, `pop`, `hit`,
 `transition` (`none` chỉ là giá trị kịch bản để tắt hiệu ứng, không phải file); mixer vẫn
