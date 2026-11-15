@@ -308,6 +308,10 @@ Mặc định đọc `$HOME/marketing-deploy/shared/settings.env` và
 - kiểm tra **sự có mặt** của các tên biến bắt buộc (không in giá trị);
 - in trạng thái `APPROVAL_ENABLED` / `DISPATCHER_ENABLED` (bật/tắt);
 - kiểm tra thư mục DB hàng đợi ghi được và cờ `paused` (đọc bằng `mode=ro`);
+- khi `YOUTUBE_TARGET` (mặc định `youtube-main`) có hàng đợi trong `APPROVAL_TARGET_QUEUES`:
+  đủ ba key YouTube trong `ops.env`, `APPROVAL_ENABLED` bật, DB không dùng chung với tài khoản
+  khác, `YOUTUBE_PRIVACY_STATUS` hợp lệ (`public` cần `YOUTUBE_ALLOW_PUBLIC=1`) và giới hạn
+  upload là số dương. Không có hàng đợi YouTube thì báo Publisher tắt, không phải lỗi;
 - chỉ kiểm tra container Ops healthy nếu Docker sẵn sàng **và** Ops đang chạy sẵn. Không
   khởi động Docker/ứng dụng nào. Trên macOS mặc định bỏ qua Docker; đặt
   `OPS_PREFLIGHT_DOCKER=on` nếu thật sự muốn kiểm tra container đang chạy.

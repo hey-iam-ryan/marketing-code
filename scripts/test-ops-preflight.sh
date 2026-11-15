@@ -170,5 +170,63 @@ run_case "Ops chưa chạy thì bỏ qua, không tự khởi động" 0 "Contain
      --secrets "$FIX/ops.env.fixture" \
      --compose-file "$ROOT/infra/docker-compose.yml"
 
+# --- YouTube Publisher (T053): chỉ kiểm khi có hàng đợi cho YOUTUBE_TARGET ---
+# env_value đọc dòng cuối, nên nối thêm dòng vào bản sao fixture để ghi đè.
+yt_settings() {  # $1 = tên file, các tham số còn lại = dòng nối thêm
+  local file="$TMP/$1"
+  shift
+  cp "$FIX/settings.env.fixture" "$file"
+  printf '%s\n' "$@" >>"$file"
+  printf '%s' "$file"
+}
+YT_QUEUES='APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db,youtube-main=/data/ops-youtube.db'
+YT_OK="$(yt_settings yt-ok.env "$YT_QUEUES" YOUTUBE_PRIVACY_STATUS=unlisted)"
+
+run_case "YouTube đủ cấu hình" 0 "YouTube: đăng bật qua tài khoản youtube-main (unlisted)" \
+  -- env bash "$SCRIPT" --settings "$YT_OK" --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "không có hàng đợi YouTube thì Publisher tắt, không lỗi" 0 "YouTube Publisher: tắt" \
+  -- env bash "$SCRIPT" "${BASE[@]}"
+
+run_case "YouTube thiếu refresh token" 1 "Thiếu biến YOUTUBE_REFRESH_TOKEN" \
+  -- env bash "$SCRIPT" --settings "$YT_OK" --secrets "$FIX/ops.env.fixture" --no-docker
+
+run_case "YouTube dùng chung DB với tài khoản khác" 1 "dùng chung DB" --also "telegram-main" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-shared.env \
+       'APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db,youtube-main=/data/ops.db')" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YouTube public thiếu YOUTUBE_ALLOW_PUBLIC" 1 "YOUTUBE_ALLOW_PUBLIC" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-public.env "$YT_QUEUES" \
+       YOUTUBE_PRIVACY_STATUS=public)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YouTube public có YOUTUBE_ALLOW_PUBLIC=1" 0 "YouTube: đăng bật qua tài khoản youtube-main (public)" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-public-ok.env "$YT_QUEUES" \
+       YOUTUBE_PRIVACY_STATUS=public YOUTUBE_ALLOW_PUBLIC=1)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YouTube privacy sai" 1 "YOUTUBE_PRIVACY_STATUS phải là private, unlisted hoặc public" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-privacy.env "$YT_QUEUES" \
+       YOUTUBE_PRIVACY_STATUS=Unlisted)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YouTube giới hạn upload sai" 1 "YOUTUBE_MAX_UPLOAD_BYTES phải là số nguyên dương" \
+  --also "YOUTUBE_UPLOAD_TIMEOUT_SECONDS phải là số dương" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-limits.env "$YT_QUEUES" \
+       YOUTUBE_MAX_UPLOAD_BYTES=0 YOUTUBE_UPLOAD_TIMEOUT_SECONDS=abc)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YouTube có hàng đợi nhưng APPROVAL_ENABLED tắt" 1 "YouTube có hàng đợi nhưng APPROVAL_ENABLED tắt" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-noapproval.env "$YT_QUEUES" \
+       APPROVAL_ENABLED=)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
+run_case "YOUTUBE_TARGET riêng có hàng đợi" 0 "YouTube: đăng bật qua tài khoản youtube-vn (private)" \
+  -- env bash "$SCRIPT" --settings "$(yt_settings yt-target.env \
+       'APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db,youtube-vn=/data/yt-vn.db' \
+       YOUTUBE_TARGET=youtube-vn)" \
+     --secrets "$FIX/ops-youtube.env.fixture" --no-docker
+
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
 [ "$FAIL" -eq 0 ]
