@@ -13,6 +13,7 @@ owner: master
    không ghi đè key.
 3. Chạy Actions → Server check → `image-bench` (`issue` = 214). Đạt khi mọi lượt có VRAM đỉnh ≤ giới hạn và
    thời gian ≤ 15 phút/video. Hậu xem ảnh mẫu trong `shared/bench/image/<content_id>/` rồi chốt chế độ mặc định.
-4. Thêm `image,image-gpu1` vào `COMPOSE_PROFILES`, deploy lại, kiểm tra hai container chạy, đúng GPU.
+4. Thêm `image` vào `COMPOSE_PROFILES` (**chỉ GPU0**, quyết định 15/11: GPU1 dành cho việc khác), deploy lại, kiểm
+   tra container `image-factory` chạy đúng GPU0. Không bật `image-gpu1`.
    `IMAGE_FACTORY_ENABLED` của Ops vẫn tắt.
 5. Ghi kết quả (số đo, chế độ đã chọn) vào Issue #214.

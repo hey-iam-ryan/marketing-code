@@ -78,27 +78,28 @@ elif 'run' in args:
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (root / "log").read_text().splitlines()
             names = [line.split()[0] for line in lines if not line.startswith("rm ")]
-            self.assertEqual(len(set(names)), 4)
+            self.assertEqual(len(set(names)), 3)
             for line in lines:
                 if not line.startswith("rm "):
                     name, worker = line.split()
                     self.assertTrue(name.startswith(worker + "-"))
             if scenario == "timeout":
-                self.assertEqual(len([line for line in lines if line.startswith("rm ")]), 4)
+                self.assertEqual(len([line for line in lines if line.startswith("rm ")]), 3)
                 return
             if scenario in ("mode", "worker"):
-                self.assertEqual(result.stdout.count("sai chế độ hoặc worker_id"), 4)
+                self.assertEqual(result.stdout.count("sai chế độ hoặc worker_id"), 3)
                 self.assertFalse((deploy / "shared/bench/image/check-7").exists())
                 return
-            self.assertIn("image-factory-gpu1 | lightning", result.stdout)
-            self.assertIn("8 GB / 9 GB", result.stdout)
+            # Chỉ GPU0: không có lượt GPU1 (GPU1 dành cho việc khác).
+            self.assertNotIn("image-factory-gpu1", result.stdout.split("Log container")[0])
+            self.assertIn("image-factory | lightning", result.stdout)
             sample_dir = deploy / "shared/bench/image/check-7"
-            self.assertEqual(len(list(sample_dir.glob("*.png"))), 12)
-            self.assertEqual((sample_dir / "image-factory-gpu1-lightning-s3.png").read_text(),
-                             "image-factory-gpu1:lightning:s3")
+            self.assertEqual(len(list(sample_dir.glob("*.png"))), 9)
+            self.assertEqual((sample_dir / "image-factory-lightning-s3.png").read_text(),
+                             "image-factory:lightning:s3")
             self.assertFalse((packages / "check-7").exists())
 
-    def test_four_runs_copy_distinct_samples_and_clean_package(self):
+    def test_three_gpu0_runs_copy_distinct_samples_and_clean_package(self):
         self.run_bench()
 
     def test_running_workers_block_before_package_creation(self):
