@@ -57,6 +57,7 @@ import protocol
 import scene_gate
 import static_check
 import timing
+import audio_mixer
 from renderer import RENDER_ENTRY_NAME, HyperFramesRenderer, RenderError
 from tts import (
     SilentTTS,
@@ -242,12 +243,14 @@ class RenderWorker:
         tts: TTSEngine,
         renderer: Any,
         scene_script: Any = None,
+        audio_library_dir: str | os.PathLike[str] | None = None,
         now=_now_iso,
     ) -> None:
         self.root = Path(packages_root)
         self.tts = tts
         self.renderer = renderer
         self.scene_script = scene_script or scene_gate.load_scene_script()
+        self.audio_library_dir = audio_library_dir
         self._now = now
 
     # -- vòng lặp ---------------------------------------------------------
@@ -587,12 +590,27 @@ class RenderWorker:
                 # WAV tạo ngay trong lượt dựng chỉ cần tới lúc ghép narration; xóa để tmpfs
                 # /tmp không tích lũy. Giọng đã lưu của lượt giọng được giữ nguyên.
                 _remove_files(temporary)
+            audio_plan = audio_mixer.select_audio(
+                doc, timeline, library_dir=self.audio_library_dir
+            )
+            for warning in audio_plan.warnings:
+                logging.warning("Video Factory audio: %s", warning)
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
-                self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")
+                render_audio = self.renderer.render(
+                    composition_copy,
+                    tmp_video,
+                    audio=workdir / "narration.wav",
+                    audio_plan=audio_plan,
+                    duration_s=timeline.total_s,
+                )
             except RenderError:
                 tmp_video.unlink(missing_ok=True)
                 raise
+            audio_mixed = bool(getattr(render_audio, "audio_mixed", False))
+            audio_warnings = tuple(getattr(render_audio, "warnings", ()))
+            for warning in audio_warnings:
+                logging.warning("Video Factory audio: %s", warning)
             try:
                 if tmp_video.stat().st_size <= 0:
                     raise RenderError("renderer tạo file video rỗng")
@@ -611,6 +629,9 @@ class RenderWorker:
                 resumed=resumed,
                 narration_s=narration,
                 tts_name=getattr(self.tts, "name", type(self.tts).__name__),
+            )
+            report["audio"] = audio_plan.report(
+                audio_mixed=audio_mixed, warnings=audio_warnings
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
             report_path.write_text(
@@ -1196,7 +1217,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             class _FakeRenderer:
                 name = "fake"
 
-                def render(self, composition, out, audio=None):  # noqa: ANN001
+                def render(
+                    self,
+                    composition,
+                    out,
+                    audio=None,
+                    audio_plan=None,
+                    duration_s=None,
+                ):  # noqa: ANN001
                     Path(out).write_bytes(b"FAKE-MP4")
                     return None
 

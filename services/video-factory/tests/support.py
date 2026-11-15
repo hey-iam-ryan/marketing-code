@@ -107,6 +107,18 @@ def sentence_durations(script: Mapping) -> dict[str, list[float]]:
     }
 
 
+def write_tiny_wav(path: str | pathlib.Path) -> pathlib.Path:
+    """Write a valid, short silent WAV in the test temp directory."""
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(24_000)
+        handle.writeframes(b"\x00\x00" * 240)
+    return target
+
+
 class RecordingTTS:
     """TTS giả ghi WAV im lặng; chia đều duration_s của cảnh cho các câu."""
 
@@ -152,15 +164,28 @@ class FakeRenderer:
         self.calls: list[dict[str, object]] = []
         self.fail = fail
 
-    def render(self, composition, out, *, audio=None) -> None:  # noqa: ANN001
+    def render(
+        self, composition, out, *, audio=None, audio_plan=None, duration_s=None
+    ):  # noqa: ANN001
         out = pathlib.Path(out)
-        self.calls.append({"composition": str(composition), "out": str(out), "audio": str(audio or "")})
+        self.calls.append(
+            {
+                "composition": str(composition),
+                "out": str(out),
+                "audio": str(audio or ""),
+                "audio_plan": audio_plan,
+                "duration_s": duration_s,
+            }
+        )
         if self.fail:
             out.write_bytes(b"PARTIAL")
             from renderer import RenderFailed
 
             raise RenderFailed("fake renderer lỗi có chủ đích")
         out.write_bytes(b"FAKE-MP4" + pathlib.Path(composition).read_bytes()[:16])
+        from renderer import AudioRenderResult
+
+        return AudioRenderResult(audio_mixed=bool(audio_plan and audio_plan.has_audio))
 
 
 def make_package(

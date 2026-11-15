@@ -10,6 +10,8 @@ from unittest import mock
 
 from tests import support  # noqa: F401
 
+import audio_mixer
+import renderer as renderer_module
 from renderer import (
     RENDER_ENTRY_NAME,
     HyperFramesRenderer,
@@ -83,7 +85,8 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertEqual(call["command"].index("-o"), 3)
         self.assertTrue(call["command"][-1].endswith("silent.mp4"))
         self.assertNotIn("shell", call)
-        self.assertEqual(call["timeout"], 900.0)
+        self.assertGreater(call["timeout"], 0)
+        self.assertLessEqual(call["timeout"], 900.0)
         self.assertEqual(call["cwd"], str(self.project))
         self.assertEqual(call["stdin"], subprocess.DEVNULL)
         self.assertTrue(BASE_ENV <= set(call["env"]))
@@ -166,6 +169,94 @@ class HyperFramesRendererTest(unittest.TestCase):
         # Đích là file tạm .tmp nên ffmpeg phải được chỉ rõ container.
         self.assertEqual(mux[-3:], ["-f", "mp4", str(self.out)])
         self.assertTrue(self.out.is_file())
+
+    def test_mixes_ducked_music_and_scene_effects_before_mux(self):
+        runner = Runner()
+        narration = self.dir / "narration.wav"
+        support.write_tiny_wav(narration)
+        music = audio_mixer.AudioAsset(
+            self.dir / "music.wav", "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        effect_asset = audio_mixer.AudioAsset(
+            self.dir / "whoosh.wav", "whoosh.wav", "https://audio.example/whoosh", "CC0-1.0", "whoosh"
+        )
+        support.write_tiny_wav(music.path)
+        support.write_tiny_wav(effect_asset.path)
+        plan = audio_mixer.AudioPlan(
+            mood="tense",
+            music=music,
+            effects=(audio_mixer.ScheduledEffect(effect_asset, 4.0, "s2"),),
+        )
+
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=plan,
+            duration_s=13.0,
+        )
+
+        self.assertTrue(result.audio_mixed)
+        self.assertEqual(len(runner.calls), 3)
+        mix_command = runner.calls[1]["command"]
+        self.assertIn("sidechaincompress", mix_command[mix_command.index("-filter_complex") + 1])
+        self.assertIn("adelay=delays=4000", mix_command[mix_command.index("-filter_complex") + 1])
+        mux_command = runner.calls[2]["command"]
+        self.assertTrue(any("mixed.wav" in argument for argument in mux_command))
+
+    def test_audio_mix_failure_falls_back_to_narration(self):
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append({"command": list(command), **kwargs})
+            if "-filter_complex" in command:
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"bad audio")
+            output = pathlib.Path(command[command.index("-o") + 1] if "-o" in command else command[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"MP4")
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        narration = self.dir / "narration.wav"
+        support.write_tiny_wav(narration)
+        music = audio_mixer.AudioAsset(
+            self.dir / "music.wav", "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        support.write_tiny_wav(music.path)
+        plan = audio_mixer.AudioPlan(mood="tense", music=music)
+
+        result = HyperFramesRenderer(runner=runner).render(
+            self.composition,
+            self.out,
+            audio=narration,
+            audio_plan=plan,
+            duration_s=13.0,
+        )
+
+        self.assertFalse(result.audio_mixed)
+        self.assertTrue(result.warnings)
+        self.assertIn(str(narration), calls[-1]["command"])
+        self.assertTrue(self.out.is_file())
+
+    def test_render_stages_share_one_900_second_deadline(self):
+        runner = Runner()
+        narration = support.write_tiny_wav(self.dir / "narration.wav")
+        music_path = support.write_tiny_wav(self.dir / "music.wav")
+        music = audio_mixer.AudioAsset(
+            music_path, "music.wav", "https://audio.example/music", "CC0-1.0", "tense"
+        )
+        plan = audio_mixer.AudioPlan(mood="tense", music=music)
+        clock = iter((0.0, 0.0, 500.0, 800.0))
+
+        with mock.patch.object(renderer_module.time, "monotonic", side_effect=lambda: next(clock)):
+            HyperFramesRenderer(runner=runner).render(
+                self.composition,
+                self.out,
+                audio=narration,
+                audio_plan=plan,
+                duration_s=13.0,
+            )
+
+        self.assertEqual([call["timeout"] for call in runner.calls], [900.0, 400.0, 100.0])
 
     def test_timeout_is_explicit(self):
         def runner(*args, **kwargs):

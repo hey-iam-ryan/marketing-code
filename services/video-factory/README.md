@@ -9,7 +9,7 @@ Container riêng, **không mạng, không key**, chỉ đọc/ghi volume `/packa
 script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + render.request
                                               │
                     container video-factory (network_mode: none)
-                      TTS theo câu → timing → checker tĩnh → HyperFrames → ffmpeg mux
+                      TTS theo câu → timing → checker tĩnh → HyperFrames → ffmpeg audio mix/mux
                                               │
                      video.mp4 + captions.srt + report.json + render.done | render.failed
 ```
@@ -22,7 +22,8 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
-| `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; timeout 900 giây; ffmpeg ghép narration; injectable cho test |
+| `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; tổng deadline 900 giây; ffmpeg trộn/ghép audio; injectable cho test |
+| `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS và tạo lệnh FFmpeg duck nhạc dưới lời kể |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
@@ -77,7 +78,58 @@ TOCTOU khi Ops ghi đè file).
 `preset_scenes`, `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba, tài nguyên
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
-`video.file`, `subtitles.file`.
+`video.file`, `subtitles.file`. Key cộng thêm `audio` ghi mood, trạng thái trộn,
+cảnh báo và `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
+được đưa vào video.
+
+## Thư viện nhạc nền và hiệu ứng (T046)
+
+Thư viện do người vận hành tải **ngoài repo** và mount read-only tại
+`/opt/video-factory/audio`. Compose lấy thư mục host từ
+`VIDEO_FACTORY_AUDIO_HOST_DIR` (mặc định `/srv/marketing/audio`) và truyền đường dẫn
+container qua `VIDEO_FACTORY_AUDIO_DIR`. Nếu thư mục hoặc manifest chưa có, worker
+ghi cảnh báo và dựng chỉ với lời kể như trước; thư mục host rỗng được phép để container
+vẫn khởi động. Không tải audio lúc build/runtime và không commit media vào repo.
+
+Manifest `manifest.json` phiên bản 1 khai báo một `source` và `license` cho từng
+file. `file` là đường dẫn tương đối bên trong mount, không được là symlink hoặc thoát
+khỏi thư viện. `mood` là nhãn cho track nhạc; `kind` là `transition`, `whoosh`,
+`pop`, `emphasis` hoặc nhãn hiệu ứng khác.
+
+```json
+{
+  "version": 1,
+  "music": [
+    {
+      "file": "music/curious.wav",
+      "mood": "curious",
+      "source": "https://audio.example/track",
+      "license": "CC0-1.0"
+    }
+  ],
+  "effects": [
+    {
+      "file": "effects/whoosh.wav",
+      "kind": "whoosh",
+      "source": "https://audio.example/whoosh",
+      "license": "CC-BY-4.0"
+    }
+  ]
+}
+```
+
+Worker khớp mood theo `video.mood` (chấp nhận thêm `video.emotion` hoặc
+`video.audio_mood`); không có nhãn thì chỉ chọn track `default`. Nếu không có track
+khớp mood tường minh, worker thử `default`. Mỗi cảnh sau cảnh đầu nhận hiệu ứng
+`transition` (hoặc `whoosh`) tại `start_s` đo từ WAV TTS; `scene.audio.effect` có thể
+chọn loại khác hoặc đặt `none`. Nhạc chạy ở mức thấp, được sidechain-compress khi có
+lời kể; hiệu ứng được delay tới mốc cảnh, rồi toàn bộ mix qua limiter trước khi mux.
+Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép riêng lời kể. Tổng
+deadline HyperFrames + trộn + mux là 900 giây.
+
+Thư viện thật chưa được tải; `video.mood` và `scene.audio.effect` là metadata tùy
+chọn ở gói script. Cần cập nhật producer/prompt ở phạm vi riêng nếu muốn LLM tự ghi
+các nhãn này vào script.
 
 ## POC giọng đọc (T008)
 
@@ -186,8 +238,9 @@ model card/phiên bản thực tế — phần này **cần xác minh** ở bư�
 python3 -m unittest discover -s services/video-factory -p 'test_*.py'
 ```
 
-Test dùng TTS giả sinh WAV im lặng, module `vieneu` giả inject qua `sys.modules` và
-renderer giả; không cần HyperFrames, Chrome, ffmpeg, model, key hay mạng.
+Test dùng TTS giả sinh WAV im lặng, file audio giả nhỏ trong thư mục tạm,
+`module vieneu` giả inject qua `sys.modules`, renderer/FFmpeg runner giả; không cần
+HyperFrames, Chrome, ffmpeg, model, key hay mạng.
 
 Thử cục bộ một gói (không dùng cho video thật):
 

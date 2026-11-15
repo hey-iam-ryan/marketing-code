@@ -16,12 +16,17 @@ subprocess danh sách tham số, không shell.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
 import tempfile
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
+
+import audio_mixer
 
 DEFAULT_TIMEOUT_SECONDS = 900.0
 MAX_STDERR_CHARS = 2_000
@@ -61,6 +66,14 @@ class RenderTimeout(RenderError):
 
 class RenderFailed(RenderError):
     """CLI trả mã khác 0 hoặc không tạo file đầu ra."""
+
+
+@dataclass(frozen=True)
+class AudioRenderResult:
+    """Whether optional library audio was included in the final video."""
+
+    audio_mixed: bool = False
+    warnings: tuple[str, ...] = ()
 
 
 def _looks_secret(name: str) -> bool:
@@ -163,20 +176,32 @@ class HyperFramesRenderer:
             str(out),
         ]
 
-    def _run(self, command: Sequence[str], *, cwd: Path, env: dict[str, str]) -> None:
+    def _run(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        deadline: float,
+    ) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RenderTimeout(
+                f"render vượt quá tổng giới hạn {self._timeout:.0f} giây"
+            )
         try:
             completed = self._runner(
                 list(command),
                 cwd=str(cwd),
                 capture_output=True,
-                timeout=self._timeout,
+                timeout=remaining,
                 check=False,
                 env=env,
                 stdin=subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired:
             raise RenderTimeout(
-                f"lệnh dựng vượt quá {self._timeout:.0f} giây; dừng để không treo worker"
+                f"render vượt quá tổng giới hạn {self._timeout:.0f} giây; dừng để không treo worker"
             ) from None
         except OSError as exc:
             raise RenderError(f"không chạy được {command[0]!r}: {type(exc).__name__}") from None
@@ -187,7 +212,7 @@ class HyperFramesRenderer:
                 + (f": {detail}" if detail else "")
             )
 
-    def _render_silent(self, project_dir: Path, target: Path) -> None:
+    def _render_silent(self, project_dir: Path, target: Path, *, deadline: float) -> None:
         """Dựng video câm từ ``project_dir``; TMPDIR tạm nằm trong thư mục dựng, dọn sau."""
         try:
             tmpdir = Path(
@@ -200,6 +225,7 @@ class HyperFramesRenderer:
                 self.build_render_command(project_dir, target),
                 cwd=project_dir,
                 env=render_environment(tmpdir),
+                deadline=deadline,
             )
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -213,11 +239,21 @@ class HyperFramesRenderer:
         if size <= 0:
             raise RenderFailed(f"file đầu ra rỗng: {path.name}")
 
-    def render(self, composition: str | Path, out: str | Path, *, audio: str | Path | None = None) -> None:
+    def render(
+        self,
+        composition: str | Path,
+        out: str | Path,
+        *,
+        audio: str | Path | None = None,
+        audio_plan: audio_mixer.AudioPlan | None = None,
+        duration_s: float | None = None,
+    ) -> AudioRenderResult:
         """Dựng composition; nếu có ``audio`` thì ghép lời kể vào video.
 
         ``composition`` là ``index.html`` trong thư mục dựng; HyperFrames nhận cả thư mục
-        nên kit/assets/fonts cạnh nó được phục vụ qua FileServer nội bộ.
+        nên kit/assets/fonts cạnh nó được phục vụ qua FileServer nội bộ. ``audio_plan``
+        thêm nhạc/hiệu ứng tùy chọn; lỗi khi trộn thư viện chỉ phát cảnh báo và giữ lời kể.
+        Một deadline chung giới hạn tổng thời gian HyperFrames, trộn và mux ở 900 giây.
         """
         source = Path(composition)
         target = Path(out)
@@ -236,18 +272,57 @@ class HyperFramesRenderer:
             if not narration.is_file():
                 raise RenderError(f"không thấy file lời kể: {narration}")
 
+        deadline = time.monotonic() + self._timeout
         # HyperFrames đoán container theo đuôi file, mà đích thật của worker là
         # ".video.mp4.<rand>.tmp"; dựng vào silent.mp4 rồi thay thế.
         with tempfile.TemporaryDirectory(prefix=".render-video-", dir=str(target.parent)) as tmp:
             silent = Path(tmp) / "silent.mp4"
-            self._render_silent(project_dir, silent)
+            self._render_silent(project_dir, silent, deadline=deadline)
             self._require_output(silent)
+            audio_input = narration
+            audio_result = AudioRenderResult()
+            if audio_plan is not None and audio_plan.has_audio:
+                if narration is None or duration_s is None:
+                    audio_result = AudioRenderResult(
+                        warnings=("audio mix needs narration and measured duration; kept original audio",)
+                    )
+                else:
+                    mixed = Path(tmp) / "mixed.wav"
+                    try:
+                        command = audio_mixer.build_mix_command(
+                            narration,
+                            mixed,
+                            duration_s=duration_s,
+                            music=audio_plan.music,
+                            effects=audio_plan.effects,
+                            ffmpeg=self._ffmpeg,
+                        )
+                        self._run(
+                            command,
+                            cwd=target.parent,
+                            env=minimal_environment(),
+                            deadline=deadline,
+                        )
+                        self._require_output(mixed)
+                        audio_input = mixed
+                        audio_result = AudioRenderResult(audio_mixed=True)
+                    except (
+                        audio_mixer.AudioMixError,
+                        RenderError,
+                        TypeError,
+                        ValueError,
+                    ) as exc:
+                        warning = "audio mixing failed; rendered with narration only"
+                        logging.warning("Video Factory: %s (%s)", warning, type(exc).__name__)
+                        audio_result = AudioRenderResult(warnings=(warning,))
             if narration is None:
                 os.replace(silent, target)
             else:
                 self._run(
-                    self.build_mux_command(silent, narration, target),
+                    self.build_mux_command(silent, audio_input or narration, target),
                     cwd=target.parent,
                     env=minimal_environment(),
+                    deadline=deadline,
                 )
         self._require_output(target)
+        return audio_result
