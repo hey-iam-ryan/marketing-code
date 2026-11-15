@@ -153,7 +153,7 @@ python3 -m content stories --limit 10 --top 5
 - `STORY_LLM_PROVIDER` chọn `openrouter` (mặc định, model `:free` hỗ trợ JSON mode) hoặc
   `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`).
   `STORY_LLM_MAX_REQUESTS` (mặc định 2,
-  tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 8000)
+  tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 16000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian

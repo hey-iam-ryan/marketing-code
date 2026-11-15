@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 26/47 task xong.
+Tiến độ chung: 27/48 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -21,7 +21,7 @@ Tiến độ: 5/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 12/19
+Tiến độ: 13/20
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -44,6 +44,7 @@ Tiến độ: 12/19
 | T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | — |
 | T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | — |
 | T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | ready | — | — |
+| T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
