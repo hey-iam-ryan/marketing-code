@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import dispatcher  # noqa: E402
 from approvals import ApprovalStore  # noqa: E402
+from dev_progress import TASKS_DIR_ENV, dev_progress_section_from_env  # noqa: E402
 from dispatcher import DispatcherStore  # noqa: E402
 from ops_queue import (  # noqa: E402
     Job,
@@ -1162,6 +1163,219 @@ class PipelineReportTest(unittest.TestCase):
         self.assertLessEqual(
             len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH
         )
+
+
+class DevProgressReportTest(unittest.TestCase):
+    """Phần "Việc dev" trong báo cáo sáng, đọc tasks/*.md trong thư mục tạm."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.tasks_dir = self.root / "tasks"
+        self.tasks_dir.mkdir()
+        self.messages = []
+
+    def write_task(self, task_id, title, status, criteria=()):
+        lines = [
+            "---",
+            f"id: {task_id}",
+            f'title: "{title}"',
+            "stream: S1",
+            f"status: {status}",
+            "---",
+            "",
+            "## Tiêu chí nghiệm thu",
+        ]
+        lines += [f"- [ ] {text}" for text in criteria]
+        (self.tasks_dir / f"{task_id}-task.md").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+
+    def section(self, path=None):
+        return dev_progress_section_from_env(
+            {TASKS_DIR_ENV: str(self.tasks_dir if path is None else path)}
+        )
+
+    def test_morning_message_shows_counts_items_and_director_waiting(self):
+        self.write_task("T001", "Việc đã xong", "xong")
+        self.write_task("T002", "Việc chờ duyệt", "cho-duyet")
+        self.write_task(
+            "T003",
+            "Việc cần Giám đốc chốt",
+            "ready",
+            criteria=["Giám đốc chốt hướng hình ảnh"],
+        )
+
+        report = build_report(
+            ReportKind.MORNING,
+            {"telegram": [job()]},
+            NOW,
+            dev_progress=self.section(),
+        )
+        message = format_message(report)
+
+        self.assertIn("Việc dev: 1/3 xong", message)
+        self.assertIn("- T002 · Việc chờ duyệt · cho-duyet", message)
+        self.assertIn("- T003 · Việc cần Giám đốc chốt · ready", message)
+        self.assertIn("Chờ Giám đốc: ", message)
+        self.assertIn("T002 · Việc chờ duyệt", message)
+        self.assertIn("T003 · Việc cần Giám đốc chốt", message)
+        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
+
+    def test_missing_tasks_directory_says_no_data_and_still_sends(self):
+        report = build_report(
+            ReportKind.MORNING,
+            {"telegram": [job()]},
+            NOW,
+            dev_progress=self.section(self.root / "missing"),
+        )
+        message = format_message(report)
+
+        self.assertIn("Việc dev: chưa có số liệu", message)
+        self.assertIn("Báo cáo sáng Ops (24 giờ)", message)
+        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
+        self.assertNotIn("Chờ Giám đốc:", message)
+
+    def test_long_titles_are_shortened_and_the_message_is_trimmed_safely(self):
+        self.write_task("T001", "x" * 500, "inbox")
+        self.write_task("T002", "y" * 500, "inbox")
+
+        message = format_message(
+            build_report(
+                ReportKind.MORNING,
+                {"telegram": [job()]},
+                NOW,
+                dev_progress=self.section(),
+            )
+        )
+
+        self.assertNotIn("x" * 200, message)
+        self.assertNotIn("y" * 200, message)
+        self.assertLessEqual(len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH)
+
+    def test_cli_preview_includes_dev_progress(self):
+        self.write_task("T001", "Việc trong báo cáo", "dang-lam")
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env={
+                "OPS_REPORT_QUEUES": "telegram=:memory:",
+                TASKS_DIR_ENV: str(self.tasks_dir),
+            },
+            clock=lambda: NOW,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("Việc dev: 0/1 xong", out.getvalue())
+        self.assertIn("- T001 · Việc trong báo cáo · dang-lam", out.getvalue())
+
+    def test_cli_preview_without_tasks_directory_still_prints_the_report(self):
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["morning"],
+            env={
+                "OPS_REPORT_QUEUES": "telegram=:memory:",
+                TASKS_DIR_ENV: str(self.root / "missing"),
+            },
+            clock=lambda: NOW,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("Báo cáo sáng Ops (24 giờ)", out.getvalue())
+        self.assertIn("Việc dev: chưa có số liệu", out.getvalue())
+
+    def test_weekly_report_does_not_include_dev_progress(self):
+        self.write_task("T001", "Việc chờ duyệt", "cho-duyet")
+
+        message = format_message(
+            build_report(
+                ReportKind.WEEKLY,
+                {"telegram": [job()]},
+                NOW,
+                dev_progress=self.section(),
+            )
+        )
+
+        self.assertNotIn("Việc dev:", message)
+
+
+class RunnerDevProgressTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(pathlib.Path(self.tmp.name) / "reports.db")
+        self.messages = []
+
+    def settings(self, **schedule):
+        return ReportSettings(
+            schedule=ReportSchedule(**schedule),
+            chat_id="-100123",
+            message_thread_id=7,
+            state_db=self.path,
+            queues={"telegram": ":memory:"},
+        )
+
+    def test_dev_progress_source_is_used_for_the_morning_report_only(self):
+        calls = []
+        section = {
+            "available": True,
+            "total": 2,
+            "done": 1,
+            "items": [{"id": "T002", "title": "Việc mở", "status": "ready"}],
+            "remaining": 0,
+            "waiting": [],
+        }
+
+        def source():
+            calls.append(True)
+            return section
+
+        runner = ReportRunner(
+            self.settings(
+                morning_time=dt.time(7, 30), weekly_day=2, weekly_time=dt.time(7, 30)
+            ),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            dev_progress_source=source,
+        )
+        self.addCleanup(runner.close)
+
+        self.assertEqual(runner.tick(NOW), [ReportKind.MORNING, ReportKind.WEEKLY])
+        self.assertEqual(calls, [True])
+        self.assertIn("Việc dev: 1/2 xong", self.messages[0])
+        self.assertNotIn("Việc dev:", self.messages[1])
+
+    def test_dev_progress_source_failure_does_not_block_the_report(self):
+        def broken():
+            raise RuntimeError("secret-value-123 in /tmp/private-tasks")
+
+        runner = ReportRunner(
+            self.settings(morning_time=dt.time(7, 30)),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            dev_progress_source=broken,
+        )
+        self.addCleanup(runner.close)
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            sent = runner.tick(NOW)
+
+        self.assertEqual(sent, [ReportKind.MORNING])
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("Báo cáo sáng Ops", self.messages[0])
+        self.assertNotIn("Việc dev:", self.messages[0])
+        self.assertNotIn("secret-value-123", str(logs.output))
+        self.assertNotIn("/tmp/private-tasks", str(logs.output))
 
 
 class RunnerPipelineTest(unittest.TestCase):
