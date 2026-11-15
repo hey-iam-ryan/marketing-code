@@ -1,6 +1,7 @@
 """Audio library selection and FFmpeg mix command tests; no media binaries committed."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import pathlib
@@ -430,6 +431,22 @@ class MixCommandTest(unittest.TestCase):
             before_effect = tone_amplitude(output, frequency=3000, start_s=2.8, end_s=3.2)
             at_effect = tone_amplitude(output, frequency=3000, start_s=3.35, end_s=3.6)
             self.assertGreater(at_effect, before_effect * 5 + 0.005)
+
+
+class LicenceCatalogueSyncTest(unittest.TestCase):
+    def test_audio_catalogue_matches_the_scene_script_catalogue(self):
+        path = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / "scripts"
+            / "scene_script.py"
+        )
+        spec = importlib.util.spec_from_file_location("scene_script_catalogue", path)
+        self.assertIsNotNone(spec)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        self.assertEqual(audio_mixer.AUDIO_LICENSES, module.LICENSES)
+        self.assertEqual(audio_mixer.AUDIO_LICENSE_ALIASES, module.LICENSE_ALIASES)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ SIDECHAIN_LEVEL = 4
 QUIET_NARRATION_DBFS = -25.0
 # Keep in sync with scripts/scene_script.py: package QA normalizes audio licences
 # against that catalogue, so the mixer must warn about exactly the same values.
+# tests/test_audio_mixer.py::LicenceCatalogueSyncTest asserts the two catalogues
+# stay identical without coupling this module to the Ops image.
 AUDIO_LICENSES = frozenset(
     {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 )
