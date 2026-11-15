@@ -1,5 +1,5 @@
 ---
-id: T048
+id: T049
 title: "Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher"
 stream: S4
 status: cho-duyet

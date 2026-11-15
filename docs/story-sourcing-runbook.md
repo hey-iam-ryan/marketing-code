@@ -15,7 +15,7 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 | `OPENROUTER_API_KEY` / `OPENCODE_API_KEY` | có | Key của provider đã chọn. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
 | `MODEL_CHEAP` | có | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
-| `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 8000 |
+| `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 16000 |
 | `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
 
 Key và model nằm trong file key **ngoài repo**, mặc định
