@@ -710,8 +710,9 @@ def run_text_pipeline(
         raise ValueError("threshold phải trong khoảng 1–5")
     ensure_distinct_vendors(writer.model, reviewer.model)
     if brief.frame not in tools.scene_script.FRAMES:
+        # Không chép giá trị khung: frame đến từ brief và có thể chứa dữ liệu ngoài.
         raise ValueError(
-            f"khung '{brief.frame}' không hợp lệ; chọn một trong: "
+            "frame không thuộc danh sách khung cho phép; chọn một trong: "
             + ", ".join(sorted(tools.scene_script.FRAMES))
         )
 
