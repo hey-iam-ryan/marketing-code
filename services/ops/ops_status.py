@@ -573,28 +573,45 @@ def _read_timeline_publishes(
 def _timeline_steps(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Mỗi bước là một chuyển trạng thái, từ lúc vào trạng thái trước đến lúc chuyển.
 
-    Sự kiện đầu tiên (tạo job) mở trạng thái ``new``; bước ``new → text_done`` bắt
-    đầu từ mốc tạo job và kết thúc ở sự kiện chuyển sang ``text_done``, nên thời
-    gian viết kịch bản không bị tính thiếu một nhịp. Trạng thái cuối chưa có chuyển
-    tiếp thì không có bước; thời gian chờ sau đó (nếu có) nằm ở mục đăng và tổng.
-    Sự kiện không nối tiếp trạng thái trước (job tạo trước migration, Ops cũ ghi
-    trong lúc deploy) có thời gian ``None`` thay vì cộng bừa khoảng bị thiếu.
+    Chỉ sự kiện tạo job (``from_state`` là ``None``) mới là mốc bắt đầu: bước
+    ``new → text_done`` tính từ mốc tạo job, nên thời gian viết kịch bản không bị
+    thiếu một nhịp. Job đã chạy trước khi có ``job_events`` (hoặc do Ops cũ tạo
+    trong lúc deploy) không có sự kiện tạo, nên chuyển tiếp đầu tiên vẫn là một
+    bước nhưng mốc bắt đầu không rõ. Sự kiện không nối tiếp trạng thái trước cũng
+    vậy: không lấy mốc của sự kiện trước làm mốc bắt đầu để người đọc không chép
+    nhầm. Trạng thái cuối chưa có chuyển tiếp thì không có bước; thời gian chờ sau
+    đó (nếu có) nằm ở mục đăng và tổng.
     """
     steps: list[dict[str, Any]] = []
-    for index in range(1, len(events)):
+    start_index = 1
+    if events and events[0]["from_state"] is not None:
+        first = events[0]
+        steps.append(
+            {
+                "from_state": first["from_state"],
+                "to_state": first["to_state"],
+                "start_at": None,
+                "end_at": float(first["at"]),
+                "duration_seconds": None,
+                "code": None,
+                "note": first["note"],
+            }
+        )
+    for index in range(start_index, len(events)):
         event = events[index]
         previous = events[index - 1]
         contiguous = previous["to_state"] == event["from_state"]
-        start_at = float(previous["at"])
         end_at = float(event["at"])
         steps.append(
             {
                 "from_state": event["from_state"],
                 "to_state": event["to_state"],
-                "start_at": start_at,
+                "start_at": float(previous["at"]) if contiguous else None,
                 "end_at": end_at,
                 "duration_seconds": (
-                    max(0.0, end_at - start_at) if contiguous else None
+                    max(0.0, end_at - float(previous["at"]))
+                    if contiguous
+                    else None
                 ),
                 "code": (
                     _TIMELINE_STEP_CODES.get(
@@ -762,6 +779,10 @@ def _timeline_duration(seconds: float | None) -> str:
     return MISSING_DATA if seconds is None else _format_age(seconds)
 
 
+def _timeline_start(epoch: float | None, tz: ZoneInfo) -> str:
+    return MISSING_DATA if epoch is None else _format_time(epoch, tz)
+
+
 def format_timeline(timeline: Mapping[str, Any]) -> str:
     """Văn bản dễ dán vào comment "Nhật ký thời gian" của Issue T036."""
     tz = ZoneInfo(str(timeline["timezone"]))
@@ -787,7 +808,7 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
         for step in timeline["steps"]:
             line = (
                 f"- {step['from_state'] or 'tạo job'} → {step['to_state']}"
-                f" · bắt đầu {_format_time(float(step['start_at']), tz)}"
+                f" · bắt đầu {_timeline_start(step['start_at'], tz)}"
                 f" · {_timeline_duration(step['duration_seconds'])}"
             )
             if step["code"]:
