@@ -16,10 +16,11 @@ for path in (OPS_DIR, VIDEO_FACTORY):
 import presets  # noqa: E402
 import scene_templates  # noqa: E402
 import static_check  # noqa: E402
+from content import motion as motion_module  # noqa: E402
 from content.llm import BudgetExceeded, QuotaExhausted  # noqa: E402
 from content.motion import (  # noqa: E402
+    CUSTOM_SCENE_ALLOWED_TAGS,
     CUSTOM_SCENE_CLASSES,
-    CUSTOM_SCENE_FORBIDDEN_TAGS,
     CUSTOM_SCENE_HTML_RULES,
     CUSTOM_SCENE_TIMING_ATTRS,
     CUSTOM_SCENE_TIMING_STYLES,
@@ -255,7 +256,101 @@ HOSTILE_CUSTOM_SCENES = (
         scene_html('<div class="scene-body" data-no-timeline>x</div>'),
         "data-no-timeline",
     ),
+    # HIGH-1: markup khai báo che thẻ khỏi html.parser nhưng không che khỏi HTML5 parser.
+    (
+        "cdata hides an audio element",
+        scene_html('<![CDATA[ > <audio src="assets/a.mp3"></audio> ]]>' + CLEAN_CUSTOM_BODY),
+        "<!",
+    ),
+    (
+        "cdata hides a style element",
+        scene_html("<![CDATA[ > <style>.scene{--d:0.1s} main{display:none}</style> ]]>"),
+        "<!",
+    ),
+    (
+        "cdata hides an iframe",
+        scene_html('<![CDATA[ > <iframe src="assets/a.html"></iframe> ]]>'),
+        "<!",
+    ),
+    (
+        "abrupt comment closes at the first >",
+        scene_html('<!--> <audio src="assets/a.mp3"></audio> -->'),
+        "<!",
+    ),
+    (
+        "abrupt comment with a dash",
+        scene_html('<!---> <audio src="assets/a.mp3"></audio> -->'),
+        "<!",
+    ),
+    ("doctype inside a scene", scene_html("<!DOCTYPE html>" + CLEAN_CUSTOM_BODY), "<!"),
+    (
+        "processing instruction",
+        scene_html('<?xml version="1.0"?>' + CLEAN_CUSTOM_BODY),
+        "<?",
+    ),
+    # HIGH-2: thẻ khung tài liệu trong cảnh, và thẻ ngoài allowlist.
+    (
+        "body tag inside a scene",
+        scene_html('<body style="visibility:hidden"></body><p>x</p>'),
+        "<body>",
+    ),
+    ("html tag inside a scene", scene_html('<html style="display:none">'), "<html>"),
+    ("title tag inside a scene", scene_html("<title>x</title><p>x</p>"), "<title>"),
+    ("head tag inside a scene", scene_html("<head><title>x</title></head>"), "<head>"),
+    ("main tag inside a scene", scene_html("<main>x</main>"), "<main>"),
+    ("svg inside a scene", scene_html("<svg><circle></circle></svg>"), "<svg>"),
+    ("math inside a scene", scene_html("<math><mi>x</mi></math>"), "<math>"),
+    (
+        "template inside a scene",
+        scene_html('<template><audio src="assets/a.mp3"></audio></template>'),
+        "<template>",
+    ),
+    (
+        "textarea inside a scene",
+        scene_html('<textarea><audio src="assets/a.mp3"></audio></textarea>'),
+        "<textarea>",
+    ),
+    (
+        "noscript inside a scene",
+        scene_html('<noscript><audio src="assets/a.mp3"></audio></noscript>'),
+        "<noscript>",
+    ),
+    (
+        "source outside a video",
+        scene_html('<source src="assets/a.mp3">'),
+        "<source>",
+    ),
+    # MEDIUM-3: !important trên style của cảnh.
+    (
+        "important cannot beat the rewritten timing",
+        scene_html(style="--start: 4s; --d: 5s; \\2d-d:99s !important"),
+        "!important",
+    ),
 )
+
+
+def allowed_tags_from_rules() -> set[str]:
+    """Đọc danh sách thẻ allowlist từ chính chuỗi quy tắc đưa vào prompt.
+
+    Test đối chiếu bộ đọc này với :data:`CUSTOM_SCENE_ALLOWED_TAGS` để prompt và code
+    không thể lệch nhau.
+    """
+    text = " ".join(CUSTOM_SCENE_HTML_RULES.split())
+    start = text.index("allowlist):") + len("allowlist):")
+    end = text.index("Đây là thẻ chữ/ảnh của kit")
+    block = re.sub(r"\([^)]*\)", "", text[start:end])
+    tags: set[str] = set()
+    for item in block.split(","):
+        item = item.strip().strip(".").strip()
+        if not item:
+            continue
+        heading_range = re.fullmatch(r"h([1-6])\s*[–-]\s*h([1-6])", item)
+        if heading_range:
+            low, high = sorted(int(group) for group in heading_range.groups())
+            tags.update(f"h{index}" for index in range(low, high + 1))
+        else:
+            tags.add(item)
+    return tags
 
 
 class FakeMotionClient:
@@ -618,11 +713,112 @@ class CustomSceneConfinementTest(PackageCase):
         self.assertEqual(static_check.check_html(result.html, self.expected()), [])
         self.assertNotIn("data-note", result.html)
 
+    def test_markup_declaration_payloads_are_rejected_before_parsing(self):
+        # HTML5 parser của trình duyệt đóng bogus comment/CDATA ở dấu '>' đầu tiên nên phần
+        # sau thành thẻ thật; html.parser của Python gom cả khối vào một declaration (và
+        # py3.12/py3.14 tokenize ``<!-->`` khác nhau). Chuỗi thô là nguồn sự thật duy nhất.
+        for body, marker in (
+            ('<![CDATA[ > <audio src="assets/a.mp3"></audio> ]]>', "<!"),
+            ('<![CDATA[ > <style>body{display:none}</style> ]]>', "<!"),
+            ('<!--> <audio src="assets/a.mp3"></audio> -->', "<!"),
+            ('<!---> <audio src="assets/a.mp3"></audio> -->', "<!"),
+            ("<!DOCTYPE html>", "<!"),
+            ('<?xml version="1.0"?>', "<?"),
+        ):
+            with self.subTest(body=body):
+                problems = " ".join(custom_scene_violations(scene_html(body)))
+                self.assertIn("markup", problems)
+                self.assertIn(marker, problems)
+
+    def test_document_tags_and_unknown_tags_are_outside_the_allowlist(self):
+        for tag in (
+            "html",
+            "head",
+            "body",
+            "title",
+            "main",
+            "svg",
+            "math",
+            "template",
+            "textarea",
+            "noscript",
+            "audio",
+            "script",
+            "style",
+            "iframe",
+        ):
+            with self.subTest(tag=tag):
+                problems = " ".join(
+                    custom_scene_violations(scene_html(f"<{tag}></{tag}>"))
+                )
+                self.assertIn(f"<{tag}>", problems)
+        self.assertIn(
+            "<source>",
+            " ".join(custom_scene_violations(scene_html('<source src="assets/a.mp3">'))),
+        )
+        self.assertEqual(
+            custom_scene_violations(
+                scene_html(
+                    '<div class="scene-body"><video src="assets/a.mp4" muted>'
+                    '<source src="assets/a.mp4"></video></div>'
+                )
+            ),
+            [],
+        )
+
+    def test_escaped_custom_properties_cannot_keep_their_own_timing(self):
+        # MEDIUM-3: ``\2d`` = '-', ``\64`` = 'd', ``\73 `` = 's'. Tên sau giải mã là
+        # --start/--d, tức code ghi lại từ timeline; giá trị của model phải bị bỏ.
+        cases = {
+            "\\2d-d:99s": "--d",
+            "--\\64:99s": "--d",
+            "--\\73 tart:99s": "--start",
+        }
+        for style, name in cases.items():
+            with self.subTest(style=style):
+                rebuilt = motion_module._scene_style(style, 4.0, 5.0)
+                self.assertEqual(rebuilt, "--start: 4.000s; --d: 5.000s;")
+                self.assertNotIn("99s", rebuilt)
+                self.assertIn(name, rebuilt)
+
+    def test_important_is_rejected_anywhere_in_a_scene_style(self):
+        for style in (
+            "\\2d-d:99s !important",
+            "--d: 99s !important",
+            "color: red !important",
+            "color: red !/**/important",
+            "color: red \\21 important",
+        ):
+            with self.subTest(style=style):
+                problems = " ".join(custom_scene_violations(scene_html(style=style)))
+                self.assertIn("!important", problems)
+
+    def test_an_escaped_scene_duration_is_rewritten_to_the_measured_value(self):
+        # MEDIUM-3: ``\64`` = 'd', nên với trình duyệt ``--\64:99s`` chính là ``--d:99s``.
+        # Cảnh vẫn hợp lệ nhưng giá trị của model bị bỏ; code ghi --d từ timeline TTS.
+        client = FakeMotionClient([custom_plan(scene_html(style="--\\64:99s"))])
+        result = self.run_motion(client)
+
+        self.assertEqual(result.custom_scenes, ("s2",))
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(static_check.check_html(result.html, self.expected()), [])
+        section = next(
+            scene.fragment
+            for scene in static_check.extract_scenes(result.html)
+            if scene.scene_id == "s2"
+        )
+        self.assertIn("--d: 5.000s", section)
+        self.assertNotIn("--\\64", section)
+        self.assertNotIn("99s", section)
+
+    def test_custom_scene_tag_allowlist_and_the_prompt_are_the_same_list(self):
+        self.assertEqual(allowed_tags_from_rules(), set(CUSTOM_SCENE_ALLOWED_TAGS))
+        rules = " ".join(CUSTOM_SCENE_HTML_RULES.split())
+        self.assertIn("section (chỉ là thẻ ngoài cùng)", rules)
+        self.assertIn("source (chỉ trực tiếp trong video)", rules)
+
     def test_custom_scene_rules_document_every_rule_the_code_enforces(self):
         rules = " ".join(CUSTOM_SCENE_HTML_RULES.split())
-        for tag in CUSTOM_SCENE_FORBIDDEN_TAGS:
-            with self.subTest(tag=tag):
-                self.assertIn(f"<{tag}>", rules)
         for name in CUSTOM_SCENE_TIMING_STYLES:
             with self.subTest(style=name):
                 self.assertIn(name, rules)
@@ -630,9 +826,13 @@ class CustomSceneConfinementTest(PackageCase):
             with self.subTest(attribute=name):
                 self.assertIn(name, rules)
         for rule in (
+            "thẻ chữ/ảnh của kit",
             "không có nội dung nào sau </section>",
             "KHÔNG dùng thuộc tính id",
             "KHÔNG dùng thẻ <style>",
+            "không được dùng `<!`",
+            "không được dùng `<?`",
+            "!important",
             "position: fixed",
             "display: none",
             "visibility: hidden",

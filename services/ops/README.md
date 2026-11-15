@@ -1140,14 +1140,17 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   request thật đã gửi. Cả video chỉ thành preset khi request kế hoạch **đầu tiên** lỗi
   (hoặc khi composition vẫn lỗi sau preset — khi đó Dispatcher ghi lý do vào
   `render.request.motion.reason`).
-- **Cảnh `custom` bị giới hạn trong section của nó:** Ops chặn ngay ở bước kế hoạch — không
-  `<style>`, không `id`, không class ngoài `<bo-do-nghe>`, không lồng `<section>`/class
-  `clip`/`scene`, không `data-start`/`data-duration`/`data-scene-id`/`data-no-timeline` trên
-  phần tử con, không đặt lại thời gian (`--start`, `--d`, `animation*`) hay `position:
-  fixed`, không `display: none`/`visibility: hidden` trên chính section, không
-  `audio`/`track`/`a`/`link`/`script`/`iframe`/`object`/`embed`/`form`/`main`, và `<video>`
+- **Cảnh `custom` bị giới hạn trong section của nó:** Ops chặn ngay ở bước kế hoạch — thẻ
+  nằm ngoài allowlist (không `<style>`, `<html>`, `<head>`, `<body>`, `<title>`, `<main>`,
+  `<svg>`, `<math>`, `<template>`, `<textarea>`, `<noscript>`, `<audio>`, ...; chỉ
+  `<section>` ngoài cùng, thẻ chữ/ảnh của kit, `<source>` trực tiếp trong `<video>`), không
+  markup khai báo `<!`/`<?` (chú thích, `<!DOCTYPE>`, CDATA, chỉ thị xử lý), không `id`,
+  không class ngoài `<bo-do-nghe>`, không lồng `<section>`/class `clip`/`scene`, không
+  `data-start`/`data-duration`/`data-scene-id`/`data-no-timeline` trên phần tử con, không
+  đặt lại thời gian (`--start`, `--d`, `animation*`) hay `position: fixed`, không
+  `display: none`/`visibility: hidden` trên chính section, không `!important`, và `<video>`
   phải `muted` không `controls`; danh sách là `CUSTOM_SCENE_HTML_RULES` +
-  `CUSTOM_SCENE_FORBIDDEN_TAGS` trong `content/motion.py`.
+  `CUSTOM_SCENE_ALLOWED_TAGS` trong `content/motion.py`.
 - **Hình AI (T045, plan `261115-1130-214-ai-cartoon-images`)**: khi `IMAGE_FACTORY_ENABLED` bật và kịch bản có cảnh
   `ai_image`, bước dựng ghi thêm `image.request` (prompt = `visual.description`, seed cố định theo gói + cảnh, ghim
   cùng `script_hash`) song song với `voice.request`. Motion chỉ chạy khi có cả `voice.done` và `images.done`; hình
