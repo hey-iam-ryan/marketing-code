@@ -223,7 +223,12 @@ container ở T037 (workflow Server check) và T028 (video đầy đủ).
   server thử một composition gọi mạng phải bị chặn.
 - **Giọng thật trên server:** workflow **Server check** (`.github/workflows/server-check.yml`) chạy một
   lượt giọng VieNeu trên gói thử tạm, báo thời gian, RAM đỉnh và việc ghi vào thư mục model; xem README.
-- **Video thật:** T028 dựng video đầy đủ trên server qua Dispatcher, Giám đốc nghe và duyệt.
+- **Video thật trên server:** workflow **Server check** (`.github/workflows/server-check.yml`) chọn
+  `render` dựng trọn dây chuyền giọng → motion → dựng cho gói thử từ
+  `templates/scene-script.example.yaml` bằng đúng bước dựng của Dispatcher
+  (`scripts/server-render-check.sh`); báo cáo có kích thước, thời lượng, `report.json` (kit, audio,
+  cảnh, warnings) và đường dẫn `video.mp4` trên server, để Giám đốc xem video T028 mà không cần luồng
+  Telegram. Dây chuyền thật đã dựng video T028 (#80) qua Dispatcher; Giám đốc nghe và duyệt.
 
 ## 8. Ràng buộc
 

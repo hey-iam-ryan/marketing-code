@@ -506,6 +506,25 @@ server giống `deploy.yml` (Tailscale + SSH, cùng secret) và chạy `scripts/
 Nhập số Issue (vd `155`) để workflow comment báo cáo lên Issue đó. Không deploy, không đổi cấu
 hình, không đọc `settings.env`; dùng chung concurrency group với deploy nên không chạy chồng.
 
+## Kiểm tra dựng video thật trên server (không cần Telegram)
+
+Cùng workflow **Server check**, chọn `render` → `scripts/server-render-check.sh` dựng trọn dây
+chuyền cho gói thử (T028), để Giám đốc xem video thật (T044 chữ, T046 âm thanh, T047 nhịp) mà
+không cần luồng Telegram:
+
+1. tạo gói thử `check-<số lần chạy>` từ `templates/scene-script.example.yaml`;
+2. một lượt `ops python3 -` dùng đúng bước dựng của Dispatcher (`VideoFactoryRenderStep`):
+   `start()` ghi `voice.request` ghim digest `script.yaml`, rồi `status()` được poll mỗi 3 giây —
+   bước này tự ghi `composition.html` + `render.request` (model `motion` của Ops; thiếu key thì
+   preset) và worker đang chạy dựng `video.mp4`;
+3. báo cáo: trạng thái, thời gian, kích thước và thời lượng video (ffprobe trong container
+   video-factory), `report.json` (kit assets, audio, số cảnh và thời lượng từng cảnh, warnings),
+   40 dòng log worker, đường dẫn `/packages/<content_id>/video.mp4`;
+4. chọn `keep_package` để giữ gói trên server và tải video bằng `docker cp`; mặc định xoá gói.
+
+Một lượt dựng đầy đủ lâu hơn lượt giọng: đặt `timeout_seconds` cao (tối đa 1500). Không deploy,
+không đọc `settings.env`, không chép gì ra khỏi server ngoài báo cáo.
+
 ## Giới hạn còn lại
 
 - `mem_limit` vẫn là giá trị khởi đầu; số đo T028 (dựng RAM đỉnh 650 MB) và T037 (lượt giọng

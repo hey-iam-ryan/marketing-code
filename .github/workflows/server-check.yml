@@ -7,6 +7,12 @@
 #   Kiểm tra "brand-guard": dây chuyền chữ thật (model/key của Ops) trên 3 brief thử của T027,
 #   chấm Brand Guard, gói ghi vào thư mục tạm (#82). Tốn ~24 lượt model free.
 #   Kiểm tra "hardware": chỉ đọc CPU, RAM, đĩa, GPU và runtime GPU của Docker (T045, #214).
+#   Kiểm tra "render": dựng một video thật cho gói thử từ templates/scene-script.example.yaml qua
+#   đúng bước dựng của Dispatcher (giọng → motion → dựng), để Giám đốc xem video T028 mà không
+#   cần luồng Telegram (T044 chữ, T046 âm thanh, T047 nhịp). Báo cáo có kích thước, thời lượng,
+#   report.json (kit, audio, cảnh, warnings) và đường dẫn video trên server; chọn "keep_package"
+#   để giữ gói và tải video về. Một lượt dựng đầy đủ có thể lâu hơn các check khác: đặt
+#   timeout_seconds cao (tối đa 1500) và chỉ giữ gói khi thật sự cần xem lại.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -17,7 +23,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware]
+        options: [voice, brand-guard, hardware, render]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
@@ -44,7 +50,7 @@ jobs:
     name: Kiểm tra trên server
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       issues: write
