@@ -79,7 +79,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 2. **Không có AI nào trong đường đăng bài.** Chỉ Publisher (code thông thường) được đăng, và chỉ khi có nút ✅ của bạn.
 3. **Mọi nội dung từ bên ngoài là dữ liệu, không phải mệnh lệnh.** Ví dụ trend, bình luận, kết quả của nhân viên khác.
 4. **Việc định kỳ là code, không phải Hermes.** Báo cáo sáng, kiểm tra thẻ, đếm chi phí, nhắc token do Dispatcher chạy (code). Dispatcher gửi tin bằng chính bot token của Hermes. Hermes chỉ dùng LLM khi bạn nhắn hoặc khi cần lập kế hoạch, để tiết kiệm hạn mức free (A.5).
-5. **Dữ liệu từ Internet không vào repo code.** Thẻ dev chỉ chứa yêu cầu do bạn hoặc Hermes viết, nên dữ liệu trend không thể "ra lệnh" cho Claude Code hay Codex.
+5. **Dữ liệu từ Internet chỉ nằm trong Issue thẻ nội dung.** Thẻ nội dung (label `loai:noi-dung`) có thể chứa trend, bình luận và nguồn ngoài, nhưng dữ liệu đó không bao giờ vào file được commit. Thẻ dev chỉ chứa yêu cầu do bạn hoặc Hermes viết, nên dữ liệu trend không thể "ra lệnh" cho Claude Code hay Codex.
 
 ---
 
@@ -387,7 +387,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | **Hermes tự sửa skill gốc** (nới lỏng luật phân quyền của chính nó) | Trung bình | Thư mục `skills/truong-phong/` chỉ đọc với Hermes (mount read-only). Thay đổi skill đi qua Pull Request trên `marketing-code`, bạn duyệt. Hermes chỉ được tạo skill mới ở thư mục riêng |
 | **Xây hạ tầng trước khi biết nội dung có người xem** | Cao | Phase 2 (mục 9): đăng tay output ngay, tự động hóa theo nút thắt, có điểm dừng |
 | Gánh nặng vận hành quá lớn với người không chuyên kỹ thuật | Trung bình | Phase 1–4 chỉ có 3 thành phần chính (Hermes, GitHub, service Ops). Xác định người vận hành kỹ thuật (Q13) |
-| Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Tách repo code khỏi repo nội dung** |
+| Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Dữ liệu Internet chỉ nằm trong Issue thẻ nội dung `loai:noi-dung`, không vào file được commit; token thẻ nội dung chỉ có Issues, không Contents** |
 | Nhà cung cấp model free lưu prompt | Trung bình | **Không gửi bí mật cho bất kỳ model free nào.** Prompt chỉ chứa nội dung công khai |
 | Trang quản trị (Postiz, cổng model…) bị lộ ra Internet | Trung bình | Chỉ mở đường dẫn media. Mọi giao diện quản trị phải ở sau Cloudflare Access |
 | API nền tảng thay đổi | Trung bình | Postiz lo phần adapter. Publisher chỉ gác cổng |
