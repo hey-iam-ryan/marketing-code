@@ -799,6 +799,7 @@ class RenderWorker:
             )
         total = timeline.total_s
         local_assets = self._local_assets(protocol.package_dir(self.root, content_id))
+        ai_images = self._ai_images(protocol.package_dir(self.root, content_id), local_assets)
         motion = _as_mapping(request.get("motion"))
         disclosure = _as_mapping(doc.get("video", {}).get("ai_disclosure")) if isinstance(doc.get("video"), Mapping) else {}
         return {
@@ -830,7 +831,7 @@ class RenderWorker:
             "video": {"file": protocol.VIDEO_NAME},
             "ai_disclosure": {
                 "synthetic_voice": True,
-                "synthetic_images": bool(disclosure.get("synthetic_images")) or has_ai_visual,
+                "synthetic_images": bool(disclosure.get("synthetic_images")) or has_ai_visual or bool(ai_images),
                 "label": disclosure.get("label"),
             },
             "motion": {
@@ -850,6 +851,7 @@ class RenderWorker:
             "assets": assets,
             "kit_assets": kit_assets,
             "local_assets": local_assets,
+            "ai_images": ai_images,
             "fair_use_scenes": fair_use,
             "static_check": {
                 "passed": not static_findings,
@@ -953,6 +955,34 @@ class RenderWorker:
                 found.append(entry.relative_to(directory).as_posix())
             except ValueError:
                 continue
+        return found
+
+    def _ai_images(self, directory: Path, local_assets: list[str]) -> list[dict[str, object]]:
+        """Hình AI có trong gói, theo ``images.json`` của image-factory (cảnh, model, giấy phép, seed).
+
+        Chỉ ghi hình còn nằm trong ``assets/`` của gói; thiếu hoặc hỏng ``images.json`` thì danh sách rỗng.
+        """
+        path = directory / protocol.IMAGE_MANIFEST_NAME
+        if path.is_symlink() or not path.is_file():
+            return []
+        try:
+            manifest = protocol.read_json(path)
+        except protocol.ProtocolError:
+            return []
+        if not isinstance(manifest, Mapping):
+            return []
+        present = set(local_assets)
+        found: list[dict[str, object]] = []
+        for item in _as_sequence(manifest.get("images")):
+            if not isinstance(item, Mapping) or str(item.get("file")) not in present:
+                continue
+            found.append({
+                "scene_id": str(item.get("scene_id")),
+                "file": str(item.get("file")),
+                "seed": item.get("seed"),
+                "model": manifest.get("model"),
+                "license": manifest.get("license"),
+            })
         return found
 
     def _kit_directory(self) -> Path:

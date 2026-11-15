@@ -9,8 +9,14 @@ owner: vuongnguyen-se, tranhau2005
 
 Điều kiện: Hậu đã đồng ý dùng GPU với **giới hạn 12 GB VRAM** (15/11). Còn chốt khi tải: ai tải model và GPU nào.
 
-FLUX.1 [schnell] BF16 (12B) không vừa 12 GB nếu nạp cả lên GPU: phải dùng `enable_model_cpu_offload()` hoặc bản
-nén (fp8/NF4), đo VRAM đỉnh thật. Không vừa 12 GB hoặc quá chậm thì chuyển SDXL base 1.0 (~3B, vừa 12 GB).
+Kích thước thật (API Hugging Face, 15/11): FLUX.1 [schnell] rev `741f7c3`, bản diffusers 33,7 GB, riêng transformer
+23,8 GB BF16 nên **không vừa 12 GB kể cả `enable_model_cpu_offload()`** (offload theo thành phần vẫn nạp cả
+transformer lên GPU). Phải nén transformer (NF4/fp8) hoặc offload tuần tự (rất chậm); đo VRAM đỉnh thật. SDXL base 1.0
+rev `4621659`, bản fp16 7,1 GB, vừa 12 GB. Không đạt 12 GB hoặc quá chậm thì chọn SDXL.
+
+Tải (Hậu, tài khoản HF của anh, token chỉ đọc giữ riêng): vào `~/marketing-deploy/shared/models/image`, dùng
+`hf download ... --revision <rev> --cache-dir <thư mục>/hub` (token ở `~/.cache`, không nằm trong thư mục model);
+FLUX bỏ `flux1-schnell.safetensors` và `ae.safetensors`, SDXL chỉ lấy `*.json`, `*.txt`, `*/*.fp16.safetensors`.
 
 ## Việc
 

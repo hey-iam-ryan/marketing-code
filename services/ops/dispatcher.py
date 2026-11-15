@@ -62,6 +62,8 @@ from planner.labels import (
 )
 
 ENABLED_ENV = "DISPATCHER_ENABLED"
+# Lượt hình AI (image-factory, T045): tắt mặc định để cảnh ai_image không chờ container chưa chạy.
+IMAGE_FACTORY_ENABLED_ENV = "IMAGE_FACTORY_ENABLED"
 REPO_ENV = "DISPATCHER_GITHUB_REPO"
 INTERVAL_ENV = "DISPATCHER_INTERVAL_SECONDS"
 STATE_DB_ENV = "DISPATCHER_STATE_DB"
@@ -3030,8 +3032,13 @@ class VideoFactoryRenderStep:
         transport=None,
         motion_client_factory: Callable[..., Any] | None = None,
         store: DispatcherStore | None = None,
+        images_enabled: bool | None = None,
     ) -> None:
         self._root = package.packages_root(root)
+        # Mặc định đọc IMAGE_FACTORY_ENABLED từ environ; tắt thì cảnh ai_image dùng preset như trước.
+        if images_enabled is None:
+            images_enabled = _enabled((environ or {}).get(IMAGE_FACTORY_ENABLED_ENV))
+        self._images_enabled = bool(images_enabled)
         self._video_factory_dir = (
             Path(video_factory_dir) if video_factory_dir is not None else None
         )
@@ -3131,6 +3138,8 @@ class VideoFactoryRenderStep:
                                 self._drop_composition(protocol, directory)
                         elif not self._render_reusable(protocol, directory, pinned):
                             self._drop_render(protocol, directory)
+                        # Hình AI của cùng bản kịch bản: giữ nếu đã xong, ghi lại nếu lỗi/thiếu.
+                        self._ensure_image_request(protocol, directory, pinned)
                         return str(voice_ns)
             protocol.safe_file(
                 self._root, content_id, protocol.SCRIPT_NAME, must_exist=True
@@ -3139,6 +3148,10 @@ class VideoFactoryRenderStep:
             self._drop_render(protocol, directory)
             self._drop_composition(protocol, directory)
             self._drop_voice_artifacts(protocol, directory)
+            # Hình của đúng bản kịch bản này vẫn dùng được (vd lỗi chỉ ở giọng): giữ lại.
+            self._drop_image_artifacts(protocol, directory, keep_hash=pinned)
+            # Hình chạy song song với giọng; ghi trước yêu cầu giọng (token là mtime của giọng).
+            self._ensure_image_request(protocol, directory, pinned)
             payload = {
                 "version": protocol.REQUEST_VERSION,
                 "content_id": content_id,
@@ -3176,6 +3189,7 @@ class VideoFactoryRenderStep:
                 voice_dir.unlink()
             elif voice_dir.is_dir():
                 shutil.rmtree(voice_dir, ignore_errors=True)
+            self._drop_image_artifacts(protocol, directory)
             if self._store is not None:
                 self._store.clear_motion_attempts(content_id)
             for key in [key for key in self._local_motion_attempts if key[0] == content_id]:
@@ -3234,7 +3248,18 @@ class VideoFactoryRenderStep:
                     total_s=_seconds_value(payload, "total_s"),
                     limit_s=_seconds_value(payload, "limit_s"),
                 )
-            if voice_done_ns is not None and voice_done_ns >= voice_ns:
+            images = (
+                self._image_state(protocol, directory, pinned) if self._images_enabled else None
+            )
+            if images is not None and images[0] == "failed":
+                payload = images[1]
+                return RenderStatus(
+                    "failed",
+                    "hình AI: " + _failure_detail(payload),
+                    reason=_failure_reason(payload),
+                )
+            images_ready = images is None or images[0] == "done"
+            if images_ready and voice_done_ns is not None and voice_done_ns >= voice_ns:
                 try:
                     self._compose(directory, pinned)
                 except _ScriptChangedError as exc:
@@ -3414,6 +3439,127 @@ class VideoFactoryRenderStep:
             voice_dir.unlink()
         elif voice_dir.is_dir():
             shutil.rmtree(voice_dir, ignore_errors=True)
+
+    # -- lượt hình AI (image-factory) ----------------------------------------
+    def _ensure_image_request(
+        self, protocol: ModuleType, directory: Path, pinned: str
+    ) -> None:
+        """Ghi ``image.request`` cho cảnh ``ai_image`` nếu chưa có yêu cầu dùng được.
+
+        Kịch bản không có cảnh ``ai_image`` thì không ghi gì. Yêu cầu cùng digest đang chờ hoặc
+        đã xong được giữ; lỗi (``images.failed`` mới hơn yêu cầu) hoặc digest khác thì ghi lại.
+        """
+        if not self._images_enabled:
+            return
+        jobs = _image_jobs(self._root, directory.name, protocol)
+        if not jobs:
+            return
+        request = directory / protocol.IMAGE_REQUEST_NAME
+        if (
+            request.is_file()
+            and not request.is_symlink()
+            and _request_script_hash(request) == pinned
+        ):
+            request_ns = _mtime_ns(request)
+            failed_ns = _mtime_ns(directory / protocol.IMAGE_FAILED_NAME)
+            if request_ns is not None and (failed_ns is None or failed_ns < request_ns):
+                return
+        protocol.atomic_write_json(
+            request,
+            {
+                "version": protocol.REQUEST_VERSION,
+                "content_id": directory.name,
+                "script_hash": pinned,
+                "images": jobs,
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        )
+
+    @staticmethod
+    def _image_state(
+        protocol: ModuleType, directory: Path, pinned: str
+    ) -> tuple[str, Mapping[str, Any] | None] | None:
+        """``None`` nếu gói không cần hình AI; nếu có: ``("pending"|"done"|"failed", payload)``."""
+        request = directory / protocol.IMAGE_REQUEST_NAME
+        if request.is_symlink() or not request.is_file():
+            return None
+        if _request_script_hash(request) != pinned:
+            return ("failed", {"reason": "image_stale", "message": "image.request không thuộc bản kịch bản đã duyệt"})
+        request_ns = _mtime_ns(request) or 0
+        failed_ns = _mtime_ns(directory / protocol.IMAGE_FAILED_NAME)
+        done_ns = _mtime_ns(directory / protocol.IMAGE_DONE_NAME)
+        if failed_ns is not None and failed_ns >= request_ns and (done_ns is None or failed_ns >= done_ns):
+            return ("failed", _read_json_object(directory / protocol.IMAGE_FAILED_NAME))
+        if done_ns is not None and done_ns >= request_ns:
+            manifest = _read_json_object(directory / protocol.IMAGE_MANIFEST_NAME)
+            if manifest is None or manifest.get("script_hash") != pinned:
+                return ("failed", {"reason": "image_stale", "message": "images.json không khớp bản kịch bản đã duyệt"})
+            return ("done", manifest)
+        return ("pending", None)
+
+    @staticmethod
+    def _drop_image_artifacts(
+        protocol: ModuleType, directory: Path, *, keep_hash: str | None = None
+    ) -> None:
+        """Bỏ yêu cầu và kết quả hình AI; giữ lại nếu thuộc đúng digest ``keep_hash``."""
+        request = directory / protocol.IMAGE_REQUEST_NAME
+        if keep_hash is not None and not request.is_symlink() and request.is_file():
+            if _request_script_hash(request) == keep_hash:
+                return
+        for name in (
+            protocol.IMAGE_REQUEST_NAME,
+            protocol.IMAGE_DONE_NAME,
+            protocol.IMAGE_FAILED_NAME,
+            protocol.IMAGE_MANIFEST_NAME,
+        ):
+            _unlink_quietly(directory / name)
+        assets = directory / protocol.ASSETS_DIR_NAME
+        if assets.is_dir() and not assets.is_symlink():
+            for path in assets.glob("ai-*.png"):
+                if path.is_file() and not path.is_symlink():
+                    _unlink_quietly(path)
+
+
+def _image_jobs(
+    root: Path, content_id: str, protocol: ModuleType
+) -> list[dict[str, Any]]:
+    """Yêu cầu hình cho mỗi cảnh ``ai_image`` của ``script.yaml``: prompt là ``visual.description``.
+
+    Seed cố định theo ``content_id`` + cảnh để chạy lại ra cùng hình. Lỗi hợp đồng (quá số hình,
+    thiếu mô tả, id cảnh sai) là ``StepError`` để Dispatcher báo lý do, không ghi yêu cầu hỏng.
+    """
+    import yaml
+
+    path = protocol.safe_file(root, content_id, protocol.SCRIPT_NAME, must_exist=True)
+    try:
+        script = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise StepError(f"không đọc được script.yaml: {exc}") from None
+    scenes = script.get("scenes") if isinstance(script, Mapping) else None
+    jobs: list[dict[str, Any]] = []
+    for scene in scenes if isinstance(scenes, list) else []:
+        visual = scene.get("visual") if isinstance(scene, Mapping) else None
+        if not isinstance(visual, Mapping) or visual.get("type") != "ai_image":
+            continue
+        scene_id = str(scene.get("id") or "")
+        prompt = visual.get("description")
+        if not protocol.SCENE_ID_RE.fullmatch(scene_id):
+            raise StepError(f"cảnh ai_image có id không hợp lệ cho hình AI: {scene_id!r}")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise StepError(f"cảnh ai_image {scene_id} thiếu visual.description")
+        seed = int.from_bytes(
+            hashlib.sha256(f"{content_id}:{scene_id}".encode("utf-8")).digest()[:4], "big"
+        )
+        jobs.append({
+            "scene_id": scene_id,
+            "prompt": prompt.strip()[: protocol.MAX_IMAGE_PROMPT_CHARS],
+            "seed": seed,
+        })
+    if len(jobs) > protocol.MAX_IMAGES_PER_REQUEST:
+        raise StepError(
+            f"kịch bản có {len(jobs)} cảnh ai_image; tối đa {protocol.MAX_IMAGES_PER_REQUEST}"
+        )
+    return jobs
 
 
 def _mtime_ns(path: Path) -> int | None:

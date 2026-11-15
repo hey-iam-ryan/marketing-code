@@ -1055,6 +1055,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
 | `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
+| `IMAGE_FACTORY_ENABLED` | tắt | Bật lượt hình AI (T045): cảnh `ai_image` được ghi `image.request` cho container `image-factory`; **để tắt** cho tới khi container chạy trên server, nếu không video có cảnh `ai_image` sẽ chờ tới timeout. Tắt thì cảnh `ai_image` dùng preset như trước |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
@@ -1124,6 +1125,13 @@ luận; các label `nv:*`/`kenh:*` được giữ nguyên. Thẻ không có brie
   khởi động lại); quá hạn thì dùng preset. **Một** ngân sách
   `DISPATCHER_RENDER_TIMEOUT_SECONDS` phủ cả ba lượt (giọng + motion + dựng); chờ quá hạn
   là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt.
+- **Hình AI (T045, plan `261115-1130-214-ai-cartoon-images`)**: khi `IMAGE_FACTORY_ENABLED` bật và kịch bản có cảnh
+  `ai_image`, bước dựng ghi thêm `image.request` (prompt = `visual.description`, seed cố định theo gói + cảnh, ghim
+  cùng `script_hash`) song song với `voice.request`. Motion chỉ chạy khi có cả `voice.done` và `images.done`; hình
+  `assets/ai-<cảnh>.png` vào danh sách asset như mọi asset. `images.failed` báo 🔴 "hình AI: …"; lần thử lại ghi
+  yêu cầu hình mới. Digest mới hoặc `reset` xóa yêu cầu, kết quả và file `assets/ai-*.png` cũ; lỗi chỉ ở giọng
+  (`voice_stale`) giữ hình của cùng digest. `report.json` của worker video có `ai_images` (cảnh, file, seed, model,
+  giấy phép).
 - **Yêu cầu giọng và dựng ghim digest**: `voice.request` và `render.request` chứa
   `script_hash` của bản đã duyệt; chỉ yêu cầu **cùng digest** mới được tái dùng sau khi
   chết giữa chừng, và kết quả dựng chỉ được nhận khi `render.request` ghim đúng digest
