@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kiểm tra trước dry-run T019 (đường đăng Telegram Channel) — CHỈ ĐỌC.
+# Kiểm tra trước dry-run T019 (đường đăng Telegram Channel, YouTube khi có hàng đợi) — CHỈ ĐỌC.
 #
 # Không in giá trị biến, token hay nội dung DB. Chỉ in TÊN biến, trạng thái bật/tắt,
 # đường dẫn DB và kết quả kiểm tra.
@@ -285,6 +285,8 @@ fi
 
 # --- Ánh xạ tài khoản đích -> DB hàng đợi ---
 queue_paths=()
+queue_accounts=()
+queue_dbs=()
 if [ "$SETTINGS_OK" -eq 1 ]; then
   targets_raw="$(env_value "$SETTINGS" APPROVAL_TARGET_QUEUES || true)"
   channel_target="$(env_value "$SETTINGS" TELEGRAM_CHANNEL_TARGET || true)"
@@ -298,6 +300,8 @@ if [ "$SETTINGS_OK" -eq 1 ]; then
       account="${part%%=*}"
       db_path="${part#*=}"
       queue_paths+=("$db_path")
+      queue_accounts+=("$account")
+      queue_dbs+=("$db_path")
       if [ "$account" = "$channel_target" ]; then
         target_found=1
       fi
@@ -306,6 +310,67 @@ if [ "$SETTINGS_OK" -eq 1 ]; then
       ok "TELEGRAM_CHANNEL_TARGET có hàng đợi trong APPROVAL_TARGET_QUEUES"
     else
       bad "TELEGRAM_CHANNEL_TARGET không có hàng đợi trong APPROVAL_TARGET_QUEUES"
+    fi
+  fi
+fi
+# --- YouTube Publisher (T053) ---
+# Chỉ kiểm khi YOUTUBE_TARGET có hàng đợi trong APPROVAL_TARGET_QUEUES: key YouTube một mình
+# có thể chỉ phục vụ Analyst (T023), nên thiếu hàng đợi nghĩa là Publisher tắt, không phải lỗi.
+# Luật khớp build_youtube_channel trong services/ops/runner.py; runner tắt binding (một dòng
+# log) khi sai, còn preflight báo lỗi để người vận hành thấy trước khi chạy thật.
+if [ "$SETTINGS_OK" -eq 1 ]; then
+  yt_target="$(env_value "$SETTINGS" YOUTUBE_TARGET || true)"
+  yt_target="${yt_target:-youtube-main}"
+  yt_db=""
+  for i in "${!queue_accounts[@]}"; do
+    if [ "${queue_accounts[$i]}" = "$yt_target" ]; then
+      yt_db="${queue_dbs[$i]}"
+    fi
+  done
+  if [ -z "$yt_db" ]; then
+    ok "YouTube Publisher: tắt (YOUTUBE_TARGET không có hàng đợi trong APPROVAL_TARGET_QUEUES)"
+  else
+    yt_fail_before="$FAIL"
+    if [ "$approval_on" -eq 0 ]; then
+      bad "YouTube có hàng đợi nhưng APPROVAL_ENABLED tắt: runner sẽ không gắn YouTube"
+    fi
+    if [ "$SECRETS_OK" -eq 1 ]; then
+      for key in YOUTUBE_CLIENT_ID YOUTUBE_CLIENT_SECRET YOUTUBE_REFRESH_TOKEN; do
+        require_name "$SECRETS" "$key" "secrets/ops.env (YouTube Publisher; scope upload + readonly)"
+      done
+    fi
+    # Mỗi DB chỉ thuộc một nền tảng: publish_due không lọc theo tài khoản.
+    clashing=()
+    for i in "${!queue_accounts[@]}"; do
+      if [ "${queue_accounts[$i]}" != "$yt_target" ] && [ "${queue_dbs[$i]}" = "$yt_db" ]; then
+        clashing+=("${queue_accounts[$i]}")
+      fi
+    done
+    if [ "${#clashing[@]}" -gt 0 ]; then
+      bad "YOUTUBE_TARGET $yt_target dùng chung DB với tài khoản: ${clashing[*]} (mỗi DB chỉ thuộc một nền tảng)"
+    fi
+    yt_privacy="$(env_value "$SETTINGS" YOUTUBE_PRIVACY_STATUS || true)"
+    yt_privacy="${yt_privacy:-private}"
+    case "$yt_privacy" in
+      private|unlisted) ;;
+      public)
+        if ! is_enabled "$(env_value "$SETTINGS" YOUTUBE_ALLOW_PUBLIC || true)"; then
+          bad "YOUTUBE_PRIVACY_STATUS=public cần YOUTUBE_ALLOW_PUBLIC=1 có chủ đích (POC T004 chưa có kết luận)"
+        fi
+        ;;
+      *) bad "YOUTUBE_PRIVACY_STATUS phải là private, unlisted hoặc public" ;;
+    esac
+    yt_max="$(env_value "$SETTINGS" YOUTUBE_MAX_UPLOAD_BYTES || true)"
+    # Cùng phép đọc với runner: int(...) > 0 và float(...) > 0 (preflight chặn thêm inf/nan).
+    if [ -n "$yt_max" ] && ! python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) > 0 else 1)' "$yt_max" 2>/dev/null; then
+      bad "YOUTUBE_MAX_UPLOAD_BYTES phải là số nguyên dương (byte)"
+    fi
+    yt_timeout="$(env_value "$SETTINGS" YOUTUBE_UPLOAD_TIMEOUT_SECONDS || true)"
+    if [ -n "$yt_timeout" ] && ! python3 -c 'import math, sys; v = float(sys.argv[1]); sys.exit(0 if v > 0 and math.isfinite(v) else 1)' "$yt_timeout" 2>/dev/null; then
+      bad "YOUTUBE_UPLOAD_TIMEOUT_SECONDS phải là số dương (giây)"
+    fi
+    if [ "$FAIL" -eq "$yt_fail_before" ]; then
+      ok "YouTube: đăng bật qua tài khoản $yt_target ($yt_privacy)"
     fi
   fi
 fi
