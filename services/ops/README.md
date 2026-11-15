@@ -544,7 +544,8 @@ Việc định kỳ của Dispatcher (mục 4.4 và 9 Phase 4 thiết kế): g�
 và báo cáo tuần (7 ngày) vào topic `#báo-cáo` bằng bot của Ops. Chạy bằng **code, không
 gọi LLM**, chỉ dùng thư viện chuẩn. Mô-đun không đọc tệp key, không giữ token, không gọi
 mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và nguồn số liệu
-(các hàng đợi `OpsQueue`). Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
+(các hàng đợi `OpsQueue`). Phần "Việc dev" của báo cáo sáng chỉ đọc `tasks/*.md` qua
+mount chỉ đọc. Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
 
 ### Cấu hình (biến môi trường)
 
@@ -558,6 +559,7 @@ mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và
 | `REPORT_TELEGRAM_THREAD_ID` | — | ID topic `#báo-cáo` (group dạng forum); **bắt buộc** khi bật |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | SQLite nhỏ trên volume `ops-data`, lưu mốc đã gửi |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
+| `REPORT_TASKS_DIR` | `/app/tasks` | Thư mục `tasks/*.md` cho phần "Việc dev" của báo cáo sáng (compose mount `../tasks:ro`) |
 | `REPORT_PIPELINE_ENABLED` | `1` (bật) | `0`/`false`/`no`/`off` để tắt phần đường ống trong tin báo cáo |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher để đếm trạng thái và lỗi (chỉ đọc, tuỳ chọn) |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt để đếm yêu cầu chờ (chỉ đọc, tuỳ chọn) |
@@ -608,6 +610,7 @@ gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới 
 | `REPORT_TELEGRAM_THREAD_ID` | `17` | ID **topic** `#báo-cáo`, số nguyên > 0 |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | Mốc đã gửi, trên volume `ops-data` |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
+| `REPORT_TASKS_DIR` | `/app/tasks` | `tasks/*.md` mount chỉ đọc cho phần "Việc dev" của báo cáo sáng |
 | `REPORT_PIPELINE_ENABLED` | `1` | `0` để tắt phần đường ống; thiếu DB thì phần này tự bỏ qua |
 
 Phần đường ống dùng thêm `DISPATCHER_STATE_DB` và `APPROVAL_STATE_DB` (mục Dispatcher/nút
@@ -650,9 +653,9 @@ docker compose exec ops python3 -m reports weekly
 - Lệnh này chỉ **in** tin nhắn; không có tham số gửi và không đọc token. Tin in ra dùng
   chung `build_report` + `format_message` với đường gửi thật, nên đúng bằng tin sẽ gửi.
   Không mở/ghi `REPORT_STATE_DB`.
-- Chỉ đọc `REPORT_TIMEZONE`, `OPS_REPORT_QUEUES` và (khi bật phần đường ống)
-  `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`; DB mở ở chế độ chỉ đọc (DB WAL có thể sinh
-  tệp phụ `-shm`, nội dung `.db` không đổi).
+- Chỉ đọc `REPORT_TIMEZONE`, `OPS_REPORT_QUEUES`, `REPORT_TASKS_DIR` và (khi bật phần
+  đường ống) `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`; DB mở ở chế độ chỉ đọc (DB WAL
+  có thể sinh tệp phụ `-shm`, nội dung `.db` không đổi). `tasks/*.md` chỉ được đọc.
 - DB đọc theo `OPS_REPORT_QUEUES`. Nếu `/data/ops.db` chưa tồn tại (Ops chưa từng đăng
   bài), chạy với DB rỗng để xem mẫu tin số 0 (không sửa `settings.env`):
 
@@ -791,6 +794,30 @@ gọi mạng. Chưa đặt đường dẫn (`DISPATCHER_STATE_DB`/`APPROVAL_STAT
 được hoặc `REPORT_PIPELINE_ENABLED=0` thì khối này bị bỏ qua với **một dòng log DEBUG**
 không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường.
 
+### Phần "Việc dev" trong tin nhắn (chỉ báo cáo sáng)
+
+Báo cáo sáng có thêm khối ngắn để Giám đốc theo dõi việc dev ngay trên Telegram, không
+phải mở GitHub. Nguồn sự thật là `tasks/*.md` (không đọc `docs/roadmap.md` sinh tự động):
+compose mount `../tasks` vào `/app/tasks` **chỉ đọc**; `REPORT_TASKS_DIR` đổi đường dẫn nếu
+mount khác. Mô-đun `dev_progress.py` tự đọc frontmatter phẳng (dùng `id`, `title`,
+`status`; bỏ qua khóa khác như `wait`), không import `scripts/roadmap.py`, không gọi
+mạng/LLM và không ghi tệp.
+
+Khối gồm:
+
+- dòng `Việc dev: x/y xong` (y = tổng số việc, x = số việc `status: xong`);
+- tối đa 5 việc còn mở, mỗi dòng `Txxx · tiêu đề ngắn · trạng thái`, theo thứ tự
+  `cho-duyet`, `dang-lam`, `ready`, `inbox`, rồi `bi-chan`. Việc `bi-chan` chỉ hiện khi
+  không còn việc mở nào khác; quá 5 việc thì thêm `và N việc khác`;
+- dòng `Chờ Giám đốc:` liệt kê việc `cho-duyet` hoặc có tiêu chí **chưa tick** nhắc
+  "Giám đốc"/"chủ dự án" (tối đa 5, quá thì `và N việc khác`); không có việc nào thì ghi
+  `không có`.
+
+Tiêu đề được làm phẳng và cắt ngắn; tin nhắn vẫn theo giới hạn 4096 đơn vị UTF-16. Tệp
+sai định dạng, sai id hoặc sai trạng thái bị bỏ qua. Thiếu thư mục, không đọc được hoặc
+không có việc hợp lệ thì khối ghi `Việc dev: chưa có số liệu`, phần còn lại của báo cáo
+vẫn gửi; log chỉ một dòng DEBUG không chứa đường dẫn. Báo cáo tuần không có khối này.
+
 ### Chạy test và dùng thử
 
 ```sh
@@ -808,7 +835,10 @@ chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thi�
 bởi chính `DispatcherStore`/`ApprovalStore`/`OpsQueue`: có đủ bốn nhóm số liệu, lỗi được
 làm sạch, mỗi danh sách cắt ở 5 dòng kèm `và N mục khác`, bỏ qua an toàn khi thiếu/không
 đọc được DB, `REPORT_PIPELINE_ENABLED=0` tắt phần này, và sha256 + mtime của cả ba DB
-không đổi sau khi dựng báo cáo.
+không đổi sau khi dựng báo cáo. Phần "Việc dev" có test riêng trong
+`test_dev_progress.py` (frontmatter, thứ tự ưu tiên, cắt 5 việc, `bi-chan`, dòng chờ
+Giám đốc, thư mục thiếu) và test tích hợp trong `test_reports.py` (tin nhắn, CLI xem
+trước, chỉ báo cáo sáng, nguồn lỗi không chặn báo cáo).
 
 ```python
 import os
