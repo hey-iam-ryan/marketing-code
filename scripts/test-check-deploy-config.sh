@@ -82,7 +82,8 @@ run_check() {  # $1 = repo hoặc "-" (để script gọi gh repo view); $2 = de
   (
     export PATH="$TMP/bin:$PATH" HOME="$TMP" TMPDIR="$TMP" FAKE_GH_DIR="$TMP/gh"
     export FAKE_GH_EXPECT_REPO="owner/marketing-code"
-    [ "$1" = "-" ] || export GITHUB_REPOSITORY="$1"
+    # CI đặt GITHUB_REPOSITORY; ca "-" phải bỏ biến này để kiểm tra nhánh `gh repo view`.
+    if [ "$1" = "-" ]; then unset GITHUB_REPOSITORY; else export GITHUB_REPOSITORY="$1"; fi
     [ "$2" = "-" ] || export DEPLOY_YML="$2"
     [ "$3" = "0" ] || export FAKE_GH_FAIL=1
     rc=0
