@@ -2,6 +2,7 @@
 id: T045
 title: "Hình minh họa hoạt hình do AI tạo bằng model mở trên server"
 stream: S2
+issue: 214
 status: inbox
 wait: []
 ---

@@ -253,6 +253,11 @@ QUY TẮC KỸ THUẬT:
   giữ số tối đa khoảng 5–6 ký tự; viết gọn số dài (ví dụ: 1,2 triệu) hoặc thêm class compact.
 - Hai cảnh liền nhau phải khác bố cục và kiểu chuyển động; luân phiên căn trái/phải,
   toàn màn hình/khung chia và nhịp tĩnh/động để cảnh kế không giống cảnh trước.
+- Đổi khung hình trong section mỗi 2–4 giây nhưng giữ nguyên id và data-duration của
+  cảnh; không thêm, tách hay gộp cảnh để đạt nhịp này. Tạo nhịp đa dạng bên trong section
+  bằng cơ chế có sẵn trong kit như .word-reveal và các lớp animation hiện có; không tạo
+  asset mới hay yêu cầu cut trong section. Các lần .word-reveal cho cùng cụm là một nhóm;
+  cách tạo nhịp này không tạo nhóm vượt giới hạn tối đa 3 nhóm chuyển động chính mỗi cảnh.
 - Nhấn năm, số liệu và tên riêng bằng .emphasis-marker hoặc .emphasis-underline.
   Hook và câu then chốt có thể hiện từng từ bằng .word-reveal trên từng span, đặt
   style="--i: N" theo thứ tự từ 0; độ trễ luôn tính từ đầu cảnh.
