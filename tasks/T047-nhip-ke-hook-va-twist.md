@@ -14,7 +14,7 @@ viết kịch bản, và yêu cầu đổi cảnh 2–4 giây vào prompt motion
 - [x] Brand Guard chấm có hook trong 3 giây đầu và twist trước giây 15; thiếu thì trừ điểm kèm lý do
 - [x] Prompt viết kịch bản nêu hướng dẫn nhịp của pipeline cho hook và twist, theo đúng khung kể chuyện
 - [x] Prompt motion yêu cầu đổi cảnh mỗi 2–4 giây và đa dạng kiểu cảnh; kit gửi vào prompt vẫn nhỏ
-- [ ] Test với LLM giả; chạy đủ unittest `services/ops`
+- [x] Test với LLM giả; chạy đủ unittest `services/ops`
 - [ ] Ba kịch bản thử mới đạt Brand Guard, Giám đốc thấy nhịp nhanh hơn
 
 ## Ghi chú

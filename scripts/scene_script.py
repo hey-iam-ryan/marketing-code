@@ -78,7 +78,12 @@ def _timing_number(value: Decimal) -> int | float:
 
 
 def scene_timing_table(doc: Any) -> list[dict[str, int | float | str]]:
-    """Tính mốc bắt đầu/kết thúc theo đúng thứ tự cảnh và duration_s."""
+    """Tính mốc bắt đầu/kết thúc theo đúng thứ tự cảnh và duration_s.
+
+    Bảng dừng ở cảnh đầu tiên không hợp lệ (thiếu id hoặc duration_s không phải số hữu hạn > 0):
+    từ đó mốc cộng dồn không còn xác định được. Các cảnh hợp lệ phía trước vẫn được trả về,
+    để lần viết lại vì một duration_s sai vẫn thấy mốc của các cảnh còn đúng.
+    """
     if not isinstance(doc, dict) or not isinstance(doc.get("scenes"), list):
         return []
 
@@ -86,16 +91,16 @@ def scene_timing_table(doc: Any) -> list[dict[str, int | float | str]]:
     table: list[dict[str, int | float | str]] = []
     for scene in doc["scenes"]:
         if not isinstance(scene, dict) or not _s(scene.get("id")):
-            return []
+            break
         duration = scene.get("duration_s")
         if not _num(duration):
-            return []
+            break
         try:
             seconds = Decimal(str(duration))
         except InvalidOperation:
-            return []
+            break
         if not seconds.is_finite() or seconds <= 0:
-            return []
+            break
 
         end = offset + seconds
         table.append(

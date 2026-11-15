@@ -226,6 +226,20 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("cai-ket-bat-ngo", system)
         self.assertIn("không ép twist/reveal sớm", system)
 
+    def test_writer_prompt_lists_story_frames_from_scene_script(self):
+        system = build_writer_messages(self.brief, self.bible_text)[0]["content"]
+        frames = ", ".join(sorted(self.tools.scene_script.STORY_FRAMES))
+
+        self.assertIn(f"khung kể chuyện {frames}", system)
+        self.assertIn("video format short", system)
+        self.assertNotIn("{STORY_FRAMES}", system)
+
+    def test_writer_prompt_uses_the_story_frames_it_is_given(self):
+        system = build_writer_messages(
+            self.brief, self.bible_text, story_frames=("khung-thu",)
+        )[0]["content"]
+        self.assertIn("khung kể chuyện khung-thu", system)
+
     def test_fake_reviewer_pacing_failure_reduces_score_with_reason(self):
         writer = FakeRole(WRITER_MODEL, [script_text(), script_text()], "writer-vn")
         reviewer = FakeRole(

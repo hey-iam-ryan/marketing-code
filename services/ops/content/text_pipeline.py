@@ -27,6 +27,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -38,6 +39,7 @@ from content.llm import ChatClient, QuotaExhausted, ensure_distinct_vendors
 from content.textutil import clean_text
 
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
+REPO_ROOT = Path(__file__).resolve().parents[3]
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
 SCRIPT_OUTPUT_MAX_TOKENS = 8000
@@ -129,7 +131,7 @@ class TextRunResult:
         }
 
 
-WRITER_SYSTEM_PROMPT = """Bạn là Copywriter của kênh video ngắn tiếng Việt "Biết Thêm".
+WRITER_SYSTEM_PROMPT_TEMPLATE = """Bạn là Copywriter của kênh video ngắn tiếng Việt "Biết Thêm".
 Viết một kịch bản theo cảnh bằng tiếng Việt, đúng schema `scene-script` version 1.
 
 QUY TẮC BẢO MẬT (bắt buộc):
@@ -163,13 +165,24 @@ phải có narration; có ảnh/video AI thì synthetic_images: true; có giọn
 phải có label.
 
 NHỊP KỂ (hướng dẫn nhịp kể của pipeline, không phải quy tắc thời gian trong Channel Bible):
-- Chỉ áp dụng cho khung kể chuyện chuyen-la, cu-lua, doi-doi, cai-ket-bat-ngo, su-that-dang-sau; các frame khác không có yêu cầu hook/twist này.
+- Chỉ áp dụng cho video format short thuộc khung kể chuyện {STORY_FRAMES}; frame khác hoặc format long không có yêu cầu hook/twist này.
 - Với frame kể chuyện, mở narration bằng hook trong 3 giây đầu (video.hook cùng ý).
 - Với frame kể chuyện trừ cai-ket-bat-ngo, đặt twist/reveal có căn cứ trước giây thứ 15; không bịa để gây bất ngờ.
 - Với cai-ket-bat-ngo, giữ phần đảo kỳ vọng ở kết thúc; không ép twist/reveal sớm.
 - Mốc start_s/end_s sẽ do code tính sau khi có bản nháp. Nếu có <bang-thoi-gian>, dùng mốc đó và không tự cộng duration_s.
 
 Chỉ trả về YAML, không thêm chữ nào khác."""
+
+
+def _writer_system_prompt(story_frames: Sequence[str]) -> str:
+    """Prompt hệ thống của writer, danh sách khung kể chuyện lấy từ ``STORY_FRAMES``."""
+    return WRITER_SYSTEM_PROMPT_TEMPLATE.replace("{STORY_FRAMES}", ", ".join(sorted(story_frames)))
+
+
+@lru_cache(maxsize=1)
+def _default_story_frames() -> tuple[str, ...]:
+    """Khung kể chuyện từ ``scripts/scene_script.py`` để prompt không lệch nguồn sự thật."""
+    return tuple(sorted(load_repo_tools(REPO_ROOT).scene_script.STORY_FRAMES))
 
 
 def _data_block(value: object) -> str:
@@ -187,8 +200,10 @@ def build_writer_messages(
     reviewer_notes: Sequence[Mapping[str, object]] = (),
     revision_hint: str | None = None,
     timing_table: Sequence[Mapping[str, object]] = (),
+    story_frames: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Tin nhắn system + user; mọi nội dung ngoài đều là dữ liệu đã escape."""
+    frames = _default_story_frames() if story_frames is None else story_frames
     parts = [
         "Viết kịch bản cho brief dưới đây.",
         f"<channel-bible>\n{_data_block(bible)}\n</channel-bible>",
@@ -235,7 +250,7 @@ def build_writer_messages(
         )
     parts.append("Chỉ trả về đúng một tài liệu YAML, không markdown, không giải thích.")
     return [
-        {"role": "system", "content": WRITER_SYSTEM_PROMPT},
+        {"role": "system", "content": _writer_system_prompt(frames)},
         {"role": "user", "content": "\n\n".join(parts)},
     ]
 
@@ -380,6 +395,7 @@ def _write_script(
                 if isinstance(prior, Mapping)
                 else ()
             ),
+            story_frames=tools.scene_script.STORY_FRAMES,
         )
         raw = writer.reply(messages, max_tokens=SCRIPT_OUTPUT_MAX_TOKENS)
         prior = raw
@@ -665,6 +681,7 @@ def run_text_pipeline(
             prior_script=doc,
             reviewer_notes=report["reasons"],
             timing_table=tools.scene_script.scene_timing_table(doc),
+            story_frames=tools.scene_script.STORY_FRAMES,
         )
         raw = writer.reply(messages, max_tokens=SCRIPT_OUTPUT_MAX_TOKENS)
         try:
