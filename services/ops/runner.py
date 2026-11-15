@@ -3,6 +3,11 @@
 T038 gắn nền tảng đầu tiên: Telegram Channel (chỉ chữ). Hàng đợi Telegram dùng **chung**
 ``OpsQueue`` với phần duyệt (``APPROVAL_TARGET_QUEUES``) để một gói đã duyệt đi trọn tới
 ``sent`` mà không mở kết nối thứ hai trên cùng DB.
+
+T053 gắn nền tảng thứ hai: YouTube Publisher. ``YoutubeChannel`` giữ access token tĩnh,
+nên binding bọc nó trong ``_RefreshingYoutube`` để lấy token từ ``_YoutubeTokens`` (cache
+tới gần hạn, làm mới bằng refresh token OAuth dùng chung với Analyst). Video, tiêu đề, mô
+tả và nhãn AI đọc từ gói thật theo ``content_id``.
 """
 from __future__ import annotations
 
@@ -13,11 +18,12 @@ import signal
 import sqlite3
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Mapping, Protocol
 
+import oauth_refresh
 import package
-from ops_queue import OpsQueue, PermanentError, Platform
+from ops_queue import OpsQueue, PermanentError, Platform, TransientError
 from approvals import ApprovalService, ApprovalStore, approval_settings_from_env
 from dispatcher import (
     GitHubCardSource,
@@ -45,6 +51,11 @@ from reports import (
     report_settings_from_env,
 )
 from telegram_channel import TelegramChannel, TelegramSender, Transport
+from youtube_channel import (
+    Transport as YoutubeTransport,
+    Video,
+    YoutubeChannel,
+)
 
 HEARTBEAT = Path('/tmp/ops-heartbeat')
 INTERVAL_SECONDS = 10
@@ -62,6 +73,24 @@ TELEGRAM_CAPTION_RELPATH = 'captions/telegram.txt'
 UNVERIFIABLE_LOOKUP_MESSAGE = (
     'khong the xac minh bai da dang chua; kiem tra kenh va dang tay neu can'
 )
+
+YOUTUBE_CLIENT_ID_ENV = 'YOUTUBE_CLIENT_ID'
+YOUTUBE_CLIENT_SECRET_ENV = 'YOUTUBE_CLIENT_SECRET'
+YOUTUBE_REFRESH_TOKEN_ENV = 'YOUTUBE_REFRESH_TOKEN'
+YOUTUBE_TARGET_ENV = 'YOUTUBE_TARGET'
+YOUTUBE_PRIVACY_STATUS_ENV = 'YOUTUBE_PRIVACY_STATUS'
+YOUTUBE_ALLOW_PUBLIC_ENV = 'YOUTUBE_ALLOW_PUBLIC'
+DEFAULT_YOUTUBE_TARGET = 'youtube-main'
+# POC T004 (Q5) chưa có kết luận: public phải được bật rõ ràng, mặc định chỉ private.
+DEFAULT_YOUTUBE_PRIVACY_STATUS = 'private'
+ALLOWED_YOUTUBE_PRIVACY_STATUS = ('private', 'unlisted', 'public')
+# Hai tệp của gói mà Publisher YouTube cần (content.run_package ghi caption).
+YOUTUBE_CAPTION_RELPATH = 'captions/youtube.txt'
+YOUTUBE_VIDEO_RELPATH = 'video.mp4'
+# Access token Google sống ~1 giờ; làm mới sớm 5 phút để một lần tải video dài không dùng
+# phải token vừa hết hạn giữa phiên upload.
+YOUTUBE_TOKEN_EXPIRY_MARGIN_SECONDS = 300.0
+_TRUTHY = frozenset({'1', 'true', 'yes', 'on'})
 
 
 class StopCondition(Protocol):
@@ -476,6 +505,412 @@ def build_telegram_channel(
     )
 
 
+def _youtube_package_file(base: Path, content_id: str, relpath: str) -> Path:
+    """Đường dẫn một tệp trong gói sau khi chặn symlink và thoát kho gói.
+
+    Thông điệp lỗi chỉ có ``content_id`` và ``relpath`` (không có đường dẫn kho trên
+    đĩa). File phải tồn tại, là file thường, không đi qua symlink và không thoát khỏi
+    ``PACKAGES_ROOT`` — cùng mức chặt như ``telegram_load_text``.
+    """
+    directory = base / content_id
+    path = directory / relpath
+    try:
+        root_resolved = base.resolve()
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise PermanentError(f'thiếu {relpath} của gói {content_id}') from exc
+    except OSError as exc:
+        raise PermanentError(f'không đọc được {relpath} của gói {content_id}') from exc
+
+    if directory.is_symlink() or root_resolved not in resolved.parents:
+        raise PermanentError(f'{relpath} của gói {content_id} thoát khỏi kho gói')
+    if any((directory / part).is_symlink() for part in PurePosixPath(relpath).parts):
+        raise PermanentError(f'{relpath} của gói {content_id} thoát khỏi kho gói')
+    if not resolved.is_file():
+        raise PermanentError(f'{relpath} của gói {content_id} không phải file thường')
+    return path
+
+
+def _youtube_package_text(base: Path, content_id: str, relpath: str) -> str:
+    """Đọc một tệp văn bản của gói: UTF-8, không rỗng; lỗi đều là ``PermanentError``."""
+    path = _youtube_package_file(base, content_id, relpath)
+    try:
+        text = path.read_text(encoding='utf-8')
+    except FileNotFoundError as exc:
+        raise PermanentError(f'thiếu {relpath} của gói {content_id}') from exc
+    except UnicodeDecodeError as exc:
+        raise PermanentError(f'{relpath} của gói {content_id} không phải UTF-8') from exc
+    except OSError as exc:
+        raise PermanentError(f'không đọc được {relpath} của gói {content_id}') from exc
+    if not text.strip():
+        raise PermanentError(f'{relpath} của gói {content_id} rỗng; không đăng')
+    return text
+
+
+def _split_youtube_caption(content_id: str, text: str) -> tuple[str, str]:
+    """Dòng đầu của caption là tiêu đề, phần còn lại (đã cắt khoảng trắng) là mô tả."""
+    title, _, rest = text.partition('\n')
+    title = title.strip()
+    if not title:
+        raise PermanentError(
+            f'caption YouTube của gói {content_id} thiếu tiêu đề ở dòng đầu'
+        )
+    return title, rest.strip()
+
+
+def youtube_load_video(
+    root: str | os.PathLike[str] | None = None,
+) -> Callable[[str], Video]:
+    """Trả hàm đọc ``video.mp4`` + ``captions/youtube.txt`` của một gói trong kho ``root``.
+
+    Đọc thẳng đúng hai tệp mà ``content.run_package`` ghi (không import
+    ``content.captions``): dòng đầu caption là **tiêu đề**, phần còn lại là **mô tả**.
+    Nhãn AI lấy từ ``manifest.ai_disclosure`` (``synthetic_voice`` **hoặc**
+    ``synthetic_images``) nên hai video trong cùng một client có payload khác nhau.
+
+    Mọi lỗi gói — sai ``content_id``, manifest sai/thiếu, ``video.mp4`` không được khai
+    trong ``files`` hoặc không có trên đĩa, caption thiếu/rỗng/hỏng UTF-8, symlink hoặc
+    thoát kho — đều ném ``PermanentError``: ``publish_due`` đánh job ``failed`` và
+    **không** gọi YouTube. Thông điệp chỉ có ``content_id``/``relpath``.
+    """
+    base = package.packages_root(root)
+
+    def load(content_id: str) -> Video:
+        try:
+            package.validate_content_id(content_id)
+        except package.PackageError as exc:
+            raise PermanentError(str(exc)) from exc
+        try:
+            manifest = package.read_manifest(base, content_id)
+        except package.PackageError as exc:
+            # Không chép thông điệp gốc: nó có thể chứa đường dẫn kho trên đĩa.
+            raise PermanentError(
+                f'manifest của gói {content_id} không dùng được'
+                f' ({type(exc).__name__})'
+            ) from exc
+
+        files = manifest['files']
+        if YOUTUBE_VIDEO_RELPATH not in files:
+            raise PermanentError(
+                f'manifest của gói {content_id} không khai {YOUTUBE_VIDEO_RELPATH}'
+            )
+        video_path = _youtube_package_file(base, content_id, YOUTUBE_VIDEO_RELPATH)
+        caption = _youtube_package_text(base, content_id, YOUTUBE_CAPTION_RELPATH)
+        title, description = _split_youtube_caption(content_id, caption)
+
+        disclosure = manifest.get('ai_disclosure')
+        disclosure = disclosure if isinstance(disclosure, Mapping) else {}
+        return Video(
+            file_path=str(video_path),
+            title=title,
+            description=description,
+            contains_synthetic_media=bool(disclosure.get('synthetic_voice'))
+            or bool(disclosure.get('synthetic_images')),
+        )
+
+    return load
+
+
+class _YoutubeTokens:
+    """Access token OAuth có cache cho Publisher (refresh token đổi lấy token ngắn hạn).
+
+    Google chỉ cấp access token sống ~1 giờ, còn ``YoutubeChannel`` giữ token tĩnh, nên
+    binding xin token qua lớp này cho mỗi lượt đăng. Token được cache tới
+    ``expires_in - YOUTUBE_TOKEN_EXPIRY_MARGIN_SECONDS`` giây; phản hồi không có
+    ``expires_in`` thì lần gọi sau làm mới luôn (không cache mù).
+
+    Lỗi làm mới được đổi sang lỗi của hàng đợi: mạng/408/429/5xx là ``TransientError``
+    (job thử lại theo backoff), 400/401 ``invalid_grant`` và phản hồi sai là
+    ``PermanentError`` (job dừng, người vận hành cấp lại quyền). Token, client secret và
+    refresh token không vào ``repr``/``str``/log/thông điệp lỗi.
+    """
+
+    def __init__(
+        self,
+        refresh_token: str,
+        client_id: str,
+        client_secret: str,
+        *,
+        transport: YoutubeTransport | None = None,
+        clock: Callable[[], float] = time.time,
+        token_uri: str = oauth_refresh.DEFAULT_TOKEN_URI,
+        timeout: float = oauth_refresh.DEFAULT_TIMEOUT_SECONDS,
+        expiry_margin_seconds: float = YOUTUBE_TOKEN_EXPIRY_MARGIN_SECONDS,
+    ) -> None:
+        for name, value in (
+            (YOUTUBE_REFRESH_TOKEN_ENV, refresh_token),
+            (YOUTUBE_CLIENT_ID_ENV, client_id),
+            (YOUTUBE_CLIENT_SECRET_ENV, client_secret),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f'{name} không được rỗng')
+        if expiry_margin_seconds < 0:
+            raise ValueError('expiry_margin_seconds phải >= 0')
+
+        self._refresh_token = refresh_token.strip()
+        self._client_id = client_id.strip()
+        self._client_secret = client_secret.strip()
+        self._transport = (
+            transport if transport is not None else oauth_refresh.default_transport()
+        )
+        self._clock = clock
+        self._token_uri = token_uri
+        self._timeout = float(timeout)
+        self._margin = float(expiry_margin_seconds)
+        self._access_token = ''
+        self._expires_at = 0.0
+
+    def __repr__(self) -> str:
+        return f'YoutubeTokens(cached={bool(self._access_token)})'
+
+    __str__ = __repr__
+
+    def access_token(self) -> str:
+        """Token còn hạn trong cache, hoặc token vừa làm mới; ném lỗi hàng đợi khi hỏng."""
+        now = self._clock()
+        if self._access_token and now < self._expires_at:
+            return self._access_token
+
+        try:
+            refreshed = oauth_refresh.refresh_access_token(
+                self._refresh_token,
+                self._client_id,
+                self._client_secret,
+                transport=self._transport,
+                token_uri=self._token_uri,
+                timeout=self._timeout,
+            )
+        except oauth_refresh.OAuthRefreshTransientError as exc:
+            raise TransientError(str(exc)) from None
+        except oauth_refresh.OAuthRefreshError as exc:
+            raise PermanentError(str(exc)) from None
+
+        self._access_token = refreshed.access_token
+        # Không có expires_in thì coi như hết hạn ngay: lần sau làm mới thay vì cache mù.
+        lifetime = refreshed.expires_in if refreshed.expires_in else 0.0
+        self._expires_at = now + max(lifetime - self._margin, 0.0)
+        return self._access_token
+
+
+class _RefreshingYoutube:
+    """``Platform`` của YouTube: xin access token mới rồi giao cho ``YoutubeChannel``.
+
+    ``YoutubeChannel`` nhận token tĩnh nên mỗi lượt ``find_by_key``/``publish`` dựng một
+    client với token lấy từ cache (rẻ). Không giữ token trong ``repr``/``str``; nhãn AI là
+    **theo từng video** (``Video.contains_synthetic_media`` từ manifest), không đặt mặc
+    định theo kênh.
+    """
+
+    def __init__(
+        self,
+        tokens: _YoutubeTokens,
+        load_video: Callable[[str], Video],
+        *,
+        privacy_status: str = DEFAULT_YOUTUBE_PRIVACY_STATUS,
+        allow_public: bool = False,
+        transport: YoutubeTransport | None = None,
+    ) -> None:
+        self._tokens = tokens
+        self._load_video = load_video
+        self._privacy_status = privacy_status
+        self._allow_public = bool(allow_public)
+        self._transport = transport
+
+    @property
+    def privacy_status(self) -> str:
+        """``private``/``unlisted``/``public`` đang cấu hình (không phải bí mật)."""
+        return self._privacy_status
+
+    @property
+    def allow_public(self) -> bool:
+        """Đã bật rõ ràng quyền đăng công khai hay chưa."""
+        return self._allow_public
+
+    def __repr__(self) -> str:
+        return (
+            f'RefreshingYoutubeChannel(privacy_status={self._privacy_status!r},'
+            f' allow_public={self._allow_public!r})'
+        )
+
+    __str__ = __repr__
+
+    def _channel(self) -> YoutubeChannel:
+        return YoutubeChannel(
+            self._tokens.access_token(),
+            self._load_video,
+            privacy_status=self._privacy_status,
+            allow_public=self._allow_public,
+            transport=self._transport,
+            contains_synthetic_media=False,
+        )
+
+    def find_by_key(self, key: str) -> str | None:
+        return self._channel().find_by_key(key)
+
+    def publish(self, key: str, payload: Mapping[str, str]) -> str:
+        return self._channel().publish(key, payload)
+
+
+@dataclass
+class _YouTube:
+    """Binding YouTube đã dựng; hàng đợi thuộc sở hữu của ``_Approvals``."""
+
+    account: str
+    queue: OpsQueue
+    platform: _RefreshingYoutube
+    current_hash_of: Callable[[str], str | None]
+
+    @property
+    def binding(self) -> tuple[OpsQueue, Platform, Callable[[str], str | None]]:
+        return (self.queue, self.platform, self.current_hash_of)
+
+
+def _youtube_same_db_refusal(env: Mapping[str, str], target: str) -> str | None:
+    """Thông điệp từ chối khi DB của YouTube trùng DB của Telegram, ngược lại ``None``.
+
+    ``publish_due`` không lọc job theo tài khoản, nên một DB chứa hai nền tảng sẽ đẩy job
+    Telegram qua client YouTube (và ngược lại). Đọc lại ``APPROVAL_TARGET_QUEUES`` từ
+    ``env`` — đúng nguồn ``build_approvals`` đã dùng — để so đường dẫn thật.
+    """
+    try:
+        settings = approval_settings_from_env(env)
+    except (TypeError, ValueError):
+        settings = None
+    if settings is None:
+        return (
+            'Đăng YouTube tắt: không đọc lại được APPROVAL_TARGET_QUEUES để kiểm tra'
+            ' DB dùng chung với Telegram'
+        )
+
+    telegram_target = (
+        env.get(TELEGRAM_TARGET_ENV) or ''
+    ).strip() or DEFAULT_TELEGRAM_TARGET
+    youtube_db = settings.target_queues.get(target)
+    telegram_db = settings.target_queues.get(telegram_target)
+    if youtube_db is None or telegram_db is None:
+        return None
+    if Path(youtube_db).resolve() == Path(telegram_db).resolve():
+        return (
+            f'Đăng YouTube tắt: DB hàng đợi của tài khoản {target} trùng DB của'
+            f' {TELEGRAM_TARGET_ENV} ({telegram_target}); mỗi DB chỉ thuộc một nền tảng'
+        )
+    return None
+
+
+def build_youtube_channel(
+    env: Mapping[str, str],
+    *,
+    approvals: _Approvals | None = None,
+    transport: YoutubeTransport | None = None,
+    token_provider: _YoutubeTokens | None = None,
+    packages_root: str | None = None,
+    clock: Callable[[], float] = time.time,
+) -> _YouTube | None:
+    """Dựng binding YouTube từ biến môi trường; ``None`` khi thiếu cấu hình.
+
+    Chỉ đọc **tên** biến, không in giá trị. Cần ``YOUTUBE_CLIENT_ID``,
+    ``YOUTUBE_CLIENT_SECRET`` và ``YOUTUBE_REFRESH_TOKEN`` (bí mật, trong ``ops.env``),
+    phần duyệt T021 đã dựng (``APPROVAL_ENABLED`` + ``APPROVAL_TARGET_QUEUES``) để dùng
+    **chung** một ``OpsQueue`` với các job đã duyệt, và ``YOUTUBE_TARGET`` (mặc định
+    ``youtube-main``) có hàng đợi trong ``APPROVAL_TARGET_QUEUES``.
+
+    ``YOUTUBE_PRIVACY_STATUS`` mặc định ``private``; ``public`` chỉ được chấp nhận khi
+    ``YOUTUBE_ALLOW_PUBLIC=1`` (POC T004 chưa có kết luận), ngược lại tắt binding. Cũng
+    từ chối khi DB của tài khoản YouTube trùng DB của Telegram: ``publish_due`` không lọc
+    theo tài khoản nên mỗi DB chỉ được thuộc một nền tảng. Mọi trường hợp thiếu/sai ghi
+    **một dòng log** chỉ nêu tên biến (không có token/giá trị) rồi trả ``None``; hàng
+    đợi, báo cáo, duyệt, Dispatcher và Telegram vẫn chạy.
+    """
+    def configured(name: str) -> str:
+        value = env.get(name)
+        return value if isinstance(value, str) else ''
+
+    secrets = {
+        name: configured(name)
+        for name in (
+            YOUTUBE_CLIENT_ID_ENV,
+            YOUTUBE_CLIENT_SECRET_ENV,
+            YOUTUBE_REFRESH_TOKEN_ENV,
+        )
+    }
+    missing = [name for name, value in secrets.items() if not value.strip()]
+    if missing:
+        logging.warning('Đăng YouTube tắt: thiếu %s', ', '.join(missing))
+        return None
+
+    privacy_status = (
+        env.get(YOUTUBE_PRIVACY_STATUS_ENV) or ''
+    ).strip() or DEFAULT_YOUTUBE_PRIVACY_STATUS
+    if privacy_status not in ALLOWED_YOUTUBE_PRIVACY_STATUS:
+        logging.warning(
+            'Đăng YouTube tắt: %s phải là private, unlisted hoặc public',
+            YOUTUBE_PRIVACY_STATUS_ENV,
+        )
+        return None
+    allow_public = (
+        env.get(YOUTUBE_ALLOW_PUBLIC_ENV) or ''
+    ).strip().lower() in _TRUTHY
+    if privacy_status == 'public' and not allow_public:
+        logging.warning(
+            'Đăng YouTube tắt: %s=public cần %s=1 có chủ đích (POC T004 chưa có kết luận)',
+            YOUTUBE_PRIVACY_STATUS_ENV,
+            YOUTUBE_ALLOW_PUBLIC_ENV,
+        )
+        return None
+
+    if approvals is None:
+        logging.warning(
+            'Đăng YouTube tắt: cần APPROVAL_ENABLED và APPROVAL_TARGET_QUEUES'
+        )
+        return None
+
+    target = (env.get(YOUTUBE_TARGET_ENV) or '').strip() or DEFAULT_YOUTUBE_TARGET
+    queue = approvals.account_queues.get(target)
+    if queue is None:
+        logging.warning(
+            'Đăng YouTube tắt: không có hàng đợi cho tài khoản %s trong'
+            ' APPROVAL_TARGET_QUEUES',
+            target,
+        )
+        return None
+
+    refusal = _youtube_same_db_refusal(env, target)
+    if refusal is not None:
+        logging.warning(refusal)
+        return None
+
+    configured_root = (
+        packages_root
+        if packages_root is not None
+        else env.get(package.PACKAGES_ROOT_ENV)
+    )
+    root = str(configured_root) if configured_root else None
+    tokens = (
+        token_provider
+        if token_provider is not None
+        else _YoutubeTokens(
+            secrets[YOUTUBE_REFRESH_TOKEN_ENV],
+            secrets[YOUTUBE_CLIENT_ID_ENV],
+            secrets[YOUTUBE_CLIENT_SECRET_ENV],
+            transport=transport,
+            clock=clock,
+        )
+    )
+    platform = _RefreshingYoutube(
+        tokens,
+        youtube_load_video(root),
+        privacy_status=privacy_status,
+        allow_public=allow_public,
+        transport=transport,
+    )
+    return _YouTube(
+        account=target,
+        queue=queue,
+        platform=platform,
+        current_hash_of=lambda content_id: package.current_hash_of(content_id, root),
+    )
+
+
 @dataclass
 class _Dispatcher:
     """Dispatcher đã dựng: một hàm tick và hàm đóng tài nguyên."""
@@ -662,16 +1097,25 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     reports = build_reports(settings_env)
     approvals = build_approvals(settings_env)
     telegram = build_telegram_channel(settings_env, approvals=approvals)
+    youtube = build_youtube_channel(settings_env, approvals=approvals)
     dispatcher = build_dispatcher(settings_env, approvals=approvals)
-    bindings = () if telegram is None else (telegram.binding,)
-    if telegram is None:
+    bindings = tuple(
+        built.binding
+        for built in (telegram, youtube)
+        if built is not None
+    )
+    attached: list[str] = []
+    if telegram is not None:
+        attached.append(f'Telegram Channel qua tài khoản {telegram.account}')
+    if youtube is not None:
+        attached.append(f'YouTube qua tài khoản {youtube.account}')
+    if not attached:
         logging.info(
-            'Ops bắt đầu; chưa gắn nền tảng đăng nào (Telegram Channel chưa đủ cấu hình)'
+            'Ops bắt đầu; chưa gắn nền tảng đăng nào'
+            ' (Telegram Channel/YouTube chưa đủ cấu hình)'
         )
     else:
-        logging.info(
-            'Ops bắt đầu; đã gắn Telegram Channel qua tài khoản %s', telegram.account
-        )
+        logging.info('Ops bắt đầu; đã gắn %s', ' và '.join(attached))
     try:
         run_loop(
             bindings,

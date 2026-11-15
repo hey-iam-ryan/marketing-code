@@ -46,6 +46,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
+from oauth_refresh import OAuthRefreshError, refresh_access_token
+
 DEFAULT_API_BASE = "https://www.googleapis.com"
 DEFAULT_ANALYTICS_BASE = "https://youtubeanalytics.googleapis.com"
 DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -234,39 +236,23 @@ def _refresh_access_token(
     token_uri: str,
     timeout: float,
 ) -> str:
-    body = urllib.parse.urlencode(
-        {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        }
-    ).encode("utf-8")
-    headers = {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Accept": "application/json",
-    }
+    """Đổi refresh token qua helper dùng chung; mọi lỗi thành ``MetricsAuthError``.
+
+    Analyst coi mọi lỗi refresh là ``token_expired`` (dừng lượt, báo Giám đốc); thông
+    điệp của ``oauth_refresh`` chỉ nêu mã HTTP/tên kiểu ngoại lệ nên không lộ token.
+    """
     try:
-        status, _headers, raw = transport("POST", token_uri, headers, body, timeout)
-    except Exception as exc:
-        # Không nối ngoại lệ gốc: transport có thể giữ header/thân chứa secret.
-        raise MetricsAuthError(
-            f"refresh token: lỗi mạng ({type(exc).__name__})"
-        ) from None
-    if status != 200:
-        raise MetricsAuthError(f"refresh token: HTTP {status}; cần cấp lại quyền")
-    if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_RESPONSE_BYTES:
-        raise MetricsAuthError("refresh token: phản hồi không hợp lệ")
-    try:
-        data = json.loads(bytes(raw).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise MetricsAuthError("refresh token: phản hồi không phải JSON hợp lệ") from None
-    if not isinstance(data, Mapping):
-        raise MetricsAuthError("refresh token: phản hồi không phải object JSON")
-    token = data.get("access_token")
-    if not isinstance(token, str) or not token.strip():
-        raise MetricsAuthError("refresh token: phản hồi thiếu access_token")
-    return token.strip()
+        refreshed = refresh_access_token(
+            refresh_token,
+            client_id,
+            client_secret,
+            transport=transport,
+            token_uri=token_uri,
+            timeout=timeout,
+        )
+    except OAuthRefreshError as exc:
+        raise MetricsAuthError(str(exc)) from None
+    return refreshed.access_token
 
 
 class YoutubeMetricsClient:
