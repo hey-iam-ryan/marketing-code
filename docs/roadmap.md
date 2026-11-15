@@ -1,19 +1,19 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 31/49 task xong.
+Tiến độ chung: 40/49 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 6/9
+Tiến độ: 8/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T001 | POC: Gateway Telegram của Hermes có hỗ trợ Topics trong group không | xong | T006 | #3 |
 | T002 | POC: Hermes sửa được field GitHub Projects bằng fine-grained token không | xong | T006 | #4 |
 | T003 | POC: Khóa skill truong-phong ở chế độ chỉ đọc với Hermes (Q15) | xong | T006 | #5 |
-| T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
-| T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | bi-chan | — | #7 |
+| T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | xong | — | #6 |
+| T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | xong | — | #7 |
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
@@ -21,7 +21,7 @@ Tiến độ: 6/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 15/20
+Tiến độ: 18/20
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -40,10 +40,10 @@ Tiến độ: 15/20
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
 | T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
-| T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | dang-lam | — | #213 |
+| T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | xong | — | #213 |
 | T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | #214 |
-| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | dang-lam | — | #215 |
-| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | dang-lam | — | #216 |
+| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | xong | — | #215 |
+| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | xong | — | #216 |
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
@@ -65,17 +65,17 @@ Tiến độ: 6/10
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 4/10
+Tiến độ: 8/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
 | T020 | Hermes lập kế hoạch tuần và phát hiện trend | xong | T019 | #28 |
 | T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | xong | T019 | #29 |
-| T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
+| T022 | Báo cáo sáng (Ops) và báo cáo tuần | xong | T019 | #30 |
 | T023 | Analyst và vòng tự học | cho-duyet | T022 | #31 |
 | T024 | Cập nhật skill truong-phong sang Phase 4 | xong | T021, T020 | #32 |
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
-| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
+| T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | xong | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
-| T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | #172 |
-| T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | cho-duyet | T030, T033 | #221 |
+| T041 | MCP Ops tạo và gửi kịch bản nháp | xong | — | #172 |
+| T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |

@@ -10,6 +10,7 @@ wait: [T014, T016, T017]
 Chạy cả đường đăng ở chế độ thử trong 1 tuần.
 
 ## Tiêu chí nghiệm thu
+- [ ] Báo cáo sáng gửi đúng giờ theo cấu hình mỗi ngày trong tuần dry-run (T022)
 - [ ] Một gói đi trọn từ lệnh đăng đến đã đăng, không trùng
 - [ ] Tắt máy giữa chừng không gây đăng trùng
 - [x] Có test hoặc hướng dẫn chạy thử
