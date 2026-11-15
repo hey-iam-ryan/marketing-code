@@ -133,6 +133,8 @@ services:
       REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
       REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
       OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
+      # Phần "Việc dev" đọc tasks/*.md mount chỉ đọc bên dưới (không đọc docs/roadmap.md).
+      REPORT_TASKS_DIR: ${REPORT_TASKS_DIR:-/app/tasks}
       # Phần đường ống trong báo cáo; mặc định bật, đặt 0/false/no/off để tắt.
       REPORT_PIPELINE_ENABLED: ${REPORT_PIPELINE_ENABLED:-1}
       # Nút duyệt trên Telegram (T021); mặc định tắt. TELEGRAM_OWNER_ID nằm trong ops.env.
@@ -180,6 +182,8 @@ services:
       - ../scripts/scene_script.py:/app/scripts/scene_script.py:ro
       - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
       - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
+      # Báo cáo sáng đọc tiến độ việc dev thẳng từ nguồn sự thật tasks/*.md.
+      - ../tasks:/app/tasks:ro
       - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
       # Vai trò motion viết composition trong Ops: cần kit, preset và checker tĩnh của
       # Video Factory (chỉ thư viện chuẩn), mount chỉ đọc cạnh protocol.py.
