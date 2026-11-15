@@ -512,7 +512,7 @@ Cùng workflow **Server check**, chọn `render` → `scripts/server-render-chec
 chuyền cho gói thử (T028), để Giám đốc xem video thật (T044 chữ, T046 âm thanh, T047 nhịp) mà
 không cần luồng Telegram:
 
-1. tạo gói thử `check-<số lần chạy>` từ `templates/scene-script.example.yaml`;
+1. tạo gói thử `check-<số lần chạy>` từ `templates/scene-script.render-check.yaml (chỉ chữ/code, không cần ảnh hay clip ngoài)`;
 2. một lượt `ops python3 -` dùng đúng bước dựng của Dispatcher (`VideoFactoryRenderStep`):
    `start()` ghi `voice.request` ghim digest `script.yaml`, rồi `status()` được poll mỗi 3 giây —
    bước này tự ghi `composition.html` + `render.request` (model `motion` của Ops; thiếu key thì

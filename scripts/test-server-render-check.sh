@@ -53,10 +53,10 @@ exit 0
 STUB
 chmod +x "$STUB_BIN/docker"
 
-# Bản "đang chạy" giả: chỉ cần templates/scene-script.example.yaml và infra/ để cd vào.
+# Bản "đang chạy" giả: chỉ cần templates/scene-script.render-check.yaml và infra/ để cd vào.
 DEPLOY="$TMP/deploy"
 mkdir -p "$DEPLOY/rel-20260101-1200/infra" "$DEPLOY/rel-20260101-1200/templates"
-printf 'version: 1\nscenes: []\n' >"$DEPLOY/rel-20260101-1200/templates/scene-script.example.yaml"
+printf 'version: 1\nscenes: []\n' >"$DEPLOY/rel-20260101-1200/templates/scene-script.render-check.yaml"
 ln -s "$DEPLOY/rel-20260101-1200" "$DEPLOY/current"
 export DEPLOY_DIR="$DEPLOY" PATH="$STUB_BIN:$PATH" STUB_CALLS="$TMP/calls"
 
