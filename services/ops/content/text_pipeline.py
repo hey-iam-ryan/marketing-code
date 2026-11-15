@@ -42,6 +42,8 @@ PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
 SCRIPT_OUTPUT_MAX_TOKENS = 8000
 REVIEW_OUTPUT_MAX_TOKENS = 4000
+# Model free đôi khi trả JSON sai hợp đồng (vd gõ sai tên tiêu chí); hỏi lại reviewer 1 lần.
+REVIEW_CONTRACT_RETRIES = 1
 STATUS_OK = "ok"
 STATUS_NEEDS_DIRECTOR = "needs_director"
 
@@ -395,7 +397,8 @@ def _grade(
 
     try:
         report = tools.brand_guard.evaluate(
-            doc, bible, history, client, threshold=threshold
+            doc, bible, history, client, threshold=threshold,
+            contract_retries=REVIEW_CONTRACT_RETRIES,
         )
     except TypeError as exc:
         # YAML có thể sinh kiểu không JSON-serializable; không để traceback sau khi đã tốn request.

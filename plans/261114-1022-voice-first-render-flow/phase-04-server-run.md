@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: "Chạy thật trên server (T028)"
-status: pending
+status: done
 owner: tranhau2005, vuongnguyen-se
 ---
 

@@ -4,6 +4,8 @@
 #   SSH_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET; vars SSH_PORT, DEPLOY_DIR, DEPLOY_ENABLED.
 # - Chỉ chạy script kiểm tra cố định trong repo (scripts/server-check-ssh.sh), không nhận lệnh tự do.
 #   Kiểm tra "voice": một lượt giọng VieNeu trên gói thử tạm, đo thời gian và RAM (T037, #155).
+#   Kiểm tra "brand-guard": dây chuyền chữ thật (model/key của Ops) trên 3 brief thử của T027,
+#   chấm Brand Guard, gói ghi vào thư mục tạm (#82). Tốn ~24 lượt model free.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -14,7 +16,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice]
+        options: [voice, brand-guard]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
@@ -85,7 +87,7 @@ jobs:
           CHECK: ${{ inputs.check }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
           KEEP: ${{ inputs.keep_package && '1' || '0' }}
-        run: ./scripts/server-check-ssh.sh "$CHECK" "voicecheck-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
+        run: ./scripts/server-check-ssh.sh "$CHECK" "check-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
 
       - name: Ghi báo cáo
         if: always() && steps.run.outcome != 'skipped'

@@ -3,7 +3,7 @@
 Nguồn hỗ trợ:
 - Wikipedia "On this day" (Wikimedia Feed API).
 - Wikipedia "Featured" (bài nổi bật + tin trong ngày).
-- Wikipedia "Random" (REST summary).
+- Wikipedia "Random" (Action API).
 - RSS/Atom của báo, danh sách feed do nơi gọi cấu hình.
 
 Mọi văn bản lấy về được **làm sạch** (bỏ HTML, gộp khoảng trắng, cắt độ dài) và chỉ được
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
 
+from content.domains import source_host
 from content.http import (
     DEFAULT_TIMEOUT_SECONDS,
     USER_AGENT,
@@ -32,11 +33,51 @@ from content.policy import is_blocked_domain
 from content.textutil import clean_text
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
-WIKIPEDIA_REST_BASE = "https://{language}.wikipedia.org/api/rest_v1"
+WIKIPEDIA_API_BASE = "https://{language}.wikipedia.org/w/api.php"
 
 TITLE_MAX = 300
 SUMMARY_MAX = 1200
 MAX_ITEMS_PER_SOURCE = 20
+
+_TITLE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+TITLE_STOPWORDS = frozenset((
+    "the and for with from that this have has had was were are but not its their into over "
+    "after before says said new will amid about more than they them who what when where how "
+    "his her our out one two as at by in of on or to a an is it be "
+    "analysis opinion live explainer watch video review interview comment update updates "
+    "breaking exclusive letters editorial"
+).split())
+
+
+def title_words(title: str) -> set[str]:
+    return {word.casefold() for word in _TITLE_WORD.findall(title)
+            if len(word) >= 3 and word.casefold() not in TITLE_STOPWORDS}
+
+
+def _title_features(title: str) -> tuple[set[str], set[str], str, bool]:
+    words = _TITLE_WORD.findall(title)
+    content = [(index, word) for index, word in enumerate(words)
+               if len(word) >= 3 and word.casefold() not in TITLE_STOPWORDS]
+    following = [word for index, word in content if index > 0]
+    first = words[0] if words else ""
+    title_case = len(following) >= 3 and all(word[0].isupper() for word in following)
+    proper = {word.casefold() for index, word in content if index > 0 and word[0].isupper()}
+    return ({word.casefold() for _, word in content}, proper,
+            first.casefold() if first[:1].isupper() else "", title_case)
+
+
+def same_event(a: str, b: str) -> bool:
+    """Đối chiếu bảo thủ tiêu đề tin tiếng Anh, không xác minh nội dung bài."""
+    words_a, proper_a, first_a, title_case_a = _title_features(a)
+    words_b, proper_b, first_b, title_case_b = _title_features(b)
+    if title_case_a and title_case_b:
+        return False
+    common = words_a & words_b
+    entities = (set() if title_case_a else proper_a) | (set() if title_case_b else proper_b)
+    if first_a and first_a == first_b:
+        entities.add(first_a)
+    return (len(common) >= 3 and bool(common & entities)
+            and len(common) / min(len(words_a), len(words_b)) >= 0.4)
 
 # Feed công khai mẫu; Giám đốc có thể thay bằng --rss hoặc STORY_RSS_FEEDS.
 DEFAULT_RSS_FEEDS = (
@@ -66,6 +107,7 @@ class FetchResult:
 
     candidates: tuple[Candidate, ...]
     warnings: tuple[str, ...]
+    pool: tuple[Candidate, ...] = ()
 
 
 class _TextOnly(HTMLParser):
@@ -251,17 +293,35 @@ def fetch_wikipedia_random(
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> list[Candidate]:
-    """Một bài Wikipedia ngẫu nhiên (REST summary)."""
-    url = f"{WIKIPEDIA_REST_BASE.format(language=language)}/page/random/summary"
+    """Một bài Wikipedia ngẫu nhiên qua Action API, không theo redirect."""
+    params = {
+        "action": "query", "format": "json", "formatversion": "2",
+        "generator": "random", "grnnamespace": "0", "grnlimit": "1",
+        "prop": "extracts|info", "exintro": "1", "explaintext": "1",
+        "exsentences": "3", "inprop": "url",
+    }
+    url = f"{WIKIPEDIA_API_BASE.format(language=language)}?{urllib.parse.urlencode(params)}"
     try:
         payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
     except HttpError as exc:
         raise SourceError(f"Wikipedia Random: {exc}") from None
     if not isinstance(payload, dict):
         raise SourceError("Wikipedia Random: phản hồi không phải object JSON")
-    candidate = _candidate(
-        payload.get("title"), payload.get("extract"), _page_url(payload, language), "Wikipedia"
-    )
+    query = payload.get("query", {})
+    if not isinstance(query, dict):
+        raise SourceError("Wikipedia Random: query không hợp lệ")
+    pages = query.get("pages", [])
+    if not isinstance(pages, list):
+        raise SourceError("Wikipedia Random: pages không hợp lệ")
+    if not pages:
+        return []
+    page = pages[0]
+    if not isinstance(page, dict):
+        raise SourceError("Wikipedia Random: trang không hợp lệ")
+    page_url = _safe_url(page.get("fullurl")) or _safe_url(page.get("canonicalurl"))
+    if urllib.parse.urlparse(page_url).scheme.casefold() != "https":
+        return []
+    candidate = _candidate(page.get("title"), page.get("extract"), page_url, "Wikipedia")
     return [candidate] if candidate is not None else []
 
 
@@ -369,7 +429,10 @@ def _display_feed(feed_url: str) -> str:
 
 
 def _interleave(groups: Sequence[Sequence[Candidate]], limit: int) -> list[Candidate]:
-    """Xen kẽ nguồn để top không bị một nguồn chiếm hết; khử trùng theo URL."""
+    """Xen kẽ nguồn để top không bị một nguồn chiếm hết; khử trùng theo URL và sự kiện.
+
+    Tin cùng sự kiện ở báo khác vẫn nằm trong ``pool`` để làm nguồn đối chiếu.
+    """
     queues = [list(group) for group in groups if group]
     result: list[Candidate] = []
     seen: set[str] = set()
@@ -379,7 +442,7 @@ def _interleave(groups: Sequence[Sequence[Candidate]], limit: int) -> list[Candi
             while queue:
                 item = queue.pop(0)
                 key = item.url.rstrip("/").casefold()
-                if key in seen:
+                if key in seen or any(same_event(item.title, chosen.title) for chosen in result):
                     continue
                 seen.add(key)
                 result.append(item)
@@ -414,6 +477,8 @@ def fetch_candidates(
     feeds = list(DEFAULT_RSS_FEEDS if rss_feeds is None else rss_feeds)
     groups: list[list[Candidate]] = []
     warnings: list[str] = []
+    pool: list[Candidate] = []
+    rss_groups: list[list[Candidate]] = []
 
     if include_wikipedia:
         wikipedia_fetches = (
@@ -441,9 +506,17 @@ def fetch_candidates(
             warnings.append(str(exc))
             continue
         if items:
-            groups.append(items)
+            rss_groups.append(items)
+            pool.extend(items)
+
+    for items in rss_groups:
+        groups.append(sorted(items, key=lambda item: not any(
+            source_host(item.url) != source_host(other.url)
+            and same_event(item.title, other.title) for other in pool
+        )))
 
     return FetchResult(
         candidates=tuple(_interleave(groups, limit)),
         warnings=tuple(warnings),
+        pool=tuple(pool),
     )

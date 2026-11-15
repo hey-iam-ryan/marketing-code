@@ -26,6 +26,6 @@ COPY --chown=ops:ops planner/__init__.py planner/card_types.py planner/labels.py
 # chép test_*.py. scripts/scene_script.py, scripts/brand_guard.py và
 # templates/channel-bible.vn.md nằm ngoài build context (services/ops) nên compose
 # mount chỉ đọc vào /app.
-COPY --chown=ops:ops content/__init__.py content/__main__.py content/assets.py content/brief.py content/captions.py content/cards.py content/domains.py content/factcheck.py content/http.py content/llm.py content/motion.py content/package_paths.py content/package_qa.py content/pipeline.py content/policy.py content/run_package.py content/run_text.py content/scoring.py content/sources.py content/text_pipeline.py content/textutil.py ./content/
+COPY --chown=ops:ops content/__init__.py content/__main__.py content/assets.py content/brief.py content/captions.py content/cards.py content/corroborate.py content/domains.py content/factcheck.py content/http.py content/llm.py content/motion.py content/package_paths.py content/package_qa.py content/pipeline.py content/policy.py content/run_package.py content/run_text.py content/scoring.py content/sources.py content/text_pipeline.py content/textutil.py ./content/
 USER ops
 CMD ["python", "-u", "runner.py"]

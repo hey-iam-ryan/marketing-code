@@ -23,7 +23,7 @@ import sys
 from datetime import date
 from pathlib import Path
 from content import assets
-from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport
+from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport, wikimedia_throttled
 from content.pipeline import DEFAULT_CANDIDATES, DEFAULT_TOP, StoryRun, source_stories
 from content.scoring import (
     ENV_MAX_REQUESTS,
@@ -90,7 +90,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="feed RSS/Atom (lặp lại được); mặc định đọc STORY_RSS_FEEDS hoặc danh sách mẫu")
     stories.add_argument("--language", default="en", help="mã ngôn ngữ Wikipedia (mặc định en)")
     stories.add_argument("--today", type=_iso_date, help="ngày cho Wikipedia (YYYY-MM-DD)")
-    stories.add_argument("--no-wikipedia", action="store_true", help="chỉ dùng RSS")
+    stories.add_argument("--no-wikipedia", action="store_true", help="không lấy ứng viên từ Wikipedia (vẫn tra Wikipedia API để lấy nguồn đối chiếu)")
     stories.add_argument("--max-requests", type=_positive_int, default=None,
                          help=f"trần request LLM của lượt chạy (mặc định đọc {ENV_MAX_REQUESTS})")
     stories.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_SECONDS)
@@ -373,7 +373,7 @@ def main(
     environment = dict(os.environ if environ is None else environ)
     output = out or sys.stdout
     errors = err or sys.stderr
-    real_transport = transport or default_transport()
+    real_transport = wikimedia_throttled(default_transport()) if transport is None else transport
 
     if args.command == "stories":
         return _run_stories(

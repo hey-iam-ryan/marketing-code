@@ -5,9 +5,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
+from content.corroborate import Evidence, evidence_for
 from content.factcheck import Fact, verified_facts
 from content.scoring import OpenRouterClient, score_candidates
-from content.sources import Candidate, fetch_candidates
+from content.sources import Candidate, SourceError, fetch_candidates
 
 DEFAULT_CANDIDATES = 10
 DEFAULT_TOP = 5
@@ -55,7 +56,9 @@ class StoryRun:
         }
 
 
-def _items(candidates: Sequence[Candidate]) -> list[dict[str, str]]:
+def _items(
+    candidates: Sequence[Candidate], evidence: Sequence[tuple[Evidence, ...]]
+) -> list[dict[str, object]]:
     return [
         {
             "id": f"c{index + 1}",
@@ -63,6 +66,10 @@ def _items(candidates: Sequence[Candidate]) -> list[dict[str, str]]:
             "summary": candidate.summary,
             "url": candidate.url,
             "publisher": candidate.publisher,
+            "evidence": [
+                {"url": item.url, "title": item.title, "snippet": item.snippet}
+                for item in evidence[index]
+            ],
         }
         for index, candidate in enumerate(candidates)
     ]
@@ -101,7 +108,20 @@ def source_stories(
     if not candidates:
         return StoryRun(candidates_seen=0, stories=(), warnings=tuple(warnings))
 
-    items = _items(candidates)
+    evidence = []
+    for index, candidate in enumerate(candidates):
+        try:
+            evidence.append(evidence_for(transport, candidate, language=language, timeout=timeout, pool=fetched.pool))
+        except SourceError as exc:
+            warnings.append(f"nguồn đối chiếu cho c{index + 1}: {exc}")
+            evidence.append(())
+    no_evidence = [f"c{index + 1}" for index, items in enumerate(evidence) if not items]
+    if no_evidence:
+        warnings.append(
+            f"{len(no_evidence)} ứng viên không có URL đối chiếu ({', '.join(no_evidence)}); "
+            "các ứng viên này không thể đủ 2 nguồn"
+        )
+    items = _items(candidates, evidence)
     scores = score_candidates(client, items, attempts=attempts)
     by_id: Mapping[str, tuple[int, str, tuple[Fact, ...]]] = {
         identifier: (score, reason, facts) for identifier, score, reason, facts in scores
@@ -113,11 +133,14 @@ def source_stories(
     scored: list[Story] = []
     dropped_no_fact = 0
     for index, candidate in enumerate(candidates):
-        identifier = items[index]["id"]
+        identifier = f"c{index + 1}"
         if identifier not in by_id:
             continue
         score, reason, facts = by_id[identifier]
-        checked = verified_facts(facts, candidate_url=candidate.url)
+        checked = verified_facts(
+            facts, candidate_url=candidate.url,
+            allowed_sources=[candidate.url, *(item.url for item in evidence[index])],
+        )
         if not checked:
             dropped_no_fact += 1
             continue
@@ -133,7 +156,8 @@ def source_stories(
 
     if dropped_no_fact:
         warnings.append(
-            f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 host và có host trùng nguồn ứng viên"
+            f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 nguồn khác tên miền "
+            "trong danh sách nguồn đã lấy và có host trùng nguồn ứng viên"
         )
     scored.sort(key=lambda story: (-story.score, int(story.id[1:])))
     return StoryRun(

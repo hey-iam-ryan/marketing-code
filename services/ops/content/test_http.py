@@ -12,8 +12,63 @@ from content.http import (  # noqa: E402
     fetch_bytes,
     fetch_json,
     fetch_text,
+    wikimedia_throttled,
 )
 from content.test_support import FakeTransport  # noqa: E402
+
+
+class WikimediaThrottleTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def sleep(self, duration):
+        self.sleeps.append(duration)
+        self.now += duration
+
+    def wrap(self, transport):
+        return wikimedia_throttled(transport, sleep=self.sleep, clock=lambda: self.now)
+
+    def call(self, transport, url):
+        return transport("GET", url, {"X-Test": "value"}, None, 7.0, 100)
+
+    def test_paces_only_wikimedia_api_requests(self):
+        fake = FakeTransport().add("https://", 200, b"ok")
+        wrapped = self.wrap(fake)
+        self.call(wrapped, "https://api.wikimedia.org/feed")
+        self.now += 2.0
+        for url in ("https://openrouter.ai/api", "https://opencode.ai/api", "https://example.com/w/api.php", "https://en.wikipedia.org/wiki/Test", "https://upload.wikimedia.org/image"):
+            self.call(wrapped, url)
+        self.assertEqual(self.sleeps, [])
+        self.call(wrapped, "https://EN.WIKIPEDIA.ORG/w/api.php?x=1")
+        self.call(wrapped, "https://commons.wikimedia.org/w/api.php")
+        self.assertEqual(self.sleeps, [4.5, 6.5])
+        self.assertEqual(fake.calls[-1]["headers"], {"X-Test": "value"})
+
+    def test_retry_and_exhaustion(self):
+        for statuses, expected, sleeps in (([429, 200], (200, b"2"), [20.0]), ([429, 429, 429], (429, b"3"), [20.0, 60.0]), ([500], (500, b"1"), [])):
+            with self.subTest(statuses=statuses):
+                self.now, self.sleeps = 0.0, []
+                fake = FakeTransport().add_callable("https://api.wikimedia.org/", lambda call: (statuses[len(fake.calls) - 1], str(len(fake.calls)).encode()))
+                result = self.call(self.wrap(fake), "https://api.wikimedia.org/feed")
+                self.assertEqual(result, expected)
+                self.assertEqual(self.sleeps, sleeps)
+                self.assertEqual(len(fake.calls), len(statuses))
+
+    def test_retry_also_obeys_minimum_interval(self):
+        responses = iter(((429, b""), (200, b"ok")))
+        wrapped = wikimedia_throttled(lambda *args: next(responses), retry_delays=(2.0,), sleep=self.sleep, clock=lambda: self.now)
+        self.assertEqual(self.call(wrapped, "https://api.wikimedia.org/feed"), (200, b"ok"))
+        self.assertEqual(self.sleeps, [2.0, 4.5])
+
+    def test_exception_propagates_without_retry(self):
+        error = OSError("network")
+        def fail(*args):
+            raise error
+        with self.assertRaises(OSError) as caught:
+            self.call(self.wrap(fail), "https://api.wikimedia.org/feed")
+        self.assertIs(caught.exception, error)
+        self.assertEqual(self.sleeps, [])
 
 
 class HttpTest(unittest.TestCase):
