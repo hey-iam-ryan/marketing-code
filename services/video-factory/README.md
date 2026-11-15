@@ -67,10 +67,11 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
 
 Cảnh `custom` chỉ được kiểm tra hình dạng ở đây; HTML tự do của nó vẫn đi qua
 `static_check` và vòng sửa cảnh của Ops (`services/ops/content/motion.py`). Ops còn chặn
-trước các vi phạm ảnh hưởng ra ngoài section (`<style>`, `id`, class lạ, lồng `<section>`,
-thuộc tính thời gian trên phần tử con, `position: fixed`, `audio`/`track`/`a`/`link`/
-`script`/`iframe`/`object`/`embed`/`form`/`main`, `<video>` thiếu `muted`) để cảnh đó bị
-coi là lỗi kế hoạch thay vì lọt vào composition.
+trước các vi phạm ảnh hưởng ra ngoài section: allowlist thẻ (chỉ `<section>` ngoài cùng,
+thẻ chữ/ảnh của kit, `<source>` trực tiếp trong `<video>`), markup khai báo `<!`/`<?`, `id`,
+class lạ, lồng `<section>`, thuộc tính thời gian trên phần tử con, `position: fixed`,
+`!important`, `<video>` thiếu `muted` — để cảnh đó bị coi là lỗi kế hoạch thay vì lọt vào
+composition.
 
 ## Giao thức file
 
