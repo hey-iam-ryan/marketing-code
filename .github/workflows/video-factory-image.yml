@@ -16,6 +16,7 @@ on:
       - "services/video-factory/*-vieneu.txt"
       - "services/video-factory/*.py"
       - "services/video-factory/kit/**"
+      - "services/video-factory/lottie/**"
       - "scripts/scene_script.py"
       - ".github/workflows/video-factory-image.yml"
   push:
@@ -26,6 +27,7 @@ on:
       - "services/video-factory/*-vieneu.txt"
       - "services/video-factory/*.py"
       - "services/video-factory/kit/**"
+      - "services/video-factory/lottie/**"
       - "scripts/scene_script.py"
       - ".github/workflows/video-factory-image.yml"
   workflow_dispatch:
@@ -92,6 +94,14 @@ jobs:
               fc-list : family | grep -F "Be Vietnam Pro"
               echo "font Be Vietnam Pro ok"
             '
+
+
+      - name: Smoke check nhân vật, biểu cảm và Lottie trong image (không mạng)
+        run: |
+          set -euo pipefail
+          image=marketing/video-factory:ci
+          docker run --rm --network none --read-only --user 10001 --tmpfs /tmp:size=64m \
+            --entrypoint /opt/video-factory/venv/bin/python "$image" /app/check_media.py
 
       - name: In dung lượng image
         run: |

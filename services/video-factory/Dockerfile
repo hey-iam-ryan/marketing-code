@@ -8,6 +8,11 @@
 FROM node:22.20.0-bookworm-slim
 
 ARG HYPERFRAMES_VERSION=0.9.26
+# Nguồn nhân vật/Lottie: ghim đúng commit; sha256 từng file nằm trong layer tải bên
+# dưới và phải khớp kit/media-manifest.json (test kiểm tra hai nơi không lệch).
+ARG HUMAAANS_COMMIT=818f184343b884123e08e531ffd62c5b2f9ffef4
+ARG OPENMOJI_COMMIT=3e01de523ddefe9c5e46a7765b15efef04bf9002
+ARG LOTTIE_WEB_COMMIT=846dbf2a5c40df245db4307490cecae02b9dcca4
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -121,7 +126,71 @@ RUN export HF_HUB_OFFLINE=1 HF_HOME=/tmp/hf-build \
 WORKDIR /app
 COPY --chown=vf:vf services/video-factory/*.py /app/
 COPY --chown=vf:vf services/video-factory/kit /opt/video-factory/kit
+COPY --chown=vf:vf services/video-factory/lottie/boot.js /opt/video-factory/lottie/boot.js
 COPY --chown=vf:vf scripts/scene_script.py /app/scripts/scene_script.py
+
+# Nhân vật minh họa (Humaaans CC BY 4.0), biểu cảm (OpenMoji CC BY-SA 4.0) và Lottie
+# player (lottie-web MIT) tải **lúc build**, ghim URL + sha256 từng file và kèm file
+# giấy phép; không commit SVG/nhị phân vào repo. curl chỉ có trong layer này rồi purge,
+# nên runtime vẫn không có mạng và không có curl. Player cuối = lottie_light.min.js +
+# boot.js nối sau, nằm đúng một file kit/vendor/lottie.min.js mà static_check cho phép.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
+    mkdir -p /opt/video-factory/kit/illustrations/humaaans \
+             /opt/video-factory/kit/illustrations/openmoji \
+             /opt/video-factory/kit/illustrations/licenses \
+             /opt/video-factory/kit/vendor; \
+    cd /opt/video-factory/kit; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/standing-3.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/standing-3.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/standing-9.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/standing-9.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/standing-15.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/standing-15.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/standing-22.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/standing-22.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/sitting-2.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/sitting-2.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/humaaans/sitting-4.svg \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/Flat%20Assets/Humaaans/sitting-4.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/openmoji/1F60A.svg \
+        "https://raw.githubusercontent.com/hfg-gmuend/openmoji/${OPENMOJI_COMMIT}/black/svg/1F60A.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/openmoji/1F914.svg \
+        "https://raw.githubusercontent.com/hfg-gmuend/openmoji/${OPENMOJI_COMMIT}/black/svg/1F914.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/openmoji/1F62E.svg \
+        "https://raw.githubusercontent.com/hfg-gmuend/openmoji/${OPENMOJI_COMMIT}/black/svg/1F62E.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/openmoji/1F622.svg \
+        "https://raw.githubusercontent.com/hfg-gmuend/openmoji/${OPENMOJI_COMMIT}/black/svg/1F622.svg"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/licenses/humaaans-LICENSE.md \
+        "https://raw.githubusercontent.com/Calinou/humaaans/${HUMAAANS_COMMIT}/LICENSE.md"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/licenses/openmoji-LICENSE.txt \
+        "https://raw.githubusercontent.com/hfg-gmuend/openmoji/${OPENMOJI_COMMIT}/LICENSE.txt"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o illustrations/licenses/lottie-web-LICENSE.md \
+        "https://raw.githubusercontent.com/airbnb/lottie-web/${LOTTIE_WEB_COMMIT}/LICENSE.md"; \
+    curl -fsSL --retry 3 --retry-delay 2 -o vendor/lottie.min.js \
+        "https://raw.githubusercontent.com/airbnb/lottie-web/${LOTTIE_WEB_COMMIT}/build/player/lottie_light.min.js"; \
+    printf '%s  %s\n' \
+        '127d06ec85abaf2310c22a81da2424b34ac77f7c05fe84ddebd1cabe90972591' 'illustrations/humaaans/standing-3.svg' \
+        '059b030cc1c1dc8fc2afe8abae2bcec9a622105e84c57c70844291efadbb7c71' 'illustrations/humaaans/standing-9.svg' \
+        'ed435a08e832ac9e3a5c8b139d6387cc1f718c71d2ec217b1878dc22f361f561' 'illustrations/humaaans/standing-15.svg' \
+        '3786fb4d0b1deb578712ebe2132e3105c864e21a25490895d929a9f37494296d' 'illustrations/humaaans/standing-22.svg' \
+        'f61a57800d77a6eeff08ef441c5b83afa39dc81d598b2bd49745ede431cc77f4' 'illustrations/humaaans/sitting-2.svg' \
+        '86523401691e74073c6517abfdf9e9db20f377e65932fb06e660b3fe3aec927f' 'illustrations/humaaans/sitting-4.svg' \
+        '412afc464b75651e882812f1bfb7c3874a0c2c80416b796d4ae3702f7b65fca4' 'illustrations/openmoji/1F60A.svg' \
+        'e3433b58e42fc02cae58f3b8ccc32264b04f17c47290d982de137718c636eb48' 'illustrations/openmoji/1F914.svg' \
+        'a77a6024829699f03a4ab40bdb48c0fde0702f861494f7aacbdf74726db33f21' 'illustrations/openmoji/1F62E.svg' \
+        'a3e9aa5be3d7673fe979380ecb538c895ef0aec8f59a0d34d0ffc2b26de62059' 'illustrations/openmoji/1F622.svg' \
+        'bb5e0179a1e9bdb55634a4303784cf73c297a1dcee27b92cd546bf398075531c' 'illustrations/licenses/humaaans-LICENSE.md' \
+        '5e436ff8ffbb77d8607220e9bce20c8915d860010feeb6c1ebef5a85688e9b39' 'illustrations/licenses/openmoji-LICENSE.txt' \
+        '9d8d4d8b4bb99572ee8b51025a30b8493d949798cac465c6c15b1b29420bcb06' 'illustrations/licenses/lottie-web-LICENSE.md' \
+        '23cd2c01be3d4da8bb664645d03afaff40879c62dc5f8dfe075ab3aa35c108f3' 'vendor/lottie.min.js' \
+        | sha256sum -c -; \
+    printf '\n' >> vendor/lottie.min.js; \
+    cat /opt/video-factory/lottie/boot.js >> vendor/lottie.min.js; \
+    chown -R vf:vf /opt/video-factory/kit /opt/video-factory/lottie; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1 \
     PACKAGES_ROOT=/packages \

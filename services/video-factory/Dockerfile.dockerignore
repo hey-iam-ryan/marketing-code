@@ -5,6 +5,7 @@
 !services/video-factory/requirements-vieneu.txt
 !services/video-factory/constraints-vieneu.txt
 !services/video-factory/kit
+!services/video-factory/lottie
 !scripts/scene_script.py
 **/__pycache__
 **/*.pyc

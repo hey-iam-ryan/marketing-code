@@ -53,6 +53,7 @@ try:
 except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
     grp = None  # type: ignore[assignment]
 
+import illustrations
 import protocol
 import scene_gate
 import static_check
@@ -611,6 +612,7 @@ class RenderWorker:
                 resumed=resumed,
                 narration_s=narration,
                 tts_name=getattr(self.tts, "name", type(self.tts).__name__),
+                composition_text=composition_text,
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
             report_path.write_text(
@@ -678,6 +680,7 @@ class RenderWorker:
         resumed: bool,
         narration_s: float,
         tts_name: str,
+        composition_text: str,
     ) -> dict[str, Any]:
         third_party_types = getattr(self.scene_script, "THIRD_PARTY_TYPES", FALLBACK_THIRD_PARTY_TYPES)
         ai_visual_types = getattr(self.scene_script, "AI_VISUALS", FALLBACK_AI_VISUAL_TYPES)
@@ -779,6 +782,7 @@ class RenderWorker:
             },
             "assets": assets,
             "local_assets": local_assets,
+            "illustrations": self._illustrations(composition_text),
             "fair_use_scenes": fair_use,
             "static_check": {
                 "passed": not static_findings,
@@ -790,6 +794,24 @@ class RenderWorker:
             },
             "timing": timing.timeline_report(timeline),
         }
+
+    def _illustrations(self, composition_text: str) -> list[dict[str, Any]]:
+        """File nhân vật/biểu cảm/Lottie thật sự dùng, kèm nguồn và giấy phép."""
+        manifest = self._media_manifest()
+        if manifest is None:
+            return []
+        try:
+            return illustrations.used_media(composition_text, manifest)
+        except illustrations.MediaError as exc:
+            logging.warning("không lọc được tài nguyên minh họa: %s", exc)
+            return []
+
+    def _media_manifest(self) -> Mapping[str, Any] | None:
+        try:
+            return illustrations.load_manifest(self._kit_directory())
+        except illustrations.MediaError as exc:
+            logging.warning("không đọc được media manifest: %s", exc)
+            return None
 
     def _local_assets(self, directory: Path) -> list[str]:
         assets_dir = directory / "assets"

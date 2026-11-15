@@ -18,7 +18,9 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 
 | File | Việc |
 |---|---|
-| `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
+| `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; chỉ cho đúng Lottie player `kit/vendor/lottie.min.js` và JSON dưới `kit/animations/`; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
+| `illustrations.py` | Đọc `kit/media-manifest.json`, lọc nhân vật/biểu cảm/Lottie/player composition tham chiếu để ghi `report.json` kèm nguồn và giấy phép |
+| `check_media.py` | Smoke check trong image: đủ file, đúng sha256, có file giấy phép, Lottie JSON hợp lệ, player có phần khởi động `data-lottie` |
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
@@ -26,7 +28,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
-| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 6 cảnh mẫu |
+| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu (có cảnh nhân vật), manifest và 3 hoạt hình Lottie tự soạn; nhân vật/biểu cảm/player tải lúc build image |
 
 ## Giao thức file
 
@@ -77,7 +79,9 @@ TOCTOU khi Ops ghi đè file).
 `preset_scenes`, `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba, tài nguyên
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
-`video.file`, `subtitles.file`.
+`video.file`, `subtitles.file`. Mục `illustrations` liệt kê từng file nhân vật/biểu cảm/
+Lottie/player thật sự dùng, kèm `source`, `license`, `license_file`, `attribution`;
+file không dùng không xuất hiện.
 
 ## POC giọng đọc (T008)
 
@@ -214,6 +218,19 @@ CUDA/torch (chỉ `onnxruntime` CPU), `PATH` và `CMD` dùng python của venv. 
 User phi root `vf`, `HOME=/home/vf`; Chrome/HyperFrames cache bake tại
 `/opt/video-factory/browser-cache` (chỉ đọc lúc runtime, không tải lại). Runtime
 **không cần mạng**.
+
+### Nhân vật minh họa và Lottie
+
+SVG nhân vật Humaaans (CC BY 4.0), biểu cảm OpenMoji (CC BY-SA 4.0), file giấy phép và
+Lottie player lottie-web (MIT) **không commit vào repo**. `Dockerfile` tải chúng ở đúng
+commit (xem `ARG HUMAAANS_COMMIT`/`OPENMOJI_COMMIT`/`LOTTIE_WEB_COMMIT`), ghim sha256
+từng file và `sha256sum -c` làm build fail nếu lệch; runtime không tải mạng. Player cuối
+là `lottie_light.min.js` + `services/video-factory/lottie/boot.js`, nằm đúng một file
+`kit/vendor/lottie.min.js` mà `static_check` cho phép. Ba hoạt hình Lottie tự soạn nằm
+trong `kit/animations/` (text, commit bình thường). Nguồn, giấy phép và sha256 của từng
+tài nguyên nằm trong `kit/media-manifest.json`; test kiểm manifest khớp Dockerfile và
+workflow **Video Factory image** chạy `check_media.py` trong image để xác nhận file,
+hash, giấy phép và JSON Lottie. Cách thêm nhân vật/hoạt hình: xem `kit/README.md`.
 
 ### Font thương hiệu (Be Vietnam Pro)
 

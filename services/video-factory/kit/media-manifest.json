@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "humaaans",
+      "name": "Humaaans",
+      "url": "https://github.com/Calinou/humaaans",
+      "revision": "818f184343b884123e08e531ffd62c5b2f9ffef4",
+      "license": "CC-BY-4.0",
+      "license_path": "LICENSE.md",
+      "license_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/LICENSE.md",
+      "license_file": "kit/illustrations/licenses/humaaans-LICENSE.md",
+      "license_sha256": "bb5e0179a1e9bdb55634a4303784cf73c297a1dcee27b92cd546bf398075531c",
+      "attribution": "Humaaans của Pablo Stanley, giấy phép CC BY 4.0 (https://www.humaaans.com/)"
+    },
+    {
+      "id": "openmoji",
+      "name": "OpenMoji",
+      "url": "https://github.com/hfg-gmuend/openmoji",
+      "revision": "3e01de523ddefe9c5e46a7765b15efef04bf9002",
+      "license": "CC-BY-SA-4.0",
+      "license_path": "LICENSE.txt",
+      "license_url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/3e01de523ddefe9c5e46a7765b15efef04bf9002/LICENSE.txt",
+      "license_file": "kit/illustrations/licenses/openmoji-LICENSE.txt",
+      "license_sha256": "5e436ff8ffbb77d8607220e9bce20c8915d860010feeb6c1ebef5a85688e9b39",
+      "attribution": "OpenMoji – the open-source emoji and icon project, CC BY-SA 4.0 (https://openmoji.org/)"
+    },
+    {
+      "id": "lottie-web",
+      "name": "lottie-web",
+      "url": "https://github.com/airbnb/lottie-web",
+      "revision": "846dbf2a5c40df245db4307490cecae02b9dcca4",
+      "license": "MIT",
+      "license_path": "LICENSE.md",
+      "license_url": "https://raw.githubusercontent.com/airbnb/lottie-web/846dbf2a5c40df245db4307490cecae02b9dcca4/LICENSE.md",
+      "license_file": "kit/illustrations/licenses/lottie-web-LICENSE.md",
+      "license_sha256": "9d8d4d8b4bb99572ee8b51025a30b8493d949798cac465c6c15b1b29420bcb06",
+      "attribution": "lottie-web của Airbnb, giấy phép MIT"
+    }
+  ],
+  "files": [
+    {
+      "id": "narrator",
+      "kind": "character",
+      "css_class": "character--narrator",
+      "path": "kit/illustrations/humaaans/standing-3.svg",
+      "source": "humaaans",
+      "description": "Người đứng, hai tay mở sang hai bên, thân thiện",
+      "use_when": "Mở đầu, giải thích hoặc dẫn một ý mới",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/standing-3.svg",
+      "sha256": "127d06ec85abaf2310c22a81da2424b34ac77f7c05fe84ddebd1cabe90972591"
+    },
+    {
+      "id": "guide",
+      "kind": "character",
+      "css_class": "character--guide",
+      "path": "kit/illustrations/humaaans/standing-9.svg",
+      "source": "humaaans",
+      "description": "Người đứng, một tay đưa ra phía trước",
+      "use_when": "Chỉ hướng, mời xem hoặc chuyển sang ý tiếp",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/standing-9.svg",
+      "sha256": "059b030cc1c1dc8fc2afe8abae2bcec9a622105e84c57c70844291efadbb7c71"
+    },
+    {
+      "id": "excited",
+      "kind": "character",
+      "css_class": "character--excited",
+      "path": "kit/illustrations/humaaans/standing-15.svg",
+      "source": "humaaans",
+      "description": "Người chạy tới, một tay vung lên",
+      "use_when": "Cao trào, phát hiện bất ngờ hoặc tin vui",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/standing-15.svg",
+      "sha256": "ed435a08e832ac9e3a5c8b139d6387cc1f718c71d2ec217b1878dc22f361f561"
+    },
+    {
+      "id": "curious",
+      "kind": "character",
+      "css_class": "character--curious",
+      "path": "kit/illustrations/humaaans/standing-22.svg",
+      "source": "humaaans",
+      "description": "Người bước tới, một tay đưa ra",
+      "use_when": "Đặt câu hỏi, tò mò hoặc mở nút thắt",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/standing-22.svg",
+      "sha256": "3786fb4d0b1deb578712ebe2132e3105c864e21a25490895d929a9f37494296d"
+    },
+    {
+      "id": "skeptic",
+      "kind": "character",
+      "css_class": "character--skeptic",
+      "path": "kit/illustrations/humaaans/sitting-2.svg",
+      "source": "humaaans",
+      "description": "Người ngồi, hai tay khoanh trước ngực",
+      "use_when": "Nghi ngờ, phản biện hoặc khoảng lặng",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/sitting-2.svg",
+      "sha256": "f61a57800d77a6eeff08ef441c5b83afa39dc81d598b2bd49745ede431cc77f4"
+    },
+    {
+      "id": "listener",
+      "kind": "character",
+      "css_class": "character--listener",
+      "path": "kit/illustrations/humaaans/sitting-4.svg",
+      "source": "humaaans",
+      "description": "Người ngồi, hơi cúi về phía trước",
+      "use_when": "Lắng nghe, kể tiếp hoặc cảnh trầm",
+      "download_url": "https://raw.githubusercontent.com/Calinou/humaaans/818f184343b884123e08e531ffd62c5b2f9ffef4/Flat%20Assets/Humaaans/sitting-4.svg",
+      "sha256": "86523401691e74073c6517abfdf9e9db20f377e65932fb06e660b3fe3aec927f"
+    },
+    {
+      "id": "smile",
+      "kind": "reaction",
+      "css_class": "reaction--smile",
+      "path": "kit/illustrations/openmoji/1F60A.svg",
+      "source": "openmoji",
+      "description": "Mặt cười, mắt cong",
+      "use_when": "Kết vui, đồng tình hoặc câu đùa",
+      "download_url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/3e01de523ddefe9c5e46a7765b15efef04bf9002/black/svg/1F60A.svg",
+      "sha256": "412afc464b75651e882812f1bfb7c3874a0c2c80416b796d4ae3702f7b65fca4"
+    },
+    {
+      "id": "thinking",
+      "kind": "reaction",
+      "css_class": "reaction--thinking",
+      "path": "kit/illustrations/openmoji/1F914.svg",
+      "source": "openmoji",
+      "description": "Mặt đang suy nghĩ, tay chống cằm",
+      "use_when": "Câu hỏi, phân vân hoặc giải thích",
+      "download_url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/3e01de523ddefe9c5e46a7765b15efef04bf9002/black/svg/1F914.svg",
+      "sha256": "e3433b58e42fc02cae58f3b8ccc32264b04f17c47290d982de137718c636eb48"
+    },
+    {
+      "id": "surprised",
+      "kind": "reaction",
+      "css_class": "reaction--surprised",
+      "path": "kit/illustrations/openmoji/1F62E.svg",
+      "source": "openmoji",
+      "description": "Mặt ngạc nhiên, miệng mở",
+      "use_when": "Twist, con số bất ngờ hoặc phát hiện",
+      "download_url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/3e01de523ddefe9c5e46a7765b15efef04bf9002/black/svg/1F62E.svg",
+      "sha256": "a77a6024829699f03a4ab40bdb48c0fde0702f861494f7aacbdf74726db33f21"
+    },
+    {
+      "id": "sad",
+      "kind": "reaction",
+      "css_class": "reaction--sad",
+      "path": "kit/illustrations/openmoji/1F622.svg",
+      "source": "openmoji",
+      "description": "Mặt buồn, có nước mắt",
+      "use_when": "Mất mát, hậu quả hoặc cảnh lắng",
+      "download_url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/3e01de523ddefe9c5e46a7765b15efef04bf9002/black/svg/1F622.svg",
+      "sha256": "a3e9aa5be3d7673fe979380ecb538c895ef0aec8f59a0d34d0ffc2b26de62059"
+    },
+    {
+      "id": "pulse-ring",
+      "kind": "lottie",
+      "css_class": "lottie--pulse",
+      "path": "kit/animations/pulse-ring.json",
+      "source": "marketing-code",
+      "source_name": "Marketing Code",
+      "license": "project-owned",
+      "attribution": "Tự soạn trong repo marketing-code",
+      "description": "Vòng sáng lan rộng rồi mờ dần",
+      "use_when": "Nhấn một khoảnh khắc hoặc con số"
+    },
+    {
+      "id": "sparkle",
+      "kind": "lottie",
+      "css_class": "lottie--spark",
+      "path": "kit/animations/sparkle.json",
+      "source": "marketing-code",
+      "source_name": "Marketing Code",
+      "license": "project-owned",
+      "attribution": "Tự soạn trong repo marketing-code",
+      "description": "Tia sáng lấp lánh xoay nhẹ",
+      "use_when": "Điểm nhấn tích cực hoặc phát hiện mới"
+    },
+    {
+      "id": "typing-dots",
+      "kind": "lottie",
+      "css_class": "lottie--typing",
+      "path": "kit/animations/typing-dots.json",
+      "source": "marketing-code",
+      "source_name": "Marketing Code",
+      "license": "project-owned",
+      "attribution": "Tự soạn trong repo marketing-code",
+      "description": "Ba chấm gõ nhịp nhàng",
+      "use_when": "Chờ đợi, hé lộ hoặc suy nghĩ"
+    }
+  ],
+  "player": {
+    "id": "lottie-player",
+    "kind": "lottie-player",
+    "path": "kit/vendor/lottie.min.js",
+    "source": "lottie-web",
+    "download_url": "https://raw.githubusercontent.com/airbnb/lottie-web/846dbf2a5c40df245db4307490cecae02b9dcca4/build/player/lottie_light.min.js",
+    "sha256": "23cd2c01be3d4da8bb664645d03afaff40879c62dc5f8dfe075ab3aa35c108f3",
+    "min_bytes": 100000,
+    "boot": "services/video-factory/lottie/boot.js"
+  }
+}

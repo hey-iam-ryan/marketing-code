@@ -11,7 +11,11 @@ gửi lại đúng đoạn HTML của cảnh lỗi.
 - Chỉ các thẻ và thuộc tính trong ``ALLOWED_TAGS`` được phép. Không ``<meta>``,
   ``<form>``/``formaction``, ``<base>``, SVG, ``iframe``/``object``/``embed``/``frame``.
 - Không inline ``<script>`` và không thuộc tính ``on*``. ``<script src>`` chỉ được trỏ
-  vào kit (``kit/...`` hoặc ``/opt/video-factory/kit/...``); kit hiện không có JavaScript.
+  vào **đúng một** file Lottie player đóng sẵn trong kit
+  (``kit/vendor/lottie.min.js`` hoặc ``/opt/video-factory/kit/vendor/lottie.min.js``);
+  mọi script khác, kể cả file khác trong kit, đều bị chặn.
+- Lottie chỉ nạp JSON cục bộ dưới ``kit/animations/`` qua ``data-lottie``; URL ngoài,
+  ``assets/``, đường dẫn thoát kit hay file không phải ``.json`` bị chặn.
 - Mọi thuộc tính giữ URL (``src``, ``href``, ``srcset``, ``imagesrcset``, ``poster``,
   ``background``, ``action``, ``data``, ``style``) được HTML-unescape rồi kiểm tra.
 - CSS trong ``<style>`` và ``style=`` được giải mã escape CSS (``\\HH..`` và ``\\char``)
@@ -70,6 +74,11 @@ TRUSTED_ABSOLUTE_PREFIXES = (TRUSTED_ABSOLUTE_KIT, TRUSTED_ABSOLUTE_FONTS)
 TRUSTED_RELATIVE_ASSETS = "assets/"
 TRUSTED_RELATIVE_KIT = "kit/"
 TRUSTED_RELATIVE_FONTS = "fonts/"
+LOTTIE_PLAYER_RELATIVE = "kit/vendor/lottie.min.js"
+LOTTIE_PLAYER_ABSOLUTE = TRUSTED_ABSOLUTE_KIT + "vendor/lottie.min.js"
+LOTTIE_PLAYER_REFS = frozenset({LOTTIE_PLAYER_RELATIVE, LOTTIE_PLAYER_ABSOLUTE})
+LOTTIE_ANIMATION_PREFIXES = (TRUSTED_RELATIVE_KIT + "animations/", TRUSTED_ABSOLUTE_KIT + "animations/")
+LOTTIE_ATTRS = frozenset({"data-lottie", "data-lottie-loop", "data-lottie-speed"})
 
 URL_ATTRS = frozenset(
     {"src", "href", "srcset", "imagesrcset", "poster", "background", "action", "data"}
@@ -78,7 +87,15 @@ GLOBAL_ATTRS = frozenset({"class", "id", "style"})
 # Thuộc tính boolean của HTML: chỉ được để trống hoặc mang đúng tên thuộc tính.
 # HyperFrames đọc ``data-no-timeline`` theo sự có mặt của thuộc tính.
 BOOLEAN_ATTRS = frozenset(
-    {"muted", "loop", "playsinline", "autoplay", "default", "data-no-timeline"}
+    {
+        "muted",
+        "loop",
+        "playsinline",
+        "autoplay",
+        "default",
+        "data-no-timeline",
+        "data-lottie-loop",
+    }
 )
 
 # Thẻ được phép trong composition. Chỉ những gì kit mẫu/preset dùng; thêm thẻ phải
@@ -100,7 +117,7 @@ ALLOWED_TAGS: dict[str, frozenset[str]] = {
         }
     ),
     "section": frozenset({"data-scene-id", "data-duration", "data-start"}),
-    "div": frozenset(),
+    "div": frozenset(LOTTIE_ATTRS),
     "p": frozenset(),
     "h1": frozenset(),
     "h2": frozenset(),
@@ -436,6 +453,22 @@ def _is_kit_ref(raw: str) -> bool:
     return normalized.startswith(TRUSTED_RELATIVE_KIT) or normalized.startswith(TRUSTED_ABSOLUTE_KIT)
 
 
+def _is_lottie_player(raw: str) -> bool:
+    """Chỉ đúng file Lottie player đóng sẵn; không chấp nhận script kit khác."""
+    normalized, code = normalize_reference(raw, allow_relative_kit=True)
+    return bool(normalized) and not code and normalized in LOTTIE_PLAYER_REFS
+
+
+def _is_lottie_animation(raw: str) -> bool:
+    normalized, code = normalize_reference(raw, allow_relative_kit=True)
+    return (
+        bool(normalized)
+        and not code
+        and normalized.endswith(".json")
+        and normalized.startswith(LOTTIE_ANIMATION_PREFIXES)
+    )
+
+
 def _scene_for_offset(scenes: Sequence[SceneRange], offset: int) -> str:
     match = ""
     match_len = None
@@ -607,6 +640,54 @@ def _check_srcset(
         )
 
 
+def _check_lottie_source(
+    raw: str,
+    *,
+    scene_id: str,
+    offset: int,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    """``data-lottie`` chỉ được trỏ JSON cục bộ trong ``kit/animations/``."""
+    if _is_lottie_animation(raw):
+        return
+    _add(
+        findings,
+        seen,
+        Finding(
+            "LOTTIE_SOURCE",
+            scene_id,
+            f"data-lottie={raw!r} phải là file .json dưới kit/animations/",
+            offset,
+        ),
+    )
+
+
+def _check_lottie_speed(
+    raw: str,
+    *,
+    scene_id: str,
+    offset: int,
+    findings: list[Finding],
+    seen: set[tuple[str, str]],
+) -> None:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if not math.isfinite(value) or value <= 0:
+        _add(
+            findings,
+            seen,
+            Finding(
+                "LOTTIE_SPEED",
+                scene_id,
+                f"data-lottie-speed={raw!r} phải là số hữu hạn > 0",
+                offset,
+            ),
+        )
+
+
 def _parse_scene_style(value: str) -> dict[str, float]:
     decoded = _decode_css_escapes(value)
     result: dict[str, float] = {}
@@ -706,6 +787,22 @@ def _check_tags(
                     scene_id=scene_id,
                     offset=tag.start,
                 )
+            if name == "data-lottie":
+                _check_lottie_source(
+                    value,
+                    scene_id=scene_id,
+                    offset=tag.start,
+                    findings=findings,
+                    seen=seen,
+                )
+            elif name == "data-lottie-speed":
+                _check_lottie_speed(
+                    value,
+                    scene_id=scene_id,
+                    offset=tag.start,
+                    findings=findings,
+                    seen=seen,
+                )
             if name == "style":
                 _check_css(
                     value,
@@ -766,17 +863,30 @@ def _check_tags(
                         tag.start,
                     ),
                 )
-            elif not _is_kit_ref(src):
-                _add(
-                    findings,
-                    seen,
-                    Finding(
-                        "EXTERNAL_SCRIPT",
-                        scene_id,
-                        f"script phải nằm trong kit: {src!r}",
-                        tag.start,
-                    ),
-                )
+            elif not _is_lottie_player(src):
+                if _is_kit_ref(src):
+                    _add(
+                        findings,
+                        seen,
+                        Finding(
+                            "SCRIPT_NOT_ALLOWED",
+                            scene_id,
+                            "chỉ được dùng đúng script Lottie player của kit: "
+                            f"{LOTTIE_PLAYER_RELATIVE}",
+                            tag.start,
+                        ),
+                    )
+                else:
+                    _add(
+                        findings,
+                        seen,
+                        Finding(
+                            "EXTERNAL_SCRIPT",
+                            scene_id,
+                            f"script phải nằm trong kit: {src!r}",
+                            tag.start,
+                        ),
+                    )
 
 
 def _check_code_blocks(

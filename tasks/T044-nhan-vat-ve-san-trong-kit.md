@@ -2,7 +2,7 @@
 id: T044
 title: "Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline"
 stream: S2
-status: ready
+status: cho-duyet
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -11,10 +11,10 @@ và hoạt hình Lottie vào kit HyperFrames để mỗi cảnh có "người k�
 Tài nguyên đóng sẵn trong image video-factory, chạy khi container không có mạng, không tốn tiền.
 
 ## Tiêu chí nghiệm thu
-- [ ] Chọn thư viện có giấy phép cho dùng thương mại (ví dụ Open Peeps, Humaaans, unDraw, OpenMoji, file Lottie); đọc và ghi giấy phép từng nguồn trước khi đóng gói
-- [ ] Tài nguyên tải lúc build image, ghim phiên bản và sha256, kèm file giấy phép; không commit file nhị phân vào repo
-- [ ] Kit có mẫu cảnh dùng nhân vật (đổi màu theo Channel Bible); trình chạy Lottie đóng sẵn, `static_check` chỉ cho phép đúng file này và vẫn chặn script khác
-- [ ] Prompt `motion` biết chọn nhân vật/biểu cảm theo cảnh; `report.json` ghi nguồn và giấy phép từng tài nguyên dùng
+- [x] Chọn thư viện có giấy phép cho dùng thương mại (ví dụ Open Peeps, Humaaans, unDraw, OpenMoji, file Lottie); đọc và ghi giấy phép từng nguồn trước khi đóng gói
+- [x] Tài nguyên tải lúc build image, ghim phiên bản và sha256, kèm file giấy phép; không commit file nhị phân vào repo
+- [x] Kit có mẫu cảnh dùng nhân vật (đổi màu theo Channel Bible); trình chạy Lottie đóng sẵn, `static_check` chỉ cho phép đúng file này và vẫn chặn script khác
+- [x] Prompt `motion` biết chọn nhân vật/biểu cảm theo cảnh; `report.json` ghi nguồn và giấy phép từng tài nguyên dùng
 - [ ] Test cho `static_check`, kit và prompt; CI build image đạt
 - [ ] Dựng lại kịch bản T028 trên server, Giám đốc thấy video có nhân vật minh họa
 
