@@ -28,10 +28,10 @@ script.yaml + scene durations ──(Ops: LLM motion + code dựng)──> compo
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
-| `scene_templates.py` | Bộ dựng cảnh xác định từ kế hoạch JSON (T051 phase 1): `catalog()`, `validate_scene_plan()`, `render_scene()`, `build_document()`; 10 template kit x 30 biến thể bố cục, slot chữ được escape/cắt giới hạn, timing chỉ từ tham số |
+| `scene_templates.py` | Bộ dựng cảnh xác định từ kế hoạch JSON (T052 phase 1): `catalog()`, `validate_scene_plan()`, `render_scene()`, `build_document()`; 10 template kit x 30 biến thể bố cục, slot chữ được escape/cắt giới hạn, timing chỉ từ tham số |
 | `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu, vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` |
 
-## Kế hoạch cảnh JSON (T051 phase 1)
+## Kế hoạch cảnh JSON (T052 phase 1)
 
 Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế hoạch** (JSON mode):
 

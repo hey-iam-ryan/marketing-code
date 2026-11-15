@@ -9,11 +9,17 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `docs/design-phong-marketing-ai.md` | ⭐ Thiết kế tổng thể: quyết định, kiến trúc, lộ trình, rủi ro, câu hỏi mở |
 | `docs/requirements.md` | Agent2Mkt: bản sản phẩm để bán (hướng đi sau này) |
 | `skills/truong-phong/` | Skill cài vào Hermes: vai trò Trưởng phòng |
+| `services/ops/` | Service Ops (code): hàng đợi đăng + Publisher, nút duyệt Telegram, Dispatcher (kịch bản → giọng → motion → dựng → gói), dây chuyền chữ + Brand Guard, nguồn chuyện, báo cáo sáng/tuần, Analyst, MCP kịch bản nháp |
+| `services/video-factory/` | Worker dựng video không mạng: giọng VieNeu, kiểm tra tĩnh, HyperFrames, nhân vật/Lottie, nhạc có giấy phép ([spec](docs/video-factory-spec.md)) |
+| `services/image-factory/` | Worker tạo hình hoạt hình AI trên GPU (T045, SDXL/FLUX), chưa bật |
+| `docs/scene-script.md`, `docs/video-factory-spec.md` | Schema kịch bản theo cảnh và hợp đồng Ops ↔ Video Factory |
+| `docs/flow-kien-truc.svg`, `docs/flow-hien-tai.svg` | Sơ đồ kiến trúc và luồng hiện tại |
+| `plans/` | Plan từng việc lớn (phase, tiêu chí, kết quả) và báo cáo |
 | `templates/channel-bible.md` | Mẫu "kinh thánh" của kênh |
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
-| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua SSH mật khẩu, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `roadmap-sync.yml` và `roadmap-pull.yml` (đồng bộ `streams/`, `tasks/` hai chiều với Issue, tắt mặc định) |
+| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua SSH mật khẩu, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `roadmap-sync.yml` và `roadmap-pull.yml` (đồng bộ `streams/`, `tasks/` hai chiều với Issue), `server-check.yml` (chạy tay: kiểm tra trên server không cần SSH — `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`), `video-factory-image.yml` (build và smoke check image dựng video) |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
 | `streams/`, `tasks/` | Epic (stream) và TODO dev, mỗi việc một file; nguồn sự thật |
@@ -31,7 +37,8 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 1. Chạy `scripts/install-hooks.sh` một lần sau khi clone. Tạo nhánh, sửa, mở Pull Request có `Refs: #N`.
 2. CI kiểm tra (skill, YAML, shell, compose, workflow, quét bí mật).
 3. Review + merge vào `main`.
-4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên máy chạy Hermes, lỗi thì tự rollback.
+4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên server qua Tailscale + SSH, tạo lại mọi container để mount đúng bản mới (#250), lỗi thì tự rollback.
+5. Cần chứng minh trên server (giọng thật, dựng video, GPU, skill Hermes…): chạy workflow **Server check** ở tab Actions, nhập số Issue để báo cáo tự comment lên Issue.
 
 Chi tiết: mục 12 trong tài liệu thiết kế. Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt):
 mục 12.6 cùng `docs/credentials.md`.
@@ -40,8 +47,19 @@ mục 12.6 cùng `docs/credentials.md`.
 
 Claude (`claude-opus-5-5`) là master node, giao việc triển khai (code, test) cho worker Codex
 qua **Orca**, trong các worktree riêng; một worker OpenCode (`opencode-go/deepseek-v4.1-flash`)
-review diff, không sửa file, trước khi bàn giao. Cả ba chạy ở auto mode.
+review diff, không sửa file, trước khi bàn giao; thay đổi rủi ro cao có thêm reviewer thứ hai là worker
+Claude `claude-sonnet-5-5` (chỉ đọc). Claude, Codex và OpenCode chạy ở auto mode.
 Xem [hướng dẫn orchestration](docs/orca-orchestration.md) và `AGENTS.md`.
 
 ## Trạng thái
-Thiết kế v0.8. Đang chuẩn bị **Phase 1: Telegram + Hermes** (xem Issue #2 và mục 9 trong tài liệu thiết kế).
+
+Cập nhật 15/11/2026. Số liệu sống: [`docs/roadmap.md`](docs/roadmap.md) (41/50 task xong); thiết kế v0.11.
+
+**Đang chạy trên server:** Hermes (Trưởng phòng qua Telegram, dashboard qua Tailscale); Ops với Dispatcher đưa thẻ từ
+duyệt kịch bản → giọng VieNeu → LLM `motion` → dựng HyperFrames → gói chờ duyệt (video xem trước trên Telegram);
+dây chuyền chữ + Brand Guard, nguồn chuyện kiểm chứng 2 nguồn, báo cáo sáng/tuần; đăng Telegram Channel sau ✅ đã chạy thật (T019 giai đoạn A), đăng YouTube/X có code, chạy thật ở
+T035/T036.
+
+**Tiếp theo:** T035 thử 5 video unlisted bằng kit mới (nhân vật, nhạc, nhịp) và đăng qua API; T036 chạy thật 3 Shorts
+từ lệnh Telegram tới đã đăng; T019 dry-run 1 tuần. Song song: T045 hình hoạt hình AI trên GPU (code xong, chờ model
+và đo), T043 xác nhận skill `truong-phong` đã hiện lại sau deploy.

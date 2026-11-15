@@ -7,7 +7,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 | File | Dùng để |
 |---|---|
 | `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
-| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` cho bộ dựng cảnh JSON (T051) |
+| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` cho bộ dựng cảnh JSON (T052) |
 | `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` |
 | `scenes/*.html` | 10 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare`, `illustrated-narrator` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
@@ -42,7 +42,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 - Đường dẫn được percent-decode lặp, từ chối ký tự điều khiển/khoảng trắng, chuẩn hóa
   `posixpath.normpath`; `%2e%2e`, `../` và đường dẫn ra ngoài kit/gói bị từ chối.
 
-## Bộ dựng cảnh từ kế hoạch JSON (T051 phase 1)
+## Bộ dựng cảnh từ kế hoạch JSON (T052 phase 1)
 
 `scene_templates.py` (cạnh `presets.py`) dựng cảnh bằng code thay vì để model viết tay
 HTML. Model chỉ trả **kế hoạch**: mỗi cảnh chọn một trong 10 template của kit, một

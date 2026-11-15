@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bộ dựng cảnh xác định từ **kế hoạch JSON** của vai trò ``motion`` (T051 phase 1).
+"""Bộ dựng cảnh xác định từ **kế hoạch JSON** của vai trò ``motion`` (T052 phase 1).
 
 Model không còn viết tay cả ``composition.html``: nó trả một kế hoạch, mỗi cảnh chọn
 một template kit, một biến thể bố cục và vài slot chữ. Module này dựng HTML từ kế hoạch

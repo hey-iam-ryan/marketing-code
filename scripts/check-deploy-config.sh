@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# Kiểm tra trước khi deploy: đối chiếu TÊN GitHub Secret/Variable mà deploy.yml và các
+# script ghi env dùng với tên đang có trên repo. Chỉ tải TÊN bằng
+# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị);
+# không bao giờ in giá trị.
+#
+# Dùng: scripts/check-deploy-config.sh
+#   Repo: $GITHUB_REPOSITORY; nếu biến này trống thì `gh repo view`.
+#   DEPLOY_YML (chỉ dùng cho test): đường dẫn deploy.yml thay thế.
+#   Thoát 0 khi đủ mọi tên bắt buộc ở phase hiện tại; 1 khi thiếu tên bắt buộc, tên bắt
+#   buộc nằm sai loại, hoặc deploy.yml dùng tên mà script chưa khai báo.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+DEPLOY_YML="${DEPLOY_YML:-$SRC/.github/workflows/deploy.yml}"
+OPS_EXAMPLE="$SRC/infra/secrets/ops.env.example"
+HERMES_EXAMPLE="$SRC/infra/secrets/hermes.env.example"
+SETTINGS_MANAGED="$SRC/infra/settings.env.managed"
+
+FEATURE_GROUPS=(
+  "Deploy/SSH"
+  "Hermes"
+  "Telegram duyệt"
+  "Telegram Channel"
+  "Dispatcher"
+  "Planner/thẻ nội dung"
+  "Báo cáo"
+  "Ops DB"
+  "Model"
+  "YouTube"
+  "Analyst"
+  "Facebook (tạm dừng)"
+)
+
+die() { echo "❌ $*"; exit 1; }
+
+for f in "$DEPLOY_YML" "$OPS_EXAMPLE" "$HERMES_EXAMPLE" "$SETTINGS_MANAGED"; do
+  [ -f "$f" ] || die "Thiếu $f"
+done
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# Bảng tên đã biết: khớp đúng từng tên, không dùng wildcard, để tên gõ sai như
+# REPORT_MORNING_TIM bị bắt thay vì lọt vào nhóm REPORT_*.
+# Cột: tên|nhóm|mức|ghi chú
+#   mức 1          = bắt buộc ở phase hiện tại
+#   mức recommended = khuyến nghị, không chặn deploy
+#   mức schedule    = bắt buộc khi có lịch báo cáo (REPORT_MORNING_TIME hoặc REPORT_WEEKLY_*)
+#   mức 0          = không bắt buộc
+# deploy.yml dùng tên chưa có dòng ở đây sẽ bị báo lỗi (test có ca tên gõ sai).
+cat >"$WORK/known-names.txt" <<'NAMES'
+SSH_HOST|Deploy/SSH|1|
+SSH_USER|Deploy/SSH|1|
+SSH_PASSWORD|Deploy/SSH|1|
+SSH_KNOWN_HOSTS|Deploy/SSH|1|
+SSH_PORT|Deploy/SSH|0|
+DEPLOY_DIR|Deploy/SSH|0|
+DEPLOY_ENABLED|Deploy/SSH|1|
+TS_OAUTH_CLIENT_ID|Deploy/SSH|0|tùy chọn Tailscale
+TS_OAUTH_SECRET|Deploy/SSH|0|tùy chọn Tailscale
+TELEGRAM_BOT_TOKEN|Hermes|1|
+TELEGRAM_OWNER_ID|Hermes|1|
+TELEGRAM_ALLOWED_USERS|Hermes|1|
+OPENROUTER_API_KEY|Hermes|1|
+HERMES_GITHUB_TOKEN|Hermes|1|
+OPENCODE_GO_API_KEY|Hermes|0|chỉ khi dùng OpenCode Go
+APPROVAL_ENABLED|Telegram duyệt|1|
+APPROVAL_TELEGRAM_CHAT_ID|Telegram duyệt|1|
+APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|
+APPROVAL_TARGET_QUEUES|Telegram duyệt|1|
+APPROVAL_STATE_DB|Telegram duyệt|0|
+APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS|Telegram duyệt|0|
+TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
+TELEGRAM_CHANNEL_CHAT_ID|Telegram Channel|1|
+TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-main
+DISPATCHER_ENABLED|Dispatcher|1|
+DISPATCHER_GITHUB_REPO|Dispatcher|1|
+DISPATCHER_INTERVAL_SECONDS|Dispatcher|0|
+DISPATCHER_STATE_DB|Dispatcher|0|
+DISPATCHER_REPO_ROOT|Dispatcher|0|
+VIDEO_FACTORY_DIR|Dispatcher|0|
+DISPATCHER_RENDER_TIMEOUT_SECONDS|Dispatcher|0|
+DISPATCHER_MAX_STEP_ATTEMPTS|Dispatcher|0|
+PACKAGES_ROOT|Dispatcher|0|
+PACKAGE_RETENTION_DAYS|Dispatcher|0|
+PLANNER_REPO|Planner/thẻ nội dung|1|
+PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
+PLANNER_SLOTS|Planner/thẻ nội dung|0|
+PLANNER_TIMEZONE|Planner/thẻ nội dung|0|
+PLANNER_SLOT_BUDGET_USD|Planner/thẻ nội dung|0|
+PLANNER_RSS_FEEDS|Planner/thẻ nội dung|0|
+PLANNER_ALLOWED_DOMAINS|Planner/thẻ nội dung|0|
+REPORT_MORNING_TIME|Báo cáo|recommended|báo cáo sáng; Giám đốc muốn ở phase này
+REPORT_WEEKLY_DAY|Báo cáo|0|báo cáo tuần, tùy chọn
+REPORT_WEEKLY_TIME|Báo cáo|0|báo cáo tuần, tùy chọn
+REPORT_TELEGRAM_CHAT_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
+REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
+REPORT_TIMEZONE|Báo cáo|0|
+REPORT_STATE_DB|Báo cáo|0|
+OPS_REPORT_QUEUES|Báo cáo|0|
+OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
+MODEL_CHEAP|Model|0|
+MODEL_WRITER_VN|Model|0|
+MODEL_REVIEWER|Model|0|
+MODEL_MOTION|Model|0|
+TEXT_LLM_PROVIDER|Model|0|
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER=opencode-go
+YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
+YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
+YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035
+YOUTUBE_ANALYST_ACCESS_TOKEN|YouTube|0|T023, không bắt buộc
+ANALYST_ENABLED|Analyst|0|T023, mặc định tắt
+ANALYST_DB|Analyst|0|
+ANALYST_QUEUES|Analyst|0|
+ANALYST_PROPOSALS_DIR|Analyst|0|
+ANALYST_MONETARY_REVENUE|Analyst|0|
+FB_PAGE_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
+FB_PAGE_TOKEN|Facebook (tạm dừng)|0|tạm dừng (T015)
+META_APP_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
+META_APP_SECRET|Facebook (tạm dừng)|0|tạm dừng (T015)
+NAMES
+
+known_lookup() {  # $1 = tên; in "nhóm|mức|ghi chú"; trả 1 nếu tên lạ
+  awk -F'|' -v n="$1" '$1 == n { print $2 "|" $3 "|" $4; found = 1 } END { exit !found }' \
+    "$WORK/known-names.txt"
+}
+
+REPO="${GITHUB_REPOSITORY:-}"
+if [ -z "$REPO" ]; then
+  command -v gh >/dev/null 2>&1 \
+    || die "Không có gh; đặt GITHUB_REPOSITORY=owner/repo rồi chạy lại."
+  REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)" \
+    || die "Không xác định được repo; đặt GITHUB_REPOSITORY=owner/repo rồi chạy lại."
+fi
+[ -n "$REPO" ] || die "Repo rỗng; đặt GITHUB_REPOSITORY=owner/repo."
+
+command -v gh >/dev/null 2>&1 || die "Không có gh; cài GitHub CLI và đăng nhập."
+
+list_names() {  # $1 = secret|variable; $2 = file đầu ra (chỉ tên, đã sắp xếp)
+  local names
+  # --json name + jq: chỉ tên vào tiến trình, giá trị không bao giờ bị tải (an toàn bash -x).
+  names="$(gh "$1" list -R "$REPO" --json name -q '.[].name' 2>/dev/null)" || return 1
+  printf '%s\n' "$names" | awk 'NF { print $1 }' \
+    | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u >"$2" || true
+}
+list_names secret "$WORK/secrets.txt" \
+  || die "Không đọc được danh sách Secret của $REPO (kiểm tra gh auth status)."
+list_names variable "$WORK/variables.txt" \
+  || die "Không đọc được danh sách Variable của $REPO (kiểm tra gh auth status)."
+
+# Tên thực sự được deploy.yml truyền vào: secrets.X là Secret, vars.X là Variable.
+grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
+  while IFS=. read -r kind name; do
+    case "$kind" in
+      secrets) printf '%s\t%s\n' "$name" "Secret" ;;
+      vars) printf '%s\t%s\n' "$name" "Variable" ;;
+    esac
+  done >"$WORK/deploy-names.txt"
+[ -s "$WORK/deploy-names.txt" ] || die "Không thấy secrets./vars. nào trong $DEPLOY_YML"
+
+drift=0
+
+# Các key mà script ghi env đọc cũng phải được deploy.yml truyền vào, nếu không giá trị
+# không bao giờ tới server.
+expect_in_deploy() {  # $1 = tên, $2 = Secret|Variable|any, $3 = nguồn
+  if [ "$2" = "any" ]; then
+    if grep -Eq "^$1"$'\t' "$WORK/deploy-names.txt"; then return 0; fi
+  else
+    if grep -Fxq "$1"$'\t'"$2" "$WORK/deploy-names.txt"; then return 0; fi
+  fi
+  echo "❌ $3: $1 không có trong $DEPLOY_YML dạng $2; sửa deploy.yml."
+  drift=1
+  return 1
+}
+
+while IFS= read -r key; do
+  case "$key" in GITHUB_*) name="HERMES_$key" ;; *) name="$key" ;; esac
+  expect_in_deploy "$name" Secret "infra/secrets/hermes.env.example" || true
+done < <(awk -F= '/^[A-Z][A-Z0-9_]*=/ { print $1 }' "$HERMES_EXAMPLE")
+
+while IFS= read -r key; do
+  expect_in_deploy "$key" any "infra/secrets/ops.env.example" || true
+done < <(awk -F= '/^[A-Z][A-Z0-9_]*=/ { print $1 }' "$OPS_EXAMPLE")
+
+while IFS= read -r key; do
+  case "$key" in ''|\#*) continue ;; esac
+  expect_in_deploy "$key" Variable "infra/settings.env.managed" || true
+done <"$SETTINGS_MANAGED"
+
+# Báo cáo chỉ bắt buộc chat/thread khi có lịch (morning hoặc weekly). Preflight chỉ thấy
+# TÊN, nên coi "có tên lịch" là đã đặt; giá trị rỗng vẫn do Ops tự tắt an toàn.
+report_schedule_present=0
+while IFS= read -r name; do
+  case "$name" in
+    REPORT_MORNING_TIME|REPORT_WEEKLY_DAY|REPORT_WEEKLY_TIME) report_schedule_present=1 ;;
+  esac
+done <"$WORK/variables.txt"
+
+# Bản ghi kỳ vọng: tên, loại, nhóm, mức, bắt buộc hiệu lực, ghi chú. Tên lạ là lỗi.
+: >"$WORK/expected.txt"
+while IFS=$'\t' read -r name kind; do
+  if ! meta="$(known_lookup "$name")"; then
+    echo "❌ $DEPLOY_YML dùng $name nhưng scripts/check-deploy-config.sh chưa khai báo trong bảng tên."
+    drift=1
+    continue
+  fi
+  IFS='|' read -r group level note <<<"$meta"
+  eff=0
+  case "$level" in
+    1) eff=1 ;;
+    schedule) if [ "$report_schedule_present" = "1" ]; then eff=1; fi ;;
+  esac
+  printf '%s|%s|%s|%s|%s|%s\n' "$name" "$kind" "$group" "$level" "$eff" "$note" \
+    >>"$WORK/expected.txt"
+done <"$WORK/deploy-names.txt"
+sort -u "$WORK/expected.txt" -o "$WORK/expected.txt"
+
+# So sánh với tên đang có. Sai loại cũng tính là thiếu: deploy.yml đọc secrets.X còn
+# repo đặt X là Variable thì giá trị vẫn rỗng.
+: >"$WORK/state.txt"
+total=0
+have=0
+miss_req=0
+miss_rec=0
+miss_opt=0
+miss_req_names=""
+miss_rec_names=""
+miss_opt_names=""
+while IFS='|' read -r name kind group level eff note; do
+  [ -n "$name" ] || continue
+  total=$((total + 1))
+  case "$kind" in
+    Secret) present="$WORK/secrets.txt"; other="$WORK/variables.txt"; other_label="Variable" ;;
+    *) present="$WORK/variables.txt"; other="$WORK/secrets.txt"; other_label="Secret" ;;
+  esac
+  if grep -Fxq "$name" "$present"; then
+    have=$((have + 1))
+    state="ok"; other_label=""
+  elif grep -Fxq "$name" "$other"; then
+    state="mismatch"
+  else
+    state="missing"; other_label=""
+  fi
+  printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+    "$name" "$kind" "$group" "$level" "$eff" "$note" "$state" "$other_label" >>"$WORK/state.txt"
+  if [ "$state" != "ok" ]; then
+    if [ "$eff" = "1" ]; then
+      miss_req=$((miss_req + 1)); miss_req_names="$miss_req_names $name"
+    elif [ "$level" = "recommended" ]; then
+      miss_rec=$((miss_rec + 1)); miss_rec_names="$miss_rec_names $name"
+    else
+      miss_opt=$((miss_opt + 1)); miss_opt_names="$miss_opt_names $name"
+    fi
+  fi
+done <"$WORK/expected.txt"
+
+echo "Kiểm tra cấu hình deploy — chỉ tải TÊN Secret/Variable, không tải hoặc in giá trị."
+echo "Repo: $REPO"
+echo
+
+for g in "${FEATURE_GROUPS[@]}"; do
+  # Chỉ in nhóm có ít nhất một tên. Không dùng case trong "$(...)": bash 3.2 (macOS)
+  # hiểu nhầm dấu ')' của pattern case là kết thúc command substitution.
+  if ! awk -F'|' -v group="$g" '$3 == group { found = 1 } END { exit !found }' \
+    "$WORK/state.txt"; then
+    continue
+  fi
+  printf '%s\n' "$g"
+  while IFS='|' read -r name kind group level eff note state other; do
+    [ "$group" = "$g" ] || continue
+    case "$state" in
+      ok)
+        printf '  ✅ %s (%s)' "$name" "$kind"
+        if [ "$level" = "recommended" ]; then
+          printf ' — khuyến nghị'
+          [ -z "$note" ] || printf ' (%s)' "$note"
+        else
+          [ -z "$note" ] || printf ' — %s' "$note"
+        fi
+        printf '\n'
+        ;;
+      missing)
+        if [ "$eff" = "1" ]; then
+          printf '  ❌ %s (%s) — THIẾU, bắt buộc' "$name" "$kind"
+        elif [ "$level" = "recommended" ]; then
+          printf '  ⬜ %s (%s) — khuyến nghị, không chặn deploy' "$name" "$kind"
+        else
+          printf '  ⬜ %s (%s) — không bắt buộc' "$name" "$kind"
+        fi
+        [ -z "$note" ] || printf ' (%s)' "$note"
+        printf '\n'
+        ;;
+      mismatch)
+        if [ "$eff" = "1" ]; then
+          printf '  ❌ %s (%s) — THIẾU, bắt buộc: sai loại, đang là %s, phải là %s' \
+            "$name" "$kind" "$other" "$kind"
+        elif [ "$level" = "recommended" ]; then
+          printf '  ⚠️ %s (%s) — khuyến nghị: sai loại, đang là %s, phải là %s' \
+            "$name" "$kind" "$other" "$kind"
+        else
+          printf '  ⚠️ %s (%s) — không bắt buộc: sai loại, đang là %s, phải là %s' \
+            "$name" "$kind" "$other" "$kind"
+        fi
+        [ -z "$note" ] || printf ' (%s)' "$note"
+        printf '\n'
+        ;;
+    esac
+  done <"$WORK/state.txt"
+  printf '\n'
+done
+
+echo "Đã có: $have/$total tên."
+
+if [ "$drift" -ne 0 ]; then
+  echo "❌ Cấu hình lệch giữa deploy.yml và các script ghi env: xem lỗi phía trên."
+  exit 1
+fi
+
+if [ "$miss_req" -gt 0 ]; then
+  echo "❌ Thiếu ${miss_req} tên bắt buộc ở phase hiện tại:${miss_req_names}"
+  echo "   Tạo ở Settings → Secrets and variables → Actions (hoặc gh secret/variable set <TÊN>),"
+  echo "   rồi chạy lại script. Hướng dẫn lấy giá trị: docs/credentials.md mục «Kiểm tra trước khi deploy (T039)»."
+  exit 1
+fi
+
+if [ "$miss_rec" -gt 0 ]; then
+  echo "ℹ️ Khuyến nghị (không chặn deploy):${miss_rec_names}"
+fi
+if [ "$miss_opt" -gt 0 ]; then
+  echo "ℹ️ Thiếu ${miss_opt} tên không bắt buộc ở phase hiện tại:${miss_opt_names}"
+fi
+echo "✅ Đủ mọi tên bắt buộc ở phase hiện tại."

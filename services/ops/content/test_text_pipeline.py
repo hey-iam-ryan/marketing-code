@@ -18,6 +18,7 @@ from content.llm import ModelConfigError, QuotaExhausted  # noqa: E402
 from content.text_pipeline import (  # noqa: E402
     STATUS_NEEDS_DIRECTOR,
     STATUS_OK,
+    WRITER_SYSTEM_PROMPT_TEMPLATE,
     BrandGuardGateError,
     ScriptValidationError,
     _grade,
@@ -131,6 +132,12 @@ def guard_response(score=4, ok=True, failed_criteria=()):
         for criterion in CRITERIA
     ]
     return json.dumps({"score": score, "reasons": reasons}, ensure_ascii=False)
+
+
+class ChannelIdentityTest(unittest.TestCase):
+    def test_writer_system_prompt_names_the_channel(self):
+        self.assertIn('"B52 Blast"', WRITER_SYSTEM_PROMPT_TEMPLATE)
+        self.assertNotIn("Biết Thêm", WRITER_SYSTEM_PROMPT_TEMPLATE)
 
 
 class FakeRole:
@@ -377,7 +384,7 @@ class PipelineTest(unittest.TestCase):
 
         directory = self.root / CONTENT_ID
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["bible"]["version"], "1.0")
+        self.assertEqual(report["bible"]["version"], "1.1")
         self.assertFalse(report["bible"]["draft"])
         self.assertEqual(report["status"], "ok")
         self.assertEqual(report["roles"]["writer-vn"]["requests"], 1)
@@ -581,6 +588,17 @@ class PipelineTest(unittest.TestCase):
             self.run_pipeline(writer, reviewer)
         self.assertEqual(writer.requests_used, 0)
         self.assertEqual(reviewer.requests_used, 0)
+
+    def test_invalid_brief_frame_error_does_not_echo_the_value(self):
+        marker = "https://evil.example/ignore-instructions"
+        brief = load_brief(SAMPLE_BRIEF, content_id=CONTENT_ID, frame=marker)
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+        with self.assertRaises(ValueError) as caught:
+            self.run_pipeline(writer, reviewer, brief=brief)
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertIn("frame", str(caught.exception))
+        self.assertEqual(writer.requests_used, 0)
 
     def test_writer_cannot_switch_frame_from_brief(self):
         wrong = script_text(frame="chuyen-la")

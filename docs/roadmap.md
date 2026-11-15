@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 41/51 task xong.
+Tiến độ chung: 45/52 task xong.
 
-## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
+## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
-Tiến độ: 8/9
+Tiến độ: 9/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -17,9 +17,9 @@ Tiến độ: 8/9
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
-| T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | dang-lam | — | #201 |
+| T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | xong | — | #201 |
 
-## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
+## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
 Tiến độ: 19/22
 
@@ -46,11 +46,11 @@ Tiến độ: 19/22
 | T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | xong | — | #216 |
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
-| T051 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | — |
+| T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | — |
 
-## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
+## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 6/10
+Tiến độ: 8/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -62,12 +62,12 @@ Tiến độ: 6/10
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | — | #137 |
-| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | #147 |
-| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | #152 |
+| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
+| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
 
-## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
+## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 8/10
+Tiến độ: 9/11
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -81,3 +81,4 @@ Tiến độ: 8/10
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
 | T041 | MCP Ops tạo và gửi kịch bản nháp | xong | — | #172 |
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
+| T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |

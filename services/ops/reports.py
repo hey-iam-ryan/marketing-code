@@ -9,7 +9,8 @@ chỉ được đọc trong hàm thuần ``report_settings_from_env`` và CLI xe
 ``services/ops/README.md`` (mục "Báo cáo sáng và báo cáo tuần"). T023 (Analyst) đọc
 đúng định dạng này. Phần ``pipeline`` tuỳ chọn đọc trạng thái Dispatcher/duyệt/hàng đợi
 qua ``ops_status.collect_status`` (chỉ đọc) và tự bỏ qua khi thiếu DB hoặc đặt
-``REPORT_PIPELINE_ENABLED=0``.
+``REPORT_PIPELINE_ENABLED=0``. Phần ``dev_progress`` (chỉ báo cáo sáng) đọc tiến độ
+``tasks/*.md`` qua ``dev_progress`` (chỉ đọc, không gọi LLM).
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#báo-cáo``),
 mục 4.4 (việc định kỳ do Dispatcher chạy bằng code) và mục 9 Phase 4.
@@ -26,9 +27,9 @@ Xem trước báo cáo mà không gửi Telegram (không cần token, không ghi
     python3 -m reports morning
     python3 -m reports weekly
 
-Lệnh xem trước chỉ đọc ``REPORT_TIMEZONE``, ``OPS_REPORT_QUEUES`` và các đường dẫn DB
-của phần đường ống (``DISPATCHER_STATE_DB``/``APPROVAL_STATE_DB``); mọi SQLite mở ở chế
-độ chỉ đọc và không có đường gửi Telegram.
+Lệnh xem trước chỉ đọc ``REPORT_TIMEZONE``, ``OPS_REPORT_QUEUES``, ``REPORT_TASKS_DIR``
+và các đường dẫn DB của phần đường ống (``DISPATCHER_STATE_DB``/``APPROVAL_STATE_DB``);
+mọi tệp mở ở chế độ chỉ đọc và không có đường gửi Telegram.
 """
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import ops_status
+from dev_progress import dev_progress_section_from_env
 from dispatcher import _sanitize_error_detail
 from ops_queue import Job, PermanentError, State, TransientError, parse_queue_map
 
@@ -64,6 +66,8 @@ PIPELINE_ENABLED_ENV = "REPORT_PIPELINE_ENABLED"
 MAX_PIPELINE_ITEMS = 5
 MAX_PIPELINE_ERROR_CHARS = 160
 MAX_PIPELINE_TEXT_CHARS = 80
+MAX_DEV_ITEMS = 5
+MAX_DEV_TITLE_CHARS = 64
 DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_MAX_SECONDS = 900.0
 
@@ -185,12 +189,15 @@ def build_report(
     timezone: str = DEFAULT_TIMEZONE,
     analyst: Mapping[str, Any] | None = None,
     pipeline: Mapping[str, Any] | None = None,
+    dev_progress: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dựng dict số liệu version 1 cho một loại báo cáo.
 
-    ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất) và
-    ``pipeline`` là phần tuỳ chọn đọc từ ``ops_status.collect_status``. Chỉ thêm các
-    trường này khi có, nên báo cáo không bật các phần đó giữ nguyên định dạng cũ.
+    ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất),
+    ``pipeline`` là phần tuỳ chọn đọc từ ``ops_status.collect_status`` và
+    ``dev_progress`` là phần "Việc dev" đọc từ ``tasks/*.md`` (chỉ báo cáo sáng).
+    Chỉ thêm các trường này khi có, nên báo cáo không bật các phần đó giữ nguyên định
+    dạng cũ.
     """
     if not isinstance(kind, ReportKind):
         raise TypeError("kind phải là ReportKind")
@@ -213,6 +220,10 @@ def build_report(
         if not isinstance(pipeline, Mapping):
             raise TypeError("pipeline phải là mapping hoặc None")
         result["pipeline"] = dict(pipeline)
+    if dev_progress is not None:
+        if not isinstance(dev_progress, Mapping):
+            raise TypeError("dev_progress phải là mapping hoặc None")
+        result["dev_progress"] = dict(dev_progress)
     return result
 
 
@@ -398,6 +409,11 @@ def format_message(report: Mapping[str, Any]) -> str:
         if not isinstance(analyst, Mapping):
             raise TypeError("analyst trong report phải là mapping")
         lines.extend(_analyst_lines(analyst))
+    dev_progress = report.get("dev_progress")
+    if dev_progress is not None and kind is ReportKind.MORNING:
+        if not isinstance(dev_progress, Mapping):
+            raise TypeError("dev_progress trong report phải là mapping")
+        lines.extend(_dev_progress_lines(dev_progress))
     if platforms:
         lines.append("Theo nền tảng:")
         for name in sorted(platforms):
@@ -737,6 +753,7 @@ class ReportRunner:
         analyst_source: Callable[[float, float], Mapping[str, Any] | None] | None = None,
         analyst_auto: bool = True,
         pipeline_source: Callable[[float], Mapping[str, Any] | None] | None = None,
+        dev_progress_source: Callable[[], Mapping[str, Any] | None] | None = None,
     ) -> None:
         if not isinstance(settings, ReportSettings):
             raise TypeError("settings phải là ReportSettings")
@@ -752,6 +769,8 @@ class ReportRunner:
             raise TypeError("analyst_source phải là hàm gọi được hoặc None")
         if pipeline_source is not None and not callable(pipeline_source):
             raise TypeError("pipeline_source phải là hàm gọi được hoặc None")
+        if dev_progress_source is not None and not callable(dev_progress_source):
+            raise TypeError("dev_progress_source phải là hàm gọi được hoặc None")
         base = _require_positive("backoff_base_seconds", backoff_base_seconds)
         cap = _require_positive("backoff_max_seconds", backoff_max_seconds)
         if cap < base:
@@ -774,6 +793,8 @@ class ReportRunner:
         self._analyst_logged = False
         self._pipeline_source = pipeline_source
         self._pipeline_logged = False
+        self._dev_progress_source = dev_progress_source
+        self._dev_progress_logged = False
         # Trạng thái chỉ trong bộ nhớ, mất khi khởi động lại (đúng ý "đến khi restart").
         self._failures: dict[ReportKind, int] = {}
         self._retry_at: dict[ReportKind, float] = {}
@@ -793,6 +814,8 @@ class ReportRunner:
         jobs_by_platform: Mapping[str, Iterable[Job]] | None = None
         pipeline_loaded = False
         pipeline_section: Mapping[str, Any] | None = None
+        dev_loaded = False
+        dev_section: Mapping[str, Any] | None = None
         sent: list[ReportKind] = []
 
         for kind in self._settings.schedule.kinds():
@@ -816,6 +839,9 @@ class ReportRunner:
             if not pipeline_loaded:
                 pipeline_section = self._pipeline(now_value)
                 pipeline_loaded = True
+            if kind is ReportKind.MORNING and not dev_loaded:
+                dev_section = self._dev_progress()
+                dev_loaded = True
             report = build_report(
                 kind,
                 jobs_by_platform,
@@ -823,6 +849,7 @@ class ReportRunner:
                 timezone=self._settings.schedule.timezone,
                 analyst=analyst_section,
                 pipeline=pipeline_section,
+                dev_progress=dev_section if kind is ReportKind.MORNING else None,
             )
             message = format_message(report)
             try:
@@ -910,6 +937,34 @@ class ReportRunner:
                 self._pipeline_logged = True
                 logging.getLogger(__name__).debug(
                     "Phần đường ống không phải mapping; bỏ phần này"
+                )
+            return None
+        return dict(section)
+
+    def _dev_progress(self) -> Mapping[str, Any] | None:
+        """Dựng phần "Việc dev" của báo cáo sáng; lỗi thì bỏ phần này.
+
+        Không nối thông điệp ngoại lệ vào log vì nguồn dữ liệu có thể chứa đường dẫn
+        nội bộ; chỉ log DEBUG một lần cho mỗi tiến trình.
+        """
+        if self._dev_progress_source is None:
+            return None
+        try:
+            section = self._dev_progress_source()
+        except Exception:
+            if not self._dev_progress_logged:
+                self._dev_progress_logged = True
+                logging.getLogger(__name__).debug(
+                    "Bỏ phần Việc dev của báo cáo Ops; không đọc được tasks/"
+                )
+            return None
+        if section is None:
+            return None
+        if not isinstance(section, Mapping):
+            if not self._dev_progress_logged:
+                self._dev_progress_logged = True
+                logging.getLogger(__name__).debug(
+                    "Phần Việc dev không phải mapping; bỏ phần này"
                 )
             return None
         return dict(section)
@@ -1116,6 +1171,60 @@ def _pipeline_failed_line(item: Mapping[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
+    """Các dòng "Việc dev": số xong/tổng, tối đa 5 việc mở và việc chờ Giám đốc.
+
+    Phần này không có thì báo "chưa có số liệu"; dữ liệu lạ được làm phẳng, cắt ngắn
+    và bỏ qua thay vì làm hỏng tin nhắn. Chỉ là chữ thuần (Telegram không bật
+    ``parse_mode``), cùng cách xử lý với phần đường ống.
+    """
+    if not section.get("available"):
+        return ["Việc dev: chưa có số liệu"]
+    done = _pipeline_int(section.get("done"))
+    total = _pipeline_int(section.get("total"))
+    lines = [f"Việc dev: {done}/{total} xong"]
+
+    items = section.get("items")
+    if isinstance(items, (list, tuple)):
+        shown = 0
+        for item in items:
+            if shown >= MAX_DEV_ITEMS:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            task_id = _pipeline_text(item.get("id"), 20)
+            title = _pipeline_text(item.get("title"), MAX_DEV_TITLE_CHARS)
+            status = _pipeline_text(item.get("status"), 20)
+            if not task_id or not title or not status:
+                continue
+            lines.append(f"- {task_id} · {title} · {status}")
+            shown += 1
+        remaining = _pipeline_int(section.get("remaining"))
+        if remaining:
+            lines.append(f"- và {remaining} việc khác")
+
+    waiting_parts: list[str] = []
+    waiting = section.get("waiting")
+    if isinstance(waiting, (list, tuple)):
+        for item in waiting:
+            if len(waiting_parts) >= MAX_DEV_ITEMS:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            task_id = _pipeline_text(item.get("id"), 20)
+            title = _pipeline_text(item.get("title"), MAX_DEV_TITLE_CHARS)
+            if not task_id:
+                continue
+            waiting_parts.append(f"{task_id} · {title}" if title else task_id)
+    waiting_remaining = _pipeline_int(section.get("waiting_remaining"))
+    if waiting_remaining:
+        waiting_parts.append(f"và {waiting_remaining} việc khác")
+    lines.append(
+        "Chờ Giám đốc: " + ("; ".join(waiting_parts) if waiting_parts else "không có")
+    )
+    return lines
+
+
 def _analyst_lines(analyst: Mapping[str, Any]) -> list[str]:
     """Các dòng tiếng Việt của phần Analyst, đã chuẩn hoá và cắt độ dài.
 
@@ -1286,6 +1395,11 @@ def main(
         )
         jobs = {name: read_queue_jobs(path) for name, path in queues.items()}
         now = float(clock())
+        dev_section = (
+            dev_progress_section_from_env(environment)
+            if kind == ReportKind.MORNING.value
+            else None
+        )
         message = format_message(
             build_report(
                 ReportKind(kind),
@@ -1293,6 +1407,7 @@ def main(
                 now,
                 timezone=_env_text(environment, "REPORT_TIMEZONE") or DEFAULT_TIMEZONE,
                 pipeline=pipeline_section_from_env(environment, now),
+                dev_progress=dev_section,
             )
         )
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:

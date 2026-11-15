@@ -68,7 +68,7 @@ class DryRunTest(unittest.TestCase):
     def test_dry_run_reports_the_bible_version_from_the_file(self):
         code, out, _ = run_cli([], transport=self.transport)
         self.assertEqual(code, 0)
-        self.assertIn("Bible 1.0", out)
+        self.assertIn("Bible 1.1", out)
         self.assertNotIn("Bible 0.1", out)
 
     def test_dry_run_with_candidate_fixture_prints_cards_without_network(self):

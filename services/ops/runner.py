@@ -40,6 +40,7 @@ from reports import (
     ReportRunner,
     ReportSettings,
     ReportStateStore,
+    dev_progress_section_from_env,
     pipeline_section_from_env,
     report_settings_from_env,
 )
@@ -202,6 +203,7 @@ def build_reports(
             source=lambda: {name: queue.list_jobs() for name, queue in queues.items()},
             clock=clock,
             pipeline_source=lambda now: pipeline_section_from_env(env, now),
+            dev_progress_source=lambda: dev_progress_section_from_env(env),
         )
     except (OSError, sqlite3.Error):
         if state is not None:

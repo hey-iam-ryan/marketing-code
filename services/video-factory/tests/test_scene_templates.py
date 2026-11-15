@@ -1,4 +1,4 @@
-"""Test danh mục cảnh, kiểm tra kế hoạch và bộ dựng cảnh xác định (T051 phase 1).
+"""Test danh mục cảnh, kiểm tra kế hoạch và bộ dựng cảnh xác định (T052 phase 1).
 
 Mỗi template x mỗi biến thể phải dựng được và đạt ``static_check``; chữ do model gửi
 (``<script>``, dấu nháy + ``onload=``, ``url(http://...)``, ``{{X}}``, ``</section>``)

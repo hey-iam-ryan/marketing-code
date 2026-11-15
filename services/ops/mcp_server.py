@@ -12,15 +12,29 @@ from script_drafts import DraftError, ScriptDrafts
 def make_server(service):
     server = MCPServer("ops")
 
+    def error_payload(exc):
+        payload = {"error": str(exc)}
+        if exc.stage:
+            payload["stage"] = exc.stage
+        if exc.detail:
+            payload["detail"] = exc.detail
+        if exc.requests is not None:
+            payload["requests"] = exc.requests
+            payload["quota_consumed"] = bool(exc.quota_consumed)
+        if exc.quota_warning:
+            payload["quota_warning"] = exc.quota_warning
+        return payload
+
     async def invoke(method, *args):
         try:
             return await asyncio.to_thread(method, *args)
         except DraftError as exc:
-            return {"error": str(exc)}
+            return error_payload(exc)
         except Exception:
             return {"error": "Lỗi nội bộ khi xử lý yêu cầu"}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True), description="Liệt kê brief hợp lệ, không thay đổi dữ liệu.")
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True),
+                 description="Liệt kê brief hợp lệ (brief_id là giá trị dùng cho create_script_draft) và chi tiết file bị bỏ qua; không thay đổi dữ liệu.")
     async def list_briefs() -> dict:
         return await invoke(service.list_briefs)
 
@@ -33,7 +47,7 @@ def make_server(service):
     async def get_bot_info() -> dict:
         return await invoke(service.get_bot_info)
 
-    @server.tool(description="Tạo và gửi nháp; gọi model trả phí, không tự gọi lại khi lỗi.")
+    @server.tool(description="Tạo và gửi nháp từ brief_id do list_briefs trả về; gọi model trả phí, không tự gọi lại khi lỗi. Lỗi trả thêm stage, detail, requests và quota_consumed.")
     async def create_script_draft(brief_id: str) -> dict:
         return await invoke(service.create_script_draft, brief_id)
 

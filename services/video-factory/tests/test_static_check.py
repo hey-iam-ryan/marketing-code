@@ -597,7 +597,7 @@ class CompositionShellTest(unittest.TestCase):
 
 
 class SceneMarkupTest(unittest.TestCase):
-    """HIGH-1/HIGH-2 (T051 fix 2): markup khai báo và thẻ khung tài liệu trong cảnh.
+    """HIGH-1/HIGH-2 (T052 fix 2): markup khai báo và thẻ khung tài liệu trong cảnh.
 
     Trình duyệt (HTML5 parser) là nguồn sự thật: ``<![CDATA[ >`` là một bogus comment
     kết thúc ở ``>`` đầu tiên nên phần sau là thẻ thật, còn ``html.parser`` của Python gom

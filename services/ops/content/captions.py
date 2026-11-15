@@ -92,7 +92,7 @@ class CaptionSet:
         }
 
 
-CAPTION_SYSTEM_PROMPT = """Bạn là người viết caption của kênh video ngắn tiếng Việt "Biết Thêm".
+CAPTION_SYSTEM_PROMPT = """Bạn là người viết caption của kênh video ngắn tiếng Việt "B52 Blast".
 Viết caption cho YouTube, Telegram và X chỉ từ kịch bản được cung cấp.
 
 QUY TẮC BẢO MẬT (bắt buộc):

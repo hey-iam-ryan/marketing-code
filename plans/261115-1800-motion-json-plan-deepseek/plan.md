@@ -1,4 +1,4 @@
-# Plan: motion scene plan in JSON + free HTML, on OpenCode Go deepseek-v4.1-flash (T051)
+# Plan: motion scene plan in JSON + free HTML, on OpenCode Go deepseek-v4.1-flash (T052)
 
 Branch: `feat/motion-json-plan-deepseek`. Decision by the project owner (2026-11-15): hybrid
 mode (JSON plan rendered by code, `custom` scenes in free HTML) and layout variants for the

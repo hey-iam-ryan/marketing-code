@@ -11,6 +11,44 @@
 #  - bitwarden: không có file key. Hermes tự kéo từ Bitwarden Secrets Manager (project "mkt-hermes").
 name: marketing
 
+x-image-factory: &image-factory
+  image: marketing/image-factory:0.1.0
+  build:
+    context: ..
+    dockerfile: services/image-factory/Dockerfile
+  restart: on-failure:3
+  network_mode: none
+  # FLUX nén + CPU offload giữ phần model không trên GPU ở RAM; RAM host dư nhiều (409 GB).
+  mem_limit: ${IMAGE_FACTORY_MEM_LIMIT:-32g}
+  read_only: true
+  environment: &image-environment
+    IMAGE_GENERATOR: ${IMAGE_GENERATOR:-sdxl}
+    IMAGE_SDXL_ACCEL: ${IMAGE_SDXL_ACCEL:-lightning}
+    IMAGE_STYLE_LORA: ${IMAGE_STYLE_LORA:-}
+    IMAGE_STYLE_LORA_SCALE: ${IMAGE_STYLE_LORA_SCALE:-0.8}
+    IMAGE_SDXL_COMPILE: ${IMAGE_SDXL_COMPILE:-0}
+    IMAGE_CLAIM_STALE_SECONDS: ${IMAGE_CLAIM_STALE_SECONDS:-900}
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+  tmpfs:
+    - /tmp:size=2g
+    - /home/imgf:size=256m
+  volumes:
+    - content-data:/packages
+    # Cache Hugging Face tải sẵn trên server (FLUX.1 schnell + SDXL base 1.0, ghim revision);
+    # chỉ đọc, thiếu thư mục host thì compose báo lỗi thay vì tạo thư mục rỗng.
+    - type: bind
+      source: ${IMAGE_MODEL_HOST_DIR:-/srv/marketing/models/image}
+      target: /models
+      read_only: true
+      bind:
+        create_host_path: false
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
 services:
   hermes:
     image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
@@ -95,6 +133,8 @@ services:
       REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
       REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
       OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
+      # Phần "Việc dev" đọc tasks/*.md mount chỉ đọc bên dưới (không đọc docs/roadmap.md).
+      REPORT_TASKS_DIR: ${REPORT_TASKS_DIR:-/app/tasks}
       # Phần đường ống trong báo cáo; mặc định bật, đặt 0/false/no/off để tắt.
       REPORT_PIPELINE_ENABLED: ${REPORT_PIPELINE_ENABLED:-1}
       # Nút duyệt trên Telegram (T021); mặc định tắt. TELEGRAM_OWNER_ID nằm trong ops.env.
@@ -142,6 +182,8 @@ services:
       - ../scripts/scene_script.py:/app/scripts/scene_script.py:ro
       - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
       - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
+      # Báo cáo sáng đọc tiến độ việc dev thẳng từ nguồn sự thật tasks/*.md.
+      - ../tasks:/app/tasks:ro
       - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
       # Vai trò motion viết composition trong Ops: cần kit, preset, bộ dựng cảnh từ kế
       # hoạch JSON và checker tĩnh của Video Factory (chỉ thư viện chuẩn), mount chỉ đọc
@@ -331,40 +373,15 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Image Factory (T045, #214): tạo hình minh họa hoạt hình cho cảnh ai_image trên GPU, không mạng.
-  # Chỉ chạy khi bật profile "image" (COMPOSE_PROFILES chưa có `image` nên deploy không build/khởi
-  # động). Ops chỉ gửi image.request khi IMAGE_FACTORY_ENABLED bật. Thử trên server:
-  #   docker compose --profile image build image-factory
-  #   docker compose --profile image run --rm image-factory python -u worker.py --once
-  # VRAM chặn cứng trong tiến trình bằng IMAGE_FACTORY_VRAM_GB (chủ server cho phép 12 GB, 15/11).
+  # Hai worker dùng chung image và kho gói; GPU1 bật riêng bằng profile image-gpu1.
   image-factory:
+    <<: *image-factory
     profiles: ["image"]
-    build:
-      context: ..
-      dockerfile: services/image-factory/Dockerfile
-    restart: on-failure:3
-    network_mode: none
-    # FLUX nén + CPU offload giữ phần model không trên GPU ở RAM; RAM host dư nhiều (409 GB).
-    mem_limit: ${IMAGE_FACTORY_MEM_LIMIT:-32g}
-    read_only: true
     environment:
-      IMAGE_GENERATOR: ${IMAGE_GENERATOR:-sdxl}
+      <<: *image-environment
+      IMAGE_DEFER_ON_RESOURCE_ERROR: "0"
+      IMAGE_WORKER_ID: gpu0
       IMAGE_FACTORY_VRAM_GB: ${IMAGE_FACTORY_VRAM_GB:-12}
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-    tmpfs:
-      - /tmp:size=2g
-      - /home/imgf:size=256m
-    volumes:
-      - content-data:/packages
-      # Cache Hugging Face tải sẵn trên server (FLUX.1 schnell + SDXL base 1.0, ghim revision);
-      # chỉ đọc, thiếu thư mục host thì compose báo lỗi thay vì tạo thư mục rỗng.
-      - type: bind
-        source: ${IMAGE_MODEL_HOST_DIR:-/srv/marketing/models/image}
-        target: /models
-        read_only: true
-        bind:
-          create_host_path: false
     deploy:
       resources:
         reservations:
@@ -372,11 +389,22 @@ services:
             - driver: nvidia
               device_ids: ["${IMAGE_FACTORY_GPU:-0}"]
               capabilities: [gpu]
-    security_opt:
-      - no-new-privileges:true
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+
+  image-factory-gpu1:
+    <<: *image-factory
+    profiles: ["image-gpu1"]
+    environment:
+      <<: *image-environment
+      IMAGE_DEFER_ON_RESOURCE_ERROR: "1"
+      IMAGE_WORKER_ID: gpu1
+      IMAGE_FACTORY_VRAM_GB: ${IMAGE_FACTORY_GPU1_VRAM_GB:-9}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${IMAGE_FACTORY_GPU1:-1}"]
+              capabilities: [gpu]
 
 networks:
   # Mạng nội bộ cố định cho Hermes; Caddy host network chuyển tiếp tới 10.250.0.10.

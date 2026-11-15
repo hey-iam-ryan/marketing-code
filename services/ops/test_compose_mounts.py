@@ -1,4 +1,4 @@
-"""Mount của Video Factory trong compose phải đủ cho mọi module vai trò motion nạp (T051).
+"""Mount của Video Factory trong compose phải đủ cho mọi module vai trò motion nạp (T052).
 
 ``content.motion._load_tool`` nạp ``<VIDEO_FACTORY_DIR>/<name>.py`` bằng importlib, nên
 file nào không được mount chỉ đọc vào ``/app/video-factory`` sẽ làm cả lượt motion ném

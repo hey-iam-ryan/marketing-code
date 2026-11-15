@@ -1,4 +1,4 @@
-"""Test vai trò motion T051: kế hoạch cảnh JSON, sửa ≤ 2 lần, preset, quota, injection."""
+"""Test vai trò motion T052: kế hoạch cảnh JSON, sửa ≤ 2 lần, preset, quota, injection."""
 import json
 import pathlib
 import re
@@ -390,6 +390,13 @@ class MotionPromptTest(unittest.TestCase):
     def user_payload(self) -> str:
         return self.messages()[1]["content"]
 
+    def test_system_prompts_name_the_channel(self):
+        from content.motion import MOTION_HTML_REPAIR_SYSTEM_PROMPT
+
+        for prompt in (MOTION_SYSTEM_PROMPT, MOTION_HTML_REPAIR_SYSTEM_PROMPT):
+            self.assertIn('"B52 Blast"', prompt)
+            self.assertNotIn("Biết Thêm", prompt)
+
     def test_plan_prompt_asks_for_a_json_scene_plan_not_html(self):
         prompt = " ".join(MOTION_SYSTEM_PROMPT.split())
         required = (
@@ -623,7 +630,7 @@ class PackageCase(unittest.TestCase):
 
 
 class CustomSceneConfinementTest(PackageCase):
-    """T051 fix: HTML tự do của cảnh custom không được ảnh hưởng ngoài section của nó."""
+    """T052 fix: HTML tự do của cảnh custom không được ảnh hưởng ngoài section của nó."""
 
     def test_hostile_custom_scene_html_is_rejected_and_falls_back_to_preset(self):
         for name, html, hint in HOSTILE_CUSTOM_SCENES:

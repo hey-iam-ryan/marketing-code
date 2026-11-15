@@ -17,6 +17,7 @@ from content.scoring import (  # noqa: E402
     ModelConfigError,
     ModelError,
     ModelOutputError,
+    SYSTEM_PROMPT,
     OpenRouterClient,
     build_prompt,
     client_from_env,
@@ -58,6 +59,12 @@ def make_client(transport, *, content=None, max_requests=2):
     return OpenRouterClient(
         transport, api_key=API_KEY, model=MODEL, max_requests=max_requests
     )
+
+
+class ChannelIdentityTest(unittest.TestCase):
+    def test_system_prompt_names_the_channel(self):
+        self.assertIn('"B52 Blast"', SYSTEM_PROMPT)
+        self.assertNotIn("Biết Thêm", SYSTEM_PROMPT)
 
 
 class SchemaTest(unittest.TestCase):

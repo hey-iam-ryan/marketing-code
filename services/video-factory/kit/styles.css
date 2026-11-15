@@ -367,7 +367,7 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
-   T051: vùng an toàn + biến thể bố cục cho bộ dựng cảnh xác định.
+   T052: vùng an toàn + biến thể bố cục cho bộ dựng cảnh xác định.
 
    `scene_templates.py` dựng cảnh template bằng các class dưới đây; model chỉ chọn
    template/biến thể và gửi chữ. Biến thể là class modifier

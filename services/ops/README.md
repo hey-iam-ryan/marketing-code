@@ -545,7 +545,8 @@ Việc định kỳ của Dispatcher (mục 4.4 và 9 Phase 4 thiết kế): g�
 và báo cáo tuần (7 ngày) vào topic `#báo-cáo` bằng bot của Ops. Chạy bằng **code, không
 gọi LLM**, chỉ dùng thư viện chuẩn. Mô-đun không đọc tệp key, không giữ token, không gọi
 mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và nguồn số liệu
-(các hàng đợi `OpsQueue`). Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
+(các hàng đợi `OpsQueue`). Phần "Việc dev" của báo cáo sáng chỉ đọc `tasks/*.md` qua
+mount chỉ đọc. Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
 
 ### Cấu hình (biến môi trường)
 
@@ -559,6 +560,7 @@ mạng: nơi gọi truyền `send(text)` (`telegram_channel.TelegramSender`) và
 | `REPORT_TELEGRAM_THREAD_ID` | — | ID topic `#báo-cáo` (group dạng forum); **bắt buộc** khi bật |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | SQLite nhỏ trên volume `ops-data`, lưu mốc đã gửi |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
+| `REPORT_TASKS_DIR` | `/app/tasks` | Thư mục `tasks/*.md` cho phần "Việc dev" của báo cáo sáng (compose mount `../tasks:ro`) |
 | `REPORT_PIPELINE_ENABLED` | `1` (bật) | `0`/`false`/`no`/`off` để tắt phần đường ống trong tin báo cáo |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher để đếm trạng thái và lỗi (chỉ đọc, tuỳ chọn) |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt để đếm yêu cầu chờ (chỉ đọc, tuỳ chọn) |
@@ -609,6 +611,7 @@ gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới 
 | `REPORT_TELEGRAM_THREAD_ID` | `17` | ID **topic** `#báo-cáo`, số nguyên > 0 |
 | `REPORT_STATE_DB` | `/data/ops-reports.db` | Mốc đã gửi, trên volume `ops-data` |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
+| `REPORT_TASKS_DIR` | `/app/tasks` | `tasks/*.md` mount chỉ đọc cho phần "Việc dev" của báo cáo sáng |
 | `REPORT_PIPELINE_ENABLED` | `1` | `0` để tắt phần đường ống; thiếu DB thì phần này tự bỏ qua |
 
 Phần đường ống dùng thêm `DISPATCHER_STATE_DB` và `APPROVAL_STATE_DB` (mục Dispatcher/nút
@@ -651,9 +654,9 @@ docker compose exec ops python3 -m reports weekly
 - Lệnh này chỉ **in** tin nhắn; không có tham số gửi và không đọc token. Tin in ra dùng
   chung `build_report` + `format_message` với đường gửi thật, nên đúng bằng tin sẽ gửi.
   Không mở/ghi `REPORT_STATE_DB`.
-- Chỉ đọc `REPORT_TIMEZONE`, `OPS_REPORT_QUEUES` và (khi bật phần đường ống)
-  `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`; DB mở ở chế độ chỉ đọc (DB WAL có thể sinh
-  tệp phụ `-shm`, nội dung `.db` không đổi).
+- Chỉ đọc `REPORT_TIMEZONE`, `OPS_REPORT_QUEUES`, `REPORT_TASKS_DIR` và (khi bật phần
+  đường ống) `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`; DB mở ở chế độ chỉ đọc (DB WAL
+  có thể sinh tệp phụ `-shm`, nội dung `.db` không đổi). `tasks/*.md` chỉ được đọc.
 - DB đọc theo `OPS_REPORT_QUEUES`. Nếu `/data/ops.db` chưa tồn tại (Ops chưa từng đăng
   bài), chạy với DB rỗng để xem mẫu tin số 0 (không sửa `settings.env`):
 
@@ -792,6 +795,30 @@ gọi mạng. Chưa đặt đường dẫn (`DISPATCHER_STATE_DB`/`APPROVAL_STAT
 được hoặc `REPORT_PIPELINE_ENABLED=0` thì khối này bị bỏ qua với **một dòng log DEBUG**
 không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường.
 
+### Phần "Việc dev" trong tin nhắn (chỉ báo cáo sáng)
+
+Báo cáo sáng có thêm khối ngắn để Giám đốc theo dõi việc dev ngay trên Telegram, không
+phải mở GitHub. Nguồn sự thật là `tasks/*.md` (không đọc `docs/roadmap.md` sinh tự động):
+compose mount `../tasks` vào `/app/tasks` **chỉ đọc**; `REPORT_TASKS_DIR` đổi đường dẫn nếu
+mount khác. Mô-đun `dev_progress.py` tự đọc frontmatter phẳng (dùng `id`, `title`,
+`status`; bỏ qua khóa khác như `wait`), không import `scripts/roadmap.py`, không gọi
+mạng/LLM và không ghi tệp.
+
+Khối gồm:
+
+- dòng `Việc dev: x/y xong` (y = tổng số việc, x = số việc `status: xong`);
+- tối đa 5 việc còn mở, mỗi dòng `Txxx · tiêu đề ngắn · trạng thái`, theo thứ tự
+  `cho-duyet`, `dang-lam`, `ready`, `inbox`, rồi `bi-chan`. Việc `bi-chan` chỉ hiện khi
+  không còn việc mở nào khác; quá 5 việc thì thêm `và N việc khác`;
+- dòng `Chờ Giám đốc:` liệt kê việc `cho-duyet` hoặc có tiêu chí **chưa tick** nhắc
+  "Giám đốc"/"chủ dự án" (tối đa 5, quá thì `và N việc khác`); không có việc nào thì ghi
+  `không có`.
+
+Tiêu đề được làm phẳng và cắt ngắn; tin nhắn vẫn theo giới hạn 4096 đơn vị UTF-16. Tệp
+sai định dạng, sai id hoặc sai trạng thái bị bỏ qua. Thiếu thư mục, không đọc được hoặc
+không có việc hợp lệ thì khối ghi `Việc dev: chưa có số liệu`, phần còn lại của báo cáo
+vẫn gửi; log chỉ một dòng DEBUG không chứa đường dẫn. Báo cáo tuần không có khối này.
+
 ### Chạy test và dùng thử
 
 ```sh
@@ -809,7 +836,10 @@ chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thi�
 bởi chính `DispatcherStore`/`ApprovalStore`/`OpsQueue`: có đủ bốn nhóm số liệu, lỗi được
 làm sạch, mỗi danh sách cắt ở 5 dòng kèm `và N mục khác`, bỏ qua an toàn khi thiếu/không
 đọc được DB, `REPORT_PIPELINE_ENABLED=0` tắt phần này, và sha256 + mtime của cả ba DB
-không đổi sau khi dựng báo cáo.
+không đổi sau khi dựng báo cáo. Phần "Việc dev" có test riêng trong
+`test_dev_progress.py` (frontmatter, thứ tự ưu tiên, cắt 5 việc, `bi-chan`, dòng chờ
+Giám đốc, thư mục thiếu) và test tích hợp trong `test_reports.py` (tin nhắn, CLI xem
+trước, chỉ báo cáo sáng, nguồn lỗi không chặn báo cáo).
 
 ```python
 import os
@@ -1055,7 +1085,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
-| `MODEL_MOTION` | — | Model của vai trò `motion` (lập kế hoạch cảnh JSON, T051: `scene_templates.catalog()` + code dựng HTML). Provider theo `MOTION_LLM_PROVIDER`; thiếu key/model thì bước dựng dùng preset |
+| `MODEL_MOTION` | — | Model của vai trò `motion` (lập kế hoạch cảnh JSON, T052: `scene_templates.catalog()` + code dựng HTML). Provider theo `MOTION_LLM_PROVIDER`; thiếu key/model thì bước dựng dùng preset |
 | `MOTION_LLM_PROVIDER` | `openrouter` | `openrouter` hoặc `opencode-go` cho riêng vai trò `motion`; `writer-vn`/`reviewer` vẫn theo `TEXT_LLM_PROVIDER`. Để trống (như `ops.env.example` giao) là `openrouter`; giá trị khác rỗng và khác hai lựa chọn này là lỗi cấu hình. Với `opencode-go`, `MODEL_MOTION` là model OpenCode Go (`deepseek-v4.1-flash`, …) và cần `OPENCODE_API_KEY` |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `IMAGE_FACTORY_ENABLED` | tắt | Bật lượt hình AI (T045): cảnh `ai_image` được ghi `image.request` cho container `image-factory`; **để tắt** cho tới khi container chạy trên server, nếu không video có cảnh `ai_image` sẽ chờ tới timeout. Tắt thì cảnh `ai_image` dùng preset như trước |
@@ -1579,7 +1609,7 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
   — cùng file Hermes đọc, không còn bản sao trong `marketing-hq`. Đường dẫn mặc định tính
   theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
   tự thử thêm gốc repo khi chạy từ `services/ops`.
-- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.0`), mã khung ở mục 6
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.1`), mã khung ở mục 6
   (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
   có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
   `scripts/test_bible_single_source.py` ràng buộc với file.
@@ -2346,9 +2376,44 @@ không có bài nào được đăng trong lần thử này.
 ## MCP kịch bản nháp
 
 `ops-mcp` cung cấp Streamable HTTP nội bộ `/mcp` cho Hermes. `list_briefs` liệt kê brief
-hợp lệ và số file bỏ qua; `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
+hợp lệ, số file bỏ qua và `skipped_files` gồm `{"file": "<tên file>", "reason": "<lý do ngắn>"}`;
+`list_script_drafts` liệt kê gói có kịch bản và báo cáo.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
 `#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+
+`brief_id` là giá trị `brief_id` do `list_briefs` trả về (tên file không đuôi). Nếu không có
+file trùng nhưng đúng một brief hợp lệ có `content_id` bằng giá trị truyền vào, tool dùng brief
+đó; nếu nhiều brief cùng `content_id`, lỗi liệt kê các `brief_id` để chọn lại. Brief mẫu
+`templates/brief.example.yaml` (mount tại `/briefs`) chạy được với model giả trong
+`test_script_drafts.py`; đây là bài kiểm tra hồi quy cho brief mẫu.
+
+Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường sau, không đổi cấu trúc cũ:
+
+```json
+{
+  "error": "Brief không hợp lệ: title không hợp lệ",
+  "stage": "brief",
+  "detail": "title không hợp lệ",
+  "requests": 0,
+  "quota_consumed": false
+}
+```
+
+- `stage` cho biết bước hỏng: `request` (job bận), `config` (thiếu đích gửi hoặc token),
+  `brief` (mã brief sai/không tìm thấy hoặc đọc/validate brief), `quota` (hạn mức ngày),
+  `model_config`, `model_quota`, `model`, `script` (schema/pacing của kịch bản), `brand_guard`
+  (cổng xác định), `pipeline` (dây chuyền, gồm lỗi YAML/Channel Bible), `package`, `send` hoặc `io`.
+- `detail` ngắn và an toàn: chỉ gồm chữ cố định do code viết, tên trường/đường dẫn trường của
+  finding kịch bản (`BG-UNIQUE $.video.unique_value`) và số đếm. Không chứa giá trị lấy từ brief,
+  kịch bản, model hay dữ liệu Internet, cũng không có token, chat id hay đường dẫn tuyệt đối.
+- `requests` là tổng request model đã dùng trong lần gọi đó (0 nếu lỗi trước lời gọi model).
+- `quota_consumed` cho biết lượt tạo trong ngày đã bị trừ hay chưa. Lỗi trước lời gọi model
+  được hoàn lượt; lỗi sau khi đã gọi model vẫn tính lượt (không tự gọi lại).
+- `quota_warning` chỉ có khi lỗi gốc xảy ra nhưng không hoàn được lượt hạn mức ngày; lỗi gốc vẫn
+  nằm ở `error`/`stage`/`detail` và lượt vẫn bị tính.
+
+Phản hồi thành công giữ nguyên các khóa cũ: `content_id`, `status`, `score`, `passed`,
+`requests` (số request theo vai trò), `messages_sent`, `remaining_today`.
 `get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
 duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng

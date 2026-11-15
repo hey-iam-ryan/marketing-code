@@ -753,7 +753,7 @@ def _check_tags(
         )
         if orphan_timing:
             # Chỉ section có data-scene-id mới được đặt vào timeline và kiểm thời lượng;
-            # một section mang data-start/data-duration mà thiếu id là cảnh lậu (T051).
+            # một section mang data-start/data-duration mà thiếu id là cảnh lậu (T052).
             _add(
                 findings,
                 seen,
@@ -767,7 +767,7 @@ def _check_tags(
             )
         if tag.name in DOCUMENT_TAGS and scene_id:
             # Stray <html>/<head>/<body>/<title>/<main> trong cảnh: HTML5 parser gộp thuộc
-            # tính còn thiếu vào phần tử thật của composition (HIGH-2 T051).
+            # tính còn thiếu vào phần tử thật của composition (HIGH-2 T052).
             _add(
                 findings,
                 seen,
@@ -967,7 +967,7 @@ def _check_markup_declarations(
     findings: list[Finding],
     seen: set[tuple[str, str]],
 ) -> None:
-    """Báo markup khai báo nằm trong vùng cảnh (HIGH-1 T051).
+    """Báo markup khai báo nằm trong vùng cảnh (HIGH-1 T052).
 
     Hai nguồn: sự kiện của parser (đặt đúng tên loại: comment/declaration/CDATA/PI) và
     phép quét chuỗi thô cho mọi ``<!``/``<?``. Chuỗi thô bắt cả trường hợp tokenizer của

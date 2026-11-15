@@ -21,7 +21,7 @@ RUN export HF_HUB_OFFLINE=1 HF_HOME=/tmp/hf-build \
     && pip install --no-cache-dir --index-url "${TORCH_INDEX}" "torch==${TORCH_VERSION}" \
     && pip install --no-cache-dir -r /tmp/requirements-image.txt \
     && rm /tmp/requirements-image.txt \
-    && python -c "import importlib.metadata as m, torch, diffusers, transformers, PIL; assert torch.__version__.startswith('${TORCH_VERSION}'), torch.__version__; assert torch.version.cuda.startswith('13.0'), torch.version.cuda; from diffusers import StableDiffusionXLPipeline, FluxPipeline; from diffusers.quantizers import PipelineQuantizationConfig; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'diffusers', diffusers.__version__, 'gate ok')" \
+    && python -c "import importlib.metadata as m, torch, diffusers, transformers, PIL, peft; assert torch.__version__.startswith('${TORCH_VERSION}'), torch.__version__; assert torch.version.cuda.startswith('13.0'), torch.version.cuda; from diffusers import StableDiffusionXLPipeline, FluxPipeline, AutoencoderKL, EulerDiscreteScheduler, LCMScheduler; from diffusers.quantizers import PipelineQuantizationConfig; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'diffusers', diffusers.__version__, 'gate ok')" \
     && if [ -n "$(ls -A /tmp/hf-build 2>/dev/null)" ]; then echo 'thư viện ghi cache Hugging Face lúc import; build dừng để model không lọt vào image' >&2; exit 1; fi \
     && rm -rf /tmp/hf-build
 

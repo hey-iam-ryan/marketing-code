@@ -402,7 +402,7 @@ class OpenCodeGoTest(unittest.TestCase):
 
 
 class MotionProviderTest(unittest.TestCase):
-    """T051: vai trò motion chọn provider riêng, không đổi provider của dây chuyền chữ."""
+    """T052: vai trò motion chọn provider riêng, không đổi provider của dây chuyền chữ."""
 
     OPENCODE_URL = OpenCodeGoTest.URL
 

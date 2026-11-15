@@ -1,4 +1,4 @@
-# Channel Bible: Biết Thêm — VN
+# Channel Bible: B52 Blast — VN
 
 > Mọi nhân viên AI đọc tài liệu này trước khi làm việc. Copywriter viết theo nó, Brand Guard chấm theo nó.
 > Chỉ Giám đốc được duyệt thay đổi. Trưởng phòng đề xuất thay đổi qua `#duyệt`.
@@ -9,8 +9,8 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 1.0 |
-| Cập nhật | 2026-11-13 |
+| Phiên bản | 1.1 |
+| Cập nhật | 2026-11-15 |
 | Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
 
 ## 1. Định vị
@@ -76,4 +76,5 @@ Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các k�
 ## 11. Lịch sử thay đổi
 | Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
 |---|---|---|---|
+| 1.1 | 2026-11-15 | Đổi tên kênh thành **B52 Blast** (YouTube `@B52Blast`) theo quyết định của Giám đốc, thay cho Biết Thêm (`@bietthem.x`); chỉ đổi tên và handle, định vị, định dạng, nhân vật dẫn, giọng điệu, trụ cột và quy tắc giữ nguyên | — |
 | 0.1 | 2026-11-11 | Bản nháp đầu theo hướng kể chuyện lạ có thật (Q2) | — |

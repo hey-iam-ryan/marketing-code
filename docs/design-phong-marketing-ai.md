@@ -2,8 +2,10 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.10 |
-| Ngày | 14/11/2026 |
+| Phiên bản | 0.12 |
+| Ngày | 15/11/2026 |
+| Thay đổi ở 0.12 | **Đổi tên kênh:** kênh YouTube VN đổi tên thành **B52 Blast** ([@B52Blast](https://www.youtube.com/@B52Blast)), thay cho Biết Thêm ([@bietthem.x](https://www.youtube.com/@bietthem.x)) theo quyết định của Giám đốc ngày 15/11/2026. Chỉ đổi tên và handle; kênh vẫn tiếng Việt, cùng định dạng Shorts 60 giây, nhân vật dẫn, giọng điệu, trụ cột và quy tắc (D8, Q3) |
+| Thay đổi ở 0.11 | **Trạng thái vận hành:** Phase 1–3 chạy trên server, Phase 2–4 đang chạy thật (T035, T036, T019). Video dựng theo **giọng trước** (giọng VieNeu → LLM `motion` → HyperFrames, plan `261114-1022`). **Hình hoạt hình AI** do container `image-factory` tạo trên GPU của server (SDXL/FLUX, giới hạn 12 GB VRAM, tắt cho tới khi đo đạt; T045). **CD tạo lại mọi container** mỗi lần deploy để mount theo đúng release (#250). Kiểm tra trên server qua workflow **Server check**, không cần SSH |
 | Thay đổi ở 0.10 | **Channel Bible có một nguồn duy nhất** là `templates/channel-bible.vn.md` trong repo `hey-iam-ryan/marketing-code` (D8). Skill `truong-phong`, thiết kế và Planner đọc file này; Planner lấy phiên bản, mã khung và mục định kỳ từ file thay vì chép tay |
 | Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do Hậu (`tranhau2005`) quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, Hậu là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
 | Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
@@ -33,7 +35,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
-| D8 | Nhân vật dẫn kênh | **Tên kênh VN: Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)). Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `hey-iam-ryan/marketing-code/templates/channel-bible.vn.md` (nguồn duy nhất) |
+| D8 | Nhân vật dẫn kênh | **Tên kênh VN: B52 Blast** ([@B52Blast](https://www.youtube.com/@B52Blast)), đổi tên từ Biết Thêm ([@bietthem.x](https://www.youtube.com/@bietthem.x)) theo quyết định của Giám đốc ngày 2026-11-15; kênh vẫn tiếng Việt, cùng định dạng và nhân vật. Kiểu nhân vật chọn sau khi có chủ đề. Channel Bible: `hey-iam-ryan/marketing-code/templates/channel-bible.vn.md` (nguồn duy nhất) |
 | D9 | Giọng đọc | VN: **giọng clone của bạn**. EN: **một giọng AI bản xứ cố định** |
 | D10 | Gói API | **Ưu tiên free tier** (Gemini, Groq, OpenRouter `:free`), đi qua một **cổng model** có chuỗi dự phòng. Hết free thì rơi xuống model trả phí rẻ, có trần. Đổi model chỉ cần sửa một dòng (Phụ lục A). **Phase 1–4: chỉ dùng OpenRouter.** Phase 1 **chưa nạp** (model `:free`, 50 request/ngày) và **trần chi 0 USD/ngày**: hết lượt free thì Hermes dừng tới hôm sau (Q1, Q12, #1). Nạp 10 USD khi chạm ngưỡng ở A.4. LiteLLM và kết hợp nhiều nguồn free để giai đoạn mở rộng sau Phase 4 |
 | D11 | Nền tảng | YouTube (VN, EN), Facebook, Instagram, Threads, Telegram Channel, X (chỉ kênh EN) |
@@ -397,7 +399,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 |---|---|---|
 | Q1 | ✅ **Đã chốt (#1):** trần chi khi hết free = **0 USD/ngày**, hết lượt thì Hermes dừng tới hôm sau | Bạn, Phase 1 |
 | Q2 | ✅ **Đã chốt (2026-11-10):** kể chuyện lạ có thật, hình ảnh tin tức thật (chính sách ở 6.1, plan `261110-2211-storytelling-channel-direction`). Channel Bible VN còn phải điền (T027) | Bạn, đầu Phase 2 |
-| Q3 | Kiểu nhân vật dẫn kênh? (**Tên đã chốt:** kênh VN **Biết Thêm**, [@bietthem.x](https://www.youtube.com/@bietthem.x), 01/11/2026) | Kiểu nhân vật: sau Q2 |
+| Q3 | Kiểu nhân vật dẫn kênh? (**Tên đã chốt:** kênh VN **B52 Blast**, [@B52Blast](https://www.youtube.com/@B52Blast), đổi tên từ **Biết Thêm** ([@bietthem.x](https://www.youtube.com/@bietthem.x)) ngày 15/11/2026) | Kiểu nhân vật: sau Q2 |
 | Q4 | Giọng đọc nào thắng POC? | Phase 2 |
 | Q5 | Video đăng từ project YouTube chưa audit có bị khóa riêng tư không? | POC Phase 1 |
 | Q6 | Facebook/Instagram có cho kiếm tiền ở VN với tài khoản của bạn không? | Bạn kiểm tra trong Meta Business Suite / Professional Dashboard |
@@ -441,7 +443,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
 | `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
 | `scripts/dashboard_config.py` | Kiểm tra cấu hình dashboard trước deploy và trong verify: flag/profile, IPv4 Tailscale, 1–4 IP riêng biệt, credentials, quyền file |
-| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up`, healthcheck, giữ 5 bản, tự rollback |
+| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up --force-recreate` (mount qua `current` chỉ phân giải lúc tạo container), healthcheck, giữ 5 bản, tự rollback |
 | `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`). Không có thì GitHub vẫn gửi email khi deploy lỗi |
 | `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
 | `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3, Caddy khi bật profile `dashboard`). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |

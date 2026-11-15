@@ -1,5 +1,5 @@
 ---
-id: T051
+id: T052
 title: "Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash"
 stream: S2
 status: dang-lam

@@ -26,5 +26,8 @@ renders/
 node_modules/
 __pycache__/
 
+# Thư mục tạm của test chạy trong worktree
+.test-tmp/
+
 # Chỉ dẫn agent riêng từng máy
 CLAUDE.local.md

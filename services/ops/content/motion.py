@@ -1,4 +1,4 @@
-"""Vai trò LLM ``motion``: lập **kế hoạch cảnh JSON**, code của Video Factory dựng HTML (T051).
+"""Vai trò LLM ``motion``: lập **kế hoạch cảnh JSON**, code của Video Factory dựng HTML (T052).
 
 Chạy trong Ops (có mạng, có key). Container Video Factory không mạng chỉ kiểm tra tĩnh
 và dựng. Model trả một object JSON (JSON mode) gồm các cảnh: mỗi cảnh chọn một template
@@ -129,7 +129,7 @@ CUSTOM_SCENE_CLASSES: tuple[str, ...] = (
 # denylist: mọi thẻ khác — html, head, body, title, main, svg, math, template, textarea,
 # noscript, audio, script, style, iframe, ... — làm cảnh không hợp lệ. Một <html>/<body>
 # lạc trong cảnh bị HTML5 parser gộp thuộc tính vào khung tài liệu thật nên có thể ẩn hoặc
-# đổi kiểu cả video (T051 HIGH-2). ``section`` chỉ được là thẻ ngoài cùng; ``source`` chỉ
+# đổi kiểu cả video (T052 HIGH-2). ``section`` chỉ được là thẻ ngoài cùng; ``source`` chỉ
 # được nằm trực tiếp trong ``video``.
 CUSTOM_SCENE_ALLOWED_TAGS: tuple[str, ...] = (
     "section",
@@ -324,7 +324,7 @@ def _load_tool(name: str) -> ModuleType:
 def load_kit(directory: str | Path | None = None) -> dict[str, str]:
     """Đọc toàn bộ HTML/CSS của kit thành dữ liệu có khóa tương đối.
 
-    Từ T051 prompt không còn dump kit (chỉ dùng ``scene_templates.catalog()``); hàm này
+    Từ T052 prompt không còn dump kit (chỉ dùng ``scene_templates.catalog()``); hàm này
     giữ cho ``run_motion`` kiểm tra mount kit và cho test/legacy.
     """
     root = Path(directory) if directory is not None else kit_dir()
@@ -420,7 +420,7 @@ def scene_timeline(script: Mapping[str, Any], durations: Mapping[str, float]) ->
     return timeline
 
 
-MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "Biết Thêm".
+MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "B52 Blast".
 Trả về đúng MỘT object JSON (chế độ JSON) là kế hoạch cảnh cho TOÀN BỘ video; code của
 Video Factory dựng HTML từ kế hoạch đó. Không viết tài liệu HTML, không viết CSS cho
 template — chỉ chọn template, biến thể và chữ trong slot.
@@ -478,7 +478,7 @@ QUY TẮC BẢO MẬT (bắt buộc):
 """
 
 
-MOTION_HTML_REPAIR_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "Biết Thêm".
+MOTION_HTML_REPAIR_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "B52 Blast".
 Sửa đúng MỘT cảnh `custom` của composition và trả về đúng một thẻ <section> thay thế.
 
 QUY TẮC BẢO MẬT (bắt buộc):
@@ -1284,7 +1284,7 @@ def compose_scene_plan(
         has_global = any(not finding.scene_id for finding in findings)
         if has_global or not known or len(known) != len(failing):
             # Id cảnh lạ hoặc lỗi toàn composition: dựng lại toàn bộ bằng preset để
-            # video vẫn hoàn tất (như trước T051).
+            # video vẫn hoàn tất (như trước T052).
             html_text = presets_module.build_preset_composition(
                 script, measured, asset_list, kit_dir=kit_dir()
             )
