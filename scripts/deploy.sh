@@ -116,7 +116,11 @@ docker compose -f "$REL/infra/docker-compose.yml" config -q
 PREV="$(readlink "$DEPLOY_DIR/current" 2>/dev/null || true)"
 ln -sfn "$REL" "$DEPLOY_DIR/current"
 
-up() { (cd "$DEPLOY_DIR/current/infra" && docker compose pull --ignore-buildable -q && docker compose up -d --build --remove-orphans); }
+# --force-recreate: bind mount lấy đường dẫn qua symlink `current`, Docker chỉ phân giải lúc TẠO
+# container. Container không đổi image/config sẽ không được tạo lại và vẫn trỏ vào release cũ; khi
+# release đó bị xoá (giữ $KEEP bản) thì thư mục mount thành rỗng (Hermes mất skill truong-phong, #201)
+# và file mount kẹt bản cũ. Tạo lại mọi container để tất cả mount đúng release đang chạy.
+up() { (cd "$DEPLOY_DIR/current/infra" && docker compose pull --ignore-buildable -q && docker compose up -d --build --force-recreate --remove-orphans); }
 
 echo "▶ Khởi chạy"
 if up && "$DEPLOY_DIR/current/infra/healthcheck.sh"; then
