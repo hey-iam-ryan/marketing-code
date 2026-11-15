@@ -167,7 +167,7 @@ ngoài tập bằng lỗi `SCHEMA` kèm gợi ý chọn một trong các giá tr
 sẵn có đưa lỗi về cho writer. Giá trị phải viết thường đúng như danh sách.
 
 `video.mood` là trường tùy chọn, chọn cảm xúc cho nhạc nền của cả video. Tập `AUDIO_MOODS`:
-`calm`, `curious`, `dramatic`, `funny`, `tense`, `warm`. Prompt writer yêu cầu chọn một nhãn;
+`calm`, `curious`, `dramatic`, `funny`, `mysterious`, `tense`, `warm`. Prompt writer yêu cầu chọn một nhãn;
 kịch bản cũ không có trường này vẫn hợp lệ và mixer chỉ dùng track `default`.
 
 `scenes[].audio` là mapping tùy chọn. `scenes[].audio.effect` chọn hiệu ứng đặt ở đầu cảnh.

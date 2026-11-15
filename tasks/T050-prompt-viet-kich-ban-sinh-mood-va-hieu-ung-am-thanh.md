@@ -3,7 +3,7 @@ id: T050
 title: "Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền"
 stream: S2
 issue: 233
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -17,7 +17,7 @@ theo cảm xúc chuyện và hiệu ứng theo cảnh, từ một tập giá tr�
 - [x] Mood hoặc hiệu ứng ngoài tập đóng bị gate báo lỗi kèm gợi ý sửa, writer được sửa lại qua vòng sửa lỗi schema sẵn có
 - [x] Brand Guard không đổi điểm vì mood/hiệu ứng; test với LLM giả
 - [x] Chạy đủ unittest `scripts`, `services/ops` và `services/video-factory`
-- [ ] Giám đốc xác nhận tập mood phù hợp kênh trước khi tải thư viện nhạc (T046)
+- [x] Giám đốc xác nhận tập mood phù hợp kênh trước khi tải thư viện nhạc (T046): thêm `mysterious` ngày 2026-11-15
 
 ## Ghi chú
 Tách từ T046 (không làm trong PR đó). Không đổi mixer; chỉ đổi prompt, schema và tài liệu.

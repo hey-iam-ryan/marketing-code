@@ -61,7 +61,7 @@ HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
 # Tập giá trị đóng cho nhãn âm thanh (T050). Prompt writer đọc thẳng hai tập này nên
 # repo chỉ có một nguồn giá trị; mixer vẫn nhận slug tự do vì thư viện ngoài repo có thể
 # dùng nhãn khác, nhưng kịch bản phải chọn trong tập để khớp manifest đã duyệt.
-AUDIO_MOODS = frozenset({"calm", "curious", "dramatic", "funny", "tense", "warm"})
+AUDIO_MOODS = frozenset({"calm", "curious", "dramatic", "funny", "mysterious", "tense", "warm"})
 AUDIO_EFFECTS = frozenset({"hit", "none", "pop", "transition", "whoosh"})
 
 
