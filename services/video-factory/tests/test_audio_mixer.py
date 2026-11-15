@@ -358,13 +358,22 @@ class MixCommandTest(unittest.TestCase):
             effects=(effect,),
         )
 
+        graph = command[command.index("-filter_complex") + 1]
+
         self.assertEqual(command[0], "ffmpeg")
         self.assertIn("-stream_loop", command)
-        self.assertIn("sidechaincompress", command[command.index("-filter_complex") + 1])
-        self.assertIn("level_sc=4", command[command.index("-filter_complex") + 1])
-        self.assertIn("adelay=delays=4250", command[command.index("-filter_complex") + 1])
-        self.assertIn("alimiter", command[command.index("-filter_complex") + 1])
-        self.assertIn("level=disabled", command[command.index("-filter_complex") + 1])
+        self.assertEqual(graph.count("sidechaincompress"), 2)
+        self.assertIn("level_sc=4", graph)
+        self.assertIn("adelay=delays=4250", graph)
+        self.assertIn("alimiter", graph)
+        self.assertIn("level=disabled", graph)
+        # Narration feeds the music ducking plus one sidechain per effect.
+        self.assertIn("asplit=3", graph)
+        # A 1.5 s cap and fade keep a long whoosh from running into the scene.
+        self.assertIn("atrim=end=1.500", graph)
+        self.assertIn("afade=t=out:st=1.250:d=0.250", graph)
+        # Music fades out over the last 1.5 s instead of being hard-cut by -t.
+        self.assertIn("afade=t=out:st=11.500:d=1.500", graph)
         self.assertEqual(command[-1], "mixed.wav")
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the mix integration test")
@@ -432,6 +441,57 @@ class MixCommandTest(unittest.TestCase):
             before_effect = tone_amplitude(output, frequency=3000, start_s=2.8, end_s=3.2)
             at_effect = tone_amplitude(output, frequency=3000, start_s=3.35, end_s=3.6)
             self.assertGreater(at_effect, before_effect * 5 + 0.005)
+
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the SFX masking test")
+    def test_ffmpeg_ducks_a_long_effect_under_the_first_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            narration = support.write_tone_wav(
+                root / "narration.wav",
+                frequency=440,
+                amplitude=0.2,
+                duration_s=3.0,
+                active=(0.0, 1.5),
+            )
+            effect = audio_mixer.ScheduledEffect(
+                audio_mixer.AudioAsset(
+                    support.write_tone_wav(
+                        root / "whoosh.wav",
+                        frequency=3000,
+                        amplitude=0.8,
+                        duration_s=3.0,
+                    ),
+                    "whoosh.wav",
+                    "https://audio.example/whoosh",
+                    "CC0-1.0",
+                    "whoosh",
+                ),
+                1.0,
+                "s2",
+            )
+            output = root / "mixed.wav"
+            command = audio_mixer.build_mix_command(
+                narration,
+                output,
+                duration_s=3.0,
+                music=None,
+                effects=(effect,),
+            )
+            completed = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode(errors="replace"))
+
+            # Narration keeps its level in the first 300 ms of the scene; the
+            # 3000 Hz whoosh is ducked under it instead of masking the words.
+            narration_level = tone_amplitude(output, frequency=440, start_s=1.05, end_s=1.3)
+            self.assertAlmostEqual(narration_level, 0.2 / math.sqrt(2), delta=0.01)
+            ducked_effect = tone_amplitude(output, frequency=3000, start_s=1.05, end_s=1.3)
+            dry_effect = tone_amplitude(output, frequency=3000, start_s=1.6, end_s=1.9)
+            self.assertGreater(dry_effect, 0.01)
+            self.assertLess(ducked_effect, dry_effect * 0.8)
+            # The effect is capped at 1.5 s after its start (2.5 s) and faded out.
+            after_effect = tone_amplitude(output, frequency=3000, start_s=2.6, end_s=2.9)
+            self.assertLess(after_effect, 0.005)
 
 
 class AudioLibraryContainmentTest(unittest.TestCase):

@@ -23,7 +23,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; tổng deadline 900 giây; ffmpeg trộn/ghép audio; injectable cho test |
-| `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS và tạo lệnh FFmpeg duck nhạc dưới lời kể |
+| `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS và tạo lệnh FFmpeg duck nhạc/hiệu ứng dưới lời kể |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
@@ -151,7 +151,9 @@ dưới -25 dBFS (-27,1 dBFS → 1,04 dB; -23,1 dBFS → 3,64 dB), nên report c
 hoặc khi không đo được. `level_sc=4` nâng sidechain 12 dB nên graph hiện tại còn duck mạnh hơn ở cùng
 mức lời kể; ngưỡng cảnh báo vẫn giữ theo bảng đo đã duyệt vì mức TTS thật chưa đo.
 Hiệu ứng được delay tới mốc cảnh; file thiếu, không đọc được hoặc nằm ngoài timeline bị bỏ riêng,
-rồi toàn bộ mix qua limiter trước khi mux.
+rồi toàn bộ mix qua limiter trước khi mux. Hiệu ứng dài bị cắt còn tối đa 1,5 giây với fade-out
+0,25 giây, và duck theo sidechain dưới lời kể nên không che từ đầu tiên của cảnh; nhạc nền
+fade-out 1,5 giây cuối thay vì bị `-t` cắt cứng.
 Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép riêng lời kể. Tổng
 deadline HyperFrames + trộn + mux là 900 giây.
 

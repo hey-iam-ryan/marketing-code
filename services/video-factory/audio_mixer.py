@@ -32,6 +32,16 @@ EFFECT_VOLUME = 0.24
 # warning is cheaper than an inaudible bed.
 SIDECHAIN_LEVEL = 4
 QUIET_NARRATION_DBFS = -25.0
+# A transition whoosh longer than this runs under the next scene's first words;
+# 1.5 s with a short fade keeps the transition audible without masking speech.
+EFFECT_MAX_SECONDS = 1.5
+EFFECT_FADE_OUT_SECONDS = 0.25
+# The bed is hard-cut by -t today; fade it under the last words instead.
+MUSIC_FADE_OUT_SECONDS = 1.5
+# Effects duck under narration (same sidechain idea as the music bed) so the first
+# syllable of a scene is never masked by a whoosh.
+EFFECT_DUCK_THRESHOLD = 0.05
+EFFECT_DUCK_RATIO = 8
 # Keep in sync with scripts/scene_script.py: package QA normalizes audio licences
 # against that catalogue, so the mixer must warn about exactly the same values.
 # tests/test_audio_mixer.py::LicenceCatalogueSyncTest asserts the two catalogues
@@ -344,11 +354,13 @@ def build_mix_command(
     effects: Sequence[ScheduledEffect],
     ffmpeg: str = "ffmpeg",
 ) -> list[str]:
-    """Build a non-shell FFmpeg command that ducks music under narration.
+    """Build a non-shell FFmpeg command that ducks music and effects under narration.
 
     Narration is the first/primary input and controls output duration. Background
-    music is kept low, sidechain-compressed by narration, and scene effects are
-    delayed to measured scene starts before a final peak limiter.
+    music is kept low, fades out at the end and is sidechain-compressed by
+    narration. Effects are delayed to measured scene starts, capped with a short
+    fade-out and ducked under narration so the first word of a scene stays clear;
+    the whole mix passes a final peak limiter.
     """
     try:
         duration = float(duration_s)
@@ -373,37 +385,53 @@ def build_mix_command(
         input_index += 1
 
     graph: list[str] = []
-    if music_index is not None:
+    # Music and every effect need their own narration copy for sidechain ducking,
+    # so the narration is split once into the dry mix plus one sidechain per input.
+    sidechain_count = (1 if music_index is not None else 0) + len(effects)
+    if sidechain_count:
+        labels = "".join(f"[sc{index}]" for index in range(sidechain_count))
         graph.append(
             "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            "asetpts=PTS-STARTPTS,asplit=2[narr][sidechain]"
+            f"asetpts=PTS-STARTPTS,asplit={sidechain_count + 1}[narr]{labels}"
         )
-        graph.append(
-            f"[{music_index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={MUSIC_VOLUME:g},atrim=duration={duration:.3f},"
-            "asetpts=PTS-STARTPTS[music]"
-        )
-        graph.append(
-            "[music][sidechain]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300:"
-            f"level_sc={SIDECHAIN_LEVEL}[ducked]"
-        )
-        mix_inputs = ["[narr]", "[ducked]"]
     else:
         graph.append(
             "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
             "asetpts=PTS-STARTPTS[narr]"
         )
-        mix_inputs = ["[narr]"]
+    mix_inputs = ["[narr]"]
+    if music_index is not None:
+        fade = min(MUSIC_FADE_OUT_SECONDS, duration)
+        fade_start = max(0.0, duration - fade)
+        graph.append(
+            f"[{music_index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={MUSIC_VOLUME:g},atrim=duration={duration:.3f},"
+            f"asetpts=PTS-STARTPTS,afade=t=out:st={fade_start:.3f}:d={fade:.3f}[music]"
+        )
+        graph.append(
+            "[music][sc0]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300:"
+            f"level_sc={SIDECHAIN_LEVEL}[ducked]"
+        )
+        mix_inputs.append("[ducked]")
 
     for index, (effect, source_index) in enumerate(zip(effects, effect_indexes)):
         start_s = float(effect.start_s)
         if not math.isfinite(start_s) or start_s < 0 or start_s >= duration:
             raise AudioMixError("sound effect start must be inside the narration timeline")
         delay_ms = int(round(start_s * 1000))
+        capped = min(EFFECT_MAX_SECONDS, duration - start_s)
+        fade = min(EFFECT_FADE_OUT_SECONDS, capped / 2)
         graph.append(
             f"[{source_index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"volume={EFFECT_VOLUME:g},adelay=delays={delay_ms}:all=1,"
-            f"atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[sfx{index}]"
+            f"volume={EFFECT_VOLUME:g},atrim=end={capped:.3f},asetpts=PTS-STARTPTS,"
+            f"afade=t=out:st={capped - fade:.3f}:d={fade:.3f},"
+            f"adelay=delays={delay_ms}:all=1,atrim=duration={duration:.3f},"
+            f"asetpts=PTS-STARTPTS[sfxraw{index}]"
+        )
+        graph.append(
+            f"[sfxraw{index}][sc{index + (1 if music_index is not None else 0)}]"
+            f"sidechaincompress=threshold={EFFECT_DUCK_THRESHOLD:g}:ratio={EFFECT_DUCK_RATIO}:"
+            f"attack=5:release=150:level_sc={SIDECHAIN_LEVEL}[sfx{index}]"
         )
         mix_inputs.append(f"[sfx{index}]")
 
