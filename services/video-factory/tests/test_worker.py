@@ -791,6 +791,9 @@ class PassiveSafetyTest(unittest.TestCase):
         (directory / protocol.INPROGRESS_NAME).rmdir()
         request = json.loads((directory / protocol.REQUEST_NAME).read_text(encoding="utf-8"))
         protocol.atomic_write_json(directory / protocol.REQUEST_NAME, request)
+        # A retry is pending only when its request is newer than the failure marker.
+        newer = (directory / protocol.FAILED_NAME).stat().st_mtime_ns + 1_000_000_000
+        os.utime(directory / protocol.REQUEST_NAME, ns=(newer, newer))
         _, second = run_worker(self.root, directory)
         self.assertTrue(second.ok)
 

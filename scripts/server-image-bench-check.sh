@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Đo tạo hình AI trên GPU của server (T045, Issue #214): SDXL rồi FLUX, mỗi model 3 hình 1080×1920.
+# Đo SDXL trên hai GPU của server (T045, Issue #214), mỗi lượt 3 hình 1080×1920.
 # Chạy NGAY TRÊN SERVER; scripts/server-check-ssh.sh (gọi từ .github/workflows/server-check.yml)
 # chép file này vào file tạm trên server rồi chạy `bash <file> <content_id> <timeout_s> <keep>`.
 #
-# Luồng: build image image-factory (profile "image") từ bản đang chạy → Ops tạo gói thử tạm với
-# image.request 3 prompt → với từng model: `docker compose run --rm` container image-factory (không
-# mạng, GPU theo IMAGE_FACTORY_GPU, VRAM chặn IMAGE_FACTORY_VRAM_GB, model mount chỉ đọc) xử lý một
-# yêu cầu → đọc images.json/images.failed → báo cáo Markdown giữa hai dòng đánh dấu → xoá gói thử.
+# Build image, tạo gói thử, chạy từng service/chế độ, lưu ảnh và báo cáo rồi dọn gói thử.
 # Không đọc settings.env hay file key, không in biến môi trường, không bật service lâu dài.
 set -euo pipefail
 
@@ -19,16 +16,24 @@ DEPLOY_DIR="${DEPLOY_DIR:-$HOME/marketing-deploy}"
 [[ "$TIMEOUT_S" =~ ^[0-9]+$ ]] || { echo "❌ timeout phải là số giây"; exit 2; }
 
 cd "$DEPLOY_DIR/current/infra"
-dc() { docker compose --profile image "$@"; }
+dc() { docker compose --profile image --profile image-gpu1 "$@"; }
 ops() { docker compose exec -T ops "$@"; }
+for service in image-factory image-factory-gpu1; do
+  running="$(docker compose ps --status running -q "$service")"
+  if [ -n "$running" ]; then
+    echo "❌ dừng profile image/image-gpu1 trước khi bench ($service đang chạy)"
+    exit 1
+  fi
+done
 [ -n "$(docker compose ps -q --status running ops)" ] || { echo "❌ Container ops không chạy"; exit 1; }
 
 RELEASE="$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)"
 GPU_LINE() { nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null | tr '\n' ';' | sed 's/;$//; s/;/ · /g'; }
 GPU_BEFORE="$(GPU_LINE || true)"
 
+CREATED=0
 cleanup() {
-  if [ "$KEEP" != "1" ]; then
+  if [ "$CREATED" = "1" ] && [ "$KEEP" != "1" ]; then
     ops sh -c 'rm -rf "$PACKAGES_ROOT/$1"' sh "$CONTENT_ID" >/dev/null 2>&1 || true
   fi
 }
@@ -50,6 +55,7 @@ MODELS_SIZE="$(dc run --rm --no-deps --entrypoint du image-factory -sh /models 2
 ops sh -c 'test ! -e "$PACKAGES_ROOT/$1"' sh "$CONTENT_ID" \
   || { echo "❌ Gói $CONTENT_ID đã tồn tại"; KEEP=1; exit 1; }
 ops sh -c 'umask 002 && mkdir -m 2775 "$PACKAGES_ROOT/$1"' sh "$CONTENT_ID"
+CREATED=1
 
 write_request() {
   ops python3 - "$CONTENT_ID" <<'PY'
@@ -74,9 +80,9 @@ PY
 }
 
 summary() {
-  ops python3 - "$CONTENT_ID" "$1" "$2" <<'PY'
+  ops python3 - "$CONTENT_ID" "$1" "$2" "$3" <<'PY'
 import json, os, sys
-cid, model, elapsed = sys.argv[1], sys.argv[2], int(sys.argv[3])
+cid, service, mode, elapsed = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 d = os.path.join(os.environ.get("PACKAGES_ROOT", "/packages"), cid)
 def load(name):
     try:
@@ -92,30 +98,62 @@ def mtime(name):
         return 0
 req = mtime("image.request")
 if done and mtime("images.done") >= req and manifest:
+    if manifest.get("settings", {}).get("accel") != mode or manifest.get("worker_id") != f"bench-{service}-{mode}":
+        print(f"| {service} | {mode} | ❌ sai chế độ hoặc worker_id | — | — | — | {elapsed} s | — |")
+        sys.exit(0)
     secs = [i.get("seconds") for i in manifest.get("images", []) if isinstance(i.get("seconds"), (int, float))]
-    avg = sum(secs) / len(secs) if secs else 0
-    print(f"| {model} | ✅ {len(secs)} hình | {manifest.get('load_seconds') or '—'} s | {avg:.1f} s "
+    if not secs:
+        print(f"| {service} | {mode} | ❌ manifest không có thời gian hình | — | — | — | {elapsed} s | — |")
+        sys.exit(0)
+    avg = sum(secs) / len(secs)
+    print(f"| {service} | {mode} | ✅ {len(secs)} hình | {manifest.get('load_seconds') or '—'} s | {avg:.1f} s "
           f"(min {min(secs):.1f}, max {max(secs):.1f}) | {manifest.get('peak_vram_gb') or '—'} GB "
           f"/ {manifest.get('vram_cap_gb') or '—'} GB | {elapsed} s | `{manifest.get('model')}` |")
 elif failed and mtime("images.failed") >= req:
     msg = " ".join(str(e.get("message", "")) for e in failed.get("errors", []))[:300].replace("|", "/")
-    print(f"| {model} | ❌ `{failed.get('reason')}`: {msg} | — | — | — | {elapsed} s | — |")
+    print(f"| {service} | {mode} | ❌ `{failed.get('reason')}`: {msg} | — | — | — | {elapsed} s | — |")
 else:
-    print(f"| {model} | ⏱️ không có kết quả (hết giờ hoặc container lỗi) | — | — | — | {elapsed} s | — |")
+    print(f"| {service} | {mode} | ⏱️ không có kết quả (hết giờ hoặc container lỗi) | — | — | — | {elapsed} s | — |")
 PY
 }
 
 ROWS=""
 LOGS=""
-for model in sdxl flux; do
+SAMPLES=""
+SAMPLE_DIR="$DEPLOY_DIR/shared/bench/image/$CONTENT_ID"
+for spec in image-factory:none image-factory:lightning image-factory:lcm image-factory-gpu1:lightning; do
+  service="${spec%%:*}"
+  mode="${spec#*:}"
   write_request
   start="$(date +%s)"
-  out="$(timeout "$TIMEOUT_S" docker compose --profile image run --rm --no-deps -e IMAGE_GENERATOR="$model" \
-    image-factory python -u worker.py --packages /packages --once 2>&1 || true)"
+  container="bench-${service}-${mode}-$(cat /proc/sys/kernel/random/uuid)"
+  status=0
+  out="$(timeout "$TIMEOUT_S" docker compose --profile image --profile image-gpu1 run --rm --no-deps \
+    --name "$container" -e IMAGE_WORKER_ID="bench-${service}-${mode}" \
+    -e IMAGE_GENERATOR=sdxl -e IMAGE_SDXL_ACCEL="$mode" "$service" \
+    python -u worker.py --packages /packages --once 2>&1)" || status=$?
+  if [ "$status" -eq 124 ]; then
+    docker rm -f "$container" >/dev/null 2>&1 || true
+  fi
   elapsed=$(( $(date +%s) - start ))
-  row="$(summary "$model" "$elapsed" || echo "| $model | ❌ không đọc được kết quả | — | — | — | ${elapsed} s | — |")"
+  row="$(summary "$service" "$mode" "$elapsed" || echo "| $service | $mode | ❌ không đọc được kết quả | — | — | — | ${elapsed} s | — |")"
   ROWS="$ROWS$row"$'\n'
-  LOGS="$LOGS### $model"$'\n'"$(printf '%s\n' "$out" | grep -v -i -E 'token|password|secret' | tail -n 15)"$'\n'
+  LOGS="$LOGS### $service / $mode"$'\n'"$(printf '%s\n' "$out" | grep -v -i -E 'token|password|secret' | tail -n 15)"$'\n'
+  if [[ "$row" == *"✅"* ]]; then
+    temp_dir="$(mktemp -d)"
+    if ops sh -c 'cd "$PACKAGES_ROOT/$1/assets" && tar -cf - ai-s1.png ai-s2.png ai-s3.png' sh "$CONTENT_ID" \
+        | tar -xf - -C "$temp_dir"; then
+      mkdir -p "$SAMPLE_DIR"
+      for scene in s1 s2 s3; do
+        target="$SAMPLE_DIR/$service-$mode-$scene.png"
+        mv "$temp_dir/ai-$scene.png" "$target"
+        SAMPLES="$SAMPLES- \`$target\`"$'\n'
+      done
+    else
+      SAMPLES="$SAMPLES- ❌ Không chép được ảnh $service / $mode"$'\n'
+    fi
+    rm -rf "$temp_dir"
+  fi
 done
 GPU_AFTER="$(GPU_LINE || true)"
 
@@ -123,17 +161,19 @@ echo "=====REPORT-BEGIN====="
 cat <<EOF
 ### Đo tạo hình AI trên server (T045)
 
-Bản đang chạy: \`$RELEASE\` · build image ${BUILD_S} s, image ${IMAGE_SIZE:-?} · model trong /models: ${MODELS_SIZE:-không đọc được} · mỗi model 3 hình 1080×1920, container không mạng, model mount chỉ đọc
+Bản đang chạy: \`$RELEASE\` · build image ${BUILD_S} s, image ${IMAGE_SIZE:-?} · model trong /models: ${MODELS_SIZE:-không đọc được} · mỗi lượt 3 hình 1080×1920, container không mạng, model mount chỉ đọc
 
-| Model | Kết quả | Nạp model | Mỗi hình | VRAM đỉnh / giới hạn | Tổng lượt | Bản model |
-|---|---|---|---|---|---|---|
+| Service / GPU | Chế độ | Kết quả | Nạp model | Mỗi hình | VRAM đỉnh / giới hạn | Tổng lượt | Bản model |
+|---|---|---|---|---|---|---|---|
 ${ROWS}
+Ảnh mẫu trên server:
+${SAMPLES:-Không có ảnh mẫu.}
 GPU (chỉ số, đang dùng, tổng, tải) trước: ${GPU_BEFORE:-?}
 GPU sau: ${GPU_AFTER:-?}
 
 Giới hạn T045: tổng thời gian tạo hình của một video ≤ 15 phút (nạp model + số cảnh ai_image × thời gian mỗi hình).
 
-<details><summary>Log container (15 dòng cuối mỗi model)</summary>
+<details><summary>Log container (15 dòng cuối mỗi lượt)</summary>
 
 \`\`\`
 ${LOGS}
