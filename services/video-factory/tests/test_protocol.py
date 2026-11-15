@@ -112,3 +112,29 @@ class ImageRequestTest(unittest.TestCase):
         self.assertNotEqual(render_marker, image_marker)
         self.assertFalse(resumed)
         self.assertTrue(render_marker.exists())
+
+
+class ImageClaimSafetyTest(unittest.TestCase):
+    def test_unsafe_markers_and_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marker = root / protocol.IMAGE_INPROGRESS_NAME
+            for kind in ("directory", "symlink"):
+                with self.subTest(kind=kind):
+                    if kind == "directory":
+                        marker.mkdir()
+                    else:
+                        marker.symlink_to(root / "missing")
+                    with self.assertRaises(protocol.UnsafePathError):
+                        protocol.claim_inprogress(root, marker.name, "a", 10)
+                    self.assertFalse(protocol.owns_inprogress(marker, "a"))
+                    self.assertFalse(protocol.touch_inprogress(marker, "a"))
+                    marker.rmdir() if kind == "directory" else marker.unlink()
+            marker.write_text("not json")
+            self.assertFalse(protocol.owns_inprogress(marker, "a"))
+            self.assertFalse(protocol.touch_inprogress(marker, "a"))
+            marker.unlink()
+            self.assertFalse(protocol.touch_inprogress(marker, "a"))
+            marker, _ = protocol.claim_inprogress(root, marker.name, "a", 10)
+            self.assertFalse(protocol.touch_inprogress(marker, "b"))
+            self.assertTrue(protocol.touch_inprogress(marker, "a"))

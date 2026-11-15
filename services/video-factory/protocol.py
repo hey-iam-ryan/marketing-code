@@ -226,8 +226,31 @@ def claim_inprogress(directory: Path, name: str, owner: str, stale_after_s: floa
         return marker, resumed
 
 
-def touch_inprogress(marker: Path) -> None:
-    os.utime(marker, None, follow_symlinks=False)
+def _owns_inprogress_unlocked(marker: Path, owner: str) -> bool:
+    try:
+        return (not marker.is_symlink() and marker.is_file()
+                and json.loads(marker.read_text(encoding="utf-8")).get("owner") == owner)
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+        return False
+
+
+def owns_inprogress(marker: Path, owner: str) -> bool:
+    try:
+        with _locked_directory(marker.parent):
+            return _owns_inprogress_unlocked(marker, owner)
+    except OSError:
+        return False
+
+
+def touch_inprogress(marker: Path, owner: str) -> bool:
+    try:
+        with _locked_directory(marker.parent):
+            if not _owns_inprogress_unlocked(marker, owner):
+                return False
+            os.utime(marker, None, follow_symlinks=False)
+            return True
+    except OSError:
+        return False
 
 
 def release_owned_inprogress(marker: Path, owner: str) -> None:

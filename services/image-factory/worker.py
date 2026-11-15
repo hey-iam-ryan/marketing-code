@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import socket
@@ -145,9 +146,14 @@ def _failure_reason(exc: BaseException) -> str:
         return exc.reason
     if isinstance(exc, protocol.ProtocolError):
         return "bad_request"
-    if type(exc).__name__ == "OutOfMemoryError" or isinstance(exc, MemoryError):
+    if _is_oom(exc) or isinstance(exc, MemoryError):
         return "oom"
     return "worker_error"
+
+
+def _is_oom(exc: BaseException) -> bool:
+    return (type(exc).__name__ == "OutOfMemoryError"
+            or isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower())
 
 
 class ImageWorker:
@@ -156,12 +162,24 @@ class ImageWorker:
         self.root = Path(root)
         self.generator = generator
         self.owner = owner or os.environ.get("IMAGE_WORKER_ID") or socket.gethostname()
-        self.stale_after_s = stale_after_s if stale_after_s is not None else float(os.environ.get("IMAGE_CLAIM_STALE_SECONDS", "900"))
+        try:
+            self.stale_after_s = float(stale_after_s if stale_after_s is not None else os.environ.get("IMAGE_CLAIM_STALE_SECONDS", "900"))
+            if not math.isfinite(self.stale_after_s) or self.stale_after_s <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise InvalidGeneratorConfig("IMAGE_CLAIM_STALE_SECONDS phải là số dương") from None
+        self.defer_on_resource_error = os.environ.get("IMAGE_DEFER_ON_RESOURCE_ERROR", "0") == "1"
+        self.deferred_until: dict[str, float] = {}
 
     def run_once(self) -> ImageOutcome:
         """Xử lý tối đa một ``image.request`` đang chờ."""
+        if self.defer_on_resource_error and isinstance(self.generator, _UnavailableGenerator):
+            return ImageOutcome(None, True, "idle")
         pending = protocol.list_image_packages(self.root)
         for content_id in pending:
+            if self.deferred_until.get(content_id, 0) > time.monotonic():
+                continue
+            self.deferred_until.pop(content_id, None)
             outcome = self.process(content_id)
             if outcome.reason != "idle":
                 return outcome
@@ -171,6 +189,7 @@ class ImageWorker:
         marker: Path | None = None
         resumed = False
         interrupted = False
+        generating = False
         try:
             directory = protocol.package_dir(self.root, content_id)
             claim = protocol.claim_inprogress(directory, protocol.IMAGE_INPROGRESS_NAME, self.owner, self.stale_after_s)
@@ -189,14 +208,19 @@ class ImageWorker:
             entries: list[dict[str, Any]] = []
             for item in images:
                 started = time.monotonic()
+                generating = True
                 data = self.generator.generate(
                     styled_prompt(item["prompt"]), NEGATIVE_PROMPT, item["seed"], WIDTH, HEIGHT
                 )
+                generating = False
+                if not protocol.owns_inprogress(marker, self.owner):
+                    return ImageOutcome(content_id, False, "claim_lost")
                 if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise GeneratorUnavailable("bộ tạo hình không trả PNG")
                 name = protocol.image_asset_name(item["scene_id"])
                 protocol.atomic_write_bytes(directory / name, data)
-                protocol.touch_inprogress(marker)
+                if not protocol.touch_inprogress(marker, self.owner):
+                    return ImageOutcome(content_id, False, "claim_lost")
                 entries.append({
                     "scene_id": item["scene_id"],
                     "file": name,
@@ -205,6 +229,8 @@ class ImageWorker:
                     "seconds": round(time.monotonic() - started, 3),
                 })
 
+            if not protocol.owns_inprogress(marker, self.owner):
+                return ImageOutcome(content_id, False, "claim_lost")
             protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
                 "version": protocol.REQUEST_VERSION,
                 "content_id": content_id,
@@ -223,6 +249,8 @@ class ImageWorker:
                 "images": entries,
                 "generated_at": _now(),
             })
+            if not protocol.owns_inprogress(marker, self.owner):
+                return ImageOutcome(content_id, False, "claim_lost")
             protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
                 "version": protocol.REQUEST_VERSION,
                 "content_id": content_id,
@@ -237,6 +265,11 @@ class ImageWorker:
             interrupted = True
             raise
         except Exception as exc:  # noqa: BLE001 - mọi lỗi đều thành images.failed, worker sống tiếp
+            if marker is None or not protocol.owns_inprogress(marker, self.owner):
+                return ImageOutcome(content_id, False, "claim_lost")
+            if self.defer_on_resource_error and generating and (isinstance(exc, GeneratorUnavailable) or _is_oom(exc)):
+                self.deferred_until[content_id] = time.monotonic() + self.stale_after_s
+                return ImageOutcome(content_id, False, "deferred")
             reason = _failure_reason(exc)
             failing = tuple(getattr(exc, "failing", {}) or ())
             self._write_failed(content_id, reason, failing, str(exc))
@@ -323,7 +356,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except GeneratorUnavailable as exc:
         print(json.dumps({"ok": False, "reason": "model_unavailable", "error": str(exc)}, ensure_ascii=False), flush=True)
         generator = _UnavailableGenerator(exc)
-    worker = ImageWorker(args.packages, generator=generator)
+    try:
+        worker = ImageWorker(args.packages, generator=generator)
+    except InvalidGeneratorConfig as exc:
+        print(json.dumps({"ok": False, "reason": "invalid_config", "error": str(exc)}, ensure_ascii=False), flush=True)
+        return 1
     while True:
         outcome = worker.run_once()
         if outcome.reason != "idle" or args.once:

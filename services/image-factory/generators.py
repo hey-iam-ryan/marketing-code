@@ -12,6 +12,7 @@ rồi phóng lên 1080×1920 bằng Lanczos, vì cả hai model kém đi khi sin
 from __future__ import annotations
 
 import io
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -33,8 +34,6 @@ FLUX_LICENSE = "Apache-2.0"
 # Kích thước sinh (bội số 64, khoảng 1 MP, gần 9:16) trước khi phóng lên 1080×1920.
 SDXL_SIZE = (768, 1344)
 FLUX_SIZE = (768, 1360)
-SDXL_STEPS = 28
-SDXL_GUIDANCE = 6.0
 FLUX_STEPS = 4
 
 
@@ -129,7 +128,13 @@ class SdxlGenerator(_Base):
             repo, revision, _ = ACCEL_LORAS[accel]
             loras.append({"name": repo, "revision": revision, "license": "openrail++", "scale": 1.0})
         if style:
-            loras.append({"name": "style", "file": style, "license": "user-provided", "scale": scale})
+            try:
+                with (Path("/models/loras") / style).open("rb") as handle:
+                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            except OSError as exc:
+                raise InvalidGeneratorConfig(f"không đọc được IMAGE_STYLE_LORA: {exc}") from None
+            loras.append({"name": style, "sha256": digest,
+                          "license": "unknown (do người vận hành cung cấp)", "scale": scale})
         steps, guidance = modes[accel]
         return {"accel": accel, "steps": steps, "guidance": guidance,
                 "vae": {"name": VAE_REPO, "revision": VAE_REVISION, "license": "MIT"},
@@ -145,7 +150,7 @@ class SdxlGenerator(_Base):
         try:
             vae = AutoencoderKL.from_pretrained(VAE_REPO, revision=VAE_REVISION,
                                                 torch_dtype=self._torch.float16, local_files_only=True)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError, KeyError, ImportError) as exc:
             raise _unavailable(f"không nạp được {VAE_REPO} từ cache: {exc}") from None
         try:
             pipe = StableDiffusionXLPipeline.from_pretrained(
@@ -174,7 +179,7 @@ class SdxlGenerator(_Base):
                 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/torchinductor")
                 pipe.unet = self._torch.compile(pipe.unet)
             return pipe.to("cuda")
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError, KeyError, ImportError) as exc:
             raise _unavailable(f"không nạp được SDXL hoặc LoRA từ cache: {exc}") from None
 
     def _call(self, prompt: str, negative_prompt: str, generator: Any) -> Any:  # pragma: no cover

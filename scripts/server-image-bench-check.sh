@@ -18,6 +18,13 @@ DEPLOY_DIR="${DEPLOY_DIR:-$HOME/marketing-deploy}"
 cd "$DEPLOY_DIR/current/infra"
 dc() { docker compose --profile image --profile image-gpu1 "$@"; }
 ops() { docker compose exec -T ops "$@"; }
+for service in image-factory image-factory-gpu1; do
+  running="$(docker compose ps --status running -q "$service")"
+  if [ -n "$running" ]; then
+    echo "❌ dừng profile image/image-gpu1 trước khi bench ($service đang chạy)"
+    exit 1
+  fi
+done
 [ -n "$(docker compose ps -q --status running ops)" ] || { echo "❌ Container ops không chạy"; exit 1; }
 
 RELEASE="$(basename "$(readlink -f "$DEPLOY_DIR/current")" | cut -c1-7)"
@@ -91,6 +98,9 @@ def mtime(name):
         return 0
 req = mtime("image.request")
 if done and mtime("images.done") >= req and manifest:
+    if manifest.get("settings", {}).get("accel") != mode or manifest.get("worker_id") != f"bench-{service}-{mode}":
+        print(f"| {service} | {mode} | ❌ sai chế độ hoặc worker_id | — | — | — | {elapsed} s | — |")
+        sys.exit(0)
     secs = [i.get("seconds") for i in manifest.get("images", []) if isinstance(i.get("seconds"), (int, float))]
     if not secs:
         print(f"| {service} | {mode} | ❌ manifest không có thời gian hình | — | — | — | {elapsed} s | — |")
@@ -116,9 +126,15 @@ for spec in image-factory:none image-factory:lightning image-factory:lcm image-f
   mode="${spec#*:}"
   write_request
   start="$(date +%s)"
+  container="bench-${service}-${mode}-$(cat /proc/sys/kernel/random/uuid)"
+  status=0
   out="$(timeout "$TIMEOUT_S" docker compose --profile image --profile image-gpu1 run --rm --no-deps \
+    --name "$container" -e IMAGE_WORKER_ID="bench-${service}-${mode}" \
     -e IMAGE_GENERATOR=sdxl -e IMAGE_SDXL_ACCEL="$mode" "$service" \
-    python -u worker.py --packages /packages --once 2>&1 || true)"
+    python -u worker.py --packages /packages --once 2>&1)" || status=$?
+  if [ "$status" -eq 124 ]; then
+    docker rm -f "$container" >/dev/null 2>&1 || true
+  fi
   elapsed=$(( $(date +%s) - start ))
   row="$(summary "$service" "$mode" "$elapsed" || echo "| $service | $mode | ❌ không đọc được kết quả | — | — | — | ${elapsed} s | — |")"
   ROWS="$ROWS$row"$'\n'

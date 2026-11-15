@@ -51,7 +51,11 @@ trong `$DEPLOY_DIR/shared/bench/image/<content_id>/`.
 Hằng số và bộ đọc nằm trong `services/video-factory/protocol.py` (dùng chung với Ops và Video Factory). Yêu cầu
 "đang chờ" theo cùng quy tắc mtime với `voice.request`/`render.request`. Worker chạy song song với lượt giọng trên
 cùng gói nên dùng marker riêng `.image.inprogress`. Hai worker claim nguyên tử; marker cùng owner
-được nhận lại khi khởi động, marker owner khác chỉ nhận lại sau `IMAGE_CLAIM_STALE_SECONDS` (mặc định 900 giây).
+được nhận lại khi khởi động, marker owner khác chỉ nhận lại sau `IMAGE_CLAIM_STALE_SECONDS` (mặc định 900 giây,
+phải là số dương). GPU1 đặt `IMAGE_DEFER_ON_RESOURCE_ERROR=1`: khi thiếu model hoặc hết bộ nhớ,
+worker nhả gói và tạm bỏ qua trong thời gian này để GPU0 xử lý. GPU0 mặc định ghi lỗi như trước.
+LoRA phong cách ghi SHA-256 và giấy phép chưa xác định trong `images.json`.
+Dừng cả hai profile `image` và `image-gpu1` trước khi chạy benchmark.
 
 ## An toàn nội dung
 

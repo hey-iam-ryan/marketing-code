@@ -373,6 +373,7 @@ services:
     profiles: ["image"]
     environment:
       <<: *image-environment
+      IMAGE_DEFER_ON_RESOURCE_ERROR: "0"
       IMAGE_WORKER_ID: gpu0
       IMAGE_FACTORY_VRAM_GB: ${IMAGE_FACTORY_VRAM_GB:-12}
     deploy:
@@ -388,6 +389,7 @@ services:
     profiles: ["image-gpu1"]
     environment:
       <<: *image-environment
+      IMAGE_DEFER_ON_RESOURCE_ERROR: "1"
       IMAGE_WORKER_ID: gpu1
       IMAGE_FACTORY_VRAM_GB: ${IMAGE_FACTORY_GPU1_VRAM_GB:-9}
     deploy:

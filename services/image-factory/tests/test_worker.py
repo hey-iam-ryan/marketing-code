@@ -272,6 +272,104 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertEqual(worker.main(["--packages", str(self.root), "--once", "--generator", "flux"]), 1)
         self.assertEqual(self.read(protocol.IMAGE_FAILED_NAME)["reason"], "model_unavailable")
 
+    def test_lost_claim_during_generation_or_writes_never_marks_failed(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        marker = self.package / protocol.IMAGE_INPROGRESS_NAME
+        original = protocol.atomic_write_json
+        for stage in ("generate", protocol.IMAGE_MANIFEST_NAME, protocol.IMAGE_DONE_NAME, "replace"):
+            with self.subTest(stage=stage):
+                for name in (protocol.IMAGE_MANIFEST_NAME, protocol.IMAGE_DONE_NAME, protocol.IMAGE_FAILED_NAME):
+                    (self.package / name).unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
+                def steal():
+                    marker.write_text(json.dumps({"owner": "other"}))
+                class Generator(FakeGenerator):
+                    def generate(self, *args, **kwargs):
+                        if stage == "generate":
+                            steal()
+                        return super().generate(*args, **kwargs)
+                replace = os.replace
+                def replace_file(src, dst):
+                    if stage == "replace":
+                        steal()
+                        raise FileNotFoundError("temp removed")
+                    return replace(src, dst)
+                def write(path, payload):
+                    if path.name == stage:
+                        steal()
+                        raise FileNotFoundError("temp removed")
+                    return original(path, payload)
+                with mock.patch.object(protocol, "atomic_write_json", side_effect=write), \
+                        mock.patch.object(protocol.os, "replace", side_effect=replace_file):
+                    outcome = ImageWorker(self.root, generator=Generator(), owner="mine").run_once()
+                self.assertEqual(outcome.reason, "claim_lost")
+                self.assertEqual(json.loads(marker.read_text())["owner"], "other")
+                self.assertFalse((self.package / protocol.IMAGE_DONE_NAME).exists())
+                self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())
+
+    def test_lost_claim_at_publication_and_failure_checks(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        marker = self.package / protocol.IMAGE_INPROGRESS_NAME
+        owns = protocol.owns_inprogress
+        for stage in ("manifest", "done", "failure"):
+            with self.subTest(stage=stage):
+                for name in (protocol.IMAGE_MANIFEST_NAME, protocol.IMAGE_DONE_NAME, protocol.IMAGE_FAILED_NAME):
+                    (self.package / name).unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
+                calls = 0
+                def check(path, owner):
+                    nonlocal calls
+                    calls += 1
+                    target = {"manifest": 2, "done": 3, "failure": 1}[stage]
+                    if calls == target:
+                        marker.write_text(json.dumps({"owner": "other"}))
+                    return owns(path, owner)
+                class Generator(FakeGenerator):
+                    def generate(self, *args, **kwargs):
+                        if stage == "failure":
+                            raise RuntimeError("generator failure")
+                        return super().generate(*args, **kwargs)
+                with mock.patch.object(protocol, "owns_inprogress", side_effect=check):
+                    outcome = ImageWorker(self.root, generator=Generator(), owner="mine").run_once()
+                self.assertEqual(outcome.reason, "claim_lost")
+                self.assertEqual(json.loads(marker.read_text())["owner"], "other")
+                self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())
+                self.assertFalse((self.package / protocol.IMAGE_DONE_NAME).exists())
+                if stage != "done":
+                    self.assertFalse((self.package / protocol.IMAGE_MANIFEST_NAME).exists())
+
+    def test_defer_resource_errors_and_retry_after_cooldown(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        class OutOfMemoryError(Exception):
+            pass
+        for exc in (RuntimeError("CUDA out of memory"), OutOfMemoryError("CUDA"), worker.GeneratorUnavailable("missing")):
+            with self.subTest(exc=exc), mock.patch.dict(os.environ, {"IMAGE_DEFER_ON_RESOURCE_ERROR": "1"}):
+                generator = mock.Mock(spec=FakeGenerator())
+                generator.generate.side_effect = exc
+                image_worker = ImageWorker(self.root, generator=generator, owner="gpu1", stale_after_s=30)
+                with mock.patch.object(worker.time, "monotonic", return_value=100):
+                    self.assertEqual(image_worker.run_once().reason, "deferred")
+                    self.assertEqual(image_worker.run_once().reason, "idle")
+                self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())
+                self.assertFalse((self.package / protocol.IMAGE_INPROGRESS_NAME).exists())
+                with mock.patch.object(worker.time, "monotonic", return_value=131):
+                    self.assertEqual(image_worker.run_once().reason, "deferred")
+                self.assertEqual(generator.generate.call_count, 2)
+
+    def test_unavailable_generator_is_idle_when_deferred(self):
+        self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
+        with mock.patch.dict(os.environ, {"IMAGE_DEFER_ON_RESOURCE_ERROR": "1"}):
+            image_worker = ImageWorker(self.root, generator=worker._UnavailableGenerator(worker.GeneratorUnavailable("missing")))
+            self.assertEqual(image_worker.run_once().reason, "idle")
+        self.assertFalse((self.package / protocol.IMAGE_INPROGRESS_NAME).exists())
+
+    def test_invalid_claim_stale_configuration(self):
+        for value in ("0", "-1", "nan", "inf", "bad"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"IMAGE_CLAIM_STALE_SECONDS": value}):
+                with self.assertRaises(worker.InvalidGeneratorConfig):
+                    ImageWorker(self.root, generator=FakeGenerator())
+                self.assertEqual(worker.main(["--packages", str(self.root), "--once"]), 1)
+
     def test_cli_once_returns_status(self):
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
         self.assertEqual(worker.main(["--packages", str(self.root), "--once"]), 0)
