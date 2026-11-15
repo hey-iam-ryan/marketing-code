@@ -225,8 +225,8 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
 | `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-main`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-main`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
 | `DISPATCHER_ENABLED` (Variable) | Dispatcher | Có | Bật Dispatcher | Đặt `true` (code nhận `1`, `true`, `yes`, `on`) |
-| `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Có | Repo chứa thẻ nội dung `tt:ready` + `loai:noi-dung` | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
-| `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Có | Repo để Planner `--apply` tạo thẻ nội dung | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
+| `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Không (mặc định `marketing-code`) | Repo chứa thẻ nội dung `tt:ready` + `loai:noi-dung` | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
+| `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Không (mặc định `marketing-code`) | Repo để Planner `--apply` tạo thẻ nội dung | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
 | `PLANNER_GITHUB_TOKEN` (Secret) | Planner/thẻ nội dung | Có | Planner tạo Issue; Dispatcher đọc thẻ, ghi label và bình luận | Fine-grained token, **chỉ** repo `marketing-code`, quyền **Issues: Read and write**, **không Contents** |
 | `REPORT_MORNING_TIME` (Variable) | Báo cáo | Khuyến nghị | Giờ báo cáo sáng | Giờ `HH:MM` (24 giờ) do Giám đốc chọn; múi giờ theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`) |
 | `REPORT_TELEGRAM_CHAT_ID` (Variable) | Báo cáo | Khi có lịch báo cáo | Chat/group chứa topic `#báo-cáo` | ID số của group, cùng cách lấy như `APPROVAL_TELEGRAM_CHAT_ID` |

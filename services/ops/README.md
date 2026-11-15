@@ -203,9 +203,9 @@ python3 -m content cards --from "$HOME/marketing-runs/stories.json" --pick 1,3,4
   `title`, `frame`, `claims` kèm nguồn, giữ cả `rank`/`facts` như `--json`; file này là
   đầu vào của `cards` và có thể dùng lại cho `content.run_text`.
 - Dry-run mặc định **không gọi GitHub**: in các thẻ sẽ tạo và dùng `--start-id` (mặc định
-  `vn-0001`) để xem trước `content_id`. `--apply` cần `PLANNER_REPO` và
-  `PLANNER_GITHUB_TOKEN` trong `ops.env` ngoài repo; token chỉ đọc theo **tên** biến và
-  không xuất hiện trong output/lỗi.
+  `vn-0001`) để xem trước `content_id`. `--apply` cần `PLANNER_GITHUB_TOKEN` trong `ops.env`
+  ngoài repo; `PLANNER_REPO` để trống thì dùng `hey-iam-ryan/marketing-code`. Token chỉ đọc
+  theo **tên** biến và không xuất hiện trong output/lỗi.
 - Mỗi thẻ có đúng `tt:inbox`, `nv:copywriter-vn`, `kenh:vn`, `loai:noi-dung` và một khối mã **YAML** ở
   cuối thân thẻ (`content_id`, `title`, `description`, `suggested_frame`, `claims`).
   **Không** tự đặt `tt:ready`: Hermes/Giám đốc chuyển thẻ sang Ready khi muốn Dispatcher
@@ -1081,7 +1081,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
-| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, quyền Issues: write trên repo nội dung |
+| `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, fine-grained chỉ `marketing-code`, quyền Issues: Read and write, không Contents |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
 | `VIDEO_FACTORY_DIR` | suy ra từ file; image: `/app/video-factory` | Nơi có `protocol.py`, `presets.py`, `static_check.py`, `kit/`; compose mount chỉ đọc |
 | `MODEL_MOTION` | — | Model OpenRouter `:free` của vai trò `motion` (viết composition), key `OPENROUTER_API_KEY` trong `ops.env`; thiếu key/model thì bước dựng dùng preset |

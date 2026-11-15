@@ -144,6 +144,17 @@ if [ "$RC" -eq 0 ] && grep -q "FB_PAGE_TOKEN" "$TMP/out" && grep -q "MODEL_CHEAP
    && grep -q "không bắt buộc" "$TMP/out" && no_values; then
   ok "chỉ thiếu tên không bắt buộc: thoát 0"; else bad "chỉ thiếu tên không bắt buộc (rc=$RC)"; fi
 
+# 3b. Repo nội dung để trống dùng mặc định marketing-code: không bắt buộc.
+make_fixtures
+for n in DISPATCHER_GITHUB_REPO PLANNER_REPO; do
+  drop_name "$n"
+done
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 0 ] && grep -q "DISPATCHER_GITHUB_REPO" "$TMP/out" \
+   && grep -q "PLANNER_REPO" "$TMP/out" && grep -q "mặc định marketing-code" "$TMP/out" \
+   && grep -q "không bắt buộc" "$TMP/out" && no_values; then
+  ok "repo nội dung để trống: không bắt buộc, hiện mặc định"; else bad "repo nội dung mặc định (rc=$RC)"; fi
+
 # 4. deploy.yml dùng tên lạ (chưa khai báo nhóm): thoát 1.
 make_fixtures
 cat >"$TMP/deploy-la.yml" <<'YAML'

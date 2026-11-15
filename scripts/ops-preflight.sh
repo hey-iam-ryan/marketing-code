@@ -258,9 +258,7 @@ if [ "$SETTINGS_OK" -eq 1 ]; then
     require_name "$SETTINGS" APPROVAL_TELEGRAM_THREAD_ID "settings.env (APPROVAL_ENABLED đang bật)"
     require_name "$SETTINGS" TELEGRAM_CHANNEL_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
   fi
-  if [ "$dispatcher_on" -eq 1 ]; then
-    require_name "$SETTINGS" DISPATCHER_GITHUB_REPO "settings.env (DISPATCHER_ENABLED đang bật)"
-  fi
+  # DISPATCHER_GITHUB_REPO để trống thì code dùng hey-iam-ryan/marketing-code, nên không bắt buộc.
 fi
 if [ "$SECRETS_OK" -eq 1 ]; then
   require_name "$SECRETS" TELEGRAM_CHANNEL_BOT_TOKEN "secrets/ops.env"

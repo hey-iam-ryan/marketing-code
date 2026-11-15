@@ -190,8 +190,9 @@ python3 -m content cards --from "$run_dir/stories.json" --pick 1,3,4 --apply
 
 - `--pick` là các index Giám đốc đánh **Có** ở bảng mục 4, cách nhau dấu phẩy.
 - Lệnh đầu là dry-run: in thẻ sẽ tạo, không gọi GitHub, dùng `--start-id` để xem trước
-  `content_id`. Lệnh `--apply` cần `PLANNER_REPO` và `PLANNER_GITHUB_TOKEN` trong
-  `ops.env` (chỉ quyền Issues: write trên repo nội dung) và tự tính `content_id` kế tiếp
+  `content_id`. Lệnh `--apply` cần `PLANNER_GITHUB_TOKEN` trong `ops.env` (fine-grained, chỉ
+  repo `marketing-code`, quyền Issues: Read and write, không Contents); `PLANNER_REPO` để
+  trống thì dùng `hey-iam-ryan/marketing-code`. Lệnh tự tính `content_id` kế tiếp
   từ brief của các Issue hiện có (`state=all`, số `vn` lớn nhất + 1; không tái dùng số đã
   cấp). Lệnh đọc lại Issue ngay trước mỗi lần tạo và từ chối nếu id vừa xuất hiện; vì vậy
   **chỉ chạy một `--apply` tại một thời điểm** trên mỗi repo.
