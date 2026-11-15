@@ -143,9 +143,11 @@ services:
       - ../scripts/brand_guard.py:/app/scripts/brand_guard.py:ro
       - ../templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro
       - ../services/video-factory/protocol.py:/app/video-factory/protocol.py:ro
-      # Vai trò motion viết composition trong Ops: cần kit, preset và checker tĩnh của
-      # Video Factory (chỉ thư viện chuẩn), mount chỉ đọc cạnh protocol.py.
+      # Vai trò motion viết composition trong Ops: cần kit, preset, bộ dựng cảnh từ kế
+      # hoạch JSON và checker tĩnh của Video Factory (chỉ thư viện chuẩn), mount chỉ đọc
+      # cạnh protocol.py. Thiếu scene_templates.py là mọi video thành preset (0 request).
       - ../services/video-factory/presets.py:/app/video-factory/presets.py:ro
+      - ../services/video-factory/scene_templates.py:/app/video-factory/scene_templates.py:ro
       - ../services/video-factory/static_check.py:/app/video-factory/static_check.py:ro
       - ../services/video-factory/kit:/app/video-factory/kit:ro
     mem_limit: 512m
