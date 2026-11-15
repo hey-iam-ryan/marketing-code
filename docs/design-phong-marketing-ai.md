@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.10 |
-| Ngày | 14/11/2026 |
+| Phiên bản | 0.11 |
+| Ngày | 15/11/2026 |
+| Thay đổi ở 0.11 | **Trạng thái vận hành:** Phase 1–3 chạy trên server, Phase 2–4 đang chạy thật (T035, T036, T019). Video dựng theo **giọng trước** (giọng VieNeu → LLM `motion` → HyperFrames, plan `261114-1022`). **Hình hoạt hình AI** do container `image-factory` tạo trên GPU của server (SDXL/FLUX, giới hạn 12 GB VRAM, tắt cho tới khi đo đạt; T045). **CD tạo lại mọi container** mỗi lần deploy để mount theo đúng release (#250). Kiểm tra trên server qua workflow **Server check**, không cần SSH |
 | Thay đổi ở 0.10 | **Channel Bible có một nguồn duy nhất** là `templates/channel-bible.vn.md` trong repo `hey-iam-ryan/marketing-code` (D8). Skill `truong-phong`, thiết kế và Planner đọc file này; Planner lấy phiên bản, mã khung và mục định kỳ từ file thay vì chép tay |
 | Thay đổi ở 0.9 | **Ghi các quyết định Phase 1 đã chốt ở Issue #1** (Q1, Q12, Q13, Q14): Hermes chạy trên **server 24/7 do Hậu (`tranhau2005`) quản lý**, **chưa nạp** OpenRouter (model `:free`, 50 request/ngày), **trần chi 0 USD/ngày**, Hậu là người vận hành kỹ thuật. Thêm ngưỡng xem xét nạp 10 USD (A.4) |
 | Thay đổi ở 0.8 | **Credentials chế độ `file` làm mặc định Phase 1–2**: khai báo một lần bằng `init-secrets.sh`, mỗi lần deploy tự đọc, mỗi service một file. Bitwarden thành tùy chọn, bật bằng `SECRETS_MODE=bitwarden` (mục 13) |
@@ -441,7 +442,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
 | `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
 | `scripts/dashboard_config.py` | Kiểm tra cấu hình dashboard trước deploy và trong verify: flag/profile, IPv4 Tailscale, 1–4 IP riêng biệt, credentials, quyền file |
-| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up`, healthcheck, giữ 5 bản, tự rollback |
+| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up --force-recreate` (mount qua `current` chỉ phân giải lúc tạo container), healthcheck, giữ 5 bản, tự rollback |
 | `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`). Không có thì GitHub vẫn gửi email khi deploy lỗi |
 | `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
 | `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3, Caddy khi bật profile `dashboard`). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |

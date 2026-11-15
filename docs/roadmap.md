@@ -19,7 +19,7 @@ Tiến độ: 8/9
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
 | T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | dang-lam | — | #201 |
 
-## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
+## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
 Tiến độ: 19/21
 
@@ -47,7 +47,7 @@ Tiến độ: 19/21
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
 
-## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
+## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
 Tiến độ: 6/10
 
@@ -64,7 +64,7 @@ Tiến độ: 6/10
 | T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | #147 |
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | #152 |
 
-## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
+## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
 Tiến độ: 8/10
 
