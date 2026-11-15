@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from planner.labels import DEFAULT_CONTENT_REPO  # noqa: E402
 from planner.settings import (  # noqa: E402
     BibleFrame,
     BibleProfile,
@@ -28,7 +29,7 @@ class PlannerSettingsTest(unittest.TestCase):
         settings = planner_settings_from_env({})
         self.assertEqual(settings.slots, DEFAULT_SLOTS)
         self.assertEqual(settings.timezone, "Asia/Saigon")
-        self.assertEqual(settings.repo, "")
+        self.assertEqual(settings.repo, DEFAULT_CONTENT_REPO)
         self.assertEqual(settings.slot_budget_usd, 0.0)
         self.assertIsNone(settings.rss_feeds)
         self.assertIn("wikipedia.org", settings.allowed_domains)
@@ -38,7 +39,7 @@ class PlannerSettingsTest(unittest.TestCase):
             {
                 "PLANNER_SLOTS": "5",
                 "PLANNER_TIMEZONE": "UTC",
-                "PLANNER_REPO": "owner/marketing-hq",
+                "PLANNER_REPO": "owner/marketing-code",
                 "PLANNER_SLOT_BUDGET_USD": "0.25",
                 "PLANNER_RSS_FEEDS": "https://a.example/rss, https://b.example/rss",
                 "PLANNER_ALLOWED_DOMAINS": "a.example,b.example",
@@ -46,7 +47,7 @@ class PlannerSettingsTest(unittest.TestCase):
         )
         self.assertEqual(settings.slots, 5)
         self.assertEqual(settings.timezone, "UTC")
-        self.assertEqual(settings.repo, "owner/marketing-hq")
+        self.assertEqual(settings.repo, "owner/marketing-code")
         self.assertEqual(settings.slot_budget_usd, 0.25)
         self.assertEqual(
             settings.rss_feeds,

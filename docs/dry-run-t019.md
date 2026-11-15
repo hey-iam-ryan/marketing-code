@@ -72,7 +72,7 @@ lý do). Không bật Dispatcher chỉ để "đủ bộ" nếu đường duyệ
 - [ ] Có **kênh Telegram riêng để thử** (không dùng kênh thật), bot Ops là admin và đăng được.
 - [ ] Có group với Topics, topic `#duyệt`; bot Ops là thành viên và gửi được trong topic.
 - [ ] `ops.env` có `TELEGRAM_CHANNEL_BOT_TOKEN`, `TELEGRAM_OWNER_ID` (ID số của Giám đốc).
-      Nếu bật Dispatcher: thêm `PLANNER_GITHUB_TOKEN` (quyền Issues: write trên repo nội dung).
+      Nếu bật Dispatcher: thêm `PLANNER_GITHUB_TOKEN` (fine-grained chỉ `marketing-code`, Issues: Read and write, không Contents).
 - [ ] `settings.env` có các tên biến ở mục 5.2; `PACKAGES_ROOT=/packages`;
       `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`.
 - [ ] Có ít nhất một gói thử `state: packaged` trong `/packages/<content_id>/`, có
@@ -226,10 +226,10 @@ PY
 Giám đốc bấm ✅ trên tin nhắn trong `#duyệt`. Người khác bấm phải bị từ chối và không tạo
 job.
 
-Nếu Giám đốc quyết định bật Dispatcher, đặt `DISPATCHER_ENABLED=1`,
-`DISPATCHER_GITHUB_REPO=<owner/repo nội dung>`, giữ `APPROVAL_ENABLED=1`, rồi
-`docker compose up -d ops`. Khi đó yêu cầu duyệt được tạo từ thẻ `tt:ready` có khối brief
-YAML; vẫn chỉ Giám đốc bấm được.
+Nếu Giám đốc quyết định bật Dispatcher, đặt `DISPATCHER_ENABLED=1`, giữ
+`APPROVAL_ENABLED=1`, rồi `docker compose up -d ops`. `DISPATCHER_GITHUB_REPO` để trống thì
+dùng `hey-iam-ryan/marketing-code`; thẻ phải có **cả** `tt:ready` và `loai:noi-dung`, kèm
+khối brief YAML; vẫn chỉ Giám đốc bấm được.
 
 ### 5.4. Pause / resume
 

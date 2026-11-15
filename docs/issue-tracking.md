@@ -3,7 +3,8 @@
 Việc dev của repo này được quản lý bằng **file**: `streams/` là các epic (stream), `tasks/` là các TODO.
 Hai thư mục này là **nguồn sự thật**. Label `tt:*` và trạng thái đóng/mở trên GitHub Issue được **đồng bộ
 hai chiều có kiểm soát** (xem bên dưới), và `docs/roadmap.md` là bản xem sinh tự động. Thẻ nội dung (kênh,
-kịch bản, bài đăng) vẫn dùng label trên Issue của `marketing-hq` làm trạng thái chính.
+kịch bản, bài đăng) là Issue có label `loai:noi-dung` trong chính repo này và cũng dùng label làm
+trạng thái chính. `scripts/roadmap.py` **không bao giờ** ghi vào Issue có label đó.
 
 ```mermaid
 flowchart TD
@@ -129,8 +130,9 @@ Nhập từ các Issue đã có; xem bảng đầy đủ và tiến độ ở `d
 | S3 Phase 3: tích hợp nền tảng | #9 | T013–T019 |
 | S4 Phase 4: tự động hóa toàn bộ | #10 | T020–T024 |
 
-Thẻ nội dung của Phase 2 (chọn chủ đề, Channel Bible, đăng tay, báo cáo) thuộc `marketing-hq`, không có
-file ở đây. Phần "Mở rộng theo tín hiệu" của #10 chưa có task vì chưa có tín hiệu kích hoạt.
+Thẻ nội dung của Phase 2 (chọn chủ đề, Channel Bible, đăng tay, báo cáo) là Issue có label
+`loai:noi-dung` trong repo này, không có file ở đây. Phần "Mở rộng theo tín hiệu" của #10 chưa có
+task vì chưa có tín hiệu kích hoạt.
 
 ## Hook khi push
 

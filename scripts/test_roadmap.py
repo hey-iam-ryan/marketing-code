@@ -2,6 +2,8 @@
 
 Chạy: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
+import contextlib
+import io
 import pathlib
 import sys
 import tempfile
@@ -149,6 +151,37 @@ class CheckFreshness(unittest.TestCase):
         self.assertTrue(any("cũ" in e for e in roadmap.check(repo.root, doc)))
 
 
+class ContentOverlapCheck(unittest.TestCase):
+    def test_task_pointing_to_a_content_card_is_reported(self):
+        repo = Repo(self)
+        repo.stream("S1-phase-1.md", stream_md())
+        repo.task("T001-a.md", task_md(issue=4))
+        doc = repo.root / "roadmap.md"
+        doc.write_text(roadmap.render(repo.load()), encoding="utf-8")
+        self.assertEqual(roadmap.check(repo.root, doc, {4: [roadmap.CONTENT_LABEL]}), [
+            "tasks/T001-a.md: Issue #4 có label loai:noi-dung (thẻ nội dung),"
+            " không được dùng cho việc dev"
+        ])
+        self.assertEqual(roadmap.check(repo.root, doc, {4: ["tt:ready"]}), [])
+
+
+class LabelsJson(unittest.TestCase):
+    def test_parses_gh_issue_list_output(self):
+        raw = [
+            {"number": 4, "labels": [{"name": roadmap.CONTENT_LABEL}, {"name": "tt:ready"}]},
+            {"number": 5, "labels": []},
+        ]
+        self.assertEqual(roadmap.parse_labels_json(raw), {
+            4: [roadmap.CONTENT_LABEL, "tt:ready"],
+            5: [],
+        })
+
+    def test_rejects_shapes_gh_does_not_output(self):
+        for raw in ({4: [roadmap.CONTENT_LABEL]}, [{"labels": []}], [{"number": 4, "labels": ["x"]}]):
+            with self.assertRaises(ValueError):
+                roadmap.parse_labels_json(raw)
+
+
 class PlanSync(unittest.TestCase):
     def build(self):
         repo = Repo(self)
@@ -175,6 +208,15 @@ class PlanSync(unittest.TestCase):
         labels = {2: ["tt:dang-lam"], 3: ["tt:xong", "tt:ready"], 4: ["tt:inbox"]}
         changes = roadmap.plan_sync(rm, labels)
         self.assertEqual([(c.issue, c.add, c.remove) for c in changes], [(3, "tt:xong", ["tt:ready"])])
+
+    def test_content_label_issues_are_skipped(self):
+        rm = self.build()
+        labels = {
+            2: ["tt:dang-lam"],
+            3: ["tt:xong", roadmap.CONTENT_LABEL],
+            4: ["tt:inbox"],
+        }
+        self.assertEqual(roadmap.plan_sync(rm, labels), [])
 
     def test_items_without_issue_are_skipped(self):
         rm = self.build()
@@ -214,7 +256,14 @@ class FakeGh:
                 i["labels"] = [x for x in i["labels"] if x not in drop]
             return ""
         if args[:2] == ["issue", "list"]:
-            return json.dumps([{"number": n, "body": i.get("body", "")} for n, i in self.issues.items()])
+            return json.dumps([
+                {
+                    "number": n,
+                    "body": i.get("body", ""),
+                    "labels": [{"name": x} for x in i.get("labels", [])],
+                }
+                for n, i in self.issues.items()
+            ])
         if args[:2] == ["issue", "create"]:
             n = self.next
             self.next += 1
@@ -365,6 +414,20 @@ class CreateIssues(unittest.TestCase):
         self.assertEqual(gh.issues, {})
         self.assertNotIn("issue:", self.read("T001-a.md"))
 
+    def test_content_card_marker_is_not_adopted(self):
+        gh = FakeGh(
+            {
+                55: {
+                    "body": "<!-- roadmap-id: T001 -->\nThẻ nội dung",
+                    "labels": [roadmap.CONTENT_LABEL],
+                }
+            },
+            next_number=100,
+        )
+        roadmap.create_issues(self.repo.root, self.doc, True, gh)
+        self.assertIn("issue: 101\n", self.read("T001-a.md"))
+        self.assertEqual(gh.issues[55]["labels"], [roadmap.CONTENT_LABEL])
+
     def test_existing_marker_is_adopted_not_duplicated(self):
         gh = FakeGh({55: {"body": "<!-- roadmap-id: T001 -->\nĐã tạo trước đó", "labels": []}}, next_number=100)
         roadmap.create_issues(self.repo.root, self.doc, True, gh)
@@ -445,6 +508,15 @@ class SyncContent(unittest.TestCase):
         roadmap.sync(self.repo.load(), False, self.gh)
         self.assertEqual([c for c in self.gh.calls if c[:2] == ["issue", "edit"]], [])
 
+    def test_content_cards_are_never_edited(self):
+        self.gh.issues[3]["labels"] = [roadmap.CONTENT_LABEL, "tt:inbox"]
+        self.assertEqual(roadmap.sync(self.repo.load(), True, self.gh), 0)
+        self.assertEqual(self.gh.issues[3]["title"], "Tên cũ")
+        self.assertIn("- [ ] việc tay", self.gh.issues[3]["body"])
+        self.assertEqual(self.gh.issues[3]["labels"], [roadmap.CONTENT_LABEL, "tt:inbox"])
+        edits = [c for c in self.gh.calls if c[:2] == ["issue", "edit"]]
+        self.assertEqual([c for c in edits if c[2] == "3"], [])
+
     def test_only_limits_content_but_not_labels(self):
         self.gh.issues[3]["labels"] = ["tt:inbox"]
         roadmap.sync(self.repo.load(), True, self.gh, only={"S1"})
@@ -482,6 +554,23 @@ class PullContent(unittest.TestCase):
     def test_only_requested_fields_are_pulled(self):
         roadmap.pull(self.repo.root, self.doc, 3, True, self.gh, fields=("title",))
         self.assertIn("Chi tiết.", self.read())
+
+    def test_content_card_is_skipped_with_a_note_and_exit_zero(self):
+        self.gh.issues[3]["labels"] = [roadmap.CONTENT_LABEL, "tt:ready"]
+        self.gh.issues[3]["state"] = "CLOSED"
+        self.gh.issues[3]["stateReason"] = "COMPLETED"
+        before = self.read()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(
+                roadmap.pull(self.repo.root, self.doc, 3, True, self.gh), 0
+            )
+        self.assertIn("thẻ nội dung", out.getvalue())
+        self.assertNotIn("::error", out.getvalue())
+        self.assertEqual(self.read(), before)
+        self.assertEqual(
+            [c for c in self.gh.calls if c[:2] == ["issue", "edit"]], []
+        )
 
     def test_issue_without_body_section_keeps_file_body(self):
         self.gh.issues[3]["body"] = "đã xóa khối"

@@ -65,7 +65,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <text x="632" y="244" class="tag live-t" text-anchor="start">MCP github + ops-mcp · T043: đang sửa skill bị mất</text>
 <rect x="1010" y="142" width="330" height="112" rx="10" class="box live"/>
 <text x="1022" y="164" class="t" text-anchor="start">Kanban — GitHub Issues/Projects</text>
-<text x="1022" y="184" class="l" text-anchor="start">Repo marketing-hq: thẻ nội dung</text>
+<text x="1022" y="184" class="l" text-anchor="start">Repo marketing-code: thẻ nội dung (loai:noi-dung)</text>
 <text x="1022" y="200" class="l" text-anchor="start">Trạng thái = label; Projects để xem</text>
 <text x="1022" y="216" class="l" text-anchor="start">Hermes qua GitHub MCP (6 tool)</text>
 <text x="1022" y="244" class="tag live-t" text-anchor="start">T002 xong · nguồn sự thật việc nội dung</text>

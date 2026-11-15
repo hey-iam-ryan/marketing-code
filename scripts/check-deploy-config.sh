@@ -75,7 +75,7 @@ TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
 TELEGRAM_CHANNEL_CHAT_ID|Telegram Channel|1|
 TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-main
 DISPATCHER_ENABLED|Dispatcher|1|
-DISPATCHER_GITHUB_REPO|Dispatcher|1|
+DISPATCHER_GITHUB_REPO|Dispatcher|0|mặc định marketing-code
 DISPATCHER_INTERVAL_SECONDS|Dispatcher|0|
 DISPATCHER_STATE_DB|Dispatcher|0|
 DISPATCHER_REPO_ROOT|Dispatcher|0|
@@ -84,7 +84,7 @@ DISPATCHER_RENDER_TIMEOUT_SECONDS|Dispatcher|0|
 DISPATCHER_MAX_STEP_ATTEMPTS|Dispatcher|0|
 PACKAGES_ROOT|Dispatcher|0|
 PACKAGE_RETENTION_DAYS|Dispatcher|0|
-PLANNER_REPO|Planner/thẻ nội dung|1|
+PLANNER_REPO|Planner/thẻ nội dung|0|mặc định marketing-code
 PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
 PLANNER_SLOTS|Planner/thẻ nội dung|0|
 PLANNER_TIMEZONE|Planner/thẻ nội dung|0|

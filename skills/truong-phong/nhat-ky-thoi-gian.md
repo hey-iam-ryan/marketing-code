@@ -5,7 +5,7 @@ Mục đích: sau mỗi video, ghi lại **từng bước mất bao lâu** để
 **Trạng thái:** quy trình của Phase 2, khi Giám đốc còn đăng tay. Từ Phase 3 (Ops tự đăng sau ✅) **không hỏi mặc định**; chỉ ghi khi Giám đốc yêu cầu. Quy trình này không đụng tới việc đăng bài và không thay đổi quyền của bạn.
 
 ## Nơi ghi
-- Một Issue ghim tên **"Nhật ký thời gian"** trong repo `marketing-hq`. Nếu chưa có, **báo Giám đốc** để tạo hoặc duyệt việc tạo (🔴), không tự tạo ngoài phạm vi `phan-quyen.md`.
+- Một Issue ghim tên **"Nhật ký thời gian"** trong repo `marketing-code`, có label `loai:noi-dung`. Nếu chưa có, **báo Giám đốc** để tạo hoặc duyệt việc tạo (🔴), không tự tạo ngoài phạm vi `phan-quyen.md`.
 - **Mỗi video một comment** trên Issue đó. Không tạo Issue mới cho từng video, không sửa comment cũ.
 - Thẻ nội dung của video (nếu có) chỉ cần link tới comment, để tra lại được.
 
@@ -92,7 +92,7 @@ Khi đã có từ 10 comment trở lên (điều kiện "Xong" của Phase 2), l
 Tính bằng phép cộng đơn giản; không thêm vòng gọi model khi một phép cộng là đủ.
 
 ## Chạy thử (không cần gửi gì thật)
-1. Mở Issue thử trong `marketing-hq` (hoặc đọc ví dụ ở trên) và chọn một video giả.
+1. Mở Issue thử trong `marketing-code` (hoặc đọc ví dụ ở trên) và chọn một video giả.
 2. Gửi tin nhắn mẫu "Mẫu tin nhắn hỏi" cho Hermes ở một cuộc trò chuyện thử, trả lời `kịch bản 20, giọng 15, dựng 90`.
 3. Kiểm tra comment Hermes ghi:
    - có đủ các hàng mã bước, bước không nói đến là `chưa có số liệu` hoặc `—` chứ không bị điền số;

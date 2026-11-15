@@ -127,10 +127,13 @@ run_case "thiếu biến bắt buộc trong secrets" 1 "TELEGRAM_OWNER_ID" \
   -- env bash "$SCRIPT" --settings "$FIX/settings.env.fixture" \
      --secrets "$FIX/ops-missing.env.fixture" --no-docker
 
-run_case "Dispatcher bật thiếu repo và token" 1 "DISPATCHER_GITHUB_REPO" \
-  --also "PLANNER_GITHUB_TOKEN" \
+run_case "Dispatcher bật thiếu token" 1 "PLANNER_GITHUB_TOKEN" \
   -- env bash "$SCRIPT" --settings "$FIX/settings-dispatcher.env.fixture" \
      --secrets "$FIX/ops.env.fixture" --no-docker
+
+run_case "Dispatcher bật, repo để trống dùng mặc định" 0 "PLANNER_GITHUB_TOKEN" \
+  -- env bash "$SCRIPT" --settings "$FIX/settings-dispatcher.env.fixture" \
+     --secrets "$FIX/ops-dispatcher.env.fixture" --no-docker
 
 mkdir -p "$TMP/queue"
 run_case "thư mục DB ghi được" 0 "Thư mục DB ghi được" \

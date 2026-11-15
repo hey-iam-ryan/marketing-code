@@ -184,6 +184,6 @@ Thay đổi có chủ đích so với T046: trước đây validator nhận mọ
 1. ~~Ngưỡng điểm~~ Đã chốt: 4 trên thang 5.
 2. Model nào làm Brand Guard (vai trò `reviewer`), và có đủ hạn mức free khi `manager` đã dùng phần lớn 50 request
    mỗi ngày (xem Phụ lục A.5)? Chưa chọn; cần để viết client gọi OpenRouter và chấm kịch bản mẫu thật.
-3. Thư mục nào chứa kịch bản thật? Mẫu nằm ở `templates/`; kịch bản đã duyệt có thể thuộc `marketing-hq`
+3. Thư mục nào chứa kịch bản thật? Mẫu nằm ở `templates/`; kịch bản đã duyệt chỉ nằm trong Issue có label `loai:noi-dung`
    vì có thể chứa nội dung từ Internet (`design:79`).
 4. Video dài (`format: long`) có cần trường khác với Shorts, ví dụ chương hoặc mốc thời gian?

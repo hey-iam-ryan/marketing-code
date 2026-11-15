@@ -2,7 +2,10 @@
 """Roadmap dạng file: streams/ (epic) và tasks/ (TODO) là nguồn sự thật về công việc dev của repo này.
 
 Lệnh:
-  check            kiểm tra hợp lệ + docs/roadmap.md còn mới (thoát mã 1 nếu lỗi)
+  check [--labels-json PATH]
+                   kiểm tra hợp lệ + docs/roadmap.md còn mới; kèm JSON của
+                   `gh issue list --state all --limit 1000 --json number,labels` (PATH) thì báo lỗi
+                   nếu file tasks/ trỏ tới thẻ nội dung loai:noi-dung
   render           ghi lại docs/roadmap.md từ streams/ và tasks/
   sync [--apply] [--changed-since REV]
                    chiếu trạng thái sang label tt:*, tiêu đề và khối mô tả của Issue (mặc định chỉ in
@@ -11,7 +14,8 @@ Lệnh:
                    tạo Issue cho file chưa có `issue:` và ghi số Issue vào file
   pull --issue N [--fields status,title,body] [--apply]
                    cập nhật file theo MỘT Issue vừa bị đóng/mở lại/đổi label/sửa; chỉ kéo các trường
-                   trong --fields (mặc định status), tức các trường sự kiện thật sự đổi
+                   trong --fields (mặc định status), tức các trường sự kiện thật sự đổi; bỏ qua thẻ
+                   nội dung loai:noi-dung
 
 Mỗi file có frontmatter phẳng `khóa: giá trị` (danh sách viết `[T001, T002]`), không cần thư viện ngoài.
 Trạng thái, tiêu đề và mô tả đi file -> Issue (`sync`). Chiều ngược (`pull`) chỉ nhận MỘT Issue theo sự kiện,
@@ -30,6 +34,9 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "services" / "ops"))
+from planner.labels import CONTENT_LABEL  # noqa: E402
+
 DOC = ROOT / "docs" / "roadmap.md"
 STATUSES = ["inbox", "ready", "dang-lam", "cho-duyet", "xong", "bi-chan"]
 STREAM_KEYS = {"id", "title", "phase", "issue", "status"}
@@ -223,7 +230,44 @@ def render(rm: Roadmap) -> str:
     return "\n".join(out).rstrip("\n") + "\n"
 
 
-def check(root: pathlib.Path, doc: pathlib.Path) -> list:
+def content_overlap(rm: Roadmap, labels_by_issue: dict) -> list:
+    """File tasks/ trỏ tới Issue có label thẻ nội dung là lỗi cấu hình."""
+    errors = []
+    for it in rm.items:
+        if it.issue is None:
+            continue
+        labels = labels_by_issue.get(it.issue, [])
+        if CONTENT_LABEL in labels:
+            errors.append(
+                f"{it.file}: Issue #{it.issue} có label {CONTENT_LABEL} (thẻ nội dung),"
+                " không được dùng cho việc dev"
+            )
+    return errors
+
+
+def parse_labels_json(raw: object) -> dict:
+    """Chuyển JSON của `gh issue list --state all --json number,labels` thành {số: [label]}."""
+    if not isinstance(raw, list):
+        raise ValueError("cần mảng JSON của `gh issue list --json number,labels`")
+    labels_by_issue: dict = {}
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("number"), int):
+            raise ValueError("mỗi mục cần `number` là số nguyên")
+        labels = entry.get("labels") or []
+        if not isinstance(labels, list):
+            raise ValueError(f"Issue #{entry['number']} có `labels` không phải mảng")
+        names = []
+        for label in labels:
+            if not isinstance(label, dict) or not isinstance(label.get("name"), str):
+                raise ValueError(f"Issue #{entry['number']} có label không có `name`")
+            names.append(label["name"])
+        labels_by_issue[entry["number"]] = names
+    return labels_by_issue
+
+
+def check(
+    root: pathlib.Path, doc: pathlib.Path, labels_by_issue: Optional[dict] = None
+) -> list:
     try:
         rm = load(root)
     except RoadmapError as exc:
@@ -231,6 +275,10 @@ def check(root: pathlib.Path, doc: pathlib.Path) -> list:
     errors = validate(rm)
     if errors:
         return errors
+    if labels_by_issue is not None:
+        errors.extend(content_overlap(rm, labels_by_issue))
+        if errors:
+            return errors
     if not doc.exists():
         return [f"{doc.name} chưa có: chạy `python3 scripts/roadmap.py render`"]
     if doc.read_text(encoding="utf-8") != render(rm):
@@ -243,8 +291,11 @@ def plan_sync(rm: Roadmap, labels_by_issue: dict) -> list:
     for it in rm.items:
         if it.issue is None:
             continue
+        all_labels = labels_by_issue.get(it.issue, [])
+        if CONTENT_LABEL in all_labels:
+            continue
         want = "tt:" + it.status
-        current = [n for n in labels_by_issue.get(it.issue, []) if n.startswith("tt:")]
+        current = [n for n in all_labels if n.startswith("tt:")]
         if current != [want]:
             changes.append(Change(it.issue, want, [n for n in current if n != want]))
     return changes
@@ -363,7 +414,14 @@ def sync(rm: Roadmap, apply: bool, gh: Callable = run_gh, only: Optional[set] = 
             continue
         try:
             data = json.loads(gh(["issue", "view", str(it.issue), "--json", "labels,title,body"]))
-            labels[it.issue] = [x["name"] for x in data["labels"]]
+            names = [x["name"] for x in data["labels"]]
+            if CONTENT_LABEL in names:
+                print(
+                    f"::warning::Issue #{it.issue} ({it.id}) có label {CONTENT_LABEL};"
+                    " bỏ qua (roadmap chỉ quản lý thẻ dev)"
+                )
+                continue
+            labels[it.issue] = names
             issues[it.issue] = {"title": data.get("title", ""), "body": data.get("body") or ""}
         except (GhError, KeyError, json.JSONDecodeError) as exc:
             failures += 1
@@ -493,6 +551,12 @@ def pull(root: pathlib.Path, doc: pathlib.Path, number: int, apply: bool, gh: Ca
     try:
         data = json.loads(gh(["issue", "view", str(number), "--json", "state,stateReason,labels,title,body"]))
         labels = [x["name"] for x in data["labels"]]
+        if CONTENT_LABEL in labels:
+            print(
+                f"Issue #{number} có label {CONTENT_LABEL} (thẻ nội dung);"
+                " roadmap bỏ qua, không cập nhật"
+            )
+            return 0
         warnings: list = []
         updates: dict = {}
         if "status" in fields:
@@ -589,12 +653,31 @@ def create_issues(root: pathlib.Path, doc: pathlib.Path, apply: bool, gh: Callab
             print(f"::error::{e}")
         return 1
     try:
-        listing = json.loads(gh(["issue", "list", "--state", "all", "--limit", "1000", "--json", "number,body"]))
+        listing = json.loads(
+            gh(
+                [
+                    "issue",
+                    "list",
+                    "--state",
+                    "all",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    "number,body,labels",
+                ]
+            )
+        )
     except (GhError, json.JSONDecodeError) as exc:
         print(f"::error::Không liệt kê được Issue: {exc}")
         return 1
     known: dict = {}
     for entry in listing:
+        names = [
+            label.get("name") if isinstance(label, dict) else label
+            for label in entry.get("labels", [])
+        ]
+        if CONTENT_LABEL in names:
+            continue
         m = MARKER_RE.search(entry.get("body") or "")
         if m:
             known.setdefault(m.group(1), entry["number"])
@@ -635,7 +718,19 @@ def create_issues(root: pathlib.Path, doc: pathlib.Path, apply: bool, gh: Callab
 def main(argv: list) -> int:
     cmd = argv[0] if argv else ""
     if cmd == "check":
-        errors = check(ROOT, DOC)
+        labels_by_issue = None
+        if "--labels-json" in argv:
+            rest = argv[argv.index("--labels-json") + 1:]
+            if not rest:
+                print("Thiếu PATH cho --labels-json")
+                return 2
+            try:
+                raw = json.loads(pathlib.Path(rest[0]).read_text(encoding="utf-8"))
+                labels_by_issue = parse_labels_json(raw)
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"Không đọc được --labels-json: {exc}")
+                return 2
+        errors = check(ROOT, DOC, labels_by_issue)
         for e in errors:
             print(f"::error::{e}")
         if not errors:

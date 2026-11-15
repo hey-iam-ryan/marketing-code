@@ -22,6 +22,7 @@ from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from content.policy import hostname
+from planner.labels import DEFAULT_CONTENT_REPO
 
 DEFAULT_TIMEZONE = "Asia/Saigon"
 DEFAULT_SLOTS = 3
@@ -353,7 +354,7 @@ class PlannerSettings:
 
     slots: int = DEFAULT_SLOTS
     timezone: str = DEFAULT_TIMEZONE
-    repo: str = ""
+    repo: str = DEFAULT_CONTENT_REPO
     slot_budget_usd: float = DEFAULT_SLOT_BUDGET_USD
     rss_feeds: Optional[tuple[str, ...]] = None
     allowed_domains: tuple[str, ...] = field(
@@ -399,8 +400,9 @@ def planner_settings_from_env(
 ) -> PlannerSettings:
     """Đọc cấu hình Planner; cấu hình sai ném ``ValueError`` để nơi gọi fail closed.
 
-    ``PLANNER_REPO`` và token ``PLANNER_GITHUB_TOKEN`` chỉ bắt buộc khi chạy
-    ``--apply``; chế độ dry-run không cần. Token không bao giờ nằm trong đối tượng này.
+    ``PLANNER_GITHUB_TOKEN`` chỉ bắt buộc khi chạy ``--apply``; ``PLANNER_REPO`` để trống
+    thì dùng ``DEFAULT_CONTENT_REPO``; chế độ dry-run không cần. Token không bao giờ nằm
+    trong đối tượng này.
     Bible đọc từ ``bible_path``; thiếu hoặc hỏng file thì dùng ``DEFAULT_BIBLE`` và ghi
     đúng một cảnh báo chỉ nêu tên file (không nêu đường dẫn hay nội dung).
     """
@@ -449,7 +451,7 @@ def planner_settings_from_env(
     return PlannerSettings(
         slots=slots,
         timezone=timezone,
-        repo=_env_text(env, ENV_REPO),
+        repo=_env_text(env, ENV_REPO) or DEFAULT_CONTENT_REPO,
         slot_budget_usd=budget,
         rss_feeds=rss_feeds,
         allowed_domains=allowed_domains,

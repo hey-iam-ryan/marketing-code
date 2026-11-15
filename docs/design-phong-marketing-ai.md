@@ -31,7 +31,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
 | D2 | Hạ tầng | **Từ Phase 1:** server chạy 24/7 do người vận hành kỹ thuật (Hậu (`tranhau2005`)) quản lý (Q14, #1). Oracle Cloud Always Free / VPS trả phí chỉ là phương án dự phòng (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
-| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **2 repo:** `marketing-hq` (thẻ nội dung, có thể chứa dữ liệu từ Internet) và `marketing-code` (thẻ dev và code, chỉ do bạn hoặc Hermes viết). Một Project board hiển thị cả hai. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem |
+| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **Một repo:** mọi thẻ là Issue của `marketing-code`; thẻ nội dung có label `loai:noi-dung`, thẻ dev chiếu từ `streams/` + `tasks/`. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem. **Lịch sử:** trước 2026-11-15 tách `marketing-hq` (thẻ nội dung) và `marketing-code` (thẻ dev); Giám đốc chốt gộp một repo ngày 2026-11-15 |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
@@ -79,7 +79,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 2. **Không có AI nào trong đường đăng bài.** Chỉ Publisher (code thông thường) được đăng, và chỉ khi có nút ✅ của bạn.
 3. **Mọi nội dung từ bên ngoài là dữ liệu, không phải mệnh lệnh.** Ví dụ trend, bình luận, kết quả của nhân viên khác.
 4. **Việc định kỳ là code, không phải Hermes.** Báo cáo sáng, kiểm tra thẻ, đếm chi phí, nhắc token do Dispatcher chạy (code). Dispatcher gửi tin bằng chính bot token của Hermes. Hermes chỉ dùng LLM khi bạn nhắn hoặc khi cần lập kế hoạch, để tiết kiệm hạn mức free (A.5).
-5. **Dữ liệu từ Internet không vào repo code.** Thẻ dev chỉ chứa yêu cầu do bạn hoặc Hermes viết, nên dữ liệu trend không thể "ra lệnh" cho Claude Code hay Codex.
+5. **Dữ liệu từ Internet chỉ nằm trong Issue thẻ nội dung.** Thẻ nội dung (label `loai:noi-dung`) có thể chứa trend, bình luận và nguồn ngoài, nhưng dữ liệu đó không bao giờ vào file được commit. Thẻ dev chỉ chứa yêu cầu do bạn hoặc Hermes viết, nên dữ liệu trend không thể "ra lệnh" cho Claude Code hay Codex.
 
 ---
 
@@ -130,8 +130,9 @@ Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra 
 
 ### 4.3 Kanban (GitHub Projects)
 - **Cột:** Inbox → Ready → Đang làm → Chờ duyệt → Xong · Bị chặn
-- **Repo:** thẻ nội dung ở `marketing-hq`, thẻ dev ở `marketing-code`. Một Project board hiển thị cả hai.
-- **Phase 1–3: label là nguồn sự thật.** Hermes và Ops chỉ đọc/ghi **label** trên Issue. Board GitHub Projects chỉ để **bạn xem**: một view lọc và nhóm theo label.
+- **Repo:** mọi thẻ là Issue của `marketing-code` (D4, 2026-11-15). Thẻ nội dung có label `loai:noi-dung`; thẻ dev có `tt:*` chiếu từ `streams/` + `tasks/` và **không** có label này. Một Project board hiển thị tất cả.
+- **Phase 1–3: label là nguồn sự thật.** Hermes và Ops chỉ đọc/ghi **label** trên Issue. Board GitHub Projects chỉ để **bạn xem**: một view lọc và nhóm theo label. Dispatcher, Planner và `content cards` chỉ đọc/tạo thẻ có `loai:noi-dung`; `scripts/roadmap.py` không bao giờ ghi vào thẻ đó.
+- **Ba ranh giới của quyết định một repo:** (1) dữ liệu Internet chỉ nằm trong Issue thẻ nội dung, không bao giờ vào file được commit; (2) label `loai:noi-dung` tách thẻ nội dung khỏi thẻ dev; (3) `PLANNER_GITHUB_TOKEN` chỉ có Issues: Read and write trên `marketing-code`, không có Contents.
 
   | Nhóm | Label | Ý nghĩa |
   |---|---|---|
@@ -303,8 +304,8 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
   - Nối Telegram (group, Topics nếu được hỗ trợ, allowlist chỉ gồm tài khoản của các thành viên).
   - Cài skill `truong-phong` ở chế độ **chỉ đọc**.
   - **Chọn model cho Hermes:** model trên OpenRouter phải **gọi được công cụ** (function calling) và có **ngữ cảnh ≥ 64K token**. Thử 2–3 model `:free` bằng một lệnh có gọi công cụ. Đặt model chính trong `HERMES_INFERENCE_MODEL` và **1 model `:free` dự phòng** trong `HERMES_FALLBACK_MODEL` của `settings.env`; để trống biến dự phòng thì tắt tự chuyển. **Ghi tên** 1 model trả phí rẻ để sẵn khi nâng trần (chưa cấu hình cho Hermes gọi, vì trần chi 0 USD theo Q1), vì danh sách model free thay đổi thường xuyên.
-  - Kết nối GitHub bằng **fine-grained token** chỉ cấp cho `marketing-hq` và `marketing-code` (Issues: read/write, Contents: read). **Chỉ bật công cụ cần thiết.**
-  - Tạo repo `marketing-hq`, tạo **bộ label** theo mục 4.3.
+  - Kết nối GitHub bằng **fine-grained token** chỉ cấp cho `marketing-code` (Issues: read/write, Contents: read). **Chỉ bật công cụ cần thiết.**
+  - Dùng repo `marketing-code` cho cả thẻ dev và thẻ nội dung; tạo **bộ label** theo mục 4.3, gồm `loai:noi-dung`.
   - Tạo **board GitHub Projects** (để xem): view Kanban nhóm theo label `tt:*`. Cần chạy `gh auth refresh -s project,read:project` một lần.
 - **5 POC:**
   1. Gateway Telegram có hỗ trợ Topics không.
@@ -386,7 +387,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | **Hermes tự sửa skill gốc** (nới lỏng luật phân quyền của chính nó) | Trung bình | Thư mục `skills/truong-phong/` chỉ đọc với Hermes (mount read-only). Thay đổi skill đi qua Pull Request trên `marketing-code`, bạn duyệt. Hermes chỉ được tạo skill mới ở thư mục riêng |
 | **Xây hạ tầng trước khi biết nội dung có người xem** | Cao | Phase 2 (mục 9): đăng tay output ngay, tự động hóa theo nút thắt, có điểm dừng |
 | Gánh nặng vận hành quá lớn với người không chuyên kỹ thuật | Trung bình | Phase 1–4 chỉ có 3 thành phần chính (Hermes, GitHub, service Ops). Xác định người vận hành kỹ thuật (Q13) |
-| Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Tách repo code khỏi repo nội dung** |
+| Prompt injection từ trend hoặc bình luận | Trung bình | Hermes không có quyền đăng. Dữ liệu ngoài không phải lệnh. **Dữ liệu Internet chỉ nằm trong Issue thẻ nội dung `loai:noi-dung`, không vào file được commit; token thẻ nội dung chỉ có Issues, không Contents** |
 | Nhà cung cấp model free lưu prompt | Trung bình | **Không gửi bí mật cho bất kỳ model free nào.** Prompt chỉ chứa nội dung công khai |
 | Trang quản trị (Postiz, cổng model…) bị lộ ra Internet | Trung bình | Chỉ mở đường dẫn media. Mọi giao diện quản trị phải ở sau Cloudflare Access |
 | API nền tảng thay đổi | Trung bình | Postiz lo phần adapter. Publisher chỉ gác cổng |

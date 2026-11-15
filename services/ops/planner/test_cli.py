@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from planner.__main__ import main  # noqa: E402
+from planner.labels import DEFAULT_CONTENT_REPO  # noqa: E402
 
 TZ = ZoneInfo("Asia/Saigon")
 ENV = {"PLANNER_TIMEZONE": "Asia/Saigon", "PLANNER_SLOTS": "3"}
@@ -93,7 +94,9 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.transport.calls, [])
         self.assertIn("=== Thẻ Kanban sẽ tạo (2) ===", out)
-        self.assertIn("Labels: tt:inbox, nv:copywriter-vn, kenh:vn", out)
+        self.assertIn(
+            "Labels: tt:inbox, nv:copywriter-vn, kenh:vn, loai:noi-dung", out
+        )
         self.assertIn("Ghi chú an toàn", out)
 
     def test_week_key_changes_across_sunday_monday_boundary(self):
@@ -136,23 +139,11 @@ class DryRunTest(unittest.TestCase):
 
 
 class ApplyGuardTest(unittest.TestCase):
-    def test_apply_without_repo_refuses_before_network(self):
-        transport = FakeTransport()
-        code, out, err = run_cli(
-            ["--apply"],
-            env={"PLANNER_GITHUB_TOKEN": TOKEN_VALUE},
-            transport=transport,
-        )
-        self.assertNotEqual(code, 0)
-        self.assertEqual(transport.calls, [])
-        self.assertIn("PLANNER_REPO", err)
-        self.assertNotIn(TOKEN_VALUE, out + err)
-
     def test_apply_without_token_refuses_without_printing_secret(self):
         transport = FakeTransport()
         code, out, err = run_cli(
             ["--apply"],
-            env={"PLANNER_REPO": "owner/marketing-hq"},
+            env={"PLANNER_REPO": "owner/marketing-code"},
             transport=transport,
         )
         self.assertNotEqual(code, 0)
@@ -173,6 +164,21 @@ class ApplyGuardTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(transport.calls, [])
         self.assertIn("owner/repo", err)
+
+    def test_apply_announces_the_repo_it_will_write(self):
+        transport = FakeTransport()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "empty.json"
+            path.write_text("[]", encoding="utf-8")
+            code, out, err = run_cli(
+                ["--apply", "--candidates", str(path)],
+                env={"PLANNER_GITHUB_TOKEN": TOKEN_VALUE},
+                transport=transport,
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn(DEFAULT_CONTENT_REPO, err)
+        self.assertNotIn(TOKEN_VALUE, out + err)
+        self.assertEqual(transport.calls, [])
 
 
 if __name__ == "__main__":

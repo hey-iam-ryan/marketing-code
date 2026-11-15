@@ -7,9 +7,9 @@ Chạy từ ``services/ops``::
     python3 -m planner --apply                        # tạo Issue trong repo nội dung
 
 Mặc định là **dry-run**: chỉ in kế hoạch, thẻ Kanban và tin nhắn sẵn sàng cho ``#duyệt``;
-không ghi GitHub, không gửi Telegram. ``--apply`` cần ``PLANNER_REPO`` và token
-``PLANNER_GITHUB_TOKEN`` trong ``ops.env`` ngoài repo; thiếu một trong hai thì từ chối
-với mã thoát khác 0 và không in giá trị token. Không lệnh nào tự đặt thẻ sang
+không ghi GitHub, không gửi Telegram. ``--apply`` cần token ``PLANNER_GITHUB_TOKEN`` trong
+``ops.env`` ngoài repo; ``PLANNER_REPO`` để trống thì dùng repo mặc định. Thiếu token thì
+từ chối với mã thoát khác 0 và không in giá trị token. Không lệnh nào tự đặt thẻ sang
 ``tt:ready`` hay tự đăng nội dung.
 """
 from __future__ import annotations
@@ -157,6 +157,7 @@ def main(
                 file=err,
             )
             return EXIT_CONFIG
+        print(f"Planner --apply sẽ ghi Issue vào {settings.repo}.", file=err)
 
     try:
         now = float(clock())

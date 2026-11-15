@@ -3,7 +3,7 @@
 Chạy: python3 -m unittest discover -s scripts -p 'test_*.py'
 
 Bốn nhóm kiểm tra (phase 02 của plan 261114-0928-bible-single-source):
-1. Không file nào ngoài ``plans/`` nhắc bản Bible cũ trong ``marketing-hq``.
+1. Không file nào ngoài ``plans/`` nhắc bản Bible cũ trong repo nội dung cũ.
 2. Mã khung trong từ khóa Planner khớp đúng mục 6 của Bible, cả hai chiều.
 3. Tên và ngày của mục định kỳ trong Planner khớp mục 7 của Bible.
 4. Bible VN đã chốt: mục 1–8 không còn ``(đề xuất)`` hay trường ``<…>``.
@@ -28,7 +28,7 @@ from planner.settings import (  # noqa: E402
 
 BIBLE = REPO_ROOT / "templates" / "channel-bible.vn.md"
 # Ghép chuỗi để chính file test không khớp với mẫu cấm.
-FORBIDDEN_REFERENCE = "marketing-hq" + "/channel-bible"
+FORBIDDEN_REFERENCE = "marketing-" + "hq" + "/channel-bible"
 SKIP_DIRS = {
     ".git",
     "plans",

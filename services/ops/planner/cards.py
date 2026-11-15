@@ -24,6 +24,7 @@ from planner.card_types import (
     validate_labels,
 )
 from planner.labels import (
+    CONTENT_LABEL,
     TT_BI_CHAN,
     TT_CHO_DUYET,
     TT_DANG_LAM,
@@ -93,7 +94,7 @@ def build_card(
     marker = planner_marker(plan.week.week_key, slot.index)
     title = _card_title(slot, plan)
     body = _card_body(slot, plan, nv_code=nv_code, marker=marker)
-    labels = (status, f"nv:{nv_code}", channel)
+    labels = (status, f"nv:{nv_code}", channel, CONTENT_LABEL)
     return KanbanCard(title=title, body=body, labels=labels, marker=marker)
 
 
@@ -183,6 +184,7 @@ def trend_in_data_block(card: KanbanCard, trend: TrendItem) -> bool:
 
 
 __all__ = [
+    "CONTENT_LABEL",
     "DATA_BLOCK_END",
     "DATA_BLOCK_START",
     "DEFAULT_CHANNEL",
