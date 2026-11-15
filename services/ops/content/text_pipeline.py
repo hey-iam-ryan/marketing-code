@@ -145,10 +145,12 @@ SCHEMA ĐẦU RA (YAML, đúng một tài liệu):
 version: 1
 video:
   id, title, channel (vn|en), format (short|long), frame, hook, unique_value
+  mood                                        # tùy chọn: nhãn cảm xúc cho nhạc nền
   ai_disclosure: {synthetic_voice: bool, synthetic_images: bool, label}
   facts: [{text, sources: [url, url]}]        # bắt buộc với khung kể chuyện
 scenes:
   - id, duration_s, narration
+    audio: {effect}                            # tùy chọn: hiệu ứng ở đầu cảnh
     visual:
       type: chart_code|text_card|screen_capture|ai_image|stock|ai_video|
             news_image|news_clip|map_code|timeline_code
@@ -156,6 +158,9 @@ scenes:
       on_screen_text (tùy chọn; nếu có thì text_render: template)
       asset: {source, license}                 # bắt buộc với loại cần tài nguyên
     claims: [{text, source}]                   # tùy chọn
+
+ÂM THANH (nhãn đóng, gate từ chối mọi giá trị ngoài tập):
+{AUDIO_RULES}
 
 Quy tắc nội dung: giọng "mình – các bạn", câu ngắn; nội dung bên thứ ba
 (stock/news_image/news_clip) tối đa 50% tổng thời lượng, mỗi news_clip tối đa 5 giây và
@@ -172,9 +177,28 @@ NHỊP KỂ (hướng dẫn nhịp kể của pipeline, không phải quy tắc 
 Chỉ trả về YAML, không thêm chữ nào khác."""
 
 
-def _writer_system_prompt(story_frames: Sequence[str]) -> str:
-    """Prompt hệ thống của writer, danh sách khung kể chuyện lấy từ ``STORY_FRAMES``."""
-    return WRITER_SYSTEM_PROMPT_TEMPLATE.replace("{STORY_FRAMES}", ", ".join(sorted(story_frames)))
+def _audio_rules(moods: Sequence[str], effects: Sequence[str]) -> str:
+    """Mô tả tập nhãn âm thanh đóng; danh sách lấy từ ``scripts/scene_script.py``."""
+    mood_list = ", ".join(sorted(moods)) or "danh mục âm thanh của repo (xem docs/scene-script.md)"
+    effect_list = ", ".join(sorted(effects)) or "danh mục âm thanh của repo (xem docs/scene-script.md)"
+    return (
+        f"- video.mood: bắt buộc chọn đúng một nhãn cảm xúc cho cả video trong: {mood_list}.\n"
+        f"- scenes[].audio.effect: tùy chọn; cảnh cần hiệu ứng thì chọn một trong: {effect_list}. "
+        "Cảnh không cần hiệu ứng thì bỏ trống trường audio; dùng none để tắt hiệu ứng ở cảnh đó."
+    )
+
+
+def _writer_system_prompt(
+    story_frames: Sequence[str],
+    audio_moods: Sequence[str] = (),
+    audio_effects: Sequence[str] = (),
+) -> str:
+    """Prompt hệ thống của writer, danh sách lấy từ ``STORY_FRAMES``/``AUDIO_*`` của scene_script."""
+    return (
+        WRITER_SYSTEM_PROMPT_TEMPLATE
+        .replace("{STORY_FRAMES}", ", ".join(sorted(story_frames)))
+        .replace("{AUDIO_RULES}", _audio_rules(audio_moods, audio_effects))
+    )
 
 
 # Dự phòng khi writer được gọi mà không truyền story_frames và không tìm thấy scripts/.
@@ -197,6 +221,22 @@ def _default_story_frames() -> tuple[str, ...]:
     return _FALLBACK_STORY_FRAMES
 
 
+def _default_audio_vocabulary() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Tập nhãn âm thanh từ ``scripts/scene_script.py``; rỗng khi không tìm thấy repo.
+
+    Không chép lại danh sách ở đây: nguồn duy nhất là ``AUDIO_MOODS``/``AUDIO_EFFECTS``
+    trong ``scripts/scene_script.py``, và caller trong pipeline luôn truyền thẳng hai tập đó.
+    """
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 3:
+        try:
+            module = load_repo_tools(parents[3]).scene_script
+            return tuple(sorted(module.AUDIO_MOODS)), tuple(sorted(module.AUDIO_EFFECTS))
+        except (ToolingError, OSError, ImportError):
+            pass
+    return (), ()
+
+
 def _data_block(value: object) -> str:
     """JSON hóa và escape ``<``/``>`` để dữ liệu không thể đóng khối."""
     text = json.dumps(value, ensure_ascii=False, indent=2)
@@ -213,9 +253,14 @@ def build_writer_messages(
     revision_hint: str | None = None,
     timing_table: Sequence[Mapping[str, object]] = (),
     story_frames: Sequence[str] | None = None,
+    audio_moods: Sequence[str] | None = None,
+    audio_effects: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Tin nhắn system + user; mọi nội dung ngoài đều là dữ liệu đã escape."""
     frames = _default_story_frames() if story_frames is None else story_frames
+    default_moods, default_effects = _default_audio_vocabulary()
+    moods = default_moods if audio_moods is None else audio_moods
+    effects = default_effects if audio_effects is None else audio_effects
     parts = [
         "Viết kịch bản cho brief dưới đây.",
         f"<channel-bible>\n{_data_block(bible)}\n</channel-bible>",
@@ -262,7 +307,7 @@ def build_writer_messages(
         )
     parts.append("Chỉ trả về đúng một tài liệu YAML, không markdown, không giải thích.")
     return [
-        {"role": "system", "content": _writer_system_prompt(frames)},
+        {"role": "system", "content": _writer_system_prompt(frames, moods, effects)},
         {"role": "user", "content": "\n\n".join(parts)},
     ]
 
@@ -408,6 +453,8 @@ def _write_script(
                 else ()
             ),
             story_frames=tools.scene_script.STORY_FRAMES,
+            audio_moods=tools.scene_script.AUDIO_MOODS,
+            audio_effects=tools.scene_script.AUDIO_EFFECTS,
         )
         raw = writer.reply(messages, max_tokens=SCRIPT_OUTPUT_MAX_TOKENS)
         prior = raw
@@ -694,6 +741,8 @@ def run_text_pipeline(
             reviewer_notes=report["reasons"],
             timing_table=tools.scene_script.scene_timing_table(doc),
             story_frames=tools.scene_script.STORY_FRAMES,
+            audio_moods=tools.scene_script.AUDIO_MOODS,
+            audio_effects=tools.scene_script.AUDIO_EFFECTS,
         )
         raw = writer.reply(messages, max_tokens=SCRIPT_OUTPUT_MAX_TOKENS)
         try:

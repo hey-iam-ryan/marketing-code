@@ -93,8 +93,13 @@ vẫn khởi động. Không tải audio lúc build/runtime và không commit me
 
 Manifest `manifest.json` phiên bản 1 khai báo một `source` và `license` cho từng
 file. `file` là đường dẫn tương đối bên trong mount, không được là symlink hoặc thoát
-khỏi thư viện. `mood` là nhãn cho track nhạc; `kind` là `transition`, `whoosh`,
-`pop`, `emphasis` hoặc nhãn hiệu ứng khác.
+khỏi thư viện. `mood` của track nhạc dùng đúng tập `AUDIO_MOODS` trong
+`scripts/scene_script.py`: `calm`, `curious`, `dramatic`, `funny`, `tense`, `warm`.
+`kind` của hiệu ứng dùng các tên trong `AUDIO_EFFECTS`: `whoosh`, `pop`, `hit`,
+`transition` (`none` chỉ là giá trị kịch bản để tắt hiệu ứng, không phải file); mixer vẫn
+nhận `emphasis` như bí danh của `hit` và `whoosh` như bí danh của `transition` cho thư
+viện cũ. Kịch bản chỉ được dùng các giá trị trong hai tập này; gate `scene_script.py`
+báo lỗi kèm gợi ý khi gặp nhãn khác.
 
 Giấy phép audio dùng cùng các giá trị chuẩn và alias với danh mục ở `scripts/scene_script.py`
 (`public-domain`, `cc-by`, `cc-by-sa`, `licensed`, `press-kit`, `fair-use-claim`, cùng alias CC0/CC-BY phổ biến).
@@ -118,6 +123,12 @@ Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh b
       "kind": "whoosh",
       "source": "https://audio.example/whoosh",
       "license": "CC-BY-4.0"
+    },
+    {
+      "file": "effects/pop.wav",
+      "kind": "pop",
+      "source": "https://audio.example/pop",
+      "license": "CC0-1.0"
     }
   ]
 }
@@ -138,8 +149,9 @@ Lỗi giải mã/trộn audio tùy chọn cũng cảnh báo và quay về ghép 
 deadline HyperFrames + trộn + mux là 900 giây.
 
 Thư viện thật chưa được tải; `video.mood` và `scene.audio.effect` là metadata tùy
-chọn ở gói script. Cần cập nhật producer/prompt ở phạm vi riêng nếu muốn LLM tự ghi
-các nhãn này vào script.
+chọn ở gói script. Prompt writer (T050) đã sinh hai nhãn này từ tập đóng ở
+`scripts/scene_script.py`; khi tải thư viện, đặt `mood`/`kind` trong manifest theo đúng
+tập đó để nhạc và hiệu ứng khớp kịch bản.
 
 ## POC giọng đọc (T008)
 

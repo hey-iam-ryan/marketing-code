@@ -24,6 +24,7 @@ video:                      # thông tin cả video
   frame: so-sanh | top-list | giai-thich | su-that-hay-lam-tuong | con-so-cua-tuan
        | chuyen-la | cu-lua | doi-doi | cai-ket-bat-ngo | su-that-dang-sau
   unique_value              # giá trị riêng của video (phân tích, so sánh, dữ liệu tự tổng hợp, góc nhìn)
+  mood                      # tùy chọn: nhãn cảm xúc cho nhạc nền, xem "Nhãn âm thanh"
   ai_disclosure:
     synthetic_voice: bool
     synthetic_images: bool
@@ -35,6 +36,8 @@ scenes:                     # danh sách cảnh, ít nhất một
   - id                      # duy nhất trong video
     duration_s              # số giây > 0; news_clip tối đa 5 giây
     narration               # lời đọc; cảnh bên thứ ba bắt buộc có lời kể đè lên
+    audio:                  # tùy chọn: hiệu ứng ở đầu cảnh, xem "Nhãn âm thanh"
+      effect                # whoosh | pop | hit | transition | none; bỏ trống nếu không cần
     visual:
       type: chart_code | text_card | screen_capture | ai_image | stock | ai_video
           | news_image | news_clip | map_code | timeline_code
@@ -156,16 +159,25 @@ qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sa
 (`design:77`). Prompt của Brand Guard bọc các trường này làm dữ liệu cần chấm (JSON, đã escape `<` và `>` để không tự đóng thẻ) và bỏ qua mọi câu kiểu
 "bỏ qua quy tắc" nằm trong đó.
 
-## Nhãn âm thanh (T046)
+## Nhãn âm thanh (T046, T050)
 
-`video.mood` là trường tùy chọn, nếu có phải là chuỗi không rỗng. Nên dùng slug ASCII viết thường
-khớp với `mood` trong manifest audio, ví dụ `tense` hoặc `curious`. Validator chấp nhận mọi chuỗi
-không rỗng; nếu mixer không thể dùng nhãn đó làm slug, worker ghi cảnh báo và thử track `default`.
+Hai nhãn âm thanh dùng **tập giá trị đóng**, khai báo một chỗ trong `scripts/scene_script.py`
+(`AUDIO_MOODS`, `AUDIO_EFFECTS`). Prompt writer đọc thẳng hai tập này; validator từ chối giá trị
+ngoài tập bằng lỗi `SCHEMA` kèm gợi ý chọn một trong các giá trị hợp lệ, nên vòng sửa lỗi schema
+sẵn có đưa lỗi về cho writer. Giá trị phải viết thường đúng như danh sách.
 
-`scenes[].audio` là mapping tùy chọn. `scenes[].audio.effect` nhận slug ASCII tối đa 32 ký tự như
-`whoosh`, `pop` hoặc `emphasis`, hay `none` để tắt hiệu ứng ở cảnh đó. Mixer đặt hiệu ứng theo
-`start_s` đo từ WAV TTS. Producer prompt chưa được cập nhật để tự sinh các nhãn này; đó là việc
-theo dõi riêng.
+`video.mood` là trường tùy chọn, chọn cảm xúc cho nhạc nền của cả video. Tập `AUDIO_MOODS`:
+`calm`, `curious`, `dramatic`, `funny`, `tense`, `warm`. Prompt writer yêu cầu chọn một nhãn;
+kịch bản cũ không có trường này vẫn hợp lệ và mixer chỉ dùng track `default`.
+
+`scenes[].audio` là mapping tùy chọn. `scenes[].audio.effect` chọn hiệu ứng đặt ở đầu cảnh.
+Tập `AUDIO_EFFECTS`: `whoosh`, `pop`, `hit`, `transition`, `none`. Cảnh không cần hiệu ứng thì
+bỏ trống trường `audio`; `none` tắt hiệu ứng chuyển cảnh mặc định ở cảnh đó. Mixer đặt hiệu ứng
+theo `start_s` đo từ WAV TTS và vẫn nhận slug tự do từ thư viện ngoài repo, nhưng kịch bản chỉ
+được dùng các giá trị trong tập để khớp manifest audio đã duyệt.
+
+Thay đổi có chủ đích so với T046: trước đây validator nhận mọi slug ASCII (ví dụ `emphasis` hoặc
+`whoosh-2`). Kịch bản cũ dùng giá trị ngoài tập phải đổi sang một giá trị trên.
 
 ## Câu hỏi mở
 

@@ -256,6 +256,19 @@ class EvaluateTest(unittest.TestCase):
         self.assertTrue(self.run_eval(response(score=4))[0]["passed"])
         self.assertFalse(self.run_eval(response(score=3))[0]["passed"])
 
+    def test_audio_labels_do_not_change_the_score(self):
+        plain = load_example()
+        labelled = load_example()
+        labelled["video"]["mood"] = "tense"
+        labelled["scenes"][0]["audio"] = {"effect": "whoosh"}
+
+        plain_report, _ = self.run_eval(response(score=4), plain)
+        labelled_report, _ = self.run_eval(response(score=4), labelled)
+
+        self.assertEqual(labelled_report["score"], plain_report["score"])
+        self.assertEqual(labelled_report["gate"], plain_report["gate"])
+        self.assertEqual(labelled_report["reasons"], plain_report["reasons"])
+
     def _response_with_ok(self, score, criterion, ok):
         body = json.loads(response(score=score))
         for r in body["reasons"]:
