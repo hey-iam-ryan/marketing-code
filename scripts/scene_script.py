@@ -16,6 +16,7 @@ import re
 import sys
 import unicodedata
 import urllib.parse
+from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple
 
 import yaml
@@ -69,6 +70,48 @@ def _s(value: Any) -> bool:
 
 def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _timing_number(value: Decimal) -> int | float:
+    """Đổi mốc Decimal thành số JSON gọn mà không làm trôi phép cộng tích lũy."""
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def scene_timing_table(doc: Any) -> list[dict[str, int | float | str]]:
+    """Tính mốc bắt đầu/kết thúc theo đúng thứ tự cảnh và duration_s.
+
+    Bảng dừng ở cảnh đầu tiên không hợp lệ (thiếu id hoặc duration_s không phải số hữu hạn > 0):
+    từ đó mốc cộng dồn không còn xác định được. Các cảnh hợp lệ phía trước vẫn được trả về,
+    để lần viết lại vì một duration_s sai vẫn thấy mốc của các cảnh còn đúng.
+    """
+    if not isinstance(doc, dict) or not isinstance(doc.get("scenes"), list):
+        return []
+
+    offset = Decimal(0)
+    table: list[dict[str, int | float | str]] = []
+    for scene in doc["scenes"]:
+        if not isinstance(scene, dict) or not _s(scene.get("id")):
+            break
+        duration = scene.get("duration_s")
+        if not _num(duration):
+            break
+        try:
+            seconds = Decimal(str(duration))
+        except InvalidOperation:
+            break
+        if not seconds.is_finite() or seconds <= 0:
+            break
+
+        end = offset + seconds
+        table.append(
+            {
+                "scene_id": scene["id"].strip(),
+                "start_s": _timing_number(offset),
+                "end_s": _timing_number(end),
+            }
+        )
+        offset = end
+    return table
 
 
 def _license_key(value: str) -> str:

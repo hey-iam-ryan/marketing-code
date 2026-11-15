@@ -100,9 +100,10 @@ File lịch sử là danh sách YAML, video cũ nhất ở đầu:
 
 ## Brand Guard (khung chấm điểm)
 
-Các tiêu chí cần model là giọng văn, khớp Channel Bible, độ nguyên bản so với khoảng 10 video gần nhất,
-**độ biến đổi** (lời kể/góc nhìn riêng chiếm phần chính, không chỉ đọc lại tin) và **an toàn người thật**
-(không bôi nhọ, không nêu tên người thường, không khai thác nạn nhân).
+Brand Guard có bảy tiêu chí cần model chấm: `giong-van`, `channel-bible`, `nguyen-ban`, `bien-doi`,
+`an-toan-nguoi-that`, `hook-3s` và `twist-15s`. Hai tiêu chí nhịp chỉ áp dụng cho video `format: short` có
+`video.frame` thuộc `scene_script.STORY_FRAMES`; video `format: long` và các frame ngoài danh sách này
+không bị chấm nhịp. `twist-15s` không áp dụng với `cai-ket-bat-ngo`, vì khung này đảo kỳ vọng ở phần kết.
 `scripts/brand_guard.py` là **khung không gọi mạng**: dựng prompt, kiểm tra phản hồi của model và áp cổng điểm.
 Client gọi model thật **chưa có**, nên chưa chấm được kịch bản bằng model thật (cần key và model cho vai trò
 `reviewer`, xem `infra/models.example.yaml`). Test ở `scripts/test_brand_guard.py` dùng client giả.
@@ -129,14 +130,22 @@ qua cổng, 1 nếu không qua, 2 nếu lỗi đầu vào hoặc phản hồi sa
 }
 ```
 
-- Model phải trả đúng một đối tượng JSON: `score` là số nguyên 1 đến 5 và `reasons` có đủ năm tiêu chí
-  `giong-van`, `channel-bible`, `nguyen-ban`, `bien-doi`, `an-toan-nguoi-that`, mỗi tiêu chí một lần, có `ok`
-  (true/false) và `note`. Sai hợp đồng thì `grade` báo lỗi (thoát 2), không đoán điểm.
+- Model phải trả đúng một đối tượng JSON: `score` là số nguyên 1 đến 5 và `reasons` có đủ bảy tiêu chí
+  `giong-van`, `channel-bible`, `nguyen-ban`, `bien-doi`, `an-toan-nguoi-that`, `hook-3s`, `twist-15s`,
+  mỗi tiêu chí một lần, có `ok` (true/false) và `note`. Sai hợp đồng thì `grade` báo lỗi (thoát 2), không đoán điểm.
+- Code cộng `duration_s` theo thứ tự và gửi bảng `scene_id`, `start_s`, `end_s` cùng các cửa sổ cảnh phù hợp
+  vào prompt. Bảng dừng ở cảnh đầu tiên có `duration_s` không hợp lệ và chỉ gồm các cảnh hợp lệ phía trước,
+  vì từ đó mốc cộng dồn không xác định. Model chỉ xác nhận hook/reveal có thật và có căn cứ trong các cảnh
+  được chỉ định; không tự tính mốc.
+- `score` của model là điểm cơ sở theo năm tiêu chí ngoài hook/twist. Không đưa điểm nhịp vào `score`, vì code trừ
+  một điểm cho mỗi tiêu chí nhịp áp dụng nhưng không đạt (sàn 1). Không trừ khi video không phải `format: short`,
+  khi khung không thuộc `STORY_FRAMES` hoặc khi `twist-15s` được miễn cho `cai-ket-bat-ngo`.
 - Cổng xác định (`scene_script.py`) chạy trước. `gate.passed` là `false` thì **không gọi model**, `score` là `null`
   và không gửi gói lên `#duyệt`; xử lý theo `skills/truong-phong/xu-ly-su-co.md` (trả lại cùng nhân viên kèm góp ý).
 - `passed` là `true` khi `gate.passed`, `score` >= `threshold` và các tiêu chí chặn đều có `ok: true`. **Ngưỡng là 4**
-  (`PASS_THRESHOLD`, chủ dự án đã chọn). Chỉ tiêu chí trong `BLOCKING_CRITERIA` mới chặn, hiện là `an-toan-nguoi-that`:
-  `ok: false` ở tiêu chí này thì không qua dù điểm tổng đủ. Các tiêu chí còn lại chỉ ảnh hưởng qua điểm tổng.
+  (`PASS_THRESHOLD`, chủ dự án đã chọn), sau khi trừ điểm nhịp. Chỉ tiêu chí trong `BLOCKING_CRITERIA` mới chặn,
+  hiện là `an-toan-nguoi-that`: `ok: false` ở tiêu chí này thì không qua dù điểm tổng đủ. Vì vậy điểm cơ sở 4/5
+  trừ một nhịp áp dụng không đạt thành 3/5 và **không qua cổng**; hai nhịp không đạt làm giảm hai điểm.
 - `scene_script.py --json` vẫn luôn trả `score: null`; điểm chỉ do Brand Guard đặt.
 - Phần độ nguyên bản chỉ nhìn thấy `frame` và `hook` của các video trước trong `--history`. So cấu trúc và hình ảnh
   cần thêm dữ liệu lịch sử.
