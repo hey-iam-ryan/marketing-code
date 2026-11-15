@@ -39,7 +39,7 @@ else
 fi
 nvidia=""
 if have nvidia-smi; then
-  nvidia="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>&1 | head -n 4)"
+  nvidia="$(nvidia-smi --query-gpu=name,memory.total,memory.used,utilization.gpu,driver_version --format=csv,noheader 2>&1 | head -n 4)"
 fi
 runtimes="$(docker info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null || echo '?')"
 
