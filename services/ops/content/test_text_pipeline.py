@@ -220,20 +220,34 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("hook trong 3 giây đầu", system)
         self.assertIn("twist/reveal", system)
         self.assertIn("trước giây thứ 15", system)
-        self.assertIn("mục 6", system)
+        self.assertNotIn("mục 6", system.lower())
+        self.assertNotIn("playbook", system.lower())
+        self.assertIn("hướng dẫn nhịp kể của pipeline", system)
+        self.assertIn("cai-ket-bat-ngo", system)
+        self.assertIn("không ép twist/reveal sớm", system)
 
     def test_fake_reviewer_pacing_failure_reduces_score_with_reason(self):
-        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        writer = FakeRole(WRITER_MODEL, [script_text(), script_text()], "writer-vn")
         reviewer = FakeRole(
             REVIEWER_MODEL,
-            [guard_response(5, failed_criteria={"hook-3s"})],
+            [
+                guard_response(4, failed_criteria={"hook-3s"}),
+                guard_response(4, failed_criteria={"hook-3s"}),
+            ],
             "reviewer",
         )
 
         result = self.run_pipeline(writer, reviewer)
 
-        self.assertEqual(result.brand_guard["score"], 4)
-        self.assertTrue(result.passed)
+        self.assertEqual(result.brand_guard["score"], 3)
+        self.assertFalse(result.passed)
+        self.assertTrue(result.revision)
+        self.assertEqual(writer.requests_used, 2)
+        revision_user = writer.messages[1][1]["content"]
+        self.assertIn('"scene_id": "s1"', revision_user)
+        self.assertIn('"start_s": 0', revision_user)
+        self.assertIn('"end_s": 4', revision_user)
+        self.assertIn("đã được code tính", revision_user)
         hook = next(
             reason for reason in result.brand_guard["reasons"]
             if reason["criterion"] == "hook-3s"

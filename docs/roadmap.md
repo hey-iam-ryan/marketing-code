@@ -43,7 +43,7 @@ Tiến độ: 12/19
 | T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | ready | — | — |
 | T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | — |
 | T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | — |
-| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | ready | — | — |
+| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | dang-lam | — | #216 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 

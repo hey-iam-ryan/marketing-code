@@ -50,8 +50,10 @@ class MotionDesignGuidanceTest(unittest.TestCase):
             "scenes/sticker-pop.html cho câu hỏi",
             "Hai cảnh liền nhau phải khác bố cục và kiểu chuyển động",
             "Đổi cảnh hoặc khung hình mỗi 2–4 giây.",
-            "luân phiên ảnh/clip, đồ họa/code, thẻ chữ",
-            "giữ id và thời lượng",
+            ".word-reveal",
+            "lớp animation hiện có",
+            "không tạo asset mới",
+            "không tạo nhóm vượt giới hạn",
             "năm, số liệu và tên riêng",
             "word-reveal",
             "12% trên cùng",
@@ -71,6 +73,8 @@ class MotionDesignGuidanceTest(unittest.TestCase):
         for guidance in required_guidance:
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, prompt)
+        self.assertNotIn("đổi hình/bố cục trong section", prompt)
+        self.assertNotIn("Với cảnh dài hơn 4 giây", prompt)
 
     def test_prompt_keeps_security_and_technical_rules(self):
         prompt = " ".join(MOTION_SYSTEM_PROMPT.split())

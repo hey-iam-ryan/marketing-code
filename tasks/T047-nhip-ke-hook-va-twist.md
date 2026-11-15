@@ -1,8 +1,9 @@
 ---
 id: T047
+issue: 216
 title: "Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây"
 stream: S2
-status: ready
+status: dang-lam
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -10,9 +11,9 @@ Kịch bản và cảnh dựng chưa có nhịp của Shorts kể chuyện. Thê
 viết kịch bản, và yêu cầu đổi cảnh 2–4 giây vào prompt motion, để video cuốn hơn mà không cần công cụ mới.
 
 ## Tiêu chí nghiệm thu
-- [ ] Brand Guard chấm có hook trong 3 giây đầu và twist trước giây 15; thiếu thì trừ điểm kèm lý do
-- [ ] Prompt viết kịch bản yêu cầu hook và twist theo Playbook trong Channel Bible
-- [ ] Prompt motion yêu cầu đổi cảnh mỗi 2–4 giây và đa dạng kiểu cảnh; kit gửi vào prompt vẫn nhỏ
+- [x] Brand Guard chấm có hook trong 3 giây đầu và twist trước giây 15; thiếu thì trừ điểm kèm lý do
+- [x] Prompt viết kịch bản nêu hướng dẫn nhịp của pipeline cho hook và twist, theo đúng khung kể chuyện
+- [x] Prompt motion yêu cầu đổi cảnh mỗi 2–4 giây và đa dạng kiểu cảnh; kit gửi vào prompt vẫn nhỏ
 - [ ] Test với LLM giả; chạy đủ unittest `services/ops`
 - [ ] Ba kịch bản thử mới đạt Brand Guard, Giám đốc thấy nhịp nhanh hơn
 

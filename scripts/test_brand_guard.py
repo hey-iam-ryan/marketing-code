@@ -39,7 +39,11 @@ def response(score=5, ok=True, **overrides) -> str:
 def misspelled_response() -> str:
     """Phản hồi thật từng gặp trên server: model gõ sai tên một tiêu chí."""
     body = json.loads(response(5))
-    body["reasons"][-1]["criterion"] = "an-toan-ngu-that"
+    safety_reason = next(
+        reason for reason in body["reasons"]
+        if reason["criterion"] == "an-toan-nguoi-that"
+    )
+    safety_reason["criterion"] = "an-toan-ngu-that"
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -89,7 +93,17 @@ class BuildPromptTest(unittest.TestCase):
         self.assertIn("twist-15s", system)
         self.assertIn("3 giây đầu", system)
         self.assertIn("trước giây thứ 15", system)
-        self.assertIn("Channel Bible", system)
+        self.assertNotIn("mục 6", system.lower())
+        self.assertNotIn("playbook", system.lower())
+        self.assertIn("hướng dẫn nhịp kể của pipeline", system)
+        self.assertIn("TUYỆT ĐỐI không đưa hook/twist vào score", system)
+
+    def test_system_prompt_criteria_count_tracks_criteria(self):
+        count_label = f"{brand_guard._criteria_count_label()} tiêu chí"
+        repair = brand_guard._contract_repair_note(brand_guard.BrandGuardError("sai"))
+
+        self.assertIn(count_label, brand_guard.SYSTEM_PROMPT)
+        self.assertIn(count_label, repair)
 
     def test_user_message_contains_script_bible_and_history(self):
         history = [{"frame": "so-sanh", "hook": "Hook cũ số một"}]
@@ -97,6 +111,16 @@ class BuildPromptTest(unittest.TestCase):
         self.assertIn("NỘI DUNG BIBLE", user)
         self.assertIn("Hook cũ số một", user)
         self.assertIn("bán một cầu thang công cộng", user)
+
+    def test_user_message_contains_code_timing_table_and_applicable_windows(self):
+        user = brand_guard.build_prompt(load_example(), "bible", [])[1]["content"]
+
+        self.assertIn('"scene_id": "s1"', user)
+        self.assertIn('"start_s": 0', user)
+        self.assertIn('"end_s": 4', user)
+        self.assertIn('"hook_window_scene_ids": [\n    "s1"', user)
+        self.assertIn('"twist_window_scene_ids": [\n    "s1",\n    "s2",\n    "s3"', user)
+        self.assertIn("không tự cộng lại", user)
 
     def test_injected_text_cannot_close_the_data_block(self):
         doc = load_example()
@@ -238,6 +262,50 @@ class EvaluateTest(unittest.TestCase):
             reason = next(r for r in report["reasons"] if r["criterion"] == criterion)
             self.assertFalse(reason["ok"])
             self.assertIn("Trừ 1 điểm", reason["note"])
+
+    def test_base_four_plus_one_applicable_miss_fails_the_gate(self):
+        report, _ = self.run_eval(self._response_with_ok(4, "hook-3s", False))
+
+        self.assertEqual(report["score"], 3)
+        self.assertFalse(report["passed"])
+
+    def test_non_story_frames_are_exempt_from_both_pacing_deductions(self):
+        doc = load_example()
+        doc["video"]["frame"] = "con-so-cua-tuan"
+        body = json.loads(response(score=4))
+        for reason in body["reasons"]:
+            if reason["criterion"] in brand_guard.PACING_CRITERIA:
+                reason["ok"] = False
+
+        report, _ = self.run_eval(json.dumps(body, ensure_ascii=False), doc=doc)
+
+        self.assertEqual(report["score"], 4)
+        self.assertTrue(report["passed"])
+        for reason in report["reasons"]:
+            if reason["criterion"] in brand_guard.PACING_CRITERIA:
+                self.assertTrue(reason["ok"])
+                self.assertIn("Không áp dụng", reason["note"])
+
+    def test_cai_ket_bat_ngo_keeps_the_hook_rule_but_exempts_early_twist(self):
+        doc = load_example()
+        doc["video"]["frame"] = "cai-ket-bat-ngo"
+        report, _ = self.run_eval(
+            self._response_with_ok(4, "twist-15s", False), doc=doc
+        )
+
+        self.assertEqual(report["score"], 4)
+        self.assertTrue(report["passed"])
+        twist = next(r for r in report["reasons"] if r["criterion"] == "twist-15s")
+        self.assertTrue(twist["ok"])
+        self.assertIn("Không áp dụng", twist["note"])
+
+        hook_report, _ = self.run_eval(
+            self._response_with_ok(5, "hook-3s", False), doc=doc
+        )
+        self.assertEqual(hook_report["score"], 4)
+        hook = next(r for r in hook_report["reasons"] if r["criterion"] == "hook-3s")
+        self.assertFalse(hook["ok"])
+        self.assertIn("Trừ 1 điểm", hook["note"])
 
     def test_pacing_deductions_do_not_drop_score_below_one(self):
         body = json.loads(response(score=1))
