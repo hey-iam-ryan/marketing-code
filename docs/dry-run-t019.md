@@ -605,7 +605,7 @@ Không sửa `docs/roadmap.md` bằng tay và không tick tiêu chí trong Issue
    ```sh
    cd ~/marketing-deploy
    ln -sfn "$HOME/marketing-deploy/releases/<sha-tốt>" current
-   cd current/infra && docker compose up -d --build --remove-orphans
+   cd current/infra && docker compose up -d --build --force-recreate --remove-orphans
    ```
 
 4. **Không xóa volume** `ops-data`/`content-data` và không xóa DB: đó là bằng chứng và dữ
