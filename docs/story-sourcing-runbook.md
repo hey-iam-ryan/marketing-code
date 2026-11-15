@@ -15,7 +15,7 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 | `OPENROUTER_API_KEY` / `OPENCODE_API_KEY` | có | Key của provider đã chọn. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
 | `MODEL_CHEAP` | có | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
-| `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 8000 |
+| `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 16000 |
 | `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
 
 Key và model nằm trong file key **ngoài repo**, mặc định
@@ -47,7 +47,7 @@ set -a; . "$HOME/marketing-deploy/shared/secrets/ops.env"; set +a
 run_dir="$HOME/marketing-runs/t030-$(date +%Y%m%d-%H%M)"
 install -d -m 700 "$run_dir"
 
-python3 -m content stories --limit 10 --top 5 --json > "$run_dir/stories.json"
+python3 -m content stories --limit 10 --top 5 --save "$run_dir/stories.json"
 status=$?
 echo "exit=$status"
 
@@ -77,8 +77,11 @@ else
 fi
 ```
 
-- Ghi stdout ra file rồi lấy `status=$?` ngay sau lệnh: không dùng `| tee` vì pipeline trả
-  mã thoát của `tee`, che mã của `content stories`. Đối chiếu `exit=` với bảng ở mục 3.
+- Lấy `status=$?` ngay sau lệnh: không dùng `| tee` vì pipeline trả mã thoát của `tee`,
+  che mã của `content stories`. `--save` từ chối đường dẫn trong repo (nhận diện bằng
+  `.git`/`AGENTS.md`; trong image Ops không có hai dấu này thì không chặn) và ghi JSON
+  đúng dữ liệu `--json` đã in; `--json` vẫn dùng được khi chỉ muốn đọc stdout. Đối chiếu
+  `exit=` với bảng ở mục 3.
 - `--limit 10 --top 5` là mặc định của CLI; ghi rõ để không nhầm với lượt thử.
 - **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
 - Nguồn mặc định: Wikipedia ("On this day", "Featured", "Random") và RSS BBC World,
@@ -176,7 +179,29 @@ Không tự hạ tiêu chí và không tự bịa thêm chuyện.
 
 ## 5. Ghi kết quả vào task
 
-Sau khi Giám đốc chốt:
+Sau khi Giám đốc chốt, dựng thẻ nội dung từ **đúng file của lượt đã duyệt** (không chép
+tay brief, không chạy lại `stories`):
+
+```sh
+cd services/ops
+python3 -m content cards --from "$run_dir/stories.json" --pick 1,3,4
+python3 -m content cards --from "$run_dir/stories.json" --pick 1,3,4 --apply
+```
+
+- `--pick` là các index Giám đốc đánh **Có** ở bảng mục 4, cách nhau dấu phẩy.
+- Lệnh đầu là dry-run: in thẻ sẽ tạo, không gọi GitHub, dùng `--start-id` để xem trước
+  `content_id`. Lệnh `--apply` cần `PLANNER_REPO` và `PLANNER_GITHUB_TOKEN` trong
+  `ops.env` (chỉ quyền Issues: write trên repo nội dung) và tự tính `content_id` kế tiếp
+  từ brief của các Issue hiện có (`state=all`, số `vn` lớn nhất + 1; không tái dùng số đã
+  cấp). Lệnh đọc lại Issue ngay trước mỗi lần tạo và từ chối nếu id vừa xuất hiện; vì vậy
+  **chỉ chạy một `--apply` tại một thời điểm** trên mỗi repo.
+- Mỗi thẻ vào `tt:inbox` với `nv:copywriter-vn` + `kenh:vn`; **không** tự đặt `tt:ready`.
+  Marker ẩn theo URL + tiêu đề nên chạy lại `--apply` không tạo trùng. Giám đốc (hoặc
+  Hermes theo phân quyền) đọc thẻ rồi chuyển sang `tt:ready` để Dispatcher nhận.
+- Chuyện có claim dưới 2 tên miền nguồn độc lập, hoặc không có nguồn nào trùng tên miền
+  của chuyện, bị từ chối; sửa đúng file nguồn rồi chạy lại, không hạ tiêu chí.
+
+Rồi ghi kết quả vào task:
 
 1. **Issue #85:** comment bảng trên (dựng từ `stories.json` của **đúng lượt đã duyệt**,
    không trộn nhiều lượt), kèm dòng kết quả ngắn (ngày, máy, tên model, lệnh đã chạy,

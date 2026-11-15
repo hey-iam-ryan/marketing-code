@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 26/47 task xong.
+Tiến độ chung: 28/49 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
@@ -21,7 +21,7 @@ Tiến độ: 5/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 12/19
+Tiến độ: 14/20
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -34,16 +34,17 @@ Tiến độ: 12/19
 | T027 | Điền Channel Bible VN cho kênh kể chuyện | cho-duyet | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | xong | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
-| T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | cho-duyet | T029 | #85 |
+| T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | xong | T029 | #85 |
 | T032 | Dây chuyền chữ: brief → kịch bản → Brand Guard với LLM thật | xong | T027, T029, T031 | #86 |
 | T034 | Caption từng nền tảng, QA tự động và nhãn AI | xong | T031, T010 | #88 |
 | T035 | Thử 5 video unlisted và chốt chính sách hình ảnh | inbox | T030, T010, T032 | #89 |
 | T037 | Tải model VieNeu v3 Turbo vào volume trên server và mount vào video-factory | xong | T008 | #155 |
 | T042 | LLM motion thiết kế cảnh đa dạng: hướng dẫn thiết kế và thành phần chuyển động trong kit | xong | — | #193 |
-| T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | dang-lam | — | — |
-| T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | — |
-| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | — |
-| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | ready | — | — |
+| T044 | Nhân vật vẽ sẵn và hoạt hình Lottie trong kit video, chạy offline | dang-lam | — | #213 |
+| T045 | Hình minh họa hoạt hình do AI tạo bằng model mở trên server | inbox | — | #214 |
+| T046 | Nhạc nền và hiệu ứng âm thanh có giấy phép trong video | ready | — | #215 |
+| T047 | Nhịp kể: hook 3 giây, twist trước giây 15, đổi cảnh 2–4 giây | dang-lam | — | #216 |
+| T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — inbox
 
@@ -64,7 +65,7 @@ Tiến độ: 6/10
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 3/9
+Tiến độ: 3/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -77,3 +78,4 @@ Tiến độ: 3/9
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
 | T041 | MCP Ops tạo và gửi kịch bản nháp | dang-lam | — | #172 |
+| T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | cho-duyet | T030, T033 | #221 |

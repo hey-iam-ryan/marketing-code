@@ -32,6 +32,31 @@ class ValidateTest(unittest.TestCase):
     def test_example_is_valid(self):
         self.assertEqual(scene_script.validate(load_example()), [])
 
+    def test_scene_timing_table_uses_cumulative_durations(self):
+        table = scene_script.scene_timing_table(load_example())
+
+        self.assertEqual(
+            table,
+            [
+                {"scene_id": "s1", "start_s": 0, "end_s": 4},
+                {"scene_id": "s2", "start_s": 4, "end_s": 12},
+                {"scene_id": "s3", "start_s": 12, "end_s": 17},
+                {"scene_id": "s4", "start_s": 17, "end_s": 25},
+                {"scene_id": "s5", "start_s": 25, "end_s": 32},
+                {"scene_id": "s6", "start_s": 32, "end_s": 37},
+            ],
+        )
+
+    def test_scene_timing_table_sums_fractional_durations_without_float_drift(self):
+        doc = load_example()
+        doc["scenes"][0]["duration_s"] = 0.1
+        doc["scenes"][1]["duration_s"] = 0.2
+
+        table = scene_script.scene_timing_table(doc)
+
+        self.assertEqual(table[1], {"scene_id": "s2", "start_s": 0.1, "end_s": 0.3})
+        self.assertEqual(table[2]["start_s"], 0.3)
+
     def test_root_must_be_mapping(self):
         self.assertEqual(codes(scene_script.validate(["x"])), ["SCHEMA"])
 
@@ -149,6 +174,55 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-AI-LABEL"])
         doc["video"]["ai_disclosure"]["synthetic_voice"] = False
         self.assertEqual(scene_script.validate(doc), [])
+
+
+class SceneTimingTableTest(unittest.TestCase):
+    def test_returns_no_rows_without_a_scene_list(self):
+        for doc in (["x"], {}, {"scenes": "x"}, {"scenes": []}):
+            with self.subTest(doc=doc):
+                self.assertEqual(scene_script.scene_timing_table(doc), [])
+
+    def test_first_scene_invalid_returns_no_rows(self):
+        doc = load_example()
+        doc["scenes"][0]["duration_s"] = 0
+        self.assertEqual(scene_script.scene_timing_table(doc), [])
+
+    def test_non_mapping_scene_stops_the_table_after_the_valid_prefix(self):
+        doc = load_example()
+        doc["scenes"][1] = "x"
+        self.assertEqual(
+            scene_script.scene_timing_table(doc),
+            [{"scene_id": "s1", "start_s": 0, "end_s": 4}],
+        )
+
+    def test_invalid_scene_fields_stop_the_table_after_the_valid_prefix(self):
+        def with_scene(**fields) -> dict:
+            doc = load_example()
+            doc["scenes"][1].update(fields)
+            return doc
+
+        def without(key: str) -> dict:
+            doc = load_example()
+            del doc["scenes"][1][key]
+            return doc
+
+        cases = (
+            ("thiếu id", without("id")),
+            ("id rỗng", with_scene(id="  ")),
+            ("thiếu duration_s", without("duration_s")),
+            ("duration_s không phải số", with_scene(duration_s="4")),
+            ("duration_s là bool", with_scene(duration_s=True)),
+            ("duration_s bằng 0", with_scene(duration_s=0)),
+            ("duration_s âm", with_scene(duration_s=-1)),
+            ("duration_s NaN", with_scene(duration_s=float("nan"))),
+            ("duration_s vô cực", with_scene(duration_s=float("inf"))),
+        )
+        for label, doc in cases:
+            with self.subTest(case=label):
+                self.assertEqual(
+                    scene_script.scene_timing_table(doc),
+                    [{"scene_id": "s1", "start_s": 0, "end_s": 4}],
+                )
 
 
 class StorytellingTest(unittest.TestCase):
