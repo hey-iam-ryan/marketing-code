@@ -70,7 +70,7 @@ cat <<EOF
 | RAM | ${mem_line:-?} · swap ${swap_line:-?} |
 | Đĩa (thư mục deploy) | ${disk_line:-?} · thư mục Docker trống ${docker_disk:-?} |
 | GPU (PCI) | $(printf '%s' "${gpu_pci:-không thấy}" | tr '\n' ';' | sed 's/;$//; s/;/<br>/g') |
-| NVIDIA (\`nvidia-smi\`) | $(if [ -n "$nvidia" ]; then printf '%s' "$nvidia" | tr '\n' ';' | sed 's/;$//; s/;/<br>/g'; else echo "không có nvidia-smi"; fi) |
+| NVIDIA: tên, VRAM, đang dùng, tải, driver | $(if [ -n "$nvidia" ]; then printf '%s' "$nvidia" | tr '\n' ';' | sed 's/;$//; s/;/<br>/g'; else echo "không có nvidia-smi"; fi) |
 | Runtime Docker | ${runtimes} |
 | RAM project marketing đang dùng | ${used_mib} MiB |
 
