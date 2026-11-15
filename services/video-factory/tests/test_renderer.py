@@ -407,6 +407,14 @@ class HyperFramesRendererTest(unittest.TestCase):
             HyperFramesRenderer(runner=runner).render(self.composition, self.out)
         self.assertIn("boom in last frame", str(raised.exception))
 
+    def test_nonzero_exit_keeps_error_lines_hidden_by_trace_tail(self):
+        stderr = (b"Error: cannot decode clip scene-3.mp4\n"
+                  + b"[INFO] [Render:trace] {\"phase\":\"x\"}\n" * 200)
+        runner = Runner(code=1, stderr=stderr)
+        with self.assertRaises(RenderFailed) as raised:
+            HyperFramesRenderer(runner=runner).render(self.composition, self.out)
+        self.assertIn("cannot decode clip scene-3.mp4", str(raised.exception))
+
     def test_missing_output_is_error(self):
         runner = Runner(create=False)
         with self.assertRaises(RenderFailed):

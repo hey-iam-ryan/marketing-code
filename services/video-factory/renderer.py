@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,8 @@ import audio_mixer
 
 DEFAULT_TIMEOUT_SECONDS = 900.0
 MAX_STDERR_CHARS = 2_000
+MAX_ERROR_LINES_CHARS = 1_200
+_ERROR_LINE = re.compile(r"error|fail|exception|cannot|not found|ENOENT|invalid|unsupported", re.IGNORECASE)
 # HyperFrames luôn dựng <DIR>/index.html; entry khác tên sẽ render nội dung cũ/không có.
 RENDER_ENTRY_NAME = "index.html"
 # Render lock cần ghi vào HYPERFRAMES_CACHE_DIR (baked, chỉ đọc trong container).
@@ -176,7 +179,15 @@ def _tail(raw: object) -> str:
     else:
         text = str(raw or "")
     text = text.strip()
-    return text[-MAX_STDERR_CHARS:]
+    tail = text[-MAX_STDERR_CHARS:]
+    # Log trace [INFO] thường lấp mất dòng lỗi thật ở đầu stderr: giữ riêng các dòng lỗi.
+    errors: list[str] = []
+    for line in text.splitlines():
+        if _ERROR_LINE.search(line) and "[INFO]" not in line and line not in tail:
+            errors.append(line.strip()[:300])
+    if not errors:
+        return tail
+    return ("; ".join(errors)[:MAX_ERROR_LINES_CHARS] + " … " + tail)[: MAX_STDERR_CHARS + MAX_ERROR_LINES_CHARS]
 
 
 class HyperFramesRenderer:
