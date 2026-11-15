@@ -3,7 +3,7 @@
 
 Tiến độ chung: 42/51 task xong.
 
-## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
+## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
 Tiến độ: 9/9
 
