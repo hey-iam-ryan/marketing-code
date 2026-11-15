@@ -3,7 +3,7 @@ id: T040
 title: "Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A)"
 stream: S3
 issue: 152
-status: cho-duyet
+status: xong
 ---
 ## Mục tiêu và đầu ra
 `/packages` trên server đang rỗng và chưa có `MODEL_*`, nên không dựng được gói qua `content.run_text` + `run_package` để diễn tập chuỗi duyệt → đăng Telegram. Thêm công cụ dựng một gói chỉ có chữ, không LLM, không mạng.

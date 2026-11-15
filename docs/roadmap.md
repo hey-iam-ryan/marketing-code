@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 42/51 task xong.
+Tiến độ chung: 45/51 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -49,7 +49,7 @@ Tiến độ: 19/21
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 6/10
+Tiến độ: 8/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -61,12 +61,12 @@ Tiến độ: 6/10
 | T018 | Đưa service Ops lên server 24/7 đang chạy Hermes | xong | T013 | #26 |
 | T019 | Chạy dry-run 1 tuần | ready | T014, T016, T017 | #27 |
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | — | #137 |
-| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | cho-duyet | — | #147 |
-| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | cho-duyet | — | #152 |
+| T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
+| T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 8/11
+Tiến độ: 9/11
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -80,4 +80,4 @@ Tiến độ: 8/11
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |
 | T041 | MCP Ops tạo và gửi kịch bản nháp | xong | — | #172 |
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
-| T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | cho-duyet | — | — |
+| T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
