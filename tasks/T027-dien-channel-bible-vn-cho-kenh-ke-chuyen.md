@@ -3,7 +3,7 @@ id: T027
 title: "Điền Channel Bible VN cho kênh kể chuyện"
 stream: S2
 issue: 82
-status: cho-duyet
+status: xong
 wait: [T026]
 ---
 ## Mục tiêu và đầu ra

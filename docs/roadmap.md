@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 28/49 task xong.
+Tiến độ chung: 31/49 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — dang-lam
 
-Tiến độ: 5/9
+Tiến độ: 6/9
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -15,13 +15,13 @@ Tiến độ: 5/9
 | T004 | POC: Video đăng qua YouTube API từ project chưa audit có bị khóa riêng tư không (Q5) | inbox | — | #6 |
 | T005 | POC: Claude Code / Codex chạy qua GitHub tốn gì, có hợp điều khoản gói cá nhân không (Q10) | bi-chan | — | #7 |
 | T006 | [Hậu] Dựng Hermes: Docker, model, label, khai báo key, deploy | xong | — | #12 |
-| T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | inbox | — | #13 |
+| T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
 | T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | dang-lam | — | #201 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — inbox
 
-Tiến độ: 14/20
+Tiến độ: 15/20
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -31,7 +31,7 @@ Tiến độ: 14/20
 | T011 | Định nghĩa schema kịch bản theo cảnh (YAML) và Brand Guard | xong | — | #19 |
 | T012 | Ghi nhật ký thời gian sau mỗi video vào Issue | xong | — | #20 |
 | T026 | Ghi quyết định hướng kênh kể chuyện và chính sách hình ảnh vào thiết kế | xong | — | #81 |
-| T027 | Điền Channel Bible VN cho kênh kể chuyện | cho-duyet | T026 | #82 |
+| T027 | Điền Channel Bible VN cho kênh kể chuyện | xong | T026 | #82 |
 | T028 | Video thử trên server: HyperFrames + VieNeu + LLM thiết kế hiệu ứng | xong | — | #80 |
 | T029 | Schema kịch bản và Brand Guard cho thể loại kể chuyện | xong | T026, T027 | #83 |
 | T030 | Nguồn chuyện, kiểm chứng 2 nguồn và tài nguyên có giấy phép | xong | T029 | #85 |
@@ -65,7 +65,7 @@ Tiến độ: 6/10
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — inbox
 
-Tiến độ: 3/10
+Tiến độ: 4/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -73,7 +73,7 @@ Tiến độ: 3/10
 | T021 | Nút ✅ Duyệt trên Telegram gọi Ops để đăng | xong | T019 | #29 |
 | T022 | Báo cáo sáng (Ops) và báo cáo tuần | cho-duyet | T019 | #30 |
 | T023 | Analyst và vòng tự học | cho-duyet | T022 | #31 |
-| T024 | Cập nhật skill truong-phong sang Phase 4 | cho-duyet | T021, T020 | #32 |
+| T024 | Cập nhật skill truong-phong sang Phase 4 | xong | T021, T020 | #32 |
 | T031 | Hợp đồng gói nội dung manifest.json, kho lưu và hash | xong | — | #84 |
 | T033 | Dispatcher và hai nút duyệt (kịch bản, gói) nối vào hàng đợi đăng | cho-duyet | T031, T021 | #87 |
 | T036 | Chạy thật end-to-end 3 Shorts từ lệnh Telegram tới đã đăng | inbox | T032, T033, T034, T035 | #90 |

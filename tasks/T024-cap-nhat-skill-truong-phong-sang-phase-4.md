@@ -3,7 +3,7 @@ id: T024
 title: "Cập nhật skill truong-phong sang Phase 4"
 stream: S4
 issue: 32
-status: cho-duyet
+status: xong
 wait: [T021, T020]
 ---
 ## Mục tiêu và đầu ra
