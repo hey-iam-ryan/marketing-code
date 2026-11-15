@@ -82,6 +82,12 @@ theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (
 cảnh báo và `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
 được đưa vào video.
 
+Muốn biết audio có thật sự vào video hay không, đọc `report.json` của gói: `audio.mixed`
+phải là `true`, `audio.files` phải có track/hiệu ứng, và `audio.warnings` phải rỗng
+hoặc chỉ còn cảnh báo đã biết. Khi `audio.mixed` là `false` thì video chỉ có lời kể,
+kể cả khi manifest có nhạc; đừng kết luận thư viện đã được dùng nếu chỉ thấy file nhạc
+trong manifest.
+
 ## Thư viện nhạc nền và hiệu ứng (T046)
 
 Thư viện do người vận hành tải **ngoài repo** và mount read-only tại
@@ -385,7 +391,11 @@ cảnh báo.
 
 Thư viện audio mặc định lấy từ `/srv/marketing/audio` trên host (`VIDEO_FACTORY_AUDIO_HOST_DIR`)
 và mount chỉ đọc tại `/opt/video-factory/audio`. Vì Compose tạo thư mục thiếu với `create_host_path: true`,
-hãy tạo thư mục và giao quyền cho user chạy lệnh tải file trước khi khởi động:
+hãy tạo thư mục và giao quyền cho user chạy lệnh tải file trước khi khởi động. Cùng cơ chế đó,
+gõ sai đường dẫn host sẽ **tạo một thư mục rỗng ở đường dẫn sai** thay vì báo lỗi: worker vẫn
+khởi động, thư viện rỗng nên chỉ cảnh báo `audio library manifest unavailable` và render không
+nhạc/hiệu ứng. Khi nghi ngờ, kiểm tra `report.json.audio.mixed`/`warnings` và sửa biến môi trường
+rồi chạy lại gói.
 
 ```sh
 sudo mkdir -p /srv/marketing/audio
