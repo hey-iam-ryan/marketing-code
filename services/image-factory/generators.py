@@ -174,7 +174,7 @@ class SdxlGenerator(_Base):
             pipe.unet.to(memory_format=self._torch.channels_last)
             self.settings["vae_tiling"] = self.vram_cap_gb < 11
             if self.settings["vae_tiling"]:
-                pipe.enable_vae_tiling()
+                pipe.vae.enable_tiling()
             if self.settings["compile"]:
                 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/torchinductor")
                 pipe.unet = self._torch.compile(pipe.unet)
