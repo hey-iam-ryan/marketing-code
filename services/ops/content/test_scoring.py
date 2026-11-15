@@ -294,7 +294,7 @@ class EnvTest(unittest.TestCase):
         self.assertIn(ENV_PROVIDER, str(ctx.exception))
 
     def test_score_uses_default_and_configured_token_budget(self):
-        for value, expected in ((None, 8000), ("1000", 1000), ("32000", 32000)):
+        for value, expected in ((None, 16000), ("1000", 1000), ("32000", 32000)):
             with self.subTest(value=value):
                 env = {ENV_API_KEY: API_KEY, ENV_MODEL: MODEL}
                 if value is not None:
