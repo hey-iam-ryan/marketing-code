@@ -431,14 +431,18 @@ def ensure_distinct_vendors(writer_model: str, reviewer_model: str) -> None:
 
 
 def _provider_from_env(role: str, env: Mapping[str, str]) -> str:
-    """Provider của vai trò: writer/reviewer theo TEXT, motion theo MOTION, còn lại OpenRouter."""
+    """Provider của vai trò: writer/reviewer theo TEXT, motion theo MOTION, còn lại OpenRouter.
+
+    Biến rỗng (đúng như ``infra/secrets/ops.env.example`` giao) là **mặc định**
+    ``openrouter``; chỉ giá trị khác rỗng và không hợp lệ mới là lỗi cấu hình.
+    """
     if role in ("writer-vn", "reviewer"):
         name = ENV_TEXT_PROVIDER
     elif role == "motion":
         name = ENV_MOTION_PROVIDER
     else:
         return "openrouter"
-    provider = str(env.get(name, "openrouter")).strip()
+    provider = (env.get(name) or "").strip() or "openrouter"
     if provider not in PROVIDERS:
         raise ModelConfigError(f"{name} phải là openrouter hoặc opencode-go")
     return provider

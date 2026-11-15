@@ -345,7 +345,7 @@ class OpenCodeGoTest(unittest.TestCase):
                 ChatClient(FakeTransport(), api_key=API_KEY, model=model, provider="opencode-go")
 
     def test_provider_and_key_errors_are_safe(self):
-        for provider in ("invalid", ""):
+        for provider in ("invalid", " openrouter-open "):
             with self.subTest(provider=provider), self.assertRaises(ModelConfigError) as ctx:
                 build_text_clients(FakeTransport(), environ={**self.env, ENV_TEXT_PROVIDER: provider})
             self.assertIn(ENV_TEXT_PROVIDER, str(ctx.exception))
@@ -354,6 +354,26 @@ class OpenCodeGoTest(unittest.TestCase):
             build_text_clients(FakeTransport(), environ=env)
         self.assertIn("OPENCODE_API_KEY", str(ctx.exception))
         self.assertNotIn(API_KEY, str(ctx.exception))
+
+    def test_an_empty_provider_env_defaults_to_openrouter(self):
+        # ops.env.example giao TEXT_LLM_PROVIDER=/MOTION_LLM_PROVIDER= (rỗng); biến rỗng
+        # phải là mặc định openrouter, không phải lỗi cấu hình.
+        for provider in ("", "   ", "\t"):
+            with self.subTest(provider=provider):
+                env = {
+                    **self.env,
+                    ENV_TEXT_PROVIDER: provider,
+                    "MODEL_WRITER_VN": WRITER,
+                    "MODEL_REVIEWER": REVIEWER,
+                }
+                transport = FakeTransport()
+                transport.add(API_URL, 200, openrouter_envelope("ok"))
+                transport.add(API_URL, 200, openrouter_envelope("ok"))
+                clients = build_text_clients(transport, environ=env)
+                for client in clients.values():
+                    client.complete("system", "user")
+                for call in transport.calls[:2]:
+                    self.assertEqual(call["url"], API_URL)
 
     def test_same_vendor_rejected_without_requests(self):
         env = {**self.env, "MODEL_REVIEWER": "deepseek-v4-pro"}
@@ -456,7 +476,7 @@ class MotionProviderTest(unittest.TestCase):
         self.assertEqual(transport.calls[-1]["url"], self.OPENCODE_URL)
 
     def test_invalid_motion_provider_is_refused(self):
-        for provider in ("invalid", ""):
+        for provider in ("invalid", " OPENCODE-GO "):
             with self.subTest(provider=provider), self.assertRaises(ModelConfigError) as ctx:
                 role_client_from_env(
                     "motion",
@@ -464,6 +484,27 @@ class MotionProviderTest(unittest.TestCase):
                     environ=self.env(MOTION_LLM_PROVIDER=provider),
                 )
             self.assertIn(ENV_MOTION_PROVIDER, str(ctx.exception))
+
+    def test_an_empty_motion_provider_env_defaults_to_openrouter(self):
+        # ops.env.example giao MOTION_LLM_PROVIDER= (rỗng) và deploy chép nguyên văn;
+        # rỗng là mặc định openrouter như README, không làm hỏng cả lượt motion.
+        for provider in ("", "   ", "\t"):
+            with self.subTest(provider=provider):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                client = role_client_from_env(
+                    "motion",
+                    transport,
+                    environ=self.env(MOTION_LLM_PROVIDER=provider),
+                )
+                self.assertEqual(
+                    client.reply(
+                        [{"role": "user", "content": "kế hoạch"}],
+                        response_format={"type": "json_object"},
+                    ),
+                    "ok",
+                )
+                self.assertEqual(transport.calls[0]["url"], API_URL)
+                self.assertNotIn("x-opencode-session", transport.calls[0]["headers"])
 
     def test_opencode_motion_requires_the_opencode_key(self):
         env = self.env(
