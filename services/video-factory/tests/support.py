@@ -21,6 +21,19 @@ CONTENT_ID = "vn-0001"
 SAMPLE_RATE = 24_000
 
 
+def write_silent_wav(path, seconds: float = 0.2, rate: int = 8_000) -> pathlib.Path:
+    """WAV im lặng nhỏ cho test âm thanh; file nằm trong tempdir của test."""
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    frames = max(1, int(round(seconds * rate)))
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x00" * frames)
+    return target
+
+
 def scene_section(scene_id: str, duration: float, start: float, body: str = "") -> str:
     return (
         f'<section class="scene clip" data-scene-id="{scene_id}" data-start="{start}" '

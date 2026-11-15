@@ -283,6 +283,9 @@ services:
       # (thường là mount read-only bên dưới) để đè bằng bộ font riêng. Biến trỏ sai
       # thì worker cảnh báo một dòng và vẫn dùng font trong image.
       VIDEO_FACTORY_FONTS: ${VIDEO_FACTORY_FONTS:-}
+      # Thư viện nhạc nền/hiệu ứng có giấy phép (T046), mount chỉ đọc bên dưới. Rỗng thì
+      # worker dựng video với giọng đọc như cũ (mặc định tắt, không lỗi).
+      VIDEO_FACTORY_AUDIO_LIBRARY: ${VIDEO_FACTORY_AUDIO_LIBRARY:-}
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: ${VIENEU_THREADS:-2}
     tmpfs:
@@ -297,6 +300,17 @@ services:
       # - type: bind
       #   source: ${VIDEO_FACTORY_FONTS_HOST_DIR:-/srv/marketing/fonts}
       #   target: /opt/video-factory/fonts
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+      # Thư viện âm thanh (T046): cùng nguồn free có giấy phép rõ, nằm NGOÀI repo và
+      # mount CHỈ ĐỌC. Bỏ comment volume này rồi đặt VIDEO_FACTORY_AUDIO_LIBRARY trỏ tới
+      # đúng đường dẫn container; mặc định tắt nên không cần thư mục trên host.
+      # create_host_path: false để thiếu thư mục host thì compose báo lỗi thay vì tạo thư
+      # mục rỗng thuộc root.
+      # - type: bind
+      #   source: ${VIDEO_FACTORY_AUDIO_HOST_DIR:-/srv/marketing/audio}
+      #   target: /opt/video-factory/audio
       #   read_only: true
       #   bind:
       #     create_host_path: false

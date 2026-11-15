@@ -17,10 +17,14 @@ Mỗi lần một việc, lượt giọng trước lượt dựng:
    ``voice_stale``); gói không có lượt giọng thì TTS ngay. Tính timeline, ghi
    ``timing.json``. ``duration_s`` trong kịch bản chỉ là kế hoạch: lệch được ghi vào
    report; tổng giọng vượt giới hạn định dạng là ``too_long``.
-3. Kiểm tra tĩnh **bản copy** composition: hình lệch giọng > 0,2 giây thì dừng; gọi
-   renderer (HyperFrames) với bản copy đó và narration WAV; ghi ``captions.srt``,
-   ``report.json``.
-4. Ghi ``video.mp4``/``captions.srt``/``report.json`` bằng tên tạm rồi ``os.replace``;
+3. Thư viện âm thanh (``VIDEO_FACTORY_AUDIO_LIBRARY``, rỗng = tắt) có thì chọn nhạc
+   theo cảm xúc kịch bản (tất định theo ``content_id``) và hiệu ứng tại mốc cảnh, trộn
+   với giọng bằng ffmpeg (ducking, fade, chuẩn hoá −16 LUFS); thiếu/lỗi thì dựng với
+   giọng đọc như cũ và ghi cảnh báo.
+4. Kiểm tra tĩnh **bản copy** composition: hình lệch giọng > 0,2 giây thì dừng; gọi
+   renderer (HyperFrames) với bản copy đó và bản audio (giọng hoặc đã trộn); ghi
+   ``captions.srt``, ``report.json``.
+5. Ghi ``video.mp4``/``captions.srt``/``report.json`` bằng tên tạm rồi ``os.replace``;
    cuối cùng ghi ``render.done``. Lỗi ghi ``render.failed`` kèm lý do và cảnh lỗi.
 
 Marker ``.render.inprogress`` còn sót nghĩa là lần chạy trước bị tắt giữa chừng: yêu
@@ -53,10 +57,12 @@ try:
 except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
     grp = None  # type: ignore[assignment]
 
+import audio as audio_mix
 import protocol
 import scene_gate
 import static_check
 import timing
+from audio import FfmpegMixer
 from renderer import RENDER_ENTRY_NAME, HyperFramesRenderer, RenderError
 from tts import (
     SilentTTS,
@@ -103,6 +109,8 @@ LEGACY_FONTS_PREFIX = "/opt/video-factory/fonts/"
 RELATIVE_KIT_PREFIX = "kit/"
 RELATIVE_FONTS_PREFIX = "fonts/"
 VOICE_FILE_RE = re.compile(r"^sentence-[0-9]{2,4}\.wav$", re.ASCII)
+# Bản trộn giọng + nhạc + hiệu ứng chỉ sống trong thư mục dựng của lượt này.
+MIX_AUDIO_NAME = "narration-mix.wav"
 
 
 class WorkerError(Exception):
@@ -243,12 +251,14 @@ class RenderWorker:
         renderer: Any,
         scene_script: Any = None,
         now=_now_iso,
+        audio: Any = None,
     ) -> None:
         self.root = Path(packages_root)
         self.tts = tts
         self.renderer = renderer
         self.scene_script = scene_script or scene_gate.load_scene_script()
         self._now = now
+        self.audio = audio if audio is not None else FfmpegMixer()
 
     # -- vòng lặp ---------------------------------------------------------
     def run_once(self) -> RenderOutcome | None:
@@ -582,14 +592,17 @@ class RenderWorker:
                         details=[finding.as_dict() for finding in static_findings],
                     )
 
-                narration = concat_wavs(wavs, workdir / "narration.wav")
+                narration_s = concat_wavs(wavs, workdir / "narration.wav")
+                narration, audio_info = self._prepare_audio(
+                    content_id, doc, timeline, workdir / "narration.wav", workdir
+                )
             finally:
                 # WAV tạo ngay trong lượt dựng chỉ cần tới lúc ghép narration; xóa để tmpfs
                 # /tmp không tích lũy. Giọng đã lưu của lượt giọng được giữ nguyên.
                 _remove_files(temporary)
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
-                self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")
+                self.renderer.render(composition_copy, tmp_video, audio=narration)
             except RenderError:
                 tmp_video.unlink(missing_ok=True)
                 raise
@@ -609,8 +622,9 @@ class RenderWorker:
                 static_findings=static_findings,
                 gate_findings=findings,
                 resumed=resumed,
-                narration_s=narration,
+                narration_s=narration_s,
                 tts_name=getattr(self.tts, "name", type(self.tts).__name__),
+                audio_info=audio_info,
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
             report_path.write_text(
@@ -678,6 +692,7 @@ class RenderWorker:
         resumed: bool,
         narration_s: float,
         tts_name: str,
+        audio_info: Mapping[str, object],
     ) -> dict[str, Any]:
         third_party_types = getattr(self.scene_script, "THIRD_PARTY_TYPES", FALLBACK_THIRD_PARTY_TYPES)
         ai_visual_types = getattr(self.scene_script, "AI_VISUALS", FALLBACK_AI_VISUAL_TYPES)
@@ -743,6 +758,7 @@ class RenderWorker:
                 "voice": str(request.get("voice") or "vieneu-default"),
                 "narration_s": round(narration_s, 3),
             },
+            "audio": dict(audio_info),
             "durations": {
                 "total_s": round(total, 3),
                 "planned_total_s": round(sum(scene.planned_s for scene in timeline.scenes), 3),
@@ -936,6 +952,45 @@ class RenderWorker:
         except OSError as exc:
             raise RequestError(f"không tạo được thư mục fonts tạm: {exc}") from None
         self._copy_tree(source, target, strict=False)
+
+    def _prepare_audio(
+        self,
+        content_id: str,
+        doc: Mapping[str, Any],
+        timeline: timing.Timeline,
+        narration: Path,
+        workdir: Path,
+    ) -> tuple[Path, dict[str, object]]:
+        """Trộn nhạc/hiệu ứng nếu thư viện dùng được; lỗi thì giữ nguyên giọng đọc.
+
+        Thư viện thiếu/rỗng/hỏng hay ffmpeg lỗi đều **không** làm hỏng video: render
+        như cũ với ``narration.wav`` và ghi cảnh báo vào report. Nhạc chọn tất định
+        theo ``content_id`` nên dựng lại cùng gói cho cùng bản nhạc.
+        """
+        try:
+            library = audio_mix.load_library(audio_mix.library_root_from_env())
+            plan = audio_mix.plan_audio(library, doc, timeline, seed=content_id)
+        except Exception as exc:  # noqa: BLE001 - lỗi thư viện không được làm hỏng video
+            self._log_audio_warnings([f"{type(exc).__name__}: {exc}"])
+            return narration, audio_mix.failed_report(None, exc)
+
+        if not plan.mixed:
+            self._log_audio_warnings(plan.warnings)
+            return narration, audio_mix.audio_report(plan, mixed=False)
+        mixed = workdir / MIX_AUDIO_NAME
+        try:
+            self.audio.mix(narration, plan, mixed, timeline.total_s)
+        except Exception as exc:  # noqa: BLE001 - dự phòng video chỉ có giọng đọc
+            self._log_audio_warnings([f"trộn lỗi ({type(exc).__name__}): {exc}"])
+            return narration, audio_mix.failed_report(plan, exc)
+        self._log_audio_warnings(plan.warnings)
+        info = audio_mix.audio_report(plan, mixed=True)
+        info["track"] = MIX_AUDIO_NAME
+        return mixed, info
+
+    def _log_audio_warnings(self, warnings: Sequence[str]) -> None:
+        for warning in warnings:
+            logging.warning("Nhạc nền: %s", warning)
 
     def _temp_path(self, directory: Path, final_name: str) -> Path:
         fd, tmp_name = tempfile.mkstemp(prefix=f".{final_name}.", suffix=".tmp", dir=str(directory))

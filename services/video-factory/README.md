@@ -9,7 +9,7 @@ Container riêng, **không mạng, không key**, chỉ đọc/ghi volume `/packa
 script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + render.request
                                               │
                     container video-factory (network_mode: none)
-                      TTS theo câu → timing → checker tĩnh → HyperFrames → ffmpeg mux
+                      TTS theo câu → timing → checker tĩnh → trộn nhạc/SFX (nếu có) → HyperFrames → ffmpeg mux
                                               │
                      video.mp4 + captions.srt + report.json + render.done | render.failed
 ```
@@ -21,6 +21,7 @@ script.yaml + scene durations ──(Ops: LLM motion)──> composition.html + 
 | `static_check.py` | Allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp/`on*`, inline `<script>`, `<meta>`/`<form>`/`<base>`/SVG/iframe/object/embed, URL ngoài sau HTML-unescape + percent-decode, `@import`/`image-set()`/CSS escape, font ngoài; `data-duration` hữu hạn và `--start`/`--d` khớp timeline (dung sai 0,2 giây) |
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
+| `audio.py` | Thư viện nhạc nền/hiệu ứng có giấy phép (manifest + kiểm tra đường dẫn), chọn tất định theo cảm xúc kịch bản, trộn ffmpeg: nhạc lặp + fade + ducking sidechain dưới giọng, hiệu ứng tại mốc cảnh, chuẩn hoá −16 LUFS. Thiếu thư viện thì giữ nguyên giọng đọc và ghi cảnh báo |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
 | `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; timeout 900 giây; ffmpeg ghép narration; injectable cho test |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
@@ -77,7 +78,9 @@ TOCTOU khi Ops ghi đè file).
 `preset_scenes`, `motion.requests/tokens`, tỷ lệ nội dung bên thứ ba, tài nguyên
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
-`video.file`, `subtitles.file`.
+`video.file`, `subtitles.file`. Khi có thư viện âm thanh, `audio` ghi mọi file đã
+dùng (`music`/`sfx` với `source`, `license`, `scene_id`, `at_s`, `target_lufs`);
+`audio.mixed=false` kèm `warnings` nghĩa là video chỉ có giọng đọc.
 
 ## POC giọng đọc (T008)
 
@@ -186,8 +189,10 @@ model card/phiên bản thực tế — phần này **cần xác minh** ở bư�
 python3 -m unittest discover -s services/video-factory -p 'test_*.py'
 ```
 
-Test dùng TTS giả sinh WAV im lặng, module `vieneu` giả inject qua `sys.modules` và
-renderer giả; không cần HyperFrames, Chrome, ffmpeg, model, key hay mạng.
+Test dùng TTS giả sinh WAV im lặng, module `vieneu` giả inject qua `sys.modules`,
+renderer/mixer giả và thư viện âm thanh trong tempdir; không cần HyperFrames, Chrome,
+model, key hay mạng. Các test trộn ffmpeg thật tự bỏ qua khi máy không có `ffmpeg`
+(CI vẫn chạy phần kiểm lệnh bằng danh sách tham số).
 
 Thử cục bộ một gói (không dùng cho video thật):
 
@@ -356,6 +361,110 @@ Model thật đã chạy trong image trên server (T037, #155, workflow Server c
 container 1359 MiB, 7 câu trong 40 s gồm nạp model (hệ số thời gian thực ~2), không ghi vào
 thư mục model; video đầy đủ đã dựng ở T028 (#80). Nếu sau này báo lỗi phiên âm thiếu
 `espeak-ng`, bổ sung gói đó vào apt list của Dockerfile (như hướng dẫn POC ở trên).
+
+## Nhạc nền và hiệu ứng âm thanh có giấy phép (T046)
+
+Video mặc định chỉ có giọng đọc. Bật thư viện âm thanh thì worker chọn **một** bản
+nhạc theo cảm xúc kịch bản và đặt hiệu ứng tại mốc chuyển cảnh, trộn bằng ffmpeg.
+Toàn bộ là code tất định, **không gọi LLM**; chọn nhạc theo `content_id` nên dựng
+lại cùng gói cho cùng bản nhạc.
+
+### Biến môi trường
+
+| Biến | Mặc định | Việc |
+|---|---|---|
+| `VIDEO_FACTORY_AUDIO_HOST_DIR` | `/srv/marketing/audio` (chỉ trong mẫu compose) | Thư mục thư viện trên host, ngoài repo |
+| `VIDEO_FACTORY_AUDIO_LIBRARY` | rỗng (tắt) | Đường dẫn thư viện **trong container** mà worker đọc; rỗng thì dựng như cũ |
+
+Compose truyền `VIDEO_FACTORY_AUDIO_LIBRARY: ${VIDEO_FACTORY_AUDIO_LIBRARY:-}` và để
+volume bind `:ro` **bị comment** (mẫu ở `infra/docker-compose.yml`, cùng kiểu với font
+và model VieNeu): bật thư viện thì bỏ comment volume, đặt hai biến trong
+`infra/settings.env`, rồi deploy/chạy lại service `video-factory`. Thiếu thư mục, thư
+mục rỗng, manifest hỏng hay ffmpeg lỗi đều **không làm hỏng video**: worker dựng với
+`narration.wav` như trước và ghi cảnh báo vào `report.json` (`audio.status` =
+`disabled`/`missing`/`empty`/`mix_failed`). Không có file âm thanh nào được commit vào
+repo.
+
+### Dựng thư viện (khoảng 10 bản nhạc, 20 hiệu ứng)
+
+Chọn nguồn free có giấy phép rõ và ghi lại đúng nguồn/giấy phép **cho từng file**:
+
+- **YouTube Audio Library** (Studio → Audio Library): nhạc nền và sound effects miễn
+  phí; nhiều bản không cần ghi công, vẫn nên ghi link gốc và tên giấy phép
+  `YouTube Audio Library`.
+- **Pixabay** (mục Music/Sound Effects): giấy phép `Pixabay Content License`; tải file
+  gốc và lưu link trang chi tiết, không lưu link CDN.
+- **CC0** (ví dụ freesound.org lọc CC0): ghi `CC0` và link file.
+
+Trước khi dùng thương mại phải đọc lại điều khoản của từng nguồn; giấy phép ghi trong
+manifest là căn cứ duy nhất để `report.json` đối chiếu. Nên chọn nhạc instrumental
+(không lời) để không tranh với giọng đọc.
+
+Trên server (có mạng), tạo thư mục ngoài repo và tải file vào hai thư mục con:
+
+```sh
+LIB=/srv/marketing/audio
+mkdir -p "$LIB/music" "$LIB/sfx"
+# tải ~10 bản nhạc vào "$LIB/music" và ~20 hiệu ứng vào "$LIB/sfx"
+# rồi viết "$LIB/manifest.json" theo mẫu dưới đây (mỗi file một mục)
+```
+
+### Định dạng `manifest.json`
+
+```json
+{
+  "version": 1,
+  "files": [
+    {
+      "file": "music/chuyen-la-calm.mp3",
+      "kind": "music",
+      "title": "Calm Story",
+      "artist": "Tên tác giả",
+      "mood": ["calm", "bi-an"],
+      "tags": ["story", "chuyen-la"],
+      "source": "https://studio.youtube.com/... (link gốc của bản nhạc)",
+      "license": "YouTube Audio Library"
+    },
+    {
+      "file": "sfx/whoosh-01.wav",
+      "kind": "sfx",
+      "tags": ["whoosh"],
+      "source": "https://pixabay.com/sound-effects/... (link trang chi tiết)",
+      "license": "Pixabay Content License"
+    }
+  ]
+}
+```
+
+Quy tắc:
+
+- `file` là đường dẫn tương đối trong thư viện; từ chối đường dẫn tuyệt đối, `..`,
+  backslash và **mọi symlink** (kể cả symlink ở thư mục cha).
+- `kind` chỉ nhận `music` hoặc `sfx`; `source` và `license` bắt buộc, là căn cứ ghi
+  vào `report.json`. File có trên đĩa nhưng không có mục trong manifest **bị bỏ qua**.
+- `mood`/`tags` nhận chuỗi hoặc danh sách chuỗi; được chuẩn hoá (bỏ dấu tiếng Việt,
+  chữ thường, nối bằng `-`) nên `"Bí ẩn"` khớp `"bi-an"`.
+- Mục `sfx` nên có tag vai `whoosh`, `pop` hoặc `hit`; thiếu thì worker dùng hiệu ứng
+  bất kỳ. Mục lỗi (thiếu file/nguồn/giấy phép/sai `kind`) bị bỏ qua kèm cảnh báo,
+  không làm hỏng lượt dựng.
+
+### Chọn và trộn
+
+- Cảm xúc kịch bản lấy từ `video.mood` + `video.tags`; thiếu thì dùng `video.frame` +
+  `video.channel`. Worker chọn bản nhạc khớp đầu tiên (tất định bằng
+  `random.Random("<content_id>:music")` trên danh sách đã sắp theo đường dẫn); không
+  bản nào khớp thì vẫn chọn trong toàn bộ nhạc.
+- Hiệu ứng tại `start_s` của từng cảnh: cảnh cuối `hit`, cảnh thẻ chữ `pop`, còn lại
+  `whoosh`.
+- ffmpeg một lượt filter_complex: nhạc `-stream_loop -1` rồi cắt đúng độ dài video,
+  fade in 1,5 giây / fade out 2,5 giây (thu về 25% độ dài khi video ngắn), nhạc nền
+  −20 dB và bị **ducking sidechain** (ngưỡng 0,03; tỷ lệ 8:1; attack 20 ms; release
+  350 ms) khi giọng đọc đi qua; hiệu ứng −12 dB, cắt còn 2 giây, đặt bằng `adelay`.
+- Chuẩn hoá độ lớn bản trộn về **−16 LUFS** (true peak −1,5 dBTP, LRA 11) để giọng
+  vẫn rõ trên điện thoại; nhạc và hiệu ứng không bao giờ to hơn giọng.
+- Chi phí dựng thêm là một lượt ffmpeg vài giây cho video 60 giây; nằm trong giới hạn
+  15 phút. Test dùng WAV nhỏ sinh trong tempdir; test trộn thật tự bỏ qua khi máy
+  không có ffmpeg, nên CI không cần ffmpeg.
 
 ## Kiểm tra cách ly mạng (thủ công, cần Docker)
 
