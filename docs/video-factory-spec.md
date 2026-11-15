@@ -139,7 +139,10 @@ không đổi.
 `kit_assets[]` ghi nguồn, giấy phép, phiên bản, hash nguồn và `shipped_sha256` của tài
 nguyên kit mà composition dùng (nhân vật Open Peeps, animation Lottie, runner). Worker đọc
 `kit/asset-manifest.json`, kiểm tra tệp trong kit tồn tại và hash nguồn khớp, rồi dừng
-trước khi gọi TTS nếu manifest thiếu mục hoặc tệp lệch.
+trước khi gọi TTS nếu manifest thiếu mục hoặc tệp lệch. T046 bổ sung
+`audio` gồm `mood`, `mixed`, `warnings` và `files[]`; mỗi file được trộn có `kind`, `file`,
+`source`, `license` và thông tin cảnh/thời điểm nếu là hiệu ứng. Package QA kiểm tra nguồn và
+giấy phép trong `audio.files` như với `assets[]`.
 
 ## 4. Cảnh và loại hình ảnh ở v1
 

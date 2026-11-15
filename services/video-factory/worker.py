@@ -41,7 +41,7 @@ import stat
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -53,11 +53,18 @@ try:
 except ImportError:  # Windows: không có nhóm POSIX, bỏ qua sửa quyền kho gói
     grp = None  # type: ignore[assignment]
 
+import audio_mixer
 import protocol
 import scene_gate
 import static_check
 import timing
-from renderer import RENDER_ENTRY_NAME, HyperFramesRenderer, RenderError
+from renderer import (
+    AudioRenderResult,
+    HyperFramesRenderer,
+    RENDER_ENTRY_NAME,
+    RenderError,
+    RendererProtocol,
+)
 from tts import (
     SilentTTS,
     TTSEngine,
@@ -256,14 +263,16 @@ class RenderWorker:
         packages_root: str | os.PathLike[str],
         *,
         tts: TTSEngine,
-        renderer: Any,
+        renderer: RendererProtocol,
         scene_script: Any = None,
+        audio_library_dir: str | os.PathLike[str] | None = None,
         now=_now_iso,
     ) -> None:
         self.root = Path(packages_root)
         self.tts = tts
         self.renderer = renderer
         self.scene_script = scene_script or scene_gate.load_scene_script()
+        self.audio_library_dir = audio_library_dir
         self._now = now
 
     # -- vòng lặp ---------------------------------------------------------
@@ -606,12 +615,44 @@ class RenderWorker:
                 # WAV tạo ngay trong lượt dựng chỉ cần tới lúc ghép narration; xóa để tmpfs
                 # /tmp không tích lũy. Giọng đã lưu của lượt giọng được giữ nguyên.
                 _remove_files(temporary)
+            try:
+                audio_plan = audio_mixer.select_audio(
+                    doc, timeline, library_dir=self.audio_library_dir
+                )
+            except Exception as exc:  # noqa: BLE001 - optional audio must never fail a render
+                # The library is operator-supplied data; an unexpected shape or I/O
+                # error is reported as a warning and the render continues silently.
+                logging.warning(
+                    "Video Factory audio: audio library unusable (%s); "
+                    "rendering without music or effects",
+                    type(exc).__name__,
+                )
+                audio_plan = audio_mixer.AudioPlan(
+                    mood=None,
+                    music=None,
+                    warnings=(
+                        "audio library could not be read "
+                        f"({type(exc).__name__}); rendered without music or effects",
+                    ),
+                )
+            for warning in audio_plan.warnings:
+                logging.warning("Video Factory audio: %s", warning)
             tmp_video = self._temp_path(directory, protocol.VIDEO_NAME)
             try:
-                self.renderer.render(composition_copy, tmp_video, audio=workdir / "narration.wav")
+                render_audio = self.renderer.render(
+                    composition_copy,
+                    tmp_video,
+                    audio=workdir / "narration.wav",
+                    audio_plan=audio_plan,
+                    duration_s=timeline.total_s,
+                )
             except RenderError:
                 tmp_video.unlink(missing_ok=True)
                 raise
+            audio_mixed = render_audio.audio_mixed
+            audio_warnings = render_audio.warnings
+            for warning in audio_warnings:
+                logging.warning("Video Factory audio: %s", warning)
             try:
                 if tmp_video.stat().st_size <= 0:
                     raise RenderError("renderer tạo file video rỗng")
@@ -631,6 +672,14 @@ class RenderWorker:
                 resumed=resumed,
                 narration_s=narration,
                 tts_name=getattr(self.tts, "name", type(self.tts).__name__),
+            )
+            report_audio_plan = (
+                replace(audio_plan, effects=render_audio.included_effects)
+                if audio_mixed
+                else audio_plan
+            )
+            report["audio"] = report_audio_plan.report(
+                audio_mixed=audio_mixed, warnings=audio_warnings
             )
             report_path = self._temp_path(directory, protocol.REPORT_NAME)
             report_path.write_text(
@@ -1297,9 +1346,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             class _FakeRenderer:
                 name = "fake"
 
-                def render(self, composition, out, audio=None):  # noqa: ANN001
+                def render(
+                    self,
+                    composition,
+                    out,
+                    audio=None,
+                    audio_plan=None,
+                    duration_s=None,
+                ):  # noqa: ANN001
                     Path(out).write_bytes(b"FAKE-MP4")
-                    return None
+                    return AudioRenderResult()
 
             renderer = _FakeRenderer()
         else:
