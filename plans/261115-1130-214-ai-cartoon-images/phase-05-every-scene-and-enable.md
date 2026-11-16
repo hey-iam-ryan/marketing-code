@@ -63,6 +63,13 @@ Hậu quyết định. Dưới ngưỡng đó, giữ GPU0 và để ngân sách 
 Đặt Variable `IMAGE_FACTORY_ENABLED=true`, `COMPOSE_PROFILES=video,image`, `IMAGE_MODEL_HOST_DIR=<thư mục model>`;
 deploy; Server check `image-bench` lần nữa để chắc container chạy. Sau đó làm phase 04 với video thật (vd `vn-0202`).
 
+## Tiến độ bật (2026-11-16)
+
+Đã bật trên server trước các việc 2–6 theo yêu cầu của Hậu: bench đạt (SDXL `lightning` ~5,6 s/hình GPU0, ~6,9 s GPU1,
+nên dưới ngưỡng 60 s) nhưng Hậu vẫn cho chạy **cả GPU1** (`image-gpu1`); `COMPOSE_PROFILES` và
+`IMAGE_FACTORY_ENABLED=1` đặt trực tiếp trong `settings.env` trên server (chưa qua `settings.env.managed`, việc 6).
+Cho tới khi việc 3 xong, kịch bản có hơn 6 cảnh `ai_image` vẫn làm hỏng bước dựng.
+
 ## Done means
 
 - Kịch bản 8 cảnh đi hết bước dựng không lỗi; ≥ 6 cảnh là `ai_image` khi đủ ngân sách.

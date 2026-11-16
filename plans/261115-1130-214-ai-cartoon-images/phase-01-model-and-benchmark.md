@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Tải model và đo thời gian trên GPU"
-status: pending
+status: completed
 owner: vuongnguyen-se, tranhau2005
 ---
 
