@@ -1,7 +1,7 @@
 ---
 title: "Bỏ marketing-hq: thẻ nội dung về marketing-code"
 description: "Một repo duy nhất cho thẻ nội dung và việc dev; Dispatcher, Planner, Hermes đọc thẻ nội dung ở marketing-code; archive marketing-hq"
-status: in-progress
+status: completed
 priority: P1
 effort: "~1–1,5 ngày code + 1 lần chuyển thẻ trên GitHub"
 branch: refactor/content-cards-in-marketing-code
@@ -45,7 +45,7 @@ Bỏ repo `hey-iam-ryan/marketing-hq`. Thẻ nội dung (mỗi video một Issue
 |---|---|---|
 | 01 | [Tách thẻ nội dung bằng `loai:noi-dung`](phase-01-content-label-guard.md) | xong 2026-11-15 |
 | 02 | [Trỏ mọi thứ về `marketing-code`](phase-02-point-to-marketing-code.md) | xong 2026-11-15 |
-| 03 | [Chuyển thẻ, đổi Variable, archive `marketing-hq`](phase-03-migrate-and-archive.md) | pending |
+| 03 | [Chuyển thẻ, đổi Variable, archive `marketing-hq`](phase-03-migrate-and-archive.md) | xong 2026-11-16 |
 
 Phase 01 và 02 cùng một PR code (worker OpenCode, TDD). Phase 03 chạy sau khi PR merge và deploy.
 

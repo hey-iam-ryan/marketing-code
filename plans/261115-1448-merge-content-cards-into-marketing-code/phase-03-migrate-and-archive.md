@@ -1,7 +1,7 @@
 ---
 phase: 03
 title: "Chuyển thẻ, đổi Variable, archive marketing-hq"
-status: pending
+status: done
 ---
 
 # Phase 03: Chuyển thẻ, đổi Variable, archive `marketing-hq`
@@ -37,3 +37,9 @@ Chạy sau khi PR phase 01–02 merge và deploy xanh. Mỗi bước kiểm xong
 
 Trước bước 6: chuyển thẻ ngược bằng `gh issue transfer`, đặt lại Variable về `marketing-hq`, revert PR.
 Sau bước 6: unarchive `marketing-hq` rồi làm như trên.
+
+## Kết quả (2026-11-16)
+
+Thẻ #1, #3, #4 đã chuyển sang `marketing-code` (#268, #269, #270) có `loai:noi-dung`; `DISPATCHER_GITHUB_REPO` và
+`PLANNER_REPO` trỏ `hey-iam-ryan/marketing-code`; `PLANNER_GITHUB_TOKEN` đã có; README của `marketing-hq` trỏ sang
+`marketing-code` và repo đã được archive (chỉ đọc, không xóa).
