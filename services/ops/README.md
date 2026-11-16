@@ -944,29 +944,47 @@ thấy tin và không cấp quyền. Chỉ tin nhắn văn bản của **đúng 
 của người khác, bot khác, nội dung thẻ hay kết quả tool không bao giờ cấp hoặc thu hồi
 được quyền.
 
-- **Nhận ý định bằng từ khóa** (chữ thường, không phân biệt hoa/thường): cấp quyền khi
-  có `ủy quyền`/`uỷ quyền`/`tự duyệt`/`tự quyết`; thu hồi khi có `thu hồi`, `dừng tự
-  duyệt`, `tắt tự duyệt`, `hủy ủy quyền`, `không ủy quyền`… Câu hỏi (`?`) hoặc câu mơ
-  hồ nhận **một** tin hỏi lại và **không** cấp quyền.
+- **Nhận ý định bằng từ khóa** (chuẩn hóa NFC, không phân biệt hoa/thường, bỏ dấu khi
+  so khớp nên `ủy/uỷ` và `hủy/huỷ` là một): cấp quyền khi có `ủy quyền`/`uỷ quyền` hoặc
+  `tự duyệt`; `tự quyết` một mình chỉ nhận câu hỏi lại. Mọi stop word (`đừng`, `ngưng`,
+  `hủy`/`huỷ`, `bỏ`, `thôi`, `dừng`, `tạm dừng`, `tắt`, `thu hồi`, `không`) đi cùng từ
+  khóa ủy quyền là **thu hồi**, không bao giờ cấp. Câu hỏi (`?`) hoặc câu mơ hồ nhận
+  **một** tin hỏi lại và **không** cấp quyền. Tin chuyển tiếp, tin qua bot khác, tin trả
+  lời trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa `chat_id` +
+  `message_id` lưu trong `APPROVAL_STATE_DB`) bị bỏ qua, nên khởi động lại hoặc phát lại
+  update không áp lại quyền cũ.
 - **Thời hạn và giới hạn:** mặc định 24 giờ và 3 video/ngày; Giám đốc nói số thì dùng số
-  đó (`2 ngày`, `48h`, `5 video/ngày`), trần 7 ngày và 10 video/ngày.
-- **Xác nhận:** sau khi ghi sổ, Ops trả lời đúng topic bằng một tin nêu giờ kết thúc theo
-  `REPORT_TIMEZONE`, số video/ngày và cách thu hồi. Tin xác nhận gửi lỗi thì ủy quyền bị
-  hủy ngay — **không có tin xác nhận nghĩa là chưa có quyền**.
-- **Điều kiện tự duyệt** (thiếu một điều kiện là giữ nút như cũ): Brand Guard `passed`
-  và điểm đạt ngưỡng; gói đã `packaged`, QA đạt và chạy đủ bộ luật; có nhãn AI khi dùng
-  giọng/hình tổng hợp; mọi tài nguyên trong `report.json` có `source` và `license`;
-  không có cờ đỏ trong manifest; hash/digest đã ghim còn khớp; `targets` khớp lúc ghim
-  và **mọi** tài khoản đích có hàng đợi. Ngoài ra mỗi ngày chỉ tự duyệt tối đa
-  `max_videos_per_day` video; quá số đó thì gói đó quay về nút.
+  đó (`2 ngày`, `48h`, `5 video/ngày`), trần 7 ngày và 10 video/ngày. Số thập phân như
+  `0,5 ngày` hoặc `1.5 giờ` được làm tròn đến giờ nguyên, tối thiểu 1 giờ (không nhân
+  nhầm thành `5 ngày`). Kịch bản tự duyệt dùng **cùng** hạn mức ngày với video, tính
+  riêng theo loại nội dung.
+- **Xác nhận:** Ops ghi ủy quyền ở trạng thái chờ, gửi đúng topic một tin nêu giờ kết
+  thúc theo `REPORT_TIMEZONE`, số video/ngày và cách thu hồi, rồi **mới kích hoạt**.
+  Tin xác nhận gửi lỗi thì ủy quyền không bao giờ có hiệu lực — **không có tin xác nhận
+  nghĩa là chưa có quyền**.
+- **Điều kiện tự duyệt** (thiếu một điều kiện là giữ nút như cũ): yêu cầu đã có thẻ
+  (`message_id` khác NULL); Brand Guard `passed` và điểm đạt ngưỡng; gói đã `packaged`,
+  QA đạt và chạy đủ bộ luật; có nhãn AI khi dùng giọng/hình tổng hợp; mọi tài nguyên
+  trong `report.json` có `source` và `license`; không có cờ đỏ trong manifest; hash/digest
+  đã ghim còn khớp; `targets` khớp lúc ghim và **mọi** tài khoản đích có hàng đợi.
+  Ngoài ra mỗi loại nội dung chỉ tự duyệt tối đa `max_videos_per_day` mỗi **ngày lịch**
+  theo `REPORT_TIMEZONE` (00:00–24:00 giờ địa phương); quá số đó thì gói/kịch bản đó
+  quay về nút. Kiểm hạn mức, ghi quyết định và xếp hàng nằm dưới một khóa chung của
+  service (thread callback và thread Dispatcher), nên hai nhịp không thể cùng vượt trần
+  và một yêu cầu không thể được tự duyệt hai lần; quyết định được ghi **trước** khi xếp
+  hàng để tin thu hồi luôn hủy được job vừa tạo.
 - **Báo lại:** mỗi lần tự duyệt sửa tin duyệt thành `🤖 Tự duyệt theo ủy quyền lúc …`,
   gửi một dòng trả lời trong topic, ghi `delegation_id` trên yêu cầu và một dòng sổ
-  (`approval_delegation_events`) gồm ai cấp, khi nào, loại và `content_id`.
+  (`approval_delegation_events`) gồm ai cấp, khi nào, loại và `content_id`. Khi hàng đợi
+  đăng xong, Ops gửi link video (dùng `remote_id` Publisher đã lưu; YouTube thành
+  `https://youtu.be/<id>`) trong chính topic, mỗi job đúng một lần.
 - **Thu hồi / hết hạn:** thu hồi có hiệu lực ngay, kể cả yêu cầu đang chờ. Yêu cầu đã
-  tự duyệt mà Dispatcher **vẫn còn** ở `script_review`/`package_review` được rút: job
-  đăng vừa xếp bị hủy và yêu cầu chuyển `expired` để Dispatcher gửi lại tin có nút. Video
-  đã qua bước duyệt và đang chờ đăng không bị rút âm thầm (tránh kẹt trạng thái); từ lúc
-  thu hồi không có lần tự duyệt mới nào. Hết hạn cũng rút như vậy và tự quay về nút.
+  tự duyệt bị rút: job đăng còn `queued` hoặc `failed` do chính lần tự duyệt đó tạo bị
+  hủy, yêu cầu chuyển `expired` để Dispatcher gửi lại tin có nút, và thẻ nhận bình luận
+  nêu số job đã hủy. Job đã `sending`/`sent` **không** bị đụng; thẻ chỉ báo lại kèm
+  `remote_id`. Từ lúc thu hồi không có lần tự duyệt mới nào. Hết hạn cũng rút như vậy và
+  tự quay về nút. Tắt `APPROVAL_DELEGATION_ENABLED` lúc khởi động thu hồi mọi ủy quyền
+  cũ (lý do `disabled`), nên bật lại công tắc không bao giờ làm sống lại quyền trước đó.
 - `ops_status` và báo cáo sáng đọc `approval_delegations` để hiện ủy quyền đang bật đến
   khi nào, giới hạn video/ngày và số video/kịch bản đã tự duyệt hôm nay.
 
