@@ -16,12 +16,18 @@ Mỗi ứng viên giữ nguyên ``Candidate`` và thêm ``trend_score`` (0–1, 
 trong từng nguồn) cùng ``trend_sources`` (nhãn nguồn/không gian). Chủ đề trùng giữa các nguồn
 được gộp bằng ``same_event`` sẵn có; mỗi nguồn/không gian thêm cộng 0,1 điểm (trần 1,0).
 Tiêu đề/mô tả vẫn chỉ là **dữ liệu**: đi qua đúng các helper làm sạch của ``content.sources``.
+
+Lỗi của một nước/geo/subreddit/feed chỉ thêm cảnh báo và bỏ qua phần đó; cả lượt lấy trend có
+ngân sách thời gian tổng (``TrendConfig.total_timeout``, mặc định 60 giây) và mỗi request bị
+chặn bởi ``TrendConfig.request_timeout`` (mặc định 10 giây), nên không lượt chạy nào treo
+hàng phút vì một nguồn chậm.
 """
 from __future__ import annotations
 
 import math
 import os
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping, Sequence
@@ -60,6 +66,9 @@ MAX_TREND_WEIGHT = 2.0
 TREND_SOURCE_BOOST = 0.1
 
 DEFAULT_TREND_WEIGHT = 0.3
+DEFAULT_TREND_TOTAL_TIMEOUT = 60.0
+DEFAULT_TREND_REQUEST_TIMEOUT = 10.0
+MAX_TREND_TIMEOUT = 600.0
 DEFAULT_TREND_REGIONS = ("US", "GB", "VN", "IN", "JP", "KR")
 DEFAULT_TREND_SUBREDDITS = ("nottheonion", "todayilearned", "interestingasfuck")
 DEFAULT_TREND_NEWS_FEEDS = (
@@ -74,6 +83,8 @@ DEFAULT_TREND_NEWS_FEEDS = (
 ENV_TREND_ENABLED = "STORY_TREND_ENABLED"
 ENV_TREND_WEIGHT = "STORY_TREND_WEIGHT"
 ENV_TREND_REGIONS = "STORY_TREND_REGIONS"
+ENV_TREND_TOTAL_TIMEOUT = "STORY_TREND_TOTAL_TIMEOUT"
+ENV_TREND_REQUEST_TIMEOUT = "STORY_TREND_REQUEST_TIMEOUT"
 ENV_TREND_YOUTUBE = "STORY_TREND_YOUTUBE"
 ENV_TREND_GOOGLE = "STORY_TREND_GOOGLE_TRENDS"
 ENV_TREND_REDDIT = "STORY_TREND_REDDIT"
@@ -118,6 +129,25 @@ def _split_list(raw: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
+def _env_seconds(environ: Mapping[str, str], name: str, default: float) -> float:
+    raw = _env_text(environ, name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise TrendConfigError(f"{name} phải là số giây") from None
+    if (
+        not math.isfinite(value)
+        or value <= 0
+        or value > MAX_TREND_TIMEOUT
+    ):
+        raise TrendConfigError(
+            f"{name} phải trong khoảng 0–{MAX_TREND_TIMEOUT:g} giây"
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class TrendConfig:
     """Cấu hình không bí mật của các nguồn xu hướng; bí mật YouTube đọc theo tên biến."""
@@ -131,6 +161,8 @@ class TrendConfig:
     reddit_subreddits: tuple[str, ...] = DEFAULT_TREND_SUBREDDITS
     news: bool = True
     news_feeds: tuple[str, ...] = DEFAULT_TREND_NEWS_FEEDS
+    total_timeout: float = DEFAULT_TREND_TOTAL_TIMEOUT
+    request_timeout: float = DEFAULT_TREND_REQUEST_TIMEOUT
 
     def __post_init__(self) -> None:
         for name in ("enabled", "youtube", "google_trends", "reddit", "news"):
@@ -142,6 +174,16 @@ class TrendConfig:
             raise TrendConfigError(
                 f"{ENV_TREND_WEIGHT} phải trong khoảng 0–{MAX_TREND_WEIGHT:g}"
             )
+        for name, value in (
+            (ENV_TREND_TOTAL_TIMEOUT, self.total_timeout),
+            (ENV_TREND_REQUEST_TIMEOUT, self.request_timeout),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TrendConfigError(f"{name} phải là số giây")
+            if not math.isfinite(float(value)) or not 0 < float(value) <= MAX_TREND_TIMEOUT:
+                raise TrendConfigError(
+                    f"{name} phải trong khoảng 0–{MAX_TREND_TIMEOUT:g} giây"
+                )
         for region in self.regions:
             if not isinstance(region, str) or not _REGION_RE.fullmatch(region):
                 raise TrendConfigError(
@@ -186,6 +228,12 @@ class TrendConfig:
             reddit_subreddits=subreddits,
             news=_env_flag(env, ENV_TREND_NEWS, True),
             news_feeds=feeds,
+            total_timeout=_env_seconds(
+                env, ENV_TREND_TOTAL_TIMEOUT, DEFAULT_TREND_TOTAL_TIMEOUT
+            ),
+            request_timeout=_env_seconds(
+                env, ENV_TREND_REQUEST_TIMEOUT, DEFAULT_TREND_REQUEST_TIMEOUT
+            ),
         )
 
 
@@ -195,6 +243,50 @@ class TrendFetchResult:
 
     candidates: tuple[Candidate, ...]
     warnings: tuple[str, ...]
+
+
+_monotonic = time.monotonic
+
+
+@dataclass(frozen=True)
+class _TimeBudget:
+    """Ngân sách thời gian dùng chung cho cả lượt lấy trend, chia cho từng request."""
+
+    deadline: float
+    request_timeout: float
+
+    @classmethod
+    def start(cls, total: float, request_timeout: float) -> "_TimeBudget":
+        return cls(_monotonic() + total, request_timeout)
+
+    def timeout(self) -> float | None:
+        """Timeout cho request kế tiếp, hoặc ``None`` khi đã hết ngân sách."""
+        remaining = self.deadline - _monotonic()
+        if remaining <= 0:
+            return None
+        return min(self.request_timeout, remaining)
+
+
+def _record_failure(warnings: list[str] | None, message: str) -> None:
+    """Ghi cảnh báo rồi đi tiếp; không có nơi nhận cảnh báo thì giữ hợp đồng cũ (ném lỗi)."""
+    if warnings is None:
+        raise SourceError(message)
+    warnings.append(message)
+
+
+def _request_timeout(
+    budget: _TimeBudget | None,
+    timeout: float,
+    warnings: list[str] | None,
+    label: str,
+) -> float | None:
+    """Timeout ngắn cho một request; ``None`` nghĩa là hết ngân sách, dừng phần còn lại."""
+    if budget is None:
+        return timeout
+    value = budget.timeout()
+    if value is None and warnings is not None:
+        warnings.append(f"{label}: hết ngân sách thời gian, bỏ phần còn lại")
+    return value
 
 
 def _rank_scores(total: int) -> list[float]:
@@ -262,11 +354,23 @@ def fetch_youtube_trends(
     environ: Mapping[str, str],
     limit: int = MAX_ITEMS_PER_SOURCE,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
+    budget: _TimeBudget | None = None,
 ) -> list[Candidate]:
-    """Video thịnh hành của từng nước; một lần gọi ``videos.list`` mỗi nước."""
-    token = _youtube_access_token(transport, environ, timeout)
+    """Video thịnh hành của từng nước; một lần gọi ``videos.list`` mỗi nước.
+
+    Lỗi một nước chỉ cảnh báo và bỏ qua nước đó khi có ``warnings``; ngân sách thời gian
+    dừng các nước còn lại khi hết.
+    """
+    token_timeout = _request_timeout(budget, timeout, warnings, "YouTube xu hướng")
+    if token_timeout is None:
+        return []
+    token = _youtube_access_token(transport, environ, token_timeout)
     found: list[Candidate] = []
     for region in regions:
+        request_timeout = _request_timeout(budget, timeout, warnings, "YouTube xu hướng")
+        if request_timeout is None:
+            break
         query = urllib.parse.urlencode(
             {
                 "part": "snippet,statistics",
@@ -281,12 +385,16 @@ def fetch_youtube_trends(
                 transport,
                 url,
                 headers={**_headers(), "Authorization": f"Bearer {token}"},
-                timeout=timeout,
+                timeout=request_timeout,
             )
         except HttpError as exc:
-            raise SourceError(f"YouTube xu hướng {region}: {exc}") from None
+            _record_failure(warnings, f"YouTube xu hướng {region}: {exc}")
+            continue
         if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
-            raise SourceError(f"YouTube xu hướng {region}: thiếu danh sách 'items'")
+            _record_failure(
+                warnings, f"YouTube xu hướng {region}: thiếu danh sách 'items'"
+            )
+            continue
         rows = [item for item in payload["items"][: max(0, limit)] if isinstance(item, dict)]
         scores = _rank_scores(len(rows))
         for index, item in enumerate(rows):
@@ -356,24 +464,37 @@ def fetch_google_trends(
     *,
     limit: int = MAX_ITEMS_PER_SOURCE,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
+    budget: _TimeBudget | None = None,
 ) -> list[Candidate]:
-    """RSS "trending now" của Google Trends theo từng ``geo``."""
+    """RSS "trending now" của Google Trends theo từng ``geo``; lỗi một geo chỉ cảnh báo."""
     found: list[Candidate] = []
     for geo in geos:
+        request_timeout = _request_timeout(budget, timeout, warnings, "Google Trends")
+        if request_timeout is None:
+            break
         url = f"{GOOGLE_TRENDS_RSS_URL}?{urllib.parse.urlencode({'geo': geo})}"
         try:
-            text = fetch_text(transport, url, headers=_headers(), timeout=timeout)
+            text = fetch_text(
+                transport, url, headers=_headers(), timeout=request_timeout
+            )
         except HttpError as exc:
-            raise SourceError(f"Google Trends {geo}: {exc}") from None
+            _record_failure(warnings, f"Google Trends {geo}: {exc}")
+            continue
         if _DECLARATION_RE.search(text):
-            raise SourceError("Google Trends: RSS không hợp lệ (DOCTYPE/ENTITY)")
+            _record_failure(
+                warnings, f"Google Trends {geo}: RSS không hợp lệ (DOCTYPE/ENTITY)"
+            )
+            continue
         try:
             root = ET.fromstring(text)
         except ET.ParseError as exc:
-            raise SourceError(f"Google Trends: RSS không hợp lệ: {exc}") from None
+            _record_failure(warnings, f"Google Trends {geo}: RSS không hợp lệ: {exc}")
+            continue
         channel = next((child for child in root if _local_name(child.tag) == "channel"), None)
         if channel is None:
-            raise SourceError("Google Trends: RSS thiếu phần 'channel'")
+            _record_failure(warnings, f"Google Trends {geo}: RSS thiếu phần 'channel'")
+            continue
         rows = [child for child in channel if _local_name(child.tag) == "item"]
         scores = _rank_scores(len(rows[: max(0, limit)]))
         for index, item in enumerate(rows[: max(0, limit)]):
@@ -402,22 +523,33 @@ def fetch_reddit_trends(
     *,
     limit: int = MAX_ITEMS_PER_SOURCE,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
+    budget: _TimeBudget | None = None,
 ) -> list[Candidate]:
-    """Bài top/day của từng subreddit qua JSON công khai, User-Agent chung."""
+    """Bài top/day của từng subreddit qua JSON công khai; lỗi một sub chỉ cảnh báo."""
     found: list[Candidate] = []
     for subreddit in subreddits:
+        request_timeout = _request_timeout(budget, timeout, warnings, "Reddit")
+        if request_timeout is None:
+            break
         query = urllib.parse.urlencode(
             {"t": "day", "limit": str(max(1, limit)), "raw_json": "1"}
         )
         url = f"{REDDIT_TOP_URL.format(subreddit=subreddit)}?{query}"
         try:
-            payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
+            payload = fetch_json(
+                transport, url, headers=_headers(), timeout=request_timeout
+            )
         except HttpError as exc:
-            raise SourceError(f"Reddit r/{subreddit}: {exc}") from None
+            _record_failure(warnings, f"Reddit r/{subreddit}: {exc}")
+            continue
         data = payload.get("data") if isinstance(payload, dict) else None
         children = data.get("children") if isinstance(data, dict) else None
         if not isinstance(children, list):
-            raise SourceError(f"Reddit r/{subreddit}: thiếu danh sách 'children'")
+            _record_failure(
+                warnings, f"Reddit r/{subreddit}: thiếu danh sách 'children'"
+            )
+            continue
         rows: list[Mapping[str, object]] = []
         for child in children:
             entry = child.get("data") if isinstance(child, dict) else None
@@ -446,11 +578,22 @@ def fetch_trend_news(
     *,
     limit: int = MAX_ITEMS_PER_SOURCE,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
+    budget: _TimeBudget | None = None,
 ) -> list[Candidate]:
     """Ứng viên từ mục tin lạ/khoa học; mỗi feed giữ nhãn "Báo <tên báo>"."""
     found: list[Candidate] = []
     for feed in feeds:
-        items = fetch_news_rss(transport, feed, limit=limit, timeout=timeout)
+        request_timeout = _request_timeout(budget, timeout, warnings, "Tin xu hướng")
+        if request_timeout is None:
+            break
+        try:
+            items = fetch_news_rss(
+                transport, feed, limit=limit, timeout=request_timeout
+            )
+        except SourceError as exc:
+            _record_failure(warnings, str(exc))
+            continue
         scores = _rank_scores(len(items))
         for index, item in enumerate(items):
             found.append(
@@ -544,32 +687,52 @@ def fetch_trend_candidates(
     env = os.environ if environ is None else environ
     warnings: list[str] = []
     items: list[Candidate] = []
+    budget = _TimeBudget.start(
+        config.total_timeout, min(float(timeout), config.request_timeout)
+    )
 
     if config.youtube and config.regions:
         try:
             items.extend(fetch_youtube_trends(
-                transport, config.regions, environ=env, timeout=timeout
+                transport,
+                config.regions,
+                environ=env,
+                timeout=timeout,
+                warnings=warnings,
+                budget=budget,
             ))
         except SourceError as exc:
             warnings.append(str(exc))
     if config.google_trends and config.regions:
         try:
-            items.extend(fetch_google_trends(transport, config.regions, timeout=timeout))
+            items.extend(fetch_google_trends(
+                transport,
+                config.regions,
+                timeout=timeout,
+                warnings=warnings,
+                budget=budget,
+            ))
         except SourceError as exc:
             warnings.append(str(exc))
     if config.reddit and config.reddit_subreddits:
         try:
             items.extend(fetch_reddit_trends(
-                transport, config.reddit_subreddits, timeout=timeout
+                transport,
+                config.reddit_subreddits,
+                timeout=timeout,
+                warnings=warnings,
+                budget=budget,
             ))
         except SourceError as exc:
             warnings.append(str(exc))
-    if config.news:
-        for feed in config.news_feeds:
-            try:
-                items.extend(fetch_trend_news(transport, (feed,), timeout=timeout))
-            except SourceError as exc:
-                warnings.append(str(exc))
+    if config.news and config.news_feeds:
+        items.extend(fetch_trend_news(
+            transport,
+            config.news_feeds,
+            timeout=timeout,
+            warnings=warnings,
+            budget=budget,
+        ))
 
     merged = merge_candidates(items)
     merged.sort(key=lambda item: (-item.trend_score, item.title.casefold()))

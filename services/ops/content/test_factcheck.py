@@ -105,6 +105,32 @@ class FactCheckTest(unittest.TestCase):
         self.assertEqual(verified_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
         self.assertEqual(check_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
 
+    def test_trend_links_never_count_as_fact_sources(self):
+        permalink = "https://www.reddit.com/r/nottheonion/comments/1/odd/"
+        watch = "https://www.youtube.com/watch?v=abc"
+        article = "https://news.example.org/story"
+        self.assertFalse(is_verified(Fact("A", (permalink, article))))
+        self.assertFalse(is_verified(Fact("B", (watch, article))))
+        self.assertFalse(
+            is_verified(
+                Fact("C", (permalink, article)), allowed_sources=[permalink, article]
+            )
+        )
+        # Ứng viên trend không có URL bài báo: chỉ cần hai host bài báo thật, không
+        # bắt host Reddit/YouTube phải nằm trong danh sách nguồn.
+        self.assertTrue(
+            is_verified(
+                Fact("D", (article, "https://en.wikipedia.org/wiki/News")),
+                candidate_url=permalink,
+            )
+        )
+        self.assertEqual(
+            verified_facts(
+                [Fact("E", (permalink, article, "https://en.wikipedia.org/wiki/News"))]
+            ),
+            (Fact("E", (article, "https://en.wikipedia.org/wiki/News")),),
+        )
+
     def test_check_facts_preserves_order_and_summary(self):
         first = Fact("A", ("https://a.example/x", "https://b.example/y"))
         second = Fact("B", ("https://a.example/z",))

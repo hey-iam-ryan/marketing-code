@@ -32,7 +32,7 @@ from content.http import (
     fetch_json,
     fetch_text,
 )
-from content.policy import is_blocked_domain
+from content.policy import is_blocked_domain, is_verification_source
 from content.textutil import clean_text
 
 if TYPE_CHECKING:  # tránh vòng import: trends dùng lại helper của module này
@@ -494,7 +494,8 @@ def fetch_candidates(
 
     Nguồn lỗi được ghi vào ``warnings`` và bỏ qua; chỉ khi **không nguồn nào** trả ứng
     viên thì kết quả rỗng (nơi gọi tự báo cho Giám đốc). Ứng viên trend trùng chủ đề với
-    ứng viên có sẵn được gộp tín hiệu vào bản gốc; một phần ``limit`` được giữ cho trend.
+    ứng viên có sẵn được gộp tín hiệu vào bản gốc; một phần ``limit`` chỉ được giữ cho
+    trend có URL bài báo thật, còn trend chỉ có link mạng xã hội/Google không chiếm chỗ.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("limit phải là số nguyên >= 1")
@@ -548,34 +549,35 @@ def fetch_candidates(
             transport, trend_config, environ=environ, timeout=timeout
         )
         warnings.extend(trend_result.warnings)
-        # Chỉ URL bài báo mới làm nguồn đối chiếu; permalink Reddit/Google Trends không
-        # phải nguồn độc lập. Ứng viên vẫn giữ URL gốc của mình.
+        # Chỉ URL bài báo mới làm nguồn đối chiếu; watch YouTube, permalink Reddit và
+        # Google Trends không phải nguồn độc lập. Ứng viên vẫn giữ URL gốc của mình.
         pool.extend(
             item for item in trend_result.candidates
-            if not is_blocked_domain(item.url)
-            and source_host(item.url) not in {"reddit.com", "google.com"}
+            if is_verification_source(item.url)
         )
         trend_group = merge_into_groups(groups, trend_result.candidates)
         trend_group.sort(key=lambda item: (-item.trend_score, item.title.casefold()))
 
     selected: list[Candidate] = []
-    if trend_group:
-        # Giữ chỗ cho trend để top không bị nguồn Wikipedia/RSS quen thuộc lấp hết.
-        quota = min(len(trend_group), max(1, limit // 3))
-        selected.extend(trend_group[:quota])
+    # Chỉ giữ chỗ cho trend có URL bài báo thật; trend chỉ có link mạng xã hội/Google
+    # không thể kiểm chứng nên không được đẩy ứng viên kiểm chứng được ra khỏi top nhỏ.
+    verifiable_trends = [item for item in trend_group if is_verification_source(item.url)]
+    if verifiable_trends:
+        quota = min(len(verifiable_trends), max(1, limit // 3))
+        selected.extend(verifiable_trends[:quota])
         selected.extend(_interleave(groups, limit - quota))
-        if len(selected) < limit:
-            seen = {item.url.rstrip("/").casefold() for item in selected}
-            for item in trend_group[quota:]:
-                key = item.url.rstrip("/").casefold()
-                if key in seen:
-                    continue
-                seen.add(key)
-                selected.append(item)
-                if len(selected) >= limit:
-                    break
     else:
         selected = _interleave(groups, limit)
+    if len(selected) < limit:
+        seen = {item.url.rstrip("/").casefold() for item in selected}
+        for item in trend_group:
+            key = item.url.rstrip("/").casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            selected.append(item)
+            if len(selected) >= limit:
+                break
 
     return FetchResult(
         candidates=tuple(selected[:limit]),

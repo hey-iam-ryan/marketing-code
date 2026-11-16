@@ -159,7 +159,11 @@ python3 -m content stories --limit 10 --top 5
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
 - **Nguồn xu hướng (plan `261116-0956` phase 01):** mặc định bật, mỗi nguồn tắt được bằng
-  cấu hình; nguồn lỗi chỉ thêm cảnh báo và bỏ qua, không làm hỏng lượt chạy.
+  cấu hình; lỗi của từng nước/geo/subreddit/feed chỉ thêm cảnh báo và bỏ qua phần đó, không
+  làm hỏng lượt chạy. Cả lượt lấy trend có ngân sách thời gian tổng
+  `STORY_TREND_TOTAL_TIMEOUT` (mặc định 60 giây) và mỗi request bị chặn bởi
+  `STORY_TREND_REQUEST_TIMEOUT` (mặc định 10 giây, không vượt `--timeout` của lượt chạy),
+  nên một nguồn chậm không treo cả lượt chạy hàng phút.
   - YouTube `videos.list?chart=mostPopular` theo từng nước trong `STORY_TREND_REGIONS`
     (mặc định `US,GB,VN,IN,JP,KR`; khoảng 1 đơn vị hạn mức mỗi lần gọi). Dùng lại luồng
     OAuth sẵn có: `YOUTUBE_REFRESH_TOKEN` + `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET`
@@ -187,8 +191,11 @@ python3 -m content stories --limit 10 --top 5
     về nguồn cũ; tắt từng nguồn bằng `STORY_TREND_YOUTUBE=0`,
     `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`.
   - **Kiểm chứng 2 nguồn không đổi:** chuyện hot mà fact không đủ 2 tên miền độc lập vẫn bị
-    loại; ứng viên Reddit/YouTube chỉ là tín hiệu chủ đề, không phải nguồn kiểm chứng.
-    URL permalink Reddit/Google Trends không được dùng làm nguồn đối chiếu.
+    loại; ứng viên Reddit/YouTube/Google Trends chỉ là tín hiệu chủ đề, không phải nguồn
+    kiểm chứng. Link YouTube watch, permalink Reddit và link Google Trends explore không
+    được dùng làm nguồn đối chiếu hay host neo của fact; fact cần hai host bài báo/tài liệu
+    thật. Vì vậy top nhỏ chỉ giữ chỗ cho trend có URL bài báo thật, còn trend chỉ có link
+    mạng xã hội/Google không chiếm suất của ứng viên kiểm chứng được.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
   Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
 - Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc và

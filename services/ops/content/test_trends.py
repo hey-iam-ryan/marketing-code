@@ -3,6 +3,7 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -325,6 +326,8 @@ class TrendConfigTest(unittest.TestCase):
         self.assertTrue(config.enabled)
         self.assertEqual(config.weight, 0.3)
         self.assertEqual(config.regions, ("US", "GB", "VN", "IN", "JP", "KR"))
+        self.assertEqual(config.total_timeout, 60.0)
+        self.assertEqual(config.request_timeout, 10.0)
 
         config = TrendConfig.from_env(
             {
@@ -333,6 +336,8 @@ class TrendConfigTest(unittest.TestCase):
                 "STORY_TREND_WEIGHT": "0.5",
                 "STORY_TREND_REDDIT": "0",
                 "STORY_TREND_NEWS_FEEDS": "https://newsone.example/rss",
+                "STORY_TREND_TOTAL_TIMEOUT": "30",
+                "STORY_TREND_REQUEST_TIMEOUT": "5",
             }
         )
         self.assertFalse(config.enabled)
@@ -340,6 +345,8 @@ class TrendConfigTest(unittest.TestCase):
         self.assertEqual(config.weight, 0.5)
         self.assertFalse(config.reddit)
         self.assertEqual(config.news_feeds, ("https://newsone.example/rss",))
+        self.assertEqual(config.total_timeout, 30.0)
+        self.assertEqual(config.request_timeout, 5.0)
 
     def test_invalid_values_raise_value_error(self):
         for environ in (
@@ -348,6 +355,9 @@ class TrendConfigTest(unittest.TestCase):
             {"STORY_TREND_REGIONS": "USA"},
             {"STORY_TREND_REDDIT_SUBREDDITS": "bad name"},
             {"STORY_TREND_YOUTUBE": "maybe"},
+            {"STORY_TREND_TOTAL_TIMEOUT": "abc"},
+            {"STORY_TREND_TOTAL_TIMEOUT": "0"},
+            {"STORY_TREND_REQUEST_TIMEOUT": "-5"},
         ):
             with self.subTest(environ=environ), self.assertRaises(ValueError):
                 TrendConfig.from_env(environ)
@@ -379,6 +389,136 @@ class FetchTrendCandidatesTest(unittest.TestCase):
         self.assertEqual(result.candidates, ())
         self.assertEqual(result.warnings, ())
         self.assertEqual(transport.calls, [])
+
+
+class PerItemFailureTest(unittest.TestCase):
+    def test_one_failing_region_does_not_abort_youtube(self):
+        def route(call):
+            region = parse_qs(urlsplit(call["url"]).query)["regionCode"][0]
+            if region == "US":
+                return 500, b"down"
+            return 200, json.dumps(
+                {
+                    "items": [
+                        {
+                            "id": "vn-one",
+                            "snippet": {"title": "Trend VN", "description": ""},
+                        }
+                    ]
+                }
+            ).encode()
+
+        transport = FakeTransport().add_callable(YOUTUBE_URL, route)
+        warnings: list[str] = []
+        items = fetch_youtube_trends(
+            transport, ("US", "VN"), environ=STATIC_TOKEN, warnings=warnings
+        )
+        self.assertEqual([item.title for item in items], ["Trend VN"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("US", warnings[0])
+
+    def test_one_failing_geo_does_not_abort_google_trends(self):
+        def route(call):
+            geo = parse_qs(urlsplit(call["url"]).query)["geo"][0]
+            return (500, b"down") if geo == "US" else (200, TRENDS_RSS.encode())
+
+        transport = FakeTransport().add_callable(TRENDS_URL, route)
+        warnings: list[str] = []
+        items = fetch_google_trends(transport, ("US", "VN"), warnings=warnings)
+        self.assertEqual([item.title for item in items], ["Topic One", "Topic Two"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("US", warnings[0])
+
+    def test_one_failing_subreddit_does_not_abort_reddit(self):
+        def route(call):
+            if "/r/broken/" in call["url"]:
+                return 403, b"blocked"
+            return 200, json.dumps(REDDIT_PAYLOAD).encode()
+
+        transport = FakeTransport().add_callable("https://www.reddit.com/r/", route)
+        warnings: list[str] = []
+        items = fetch_reddit_trends(
+            transport, ("broken", "todayilearned"), warnings=warnings
+        )
+        self.assertEqual(
+            [item.title for item in items], ["Odd story one", "Odd story two"]
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("broken", warnings[0])
+
+    def test_one_failing_feed_does_not_abort_news(self):
+        bad_feed = "https://bad.example.org/rss"
+        transport = FakeTransport().add(bad_feed, 500, b"down").add(
+            FEED_URL, 200, FEED_RSS
+        )
+        warnings: list[str] = []
+        items = fetch_trend_news(transport, [bad_feed, FEED_URL], warnings=warnings)
+        self.assertEqual(
+            [item.title for item in items], ["Chuyện lạ một", "Chuyện lạ hai"]
+        )
+        self.assertEqual(len(warnings), 1)
+
+    def test_candidate_fetch_continues_after_one_geo_fails(self):
+        def route(call):
+            geo = parse_qs(urlsplit(call["url"]).query)["geo"][0]
+            return (500, b"down") if geo == "US" else (200, TRENDS_RSS.encode())
+
+        transport = FakeTransport().add_callable(TRENDS_URL, route)
+        config = TrendConfig(
+            youtube=False,
+            google_trends=True,
+            reddit=False,
+            news=False,
+            regions=("US", "VN"),
+        )
+        result = fetch_trend_candidates(transport, config)
+        self.assertTrue(result.candidates)
+        self.assertTrue(any("US" in warning for warning in result.warnings))
+
+
+class TimeoutBudgetTest(unittest.TestCase):
+    class Clock:
+        def __init__(self, step: float) -> None:
+            self.step = step
+            self.value = 0.0
+
+        def __call__(self) -> float:
+            current = self.value
+            self.value += self.step
+            return current
+
+    def test_total_budget_stops_remaining_requests(self):
+        transport = FakeTransport().add_callable(
+            TRENDS_URL, lambda call: (200, TRENDS_RSS.encode())
+        )
+        config = TrendConfig(
+            youtube=False,
+            google_trends=True,
+            reddit=False,
+            news=False,
+            regions=("US", "VN", "GB"),
+            total_timeout=5.0,
+            request_timeout=2.0,
+        )
+        with mock.patch("content.trends._monotonic", self.Clock(3.0)):
+            result = fetch_trend_candidates(transport, config)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.calls[0]["timeout"], 2.0)
+        self.assertTrue(any("ngân sách" in warning for warning in result.warnings))
+
+    def test_request_timeout_is_capped_by_config(self):
+        transport = FakeTransport().add(TRENDS_URL, 200, TRENDS_RSS)
+        config = TrendConfig(
+            youtube=False,
+            google_trends=True,
+            reddit=False,
+            news=False,
+            regions=("US",),
+            total_timeout=60.0,
+            request_timeout=5.0,
+        )
+        fetch_trend_candidates(transport, config, timeout=20.0)
+        self.assertEqual(transport.calls[0]["timeout"], 5.0)
 
 
 if __name__ == "__main__":

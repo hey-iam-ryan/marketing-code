@@ -323,6 +323,99 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(run.stories, ())
         self.assertTrue(any("bỏ 1 ứng viên" in warning for warning in run.warnings))
 
+    def test_trend_item_own_permalink_does_not_count_as_second_source(self):
+        transport = FakeTransport()
+        transport.add(
+            REDDIT_URL,
+            200,
+            {
+                "data": {
+                    "children": [
+                        {
+                            "data": {
+                                "title": "Odd story one",
+                                "permalink": "/r/nottheonion/comments/1/odd/",
+                                "selftext": "",
+                                "over_18": False,
+                            }
+                        }
+                    ]
+                }
+            },
+        )
+        transport.add(
+            WIKIPEDIA_SEARCH,
+            200,
+            {"query": {"search": [{"title": "News", "snippet": "nguồn"}]}},
+        )
+        client = make_client(
+            transport,
+            scores(
+                row(
+                    "c1",
+                    5,
+                    [
+                        {
+                            "text": "tình tiết",
+                            "sources": [
+                                "https://www.reddit.com/r/nottheonion/comments/1/odd/",
+                                "https://en.wikipedia.org/wiki/News",
+                            ],
+                        }
+                    ],
+                )
+            ),
+        )
+        run = source_stories(
+            transport,
+            client,
+            limit=1,
+            top=1,
+            rss_feeds=[],
+            include_wikipedia=False,
+            trend_config=self.trend_config(),
+            day=DAY,
+        )
+        self.assertEqual(run.stories, ())
+        self.assertTrue(any("bỏ 1 ứng viên" in warning for warning in run.warnings))
+
+    def test_trend_item_with_two_article_sources_passes(self):
+        transport = self.trend_transport()
+        client = make_client(
+            transport,
+            scores(
+                row(
+                    "c1",
+                    4,
+                    [
+                        {
+                            "text": "tình tiết",
+                            "sources": [
+                                "https://one.example/story",
+                                "https://en.wikipedia.org/wiki/News",
+                            ],
+                        }
+                    ],
+                )
+            ),
+        )
+        run = source_stories(
+            transport,
+            client,
+            limit=1,
+            top=1,
+            rss_feeds=[],
+            include_wikipedia=False,
+            trend_config=self.trend_config(),
+            day=DAY,
+        )
+        self.assertEqual(len(run.stories), 1)
+        self.assertEqual(run.stories[0].trend_score, 1.0)
+        self.assertEqual(
+            [source for fact in run.stories[0].facts for source in fact.sources],
+            ["https://one.example/story", "https://en.wikipedia.org/wiki/News"],
+        )
+
     def test_no_candidates_returns_empty_run_with_warnings(self):
         transport = FakeTransport()
         client = OpenRouterClient(

@@ -10,6 +10,9 @@ trong ``domains.source_host``. Ngoài quy tắc cấu trúc ≥ 2 tên miền, f
 **ít nhất một tên miền khai báo trùng tên miền của ứng viên** (``candidate_url``), tránh
 fact có hai host bịa hoàn toàn. Khi có danh sách URL đã lấy, chỉ những URL đó được tính;
 Giám đốc kiểm lại nội dung khi duyệt.
+
+URL chỉ là tín hiệu xu hướng (YouTube watch, permalink Reddit, Google Trends explore) bị
+loại khỏi nguồn và khỏi host ứng viên; chúng chỉ nâng thứ hạng, không kiểm chứng nội dung.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from content.domains import distinct_hosts, source_host
+from content.policy import is_verification_source
 
 MIN_SOURCES = 2
 
@@ -56,9 +60,19 @@ def normalize_source(url: str) -> str:
         return ""
 
 
+def _article_sources(fact: Fact) -> Fact:
+    """Bỏ URL chỉ là tín hiệu xu hướng (YouTube, Reddit, Google Trends...)."""
+    return Fact(
+        fact.text,
+        tuple(source for source in fact.sources if is_verification_source(source)),
+    )
+
+
 def _allowed_fact(fact: Fact, allowed_sources: Iterable[str]) -> Fact:
     allowed = {}
     for source in allowed_sources:
+        if not is_verification_source(source):
+            continue
         key = normalize_source(source)
         if key:
             allowed.setdefault(key, source)
@@ -72,13 +86,19 @@ def _allowed_fact(fact: Fact, allowed_sources: Iterable[str]) -> Fact:
 def is_verified(
     fact: Fact, *, candidate_url: str | None = None, allowed_sources: Iterable[str] | None = None
 ) -> bool:
-    """Kiểm tra hai tên miền và host ứng viên, tùy chọn giới hạn URL đã lấy."""
+    """Kiểm tra hai tên miền và host ứng viên, tùy chọn giới hạn URL đã lấy.
+
+    URL trend (YouTube watch, permalink Reddit, Google Trends explore) không bao giờ là
+    nguồn kiểm chứng. Ứng viên chỉ có URL trend không bị bắt host phải trùng; khi đó
+    fact cần đủ hai host bài báo/tài liệu thật trong allow-list.
+    """
     if allowed_sources is not None:
         fact = _allowed_fact(fact, allowed_sources)
+    fact = _article_sources(fact)
     hosts = distinct_hosts(fact.sources)
     if len(hosts) < MIN_SOURCES:
         return False
-    if candidate_url is None:
+    if candidate_url is None or not is_verification_source(candidate_url):
         return True
     candidate_host = source_host(candidate_url)
     return bool(candidate_host) and candidate_host in hosts
@@ -88,11 +108,15 @@ def verified_facts(
     facts: Iterable[Fact], *, candidate_url: str | None = None,
     allowed_sources: Iterable[str] | None = None,
 ) -> tuple[Fact, ...]:
-    """Giữ fact đủ điều kiện; khi có allow-list trả URL gốc đã lấy."""
+    """Giữ fact đủ điều kiện; khi có allow-list trả URL gốc đã lấy.
+
+    URL trend bị loại khỏi nguồn trả về dù có allow-list hay không.
+    """
     if allowed_sources is None:
-        return tuple(fact for fact in facts if is_verified(fact, candidate_url=candidate_url))
-    allowed = tuple(allowed_sources)
-    checked = (_allowed_fact(fact, allowed) for fact in facts)
+        checked = (_article_sources(fact) for fact in facts)
+    else:
+        allowed = tuple(allowed_sources)
+        checked = (_allowed_fact(fact, allowed) for fact in facts)
     return tuple(fact for fact in checked if is_verified(fact, candidate_url=candidate_url))
 
 

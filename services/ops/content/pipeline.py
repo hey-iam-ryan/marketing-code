@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from content.corroborate import Evidence, evidence_for
 from content.factcheck import Fact, verified_facts
+from content.policy import is_verification_source
 from content.scoring import OpenRouterClient, score_candidates
 from content.sources import Candidate, SourceError, fetch_candidates
 
@@ -164,9 +165,17 @@ def source_stories(
         if identifier not in by_id:
             continue
         score, reason, facts = by_id[identifier]
+        # URL trend (watch YouTube, permalink Reddit, Google Trends explore) chỉ là tín hiệu
+        # chủ đề: không vào allow-list và không phải host neo của fact.
+        candidate_url = (
+            candidate.url if is_verification_source(candidate.url) else None
+        )
+        allowed_sources = [
+            *(url for url in (candidate.url,) if is_verification_source(url)),
+            *(item.url for item in evidence[index] if is_verification_source(item.url)),
+        ]
         checked = verified_facts(
-            facts, candidate_url=candidate.url,
-            allowed_sources=[candidate.url, *(item.url for item in evidence[index])],
+            facts, candidate_url=candidate_url, allowed_sources=allowed_sources
         )
         if not checked:
             dropped_no_fact += 1
