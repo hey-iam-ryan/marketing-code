@@ -69,6 +69,9 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Chỉ đọc mã nguồn để lấy script kiểm tra; không bước nào push.
+          persist-credentials: false
 
       - name: Kiểm tra tham số
         env:

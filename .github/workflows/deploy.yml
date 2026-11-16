@@ -1,4 +1,6 @@
 # CD: deploy lên server NGAY TRÊN runner self-hosted (cùng máy, cùng user `haukun` — không SSH vào chính nó).
+# - Workflow chỉ chạy do push lên main hoặc workflow_dispatch (không có trigger pull_request), nên guard
+#   gọi qua workflow_call cũng chạy trên runner self-hosted: mã PR không bao giờ tới host production.
 # - Trước khi deploy, chạy lại TOÀN BỘ guard của ci.yml (gọi qua workflow_call) trên đúng commit cần deploy.
 # - scripts/deploy-ssh.sh với DEPLOY_TRANSPORT=local: dựng env trên runner rồi ghi thẳng vào
 #   $DEPLOY_DIR/shared, rsync mã nguồn vào $DEPLOY_DIR/src rồi chạy scripts/deploy.sh tại đó
@@ -89,6 +91,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          # Không bước nào push (deploy chỉ rsync + chạy deploy.sh); không để token trong .git/config.
+          persist-credentials: false
 
       - name: Kiểm tra cú pháp script
         run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
