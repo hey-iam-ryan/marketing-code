@@ -49,7 +49,7 @@ Tiến độ: 19/25
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
 | T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | — |
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | dang-lam | — | — |
-| T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | inbox | T052 | — |
+| T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | inbox | T052 | #311 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 

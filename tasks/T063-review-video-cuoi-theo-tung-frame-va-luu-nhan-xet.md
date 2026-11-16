@@ -2,6 +2,7 @@
 id: T063
 title: "Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite"
 stream: S2
+issue: 311
 status: inbox
 wait: [T052]
 ---
