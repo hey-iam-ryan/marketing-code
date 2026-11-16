@@ -13,7 +13,8 @@ SDXL (image-factory) đã chạy trên server và lượt hình đã có trong D
 ## Tiêu chí nghiệm thu
 - [ ] Số giây mỗi hình SDXL Lightning 1080x1920 trên GPU0 ghi vào #214 (Server check `image-bench`)
 - [ ] `ai-generated` có trong `LICENSES` của `scripts/scene_script.py` và `docs/scene-script.md`
-- [ ] Kịch bản 8 cảnh `ai_image` không còn làm hỏng bước dựng (giới hạn `MAX_IMAGES_PER_REQUEST = 6` được xử lý)
+- [ ] Nâng `MAX_IMAGES_PER_REQUEST` (hiện 6, chỉ là hằng số an toàn) cho khớp số cảnh tối đa của kịch bản; test 8 và 12 cảnh không còn lỗi
+- [ ] Nếu mỗi hình mất trên ~60 giây: đề xuất bật GPU1 (`image-gpu1`) để Hậu quyết
 - [ ] Ngân sách thời gian lượt hình; cảnh vượt ngân sách hoặc lỗi rơi về preset; `report.json` ghi `ai_images` và `ai_image_fallbacks`
 - [ ] Prompt writer mặc định `ai_image` trừ cảnh số liệu, bản đồ, timeline; không vẽ người thật giống mặt
 - [ ] `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` được deploy quản lý và có trong `check-deploy-config.sh`
