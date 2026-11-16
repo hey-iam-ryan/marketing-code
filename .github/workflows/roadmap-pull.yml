@@ -3,6 +3,9 @@
 # và chỉ kéo đúng trường sự kiện đã đổi. Chỉ phản ứng theo sự kiện của người dùng thật; bỏ qua
 # sự kiện do bot gây ra (kể cả label do chính roadmap-sync ghi) nên không bao giờ lặp vòng.
 # Tắt mặc định: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true.
+# Giữ runner GitHub (ubuntu-latest), KHÔNG dùng self-hosted: workflow do sự kiện Issue kích hoạt,
+# mà PLANNER_GITHUB_TOKEN (Issues: RW) tạo/sửa Issue được; nó chỉ đọc Issue rồi mở PR bằng API
+# GitHub, nên chạy trên host production chỉ tăng blast radius mà không có lợi ích gì.
 name: Cập nhật roadmap từ Issue
 
 on:
@@ -22,6 +25,7 @@ jobs:
   cap-nhat-file:
     name: Đưa trạng thái Issue vào file
     if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' && github.event.sender.type != 'Bot' }}
+    # Runner GitHub: chỉ đọc Issue + mở PR bằng API; xem lý do ở đầu file.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

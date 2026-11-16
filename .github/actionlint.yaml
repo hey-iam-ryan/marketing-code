@@ -1,4 +1,6 @@
-# Nhãn của self-hosted runner dùng cho deploy (xem docs/design-phong-marketing-ai.md mục 12)
+# Nhãn của self-hosted runner (xem docs/self-hosted-runner.md)
+# CI, deploy, server-check, roadmap-sync và video-factory build dùng chung runner này.
 self-hosted-runner:
   labels:
+    - marketing-code
     - marketing-deploy
