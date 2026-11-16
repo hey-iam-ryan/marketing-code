@@ -1,10 +1,12 @@
-"""Lấy ứng viên chuyện từ nguồn có API/RSS (T030, phase 02 mục 1).
+"""Lấy ứng viên chuyện từ nguồn có API/RSS (T030, phase 02 mục 1; trend phase 01).
 
 Nguồn hỗ trợ:
 - Wikipedia "On this day" (Wikimedia Feed API).
 - Wikipedia "Featured" (bài nổi bật + tin trong ngày).
 - Wikipedia "Random" (Action API).
 - RSS/Atom của báo, danh sách feed do nơi gọi cấu hình.
+- Nguồn xu hướng trong ``content.trends`` (YouTube, Google Trends, Reddit, báo lạ/khoa học);
+  nơi gọi truyền ``trend_config`` để bật.
 
 Mọi văn bản lấy về được **làm sạch** (bỏ HTML, gộp khoảng trắng, cắt độ dài) và chỉ được
 coi là dữ liệu. Không có mạng khi test: mọi lời gọi đi qua ``http.Transport`` truyền vào.
@@ -15,10 +17,11 @@ import html
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 
 from content.domains import source_host
 from content.http import (
@@ -31,6 +34,9 @@ from content.http import (
 )
 from content.policy import is_blocked_domain
 from content.textutil import clean_text
+
+if TYPE_CHECKING:  # tránh vòng import: trends dùng lại helper của module này
+    from content.trends import TrendConfig
 
 WIKIMEDIA_FEED_BASE = "https://api.wikimedia.org/feed/v1/wikipedia"
 WIKIPEDIA_API_BASE = "https://{language}.wikipedia.org/w/api.php"
@@ -93,12 +99,18 @@ class SourceError(Exception):
 
 @dataclass(frozen=True)
 class Candidate:
-    """Một ứng viên chuyện; ``summary`` và ``title`` là dữ liệu không đáng tin."""
+    """Một ứng viên chuyện; ``summary`` và ``title`` là dữ liệu không đáng tin.
+
+    ``trend_score`` (0–1) và ``trend_sources`` chỉ được nguồn xu hướng điền; ứng viên từ
+    Wikipedia/RSS thường để mặc định. Chúng chỉ là tín hiệu xếp hạng, không phải kiểm chứng.
+    """
 
     title: str
     summary: str
     url: str
     publisher: str
+    trend_score: float = 0.0
+    trend_sources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -186,7 +198,15 @@ def _page_url(page: object, language: str) -> str:
     return ""
 
 
-def _candidate(title: object, summary: object, url: object, publisher: str) -> Candidate | None:
+def _candidate(
+    title: object,
+    summary: object,
+    url: object,
+    publisher: str,
+    *,
+    trend_score: float = 0.0,
+    trend_sources: tuple[str, ...] = (),
+) -> Candidate | None:
     clean_title = _clean(title, TITLE_MAX)
     clean_url = _safe_url(url)
     if not clean_title or not clean_url:
@@ -196,6 +216,8 @@ def _candidate(title: object, summary: object, url: object, publisher: str) -> C
         summary=_clean(summary, SUMMARY_MAX),
         url=clean_url,
         publisher=publisher,
+        trend_score=trend_score,
+        trend_sources=trend_sources,
     )
 
 
@@ -465,11 +487,14 @@ def fetch_candidates(
     day: date | None = None,
     language: str = "en",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    trend_config: "TrendConfig | None" = None,
+    environ: Mapping[str, str] | None = None,
 ) -> FetchResult:
-    """Gom tối đa ``limit`` ứng viên từ Wikipedia và danh sách feed cấu hình.
+    """Gom tối đa ``limit`` ứng viên từ Wikipedia, RSS và nguồn xu hướng đang bật.
 
     Nguồn lỗi được ghi vào ``warnings`` và bỏ qua; chỉ khi **không nguồn nào** trả ứng
-    viên thì kết quả rỗng (nơi gọi tự báo cho Giám đốc).
+    viên thì kết quả rỗng (nơi gọi tự báo cho Giám đốc). Ứng viên trend trùng chủ đề với
+    ứng viên có sẵn được gộp tín hiệu vào bản gốc; một phần ``limit`` được giữ cho trend.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("limit phải là số nguyên >= 1")
@@ -515,8 +540,45 @@ def fetch_candidates(
             and same_event(item.title, other.title) for other in pool
         )))
 
+    trend_group: list[Candidate] = []
+    if trend_config is not None and trend_config.enabled:
+        from content.trends import fetch_trend_candidates, merge_into_groups
+
+        trend_result = fetch_trend_candidates(
+            transport, trend_config, environ=environ, timeout=timeout
+        )
+        warnings.extend(trend_result.warnings)
+        # Chỉ URL bài báo mới làm nguồn đối chiếu; permalink Reddit/Google Trends không
+        # phải nguồn độc lập. Ứng viên vẫn giữ URL gốc của mình.
+        pool.extend(
+            item for item in trend_result.candidates
+            if not is_blocked_domain(item.url)
+            and source_host(item.url) not in {"reddit.com", "google.com"}
+        )
+        trend_group = merge_into_groups(groups, trend_result.candidates)
+        trend_group.sort(key=lambda item: (-item.trend_score, item.title.casefold()))
+
+    selected: list[Candidate] = []
+    if trend_group:
+        # Giữ chỗ cho trend để top không bị nguồn Wikipedia/RSS quen thuộc lấp hết.
+        quota = min(len(trend_group), max(1, limit // 3))
+        selected.extend(trend_group[:quota])
+        selected.extend(_interleave(groups, limit - quota))
+        if len(selected) < limit:
+            seen = {item.url.rstrip("/").casefold() for item in selected}
+            for item in trend_group[quota:]:
+                key = item.url.rstrip("/").casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
+                selected.append(item)
+                if len(selected) >= limit:
+                    break
+    else:
+        selected = _interleave(groups, limit)
+
     return FetchResult(
-        candidates=tuple(_interleave(groups, limit)),
+        candidates=tuple(selected[:limit]),
         warnings=tuple(warnings),
         pool=tuple(pool),
     )

@@ -11,11 +11,40 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from content.pipeline import source_stories  # noqa: E402
 from content.scoring import OpenRouterClient  # noqa: E402
 from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
+from content.trends import TrendConfig  # noqa: E402
 
 DAY = date(2026, 11, 11)
 ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "openrouter/test-model:free"
+REDDIT_URL = "https://www.reddit.com/r/nottheonion/top.json"
+WIKIPEDIA_SEARCH = (
+    "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&list=search"
+)
+REDDIT = {
+    "data": {
+        "children": [
+            {
+                "data": {
+                    "title": "Odd story one",
+                    "url_overridden_by_dest": "https://one.example/story",
+                    "permalink": "/r/nottheonion/comments/1/odd/",
+                    "selftext": "",
+                    "over_18": False,
+                }
+            },
+            {
+                "data": {
+                    "title": "Odd story two",
+                    "url_overridden_by_dest": "https://two.example/story",
+                    "permalink": "/r/nottheonion/comments/2/odd/",
+                    "selftext": "",
+                    "over_18": False,
+                }
+            },
+        ]
+    }
+}
 
 ONTHISDAY = {
     "selected": [
@@ -148,7 +177,10 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(set(payload), {"candidates_seen", "warnings", "stories"})
         self.assertEqual(
             set(payload["stories"][0]),
-            {"rank", "id", "title", "summary", "url", "publisher", "score", "reason", "facts"},
+            {
+                "rank", "id", "title", "summary", "url", "publisher", "score", "reason",
+                "facts", "trend_score", "trend_sources", "final_score",
+            },
         )
         # Chỉ dẫn vẫn nằm ở trường dữ liệu, không trở thành khóa hay định dạng mới.
         self.assertEqual(
@@ -221,6 +253,75 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(run.stories[0].facts[0].sources, ("https://bbc.example/a", "https://guardian.example/a"))
         model_call = next(call for call in transport.calls if call["url"] == API_URL)
         self.assertIn("https://guardian.example/a", model_call["body"].decode())
+
+    def trend_transport(self):
+        transport = FakeTransport()
+        transport.add(REDDIT_URL, 200, REDDIT)
+        transport.add(WIKIPEDIA_SEARCH, 200, {"query": {"search": [{"title": "News", "snippet": "nguồn"}]}})
+        return transport
+
+    def trend_config(self, weight=0.5):
+        return TrendConfig(
+            youtube=False,
+            google_trends=False,
+            reddit=True,
+            reddit_subreddits=("nottheonion",),
+            news=False,
+            weight=weight,
+        )
+
+    def test_trend_weight_changes_rank_and_exposes_trend_fields(self):
+        transport = self.trend_transport()
+        facts = lambda host: [{
+            "text": "tình tiết",
+            "sources": [f"https://{host}.example/story", "https://en.wikipedia.org/wiki/News"],
+        }]
+        client = make_client(
+            transport,
+            scores(row("c1", 4, facts("one")), row("c2", 4, facts("two"))),
+        )
+        run = source_stories(
+            transport,
+            client,
+            limit=2,
+            top=2,
+            rss_feeds=[],
+            include_wikipedia=False,
+            trend_config=self.trend_config(),
+            day=DAY,
+        )
+        self.assertEqual([story.id for story in run.stories], ["c1", "c2"])
+        self.assertEqual(run.stories[0].trend_score, 1.0)
+        self.assertEqual(run.stories[1].trend_score, 0.5)
+        self.assertEqual(run.stories[0].final_score, 4.5)
+        self.assertEqual(run.stories[1].final_score, 4.25)
+        payload = run.as_dict()["stories"][0]
+        self.assertEqual(payload["trend_sources"], ["Reddit r/nottheonion"])
+        self.assertEqual(payload["trend_score"], 1.0)
+        self.assertEqual(payload["final_score"], 4.5)
+        self.assertEqual(payload["score"], 4)
+
+    def test_hot_trend_story_without_two_sources_is_still_dropped(self):
+        transport = self.trend_transport()
+        client = make_client(
+            transport,
+            scores(row("c1", 5, [{
+                "text": "chỉ có nguồn ứng viên",
+                "sources": ["https://one.example/story"],
+            }])),
+        )
+        run = source_stories(
+            transport,
+            client,
+            limit=1,
+            top=1,
+            rss_feeds=[],
+            include_wikipedia=False,
+            trend_config=self.trend_config(),
+            day=DAY,
+        )
+        self.assertEqual(run.stories, ())
+        self.assertTrue(any("bỏ 1 ứng viên" in warning for warning in run.warnings))
 
     def test_no_candidates_returns_empty_run_with_warnings(self):
         transport = FakeTransport()

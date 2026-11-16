@@ -74,11 +74,64 @@ def transport_for_stories():
     return transport
 
 
+REDDIT_URL = "https://www.reddit.com/r/nottheonion/top.json"
+WIKIPEDIA_SEARCH = (
+    "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&list=search"
+)
+REDDIT = {
+    "data": {
+        "children": [
+            {
+                "data": {
+                    "title": "Odd story one",
+                    "url_overridden_by_dest": "https://one.example/story",
+                    "permalink": "/r/nottheonion/comments/1/odd/",
+                    "selftext": "",
+                    "over_18": False,
+                }
+            }
+        ]
+    }
+}
+TREND_SCORES = {
+    "candidates": [
+        {
+            "id": "c1",
+            "score": 4,
+            "reason": "hay",
+            "facts": [
+                {
+                    "text": "Tình tiết trending",
+                    "sources": [
+                        "https://one.example/story",
+                        "https://en.wikipedia.org/wiki/News",
+                    ],
+                }
+            ],
+        }
+    ]
+}
+
+
 def env():
     return {
         "OPENROUTER_API_KEY": KEY,
         "MODEL_CHEAP": MODEL,
         "STORY_LLM_MAX_REQUESTS": "1",
+        "STORY_TREND_ENABLED": "0",
+    }
+
+
+def trend_env():
+    return {
+        **env(),
+        "STORY_TREND_ENABLED": "1",
+        "STORY_TREND_YOUTUBE": "0",
+        "STORY_TREND_GOOGLE_TRENDS": "0",
+        "STORY_TREND_REDDIT": "1",
+        "STORY_TREND_REDDIT_SUBREDDITS": "nottheonion",
+        "STORY_TREND_NEWS": "0",
+        "STORY_RSS_FEEDS": FEED_URL,
     }
 
 
@@ -214,6 +267,27 @@ class StoriesCliTest(unittest.TestCase):
         self.assertEqual(set(payload), {"candidates_seen", "warnings", "stories"})
         self.assertEqual(payload["stories"][0]["rank"], 1)
         self.assertEqual(payload["stories"][0]["facts"][0]["sources"][0], "https://en.wikipedia.org/wiki/A")
+
+    def test_prints_trend_column_and_trend_sources(self):
+        transport = FakeTransport()
+        transport.add(REDDIT_URL, 200, REDDIT)
+        transport.add(WIKIPEDIA_SEARCH, 200, {"query": {"search": [{"title": "News", "snippet": "nguồn"}]}})
+        transport.add(FEED_URL, 200, '<?xml version="1.0"?><rss version="2.0"><channel><title>Báo Thử</title></channel></rss>')
+        transport.add(API_URL, 200, openrouter_envelope(json.dumps(TREND_SCORES)))
+
+        argv = ["stories", "--limit", "1", "--top", "1", "--no-wikipedia"]
+        code, out, err = self.run_cli(argv, transport=transport, environ=trend_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn("xu hướng 1.00", out)
+        self.assertIn("Nguồn xu hướng: Reddit r/nottheonion", out)
+
+        code, out, err = self.run_cli(argv + ["--json"], transport=transport, environ=trend_env())
+        self.assertEqual(code, 0, err)
+        story = json.loads(out)["stories"][0]
+        self.assertEqual(story["trend_score"], 1.0)
+        self.assertEqual(story["trend_sources"], ["Reddit r/nottheonion"])
+        self.assertEqual(story["final_score"], 4.3)
+        self.assertEqual(story["score"], 4)
 
     def test_missing_env_returns_2_without_network(self):
         transport = FakeTransport()

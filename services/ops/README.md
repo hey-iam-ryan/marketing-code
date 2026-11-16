@@ -158,6 +158,37 @@ python3 -m content stories --limit 10 --top 5
   prompt, log hay thông điệp lỗi.
 - Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
   World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
+- **Nguồn xu hướng (plan `261116-0956` phase 01):** mặc định bật, mỗi nguồn tắt được bằng
+  cấu hình; nguồn lỗi chỉ thêm cảnh báo và bỏ qua, không làm hỏng lượt chạy.
+  - YouTube `videos.list?chart=mostPopular` theo từng nước trong `STORY_TREND_REGIONS`
+    (mặc định `US,GB,VN,IN,JP,KR`; khoảng 1 đơn vị hạn mức mỗi lần gọi). Dùng lại luồng
+    OAuth sẵn có: `YOUTUBE_REFRESH_TOKEN` + `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET`
+    (fallback `YOUTUBE_ANALYST_ACCESS_TOKEN`), chỉ đọc theo **tên** biến. Thiếu credentials
+    thì nguồn này cảnh báo và bỏ qua.
+  - Google Trends RSS `https://trends.google.com/trending/rss?geo=<mã nước>`. URL cũ
+    `/trends/trendingsearches/daily/rss` đã kiểm ngày 2026-11-16 và trả HTTP 404 nên bị bỏ.
+  - Reddit JSON công khai `top/day` của `nottheonion`, `todayilearned`,
+    `interestingasfuck` (đổi bằng `STORY_TREND_REDDIT_SUBREDDITS`). User-Agent chung, không
+    tên người dùng; gọi tuần tự từng subreddit để tôn trọng rate limit. Lần kiểm 2026-11-16
+    từ mạng của worker, Reddit trả HTTP 403 cho mọi User-Agent thử được, nên nguồn này có
+    thể chỉ cảnh báo trên một số dải mạng; nó vẫn bật mặc định và không chặn nguồn khác.
+  - RSS mục tin lạ/khoa học đã kiểm sống ngày 2026-11-16: BBC Science & Environment,
+    Guardian Science, NPR Science, VnExpress Chuyện lạ, VietnamNet Khoa học, Tuổi Trẻ
+    Khoa học. Nguồn chết đã bỏ: VnExpress `khoa-hoc` (302), Dân trí khoa học (404), Thanh
+    Niên khoa học (404), Tuổi Trẻ khoa học-công nghệ (404). Đổi danh sách bằng
+    `STORY_TREND_NEWS_FEEDS=a,b`.
+  - Mỗi ứng viên trend có `trend_score` 0–1 chuẩn hóa theo thứ hạng trong nguồn và
+    `trend_sources` (ví dụ `YouTube US`, `Google Trends VN`, `Reddit r/todayilearned`,
+    `Báo BBC News`). Chủ đề trùng giữa các nguồn được gộp bằng `same_event`; mỗi nguồn/không
+    gian thêm cộng 0,1 điểm, trần 1,0. Tiêu đề/mô tả vẫn qua `_clean` và chỉ là dữ liệu.
+  - Điểm xếp hạng cuối = điểm phù hợp kênh (1–5) + `STORY_TREND_WEIGHT` (mặc định 0,3) ×
+    `trend_score`. Top in thêm cột xu hướng và dòng `Nguồn xu hướng`; `--json`/`--save` có
+    thêm `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
+    về nguồn cũ; tắt từng nguồn bằng `STORY_TREND_YOUTUBE=0`,
+    `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`.
+  - **Kiểm chứng 2 nguồn không đổi:** chuyện hot mà fact không đủ 2 tên miền độc lập vẫn bị
+    loại; ứng viên Reddit/YouTube chỉ là tín hiệu chủ đề, không phải nguồn kiểm chứng.
+    URL permalink Reddit/Google Trends không được dùng làm nguồn đối chiếu.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
   Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
 - Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc và
