@@ -169,8 +169,39 @@ _DELEGATION_EVENT_CHOICES = frozenset(
 )
 # Khóa so khớp đã bỏ dấu: "ủy/uỷ" và "hủy/huỷ" cùng một dạng, nên mọi biến thể
 # dấu thanh cũ/mới đều khớp mà không phải liệt kê từng cặp.
-_GRANT_PHRASES = ("uy quyen", "tu duyet")
 _DELEGATION_PHRASES = ("uy quyen", "tu duyet", "tu quyet")
+# Chỉ các dạng mệnh lệnh rõ ràng dưới đây mới được cấp quyền. Địa chỉ/lịch sự chỉ
+# được phép ở dạng nguyên token; mọi token lạ đều làm câu thành "hỏi lại" thay vì
+# đoán ý, nên không phải chạy theo từng cách phủ định mới.
+_ADDRESS_PHRASES = (
+    ("tu", "bay", "gio"),
+    ("tu", "gio"),
+    ("em",),
+    ("hermes",),
+    ("team",),
+    ("anh",),
+    ("cho",),
+    ("nhe",),
+    ("nha",),
+    ("di",),
+    ("luon",),
+)
+_GRANT_TOKEN_PHRASES = (
+    ("uy", "quyen", "tu", "duyet"),
+    ("cho", "phep", "tu", "duyet"),
+    ("duoc", "tu", "duyet"),
+    ("uy", "quyen", "duyet"),
+    ("tu", "duyet"),
+    ("uy", "quyen"),
+)
+_DURATION_UNITS = {
+    "giờ": 1.0,
+    "tiếng": 1.0,
+    "ngày": 24.0,
+    "tuần": 24.0 * 7,
+}
+_DURATION_NUMBER_RE = re.compile(r"^\d{1,3}(?:[.,]\d{1,2})?$", re.ASCII)
+_VIDEO_UNIT_RE = re.compile(r"^(?:video|vid)/ngay$", re.ASCII)
 _STOP_WORDS = (
     "dung",
     "ngung",
@@ -207,37 +238,6 @@ _UNTRUSTED_MESSAGE_KEYS = (
     "forward_sender_name",
     "via_bot",
     "reply_to_message",
-)
-_DURATION_PATTERNS = (
-    (
-        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:giờ|tiếng|h)\b"),
-        1.0,
-    ),
-    (
-        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*ngày\b"),
-        24.0,
-    ),
-    (
-        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*tuần\b"),
-        24.0 * 7,
-    ),
-)
-_VIDEO_COUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3})\s*(?:video|vid)\b")
-# Thời hạn/hạn mức có dấu hiệu nhưng chưa đọc được trọn vẹn (phút, "3h30",
-# "1 gio" không dấu, giờ 12 tiếng, "rưỡi", số viết bằng chữ) phải hỏi lại,
-# không bao giờ rơi về mặc định 24 giờ/3 video.
-_DURATION_HINT_PATTERNS = (
-    re.compile(r"\d{1,3}\s*(?:phút|phut)\b"),
-    re.compile(r"\d{1,3}\s*(?:giây|giay)\b"),
-    re.compile(r"\d{1,3}\s*(?:gio|tieng|ngay|tuan)\b"),
-    re.compile(r"\d{1,3}\s*h\s*\d{1,2}\b"),
-    re.compile(r"\d{1,3}\s*[:h]\s*\d{2}\b"),
-    re.compile(r"\d{1,2}(?::\d{2})?\s*(?:am|pm)\b"),
-    re.compile(r"(?<!\w)(?:rưỡi|ruoi)(?!\w)"),
-)
-_VIDEO_LIMIT_HINT_RE = re.compile(
-    r"(?<!\w)(?:vài|vai|mấy|may|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|"
-    r"bảy|bay|tám|tam|chín|chin|mười|muoi)\s+(?:video|vid)(?!\w)"
 )
 _DELEGATION_GRANT_HINT = (
     'Nhắn "tự duyệt trong 24 giờ, tối đa 3 video/ngày" để ủy quyền,'
@@ -680,63 +680,190 @@ def parse_callback_data(value: object) -> tuple[str, str, str] | None:
 
 
 def parse_delegation_intent(text: object) -> DelegationIntent:
-    """Đọc ý định ủy quyền bằng từ khóa; câu mơ hồ trả ``clarify``, không bao giờ cấp.
+    """Đọc ý định ủy quyền bằng allowlist mệnh lệnh rõ ràng; không bao giờ đoán.
 
     Chỉ nhận chuỗi tin nhắn của ``TELEGRAM_OWNER_ID`` trong topic ``#duyệt``. Chuỗi
-    được chuẩn hóa NFC, ``casefold`` và gộp khoảng trắng; khi so khớp còn bỏ dấu để
-    "ủy/uỷ" và "hủy/huỷ" (cùng các biến thể dấu thanh cũ/mới) là một. Từ khóa thu
-    hồi/stop word được xét trước từ khóa cấp quyền, nên "dừng tự duyệt" không bao giờ
-    bị hiểu thành "tự duyệt"; "tự quyết" một mình chỉ là câu mơ hồ. Câu hỏi hoặc câu
-    vừa cấp vừa thu hồi cần Giám đốc nói lại rõ.
+    được chuẩn hóa NFC, ``casefold``, gộp khoảng trắng và bỏ dấu khi so khớp, nên
+    "ủy/uỷ" và "hủy/huỷ" (cùng các biến thể dấu thanh cũ/mới) là một. Quyền **chỉ**
+    được cấp khi toàn bộ câu khớp đúng dạng mệnh lệnh: tùy chọn địa chỉ/lịch sự
+    ("em", "hermes", "team", "anh", "cho", "nhé", "nha", "đi", "luôn", "từ giờ") +
+    cụm cấp quyền ("ủy quyền tự duyệt", "ủy quyền duyệt", "cho phép tự duyệt",
+    "được tự duyệt", "tự duyệt", "ủy quyền") + tùy chọn thời hạn/hạn mức đọc trọn
+    vẹn, không còn token nào khác. Mọi câu khác có nhắc từ khóa ủy quyền chỉ nhận
+    ``clarify``; stop word đi cùng từ khóa ủy quyền là ``revoke``. Nhờ vậy câu phủ
+    định, câu hỏi hay câu kể ("tôi sẽ ủy quyền sau", "chẳng tự duyệt") không bao
+    giờ cấp quyền, kể cả khi có cách nói phủ định mới.
     """
     if not isinstance(text, str) or not text.strip():
         return DelegationIntent("ignore")
-    normalized = unicodedata.normalize("NFC", text).casefold()
-    normalized = " ".join(normalized.split())
+    normalized = _normalized_delegation_text(text)
     folded = _fold_spelling(normalized)
     has_stop = any(_contains_phrase(folded, word) for word in _STOP_WORDS)
     has_delegation = any(
         _contains_phrase(folded, phrase) for phrase in _DELEGATION_PHRASES
     )
-    has_grant = any(
-        _contains_phrase(folded, phrase) for phrase in _GRANT_PHRASES
-    )
+    has_revoke = _contains_phrase(folded, "thu hoi")
     hard_question = "?" in normalized or "？" in normalized
     question = _question_like(folded, hard_question)
-    if has_stop or _contains_phrase(folded, "thu hoi"):
-        if not has_delegation and not _contains_phrase(folded, "thu hoi"):
+    if has_stop or has_revoke:
+        if not has_delegation and not has_revoke:
             return DelegationIntent("ignore")
         # Câu hỏi về việc thu hồi vẫn là mơ hồ: hỏi lại thay vì đoán ý.
         if question:
             return DelegationIntent("clarify", reason="question")
         return DelegationIntent("revoke")
-    if not has_grant:
-        if _contains_phrase(folded, "tu quyet"):
-            return DelegationIntent("clarify", reason="ambiguous")
-        return DelegationIntent("ignore")
+    if not question:
+        tokens = _delegation_tokens(normalized)
+        folded_tokens = [token[1] for token in tokens]
+        for start in _address_prefix_ends(folded_tokens):
+            end = _match_grant_tokens(folded_tokens, start)
+            if end is None:
+                continue
+            limits = _parse_grant_limits(tokens, folded_tokens, end)
+            if limits is not None:
+                hours, videos = limits
+                return DelegationIntent("grant", hours=hours, videos=videos)
     if question:
         return DelegationIntent("clarify", reason="question")
-    hours, duration_ambiguous = _parse_duration_hours(normalized)
-    videos, videos_ambiguous = _parse_video_limit(normalized)
-    if duration_ambiguous or videos_ambiguous:
+    if has_delegation:
         return DelegationIntent("clarify", reason="ambiguous")
-    if _has_unparsed_duration_hint(normalized) or _has_unparsed_video_hint(
-        normalized
-    ):
-        # Có nhắc thời hạn/hạn mức nhưng không đọc được đủ: hỏi lại thay vì
-        # lặng lẽ dùng mặc định 24 giờ/3 video.
-        return DelegationIntent("clarify", reason="ambiguous")
-    return DelegationIntent("grant", hours=hours, videos=videos)
+    return DelegationIntent("ignore")
 
 
-def _has_unparsed_duration_hint(text: str) -> bool:
-    """Chuỗi có dấu hiệu thời hạn chưa đọc trọn vẹn (phút, 3h30, 5pm, rưỡi…)."""
-    return any(pattern.search(text) for pattern in _DURATION_HINT_PATTERNS)
+def _normalized_delegation_text(text: str) -> str:
+    """NFC, ``casefold`` và gộp khoảng trắng; giữ dấu để đọc đúng đơn vị thời hạn."""
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
-def _has_unparsed_video_hint(text: str) -> bool:
-    """Hạn mức video viết bằng chữ hoặc dạng lạ chưa đọc được."""
-    return _VIDEO_LIMIT_HINT_RE.search(text) is not None
+def _delegation_tokens(normalized: str) -> list[tuple[str, str]]:
+    """Tách token (giữ dấu gốc, kèm dạng bỏ dấu) sau khi bỏ dấu câu ngoài số."""
+    cleaned = re.sub(r"(?<!\d)[.,!?;:…]+|[.,!?;:…]+(?!\d)", " ", normalized)
+    return [(raw, _fold_spelling(raw)) for raw in cleaned.split()]
+
+
+def _match_address(folded: list[str], start: int) -> int | None:
+    """Khớp một cụm địa chỉ/lịch sự tại ``start``; trả vị trí sau cụm."""
+    for phrase in _ADDRESS_PHRASES:
+        if tuple(folded[start : start + len(phrase)]) == phrase:
+            return start + len(phrase)
+    return None
+
+
+def _address_prefix_ends(folded: list[str]) -> list[int]:
+    """Mọi vị trí kết thúc hợp lệ của phần địa chỉ/lịch sự ở đầu câu."""
+    reachable = {0}
+    for index in range(len(folded) + 1):
+        if index not in reachable:
+            continue
+        end = _match_address(folded, index)
+        if end is not None:
+            reachable.add(end)
+    return sorted(reachable)
+
+
+def _match_grant_tokens(folded: list[str], start: int) -> int | None:
+    """Khớp cụm cấp quyền dài nhất tại ``start``; trả vị trí sau cụm."""
+    for phrase in _GRANT_TOKEN_PHRASES:
+        if tuple(folded[start : start + len(phrase)]) == phrase:
+            return start + len(phrase)
+    return None
+
+
+def _parse_grant_limits(
+    tokens: list[tuple[str, str]], folded: list[str], start: int
+) -> tuple[float | None, int | None] | None:
+    """Đọc phần còn lại: tùy chọn thời hạn, hạn mức video và địa chỉ/lịch sự.
+
+    Trả ``None`` nếu còn bất kỳ token nào không thuộc allowlist, nghĩa là câu không
+    phải mệnh lệnh cấp quyền rõ ràng. Thời hạn/hạn mức chỉ nhận dạng đọc trọn vẹn;
+    dạng mơ hồ như "30 phút", "3h30", "1 gio", "2 tiếng rưỡi" rơi khỏi allowlist.
+    """
+    index = start
+    hours: float | None = None
+    videos: int | None = None
+    duration_seen = False
+    quota_seen = False
+    total = len(tokens)
+    while index < total:
+        address_end = _match_address(folded, index)
+        if address_end is not None:
+            index = address_end
+            continue
+        if not duration_seen:
+            parsed_duration = _duration_tokens_at(tokens, index)
+            if parsed_duration is not None:
+                hours, index = parsed_duration
+                duration_seen = True
+                continue
+        if not quota_seen:
+            parsed_quota = _quota_tokens_at(tokens, folded, index)
+            if parsed_quota is not None:
+                videos, index = parsed_quota
+                quota_seen = True
+                continue
+        return None
+    return hours, videos
+
+
+def _duration_tokens_at(
+    tokens: list[tuple[str, str]], index: int
+) -> tuple[float, int] | None:
+    """Đọc "trong 2 ngày"/"24h"/"1,5 giờ" tại ``index``; ``None`` nếu không khớp."""
+    total = len(tokens)
+    if index < total and tokens[index][1] == "trong":
+        index += 1
+    if index >= total:
+        return None
+    original = tokens[index][0]
+    attached = re.fullmatch(r"(\d{1,3}(?:[.,]\d{1,2})?)h", original)
+    if attached is not None:
+        value = float(attached.group(1).replace(",", "."))
+        return max(1.0, float(math.floor(value + 0.5))), index + 1
+    if not _DURATION_NUMBER_RE.fullmatch(original):
+        return None
+    if index + 1 >= total:
+        return None
+    unit = tokens[index + 1][0]
+    if unit == "h":
+        factor = 1.0
+    elif unit in _DURATION_UNITS:
+        factor = _DURATION_UNITS[unit]
+    else:
+        return None
+    value = float(original.replace(",", "."))
+    hours = max(1.0, float(math.floor(value * factor + 0.5)))
+    return hours, index + 2
+
+
+def _quota_tokens_at(
+    tokens: list[tuple[str, str]], folded: list[str], index: int
+) -> tuple[int, int] | None:
+    """Đọc "tối đa 5 video/ngày"/"3 video"/"3 video mỗi ngày" tại ``index``."""
+    total = len(tokens)
+    if tuple(folded[index : index + 2]) == ("toi", "da"):
+        index += 2
+    elif tuple(folded[index : index + 2]) == ("moi", "ngay"):
+        index += 2
+    if index >= total:
+        return None
+    number = tokens[index][0]
+    if not re.fullmatch(r"\d{1,3}", number, re.ASCII):
+        return None
+    value = int(number)
+    if value <= 0:
+        return None
+    if index + 1 >= total:
+        return None
+    unit_folded = folded[index + 1]
+    if unit_folded in ("video", "vid"):
+        index += 2
+    elif _VIDEO_UNIT_RE.fullmatch(unit_folded):
+        index += 2
+    else:
+        return None
+    if tuple(folded[index : index + 2]) == ("moi", "ngay"):
+        index += 2
+    return value, index
 
 
 def _question_like(folded: str, hard_question: bool) -> bool:
@@ -807,40 +934,6 @@ def _reply_is_topic_root(
     if isinstance(thread_id, bool) or not isinstance(thread_id, int):
         return False
     return reply_id == thread_id
-
-
-def _parse_duration_hours(text: str) -> tuple[float | None, bool]:
-    """Số giờ Giám đốc nói; số thập phân làm tròn giờ, tối thiểu 1 giờ."""
-    found: set[float] = set()
-    for pattern, factor in _DURATION_PATTERNS:
-        for match in pattern.finditer(text):
-            raw = match.group(1).replace(",", ".")
-            try:
-                value = float(raw)
-            except ValueError:
-                return None, True
-            hours = max(1.0, float(math.floor(value * factor + 0.5)))
-            found.add(hours)
-    if not found:
-        return None, False
-    if len(found) > 1:
-        return None, True
-    return found.pop(), False
-
-
-def _parse_video_limit(text: str) -> tuple[int | None, bool]:
-    """Số video mỗi ngày Giám đốc nói; nhiều số khác nhau là mơ hồ."""
-    found: set[int] = set()
-    for match in _VIDEO_COUNT_RE.finditer(text):
-        value = int(match.group(1))
-        if value <= 0:
-            return None, True
-        found.add(value)
-    if not found:
-        return None, False
-    if len(found) > 1:
-        return None, True
-    return found.pop(), False
 
 
 def delegation_limits(

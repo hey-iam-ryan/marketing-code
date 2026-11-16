@@ -2971,6 +2971,55 @@ class ApprovalDelegationTest(unittest.TestCase):
                 )
                 self.assertIn("chưa rõ", self.confirmations()[-1])
 
+    def test_allowlisted_imperative_grants_are_parsed(self):
+        cases = {
+            "em tự duyệt 2 ngày 3 video nhé": (48.0, 3),
+            "ủy quyền tự duyệt 24h": (24.0, None),
+            "từ giờ em tự duyệt nhé": (None, None),
+            "cho phép tự duyệt 1 ngày 5 video": (24.0, 5),
+        }
+        for text, (hours, videos) in cases.items():
+            with self.subTest(text=text):
+                intent = parse_delegation_intent(text)
+                self.assertEqual(intent.action, "grant")
+                self.assertEqual(intent.hours, hours)
+                self.assertEqual(intent.videos, videos)
+
+        self.send(
+            "em tự duyệt 2 ngày 3 video nhé",
+            update_id=1,
+            message_id=4501,
+        )
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+        self.assertEqual(delegation.max_videos_per_day, 3)
+
+    def test_non_imperative_delegation_mentions_never_grant(self):
+        cases = (
+            "tự duyệt thì sao",
+            "có nên ủy quyền tự duyệt",
+            "tôi đâu có ủy quyền tự duyệt",
+            "hổng ủy quyền tự duyệt",
+            "chẳng tự duyệt",
+            "ủy quyền tự duyệt tối đa bao nhiêu video",
+            "khi nào tự duyệt",
+            "tôi sẽ ủy quyền tự duyệt sau",
+        )
+        for index, text in enumerate(cases, start=1):
+            with self.subTest(text=text):
+                intent = parse_delegation_intent(text)
+                self.assertNotEqual(intent.action, "grant")
+                self.assertEqual(intent.action, "clarify")
+                self.send(text, update_id=index, message_id=4600 + index)
+                self.assertIsNone(
+                    self.store.active_delegation(self.now[0])
+                )
+                self.assertIn("chưa rõ", self.confirmations()[-1])
+        self.assertFalse(
+            any(text.startswith("Đã ủy quyền") for text in self.texts())
+        )
+
     def test_gap_phrases_never_grant(self):
         cases = {
             "stop tự duyệt": "revoke",
