@@ -361,6 +361,8 @@ def build_approvals(
         job_state_reader=dispatcher_job_reader(
             (env.get('DISPATCHER_STATE_DB') or '').strip() or None
         ),
+        telegram_username=(env.get('TELEGRAM_CHANNEL_CHAT_ID') or '').strip()
+        or None,
     )
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues
