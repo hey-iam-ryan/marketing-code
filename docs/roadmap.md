@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 45/53 task xong.
+Tiến độ chung: 45/62 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -21,7 +21,7 @@ Tiến độ: 9/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 19/22
+Tiến độ: 19/24
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -47,10 +47,12 @@ Tiến độ: 19/22
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
+| T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | dang-lam | — | — |
+| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | ready | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 8/10
+Tiến độ: 8/11
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -64,10 +66,11 @@ Tiến độ: 8/10
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | — | #137 |
 | T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
+| T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | ready | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 9/12
+Tiến độ: 9/18
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -83,3 +86,9 @@ Tiến độ: 9/12
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
 | T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | dang-lam | T014, T038 | — |
+| T054 | [Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | ready | — | — |
+| T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | — |
+| T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | dang-lam | — | — |
+| T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | — |
+| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | inbox | T056 | — |
+| T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | ready | — | — |

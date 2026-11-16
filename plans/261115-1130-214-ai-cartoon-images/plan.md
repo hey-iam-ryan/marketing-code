@@ -64,13 +64,15 @@ Không có cảnh `ai_image` thì không có `image.request`, luồng giữ nguy
 | [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trong 12 GB VRAM | Vuong + Hậu | pending |
 | [02](phase-02-image-factory-container.md) | Container `image-factory`: giao thức file, kiểu hoạt hình, chặn hình người thật | Vuong | worker + giao thức + test xong; Dockerfile/compose/model thật làm cùng phase 01 |
 | [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | code + test xong, sau công tắc `IMAGE_FACTORY_ENABLED` (tắt) |
-| [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending |
+| [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending (sau 05) |
+| [05](phase-05-every-scene-and-enable.md) | Hình AI cho mọi cảnh có thể, ngân sách thời gian, bật trên server | Hậu | pending |
 
 Thứ tự: 01 quyết định đi tiếp hay dừng (giới hạn 15 phút/video). 02 và 03 test được bằng model giả, không cần GPU.
 
 ## Done means
 
-- Một kịch bản có 1–3 cảnh `ai_image` đi hết luồng trên server: hình hoạt hình nằm trong gói, video dựng xong.
+- Một kịch bản dùng hình AI cho mọi cảnh có thể (≥ 6/8 khi đủ ngân sách) đi hết luồng trên server: hình hoạt hình nằm
+  trong gói, video dựng xong; cảnh vượt ngân sách hoặc lỗi rơi về preset (phase 05).
 - Tổng thời gian tạo hình của một video ≤ 15 phút (số đo ghi vào #214).
 - Container không mạng, model mount chỉ đọc, chỉ thấy đúng GPU được phép, VRAM đỉnh ≤ 12 GB (đo trên server).
 - Prompt luôn có tiền tố phong cách hoạt hình; prompt có tên người thật hoặc từ "ảnh thật/photorealistic" bị từ chối.
@@ -85,6 +87,8 @@ Video AI (`ai_video`); hình người thật; API trả phí; chữ trong hình 
 
 1. ~~Hậu: GPU, giới hạn VRAM~~ **Đã trả lời 15/11:** GPU còn dư, giới hạn 12 GB VRAM. Còn cần chốt khi tải model:
    ai tải (FLUX gated: tài khoản HF phải chấp nhận điều kiện) và GPU nào (`device_ids`).
-2. Giám đốc: tối đa mấy cảnh `ai_image` mỗi video (đề xuất 1–3 cảnh "đinh"), phong cách (phẳng/vẽ tay/màu Channel Bible).
-3. `asset.license` cho hình AI: danh mục hiện có không có giá trị riêng; đề xuất thêm `ai-generated` vào `scene_script.py`
+2. ~~Giám đốc: tối đa mấy cảnh `ai_image` mỗi video~~ **Đã chốt 16/11:** mọi cảnh có thể (trừ số liệu, bản đồ, timeline),
+   hoạt hình phẳng màu Channel Bible, giới hạn bằng ngân sách thời gian (phase 05).
+3. ~~`asset.license` cho hình AI~~ **Đã chốt 16/11:** thêm `ai-generated` vào `scene_script.py` (phase 05).
+   Đề xuất cũ: thêm `ai-generated` vào `scene_script.py`
    (ghi model + giấy phép model ở `asset.source`) thay vì dùng `licensed`.

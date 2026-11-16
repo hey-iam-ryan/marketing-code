@@ -19,7 +19,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
-| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua SSH mật khẩu, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `roadmap-sync.yml` và `roadmap-pull.yml` (đồng bộ `streams/`, `tasks/` hai chiều với Issue), `server-check.yml` (chạy tay: kiểm tra trên server không cần SSH — `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`, `dispatcher`), `video-factory-image.yml` (build và smoke check image dựng video) |
+| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua SSH mật khẩu, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `roadmap-sync.yml` và `roadmap-pull.yml` (đồng bộ `streams/`, `tasks/` hai chiều với Issue), `server-check.yml` (chạy tay: kiểm tra trên server không cần SSH — `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`, `dispatcher`, `approvals`), `video-factory-image.yml` (build và smoke check image dựng video) |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
 | `streams/`, `tasks/` | Epic (stream) và TODO dev, mỗi việc một file; nguồn sự thật |

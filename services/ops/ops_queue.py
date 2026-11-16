@@ -154,7 +154,11 @@ class OpsQueue:
         self._publish_lock = threading.RLock()
         self._closed = False
 
-        self._conn = sqlite3.connect(db_path, isolation_level=None)
+        # Luồng đọc nút duyệt (approvals) gọi approve/get/cancel từ luồng riêng; mọi truy cập
+        # _conn đều nằm trong _lock nên dùng chung kết nối giữa các luồng là an toàn.
+        self._conn = sqlite3.connect(
+            db_path, isolation_level=None, check_same_thread=False
+        )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout = 5000")
         try:

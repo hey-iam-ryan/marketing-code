@@ -66,6 +66,7 @@ jobs:
           bash scripts/test-check-deploy-config.sh
           bash scripts/test-deploy-ssh.sh
           bash scripts/test-server-render-check.sh
+          bash scripts/test-server-approvals-check.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m unittest discover -s services/ops -p 'test_*.py'
           python3 -m unittest discover -s services/video-factory -p 'test_*.py'
