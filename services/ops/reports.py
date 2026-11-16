@@ -322,12 +322,55 @@ def build_pipeline_section(status: Mapping[str, Any]) -> dict[str, Any] | None:
                 }
             )
 
-    return {
+    section = {
         "counts": counts,
         "failing": failing,
         "pending_approvals": pending,
         "failed_jobs": failed,
     }
+    delegation = _pipeline_delegation(approvals_status.get("delegation"))
+    if delegation is not None:
+        section["delegation"] = delegation
+    return section
+
+
+def _pipeline_delegation(value: object) -> dict[str, Any] | None:
+    """Phần ủy quyền tự duyệt gọn cho báo cáo; ``None`` khi chưa từng dùng."""
+    if not isinstance(value, Mapping) or not value.get("present"):
+        return None
+    last = value.get("last")
+    active = value.get("active")
+    videos = _pipeline_int(value.get("videos_today"))
+    scripts = _pipeline_int(value.get("scripts_today"))
+    if not isinstance(active, Mapping) and not isinstance(last, Mapping):
+        return None
+    if not isinstance(active, Mapping) and not videos and not scripts:
+        return None
+    result: dict[str, Any] = {
+        "active": isinstance(active, Mapping),
+        "max_videos_per_day": 0,
+        "videos_today": videos,
+        "scripts_today": scripts,
+        "last_reason": None,
+    }
+    if isinstance(active, Mapping):
+        result["expires_at"] = _pipeline_age_or_time(active.get("expires_at"))
+        result["max_videos_per_day"] = _pipeline_int(
+            active.get("max_videos_per_day")
+        )
+    if isinstance(last, Mapping):
+        reason = last.get("revoke_reason")
+        if isinstance(reason, str) and reason.strip():
+            result["last_reason"] = _pipeline_text(reason, 40)
+    return result
+
+
+def _pipeline_age_or_time(value: object) -> float | None:
+    """Mốc epoch hợp lệ để báo cáo; giá trị lạ trả ``None`` thay vì làm hỏng tin."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) and result > 0 else None
 
 
 def pipeline_section_from_env(
@@ -1093,6 +1136,19 @@ def _pipeline_lines(pipeline: Mapping[str, Any]) -> list[str]:
     if isinstance(failed, (list, tuple)) and failed:
         lines.append("- Lỗi đăng:")
         _append_pipeline_items(lines, failed, _pipeline_failed_line)
+
+    delegation = pipeline.get("delegation")
+    if isinstance(delegation, Mapping):
+        if delegation.get("active"):
+            limit = _pipeline_int(delegation.get("max_videos_per_day"))
+            lines.append(
+                "- Ủy quyền tự duyệt: đang bật · tối đa "
+                f"{limit} video/ngày · hôm nay "
+                f"{_pipeline_int(delegation.get('videos_today'))} video,"
+                f" {_pipeline_int(delegation.get('scripts_today'))} kịch bản"
+            )
+        else:
+            lines.append("- Ủy quyền tự duyệt: đang tắt")
 
     if len(lines) == 1:
         lines.append("- Không có mục nào cần chú ý.")

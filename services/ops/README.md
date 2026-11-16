@@ -888,10 +888,11 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
-| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates`, bảng ủy quyền và sổ cấp/thu hồi/tự duyệt |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 | `APPROVAL_RESEND_DIR` | `/approval-requests` (compose) | Thư mục volume hẹp giữa `ops-mcp` và Ops cho yêu cầu gửi lại duyệt; để trống thì Ops bỏ qua kênh này. Không phải `ops-data`, không chứa DB duyệt |
+| `APPROVAL_DELEGATION_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật ủy quyền tự duyệt bằng tin nhắn của `TELEGRAM_OWNER_ID`; chỉ khi bật Ops mới xin `message` từ `getUpdates` |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
@@ -931,6 +932,43 @@ không có quyền ghi vào `ops-data` hay DB duyệt.
 theo tài khoản và mỗi vòng lặp gắn một nền tảng cho một DB, nên dùng chung DB cho mọi đích
 có thể khiến nền tảng này đăng job của nền tảng khác. Nhiều tài khoản cùng nền tảng được
 trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường dẫn).
+
+### Ủy quyền tự duyệt bằng tin nhắn (T058)
+
+`APPROVAL_DELEGATION_ENABLED` mặc định **tắt**; bật thì Ops vẫn dùng **một** vòng
+`getUpdates` duy nhất với `allowed_updates = ["callback_query", "message"]`, callback
+luôn xử lý trước. Bot Ops phải **tắt privacy mode** trong BotFather (hoặc tin nhắn phải
+nhắc `@bot`) thì Telegram mới gửi tin nhắn nhóm cho bot; thiếu điều kiện này Ops không
+thấy tin và không cấp quyền. Chỉ tin nhắn văn bản của **đúng `TELEGRAM_OWNER_ID`** trong
+**đúng chat và đúng topic `#duyệt`** được xét; code kiểm người gửi, không dùng AI. Tin
+của người khác, bot khác, nội dung thẻ hay kết quả tool không bao giờ cấp hoặc thu hồi
+được quyền.
+
+- **Nhận ý định bằng từ khóa** (chữ thường, không phân biệt hoa/thường): cấp quyền khi
+  có `ủy quyền`/`uỷ quyền`/`tự duyệt`/`tự quyết`; thu hồi khi có `thu hồi`, `dừng tự
+  duyệt`, `tắt tự duyệt`, `hủy ủy quyền`, `không ủy quyền`… Câu hỏi (`?`) hoặc câu mơ
+  hồ nhận **một** tin hỏi lại và **không** cấp quyền.
+- **Thời hạn và giới hạn:** mặc định 24 giờ và 3 video/ngày; Giám đốc nói số thì dùng số
+  đó (`2 ngày`, `48h`, `5 video/ngày`), trần 7 ngày và 10 video/ngày.
+- **Xác nhận:** sau khi ghi sổ, Ops trả lời đúng topic bằng một tin nêu giờ kết thúc theo
+  `REPORT_TIMEZONE`, số video/ngày và cách thu hồi. Tin xác nhận gửi lỗi thì ủy quyền bị
+  hủy ngay — **không có tin xác nhận nghĩa là chưa có quyền**.
+- **Điều kiện tự duyệt** (thiếu một điều kiện là giữ nút như cũ): Brand Guard `passed`
+  và điểm đạt ngưỡng; gói đã `packaged`, QA đạt và chạy đủ bộ luật; có nhãn AI khi dùng
+  giọng/hình tổng hợp; mọi tài nguyên trong `report.json` có `source` và `license`;
+  không có cờ đỏ trong manifest; hash/digest đã ghim còn khớp; `targets` khớp lúc ghim
+  và **mọi** tài khoản đích có hàng đợi. Ngoài ra mỗi ngày chỉ tự duyệt tối đa
+  `max_videos_per_day` video; quá số đó thì gói đó quay về nút.
+- **Báo lại:** mỗi lần tự duyệt sửa tin duyệt thành `🤖 Tự duyệt theo ủy quyền lúc …`,
+  gửi một dòng trả lời trong topic, ghi `delegation_id` trên yêu cầu và một dòng sổ
+  (`approval_delegation_events`) gồm ai cấp, khi nào, loại và `content_id`.
+- **Thu hồi / hết hạn:** thu hồi có hiệu lực ngay, kể cả yêu cầu đang chờ. Yêu cầu đã
+  tự duyệt mà Dispatcher **vẫn còn** ở `script_review`/`package_review` được rút: job
+  đăng vừa xếp bị hủy và yêu cầu chuyển `expired` để Dispatcher gửi lại tin có nút. Video
+  đã qua bước duyệt và đang chờ đăng không bị rút âm thầm (tránh kẹt trạng thái); từ lúc
+  thu hồi không có lần tự duyệt mới nào. Hết hạn cũng rút như vậy và tự quay về nút.
+- `ops_status` và báo cáo sáng đọc `approval_delegations` để hiện ủy quyền đang bật đến
+  khi nào, giới hạn video/ngày và số video/kịch bản đã tự duyệt hôm nay.
 
 ### Hành vi
 

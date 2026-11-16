@@ -31,6 +31,13 @@ Bot Ops gửi nút ✅/❌ cho **kịch bản** rồi cho **gói**. Bạn không
 Chỉ tài khoản Giám đốc bấm được. Em không bấm thay và không gửi lại nút.
 ```
 
+## Giám đốc hỏi cách ủy quyền tự duyệt
+```
+Anh/chị nhắn trong #duyệt câu như: "tự duyệt 24 giờ, tối đa 3 video/ngày".
+Chỉ tin từ tài khoản Giám đốc trong đúng topic mới có hiệu lực; em không tự cấp hay gia hạn.
+Muốn thu hồi, anh/chị nhắn "dừng tự duyệt"; hết hạn thì hệ thống tự quay về duyệt bằng nút.
+```
+
 ## Nhắc việc bị Dispatcher chặn
 ```
 🔴 Thẻ #<số> ("<tiêu đề>") đang bị chặn: <lý do Dispatcher ghi trên thẻ>.

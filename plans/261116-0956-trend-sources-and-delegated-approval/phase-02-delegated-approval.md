@@ -1,7 +1,7 @@
 ---
 phase: 02
 title: "AI tự duyệt khi Giám đốc ủy quyền"
-status: pending
+status: in-progress
 blockedBy: "T056 / PR #284"
 ---
 

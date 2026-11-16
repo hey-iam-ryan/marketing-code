@@ -331,6 +331,54 @@ class StatusTest(unittest.TestCase):
         self.assertIn("[url]", failed["last_error"])
         self.assertNotIn("https://", json.dumps(data))
 
+    def test_status_shows_active_delegation_and_auto_approved_counts(self):
+        self.build_dispatcher()
+        store = ApprovalStore(self.approvals_db)
+        try:
+            delegation = store.grant_delegation(
+                granted_at=NOW - 3600,
+                expires_at=NOW + 3600,
+                max_videos_per_day=3,
+                granted_by=111,
+            )
+            store.create_request(
+                short_id="AutoPkg1",
+                kind="package",
+                content_id="vn-0005",
+                created_at=NOW - 1800,
+                package_hash="sha256:" + "a" * 64,
+                targets=("telegram-main",),
+            )
+            store.decide_auto(
+                "AutoPkg1", delegation.id, decided_by=111, decided_at=NOW - 900
+            )
+            store.record_delegation_event(
+                at=NOW - 3600,
+                event="granted",
+                delegation_id=delegation.id,
+                actor_id=111,
+                detail="hours=24,videos=3",
+            )
+        finally:
+            store.close()
+
+        status = ops_status.collect_status(self.env, NOW)
+
+        delegation_status = status["approvals"]["delegation"]
+        self.assertIs(delegation_status["present"], True)
+        self.assertEqual(delegation_status["active"]["id"], delegation.id)
+        self.assertEqual(delegation_status["active"]["max_videos_per_day"], 3)
+        self.assertEqual(delegation_status["videos_today"], 1)
+        self.assertEqual(delegation_status["events"][0]["event"], "granted")
+
+        code = self.run_status()
+
+        self.assertEqual(code, 1)  # job lỗi của dispatcher vẫn giữ mã thoát 1
+        text = self.out.getvalue()
+        self.assertIn("Ủy quyền tự duyệt: đến ", text)
+        self.assertIn("tối đa 3 video/ngày", text)
+        self.assertIn("hôm nay: 1 video, 0 kịch bản", text)
+
     def test_approval_target_queues_are_used_when_report_queues_are_unset(self):
         self.build_queue(paused=False)
         del self.env["OPS_REPORT_QUEUES"]

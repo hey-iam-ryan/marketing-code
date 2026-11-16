@@ -90,5 +90,5 @@ Tiến độ: 9/18
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | — |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | dang-lam | — | — |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | — |
-| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | inbox | T056 | — |
+| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | — |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | ready | — | — |

@@ -163,7 +163,7 @@ nguyên dòng đang có trên server.
 | Nhóm | GitHub Variable (cùng tên key trong `settings.env`) |
 |---|---|
 | Kênh Telegram | `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET` |
-| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` |
+| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`, `APPROVAL_DELEGATION_ENABLED` |
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
 | Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
@@ -222,6 +222,7 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Có | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
 | `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
 | `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-main=/data/ops.db`; tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
+| `APPROVAL_DELEGATION_ENABLED` (Variable) | Telegram duyệt | Không (mặc định tắt) | Bật ủy quyền tự duyệt bằng tin nhắn của `TELEGRAM_OWNER_ID` trong `#duyệt` (T058) | Đặt `1` để bật; bot Ops phải tắt privacy mode hoặc tin nhắn phải nhắc bot |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Có | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
 | `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
 | `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-main`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-main`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |

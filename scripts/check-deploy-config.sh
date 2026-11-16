@@ -71,6 +71,7 @@ APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|
 APPROVAL_TARGET_QUEUES|Telegram duyệt|1|
 APPROVAL_STATE_DB|Telegram duyệt|0|
 APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS|Telegram duyệt|0|
+APPROVAL_DELEGATION_ENABLED|Telegram duyệt|0|tùy chọn, T058
 TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
 TELEGRAM_CHANNEL_CHAT_ID|Telegram Channel|1|
 TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-main

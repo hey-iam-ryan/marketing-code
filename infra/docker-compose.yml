@@ -145,6 +145,7 @@ services:
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
       # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
       APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
+      APPROVAL_DELEGATION_ENABLED: ${APPROVAL_DELEGATION_ENABLED:-}
       # Kênh yêu cầu gửi lại duyệt từ ops-mcp; cả hai service dùng chung volume hẹp.
       APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
       # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.

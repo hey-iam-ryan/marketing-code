@@ -2,7 +2,7 @@
 id: T058
 title: "[Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn"
 stream: S4
-status: inbox
+status: cho-duyet
 wait: [T056]
 ---
 ## Mục tiêu và đầu ra
