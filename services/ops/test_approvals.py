@@ -12,9 +12,12 @@ import re
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -48,6 +51,12 @@ STRANGER = 424242
 CONTENT_ID = "vn-0001"
 SCRIPT_DIGEST = "sha256:" + "c" * 64
 NOW = 1_800_000_000.0
+SAIGON = ZoneInfo("Asia/Saigon")
+REPLACED_STATUS = (
+    "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi);"
+    " duyệt ở tin mới nhất."
+)
+INFO_REPLACED = REPLACED_STATUS
 
 
 def parse_multipart(data):
@@ -94,6 +103,7 @@ class FakeTelegram:
         self.calls = []
         self.answers = []
         self.failures = {}
+        self.answered_at = None
         self.sent_message_ids = {"sendMessage": [], "sendVideo": []}
         self._message_id = 100
 
@@ -131,6 +141,7 @@ class FakeTelegram:
             ).encode("utf-8")
         if method == "answerCallbackQuery":
             self.answers.append(body)
+            self.answered_at = time.monotonic()
             return 200, json.dumps({"ok": True, "result": True}).encode("utf-8")
         return 200, json.dumps({"ok": True, "result": {}}).encode("utf-8")
 
@@ -260,6 +271,17 @@ class ApprovalFlowTest(unittest.TestCase):
                 "telegram-channel": self.queue,
             }
         )
+        self.addCleanup(self.service.close)
+
+    def status_time(self, epoch=NOW):
+        return datetime.fromtimestamp(epoch, SAIGON).strftime("%H:%M")
+
+    def replies(self):
+        return [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "reply_parameters" in body and "reply_markup" not in body
+        ]
 
     def make_service(self, queues):
         return ApprovalService(
@@ -702,8 +724,8 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(
             self.store.get_request(request.short_id).state, "expired"
         )
-        self.assertIn("video", self.fake.answers[-1]["text"])
-        self.assertIn("hết hiệu lực", self.fake.answers[-1]["text"])
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertIn(INFO_REPLACED, self.replies()[-1]["text"])
 
     def test_legacy_request_for_a_video_target_without_video_is_expired(self):
         write_package(
@@ -718,7 +740,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(
             self.store.get_request(request.short_id).state, "expired"
         )
-        self.assertIn("video", self.fake.answers[-1]["text"])
+        self.assertIn(INFO_REPLACED, self.replies()[-1]["text"])
 
     def test_legacy_text_only_request_still_approves(self):
         write_package(self.root, include_video=False)
@@ -750,7 +772,249 @@ class ApprovalFlowTest(unittest.TestCase):
             self.assertEqual(job.state, State.QUEUED)
             self.assertEqual(job.approved_hash, expected_hash)
         self.assertEqual(self.store.get_request(request.short_id).state, "approved")
-        self.assertIn("Đã duyệt", self.fake.answers[-1]["text"])
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+
+    def test_approved_press_edits_the_request_message_and_replies_in_thread(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        message_id = int(request.message_id)
+        self.fake.calls.clear()
+
+        self.press(request)
+
+        edits = self.fake.bodies("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0]["chat_id"], CHAT_ID)
+        self.assertEqual(edits[0]["message_id"], message_id)
+        self.assertEqual(edits[0]["reply_markup"], {"inline_keyboard": []})
+        self.assertIn(CONTENT_ID, edits[0]["text"])
+        self.assertIn(
+            f"✅ Đã duyệt lúc {self.status_time()} (Giám đốc)", edits[0]["text"]
+        )
+        self.assertIn("2 tài khoản xếp hàng", edits[0]["text"])
+        replies = self.replies()
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["message_thread_id"], THREAD_ID)
+        self.assertEqual(
+            replies[0]["reply_parameters"], {"message_id": message_id}
+        )
+        self.assertIn("✅ Đã duyệt", replies[0]["text"])
+        self.assertNotIn("✅ Duyệt", replies[0]["text"])
+
+    def test_reject_press_edits_the_request_message_and_replies_in_thread(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.calls.clear()
+
+        self.press(request, action=ACTION_REJECT)
+
+        edits = self.fake.bodies("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertIn(
+            f"❌ Đã từ chối lúc {self.status_time()} (Giám đốc)", edits[0]["text"]
+        )
+        self.assertEqual(
+            edits[0]["message_id"], int(request.message_id)
+        )
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("❌ Đã từ chối", self.replies()[0]["text"])
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_replaced_request_marks_only_the_old_message_once(self):
+        write_package(self.root)
+        older = self.service.post_request(CONTENT_ID)
+        newer = self.service.post_request(CONTENT_ID)
+        older_message_id = int(older.message_id)
+        self.fake.calls.clear()
+
+        replaced = self.service.expire_other_package_requests(
+            CONTENT_ID, newer.short_id
+        )
+
+        self.assertEqual(replaced, 1)
+        edits = self.fake.bodies("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0]["message_id"], older_message_id)
+        self.assertIn(INFO_REPLACED, edits[0]["text"])
+        self.assertNotIn("hết hiệu lực", edits[0]["text"])
+        self.assertNotIn("hết hạn", edits[0]["text"])
+        self.assertEqual(len(self.replies()), 1)
+        self.assertEqual(
+            self.replies()[0]["reply_parameters"],
+            {"message_id": older_message_id},
+        )
+        self.assertEqual(self.store.get_request(older.short_id).state, "expired")
+
+        self.fake.calls.clear()
+        outcomes = self.press(older)
+
+        self.assertEqual(outcomes[0].authorized, True)
+        self.assertEqual(self.fake.bodies("editMessageText"), [])
+        self.assertEqual(self.replies(), [])
+        self.assertEqual(self.fake.answers[-1]["text"], INFO_REPLACED)
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_dispatcher_expire_marks_the_message_and_never_repeats(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.calls.clear()
+
+        expired = self.service.expire(request.short_id)
+
+        self.assertEqual(expired.state, "expired")
+        edits = self.fake.bodies("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertIn(INFO_REPLACED, edits[0]["text"])
+        self.assertEqual(len(self.replies()), 1)
+
+        self.fake.calls.clear()
+        self.service.expire(request.short_id)
+
+        self.assertEqual(self.fake.bodies("editMessageText"), [])
+        self.assertEqual(self.replies(), [])
+
+    def test_edit_failure_keeps_the_decision_and_logs_no_secrets(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            outcomes = self.press(request)
+
+        self.assertEqual(outcomes[0].accounts, ("telegram-main", "telegram-channel"))
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        joined = "\n".join(logs.output)
+        self.assertIn("Không sửa được tin nhắn duyệt", joined)
+        self.assertNotIn(TOKEN, joined)
+        self.assertNotIn(CHAT_ID, joined)
+        self.assertEqual(len(self.replies()), 1)
+
+    def test_unauthorized_press_does_not_edit_or_reply(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.calls.clear()
+
+        with self.assertLogs(level=logging.WARNING):
+            outcomes = self.press(request, from_id=STRANGER)
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.fake.bodies("editMessageText"), [])
+        self.assertEqual(self.replies(), [])
+        self.assertEqual(len(self.fake.answers), 1)
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
+
+    def test_package_approve_answers_before_the_slow_queue_work(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def slow_approve(*args, **kwargs):
+            time.sleep(0.25)
+            return original(*args, **kwargs)
+
+        started = time.monotonic()
+        with mock.patch.object(
+            self.queue, "approve", side_effect=slow_approve
+        ):
+            self.press(request)
+
+        self.assertIsNotNone(self.fake.answered_at)
+        self.assertLess(self.fake.answered_at - started, 0.2)
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+
+    def test_poller_answers_while_the_main_loop_is_busy(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        original = self.queue.approve
+
+        def slow_approve(*args, **kwargs):
+            time.sleep(0.4)
+            return original(*args, **kwargs)
+
+        self.fake.updates.append(
+            callback_update(
+                1,
+                self.approve_data(request),
+                message_id=request.message_id,
+            )
+        )
+        with mock.patch.object(
+            self.queue, "approve", side_effect=slow_approve
+        ):
+            self.service.start_polling(interval=0.01)
+            try:
+                time.sleep(0.2)
+                self.assertEqual(len(self.fake.answers), 1)
+                self.assertIn("Đang xử lý", self.fake.answers[0]["text"])
+            finally:
+                self.service.stop_polling()
+
+        self.assertFalse(self.service.is_polling)
+
+    def test_get_updates_failure_logs_the_sanitized_reason(self):
+        self.fake.failures["getUpdates"] = (
+            409,
+            json.dumps(
+                {
+                    "ok": False,
+                    "description": "Conflict: can't use getUpdates method"
+                    " while webhook is active",
+                }
+            ).encode("utf-8"),
+        )
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            outcomes = self.service.tick(NOW)
+
+        self.assertEqual(outcomes, [])
+        joined = "\n".join(logs.output)
+        self.assertIn("409", joined)
+        self.assertIn("Conflict", joined)
+        self.assertNotIn(TOKEN, joined)
+        self.assertNotIn(CHAT_ID, joined)
+
+    def test_each_callback_logs_one_info_line_with_its_outcome(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        with self.assertLogs(level=logging.INFO) as logs:
+            self.press(request)
+
+        lines = [
+            record.getMessage()
+            for record in logs.records
+            if "Callback duyệt" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        self.assertIn("action=approve", line)
+        self.assertIn(f"content={CONTENT_ID}", line)
+        self.assertIn(f"short_id={request.short_id}", line)
+        self.assertIn("authorized=yes", line)
+        self.assertIn("outcome=approved", line)
+        self.assertNotIn(TOKEN, line)
+        self.assertNotIn(CHAT_ID, line)
+
+    def test_stranger_callback_logs_unauthorized_outcome(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+
+        with self.assertLogs(level=logging.INFO) as logs:
+            self.press(request, from_id=STRANGER)
+
+        lines = [
+            record.getMessage()
+            for record in logs.records
+            if "Callback duyệt" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("authorized=no", lines[0])
+        self.assertIn("outcome=unauthorized", lines[0])
 
     def test_second_owner_press_keeps_one_job_per_target(self):
         write_package(self.root)
@@ -794,7 +1058,8 @@ class ApprovalFlowTest(unittest.TestCase):
 
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
-        self.assertIn("Đã từ chối", self.fake.answers[-1]["text"])
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertIn("❌ Đã từ chối", self.fake.bodies("editMessageText")[-1]["text"])
 
     def test_approve_after_reject_does_not_enqueue(self):
         write_package(self.root)
@@ -863,7 +1128,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(outcomes[0].accounts, ())
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
-        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
+        self.assertIn("yêu cầu duyệt mới", self.replies()[-1]["text"])
 
     def test_unchanged_package_queues_the_hash_from_the_request(self):
         write_package(self.root)
@@ -893,7 +1158,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(len(self.queue.list_jobs()), 2)
         for job in self.queue.list_jobs():
             self.assertEqual(job.approved_hash, posted_hash)
-        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
+        self.assertIn("yêu cầu duyệt mới", self.replies()[-1]["text"])
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
         write_package(self.root, text="bản được duyệt")
@@ -925,15 +1190,9 @@ class ApprovalFlowTest(unittest.TestCase):
 
         self.assertEqual(expired.state, "expired")
         self.press(request, service=service, update_id=1)
-        self.assertEqual(
-            self.fake.answers[-1]["text"],
-            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
-        )
+        self.assertEqual(self.fake.answers[-1]["text"], INFO_REPLACED)
         self.press(request, action=ACTION_REJECT, service=service, update_id=2)
-        self.assertEqual(
-            self.fake.answers[-1]["text"],
-            "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới.",
-        )
+        self.assertEqual(self.fake.answers[-1]["text"], INFO_REPLACED)
 
         for queue in queues.values():
             self.assertEqual(queue.list_jobs(), [])
@@ -958,7 +1217,8 @@ class ApprovalFlowTest(unittest.TestCase):
         jobs = self.queue.list_jobs()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0].state, State.CANCELLED)
-        self.assertIn("hết hiệu lực", self.fake.answers[-1]["text"])
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertIn(INFO_REPLACED, self.replies()[-1]["text"])
         platform = FakePlatform()
         self.queue.publish_due(
             NOW,
@@ -1018,7 +1278,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(outcomes[0].accounts, ())
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
-        self.assertIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
+        self.assertIn("yêu cầu duyệt mới", self.replies()[-1]["text"])
 
     def test_post_request_refuses_package_whose_hash_cannot_be_computed(self):
         write_package(self.root)
@@ -1268,7 +1528,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(queues["telegram-main"].list_jobs(), [])
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
-        self.assertIn("telegram-channel", self.fake.answers[-1]["text"])
+        self.assertIn("telegram-channel", self.replies()[-1]["text"])
 
     def test_tick_limits_updates_and_offset_advances_only_past_processed(self):
         write_package(self.root)
@@ -1488,7 +1748,11 @@ class ScriptApprovalTest(unittest.TestCase):
         self.assertEqual(outcomes[0].accounts, ())
         self.assertEqual(self.store.get_request(request.short_id).state, "approved")
         self.assertEqual(self.queue.list_jobs(), [])
-        self.assertIn("Chưa xếp hàng đăng", self.fake.answers[-1]["text"])
+        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertIn(
+            "✅ Đã duyệt kịch bản",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
 
     def test_stranger_script_press_does_not_approve(self):
         request = self.post_script()

@@ -20,6 +20,13 @@ mới hơn cho cùng ``content_id``. Không có đường nào gọi publisher t
 không nằm trong đường đăng, chỉ hàng đợi đã duyệt mới được ``publish_due`` gửi (kiểm tra
 hash lần cuối trước khi gửi).
 
+Phản hồi được ưu tiên trước bước chậm: callback chạy trong thread riêng và luôn được
+``answerCallbackQuery`` trước khi đọc/hash gói hoặc xếp hàng. Sau mỗi kết quả cuối, tin
+nhắn nút được sửa để bỏ nút và thêm một dòng ✅/❌/🔁 (giờ theo ``REPORT_TIMEZONE``, mặc
+định ``Asia/Saigon``), kèm một dòng trả lời trong topic; lỗi Bot API chỉ ghi log và không
+làm đổi quyết định. Mỗi callback ghi một dòng INFO ``action/content/short_id/authorized/
+outcome``; lỗi ``getUpdates`` ghi WARNING kèm mã HTTP/description đã che token.
+
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
 
@@ -30,7 +37,7 @@ Ví dụ::
     queues = {name: OpsQueue(path) for name, path in settings.target_queues.items()}
     service = ApprovalService(settings, store, queues, bot_token=token)
     service.post_request("vn-0001")
-    service.tick(time.time())                            # xử lý callback đã chờ
+    service.start_polling()    # nhận callback trong thread riêng; tick() nếu muốn tự lái
 """
 from __future__ import annotations
 
@@ -38,6 +45,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -45,8 +53,10 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import package
 from ops_queue import Job, OpsQueue, PermanentError, State, TransientError, parse_queue_map
@@ -71,6 +81,14 @@ STATE_DB_ENV = "APPROVAL_STATE_DB"
 TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
 VIDEO_UPLOAD_TIMEOUT_ENV = "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS"
 DEFAULT_STATE_DB = "/data/ops-approvals.db"
+REPORT_TIMEZONE_ENV = "REPORT_TIMEZONE"
+DEFAULT_TIMEZONE = "Asia/Saigon"
+APPROVAL_POLL_INTERVAL_SECONDS = 1.0
+PROCESSING_TEXT = "Đang xử lý…"
+REPLACED_STATUS = (
+    "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi);"
+    " duyệt ở tin mới nhất."
+)
 
 KIND_SCRIPT = "script"
 KIND_PACKAGE = "package"
@@ -154,6 +172,9 @@ class ApprovalRequest:
     package_hash: str | None = None
     targets: tuple[str, ...] | None = None
     video_message_id: str | None = None
+    decided_at: float | None = None
+    message_text: str | None = None
+    status_text: str | None = None
 
     @property
     def pinned_hash(self) -> str | None:
@@ -311,6 +332,8 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     package_hash TEXT,
     targets     TEXT,
     video_message_id TEXT,
+    message_text TEXT,
+    status_text TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -344,6 +367,8 @@ CREATE TABLE approval_requests (
     package_hash TEXT,
     targets     TEXT,
     video_message_id TEXT,
+    message_text TEXT,
+    status_text TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -352,10 +377,10 @@ CREATE TABLE approval_requests (
     """
 INSERT INTO approval_requests
     (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-     video_message_id, created_at, decided_at, decided_by)
+     video_message_id, message_text, status_text, created_at, decided_at, decided_by)
 SELECT
     rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-    video_message_id, created_at, decided_at, decided_by
+    video_message_id, message_text, status_text, created_at, decided_at, decided_by
 FROM approval_requests_old
 """,
     "DROP TABLE approval_requests_old",
@@ -423,6 +448,14 @@ class ApprovalStore:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN video_message_id TEXT"
                 )
+            if "message_text" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN message_text TEXT"
+                )
+            if "status_text" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN status_text TEXT"
+                )
             row = self._conn.execute(
                 "SELECT sql FROM sqlite_master"
                 " WHERE type = 'table' AND name = 'approval_requests'"
@@ -477,11 +510,29 @@ class ApprovalStore:
             )
             return self._get(short_id)
 
-    def set_message_id(self, short_id: str, message_id: str) -> None:
+    def set_message_id(
+        self, short_id: str, message_id: str, text: str | None = None
+    ) -> None:
+        """Lưu ID tin nút; kèm nguyên văn tin nhắn khi biết để sau này thêm trạng thái."""
+        with self._lock:
+            if text is None:
+                self._conn.execute(
+                    "UPDATE approval_requests SET message_id = ? WHERE short_id = ?",
+                    (message_id, short_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE approval_requests SET message_id = ?, message_text = ?"
+                    " WHERE short_id = ?",
+                    (message_id, text, short_id),
+                )
+
+    def set_status_text(self, short_id: str, status_text: str) -> None:
+        """Ghi dòng trạng thái đã áp lên tin nhắn để không sửa lặp khi bấm lại."""
         with self._lock:
             self._conn.execute(
-                "UPDATE approval_requests SET message_id = ? WHERE short_id = ?",
-                (message_id, short_id),
+                "UPDATE approval_requests SET status_text = ? WHERE short_id = ?",
+                (status_text, short_id),
             )
 
     def set_video_message_id(self, short_id: str, message_id: str) -> None:
@@ -499,17 +550,36 @@ class ApprovalStore:
 
         Idempotent: chạy lại không đổi gì thêm. Dùng khi gửi/tái dùng yêu cầu duyệt
         gói để nút của yêu cầu cũ (kể cả yêu cầu không có video tạo trước bản này)
-        không còn hiệu lực, và để lần chạy sau bù được nếu tiến trình chết giữa lúc
-        gửi yêu cầu mới và lúc expire yêu cầu cũ.
+        không còn hiệu lực. Trả số yêu cầu vừa chuyển trạng thái.
+        """
+        return len(
+            self.expire_pending_except_requests(kind, content_id, keep_short_id)
+        )
+
+    def expire_pending_except_requests(
+        self, kind: str, content_id: str, keep_short_id: str
+    ) -> tuple[ApprovalRequest, ...]:
+        """Như ``expire_pending_except`` nhưng trả bản ghi vừa ``expired``.
+
+        Nơi gọi dùng danh sách này để sửa tin nhắn cũ; lần chạy sau không trả lại yêu
+        cầu đã ``expired``.
         """
         with self._lock:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
+                "SELECT * FROM approval_requests"
+                " WHERE kind = ? AND content_id = ? AND state = 'pending'"
+                " AND short_id != ?",
+                (kind, content_id, keep_short_id),
+            ).fetchall()
+            if not rows:
+                return ()
+            self._conn.execute(
                 "UPDATE approval_requests SET state = 'expired'"
                 " WHERE kind = ? AND content_id = ? AND state = 'pending'"
                 " AND short_id != ?",
                 (kind, content_id, keep_short_id),
             )
-            return cursor.rowcount
+        return tuple(self._request_from_row(row) for row in rows)
 
     def delete_request(self, short_id: str) -> None:
         """Bỏ yêu cầu chưa gửi được (gửi tin nhắn lỗi); không đụng yêu cầu đã có."""
@@ -644,32 +714,34 @@ class ApprovalStore:
         ):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} phải là chuỗi không rỗng")
-        self._conn.execute(
-            "INSERT INTO approval_jobs"
-            " (short_id, content_id, account, approved_hash, run_at, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(short_id, account) DO UPDATE SET"
-            " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
-            " run_at = excluded.run_at, created_at = excluded.created_at",
-            (
-                short_id,
-                content_id,
-                account,
-                approved_hash,
-                float(run_at),
-                float(created_at),
-            ),
-        )
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO approval_jobs"
+                " (short_id, content_id, account, approved_hash, run_at, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(short_id, account) DO UPDATE SET"
+                " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
+                " run_at = excluded.run_at, created_at = excluded.created_at",
+                (
+                    short_id,
+                    content_id,
+                    account,
+                    approved_hash,
+                    float(run_at),
+                    float(created_at),
+                ),
+            )
 
     def jobs_for(self, short_id: str) -> tuple[RequestJob, ...]:
         """Các job do yêu cầu này xếp hàng, theo thứ tự tài khoản; rỗng nếu không có."""
         if not isinstance(short_id, str) or not short_id:
             return ()
-        rows = self._conn.execute(
-            "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
-            " WHERE short_id = ? ORDER BY account",
-            (short_id,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
+                " WHERE short_id = ? ORDER BY account",
+                (short_id,),
+            ).fetchall()
         return tuple(
             RequestJob(
                 content_id=row["content_id"],
@@ -728,6 +800,11 @@ class ApprovalStore:
             package_hash=row["package_hash"],
             targets=_targets_from_db(row["targets"]),
             video_message_id=row["video_message_id"],
+            decided_at=(
+                float(row["decided_at"]) if row["decided_at"] is not None else None
+            ),
+            message_text=row["message_text"],
+            status_text=row["status_text"],
         )
 
 
@@ -751,6 +828,7 @@ class ApprovalService:
         transport: Transport | None = None,
         packages_root: str | None = None,
         clock: Callable[[], float] = time.time,
+        timezone: str | None = None,
     ) -> None:
         if not isinstance(settings, ApprovalSettings):
             raise TypeError("settings phải là ApprovalSettings")
@@ -779,6 +857,10 @@ class ApprovalService:
         self._transport = transport or _urllib_transport
         self._root = packages_root
         self._clock = clock
+        self._timezone = _process_timezone(timezone)
+        self._notify_lock = threading.Lock()
+        self._poll_thread: threading.Thread | None = None
+        self._poll_stop: threading.Event | None = None
         # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin; xóa
         # luôn tin video đã biết để không để lại video không có nút duyệt.
         for video_message_id in self._store.delete_orphan_pending(
@@ -938,7 +1020,7 @@ class ApprovalService:
         if message_id is None:
             self._store.delete_request(short_id)
             raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
-        self._store.set_message_id(short_id, str(message_id))
+        self._store.set_message_id(short_id, str(message_id), text)
         logging.getLogger(__name__).info(
             "Đã gửi yêu cầu duyệt %s (%s)", content_id, kind
         )
@@ -978,22 +1060,46 @@ class ApprovalService:
     def expire_other_package_requests(
         self, content_id: str, keep_short_id: str
     ) -> int:
-        """Expire mọi yêu cầu duyệt gói ``pending`` khác của ``content_id``."""
+        """Expire mọi yêu cầu duyệt gói ``pending`` khác của ``content_id``.
+
+        Tin nhắn cũ được sửa thành trạng thái "đã thay bằng yêu cầu mới" để Giám đốc
+        thấy ngay vì sao nút cũ không còn tác dụng; lỗi Bot API không chặn việc gửi
+        yêu cầu mới.
+        """
         if not isinstance(content_id, str) or not content_id.strip():
             return 0
         if not isinstance(keep_short_id, str) or not keep_short_id.strip():
             return 0
-        return self._store.expire_pending_except(
+        expired = self._store.expire_pending_except_requests(
             KIND_PACKAGE, content_id.strip(), keep_short_id
         )
+        now = self._clock()
+        for request in expired:
+            self._notify_terminal(request, now)
+        return len(expired)
 
     def get_request(self, short_id: str) -> ApprovalRequest | None:
         """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
         return self._store.get_request(short_id)
 
     def expire(self, short_id: str) -> ApprovalRequest | None:
-        """Đánh dấu yêu cầu đang chờ là hết hiệu lực; trả ``None`` nếu không có."""
-        return self._store.expire(short_id)
+        """Đánh dấu yêu cầu đang chờ là hết hiệu lực; trả ``None`` nếu không có.
+
+        Chỉ yêu cầu vừa chuyển từ ``pending`` sang ``expired`` mới bị sửa tin nhắn,
+        nên Dispatcher gọi lại không tạo thêm dòng trạng thái; lỗi sửa tin không làm
+        hỏng việc expire.
+        """
+        before = self._store.get_request(short_id)
+        if before is None:
+            return None
+        expired = self._store.expire(short_id)
+        if (
+            expired is not None
+            and before.state == "pending"
+            and expired.state == "expired"
+        ):
+            self._notify_terminal(expired, self._clock())
+        return expired
 
     def tick(self, now: float | None = None) -> list[CallbackOutcome]:
         """Đọc callback mới và xử lý; trả kết quả từng callback.
@@ -1006,9 +1112,11 @@ class ApprovalService:
         now_value = self._clock() if now is None else _require_epoch("now", now)
         try:
             updates = self._get_updates()
-        except (TransientError, PermanentError):
+        except (TransientError, PermanentError) as exc:
+            # Nêu mã HTTP/description đã che token để chẩn đoán 409 do webhook hoặc
+            # một tiến trình khác đang getUpdates; không có chat id/nội dung tin.
             logging.getLogger(__name__).warning(
-                "Không đọc được callback duyệt; thử lại lượt sau"
+                "Không đọc được callback duyệt: %s", _safe_reason(exc)
             )
             return []
 
@@ -1027,10 +1135,67 @@ class ApprovalService:
             self._store.set_offset(last_update_id + 1)
         return outcomes
 
+    @property
+    def is_polling(self) -> bool:
+        """Thread nhận callback còn chạy hay không."""
+        return self._poll_thread is not None and self._poll_thread.is_alive()
+
+    def start_polling(self, interval: float = APPROVAL_POLL_INTERVAL_SECONDS) -> None:
+        """Nhận callback trong thread riêng để bước dựng/xếp hàng không chặn phản hồi.
+
+        Thread chỉ gọi ``tick``; mọi thao tác SQLite đi qua ``ApprovalStore`` có khóa
+        riêng nên Dispatcher và thread này dùng chung store an toàn. Gọi lại khi thread
+        đang chạy là no-op.
+        """
+        if self.is_polling:
+            return
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+            raise TypeError("interval phải là số giây")
+        if interval <= 0:
+            raise ValueError("interval phải > 0")
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._poll_loop,
+            args=(stop, float(interval)),
+            name="approval-callbacks",
+            daemon=True,
+        )
+        self._poll_stop = stop
+        self._poll_thread = thread
+        thread.start()
+
+    def stop_polling(self) -> None:
+        """Yêu cầu thread dừng và chờ nó thoát (tối đa một timeout Bot API)."""
+        thread = self._poll_thread
+        stop = self._poll_stop
+        if stop is not None:
+            stop.set()
+        if thread is not None:
+            thread.join(timeout=max(self._timeout + 1.0, 1.0))
+            if thread.is_alive():
+                logging.getLogger(__name__).warning(
+                    "Thread nhận callback duyệt chưa dừng hẳn; bỏ qua khi tắt"
+                )
+        self._poll_thread = None
+        self._poll_stop = None
+
     def close(self) -> None:
+        self.stop_polling()
         self._store.close()
 
     # ------------------------------------------------------------------ nội bộ
+
+    def _poll_loop(self, stop: threading.Event, interval: float) -> None:
+        # Chờ một nhịp trước lần đọc đầu để tiến trình vừa dựng xong rồi tắt không
+        # phát sinh lời gọi mạng ngoài ý muốn; callback vẫn được nhận sau ≤ interval.
+        while not stop.wait(interval):
+            try:
+                self.tick()
+            except Exception:
+                # Không ghi chi tiết: lỗi có thể chứa đường dẫn DB nội bộ.
+                logging.getLogger(__name__).error(
+                    "Lượt duyệt Telegram thất bại; sẽ thử lại"
+                )
 
     def _get_updates(self) -> list[Any]:
         params: dict[str, object] = {
@@ -1048,10 +1213,14 @@ class ApprovalService:
     def _handle_callback(
         self, callback: Mapping[str, Any], now: float
     ) -> CallbackOutcome:
+        logger = logging.getLogger(__name__)
         callback_id = callback.get("id")
         sender = callback.get("from")
         from_id = sender.get("id") if isinstance(sender, Mapping) else None
         chat_id = _callback_chat_id(callback)
+        fallback_text = _callback_message_text(callback)
+        parsed = parse_callback_data(callback.get("data"))
+        parsed_action, _, parsed_short_id = parsed or (None, None, None)
         authorized = (
             isinstance(from_id, int)
             and not isinstance(from_id, bool)
@@ -1060,28 +1229,37 @@ class ApprovalService:
         )
         if not authorized:
             # Chỉ ID số, không log token hay dữ liệu nút.
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "Từ chối nút duyệt từ user id %s", from_id if from_id is not None else "không rõ"
             )
             self._answer(callback_id, "Bạn không có quyền duyệt bài.")
+            self._log_callback(
+                parsed_action, None, parsed_short_id, False, "unauthorized"
+            )
             return CallbackOutcome(action=None, content_id=None, authorized=False)
 
-        parsed = parse_callback_data(callback.get("data"))
         if parsed is None:
             self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
+            self._log_callback(None, None, None, True, "invalid_data")
             return CallbackOutcome(action=None, content_id=None, authorized=True)
         action, kind, short_id = parsed
         request = self._store.get_request(short_id)
         if request is None or request.kind != kind:
             self._answer(callback_id, "Yêu cầu duyệt không còn hiệu lực.")
+            self._log_callback(action, None, short_id, True, "unknown_request")
             return CallbackOutcome(action=None, content_id=None, authorized=True)
         if not self._from_request_message(callback, request):
             self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
+            self._log_callback(
+                action, request.content_id, short_id, True, "wrong_message"
+            )
             return CallbackOutcome(action=None, content_id=None, authorized=True)
 
         if request.state == "expired":
-            self._answer(
-                callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+            self._answer(callback_id, REPLACED_STATUS)
+            self._notify_terminal(request, now, fallback_text=fallback_text)
+            self._log_callback(
+                action, request.content_id, short_id, True, "replaced"
             )
             return CallbackOutcome(
                 action=action, content_id=request.content_id, authorized=True
@@ -1091,6 +1269,10 @@ class ApprovalService:
                 callback_id,
                 f"Yêu cầu {request.content_id} đã bị từ chối; gửi yêu cầu mới để duyệt lại.",
             )
+            self._notify_terminal(request, now, fallback_text=fallback_text)
+            self._log_callback(
+                action, request.content_id, short_id, True, "already_rejected"
+            )
             return CallbackOutcome(
                 action=action, content_id=request.content_id, authorized=True
             )
@@ -1098,9 +1280,16 @@ class ApprovalService:
             self._answer(
                 callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
             )
+            self._log_callback(
+                action, request.content_id, short_id, True, "already_approved"
+            )
             return CallbackOutcome(
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
             )
+
+        # Trả lời trước mọi bước có thể chậm (đọc/hash gói, xếp hàng) để nút không
+        # hết cửa sổ callback; kết quả cuối hiện bằng cách sửa tin nhắn + dòng trả lời.
+        self._answer(callback_id, PROCESSING_TEXT)
 
         if (
             action == ACTION_APPROVE
@@ -1111,14 +1300,16 @@ class ApprovalService:
             # không được xếp hàng. Đánh dấu hết hiệu lực để Dispatcher gửi yêu cầu
             # mới kèm video (reset job về packaged).
             self._store.expire(short_id)
-            logging.getLogger(__name__).warning(
-                "Yêu cầu duyệt gói %s không có video; đã hết hiệu lực",
+            logger.warning(
+                "Yêu cầu duyệt gói %s không có video; đã thay bằng yêu cầu mới",
                 request.content_id,
             )
-            self._answer(
-                callback_id,
-                f"Yêu cầu {request.content_id} không có video nên đã hết hiệu lực."
-                " Yêu cầu duyệt mới kèm video sẽ được gửi.",
+            fresh = self._store.get_request(short_id) or request
+            self._notify_terminal(
+                fresh, now, fallback_text=fallback_text
+            )
+            self._log_callback(
+                action, request.content_id, short_id, True, "legacy_without_video"
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1129,21 +1320,27 @@ class ApprovalService:
         if action == ACTION_REJECT:
             decided = self._store.decide(short_id, "rejected", from_id, now)
             if decided is None or decided.state != "rejected":
-                self._answer(
-                    callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+                self._report_raced_decision(
+                    request, decided, now, fallback_text
+                )
+                self._log_callback(
+                    ACTION_REJECT,
+                    request.content_id,
+                    short_id,
+                    True,
+                    "expired_race",
                 )
                 return CallbackOutcome(
                     action=ACTION_REJECT,
                     content_id=request.content_id,
                     authorized=True,
                 )
+            # Cập nhật tin nhắn ngay khi quyết định đã ghi; hủy job chỉ là dọn dẹp.
+            self._notify_terminal(decided, now, fallback_text=fallback_text)
             # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
             self._cancel_pinned_jobs(request)
-            logging.getLogger(__name__).info(
-                "Giám đốc từ chối %s (%s)", request.content_id, request.kind
-            )
-            self._answer(
-                callback_id, f"Đã từ chối {request.content_id}. Không xếp hàng đăng."
+            self._log_callback(
+                ACTION_REJECT, request.content_id, short_id, True, "rejected"
             )
             return CallbackOutcome(
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
@@ -1154,20 +1351,28 @@ class ApprovalService:
             # bước dựng. Không xếp hàng đăng, không gọi publisher.
             decided = self._store.decide(short_id, "approved", from_id, now)
             if decided is None or decided.state != "approved":
-                self._answer(
-                    callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+                self._report_raced_decision(
+                    request, decided, now, fallback_text
+                )
+                self._log_callback(
+                    ACTION_APPROVE,
+                    request.content_id,
+                    short_id,
+                    True,
+                    "expired_race",
                 )
                 return CallbackOutcome(
                     action=ACTION_APPROVE,
                     content_id=request.content_id,
                     authorized=True,
                 )
-            logging.getLogger(__name__).info(
-                "Giám đốc duyệt kịch bản %s", request.content_id
-            )
-            self._answer(
-                callback_id,
-                f"Đã duyệt kịch bản {request.content_id}. Chưa xếp hàng đăng.",
+            self._notify_terminal(decided, now, fallback_text=fallback_text)
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "approved_script",
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1180,14 +1385,17 @@ class ApprovalService:
             request.package_hash is None or current_hash != request.package_hash
         ):
             # Chỉ log content_id: không log đường dẫn kho hay nội dung gói.
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "Hash gói %s đã đổi sau khi gửi yêu cầu duyệt; chưa xếp hàng",
                 request.content_id,
             )
-            self._answer(
-                callback_id,
+            self._reply_to_request(
+                request,
                 f"Gói {request.content_id} đã thay đổi sau khi gửi yêu cầu duyệt;"
                 " chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            )
+            self._log_callback(
+                ACTION_APPROVE, request.content_id, short_id, True, "hash_changed"
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1195,15 +1403,22 @@ class ApprovalService:
                 authorized=True,
             )
         if request.targets is None or accounts != request.targets:
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "Danh sách tài khoản đích của %s đã đổi sau khi gửi yêu cầu duyệt;"
                 " chưa xếp hàng",
                 request.content_id,
             )
-            self._answer(
-                callback_id,
+            self._reply_to_request(
+                request,
                 f"Danh sách tài khoản đăng của {request.content_id} đã thay đổi sau"
                 " khi gửi yêu cầu duyệt; chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            )
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "targets_changed",
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1212,14 +1427,21 @@ class ApprovalService:
             )
         unmapped = [account for account in accounts if account not in self._queues]
         if unmapped:
-            logging.getLogger(__name__).error(
+            logger.error(
                 "Chưa cấu hình hàng đợi cho tài khoản đích: %s", ", ".join(unmapped)
             )
-            self._answer(
-                callback_id,
+            self._reply_to_request(
+                request,
                 "Chưa cấu hình hàng đợi cho tài khoản đích: "
                 + ", ".join(unmapped)
                 + "; chưa xếp hàng.",
+            )
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "unmapped_targets",
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1254,17 +1476,20 @@ class ApprovalService:
                 try:
                     queue.cancel(request.content_id, account)
                 except Exception:
-                    logging.getLogger(__name__).error(
+                    logger.error(
                         "Không hủy được job %s/%s sau lỗi xếp hàng",
                         request.content_id,
                         account,
                     )
             # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
-            logging.getLogger(__name__).error(
+            logger.error(
                 "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
             )
-            self._answer(
-                callback_id, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
+            self._reply_to_request(
+                request, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
+            )
+            self._log_callback(
+                ACTION_APPROVE, request.content_id, short_id, True, "queue_error"
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
@@ -1283,34 +1508,183 @@ class ApprovalService:
                 try:
                     queue.cancel(request.content_id, account)
                 except Exception:
-                    logging.getLogger(__name__).error(
+                    logger.error(
                         "Không hủy được job %s/%s sau khi yêu cầu hết hiệu lực",
                         request.content_id,
                         account,
                     )
-            self._answer(
-                callback_id, "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới."
+            self._report_raced_decision(request, decided, now, fallback_text)
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "expired_race",
             )
             return CallbackOutcome(
                 action=ACTION_APPROVE,
                 content_id=request.content_id,
                 authorized=True,
             )
-        logging.getLogger(__name__).info(
-            "Giám đốc duyệt %s (%s): %d tài khoản",
-            request.content_id,
-            request.kind,
-            len(accounts),
+        self._notify_terminal(
+            decided, now, accounts=accounts, fallback_text=fallback_text
         )
-        self._answer(
-            callback_id,
-            f"Đã duyệt {request.content_id}: {len(accounts)} tài khoản xếp hàng.",
+        self._log_callback(
+            ACTION_APPROVE, request.content_id, short_id, True, "approved"
         )
         return CallbackOutcome(
             action=ACTION_APPROVE,
             content_id=request.content_id,
             authorized=True,
             accounts=accounts,
+        )
+
+    def _notify_terminal(
+        self,
+        request: ApprovalRequest,
+        now: float,
+        *,
+        accounts: Iterable[str] | None = None,
+        fallback_text: str | None = None,
+    ) -> None:
+        """Sửa tin nhắn nút thành trạng thái cuối và trả lời trong đúng topic.
+
+        Mỗi yêu cầu chỉ nhận một dòng trạng thái (``status_text``); bấm lại hoặc
+        Dispatcher expire lần nữa không sửa/gửi lặp. Lỗi Bot API chỉ ghi log, không
+        bao giờ làm hỏng quyết định đã ghi trong SQLite.
+        """
+        with self._notify_lock:
+            fresh = self._store.get_request(request.short_id) or request
+            if fresh.message_id is None or fresh.status_text is not None:
+                return
+            status = self._status_line(fresh, now, accounts=accounts)
+            if not status:
+                return
+            self._edit_status(
+                fresh, status, fallback_text=fallback_text
+            )
+            self._reply_to_request(fresh, status)
+            self._store.set_status_text(fresh.short_id, status)
+
+    def _report_raced_decision(
+        self,
+        request: ApprovalRequest,
+        decided: ApprovalRequest | None,
+        now: float,
+        fallback_text: str | None,
+    ) -> None:
+        """Quyết định không ghi được vì trạng thái vừa đổi: báo đúng trạng thái mới."""
+        if decided is None:
+            self._reply_to_request(
+                request, "Yêu cầu đã thay đổi; hãy xem yêu cầu duyệt mới nhất."
+            )
+            return
+        self._notify_terminal(decided, now, fallback_text=fallback_text)
+
+    def _status_line(
+        self,
+        request: ApprovalRequest,
+        now: float,
+        *,
+        accounts: Iterable[str] | None = None,
+    ) -> str:
+        if request.state == "expired":
+            return REPLACED_STATUS
+        stamp = datetime.fromtimestamp(
+            request.decided_at if request.decided_at is not None else now,
+            self._timezone,
+        ).strftime("%H:%M")
+        if request.state == "approved":
+            if request.kind == KIND_SCRIPT:
+                return f"✅ Đã duyệt kịch bản lúc {stamp} (Giám đốc)"
+            count = (
+                len(tuple(accounts))
+                if accounts is not None
+                else len(request.targets or ())
+            )
+            return (
+                f"✅ Đã duyệt lúc {stamp} (Giám đốc)"
+                f" — {count} tài khoản xếp hàng"
+            )
+        if request.state == "rejected":
+            return f"❌ Đã từ chối lúc {stamp} (Giám đốc)"
+        return ""
+
+    def _edit_status(
+        self,
+        request: ApprovalRequest,
+        status: str,
+        *,
+        fallback_text: str | None = None,
+    ) -> None:
+        """Thay tin nhắn nút bằng nội dung cũ + dòng trạng thái, bỏ inline keyboard."""
+        if request.message_id is None:
+            return
+        try:
+            message_id = int(request.message_id)
+        except (TypeError, ValueError):
+            return
+        base_text = request.message_text or fallback_text
+        params: dict[str, object] = {
+            "chat_id": self._settings.chat_id,
+            "message_id": message_id,
+            "reply_markup": {"inline_keyboard": []},
+        }
+        method = "editMessageReplyMarkup"
+        if base_text:
+            params["text"] = _append_status(base_text, status)
+            params["disable_web_page_preview"] = True
+            method = "editMessageText"
+        try:
+            self._call(method, params)
+        except (TransientError, PermanentError):
+            # Không log chat id/message id/nội dung: chỉ đủ để lần theo yêu cầu.
+            logging.getLogger(__name__).warning(
+                "Không sửa được tin nhắn duyệt %s; quyết định vẫn được ghi",
+                request.short_id,
+            )
+
+    def _reply_to_request(self, request: ApprovalRequest, text: str) -> None:
+        """Gửi một dòng ngắn vào đúng topic, trả lời tin nhắn duyệt (best effort)."""
+        if request.message_id is None:
+            return
+        try:
+            message_id = int(request.message_id)
+        except (TypeError, ValueError):
+            return
+        try:
+            self._call(
+                "sendMessage",
+                {
+                    "chat_id": self._settings.chat_id,
+                    "message_thread_id": self._settings.message_thread_id,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                    "reply_parameters": {"message_id": message_id},
+                },
+            )
+        except (TransientError, PermanentError):
+            logging.getLogger(__name__).warning(
+                "Không gửi được dòng trạng thái duyệt %s; bỏ qua",
+                request.short_id,
+            )
+
+    def _log_callback(
+        self,
+        action: str | None,
+        content_id: str | None,
+        short_id: str | None,
+        authorized: bool,
+        outcome: str,
+    ) -> None:
+        """Một dòng INFO mỗi callback, đủ để đối chiếu server check với SQLite."""
+        logging.getLogger(__name__).info(
+            "Callback duyệt action=%s content=%s short_id=%s authorized=%s outcome=%s",
+            action or "-",
+            content_id or "-",
+            short_id or "-",
+            "yes" if authorized else "no",
+            outcome,
         )
 
     def _ensure_package_hash(
@@ -1517,6 +1891,48 @@ class ApprovalService:
             self._timeout,
             self._transport,
         )
+
+
+def _process_timezone(name: str | None) -> ZoneInfo:
+    """Múi giờ hiển thị trạng thái duyệt; mặc định ``Asia/Saigon``.
+
+    Đọc ``REPORT_TIMEZONE`` khi nơi gọi không truyền tên; tên sai quay về mặc định để
+    một biến môi trường hỏng không chặn việc cập nhật tin nhắn duyệt.
+    """
+    candidate = (name or os.environ.get(REPORT_TIMEZONE_ENV) or "").strip()
+    if not candidate:
+        candidate = DEFAULT_TIMEZONE
+    try:
+        return ZoneInfo(candidate)
+    except (ZoneInfoNotFoundError, ValueError):
+        logging.getLogger(__name__).warning(
+            "REPORT_TIMEZONE không hợp lệ; dùng %s", DEFAULT_TIMEZONE
+        )
+        return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _safe_reason(exc: BaseException, limit: int = 200) -> str:
+    """Lý do lỗi Bot API một dòng, đã che token, cắt ngắn để log an toàn."""
+    text = " ".join(str(exc).split())
+    return text[:limit]
+
+
+def _callback_message_text(callback: Mapping[str, Any]) -> str | None:
+    """Nguyên văn tin nhắn nút trong update, dùng khi DB cũ chưa lưu ``message_text``."""
+    message = callback.get("message")
+    if not isinstance(message, Mapping):
+        return None
+    text = message.get("text")
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def _append_status(text: str, status: str) -> str:
+    """Thêm một dòng trạng thái vào cuối tin nhắn, vẫn ≤ 4096 đơn vị UTF-16."""
+    suffix = "\n\n" + status
+    room = MAX_TEXT_LENGTH - utf16_length(suffix)
+    if room <= 0:
+        return truncate_utf16(status, MAX_TEXT_LENGTH)
+    return truncate_utf16(text, room) + suffix
 
 
 def _declared_files(manifest: Mapping[str, Any]) -> Mapping[str, str]:

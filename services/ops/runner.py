@@ -276,10 +276,15 @@ class _Approvals:
     # đối tượng này thay vì mở kết nối thứ hai trên cùng DB.
     account_queues: Mapping[str, OpsQueue]
 
+    def start(self) -> None:
+        """Chạy vòng nhận callback riêng, không phụ thuộc nhịp vòng lặp đăng."""
+        self.service.start_polling()
+
     def tick(self, now: float) -> object:
         return self.service.tick(now)
 
     def close(self) -> None:
+        # Dừng thread callback trước khi đóng store/queue để không đóng dưới chân nó.
         self.service.close()
         for queue in self.queues:
             queue.close()
@@ -1379,6 +1384,10 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     ensure_shared_store(environ=settings_env)
     reports = build_reports(settings_env)
     approvals = build_approvals(settings_env)
+    if approvals is not None:
+        # Callback duyệt chạy thread riêng: bước dựng/xếp hàng dài không làm lỡ cửa sổ
+        # answerCallbackQuery của Telegram.
+        approvals.start()
     telegram = build_telegram_channel(settings_env, approvals=approvals)
     youtube = build_youtube_channel(
         settings_env, approvals=approvals, heartbeat=heartbeat
@@ -1407,7 +1416,8 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
             stop,
             heartbeat,
             report_tick=None if reports is None else reports.tick,
-            approval_tick=None if approvals is None else approvals.tick,
+            # ``approvals.start()`` đã chạy poller riêng; không poll thêm ở vòng lặp.
+            approval_tick=None,
             dispatcher_tick=None if dispatcher is None else dispatcher.tick,
         )
     finally:
