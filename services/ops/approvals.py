@@ -31,10 +31,16 @@ Khi ``APPROVAL_DELEGATION_ENABLED`` bật (T058), cùng một ``getUpdates`` cò
 nhắn nhóm; callback vẫn được xử lý trước. Chỉ tin của ``TELEGRAM_OWNER_ID`` trong đúng
 chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Chuỗi được chuẩn hóa NFC, ``casefold``
 và bỏ dấu khi so khớp, nên "ủy/uỷ", "hủy/huỷ" và các biến thể dấu thanh cũ/mới là một.
-Stop word (``đừng``, ``ngưng``, ``hủy``, ``bỏ``, ``thôi``, ``dừng``, ``tắt``,
-``thu hồi``, ``không``, ``stop``, ``cấm``, ``ko``, ``k``) đi cùng từ khóa ủy quyền
-luôn là thu hồi, không bao giờ cấp; "tự quyết" một mình và câu hỏi như "tự duyệt là
-gì"/"tự duyệt?" chỉ nhận câu hỏi lại. Tin chuyển tiếp, tin qua bot khác, tin trả lời
+Quyền chỉ được cấp khi **toàn bộ** câu khớp allowlist mệnh lệnh: tùy chọn địa chỉ/lịch
+sự (``em``, ``hermes``, ``team``, ``anh``, ``cho``, ``nhé``, ``nha``, ``đi``, ``luôn``,
+``từ giờ``) + cụm cấp quyền (``ủy quyền tự duyệt``, ``ủy quyền duyệt``,
+``cho phép tự duyệt``, ``được tự duyệt``, ``tự duyệt``, ``ủy quyền``) + tùy chọn thời
+hạn/hạn mức đọc trọn vẹn, không còn token nào khác. Mọi câu khác có nhắc từ khóa ủy
+quyền chỉ nhận câu hỏi lại; stop word (``đừng``, ``ngưng``, ``hủy``, ``bỏ``, ``thôi``,
+``dừng``, ``tắt``, ``thu hồi``, ``không``, ``stop``, ``cấm``, ``ko``, ``k``) đi cùng
+từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp. Nhờ allowlist, câu phủ định kiểu
+mới ("chẳng tự duyệt", "hổng ủy quyền") hay câu kể ("tôi sẽ ủy quyền sau") không thể
+thành lệnh cấp quyền. Tin chuyển tiếp, tin qua bot khác, tin trả lời
 trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa chat + message id lưu
 trong DB) bị bỏ qua, nên khởi động lại hoặc phát lại update không áp lại quyền cũ.
 ``reply_to_message`` trỏ đúng tin gốc của topic (``message_id`` bằng
@@ -48,18 +54,31 @@ thì không bao giờ có quyền. Trong thời hạn, yêu cầu ``pending`` c�
 tự duyệt khi Brand Guard đạt, QA gói đạt đủ luật, có nhãn AI, mọi tài nguyên có
 nguồn/giấy phép, không có cờ đỏ, hash đã ghim còn khớp và mọi tài khoản đích có hàng
 đợi; thiếu một điều kiện thì giữ nút như cũ. Kiểm hạn mức, ghi quyết định và xếp hàng
-chạy dưới một khóa chung của service, nên hai nhịp không thể vượt trần; quyết định
-được ghi trước khi xếp hàng để thu hồi luôn hủy được job vừa tạo. Hạn mức ngày đếm từ
-sổ quyết định tự duyệt chỉ thêm (``approval_auto_decisions``), nên thu hồi rồi cấp lại
-trong cùng ngày không trả lại suất. Mỗi lần tự duyệt ghi sổ (ai cấp, khi nào, phạm vi),
-sửa tin thành "🤖 Tự duyệt theo ủy quyền lúc …", và báo link khi hàng đợi đã đăng xong;
+chạy dưới một khóa chung của service, nên hai nhịp không thể vượt trần. Quyết định và
+quyền sở hữu ``(content, account, hash)`` của job được ghi **cùng một giao dịch** trước
+khi gọi hàng đợi; tiến trình chết giữa hai bước được khôi phục lúc khởi động/mỗi nhịp
+(xếp hàng lại nếu quyền còn, trả về nút nếu quyền đã hết và chưa có job). Hạn mức ngày
+đếm từ sổ quyết định tự duyệt chỉ thêm (``approval_auto_decisions``), nên thu hồi rồi
+cấp lại trong cùng ngày không trả lại suất. Thời hạn và hạn mức dùng đồng hồ **mới tại
+lúc ra quyết định**, không phải mốc tạo yêu cầu trước khi upload video. Mỗi lần tự
+duyệt ghi sổ (ai cấp, khi nào, phạm vi), sửa tin thành "🤖 Tự duyệt theo ủy quyền
+lúc …", và báo link khi hàng đợi đã đăng xong; thông báo được ghi cùng giao dịch với
+quyết định, gửi sau khi nhả khóa và chỉ đánh dấu xong khi Telegram nhận đủ, nên khởi
+động lại không làm mất hay gửi lặp thông báo;
 Telegram Channel dùng ``t.me/<username>/<message_id>`` khi biết username công khai,
 không thì nói đã đăng lên kênh, không bao giờ in ``remote_id`` thô. Thu hồi/hết hạn có
 hiệu lực ngay và được quét lại mỗi nhịp lẫn lúc khởi động: job ``queued``/``failed``
 của các lần tự duyệt bị hủy, chỉ khi hủy xong mới đánh dấu yêu cầu ``expired``; job
 ``sending``/``sent`` không bị đụng và yêu cầu giữ ``approved`` để Dispatcher không gửi
-thẻ mới/tua lại job đã đăng. Tắt công tắc lúc khởi động thu hồi mọi ủy quyền cũ và
-cùng bước quét hủy job đã xếp, nên bật lại không làm sống lại quyền trước đó. Lời gọi
+thẻ mới/tua lại job đã đăng. Không chứng minh được job chưa gửi thuộc yêu cầu khác còn
+hiệu lực thì hủy nó, không bao giờ rút yêu cầu khi còn job có thể đăng. Kịch bản chỉ bị
+rút khi job Dispatcher còn đúng ``script_review`` của yêu cầu đó; kịch bản đã được dùng
+được đánh dấu xong và không bị sửa thẻ cũ. Yêu cầu đã xong (mọi job gửi/hủy và báo
+link đủ, hoặc kịch bản đã dùng) được ``settled_at`` để bước quét không đọc lại mãi.
+Tắt công tắc lúc khởi động thu hồi mọi ủy quyền cũ và cùng bước quét hủy job đã xếp,
+nên bật lại không làm sống lại quyền trước đó; cấp quyền mới thay quyền cũ cũng quét
+ngay. Khi ``APPROVAL_ENABLED`` tắt mà còn job tự duyệt chờ, ``runner`` ghi WARNING vì
+không có service nào quét/hủy. Lời gọi
 Telegram được gửi sau khi nhả khóa quyết định, không chặn Dispatcher/callback khác.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
@@ -558,6 +577,89 @@ def dispatcher_job_reader(
         )
 
     return read
+
+
+def delegated_jobs_left_without_service(
+    env: Mapping[str, str], *, limit: int = 10
+) -> tuple[str, ...]:
+    """Job tự duyệt còn ``queued``/``failed`` khi phần duyệt Telegram đang tắt.
+
+    Không có ``ApprovalService`` thì không ai quét/hủy các job đã xếp theo ủy quyền
+    cũ; hàm này chỉ **đọc** DB trạng thái và các DB hàng đợi để nơi khởi động cảnh
+    báo rõ. DB thiếu/bảng cũ/không mở được đều trả rỗng, không bao giờ ném.
+    """
+    if not isinstance(env, Mapping):
+        return ()
+    state_db = _env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB
+    rows: list[tuple[str, str]] = []
+    try:
+        connection = sqlite3.connect(
+            f"file:{quote(state_db, safe='/')}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return ()
+    try:
+        connection.row_factory = sqlite3.Row
+        try:
+            found = connection.execute(
+                "SELECT j.content_id, j.account FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE r.delegation_id IS NOT NULL AND r.settled_at IS NULL"
+                " AND j.notified_at IS NULL ORDER BY j.created_at"
+            ).fetchall()
+        except sqlite3.Error:
+            try:
+                found = connection.execute(
+                    "SELECT j.content_id, j.account FROM approval_jobs j"
+                    " JOIN approval_requests r ON r.short_id = j.short_id"
+                    " WHERE r.delegation_id IS NOT NULL"
+                    " AND j.notified_at IS NULL ORDER BY j.created_at"
+                ).fetchall()
+            except sqlite3.Error:
+                return ()
+        rows = [(str(row["content_id"]), str(row["account"])) for row in found]
+    finally:
+        connection.close()
+    if not rows:
+        return ()
+    targets_raw = _env_text(env, TARGET_QUEUES_ENV)
+    if not targets_raw:
+        return ()
+    try:
+        queues = parse_queue_map(TARGET_QUEUES_ENV, targets_raw)
+    except ValueError:
+        return ()
+    pending: list[str] = []
+    for content_id, account in rows:
+        path = queues.get(account)
+        if path is None:
+            continue
+        if not _queue_has_pending_job(path, content_id, account):
+            continue
+        pending.append(f"{content_id}/{account}")
+        if len(pending) >= max(1, int(limit)):
+            break
+    return tuple(pending)
+
+
+def _queue_has_pending_job(db_path: str, content_id: str, account: str) -> bool:
+    """Job trong hàng đợi còn ``queued``/``failed`` (đọc chỉ, lỗi coi như không)."""
+    try:
+        connection = sqlite3.connect(
+            f"file:{quote(db_path, safe='/')}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return False
+    try:
+        row = connection.execute(
+            "SELECT state FROM jobs WHERE content_id = ? AND account = ?",
+            (content_id, account),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        connection.close()
+    return row is not None and str(row[0]) in ("queued", "failed")
 
 
 def _enabled(value: object) -> bool:
@@ -3326,8 +3428,10 @@ class ApprovalService:
 
         hours, videos = delegation_limits(intent.hours, intent.videos)
         expires_at = effective_now + hours * 3600.0
+        superseded_previous = False
         with self._delegation_lock:
             previous = self._store.active_delegation(effective_now)
+            superseded_previous = previous is not None
             if previous is not None:
                 superseded = self._store.revoke_delegation(
                     effective_now,
@@ -3376,12 +3480,22 @@ class ApprovalService:
             logger.warning(
                 "Không gửi được tin xác nhận ủy quyền; đã hủy ủy quyền"
             )
+            if superseded_previous:
+                # Quyền cũ đã bị thay thế nhưng quyền mới không thành: rút ngay
+                # các job đã xếp theo quyền cũ, không chờ nhịp quét sau.
+                self._withdraw_auto_approved(
+                    effective_now, DELEGATION_SUPERSEDED
+                )
             return
         activated = self._store.activate_delegation(delegation.id, effective_now)
         if activated is None or activated.revoked_at is not None:
             logger.warning(
                 "Ủy quyền vừa bị thu hồi trước khi kích hoạt; không cấp quyền"
             )
+            if superseded_previous:
+                self._withdraw_auto_approved(
+                    effective_now, DELEGATION_SUPERSEDED
+                )
             return
         self._record_delegation_event(
             effective_now,
@@ -3396,6 +3510,10 @@ class ApprovalService:
             hours,
             videos,
         )
+        if superseded_previous:
+            # Quyền mới đã kích hoạt: các tự duyệt của quyền cũ hết hiệu lực ngay,
+            # kể cả job đang chờ, không đợi nhịp quét kế tiếp.
+            self._withdraw_auto_approved(effective_now, DELEGATION_SUPERSEDED)
 
     def auto_approve_pending(self, now: float) -> list[str]:
         """Tự duyệt mọi yêu cầu đang chờ khi ủy quyền còn hiệu lực và đủ điều kiện.

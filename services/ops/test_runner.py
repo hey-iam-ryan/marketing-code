@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+from approvals import ApprovalStore
 from dispatcher import DispatcherStore, InlineExecutor
 from ops_queue import OpsQueue, State
 from reports import ReportKind
@@ -369,6 +370,54 @@ class BuildApprovalsTest(unittest.TestCase):
             self.assertIsNone(build_approvals(self.env(TELEGRAM_OWNER_ID='')))
         with self.assertLogs(level=logging.ERROR):
             self.assertIsNone(build_approvals(self.env(APPROVAL_TARGET_QUEUES='')))
+
+    def test_disabled_approval_warns_about_queued_delegated_jobs(self):
+        state_db = str(self.root / 'approvals.db')
+        queue_path = str(self.root / 'telegram.db')
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        store = ApprovalStore(state_db)
+        self.addCleanup(store.close)
+        digest = 'sha256:' + 'a' * 64
+        store.create_request(
+            short_id='abcdefgh',
+            kind='package',
+            content_id='vn-0001',
+            created_at=1.0,
+            package_hash=digest,
+            targets=('telegram-main',),
+        )
+        store.set_message_id('abcdefgh', '99', 'Duyệt gói')
+        delegation = store.grant_delegation(
+            granted_at=1.0,
+            expires_at=100.0,
+            max_videos_per_day=3,
+            granted_by=111,
+        )
+        store.decide_auto('abcdefgh', delegation.id, 111, 2.0)
+        store.record_job(
+            short_id='abcdefgh',
+            content_id='vn-0001',
+            account='telegram-main',
+            approved_hash=digest,
+            run_at=2.0,
+            created_at=2.0,
+        )
+        queue.approve('vn-0001', 'telegram-main', digest, 2.0)
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.assertIsNone(
+                build_approvals(
+                    {
+                        'APPROVAL_STATE_DB': state_db,
+                        'APPROVAL_TARGET_QUEUES': (
+                            f'telegram-main={queue_path}'
+                        ),
+                    }
+                )
+            )
+
+        self.assertIn('còn 1 job tự duyệt', '\n'.join(logs.output))
 
     def test_complete_config_polls_callbacks_through_fake_transport(self):
         transport = FakeTransport()

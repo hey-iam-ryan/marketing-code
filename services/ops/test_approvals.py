@@ -4256,6 +4256,27 @@ class ApprovalDelegationTest(unittest.TestCase):
             )
         )
 
+    def test_new_grant_supersedes_old_auto_approvals_immediately(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6120)
+        self.write_auto_package()
+        old = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.now[0] = NOW + 10
+        self.send("tự duyệt 2 ngày", update_id=2, message_id=6121)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(old.short_id).state, "expired"
+        )
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 10 + 48 * 3600)
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()

@@ -31,6 +31,7 @@ from approvals import (
     ApprovalService,
     ApprovalStore,
     approval_settings_from_env,
+    delegated_jobs_left_without_service,
     dispatcher_job_reader,
 )
 from dispatcher import (
@@ -316,7 +317,17 @@ def build_approvals(
         logging.error('Cấu hình duyệt Telegram không hợp lệ: %s', exc)
         return None
     if settings is None:
-        logging.info('Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật')
+        pending = delegated_jobs_left_without_service(env)
+        if pending:
+            logging.warning(
+                'APPROVAL_ENABLED đang tắt nhưng còn %d job tự duyệt chờ đăng'
+                ' (%s); không có dịch vụ duyệt nào chạy nên không thể quét/hủy.'
+                ' Bật lại APPROVAL_ENABLED hoặc hủy các job này.',
+                len(pending),
+                ', '.join(pending),
+            )
+        else:
+            logging.info('Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật')
         return None
 
     token = env.get('TELEGRAM_CHANNEL_BOT_TOKEN', '')
