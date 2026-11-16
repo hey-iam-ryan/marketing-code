@@ -4067,6 +4067,42 @@ class ApprovalDelegationTest(unittest.TestCase):
             1,
         )
 
+    def test_sweep_excludes_settled_requests_after_all_jobs_are_reported(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6112)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+
+        self.service.report_published(self.now[0])
+
+        swept = {
+            row.short_id
+            for row in self.store.delegated_requests_for_sweep()
+        }
+        self.assertNotIn(request.short_id, swept)
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6113)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertNotIn(
+            request.short_id,
+            {
+                row.short_id
+                for row in self.store.delegated_requests_for_sweep()
+            },
+        )
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()

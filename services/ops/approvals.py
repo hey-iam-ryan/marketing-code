@@ -372,6 +372,7 @@ class ApprovalRequest:
     status_text: str | None = None
     expire_reason: str | None = None
     delegation_id: int | None = None
+    settled_at: float | None = None
 
     @property
     def pinned_hash(self) -> str | None:
@@ -870,7 +871,8 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER,
-    delegation_id INTEGER
+    delegation_id INTEGER,
+    settled_at  REAL
 );
 
 CREATE TABLE IF NOT EXISTS approval_delegations (
@@ -976,18 +978,19 @@ CREATE TABLE approval_requests (
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER,
-    delegation_id INTEGER
+    delegation_id INTEGER,
+    settled_at  REAL
 )
 """,
     """
 INSERT INTO approval_requests
     (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
      video_message_id, message_text, status_text, expire_reason, created_at,
-     decided_at, decided_by, delegation_id)
+     decided_at, decided_by, delegation_id, settled_at)
 SELECT
     rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
     video_message_id, message_text, status_text, expire_reason, created_at,
-    decided_at, decided_by, delegation_id
+    decided_at, decided_by, delegation_id, settled_at
 FROM approval_requests_old
 """,
     "DROP TABLE approval_requests_old",
@@ -1077,6 +1080,10 @@ class ApprovalStore:
             if "delegation_id" not in columns:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN delegation_id INTEGER"
+                )
+            if "settled_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN settled_at REAL"
                 )
             delegation_columns = {
                 row["name"]
@@ -1624,17 +1631,52 @@ class ApprovalStore:
 
     def delegated_requests_for_sweep(self) -> tuple[ApprovalRequest, ...]:
         """Yêu cầu tự duyệt cần quét: còn ``approved`` hoặc đã ``expired`` mà job
-        còn chờ báo link (dấu vết bản cũ đánh dấu hết hiệu lực trước khi hủy job)."""
+        còn chờ báo link (dấu vết bản cũ đánh dấu hết hiệu lực trước khi hủy job).
+
+        Yêu cầu đã ``settled_at`` bị loại để bước quét không đọc lại mãi các dòng đã
+        xong (job gửi/hủy và báo link đủ).
+        """
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM approval_requests r"
-                " WHERE r.delegation_id IS NOT NULL AND (r.state = 'approved'"
+                " WHERE r.delegation_id IS NOT NULL AND r.settled_at IS NULL"
+                " AND (r.state = 'approved'"
                 " OR (r.state = 'expired' AND EXISTS ("
                 " SELECT 1 FROM approval_jobs j WHERE j.short_id = r.short_id"
                 " AND j.notified_at IS NULL)))"
                 " ORDER BY r.created_at, r.rowid"
             ).fetchall()
         return tuple(self._request_from_row(row) for row in rows)
+
+    def settle_delegated_request(self, short_id: str, at: float) -> bool:
+        """Đánh dấu yêu cầu tự duyệt đã xong; ``True`` đúng lần đầu chuyển.
+
+        Chỉ đóng khi không còn quyền sở hữu job chờ ghi và mọi job đã báo xong, và
+        yêu cầu đã ``expired`` hoặc đã từng có job. Yêu cầu ``approved`` chưa có job
+        nào không bị đóng: đó là quyết định còn dở, cần khôi phục/quét tiếp.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET settled_at = ?"
+                " WHERE short_id = ? AND delegation_id IS NOT NULL"
+                " AND settled_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM approval_job_claims"
+                "                 WHERE short_id = ?)"
+                " AND NOT EXISTS (SELECT 1 FROM approval_jobs"
+                "                 WHERE short_id = ? AND notified_at IS NULL)"
+                " AND (state = 'expired' OR EXISTS ("
+                "      SELECT 1 FROM approval_jobs WHERE short_id = ?))",
+                (
+                    float(at),
+                    short_id,
+                    short_id,
+                    short_id,
+                    short_id,
+                ),
+            )
+            return cursor.rowcount == 1
 
     def add_pending_unpin(self, message_id: str, *, retry_at: float = 0.0) -> None:
         """Ghi tin cần bỏ ghim lại để nhịp sau thử tiếp; lỗi mạng không làm mất.
@@ -2282,6 +2324,9 @@ class ApprovalStore:
             status_text=row["status_text"],
             expire_reason=row["expire_reason"],
             delegation_id=row["delegation_id"],
+            settled_at=(
+                float(row["settled_at"]) if row["settled_at"] is not None else None
+            ),
         )
 
     @staticmethod
@@ -3419,7 +3464,24 @@ class ApprovalService:
                 logging.getLogger(__name__).warning(
                     "Không ghi được mốc báo link của %s; bỏ qua", short_id
                 )
+        for short_id in {short_id for short_id, _ in notified}:
+            self._settle_if_done(short_id, now_value)
         return sorted(grouped)
+
+    def _settle_if_done(self, short_id: str, now: float) -> bool:
+        """Đóng yêu cầu tự duyệt khi không còn job/link nào phải quét; log một lần."""
+        try:
+            settled = self._store.settle_delegated_request(short_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đóng được yêu cầu tự duyệt %s; thử lại sau", short_id
+            )
+            return False
+        if settled:
+            logging.getLogger(__name__).info(
+                "Đã đóng tự duyệt %s; không còn job nào cần quét", short_id
+            )
+        return settled
 
     def reconcile_delegated_jobs(self, now: float) -> list[str]:
         """Khôi phục các job tự duyệt bị kẹt giữa quyết định và xếp hàng.
@@ -3638,6 +3700,12 @@ class ApprovalService:
         for request in requests:
             if request.delegation_id is None:
                 continue
+            if request.kind == KIND_SCRIPT:
+                if request.state == "expired":
+                    self._settle_if_done(request.short_id, now)
+                    continue
+            elif self._settle_if_done(request.short_id, now):
+                continue
             try:
                 active = self._store.delegation_is_active(
                     request.delegation_id, now
@@ -3648,6 +3716,7 @@ class ApprovalService:
                 continue
             if self._withdraw_request_locked(request, now, notifications):
                 withdrawn.append(request.short_id)
+                self._settle_if_done(request.short_id, now)
         return withdrawn
 
     def _withdraw_request_locked(
