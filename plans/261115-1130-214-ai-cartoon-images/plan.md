@@ -61,7 +61,7 @@ Không có cảnh `ai_image` thì không có `image.request`, luồng giữ nguy
 
 | # | Phase | Người | Trạng thái |
 |---|---|---|---|
-| [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trong 12 GB VRAM | Vuong + Hậu | pending |
+| [01](phase-01-model-and-benchmark.md) | Tải model, đo thời gian 1 hình 1080×1920 trong 12 GB VRAM | Vuong + Hậu | completed (SDXL, plan `261115-1332-214-image-two-gpu`) |
 | [02](phase-02-image-factory-container.md) | Container `image-factory`: giao thức file, kiểu hoạt hình, chặn hình người thật | Vuong | worker + giao thức + test xong; Dockerfile/compose/model thật làm cùng phase 01 |
 | [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | code + test xong, sau công tắc `IMAGE_FACTORY_ENABLED` (tắt) |
 | [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending (sau 05) |
