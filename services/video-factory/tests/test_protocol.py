@@ -90,6 +90,24 @@ class ImageRequestTest(unittest.TestCase):
         request = protocol.read_image_request(self.root, "vn-0001")
         self.assertEqual(request["images"], [{"scene_id": "s1", "prompt": "a cat", "seed": 3}])
 
+    def test_image_count_and_optional_budget(self):
+        for count in (8, 12, 24, 25):
+            self.write({"version": 1, "budget_seconds": 600, "images": [{"scene_id": f"s{i}", "prompt": "cat", "seed": i} for i in range(count)]})
+            with self.subTest(count=count):
+                if count == 25:
+                    with self.assertRaises(protocol.ProtocolError):
+                        protocol.read_image_request(self.root, "vn-0001")
+                else:
+                    self.assertEqual(len(protocol.read_image_request(self.root, "vn-0001")["images"]), count)
+        for budget in (1, 3600):
+            self.write({"version": 1, "budget_seconds": budget, "images": [{"scene_id": "s1", "prompt": "cat", "seed": 1}]})
+            with self.subTest(budget=budget):
+                self.assertEqual(protocol.read_image_request(self.root, "vn-0001")["budget_seconds"], budget)
+        for budget in (-1, 0, 3601, True, 1.5, "600", None):
+            self.write({"version": 1, "budget_seconds": budget, "images": [{"scene_id": "s1", "prompt": "cat", "seed": 1}]})
+            with self.subTest(budget=budget), self.assertRaises(protocol.ProtocolError):
+                protocol.read_image_request(self.root, "vn-0001")
+
     def test_wrong_version_or_content_id_is_refused(self):
         for payload in (
             {"version": 2, "images": [{"scene_id": "s1", "prompt": "a", "seed": 1}]},

@@ -43,7 +43,7 @@ IMAGE_FAILED_NAME = "images.failed"
 IMAGE_MANIFEST_NAME = "images.json"
 IMAGE_INPROGRESS_NAME = ".image.inprogress"
 ASSETS_DIR_NAME = "assets"
-MAX_IMAGES_PER_REQUEST = 6
+MAX_IMAGES_PER_REQUEST = 24
 MAX_IMAGE_PROMPT_CHARS = 600
 
 CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
@@ -398,6 +398,10 @@ def read_image_request(root: str | os.PathLike[str], content_id: str) -> dict[st
     script_hash = payload.get("script_hash")
     if script_hash is not None and not isinstance(script_hash, str):
         raise ProtocolError("'script_hash' trong image.request phải là chuỗi")
+    if "budget_seconds" in payload:
+        budget = payload["budget_seconds"]
+        if isinstance(budget, bool) or not isinstance(budget, int) or not 1 <= budget <= 3600:
+            raise ProtocolError("budget_seconds phải là số nguyên 1..3600")
     images = payload.get("images")
     if not isinstance(images, list) or not images:
         raise ProtocolError("image.request phải có danh sách 'images' không rỗng")

@@ -48,7 +48,7 @@ Tiến độ: 19/24
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
 | T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | — |
-| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | ready | — | — |
+| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | dang-lam | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 

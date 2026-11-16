@@ -6,7 +6,7 @@ không mạng, 0 USD. Plan: [`plans/261115-1130-214-ai-cartoon-images/`](../../p
 ## Trạng thái
 
 - **Có:** hai worker dùng chung hàng đợi, SDXL base với VAE fp16-fix, Lightning hoặc LCM, LoRA phong cách tùy chọn và benchmark lưu ảnh mẫu.
-- **Chỉ dùng GPU0** (quyết định 15/11: GPU1 dành cho việc khác): bật profile `image`, **không** bật `image-gpu1`.
+- Bật profile `image`; GPU1 (`image-gpu1`) chỉ dùng khi được chủ server cho phép (đã cho phép ngày 16/11).
   Benchmark 15/11 trên GPU0: `lightning` 5,2 s/hình, VRAM đỉnh 8,9 GB / 12 GB (#214). Ops chỉ gửi `image.request`
   khi `IMAGE_FACTORY_ENABLED` bật.
 
@@ -45,17 +45,20 @@ trong `$DEPLOY_DIR/shared/bench/image/<content_id>/`.
 
 | File | Ai ghi | Nội dung |
 |---|---|---|
-| `image.request` | Ops | `version: 1`, `script_hash`, `images: [{scene_id, prompt, seed}]` (tối đa 6) |
+| `image.request` | Ops | `version: 1`, `script_hash`, `images: [{scene_id, prompt, seed}]` (tối đa 24), `budget_seconds` tùy chọn (1–3600 giây; thiếu thì không giới hạn) |
 | `assets/ai-<scene_id>.png` | worker | 1080×1920, ghi tên tạm rồi `os.replace`; tên suy từ `scene_id` |
-| `images.json` | worker | bộ tạo hình, model, giấy phép, tiền tố phong cách, từng hình `{scene_id, file, seed, prompt, seconds}` |
-| `images.done` / `images.failed` | worker | ghi cuối; `failed.reason`: `bad_request`, `prompt_rejected`, `model_unavailable`, `oom`, `worker_error` |
+| `images.json` | worker hoặc Ops khi timeout | bộ tạo hình, model, giấy phép, từng hình `{scene_id, file, seed, prompt, seconds}` và `fallbacks: [{scene_id, reason}]` |
+| `images.done` / `images.failed` | worker | ghi cuối; `failed.reason`: `bad_request`, `model_unavailable`, `worker_error` |
 
 Hằng số và bộ đọc nằm trong `services/video-factory/protocol.py` (dùng chung với Ops và Video Factory). Yêu cầu
 "đang chờ" theo cùng quy tắc mtime với `voice.request`/`render.request`. Worker chạy song song với lượt giọng trên
 cùng gói nên dùng marker riêng `.image.inprogress`. Hai worker claim nguyên tử; marker cùng owner
 được nhận lại khi khởi động, marker owner khác chỉ nhận lại sau `IMAGE_CLAIM_STALE_SECONDS` (mặc định 900 giây,
 phải là số dương). GPU1 đặt `IMAGE_DEFER_ON_RESOURCE_ERROR=1`: khi thiếu model hoặc hết bộ nhớ,
-worker nhả gói và tạm bỏ qua trong thời gian này để GPU0 xử lý. GPU0 mặc định ghi lỗi như trước.
+worker nhả gói và tạm bỏ qua trong thời gian này để GPU0 xử lý. GPU0 thử lại lỗi tạo hình một lần, rồi cho cảnh đó dùng preset.
+Hết ngân sách đánh dấu các cảnh còn lại `budget`; lỗi sau một lần thử lại ghi `generation_failed`.
+Ops ghi `image_timeout` cho mọi cảnh nếu yêu cầu chờ quá ngân sách cộng 300 giây. `report.json`
+ghi `ai_images` và `ai_image_fallbacks`; hình thiếu mà không có lý do được đánh dấu `missing`.
 LoRA phong cách ghi SHA-256 và giấy phép chưa xác định trong `images.json`.
 Dừng cả hai profile `image` và `image-gpu1` trước khi chạy benchmark.
 
@@ -63,8 +66,7 @@ Dừng cả hai profile `image` và `image-gpu1` trước khi chạy benchmark.
 
 - Mọi prompt được ghép sau tiền tố phong cách hoạt hình phẳng (màu Channel Bible, không chữ); negative prompt chặn
   ảnh chụp, mặt người như thật, chữ, logo khi chế độ hỗ trợ; Lightning không truyền negative prompt.
-- Prompt có từ chỉ ảnh thật (`photo`, `photorealistic`, `realistic`, `ảnh chụp`, `người thật`, …) bị từ chối cả
-  yêu cầu (`prompt_rejected`) trước khi tạo hình nào. Ops (phase 03) viết prompt nhân vật chung chung, không tên
+- Prompt có từ chỉ ảnh thật (`photo`, `photorealistic`, `realistic`, `ảnh chụp`, `người thật`, …) bị từ chối riêng cảnh đó (`prompt_rejected`); các cảnh khác vẫn được tạo. Ops (phase 03) viết prompt nhân vật chung chung, không tên
   người thật; Brand Guard vẫn chấm an toàn người thật của kịch bản.
 
 ## Chạy và test

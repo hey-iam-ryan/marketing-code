@@ -126,7 +126,9 @@ TOCTOU khi Ops ghi đè file).
 (số cảnh dựng từ template vs. HTML custom), tỷ lệ nội dung bên thứ ba, tài nguyên
 theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (T034):
 `ai_disclosure`, `assets[{source,license,scene_id}]`, `scenes[{id,duration_s}]`,
-`video.file`, `subtitles.file`. Key cộng thêm `audio` ghi mood, trạng thái trộn,
+`video.file`, `subtitles.file`. `ai_images` ghi hình AI đã dùng; `ai_image_fallbacks` ghi cảnh dùng preset
+và lý do từ `images.json` (`budget`, `prompt_rejected`, `generation_failed`, `image_timeout`) hoặc `missing`
+khi không có kết quả hình. Key cộng thêm `audio` ghi mood, trạng thái trộn,
 cảnh báo, `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
 được đưa vào video và `loudness` với số đo đầu ra của lượt chuẩn hoá
 (`integrated_lufs`, `true_peak_dbtp`, `mode`, cùng mức đích `target_lufs` /

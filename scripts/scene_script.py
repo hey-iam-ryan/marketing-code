@@ -46,7 +46,7 @@ MAX_CLIP_SECONDS = 5  # mỗi news_clip tối đa 5 giây (design mục 6.1)
 # cùng giới hạn cho thời lượng giọng thật, vì duration_s trong kịch bản chỉ là kế hoạch.
 MAX_TOTAL_SECONDS = {"short": 60.0}
 MIN_FACT_SOURCES = 2  # mỗi tình tiết cần ít nhất 2 nguồn độc lập (design mục 6.3)
-LICENSES = {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
+LICENSES = {"ai-generated", "public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 # Giá trị giấy phép thực tế hay gặp trong kịch bản cũ, ánh xạ về danh mục (không phân biệt hoa thường).
 LICENSE_ALIASES = {
     "cc by 4.0": "cc-by",
@@ -218,8 +218,13 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
             out.append(Finding("error", "BG-TEXT-TEMPLATE", f"{vpath}.text_render",
                                "chữ trên hình phải chèn bằng template: đặt text_render: template"))
 
+    asset = visual.get("asset")
+    if (vtype not in AI_VISUALS and isinstance(asset, dict)
+            and _s(asset.get("license")) and _license_key(asset["license"]) == "ai-generated"):
+        out.append(Finding("error", "BG-LICENSE", f"{vpath}.asset.license",
+                           "ai-generated chỉ dùng cho ai_image hoặc ai_video"))
+
     if vtype in ASSET_TYPES:
-        asset = visual.get("asset")
         if not isinstance(asset, dict):
             out.append(Finding("error", "BG-ASSET", f"{vpath}.asset", f"loại '{vtype}' cần asset có source và license"))
         else:

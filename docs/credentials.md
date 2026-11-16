@@ -167,9 +167,11 @@ nguyên dòng đang có trên server.
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
 | Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
+| Image Factory / Compose | `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` |
 | Analyst | `ANALYST_ENABLED`, `ANALYST_DB`, `ANALYST_QUEUES`, `ANALYST_PROPOSALS_DIR`, `ANALYST_MONETARY_REVENUE` |
 | Planner | `PLANNER_SLOTS`, `PLANNER_TIMEZONE`, `PLANNER_SLOT_BUDGET_USD`, `PLANNER_REPO`, `PLANNER_RSS_FEEDS`, `PLANNER_ALLOWED_DOMAINS` |
 
+- Khi đặt `COMPOSE_PROFILES`, giữ đầy đủ các profile đang chạy; giá trị mới thay toàn bộ danh sách cũ.
 - Trước mỗi lần sửa, server tạo backup `shared/settings.env.bak-<YYYYMMDD-HHMMSS>`. Giá trị CI quản lý
   không đổi thì **không ghi file, không tạo backup**.
 - Nếu server **chưa có** `settings.env`, CI tạo file chỉ với các key đã đặt; `deploy.sh` vẫn từ chối

@@ -228,6 +228,16 @@ class PipelineTest(unittest.TestCase):
             FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer"),
         )
 
+    def test_writer_receives_image_rules(self):
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(5)], "reviewer")
+        self.run_pipeline(writer, reviewer)
+        prompt = writer.messages[0][0]["content"]
+        for text in ("mọi cảnh có thể", "chart_code", "map_code", "timeline_code", "Channel Bible",
+                     "không chữ", "không giống mặt", "tên người thật", "photorealistic", "ai-generated",
+                     "sdxl-base-1.0", "synthetic_images: true"):
+            self.assertIn(text, prompt)
+
     def test_writer_prompt_requires_a_fast_hook_and_early_twist_from_the_bible(self):
         messages = build_writer_messages(self.brief, self.bible_text)
         system = messages[0]["content"]
