@@ -888,7 +888,7 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
-| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, trạng thái, job đã xếp theo từng yêu cầu, offset `getUpdates` |
+| `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 
@@ -918,7 +918,8 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
   suông. Yêu cầu `pending` cũ không có `video_message_id` (tạo trước bản này) không được
   tái dùng: Dispatcher gửi yêu cầu thay thế kèm video và đánh dấu yêu cầu cũ `expired`,
-  nên nút cũ trả lời "hết hiệu lực". Job đã ở `package_review` với yêu cầu cũ như vậy
+  nên nút cũ trả lời và tin nhắn cũ được sửa thành "🔁 Yêu cầu này đã được thay bằng
+  yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất.". Job đã ở `package_review` với yêu cầu cũ như vậy
   cũng bị đưa về `packaged` để gửi lại kèm video; bấm ✅ trên yêu cầu cũ bị từ chối,
   expire ngay và không xếp hàng. Việc expire yêu cầu bị thay thế là idempotent và chạy
   lại mỗi lần gửi/tái dùng yêu cầu, nên tiến trình chết giữa lúc gửi yêu cầu mới và lúc
@@ -944,8 +945,37 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 - Tin video chỉ để xem: callback chỉ hợp lệ từ đúng tin nhắn nút (`message_id` đã lưu)
   trong đúng topic; bấm trên tin video không tạo callback và callback giả có
   `message_id` của video bị từ chối như nút không hợp lệ.
-- Mỗi callback đều được `answerCallbackQuery`: người lạ nhận câu từ chối, chủ nhận kết
-  quả. Log khi từ chối chỉ có **ID số** của người bấm; token không bao giờ được log.
+- Mỗi callback đều được `answerCallbackQuery` **ngay** khi nhận: người lạ nhận câu từ
+  chối; chủ bấm vào yêu cầu còn `pending` nhận "Đang xử lý…" trước khi Ops đọc/hash gói
+  và xếp hàng, nên bước chậm không làm lỡ cửa sổ callback của Telegram. Callback được
+  đọc trong **thread riêng** (khoảng 1 giây một lượt), không phụ thuộc nhịp 10 giây hay
+  thời gian dựng của Dispatcher; offset `getUpdates` vẫn lưu trong SQLite.
+- Sau **mọi kết quả cuối** — duyệt, từ chối, hoặc yêu cầu bị thay bằng yêu cầu mới —
+  Ops sửa chính tin nhắn nút (`editMessageText`, hoặc `editMessageReplyMarkup` với DB cũ
+  chưa lưu nội dung tin) để **bỏ hai nút** và thêm một dòng trạng thái, đồng thời gửi
+  một dòng ngắn vào đúng topic `#duyệt` dạng trả lời tin nhắn đó để hiện trong danh sách
+  chat. Giờ hiển thị theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`):
+  - `✅ Đã duyệt lúc 09:31 (Giám đốc) — 2 tài khoản xếp hàng`
+  - `✅ Đã duyệt kịch bản lúc 09:31 (Giám đốc)`
+  - `❌ Đã từ chối lúc 09:31 (Giám đốc)`
+  - `🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất.`
+  Mỗi yêu cầu chỉ nhận một dòng trạng thái; bấm lại hoặc Dispatcher expire lần nữa không
+  sửa/gửi lặp. Lỗi sửa tin hoặc gửi dòng trả lời chỉ ghi WARNING (mã ngắn, không token/
+  chat id/nội dung) và **không** hoàn tác hay chặn quyết định đã ghi trong SQLite. Người
+  lạ bấm thì chỉ nhận câu từ chối, tin nhắn không bị sửa.
+- Mỗi callback ghi đúng **một dòng INFO** trong log Ops:
+  `Callback duyệt action=… content=… short_id=… authorized=yes|no outcome=…` (outcome như
+  `approved`, `rejected`, `replaced`, `unauthorized`, `hash_changed`, `queue_error`), đủ
+  để đối chiếu với trạng thái trong `APPROVAL_STATE_DB`. `getUpdates` lỗi được ghi WARNING
+  kèm mã HTTP/description đã che token (ví dụ `409` do webhook hoặc một tiến trình khác
+  đang `getUpdates`) để chẩn đoán lần bấm bị thất lạc. Log khi từ chối nút chỉ có **ID số**
+  của người bấm; token, chat id và nội dung tin không bao giờ được log.
+- **Cách biết một lần bấm đã được ghi:** tin nhắn yêu cầu mất hai nút và có dòng ✅/❌/🔁;
+  topic `#duyệt` có thêm dòng trả lời tương ứng; log Ops có dòng `Callback duyệt …` với
+  `authorized=yes` và outcome cuối; và `approval_requests` trong `APPROVAL_STATE_DB` đổi
+  `state`, có `decided_at`/`decided_by`, kèm job trong hàng đợi khi ✅ gói. Không thấy dòng
+  INFO nào nghĩa là callback chưa tới bot (kiểm tra WARNING `Không đọc được callback duyệt`
+  và xung đột webhook/getUpdates).
 - Callback phải đến từ **đúng tin nhắn duyệt** trong topic `#duyệt`: `message_thread_id`
   trùng `APPROVAL_TELEGRAM_THREAD_ID` và `message_id` trùng ID đã lưu lúc gửi. Mã ngắn
   hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
@@ -976,18 +1006,23 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
 - Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
   nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
-  `expired`, callback trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói)
-  hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên. `decide`
-  trả `None` cho mã ngắn không tồn tại.
+  `expired`, callback trả lời "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay
+  đổi); duyệt ở tin mới nhất." và (với gói) hủy các job do lượt đó tạo; job của yêu cầu
+  khác đã xếp trước được giữ nguyên. `decide` trả `None` cho mã ngắn không tồn tại.
+  Không có giới hạn thời gian cho một yêu cầu duyệt: `expired` chỉ có nghĩa yêu cầu đã
+  được thay, không phải hết hạn theo giờ.
 - Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
   (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin); yêu cầu mới hơn được giữ.
 - Offset `getUpdates` lưu trong SQLite sau khi xử lý; **khởi động lại không xử lý lại
   update cũ**. Tiến trình chết giữa xử lý và ghi offset có thể xử lý lại một callback,
   nhưng `approve` idempotent nên không tạo job trùng.
-- `getUpdates` lỗi mạng thì bỏ qua lượt đó và giữ offset; mỗi lượt đọc tối đa
-  `MAX_UPDATES_PER_TICK` (10) update qua tham số `limit`, phần còn lại đến ở lượt sau nhờ
-  offset; mỗi lượt không chặn vòng lặp quá timeout Bot API (mặc định 15 giây, dùng
-  `timeout: 0`).
+- Thread nhận callback dừng theo tín hiệu tắt của Ops trước khi đóng store/queue (chờ
+  tối đa một timeout Bot API). `ApprovalStore` dùng một khóa SQLite cho mọi thao tác nên
+  thread callback và Dispatcher dùng chung store an toàn.
+- `getUpdates` lỗi mạng/409 thì bỏ qua lượt đó, giữ offset và ghi WARNING có lý do đã che
+  token; mỗi lượt đọc tối đa `MAX_UPDATES_PER_TICK` (10) update qua tham số `limit`, phần
+  còn lại đến ở lượt sau nhờ offset; mỗi lượt không chặn quá timeout Bot API (mặc định
+  15 giây, dùng `timeout: 0`).
 
 ### Chạy test
 
@@ -1005,7 +1040,11 @@ job của yêu cầu mới vẫn `queued` và vẫn đăng được; tài khoả
 job vừa tạo của tài khoản thứ nhất bị hủy, job do yêu cầu khác đã xếp được giữ nguyên và
 vẫn đăng; hoàn tác lỗi + ❌ sau đó → job còn sót của chính yêu cầu bị hủy; hai đích ánh xạ
 hai DB → mỗi job chỉ nằm trong DB của nó; một đích không có hàng đợi → 0 job ở mọi DB +
-câu trả lời nêu tên; khởi động lại không xử lý lại update; mỗi
+câu trả lời nêu tên; ✅/❌/yêu cầu bị thay → sửa đúng tin nhắn cũ một lần, bỏ nút, thêm
+dòng trạng thái và trả lời đúng topic; lỗi `editMessageText` vẫn giữ quyết định và job;
+người lạ bấm → không sửa tin; thread nhận callback trả lời trước khi bước xếp hàng chậm
+xong và vẫn nhận callback khi vòng lặp chính bận; log có một dòng INFO mỗi callback và
+WARNING 409 đã che token; khởi động lại không xử lý lại update; mỗi
 lượt chỉ đọc tối đa 10 update và offset chỉ tăng qua update đã xử lý; gói thiếu hash/manifest
 → từ chối gửi yêu cầu, không lưu hàng nào; gói đổi sau khi duyệt → `publish_due` chặn do
 lệch hash; gửi yêu cầu không tự tạo job; DB cũ được thêm cột hash/targets/video khi mở.
@@ -1024,10 +1063,10 @@ tải video; timeout upload video tăng theo dung lượng và có trần.
 ### Giới hạn
 
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng đọc
-  `getUpdates`.
-- Callback chỉ được xử lý khi vòng lặp chạy (mỗi 10 giây); Telegram giữ update tối đa
-  24 giờ nếu Ops tắt lâu hơn.
-- Chưa sửa tin nhắn cũ sau khi quyết định (chỉ trả lời callback); nút vẫn còn để bấm lại.
+  `getUpdates` — hai tiến trình sẽ nhận 409 và không tiến trình nào chắc chắn nhận đủ
+  callback, nên chỉ chạy một Ops.
+- Callback được nhận trong thread riêng khoảng 1 giây một lượt; Telegram giữ update tối
+  đa 24 giờ nếu Ops tắt lâu hơn.
 - Loại `script` (T033) chỉ ghi quyết định, **không** xếp hàng; Dispatcher đọc quyết định
   để chuyển sang bước dựng. Chỉ loại `package` mới gọi `OpsQueue.approve` và mới tải video.
 - Video được tải lên nguyên file (không nén/transcode); quá 50 MB hoặc Telegram từ chối
@@ -1205,8 +1244,9 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   chỉ do `_handle_callback` loại `package` của T021 tạo, với hash + targets chốt lúc gửi.
   Quyết định ✅/❌ chỉ đổi được yêu cầu còn `pending`: ✅ đua với `expire` không thể biến
   `expired` thành `approved`; callback đọc lại kết quả, nếu yêu cầu không còn `pending`
-  thì trả lời "Yêu cầu đã hết hiệu lực; chờ yêu cầu mới." và (với gói) hủy các job do
-  chính lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
+  thì trả lời "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở
+  tin mới nhất." và (với gói) hủy các job do chính lượt đó tạo; job của yêu cầu khác đã
+  xếp trước được giữ nguyên.
 - **Gói đổi sau ✅**: job đăng đã có hash cũ; `publish_due` tính lại hash và chặn gửi
   (`failed`) — dùng nguyên cơ chế T031/T021. Trước khi xếp hàng, Dispatcher kiểm lại hash
   gói; lệch thì về `packaged`, gửi yêu cầu mới và không báo `tt:xong`. Trước khi gửi yêu
@@ -1240,8 +1280,8 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   của job (gói đổi giữa bước đóng gói và bước gửi duyệt làm T021 ghim hash mới, hoặc mất
   bản ghi duyệt), Dispatcher gọi `expire` yêu cầu cũ (không đổi nếu đã có quyết định), đưa
   job về `packaged` với hash hiện tại, bình luận lên thẻ và gửi yêu cầu mới. ✅ trên yêu
-  cầu lệch hash/đích không đưa job sang `queued`. Nút cũ trả lời "hết hiệu lực" và tạo 0
-  job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi. Kênh duyệt cũ không báo được
+  cầu lệch hash/đích không đưa job sang `queued`. Nút cũ trả lời "đã được thay bằng yêu
+  cầu mới" và tạo 0 job đăng; gói đứng yên thì chỉ một yêu cầu mới được gửi. Kênh duyệt cũ không báo được
   `targets` đã ghim thì Dispatcher giữ hành vi chỉ-so-hash, không chặn job.
 - **Khởi động lại**: job ở bất kỳ trạng thái nào cũng chỉ chạy bước kế tiếp; bước đã xong
   không lặp. Yêu cầu `pending` đã gửi cho job được dùng lại theo đúng mã ngắn + hash, nên
@@ -1358,7 +1398,8 @@ Vòng render/kịch bản sau dựng:
   hai (hiếm, ví dụ khôi phục `mtime`) có thể khiến hash cũ được dùng lại. Ghi manifest qua
   `package.write_manifest` luôn đổi `mtime` của manifest.
 - Gói đổi khi đang chờ duyệt: Dispatcher hủy yêu cầu cũ, ghi hash mới và gửi yêu cầu
-  duyệt mới trong nhịp kế tiếp; nút cũ trả lời "hết hiệu lực" và không tạo job đăng.
+  duyệt mới trong nhịp kế tiếp; nút cũ trả lời "đã được thay bằng yêu cầu mới" và không
+  tạo job đăng.
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
 - Chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ tóm tắt manifest như T021).
 

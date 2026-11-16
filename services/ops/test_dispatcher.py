@@ -2173,7 +2173,12 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         return request
 
     def sent_messages(self):
-        return [call for call in self.telegram.calls if call["method"] == "sendMessage"]
+        return [
+            call
+            for call in self.telegram.calls
+            if call["method"] == "sendMessage"
+            and "reply_markup" in call["body"]
+        ]
 
     def test_script_request_pins_the_digest_and_reuses_only_a_pending_match(self):
         digest = "sha256:" + "d" * 64
@@ -2259,7 +2264,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(len(self.sent_messages()), sent + 1)
 
         self.press(old, update_id=1)
-        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertIn(
+            "được thay bằng yêu cầu mới", self.telegram.answers[-1]["text"]
+        )
         self.assertEqual(self.queue.list_jobs(), [])
 
     def test_recreated_state_db_does_not_advance_on_another_lifecycles_approval(self):
@@ -2545,7 +2552,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
 
         self.press(request, update_id=2)
         self.assertEqual(self.queue.list_jobs(), [])
-        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertIn(
+            "được thay bằng yêu cầu mới", self.telegram.answers[-1]["text"]
+        )
         self.assertEqual(self.store.get(CONTENT_ID).state, REJECTED)
 
     def test_unchanged_package_is_not_rehashed_every_tick(self):
@@ -2638,7 +2647,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         self.assertEqual(self.queue.list_jobs(), [])
 
         self.press(first, update_id=2)
-        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertIn(
+            "được thay bằng yêu cầu mới", self.telegram.answers[-1]["text"]
+        )
         self.assertEqual(self.queue.list_jobs(), [])
         self.tick(dispatcher, 360)
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
@@ -2691,7 +2702,9 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
 
         # Nút của yêu cầu cũ không tạo job nào cho danh sách đích cũ.
         self.press(first, update_id=2)
-        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertIn(
+            "được thay bằng yêu cầu mới", self.telegram.answers[-1]["text"]
+        )
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGE_REVIEW)
 
@@ -3158,7 +3171,7 @@ class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
         self.assertEqual(new.state, "pending")
         self.assertIsNotNone(new.video_message_id)
         self.assertEqual(len(self.sent("sendVideo")), 1)
-        self.assertEqual(len(self.sent("sendMessage")), 1)
+        self.assertEqual(len(self.sent("sendMessage")), 2)
         self.assertIn(
             "Yêu cầu duyệt cũ chưa có video xem trước;"
             " gửi yêu cầu mới kèm video.",
@@ -3173,7 +3186,7 @@ class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
 
         self.assertEqual(self.store.get(CONTENT_ID).package_request, new.short_id)
         self.assertEqual(len(self.sent("sendVideo")), 1)
-        self.assertEqual(len(self.sent("sendMessage")), 1)
+        self.assertEqual(len(self.sent("sendMessage")), 2)
 
     def test_pressing_the_legacy_button_after_upgrade_creates_no_job(self):
         dispatcher = self.dispatcher(approvals=self.approvals)
@@ -3193,7 +3206,9 @@ class LegacyVideoRequestUpgradeTest(BaseDispatcherTest):
         self.assertEqual(
             self.approval_store.get_request("legacy01").state, "expired"
         )
-        self.assertIn("hết hiệu lực", self.telegram.answers[-1]["text"])
+        self.assertIn(
+            "được thay bằng yêu cầu mới", self.telegram.answers[-1]["text"]
+        )
 
     def test_a_reused_request_still_expires_a_stale_pending_legacy_one(self):
         # Mô phỏng chết giữa lúc gửi yêu cầu mới và lúc expire yêu cầu cũ: lần
