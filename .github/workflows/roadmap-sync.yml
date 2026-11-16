@@ -9,6 +9,9 @@
 # Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Bước 3 cần bật
 # Settings > Actions > "Allow GitHub Actions to create pull requests". Bước 3 cần secret
 # PROJECT_TOKEN có quyền Projects (không cần quyền repo: thêm theo node id).
+# Giữ runner GitHub (ubuntu-latest), KHÔNG dùng self-hosted: workflow này có quyền ghi mạnh
+# (contents: write, pull-requests: write, secret PROJECT_TOKEN) và mở PR bằng git push; nó chỉ đọc/ghi
+# file + gọi API GitHub nên chạy trên host production không có lợi ích gì, chỉ tăng blast radius.
 name: Chiếu roadmap lên Issue
 
 on:
@@ -30,6 +33,7 @@ jobs:
   chieu-roadmap:
     name: Tạo Issue, chiếu label, mở PR ghi số Issue
     if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' }}
+    # Runner GitHub: chỉ đọc/ghi file + mở PR bằng API, không chạm host production; xem lý do ở đầu file.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

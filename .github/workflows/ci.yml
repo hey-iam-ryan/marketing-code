@@ -1,5 +1,12 @@
-# CI: chạy trên máy của GitHub cho mọi Pull Request và mỗi lần push lên main.
-# Không cần bí mật nào. Tốn vài phút Actions mỗi lần (repo private: có hạn mức free mỗi tháng).
+# CI: chạy ở HAI nơi, chọn theo sự kiện:
+#   - pull_request  -> ubuntu-latest (máy của GitHub): mã trong PR (kể cả PR từ fork) KHÔNG bao giờ
+#     chạy trên host production;
+#   - push lên main, workflow_dispatch, workflow_call (deploy.yml gọi lại) -> runner self-hosted
+#     (nhãn self-hosted,linux,x64,marketing-code) ngay trên server production.
+# Mọi bước phải chạy được ở cả hai: không sudo/apt (runner không có sudo không mật khẩu), shellcheck
+# được tải bản ghim vào $RUNNER_TEMP (xem bước bên dưới), docker/compose có sẵn ở cả hai.
+# Chỉ ghi trong workspace của job và $RUNNER_TEMP; setup-python ghi tool cache của runner (mặc định của
+# runner, không phải thư mục hệ thống) và pip cài vào chính interpreter đó.
 # deploy.yml gọi lại workflow này (workflow_call) để chạy toàn bộ guard một lần nữa trước khi deploy.
 name: CI
 
@@ -20,6 +27,8 @@ permissions:
   issues: read
   pull-requests: read
 
+# Không bước nào push; tắt thông tin đăng nhập mà actions/checkout lưu trong .git/config.
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -27,12 +36,13 @@ concurrency:
 jobs:
   kiem-tra:
     name: Kiểm tra repo
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v6
         with:
@@ -67,10 +77,32 @@ jobs:
           bash scripts/test-deploy-ssh.sh
           bash scripts/test-server-render-check.sh
           bash scripts/test-server-approvals-check.sh
+          bash scripts/test-server-check-ssh.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m unittest discover -s services/ops -p 'test_*.py'
           python3 -m unittest discover -s services/video-factory -p 'test_*.py'
           python3 -m unittest discover -s services/image-factory -p 'test_*.py'
+
+      # Host không có shellcheck và không có sudo để apt-get. Tải bản phát hành chính thức của
+      # koalaman/shellcheck v0.10.0 vào $RUNNER_TEMP và kiểm tra sha256 ghim ngay trong workflow;
+      # không cài gì vào thư mục hệ thống. Cần tar + xz (Ubuntu 22.04 có sẵn xz-utils).
+      - name: Cài shellcheck (bản ghim, kiểm tra sha256)
+        env:
+          SHELLCHECK_VERSION: v0.10.0
+          SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+        run: |
+          set -euo pipefail
+          command -v curl >/dev/null || { echo "❌ runner thiếu curl (cần để tải shellcheck)"; exit 1; }
+          tarball="$RUNNER_TEMP/shellcheck.tar.xz"
+          dir="$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$tarball" \
+            "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$tarball" | sha256sum -c -
+          mkdir -p "$dir"
+          tar -xJf "$tarball" -C "$dir" --strip-components=1
+          rm -f "$tarball"
+          "$dir/shellcheck" --version
+          echo "$dir" >>"$GITHUB_PATH"
 
       - name: Cú pháp shell script
         run: |
@@ -88,6 +120,8 @@ jobs:
 
   quet-bi-mat:
     name: Quét bí mật (toàn bộ lịch sử)
+    # Luôn chạy trên runner GitHub: chỉ quét lịch sử repo, không cần host production; gitleaks-action
+    # khôi phục binary từ cache không chạy được trên runner self-hosted ("Unable to locate executable").
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -95,6 +129,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

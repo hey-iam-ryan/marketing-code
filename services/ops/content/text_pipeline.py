@@ -40,7 +40,7 @@ from content.textutil import clean_text
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
-SCRIPT_OUTPUT_MAX_TOKENS = 8000
+SCRIPT_OUTPUT_MAX_TOKENS = 16000  # chừa chỗ cho phần suy luận của model
 REVIEW_OUTPUT_MAX_TOKENS = 4000
 # Model free đôi khi trả JSON sai hợp đồng (vd gõ sai tên tiêu chí); hỏi lại reviewer 1 lần.
 REVIEW_CONTRACT_RETRIES = 1
@@ -158,6 +158,14 @@ scenes:
       on_screen_text (tùy chọn; nếu có thì text_render: template)
       asset: {source, license}                 # bắt buộc với loại cần tài nguyên
     claims: [{text, source}]                   # tùy chọn
+
+HÌNH MINH HỌA:
+- Mặc định dùng visual.type: ai_image cho mọi cảnh có thể; ngoại lệ số liệu dùng chart_code,
+  bản đồ dùng map_code, timeline dùng timeline_code.
+- visual.description tả hình hoạt hình phẳng theo màu Channel Bible, không chữ; không dùng
+  tên người thật hay yêu cầu ảnh thật/photorealistic. Người có thật chỉ là nhân vật hoạt hình
+  không giống mặt. asset: {source: "sdxl-base-1.0 · CreativeML Open RAIL++-M", license: ai-generated}.
+- Khi có hình AI, đặt ai_disclosure.synthetic_images: true.
 
 ÂM THANH (nhãn đóng, gate từ chối mọi giá trị ngoài tập):
 {AUDIO_RULES}

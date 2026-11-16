@@ -299,9 +299,30 @@ class StorytellingTest(unittest.TestCase):
             with self.subTest(vtype=vtype):
                 self.assertEqual(scene_script.validate(doc), [])
 
+    def test_ai_generated_license_is_accepted(self):
+        doc = load_example()
+        doc["scenes"][1]["visual"] = {
+            "type": "ai_image", "description": "Hình hoạt hình minh họa",
+            "asset": {"source": "sdxl-base-1.0", "license": "ai-generated"},
+        }
+        doc["video"]["ai_disclosure"]["synthetic_images"] = True
+        self.assertEqual(scene_script.validate(doc), [])
+
+    def test_ai_license_rejected_for_news_images(self):
+        doc = load_example()
+        doc["scenes"][1]["visual"]["type"] = "news_image"
+        doc["scenes"][1]["visual"]["asset"]["license"] = "ai-generated"
+        self.assertIn("BG-LICENSE", codes(scene_script.validate(doc)))
+
+    def test_ai_license_rejected_for_code_visuals_with_optional_asset(self):
+        doc = load_example()
+        doc["scenes"][1]["visual"]["type"] = "chart_code"
+        doc["scenes"][1]["visual"]["asset"]["license"] = "ai-generated"
+        self.assertIn("BG-LICENSE", codes(scene_script.validate(doc)))
+
     def test_license_catalogue(self):
         doc = load_example()
-        for license_name in sorted(scene_script.LICENSES - {"fair-use-claim"}):
+        for license_name in sorted(scene_script.LICENSES - {"fair-use-claim", "ai-generated"}):
             doc["scenes"][1]["visual"]["asset"]["license"] = license_name
             with self.subTest(license=license_name):
                 self.assertEqual(scene_script.validate(doc), [])

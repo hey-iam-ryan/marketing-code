@@ -1,7 +1,7 @@
 ---
 phase: 5
 title: "Hình AI cho mọi cảnh có thể và bật trên server"
-status: pending
+status: in-progress
 owner: tranhau2005
 ---
 
@@ -68,7 +68,7 @@ deploy; Server check `image-bench` lần nữa để chắc container chạy. Sa
 Đã bật trên server trước các việc 2–6 theo yêu cầu của Hậu: bench đạt (SDXL `lightning` ~5,6 s/hình GPU0, ~6,9 s GPU1,
 nên dưới ngưỡng 60 s) nhưng Hậu vẫn cho chạy **cả GPU1** (`image-gpu1`); `COMPOSE_PROFILES` và
 `IMAGE_FACTORY_ENABLED=1` đặt trực tiếp trong `settings.env` trên server (chưa qua `settings.env.managed`, việc 6).
-Cho tới khi việc 3 xong, kịch bản có hơn 6 cảnh `ai_image` vẫn làm hỏng bước dựng.
+Việc 2–7 được triển khai trong plan `261116-1501-294-ai-image-every-scene`; xác minh video thật vẫn cần master thực hiện sau merge.
 
 ## Done means
 

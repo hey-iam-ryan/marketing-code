@@ -3545,9 +3545,17 @@ class VideoFactoryRenderStep:
                 "content_id": directory.name,
                 "script_hash": pinned,
                 "images": jobs,
+                "budget_seconds": self._image_budget(),
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
         )
+
+    def _image_budget(self) -> int:
+        try:
+            value = int((self._environ or {}).get("IMAGE_PASS_BUDGET_SECONDS", "600"))
+            return value if 1 <= value <= 3600 else 600
+        except (TypeError, ValueError):
+            return 600
 
     @staticmethod
     def _image_state(
@@ -3569,6 +3577,41 @@ class VideoFactoryRenderStep:
             if manifest is None or manifest.get("script_hash") != pinned:
                 return ("failed", {"reason": "image_stale", "message": "images.json không khớp bản kịch bản đã duyệt"})
             return ("done", manifest)
+        payload = _read_json_object(request)
+        budget = payload.get("budget_seconds") if payload else None
+        marker = directory / protocol.IMAGE_INPROGRESS_NAME
+        heartbeat_ns = max(request_ns, _mtime_ns(marker) or 0)
+        if (isinstance(budget, int) and not isinstance(budget, bool) and 1 <= budget <= 3600
+                and time.time() - heartbeat_ns / 1_000_000_000 > budget + 300):
+            with protocol._locked_directory(directory):
+                # Recheck while holding the same lock as the worker's final publication.
+                if not protocol.image_request_is_pending(directory):
+                    reread = True
+                elif (_mtime_ns(request) != request_ns or
+                      time.time() - max(request_ns, _mtime_ns(marker) or 0) / 1_000_000_000 <= budget + 300):
+                    return ("pending", None)
+                else:
+                    reread = False
+                if not reread:
+                    _unlink_quietly(marker)
+                    assets = directory / protocol.ASSETS_DIR_NAME
+                    if assets.is_dir() and not assets.is_symlink():
+                        for path in assets.glob("ai-*.png"):
+                            if path.is_file() and not path.is_symlink():
+                                _unlink_quietly(path)
+                    jobs = payload.get("images", [])
+                    fallbacks = [{"scene_id": item["scene_id"], "reason": "image_timeout"}
+                                 for item in jobs if isinstance(item, Mapping) and isinstance(item.get("scene_id"), str)]
+                    protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
+                        "version": protocol.REQUEST_VERSION, "content_id": directory.name,
+                        "script_hash": pinned, "images": [], "fallbacks": fallbacks,
+                    })
+                    protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
+                        "version": protocol.REQUEST_VERSION, "content_id": directory.name, "status": "done", "images": 0,
+                    })
+                    return ("done", _read_json_object(directory / protocol.IMAGE_MANIFEST_NAME))
+            if reread:
+                return VideoFactoryRenderStep._image_state(protocol, directory, pinned)
         return ("pending", None)
 
     @staticmethod
@@ -3599,8 +3642,8 @@ def _image_jobs(
 ) -> list[dict[str, Any]]:
     """Yêu cầu hình cho mỗi cảnh ``ai_image`` của ``script.yaml``: prompt là ``visual.description``.
 
-    Seed cố định theo ``content_id`` + cảnh để chạy lại ra cùng hình. Lỗi hợp đồng (quá số hình,
-    thiếu mô tả, id cảnh sai) là ``StepError`` để Dispatcher báo lý do, không ghi yêu cầu hỏng.
+    Seed cố định theo ``content_id`` + cảnh để chạy lại ra cùng hình. Lỗi hợp đồng (thiếu mô tả,
+    id cảnh sai) là ``StepError`` để Dispatcher báo lý do, không ghi yêu cầu hỏng.
     """
     import yaml
 
@@ -3615,6 +3658,8 @@ def _image_jobs(
         visual = scene.get("visual") if isinstance(scene, Mapping) else None
         if not isinstance(visual, Mapping) or visual.get("type") != "ai_image":
             continue
+        if len(jobs) >= protocol.MAX_IMAGES_PER_REQUEST:
+            break
         scene_id = str(scene.get("id") or "")
         prompt = visual.get("description")
         if not protocol.SCENE_ID_RE.fullmatch(scene_id):
@@ -3629,10 +3674,6 @@ def _image_jobs(
             "prompt": prompt.strip()[: protocol.MAX_IMAGE_PROMPT_CHARS],
             "seed": seed,
         })
-    if len(jobs) > protocol.MAX_IMAGES_PER_REQUEST:
-        raise StepError(
-            f"kịch bản có {len(jobs)} cảnh ai_image; tối đa {protocol.MAX_IMAGES_PER_REQUEST}"
-        )
     return jobs
 
 

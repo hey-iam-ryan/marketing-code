@@ -149,6 +149,7 @@ class FakeRole:
         self.role = role
         self.requests_used = 0
         self.messages = []
+        self.max_tokens = []
 
     @property
     def model(self):
@@ -162,6 +163,7 @@ class FakeRole:
         index = min(self.requests_used, len(self._responses) - 1)
         self.requests_used += 1
         self.messages.append(messages)
+        self.max_tokens.append(max_tokens)
         item = self._responses[index]
         if isinstance(item, BaseException):
             raise item
@@ -227,6 +229,23 @@ class PipelineTest(unittest.TestCase):
             FakeRole(WRITER_MODEL, [script_text()], "writer-vn"),
             FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer"),
         )
+
+    def test_writer_output_budget_leaves_room_after_reasoning(self):
+        # Model suy luận (vd deepseek qua OpenCode Go) từng dùng hết 8000 token chỉ cho phần
+        # suy luận, không còn chỗ viết kịch bản.
+        writer, reviewer = self.success_clients()
+        self.run_pipeline(writer, reviewer)
+        self.assertEqual(writer.max_tokens, [16000])
+
+    def test_writer_receives_image_rules(self):
+        writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(5)], "reviewer")
+        self.run_pipeline(writer, reviewer)
+        prompt = writer.messages[0][0]["content"]
+        for text in ("mọi cảnh có thể", "chart_code", "map_code", "timeline_code", "Channel Bible",
+                     "không chữ", "không giống mặt", "tên người thật", "photorealistic", "ai-generated",
+                     "sdxl-base-1.0", "synthetic_images: true"):
+            self.assertIn(text, prompt)
 
     def test_writer_prompt_requires_a_fast_hook_and_early_twist_from_the_bible(self):
         messages = build_writer_messages(self.brief, self.bible_text)

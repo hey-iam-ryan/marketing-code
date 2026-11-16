@@ -130,7 +130,7 @@ if run "$d" "$LIST" APPROVAL_ENABLED=1 && apply "$s/settings.env" "$(patch_of "$
 
 # 13. Allowlist thật (infra/settings.env.managed) không chứa bí mật/HERMES_*/SECRETS_MODE,
 #     mọi key có trong settings.env.example, được deploy.yml truyền bằng vars.<KEY>,
-#     và có mặt trong environment của service ops ở docker-compose.yml.
+#     và được Compose dùng; ngoại lệ tường minh bên dưới do Compose tự đọc từ env file.
 badnames="$(grep -Ev '^[[:space:]]*(#|$)' "$LIST" | grep -E '(TOKEN|_KEY|SECRET|PASSWORD|^HERMES_)' || true)"
 missing=""
 while IFS= read -r k; do
@@ -139,7 +139,11 @@ while IFS= read -r k; do
   if ! awk -v key="$k" '$1 == key ":" { if (index($0, "vars." key " ")) found = 1 } END { exit(found ? 0 : 1) }' "$DEPLOY_YML"; then
     missing="$missing $k(deploy.yml)"
   fi
-  grep -q "\${$k:-" "$COMPOSE" || missing="$missing $k(docker-compose.yml)"
+  case "$k" in
+    # Compose tự đọc COMPOSE_PROFILES từ env file để chọn profile.
+    COMPOSE_PROFILES) ;;
+    *) grep -q "\${$k:-" "$COMPOSE" || missing="$missing $k(docker-compose.yml)" ;;
+  esac
 done <"$LIST"
 if [ -z "$badnames" ] && [ -z "$missing" ]; then
   ok "allowlist thật: $(grep -cE '^[A-Z]' "$LIST") key, khớp example + deploy.yml vars + compose env"

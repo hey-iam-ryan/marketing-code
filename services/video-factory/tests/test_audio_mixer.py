@@ -774,7 +774,8 @@ class LicenceCatalogueSyncTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
 
-        self.assertEqual(audio_mixer.AUDIO_LICENSES, module.LICENSES)
+        # Audio không được tự khai là AI để né duyệt giấy phép.
+        self.assertEqual(audio_mixer.AUDIO_LICENSES, module.LICENSES - {"ai-generated"})
         self.assertEqual(audio_mixer.AUDIO_LICENSE_ALIASES, module.LICENSE_ALIASES)
 
 

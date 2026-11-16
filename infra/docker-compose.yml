@@ -170,6 +170,7 @@ services:
       DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
       # Lượt hình AI (T045): tắt cho tới khi container image-factory chạy trên server.
       IMAGE_FACTORY_ENABLED: ${IMAGE_FACTORY_ENABLED:-}
+      IMAGE_PASS_BUDGET_SECONDS: ${IMAGE_PASS_BUDGET_SECONDS:-600}
       # Analyst (báo cáo tuần) và Planner (CLI) đọc cấu hình không bí mật từ env;
       # để trống dùng mặc định trong code.
       ANALYST_ENABLED: ${ANALYST_ENABLED:-}

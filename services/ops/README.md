@@ -1368,11 +1368,14 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   `CUSTOM_SCENE_ALLOWED_TAGS` trong `content/motion.py`.
 - **Hình AI (T045, plan `261115-1130-214-ai-cartoon-images`)**: khi `IMAGE_FACTORY_ENABLED` bật và kịch bản có cảnh
   `ai_image`, bước dựng ghi thêm `image.request` (prompt = `visual.description`, seed cố định theo gói + cảnh, ghim
-  cùng `script_hash`) song song với `voice.request`. Motion chỉ chạy khi có cả `voice.done` và `images.done`; hình
+  cùng `script_hash`) song song với `voice.request`; tối đa 24 cảnh đầu được yêu cầu, cảnh còn lại dùng preset.
+  `budget_seconds` lấy từ `IMAGE_PASS_BUDGET_SECONDS` (mặc định 600); sau ngân sách cộng 300 giây không có
+  heartbeat, Ops ghi `images.json` với `fallbacks` lý do `image_timeout` để dựng tiếp. Motion chỉ chạy khi có cả `voice.done` và `images.done`; hình
   `assets/ai-<cảnh>.png` vào danh sách asset như mọi asset. `images.failed` báo 🔴 "hình AI: …"; lần thử lại ghi
   yêu cầu hình mới. Digest mới hoặc `reset` xóa yêu cầu, kết quả và file `assets/ai-*.png` cũ; lỗi chỉ ở giọng
   (`voice_stale`) giữ hình của cùng digest. `report.json` của worker video có `ai_images` (cảnh, file, seed, model,
-  giấy phép).
+  giấy phép) và `ai_image_fallbacks` (cảnh, lý do: `budget`, `prompt_rejected`, `generation_failed`,
+  `image_timeout` hoặc `missing`).
 - **Yêu cầu giọng và dựng ghim digest**: `voice.request` và `render.request` chứa
   `script_hash` của bản đã duyệt; chỉ yêu cầu **cùng digest** mới được tái dùng sau khi
   chết giữa chừng, và kết quả dựng chỉ được nhận khi `render.request` ghim đúng digest
