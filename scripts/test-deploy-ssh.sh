@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Kiểm thử scripts/deploy-ssh.sh bằng stub sshpass/ssh/rsync (không kết nối server thật, không dùng key thật).
+# Kiểm thử scripts/deploy-ssh.sh bằng stub sshpass/ssh/rsync và thư mục tạm:
+#   - transport ssh (mặc định): không kết nối server thật, không dùng key thật;
+#   - transport local: chạy trên một bản sao repo trong thư mục tạm (scripts/deploy.sh là stub),
+#     nên không chạy docker/deploy thật; ssh/sshpass bị cấm và ghi log nếu bị gọi.
 # Dùng: bash scripts/test-deploy-ssh.sh   (thoát mã 1 nếu có ca lỗi)
 set -euo pipefail
 
@@ -103,6 +106,108 @@ if ! run TELEGRAM_OWNER_ID=owner TELEGRAM_CHANNEL_BOT_TOKEN=fake-ch-token \
    && [ ! -e "$TMP/uploads/ops" ] && ! grep -q "^rsync" "$TMP/log" \
    && ! grep -q "merge-env-patch.sh'" "$TMP/log"; then
   ok "owner ID của Ops sai: dừng, không merge/rsync"; else bad "owner ID của Ops sai"; fi
+
+# ---- Transport local: chạy tại chỗ (runner self-hosted), không SSH, không sshpass ----------------
+# Bản sao repo tối thiểu: SRC của deploy-ssh.sh là thư mục cha của chính nó, nên bản sao dùng
+# scripts/deploy.sh stub (không chạy docker, không đụng bản deploy thật trên máy).
+REPO="$TMP/repo"
+mkdir -p "$REPO/scripts" "$REPO/.git" "$REPO/infra/secrets"
+for f in deploy-ssh.sh write-hermes-env.sh write-ops-env.sh write-settings-env.sh merge-env-patch.sh; do
+  cp "$ROOT/scripts/$f" "$REPO/scripts/$f"
+done
+cp "$ROOT/infra/secrets/hermes.env.example" "$ROOT/infra/secrets/ops.env.example" "$REPO/infra/secrets/"
+cp "$ROOT/infra/settings.env.managed" "$ROOT/infra/settings.env.example" "$REPO/infra/"
+cat >"$REPO/scripts/deploy.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'deploy-stub sha=%s dir=%s\n' "${GITHUB_SHA:-}" "${DEPLOY_DIR:-}" >>"$STUB_DEPLOY_LOG"
+STUB
+chmod +x "$REPO/scripts/deploy.sh"
+printf 'KHONG_DUOC_CHEP=1\n' >"$REPO/leak.env"
+
+# ssh/sshpass bị cấm ở transport local: nếu bị gọi thì ghi log và thoát 99.
+FORBIDDEN="$TMP/forbidden"; mkdir -p "$FORBIDDEN"
+for c in ssh sshpass; do
+  cat >"$FORBIDDEN/$c" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s\n' "$(basename "$0")" "$*" >>"$STUB_FORBIDDEN_LOG"
+exit 99
+STUB
+  chmod +x "$FORBIDDEN/$c"
+done
+
+mode_of() {
+  case "$(uname -s)" in
+    Darwin) stat -f %Lp "$1" ;;
+    *) stat -c %a "$1" ;;
+  esac
+}
+
+LOCAL_HOME="$TMP/home"
+TARGET="$TMP/target"
+prepare_local() {  # thư mục đích có sẵn file do người vận hành tự thêm, để kiểm merge giữ nguyên
+  rm -rf "$TARGET"
+  mkdir -p "$TARGET/shared/secrets"
+  printf '# giu nguyen chu thich\nGIU_NGUYEN=1\nTELEGRAM_CHANNEL_CHAT_ID=cu\n' >"$TARGET/shared/settings.env"
+  printf 'GIU_OPS=1\n' >"$TARGET/shared/secrets/ops.env"
+}
+run_local() {  # tham số: KEY=VALUE bổ sung; ca gọi tự đặt DEPLOY_DIR hoặc để trống để dùng $HOME
+  : >"$TMP/deploy.log"; : >"$TMP/forbidden.log"
+  env -i PATH="$FORBIDDEN:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$LOCAL_HOME" \
+    STUB_DEPLOY_LOG="$TMP/deploy.log" STUB_FORBIDDEN_LOG="$TMP/forbidden.log" \
+    DEPLOY_TRANSPORT=local DEPLOY_SHA="$SHA" "$@" \
+    bash "$REPO/scripts/deploy-ssh.sh" >"$TMP/out" 2>&1
+}
+
+# 10. Local đủ key: không cần SSH_*, không gọi ssh/sshpass; rsync chép mã nguồn (giữ excludes),
+#     ghi env/merge tại chỗ với quyền 600/700, giữ dòng không do CI quản lý, rồi chạy deploy.sh.
+prepare_local
+if run_local DEPLOY_DIR="$TARGET" "${HERMES[@]}" "${OPS[@]}" "${SETTINGS[@]}" \
+   && [ "$(cat "$TMP/deploy.log")" = "deploy-stub sha=$SHA dir=$TARGET" ] \
+   && [ -f "$TARGET/src/scripts/deploy.sh" ] \
+   && [ ! -e "$TARGET/src/.git" ] && [ ! -e "$TARGET/src/leak.env" ] \
+   && [ "$(mode_of "$TARGET/shared/secrets")" = "700" ] \
+   && [ "$(mode_of "$TARGET/shared/secrets/hermes.env")" = "600" ] \
+   && [ "$(mode_of "$TARGET/shared/secrets/ops.env")" = "600" ] \
+   && [ "$(mode_of "$TARGET/shared/settings.env")" = "600" ] \
+   && grep -q "^GITHUB_TOKEN=fake-gh$" "$TARGET/shared/secrets/hermes.env" \
+   && grep -q "^TELEGRAM_CHANNEL_BOT_TOKEN=fake-ch-token$" "$TARGET/shared/secrets/ops.env" \
+   && grep -q "^GIU_OPS=1$" "$TARGET/shared/secrets/ops.env" \
+   && grep -q "^APPROVAL_ENABLED=1$" "$TARGET/shared/settings.env" \
+   && grep -q "^GIU_NGUYEN=1$" "$TARGET/shared/settings.env" \
+   && compgen -G "$TARGET/shared/settings.env.bak-*" >/dev/null \
+   && [ ! -s "$TMP/forbidden.log" ] \
+   && grep -q "transport local" "$TMP/out" \
+   && ! grep -q "fake-" "$TMP/out"; then
+  ok "local: chép mã nguồn, ghi env tại chỗ, không SSH"; else bad "local: luồng đầy đủ"; fi
+
+# 11. Local không đặt DEPLOY_DIR: mặc định $HOME/marketing-deploy của user đang chạy.
+rm -rf "$LOCAL_HOME"; mkdir -p "$LOCAL_HOME"
+if run_local && [ "$(cat "$TMP/deploy.log")" = "deploy-stub sha=$SHA dir=$LOCAL_HOME/marketing-deploy" ] \
+   && [ -f "$LOCAL_HOME/marketing-deploy/src/scripts/deploy.sh" ] \
+   && [ ! -s "$TMP/forbidden.log" ]; then
+  ok "local: DEPLOY_DIR mặc định \$HOME/marketing-deploy"; else bad "local: DEPLOY_DIR mặc định"; fi
+
+# 12. Local vẫn từ chối DEPLOY_DIR tương đối: dừng trước rsync và trước deploy.sh.
+prepare_local
+if ! run_local DEPLOY_DIR=srv/app && [ ! -s "$TMP/deploy.log" ] && grep -q "DEPLOY_DIR" "$TMP/out"; then
+  ok "local: DEPLOY_DIR không hợp lệ bị từ chối"; else bad "local: DEPLOY_DIR không hợp lệ"; fi
+
+# 13. Local vẫn dừng khi key Hermes thiếu một phần (không rsync, không deploy).
+prepare_local
+if ! run_local DEPLOY_DIR="$TARGET" TELEGRAM_BOT_TOKEN=fake-bot \
+   && [ ! -s "$TMP/deploy.log" ] && [ ! -e "$TARGET/src/scripts/deploy.sh" ]; then
+  ok "local: key Hermes thiếu một phần thì dừng"; else bad "local: key Hermes thiếu một phần"; fi
+
+# 14. DEPLOY_TRANSPORT lạ: từ chối, không chạy gì.
+prepare_local
+if ! run_local DEPLOY_TRANSPORT=bogus DEPLOY_DIR="$TARGET" \
+   && [ ! -s "$TMP/deploy.log" ] && grep -q "DEPLOY_TRANSPORT" "$TMP/out"; then
+  ok "transport không hợp lệ: từ chối"; else bad "transport không hợp lệ"; fi
+
+# 15. Local không cần SSHPASS: thiếu hẳn biến vẫn chạy (đã kiểm ở ca 10), còn transport ssh vẫn đòi.
+if ! run SSH_HOST=example.test SSH_USER=deploy SSHPASS= DEPLOY_SHA="$SHA" SSH_KNOWN_HOSTS="example.test ssh-ed25519 AAAAfake" \
+   && grep -q SSHPASS "$TMP/out"; then
+  ok "ssh: thiếu SSHPASS thì dừng"; else bad "ssh: thiếu SSHPASS"; fi
 
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
 [ "$FAIL" -eq 0 ]

@@ -194,12 +194,14 @@ if [ "$RC" -eq 1 ] && grep -q "KHONG_CO_TRONG_NHOM" "$TMP/out" \
   ok "deploy.yml có tên lạ: thoát 1, nêu tên"; else bad "tên lạ trong deploy.yml (rc=$RC)"; fi
 
 # 5. Tên bắt buộc nằm sai loại (Secret ↔ Variable): thoát 1, báo sai loại.
+#    Dùng TELEGRAM_BOT_TOKEN (Secret bắt buộc, CI vẫn truyền) chứ không dùng SSH_HOST: deploy chạy
+#    tại chỗ trên runner self-hosted nên deploy.yml không còn đọc SSH_*.
 make_fixtures
-awk -F'\t' -v n="SSH_HOST" '$1 != n' "$TMP/gh/secrets.txt" >"$TMP/gh/secrets.new"
+awk -F'\t' -v n="TELEGRAM_BOT_TOKEN" '$1 != n' "$TMP/gh/secrets.txt" >"$TMP/gh/secrets.new"
 mv "$TMP/gh/secrets.new" "$TMP/gh/secrets.txt"
-printf 'SSH_HOST\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' >>"$TMP/gh/variables.txt"
+printf 'TELEGRAM_BOT_TOKEN\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' >>"$TMP/gh/variables.txt"
 run_check owner/marketing-code - 0
-if [ "$RC" -eq 1 ] && grep -q "SSH_HOST" "$TMP/out" && grep -qi "sai loại" "$TMP/out"; then
+if [ "$RC" -eq 1 ] && grep -q "TELEGRAM_BOT_TOKEN" "$TMP/out" && grep -qi "sai loại" "$TMP/out"; then
   ok "sai loại Secret/Variable: thoát 1"; else bad "sai loại (rc=$RC)"; fi
 
 # 6. Không có GITHUB_REPOSITORY: lấy repo bằng `gh repo view`.

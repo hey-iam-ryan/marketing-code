@@ -51,15 +51,15 @@ trap 'rm -rf "$WORK"' EXIT
 #   mức 0          = không bắt buộc
 # deploy.yml dùng tên chưa có dòng ở đây sẽ bị báo lỗi (test có ca tên gõ sai).
 cat >"$WORK/known-names.txt" <<'NAMES'
-SSH_HOST|Deploy/SSH|1|
-SSH_USER|Deploy/SSH|1|
-SSH_PASSWORD|Deploy/SSH|1|
-SSH_KNOWN_HOSTS|Deploy/SSH|1|
-SSH_PORT|Deploy/SSH|0|
-DEPLOY_DIR|Deploy/SSH|0|
+SSH_HOST|Deploy/SSH|0|chỉ khi chạy tay deploy-ssh.sh với DEPLOY_TRANSPORT=ssh; CI chạy local
+SSH_USER|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
+SSH_PASSWORD|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
+SSH_KNOWN_HOSTS|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
+SSH_PORT|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
+DEPLOY_DIR|Deploy/SSH|0|mặc định $HOME/marketing-deploy của user chạy runner
 DEPLOY_ENABLED|Deploy/SSH|1|
-TS_OAUTH_CLIENT_ID|Deploy/SSH|0|tùy chọn Tailscale
-TS_OAUTH_SECRET|Deploy/SSH|0|tùy chọn Tailscale
+TS_OAUTH_CLIENT_ID|Deploy/SSH|0|đã bỏ: runner self-hosted không dùng Tailscale
+TS_OAUTH_SECRET|Deploy/SSH|0|đã bỏ: runner self-hosted không dùng Tailscale
 TELEGRAM_BOT_TOKEN|Hermes|1|
 TELEGRAM_OWNER_ID|Hermes|1|
 TELEGRAM_ALLOWED_USERS|Hermes|1|
