@@ -2,7 +2,7 @@
 phase: 02
 title: "AI tự duyệt khi Giám đốc ủy quyền"
 status: pending
-blockedBy: "PR #278"
+blockedBy: "T056 / PR #284"
 ---
 
 # Phase 02: AI tự duyệt khi Giám đốc ủy quyền

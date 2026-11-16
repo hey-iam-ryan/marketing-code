@@ -1,7 +1,7 @@
 ---
 phase: 01
 title: "Nguồn xu hướng toàn cầu"
-status: done
+status: in-progress
 ---
 
 # Phase 01: Nguồn xu hướng toàn cầu

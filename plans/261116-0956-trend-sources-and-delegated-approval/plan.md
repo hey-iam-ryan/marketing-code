@@ -6,7 +6,7 @@ priority: P1
 effort: "~2 ngày code (2 worker), 1 lần chạy server"
 branch: "feat/trend-sources, feat/delegated-approval"
 tags: [content, sources, approvals, dispatcher, telegram]
-blockedBy: ["PR #278 (luồng nút duyệt) cho phase 02"]
+blockedBy: ["T056 / PR #284 (gửi lại và ghim tin duyệt) cho phase 02"]
 blocks: [T019, T035, T036]
 created: 2026-11-16
 ---
@@ -33,8 +33,8 @@ Kế hoạch giữ các chốt an toàn ở phase 02 để giảm rủi ro mà k
 
 | # | Phase | Phụ thuộc | Trạng thái |
 |---|---|---|---|
-| 01 | [Nguồn xu hướng toàn cầu](phase-01-trend-sources.md) | — | done |
-| 02 | [AI tự duyệt khi được ủy quyền](phase-02-delegated-approval.md) | PR #278 merge (cùng `approvals.py`, `runner.py`) | pending |
+| 01 | [Nguồn xu hướng toàn cầu](phase-01-trend-sources.md) | — | in-progress (PR #280, T059) |
+| 02 | [AI tự duyệt khi được ủy quyền](phase-02-delegated-approval.md) | T056 / PR #284 merge (cùng `approvals.py`) | pending (T058) |
 
 ## Tiêu chí hoàn thành
 
