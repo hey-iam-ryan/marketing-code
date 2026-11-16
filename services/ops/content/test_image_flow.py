@@ -9,6 +9,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 
 import yaml
@@ -21,7 +22,7 @@ for path in (OPS_DIR, VIDEO_FACTORY):
         sys.path.insert(0, str(path))
 
 import protocol  # noqa: E402
-from dispatcher import VideoFactoryRenderStep  # noqa: E402
+from dispatcher import VideoFactoryRenderStep, StepError, _image_jobs  # noqa: E402
 from scene_gate import load_scene_script  # noqa: E402
 from tests import support  # noqa: E402
 from worker import RenderWorker, _digest  # noqa: E402
@@ -162,6 +163,72 @@ class ImageFlowTest(unittest.TestCase):
         self.assertEqual(report["ai_images"][0]["model"], "fake/solid-color")
         self.assertTrue(report["ai_disclosure"]["synthetic_images"])
 
+    def test_many_image_jobs_and_invalid_budget(self):
+        for count in (8, 12, 25):
+            script = ai_script()
+            template = script["scenes"][0]
+            script["scenes"] = [{**template, "id": f"s{i}"} for i in range(count)]
+            self.use_script(script)
+            if count == 25:
+                with self.assertRaises(StepError):
+                    _image_jobs(self.root, self.content_id, protocol)
+            else:
+                self.assertEqual(len(_image_jobs(self.root, self.content_id, protocol)), count)
+        for value in ("0", "-1", "bad", "3601"):
+            self.assertEqual(self.step(environ={"IMAGE_PASS_BUDGET_SECONDS": value})._image_budget(), 600)
+
+    def test_missing_image_is_reported_when_disabled(self):
+        step = self.step(images_enabled=False)
+        video, _ = self.video_worker()
+        token = step.start(self.content_id, self.digest, NOW)
+        video.run_once()
+        step.status(self.content_id, token)
+        self.assertTrue(video.run_once().ok)
+        self.assertEqual(self.read(protocol.REPORT_NAME)["ai_image_fallbacks"],
+                         [{"scene_id": "s1", "reason": "missing"}])
+
+    def test_timeout_cancels_inflight_worker_without_late_image(self):
+        started, resume = threading.Event(), threading.Event()
+        class Slow(image_worker.FakeGenerator):
+            def generate(self, *args):
+                started.set()
+                if not resume.wait(10):
+                    raise RuntimeError("worker timed out in test")
+                return image_worker.png_bytes(1, 1, (0, 0, 0))
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        token = step.start(self.content_id, self.digest, NOW)
+        outcome = []
+        thread = threading.Thread(target=lambda: outcome.append(image_worker.ImageWorker(self.root, generator=Slow()).run_once()))
+        thread.start()
+        try:
+            self.assertTrue(started.wait(5))
+            path = self.package / protocol.IMAGE_REQUEST_NAME
+            os.utime(path, (1, 1))
+            self.assertEqual(step.status(self.content_id, token).state, "pending")
+        finally:
+            resume.set()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcome[0].reason, "claim_lost")
+        self.assertFalse((self.package / "assets/ai-s1.png").exists())
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"][0]["reason"], "image_timeout")
+
+    def test_timeout_generates_fallback_and_video_report(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        video, _ = self.video_worker()
+        token = step.start(self.content_id, self.digest, NOW)
+        request = self.read(protocol.IMAGE_REQUEST_NAME)
+        self.assertEqual(request["budget_seconds"], 1)
+        video.run_once()
+        path = self.package / protocol.IMAGE_REQUEST_NAME
+        os.utime(path, (1, 1))
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+        self.assertTrue(video.run_once().ok)
+        report = self.read(protocol.REPORT_NAME)
+        self.assertEqual(report["ai_images"], [])
+        self.assertEqual(report["ai_image_fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+
     def test_switch_off_by_default_writes_no_image_request(self):
         step = self.step(environ={})
         video, _ = self.video_worker()
@@ -183,25 +250,35 @@ class ImageFlowTest(unittest.TestCase):
         step.start(self.content_id, self.digest, NOW)
         self.assertFalse((self.package / protocol.IMAGE_REQUEST_NAME).exists())
 
-    def test_rejected_prompt_is_reported_and_a_retry_writes_a_new_request(self):
+    def test_all_generation_failures_still_render(self):
+        class Broken(image_worker.FakeGenerator):
+            def generate(self, *args):
+                self.calls.append(1)
+                raise RuntimeError("generation error")
+        generator = Broken()
+        step = self.step(images_enabled=True)
+        video, _ = self.video_worker()
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(image_worker.ImageWorker(self.root, generator=generator).run_once().reason, "images_done")
+        self.assertEqual(len(generator.calls), 2)
+        video.run_once()
+        step.status(self.content_id, token)
+        self.assertTrue(video.run_once().ok)
+        report = self.read(protocol.REPORT_NAME)
+        self.assertEqual(report["ai_images"], [])
+        self.assertEqual(report["ai_image_fallbacks"], [{"scene_id": "s1", "reason": "generation_failed"}])
+
+    def test_rejected_prompt_falls_back_and_video_renders(self):
         self.use_script(ai_script("Photorealistic photo of the robber"))
         step = self.step(images_enabled=True)
+        video, _ = self.video_worker()
         token = step.start(self.content_id, self.digest, NOW)
-
-        self.assertEqual(self.images.run_once().reason, "prompt_rejected")
-        status = step.status(self.content_id, token)
-        self.assertEqual(status.state, "failed")
-        self.assertIn("hình AI", status.detail)
-        self.assertEqual(status.reason, "prompt_rejected")
-
-        # Dispatcher thử lại: yêu cầu hình mới hơn images.failed nên worker làm lại.
-        request_path = self.package / protocol.IMAGE_REQUEST_NAME
-        before = request_path.stat().st_mtime_ns
-        failed = self.package / protocol.IMAGE_FAILED_NAME
-        os.utime(failed, ns=(before + 1_000_000, before + 1_000_000))
-        step.start(self.content_id, self.digest, NOW + 60)
-        self.assertGreater(request_path.stat().st_mtime_ns, before)
-        self.assertEqual(protocol.list_image_packages(self.root), [self.content_id])
+        self.assertEqual(self.images.run_once().reason, "images_done")
+        video.run_once()
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertTrue(video.run_once().ok)
+        self.assertEqual(self.read(protocol.REPORT_NAME)["ai_image_fallbacks"],
+                         [{"scene_id": "s1", "reason": "prompt_rejected"}])
 
     def test_new_digest_drops_old_images_and_reset_removes_them(self):
         step = self.step(images_enabled=True)

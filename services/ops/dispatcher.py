@@ -3545,9 +3545,17 @@ class VideoFactoryRenderStep:
                 "content_id": directory.name,
                 "script_hash": pinned,
                 "images": jobs,
+                "budget_seconds": self._image_budget(),
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
         )
+
+    def _image_budget(self) -> int:
+        try:
+            value = int((self._environ or {}).get("IMAGE_PASS_BUDGET_SECONDS", "600"))
+            return value if 1 <= value <= 3600 else 600
+        except (TypeError, ValueError):
+            return 600
 
     @staticmethod
     def _image_state(
@@ -3569,6 +3577,31 @@ class VideoFactoryRenderStep:
             if manifest is None or manifest.get("script_hash") != pinned:
                 return ("failed", {"reason": "image_stale", "message": "images.json không khớp bản kịch bản đã duyệt"})
             return ("done", manifest)
+        payload = _read_json_object(request)
+        budget = payload.get("budget_seconds") if payload else None
+        if (isinstance(budget, int) and not isinstance(budget, bool) and 1 <= budget <= 3600
+                and time.time() - request_ns / 1_000_000_000 > budget + 300):
+            with protocol._locked_directory(directory):
+                # Recheck while holding the same lock as the worker's final publication.
+                if not protocol.image_request_is_pending(directory):
+                    return VideoFactoryRenderStep._image_state(protocol, directory, pinned)
+                _unlink_quietly(directory / protocol.IMAGE_INPROGRESS_NAME)
+                assets = directory / protocol.ASSETS_DIR_NAME
+                if assets.is_dir() and not assets.is_symlink():
+                    for path in assets.glob("ai-*.png"):
+                        if path.is_file() and not path.is_symlink():
+                            _unlink_quietly(path)
+                jobs = payload.get("images", [])
+                fallbacks = [{"scene_id": item["scene_id"], "reason": "image_timeout"}
+                             for item in jobs if isinstance(item, Mapping) and isinstance(item.get("scene_id"), str)]
+                protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
+                    "version": protocol.REQUEST_VERSION, "content_id": directory.name,
+                    "script_hash": pinned, "images": [], "fallbacks": fallbacks,
+                })
+                protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
+                    "version": protocol.REQUEST_VERSION, "content_id": directory.name, "status": "done", "images": 0,
+                })
+                return ("done", _read_json_object(directory / protocol.IMAGE_MANIFEST_NAME))
         return ("pending", None)
 
     @staticmethod

@@ -299,6 +299,11 @@ class StorytellingTest(unittest.TestCase):
             with self.subTest(vtype=vtype):
                 self.assertEqual(scene_script.validate(doc), [])
 
+    def test_ai_generated_license_is_accepted(self):
+        doc = load_example()
+        doc["scenes"][1]["visual"]["asset"]["license"] = "ai-generated"
+        self.assertEqual(scene_script.validate(doc), [])
+
     def test_license_catalogue(self):
         doc = load_example()
         for license_name in sorted(scene_script.LICENSES - {"fair-use-claim"}):

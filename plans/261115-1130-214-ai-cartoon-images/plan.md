@@ -26,7 +26,7 @@ created: 2026-11-15
 - Phần cứng (Server check `hardware`, #214): 2× RTX 3090 24 GB, driver 580, Docker có runtime `nvidia`;
   2× Xeon E5-2696 v4, 409 GB RAM, 145 GB đĩa trống. **GPU đang dùng chung**: GPU 0 ~10,5 GB / 7 %,
   GPU 1 ~13,6 GB / 100 % lúc đo.
-- Thiết kế (`docs/design-phong-marketing-ai.md`): ảnh AI chỉ cho cảnh "đinh", luôn gắn nhãn AI
+- Thiết kế cũ ngày 15/11 (`docs/design-phong-marketing-ai.md`): ảnh AI chỉ cho cảnh "đinh"; ngày 16/11 đã đổi sang mọi cảnh có thể, luôn gắn nhãn AI
   (YouTube `containsSyntheticMedia`). Chữ, bản đồ, timeline, biểu đồ vẫn dựng bằng code.
 - **Hậu (15/11, qua Vuong):** GPU còn dư, được dùng; **giới hạn 12 GB VRAM**. Mọi lựa chọn model và cấu hình
   phải chạy trong 12 GB (đo ở phase 01).
@@ -65,7 +65,7 @@ Không có cảnh `ai_image` thì không có `image.request`, luồng giữ nguy
 | [02](phase-02-image-factory-container.md) | Container `image-factory`: giao thức file, kiểu hoạt hình, chặn hình người thật | Vuong | worker + giao thức + test xong; Dockerfile/compose/model thật làm cùng phase 01 |
 | [03](phase-03-ops-image-pass.md) | Ops: ghi `image.request`, chờ hình cùng giọng, ghi nhãn AI trong `report.json` | Vuong | code + test xong, sau công tắc `IMAGE_FACTORY_ENABLED` (tắt) |
 | [04](phase-04-server-run.md) | Chạy thật một video có hình AI, Giám đốc duyệt | Vuong + Giám đốc | pending (sau 05) |
-| [05](phase-05-every-scene-and-enable.md) | Hình AI cho mọi cảnh có thể, ngân sách thời gian, bật trên server | Hậu | pending |
+| [05](phase-05-every-scene-and-enable.md) | Hình AI cho mọi cảnh có thể, ngân sách thời gian, bật trên server | Hậu | code và test trong plan #294; chờ xác minh server |
 
 Thứ tự: 01 quyết định đi tiếp hay dừng (giới hạn 15 phút/video). 02 và 03 test được bằng model giả, không cần GPU.
 

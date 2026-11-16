@@ -84,6 +84,10 @@ DISPATCHER_RENDER_TIMEOUT_SECONDS|Dispatcher|0|
 DISPATCHER_MAX_STEP_ATTEMPTS|Dispatcher|0|
 PACKAGES_ROOT|Dispatcher|0|
 PACKAGE_RETENTION_DAYS|Dispatcher|0|
+IMAGE_FACTORY_ENABLED|Dispatcher|0|
+COMPOSE_PROFILES|Dispatcher|0|giữ đầy đủ profile đang chạy
+IMAGE_MODEL_HOST_DIR|Dispatcher|0|
+IMAGE_PASS_BUDGET_SECONDS|Dispatcher|0|mặc định 600 giây
 PLANNER_REPO|Planner/thẻ nội dung|0|mặc định marketing-code
 PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
 PLANNER_SLOTS|Planner/thẻ nội dung|0|

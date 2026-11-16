@@ -7,7 +7,7 @@ hình, tạo ``assets/ai-<scene_id>.png`` (1080×1920) bằng tên tạm rồi `
 ``images.json`` rồi cuối cùng ``images.done``; lỗi thì ``images.failed``. Chạy song song với lượt
 giọng của Video Factory trên cùng gói nên dùng marker riêng ``.image.inprogress``.
 
-Prompt đòi ảnh thật/ảnh chụp bị từ chối (``prompt_rejected``) dù Ops đã lọc: worker không tin đầu
+Prompt đòi ảnh thật/ảnh chụp bị từ chối theo cảnh (``prompt_rejected``) dù Ops đã lọc: worker không tin đầu
 vào. Bộ tạo hình là một đối tượng có ``generate(prompt, negative_prompt, seed, width, height)``
 trả byte PNG; ``fake`` (thư viện chuẩn) dùng cho test và kiểm tra luồng, model thật thêm khi
 đo trên GPU (phase 01 của plan T045).
@@ -201,24 +201,59 @@ class ImageWorker:
             self._clean_leftovers(directory)
             request = protocol.read_image_request(self.root, content_id)
             images = request["images"]
-            failing = {item["scene_id"]: why for item in images if (why := check_prompt(item["prompt"]))}
-            if failing:
-                raise PromptRejected(failing)
-
             entries: list[dict[str, Any]] = []
-            for item in images:
-                started = time.monotonic()
-                generating = True
-                data = self.generator.generate(
-                    styled_prompt(item["prompt"]), NEGATIVE_PROMPT, item["seed"], WIDTH, HEIGHT
-                )
-                generating = False
-                if not protocol.owns_inprogress(marker, self.owner):
+            fallbacks: list[dict[str, str]] = []
+            # Không để ảnh của lần chạy dở trước lọt vào composition khi cảnh rơi về preset.
+            with protocol._locked_directory(directory):
+                if not protocol._owns_inprogress_unlocked(marker, self.owner):
                     return ImageOutcome(content_id, False, "claim_lost")
-                if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise GeneratorUnavailable("bộ tạo hình không trả PNG")
-                name = protocol.image_asset_name(item["scene_id"])
-                protocol.atomic_write_bytes(directory / name, data)
+                assets = directory / protocol.ASSETS_DIR_NAME
+                if assets.is_dir() and not assets.is_symlink():
+                    for path in assets.glob("ai-*.png"):
+                        if path.is_file() and not path.is_symlink():
+                            path.unlink(missing_ok=True)
+            pass_started = time.monotonic()
+            budget = request.get("budget_seconds")
+            for item in images:
+                scene_id = item["scene_id"]
+                if budget is not None and time.monotonic() - pass_started >= budget:
+                    fallbacks.append({"scene_id": scene_id, "reason": "budget"})
+                    continue
+                if check_prompt(item["prompt"]):
+                    fallbacks.append({"scene_id": scene_id, "reason": "prompt_rejected"})
+                    continue
+                started = time.monotonic()
+                data = None
+                for attempt in range(2):
+                    try:
+                        generating = True
+                        data = self.generator.generate(
+                            styled_prompt(item["prompt"]), NEGATIVE_PROMPT, item["seed"], WIDTH, HEIGHT
+                        )
+                        if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                            raise ValueError("bộ tạo hình không trả PNG")
+                        generating = False
+                        break
+                    except Exception as exc:
+                        if isinstance(exc, GeneratorUnavailable) and (
+                            isinstance(self.generator, _UnavailableGenerator) or self.defer_on_resource_error
+                        ):
+                            raise
+                        if self.defer_on_resource_error and (_is_oom(exc) or isinstance(exc, MemoryError)):
+                            raise
+                        generating = False
+                        if attempt == 1:
+                            data = None
+                if data is None:
+                    if not protocol.owns_inprogress(marker, self.owner):
+                        return ImageOutcome(content_id, False, "claim_lost")
+                    fallbacks.append({"scene_id": scene_id, "reason": "generation_failed"})
+                    continue
+                name = protocol.image_asset_name(scene_id)
+                with protocol._locked_directory(directory):
+                    if not protocol._owns_inprogress_unlocked(marker, self.owner):
+                        return ImageOutcome(content_id, False, "claim_lost")
+                    protocol.atomic_write_bytes(directory / name, data)
                 if not protocol.touch_inprogress(marker, self.owner):
                     return ImageOutcome(content_id, False, "claim_lost")
                 entries.append({
@@ -229,37 +264,39 @@ class ImageWorker:
                     "seconds": round(time.monotonic() - started, 3),
                 })
 
-            if not protocol.owns_inprogress(marker, self.owner):
-                return ImageOutcome(content_id, False, "claim_lost")
-            protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
-                "version": protocol.REQUEST_VERSION,
-                "content_id": content_id,
-                "script_hash": request.get("script_hash"),
-                "generator": self.generator.name,
-                "worker_id": self.owner,
-                "settings": getattr(self.generator, "settings", {}),
-                "model": self.generator.model,
-                "license": self.generator.license,
-                "style_prefix": STYLE_PREFIX,
-                "vram_cap_gb": getattr(self.generator, "vram_cap_gb", None),
-                "peak_vram_gb": _rounded(getattr(self.generator, "peak_vram_gb", None)),
-                "load_seconds": _rounded(getattr(self.generator, "load_seconds", None)),
-                "width": WIDTH,
-                "height": HEIGHT,
-                "images": entries,
-                "generated_at": _now(),
-            })
-            if not protocol.owns_inprogress(marker, self.owner):
-                return ImageOutcome(content_id, False, "claim_lost")
-            protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
-                "version": protocol.REQUEST_VERSION,
-                "content_id": content_id,
-                "status": "done",
-                "images": len(entries),
-                "resumed": resumed,
-                "generated_at": _now(),
-            })
-            (directory / protocol.IMAGE_FAILED_NAME).unlink(missing_ok=True)
+            with protocol._locked_directory(directory):
+                if not protocol._owns_inprogress_unlocked(marker, self.owner):
+                    return ImageOutcome(content_id, False, "claim_lost")
+                protocol.atomic_write_json(directory / protocol.IMAGE_MANIFEST_NAME, {
+                    "version": protocol.REQUEST_VERSION,
+                    "content_id": content_id,
+                    "script_hash": request.get("script_hash"),
+                    "generator": self.generator.name,
+                    "worker_id": self.owner,
+                    "settings": getattr(self.generator, "settings", {}),
+                    "model": self.generator.model,
+                    "license": self.generator.license,
+                    "style_prefix": STYLE_PREFIX,
+                    "vram_cap_gb": getattr(self.generator, "vram_cap_gb", None),
+                    "peak_vram_gb": _rounded(getattr(self.generator, "peak_vram_gb", None)),
+                    "load_seconds": _rounded(getattr(self.generator, "load_seconds", None)),
+                    "width": WIDTH,
+                    "height": HEIGHT,
+                    "images": entries,
+                    "fallbacks": fallbacks,
+                    "generated_at": _now(),
+                })
+                if not protocol._owns_inprogress_unlocked(marker, self.owner):
+                    return ImageOutcome(content_id, False, "claim_lost")
+                protocol.atomic_write_json(directory / protocol.IMAGE_DONE_NAME, {
+                    "version": protocol.REQUEST_VERSION,
+                    "content_id": content_id,
+                    "status": "done",
+                    "images": len(entries),
+                    "resumed": resumed,
+                    "generated_at": _now(),
+                })
+                (directory / protocol.IMAGE_FAILED_NAME).unlink(missing_ok=True)
             return ImageOutcome(content_id, True, "images_done", (), resumed)
         except (KeyboardInterrupt, SystemExit):
             interrupted = True
@@ -272,7 +309,11 @@ class ImageWorker:
                 return ImageOutcome(content_id, False, "deferred")
             reason = _failure_reason(exc)
             failing = tuple(getattr(exc, "failing", {}) or ())
-            self._write_failed(content_id, reason, failing, str(exc))
+            # Ops có thể thu hồi claim vì timeout sau lần kiểm tra ở trên.
+            with protocol._locked_directory(directory):
+                if not protocol._owns_inprogress_unlocked(marker, self.owner):
+                    return ImageOutcome(content_id, False, "claim_lost")
+                self._write_failed(content_id, reason, failing, str(exc))
             return ImageOutcome(content_id, False, reason, failing, resumed)
         finally:
             # Bị tắt giữa chừng thì giữ marker để lần sau biết là làm lại.

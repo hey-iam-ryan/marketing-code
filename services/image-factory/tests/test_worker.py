@@ -84,14 +84,61 @@ class ImageWorkerTest(unittest.TestCase):
 
         outcome = self.worker.run_once()
 
-        self.assertFalse(outcome.ok)
-        self.assertEqual(outcome.reason, "prompt_rejected")
-        self.assertEqual(outcome.failing_scenes, ("s2", "s3"))
-        self.assertEqual(self.generator.calls, [])
-        self.assertFalse((self.package / "assets").exists())
-        failed = self.read(protocol.IMAGE_FAILED_NAME)
-        self.assertEqual(failed["reason"], "prompt_rejected")
-        self.assertEqual(failed["failing_scenes"], ["s2", "s3"])
+        self.assertTrue(outcome.ok)
+        self.assertEqual([call["seed"] for call in self.generator.calls], [1])
+        manifest = self.read(protocol.IMAGE_MANIFEST_NAME)
+        self.assertEqual(manifest["fallbacks"], [
+            {"scene_id": "s2", "reason": "prompt_rejected"},
+            {"scene_id": "s3", "reason": "prompt_rejected"},
+        ])
+
+    def test_budget_and_per_scene_generation_failures(self):
+        class Broken(FakeGenerator):
+            def generate(self, prompt, negative_prompt, seed, width, height):
+                self.calls.append(seed)
+                if seed == 1:
+                    raise RuntimeError("bad image")
+                return worker.png_bytes(1, 1, (0, 0, 0))
+        generator = Broken()
+        self.worker = ImageWorker(self.root, generator=generator)
+        self.write_request([
+            {"scene_id": "s1", "prompt": "cat", "seed": 1},
+            {"scene_id": "s2", "prompt": "photo", "seed": 2},
+            {"scene_id": "s3", "prompt": "dog", "seed": 3},
+        ])
+        self.assertTrue(self.worker.run_once().ok)
+        result = self.read(protocol.IMAGE_MANIFEST_NAME)
+        self.assertEqual(generator.calls, [1, 1, 3])
+        self.assertEqual(result["fallbacks"], [
+            {"scene_id": "s1", "reason": "generation_failed"},
+            {"scene_id": "s2", "reason": "prompt_rejected"},
+        ])
+        self.assertEqual([x["scene_id"] for x in result["images"]], ["s3"])
+
+    def test_generator_unavailable_during_generation_falls_back_after_retry(self):
+        class Broken(FakeGenerator):
+            def generate(self, *args):
+                self.calls.append(1)
+                raise worker.GeneratorUnavailable("one image failed")
+        generator = Broken()
+        self.worker = ImageWorker(self.root, generator=generator)
+        self.write_request([{"scene_id": "s1", "prompt": "cat", "seed": 1}])
+        self.assertTrue(self.worker.run_once().ok)
+        self.assertEqual(len(generator.calls), 2)
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"],
+                         [{"scene_id": "s1", "reason": "generation_failed"}])
+
+    def test_budget_expires_between_scenes(self):
+        self.write_request([{"scene_id": f"s{i}", "prompt": "cat", "seed": i} for i in (1, 2)], budget_seconds=1)
+        original = self.generator.generate
+        def generate(*args):
+            result = original(*args)
+            clock[0] = 2
+            return result
+        clock = [0]
+        with mock.patch.object(worker.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(self.generator, "generate", side_effect=generate):
+            self.assertTrue(self.worker.run_once().ok)
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s2", "reason": "budget"}])
 
     def test_words_containing_a_blocked_term_are_not_rejected(self):
         self.assertIsNone(worker.check_prompt("máy photocopy cũ trong văn phòng"))
@@ -105,7 +152,7 @@ class ImageWorkerTest(unittest.TestCase):
             "bad seed": [{"scene_id": "s1", "prompt": "a", "seed": -1}],
             "bool seed": [{"scene_id": "s1", "prompt": "a", "seed": True}],
             "empty prompt": [{"scene_id": "s1", "prompt": "  ", "seed": 1}],
-            "too many": [{"scene_id": f"s{i}", "prompt": "a", "seed": i} for i in range(7)],
+            "too many": [{"scene_id": f"s{i}", "prompt": "a", "seed": i} for i in range(25)],
             "long prompt": [{"scene_id": "s1", "prompt": "a" * 601, "seed": 1}],
         }
         for label, images in cases.items():
@@ -129,7 +176,7 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["images"][0]["prompt"], "a dog")
 
     def test_success_clears_an_older_failure(self):
-        self.write_request([{"scene_id": "s1", "prompt": "photo of a cat", "seed": 1}], mtime=1000)
+        self.write_request([{"scene_id": "s1", "prompt": "cat", "seed": -1}], mtime=1000)
         self.assertFalse(self.worker.run_once().ok)
         os.utime(self.package / protocol.IMAGE_FAILED_NAME, (1001, 1001))
         self.write_request([{"scene_id": "s1", "prompt": "a cartoon cat", "seed": 1}], mtime=1002)
@@ -245,8 +292,8 @@ class ImageWorkerTest(unittest.TestCase):
         self.worker = ImageWorker(self.root, generator=Broken())
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
         outcome = self.worker.run_once()
-        self.assertEqual(outcome.reason, "model_unavailable")
-        self.assertFalse((self.package / protocol.IMAGE_DONE_NAME).exists())
+        self.assertEqual(outcome.reason, "images_done")
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s1", "reason": "generation_failed"}])
 
     def test_out_of_memory_is_reported_as_oom(self):
         class OutOfMemoryError(RuntimeError):
@@ -258,7 +305,8 @@ class ImageWorkerTest(unittest.TestCase):
 
         self.worker = ImageWorker(self.root, generator=Full())
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
-        self.assertEqual(self.worker.run_once().reason, "oom")
+        self.assertEqual(self.worker.run_once().reason, "images_done")
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s1", "reason": "generation_failed"}])
 
     def test_real_generator_without_gpu_stack_is_model_unavailable(self):
         # CI và máy dev không có torch/GPU: nạp model thật phải báo rõ, không làm chết worker.
@@ -310,7 +358,7 @@ class ImageWorkerTest(unittest.TestCase):
     def test_lost_claim_at_publication_and_failure_checks(self):
         self.write_request([{"scene_id": "s1", "prompt": "a cat", "seed": 1}])
         marker = self.package / protocol.IMAGE_INPROGRESS_NAME
-        owns = protocol.owns_inprogress
+        owns = protocol._owns_inprogress_unlocked
         for stage in ("manifest", "done", "failure"):
             with self.subTest(stage=stage):
                 for name in (protocol.IMAGE_MANIFEST_NAME, protocol.IMAGE_DONE_NAME, protocol.IMAGE_FAILED_NAME):
@@ -320,17 +368,17 @@ class ImageWorkerTest(unittest.TestCase):
                 def check(path, owner):
                     nonlocal calls
                     calls += 1
-                    target = {"manifest": 2, "done": 3, "failure": 1}[stage]
+                    target = {"manifest": 3, "done": 4, "failure": 1}[stage]
                     if calls == target:
                         marker.write_text(json.dumps({"owner": "other"}))
                     return owns(path, owner)
-                class Generator(FakeGenerator):
-                    def generate(self, *args, **kwargs):
-                        if stage == "failure":
-                            raise RuntimeError("generator failure")
-                        return super().generate(*args, **kwargs)
-                with mock.patch.object(protocol, "owns_inprogress", side_effect=check):
-                    outcome = ImageWorker(self.root, generator=Generator(), owner="mine").run_once()
+                image_worker = ImageWorker(self.root, generator=FakeGenerator(), owner="mine")
+                cleanup = (mock.Mock(side_effect=worker.GeneratorUnavailable("model unavailable"))
+                           if stage == "failure" else image_worker._clean_leftovers)
+                with mock.patch.object(protocol, "_owns_inprogress_unlocked", side_effect=check), \
+                        mock.patch.object(protocol, "owns_inprogress", side_effect=check), \
+                        mock.patch.object(image_worker, "_clean_leftovers", side_effect=cleanup):
+                    outcome = image_worker.run_once()
                 self.assertEqual(outcome.reason, "claim_lost")
                 self.assertEqual(json.loads(marker.read_text())["owner"], "other")
                 self.assertFalse((self.package / protocol.IMAGE_FAILED_NAME).exists())

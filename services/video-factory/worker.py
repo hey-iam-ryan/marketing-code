@@ -860,6 +860,7 @@ class RenderWorker:
             "kit_assets": kit_assets,
             "local_assets": local_assets,
             "ai_images": ai_images,
+            "ai_image_fallbacks": self._ai_image_fallbacks(protocol.package_dir(self.root, content_id), scenes, ai_images),
             "fair_use_scenes": fair_use,
             "static_check": {
                 "passed": not static_findings,
@@ -992,6 +993,23 @@ class RenderWorker:
                 "license": manifest.get("license"),
             })
         return found
+
+    def _ai_image_fallbacks(self, directory: Path, scenes: Sequence[Mapping[str, object]],
+                            ai_images: list[dict[str, object]]) -> list[dict[str, str]]:
+        scene_ids = [str(scene.get("id")) for scene in scenes if _visual(scene).get("type") == "ai_image"]
+        present = {str(item["scene_id"]) for item in ai_images}
+        reasons: dict[str, str] = {}
+        path = directory / protocol.IMAGE_MANIFEST_NAME
+        if not path.is_symlink() and path.is_file():
+            try:
+                manifest = protocol.read_json(path)
+                for item in _as_sequence(_as_mapping(manifest).get("fallbacks")):
+                    if isinstance(item, Mapping) and isinstance(item.get("scene_id"), str) and isinstance(item.get("reason"), str):
+                        reasons[item["scene_id"]] = item["reason"]
+            except protocol.ProtocolError:
+                pass
+        return [{"scene_id": scene_id, "reason": reasons.get(scene_id, "missing")}
+                for scene_id in scene_ids if scene_id not in present]
 
     def _kit_directory(self) -> Path:
         configured = os.environ.get("VIDEO_FACTORY_KIT")

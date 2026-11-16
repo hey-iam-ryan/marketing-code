@@ -76,6 +76,9 @@ Mức: **Rủi ro** (nhiều service, hợp đồng file giữa Ops ↔ image-fa
 | B | Ngân sách, rơi về preset theo cảnh, chặn treo, report | `services/image-factory/worker.py`, `services/video-factory/protocol.py`, `services/ops/dispatcher.py`, `services/video-factory/worker.py`, `services/ops/content/test_image_flow.py` | hết ngân sách giữa chừng; một cảnh lỗi (thử lại 1 lần); prompt bị chặn một cảnh; tất cả lỗi → vẫn `images.done`, video dựng; treo quá hạn → `image_timeout`; `report.json` có `ai_images` và `ai_image_fallbacks` |
 | C | Cấu hình và tài liệu | `infra/*`, `.github/workflows/deploy.yml`, `scripts/check-deploy-config.sh`, `docs/*`, plan 261115 | actionlint, compose config với env giả, `bash -n`/shellcheck |
 
+Các phase A, B, C đã triển khai và kiểm thử bằng model giả. Review độc lập, merge và kiểm tra thực tế trên
+server do master thực hiện; video thật vẫn cần được phép trước khi gọi LLM/TTS.
+
 Không sửa `services/ops/approvals.py` (T056/T058 đang làm).
 
 ## Kiểm tra bắt buộc
