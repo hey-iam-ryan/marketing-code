@@ -154,9 +154,38 @@ check "trùng token: kết luận hai tiến trình" 'grep -q "hai tiến trình
 check "trùng token: đánh dấu ⚠️ trùng" 'grep -q "0123456789.*⚠️ trùng" "$TMP/report"'
 check "trùng token: chỉ in hash, không in giá trị" '! grep -q "$BOT_TOKEN" "$TMP/report"'
 
+# Deploy chép token duyệt sang ops-mcp (chỉ gửi tin): không phải tiến trình thứ hai đọc bot.
+export STUB_SERVICES=$'ops\nops-mcp'
+export STUB_HOLDER_OPS="TELEGRAM_CHANNEL_BOT_TOKEN=0123456789"
+export STUB_HOLDER_OPS_MCP="TELEGRAM_CHANNEL_BOT_TOKEN=0123456789"
+: >"$CALLS"
+rc="$(run_check)"
+report_of "$OUT" >"$TMP/report"
+check "ops-mcp chỉ gửi: mã thoát 0 (nhận $rc)" '[ "$rc" = "0" ]'
+check "ops-mcp chỉ gửi: không báo hai tiến trình cùng đọc bot" \
+  '! grep -q "hai tiến trình cùng đọc bot" "$TMP/report"'
+check "ops-mcp chỉ gửi: ghi chú giữ token (chỉ gửi)" \
+  'grep -q "ops-mcp.*giữ token (chỉ gửi)" "$TMP/report"'
+check "ops-mcp chỉ gửi: kết luận vẫn ổn" 'grep -q "✅ ổn" "$TMP/report"'
+
+export STUB_HOLDER_OPS_MCP=""
 export STUB_HOLDER_OPS=""
 export STUB_HOLDER_HERMES=""
 export STUB_SERVICES="ops"
+
+# getUpdates lỗi: log cảnh báo không phải bằng chứng có callback, và phải thành kết luận riêng.
+probe_pending="$TMP/probe-pending.json"
+write_probe "$probe_pending" "{\"approval_enabled\":true,\"token_present\":true,\"webhook\":{\"checked\":true,\"url_set\":false,\"pending_update_count\":0,\"last_error_date\":null,\"last_error_message\":null,\"error\":null},\"store\":{\"present\":true,\"path\":\"/data/ops-approvals.db\",\"error\":null,\"pending\":[{\"short_id\":\"AbCdEfGh\",\"kind\":\"package\",\"content_id\":\"vn-0202\",\"created_at\":$((NOW - 43200))}],\"decisions\":[],\"offset\":130},\"processes\":[\"python3 (pid 7)\"]}"
+printf 'ops-1  | WARNING Không đọc được callback duyệt; thử lại lượt sau\n' >"$TMP/logs-failed-poll"
+export STUB_PROBE_FILE="$probe_pending"
+export STUB_LOGS_FILE="$TMP/logs-failed-poll"
+rc="$(run_check)"
+report_of "$OUT" >"$TMP/report"
+check "getUpdates lỗi: không kết luận ổn" '! grep -q "✅ ổn" "$TMP/report"'
+check "getUpdates lỗi: nêu Ops không đọc được tin" \
+  'grep -q "Ops không đọc được tin từ Telegram (getUpdates lỗi)" "$TMP/report"'
+export STUB_PROBE_FILE=""
+export STUB_LOGS_FILE=""
 
 # Log có token/chat id/user id giả: báo cáo phải làm sạch hết.
 {

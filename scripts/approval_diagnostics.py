@@ -18,8 +18,9 @@ Thu thập, không đổi gì trên server:
   offset ``getUpdates`` đã lưu.
 - 50 dòng log ``ops`` gần nhất trong 72 giờ có callback/getUpdates/duyệt, gộp trùng
   và làm sạch.
-- Một dòng kết luận: webhook đang bật, hai tiến trình cùng giữ token bot, chưa thấy
-  callback tới Ops, hoặc ổn.
+- Một dòng kết luận: webhook đang bật, hai tiến trình cùng đọc bot (bỏ qua ``ops-mcp``
+  vì chỉ gửi tin), Ops không đọc được tin từ Telegram, chưa thấy callback tới Ops,
+  hoặc ổn.
 
 **Không gọi ``getUpdates``** (sẽ tiêu thụ nút bấm của Giám đốc). Không in token, chat
 id, hay nội dung tin nhắn. Chỉ dùng thư viện chuẩn; mọi truy vấn SQLite dùng URI
@@ -51,6 +52,10 @@ from typing import Any
 APPROVAL_TOKEN_ENV = "TELEGRAM_CHANNEL_BOT_TOKEN"
 OTHER_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 TOKEN_VARIABLES = (APPROVAL_TOKEN_ENV, OTHER_TOKEN_ENV)
+# ops-mcp chỉ gửi tin bằng bot duyệt (``services/ops/script_drafts.py``); deploy chép
+# token sang đó nên nó giữ token theo thiết kế. Chỉ container có vòng poll getUpdates
+# (ops) mới tranh nút bấm, nên các service này không tính là "tiến trình đọc bot".
+SEND_ONLY_SERVICES = frozenset({"ops-mcp"})
 PROBE_PREFIX = "APPROVAL_PROBE "
 LOG_SINCE = "72h"
 LOG_LIMIT = 50
@@ -94,7 +99,7 @@ def clean(value, limit=200):
         secret = os.environ.get(name, "").strip()
         if secret:
             text = text.replace(secret, "[token]")
-    text = re.sub(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b", "[token]", text)
+    text = re.sub(r"\d{8,10}:[A-Za-z0-9_-]{30,}", "[token]", text)
     text = re.sub(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{10,}\b", "[token]", text)
     text = re.sub(r"(?i)\b(bearer|authorization)\s+\S+", r"\1 [ẩn]", text)
     text = re.sub(r"(?i)\b(chat[_ ]?id)\s*[=:]?\s*-?\d+", r"\1 [ẩn]", text)
@@ -179,10 +184,11 @@ else:
         result["webhook"]["error"] = type(exc).__name__
 
 # Tiến trình (ngoài probe này) còn giữ token duyệt trong môi trường: hai tiến trình
-# cùng đọc hàng đợi sẽ tranh nút bấm.
+# cùng đọc hàng đợi sẽ tranh nút bấm. APPROVAL_PROBE_PROC_ROOT chỉ để kiểm thử.
+proc_root = os.environ.get("APPROVAL_PROBE_PROC_ROOT", "").strip() or "/proc"
 own_pid = os.getpid()
 try:
-    proc_entries = os.listdir("/proc")
+    proc_entries = os.listdir(proc_root)
 except OSError:
     proc_entries = []
 for entry in proc_entries:
@@ -192,7 +198,7 @@ for entry in proc_entries:
     if pid == own_pid:
         continue
     try:
-        with open("/proc/" + entry + "/environ", "rb") as handle:
+        with open(os.path.join(proc_root, entry, "environ"), "rb") as handle:
             raw_env = handle.read()
     except OSError:
         continue
@@ -205,7 +211,7 @@ for entry in proc_entries:
         continue
     name = "?"
     try:
-        with open("/proc/" + entry + "/cmdline", "rb") as handle:
+        with open(os.path.join(proc_root, entry, "cmdline"), "rb") as handle:
             argv = [part for part in handle.read(4096).split(b"\0") if part]
         if argv:
             name = os.path.basename(argv[0].decode("utf-8", "replace"))[:40]
@@ -273,7 +279,7 @@ print("APPROVAL_PROBE " + json.dumps(result, ensure_ascii=False))
 """.strip()
 
 _REDACTIONS = (
-    (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"), "[token]"),
+    (re.compile(r"\d{8,10}:[A-Za-z0-9_-]{30,}"), "[token]"),
     (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{10,}\b"), "[token]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "[token]"),
     (re.compile(r"(?i)\b(bearer|authorization)\s+\S+"), r"\1 [ẩn]"),
@@ -287,8 +293,9 @@ _CALLBACK_MARKERS = (
     "giám đốc duyệt",
     "giám đốc từ chối",
     "nút duyệt từ",
-    "không đọc được callback",
 )
+# ``approvals.py`` log câu này khi getUpdates lỗi; đây không phải bằng chứng có callback.
+_POLL_ERROR_MARKERS = ("không đọc được callback",)
 _HASH_RE = re.compile(r"[0-9a-f]{%d}" % HASH_PREFIX_CHARS)
 
 
@@ -363,7 +370,7 @@ class Report:
 
     @property
     def duplicate_groups(self) -> dict[str, tuple[TokenHolder, ...]]:
-        return duplicate_holder_groups(self.holders)
+        return duplicate_holder_groups(polling_holders(self.holders))
 
     @property
     def approval_duplicates(self) -> dict[str, tuple[TokenHolder, ...]]:
@@ -372,6 +379,10 @@ class Report:
     @property
     def callback_seen(self) -> bool:
         return callback_seen(self.logs)
+
+    @property
+    def polling_failed(self) -> bool:
+        return polling_failed(self.logs)
 
 
 # ------------------------------------------------------------------ làm sạch dữ liệu
@@ -417,13 +428,27 @@ def duplicate_holder_groups(
     }
 
 
+def is_send_only(holder: TokenHolder) -> bool:
+    """Container chỉ gửi tin bằng bot duyệt, không poll getUpdates."""
+    return holder.service in SEND_ONLY_SERVICES
+
+
+def polling_holders(
+    holders: Sequence[TokenHolder],
+) -> tuple[TokenHolder, ...]:
+    """Các nơi có thể đọc hàng đợi callback (bỏ container chỉ gửi)."""
+    return tuple(holder for holder in holders if not is_send_only(holder))
+
+
 def approval_duplicate_groups(
     holders: Sequence[TokenHolder],
 ) -> dict[str, tuple[TokenHolder, ...]]:
-    """Nhóm trùng có ít nhất một biến token của bot duyệt."""
+    """Nhóm trùng có ít nhất một biến token của bot duyệt giữa các nơi poll."""
     return {
         digest: items
-        for digest, items in duplicate_holder_groups(holders).items()
+        for digest, items in duplicate_holder_groups(
+            polling_holders(holders)
+        ).items()
         if any(item.variable == APPROVAL_TOKEN_ENV for item in items)
     }
 
@@ -582,7 +607,18 @@ def callback_seen(logs: Iterable[str]) -> bool:
     """Có dòng log nào chứng minh một callback đã tới Ops hay chưa."""
     for line in logs:
         folded = line.casefold()
+        if any(marker in folded for marker in _POLL_ERROR_MARKERS):
+            continue
         if any(marker in folded for marker in _CALLBACK_MARKERS):
+            return True
+    return False
+
+
+def polling_failed(logs: Iterable[str]) -> bool:
+    """Ops có log báo getUpdates lỗi nên không đọc được callback hay không."""
+    for line in logs:
+        folded = line.casefold()
+        if any(marker in folded for marker in _POLL_ERROR_MARKERS):
             return True
     return False
 
@@ -611,7 +647,13 @@ def verdict_issues(report: Report) -> list[str]:
     pending_updates = ops.webhook.pending_update_count
     if pending_updates:
         issues.append(f"Telegram còn {pending_updates} update chưa ai đọc")
-    if ops.store.pending and not report.callback_seen:
+    if report.polling_failed:
+        issues.append("Ops không đọc được tin từ Telegram (getUpdates lỗi)")
+    if (
+        ops.store.pending
+        and not report.callback_seen
+        and not report.polling_failed
+    ):
         issues.append("chưa thấy callback nào tới Ops")
     if report.collectors:
         issues.append("không thu thập được đủ dữ liệu")
@@ -723,10 +765,15 @@ def format_report(report: Report) -> str:
     )
     if report.holders:
         for holder in report.holders:
-            duplicate = holder.hash_prefix in report.duplicate_groups
+            if is_send_only(holder):
+                note = " · giữ token (chỉ gửi)"
+            elif holder.hash_prefix in report.duplicate_groups:
+                note = " ⚠️ trùng"
+            else:
+                note = ""
             lines.append(
                 f"- `{holder.service}` · `{holder.variable}` ·"
-                f" `{holder.hash_prefix}`" + (" ⚠️ trùng" if duplicate else "")
+                f" `{holder.hash_prefix}`{note}"
             )
     else:
         lines.append("- Không container nào có biến token bot.")
