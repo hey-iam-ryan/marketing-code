@@ -4,7 +4,7 @@
 # SSH_KNOWN_HOSTS. Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm
 # trên server rồi chạy; báo cáo Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
-# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|dispatcher> <tag> <timeout_s> <keep>
+# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|dispatcher|approvals> <tag> <timeout_s> <keep>
 # Biến môi trường: SSH_HOST, SSH_USER, SSHPASS, SSH_KNOWN_HOSTS (bắt buộc); SSH_PORT, DEPLOY_DIR,
 #   REPORT_FILE (tùy chọn). Không bao giờ in mật khẩu hay giá trị key.
 set -euo pipefail
@@ -12,6 +12,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 CHECK="${1:?thiếu tên kiểm tra}"
 shift
+REMOTE_RUNNER="bash"
 case "$CHECK" in
   voice) REMOTE_SCRIPT="$SRC/scripts/server-voice-check.sh" ;;
   brand-guard) REMOTE_SCRIPT="$SRC/scripts/server-brand-guard-check.sh" ;;
@@ -20,6 +21,10 @@ case "$CHECK" in
   image-bench) REMOTE_SCRIPT="$SRC/scripts/server-image-bench-check.sh" ;;
   hermes-skills) REMOTE_SCRIPT="$SRC/scripts/server-hermes-skills-check.sh" ;;
   dispatcher) REMOTE_SCRIPT="$SRC/scripts/server-dispatcher-check.sh" ;;
+  approvals)
+    REMOTE_SCRIPT="$SRC/scripts/approval_diagnostics.py"
+    REMOTE_RUNNER="python3"
+    ;;
   *) echo "❌ Kiểm tra không hỗ trợ: $CHECK"; exit 2 ;;
 esac
 for arg in "$@"; do
@@ -52,10 +57,10 @@ SSH_OPTS=(-p "$SSH_PORT"
 
 echo "▶ Chạy kiểm tra '$CHECK' trên $SSH_USER@<server>:$SSH_PORT"
 # stdin chỉ dùng để chép script; script chạy từ file tạm nên lệnh docker bên trong không đọc
-# nhầm phần còn lại của script.
+# nhầm phần còn lại của script. `approvals` là Python, các kiểm tra khác là bash.
 set +e
 sshpass -e ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" \
-  "f=\$(mktemp) && cat > \"\$f\" && DEPLOY_DIR='${DEPLOY_DIR:-}' bash \"\$f\" $*; rc=\$?; rm -f \"\$f\"; exit \$rc" \
+  "f=\$(mktemp) && cat > \"\$f\" && DEPLOY_DIR='${DEPLOY_DIR:-}' $REMOTE_RUNNER \"\$f\" $*; rc=\$?; rm -f \"\$f\"; exit \$rc" \
   <"$REMOTE_SCRIPT" >"$WORK/out.txt" 2>&1
 rc=$?
 set -e
