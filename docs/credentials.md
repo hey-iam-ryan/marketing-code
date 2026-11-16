@@ -46,7 +46,7 @@ env tại chỗ rồi chạy `scripts/deploy.sh` (release theo SHA, healthcheck,
 | Tên | Loại | Ghi chú |
 |---|---|---|
 | `DEPLOY_ENABLED` | Variable | `true` để bật CD |
-| `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối; mặc định `~/marketing-deploy` của user chạy runner (`haukun`) |
+| `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối, phải nằm **dưới** `$HOME` của user chạy runner (`haukun`), không chứa `..`; mặc định `~/marketing-deploy` |
 | `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS`, `SSH_PORT` | Secret/Variable | **Không còn cần cho CI.** Chỉ dùng khi chạy tay `scripts/deploy-ssh.sh` từ máy dev với `DEPLOY_TRANSPORT=ssh` (mặc định); khi đó máy chạy cần `sshpass` |
 | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Secret | **Không còn dùng**, có thể xóa (CI không vào tailnet nữa) |
 

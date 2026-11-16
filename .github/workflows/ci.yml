@@ -95,7 +95,7 @@ jobs:
           command -v curl >/dev/null || { echo "❌ runner thiếu curl (cần để tải shellcheck)"; exit 1; }
           tarball="$RUNNER_TEMP/shellcheck.tar.xz"
           dir="$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION"
-          curl -fsSL -o "$tarball" \
+          curl -fsSL --retry 3 --retry-delay 5 -o "$tarball" \
             "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
           printf '%s  %s\n' "$SHELLCHECK_SHA256" "$tarball" | sha256sum -c -
           mkdir -p "$dir"
