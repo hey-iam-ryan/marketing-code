@@ -49,7 +49,7 @@ TELEGRAM_CAPTION_RELPATH = "captions/telegram.txt"
 APPROVAL_STATE = "packaged"
 # Gói chỉ có chữ, không phải video; validate_manifest chỉ đòi chuỗi không rỗng.
 FORMAT_TEXT = "text"
-DEFAULT_TARGET = "telegram-main"
+DEFAULT_TARGET = "telegram-channel"
 EXIT_OK = 0
 EXIT_IO = 1
 EXIT_INPUT = 2

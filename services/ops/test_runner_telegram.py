@@ -27,7 +27,7 @@ from runner import (
 from telegram_channel import TelegramChannel
 
 CONTENT_ID = 'vn-0001'
-ACCOUNT = 'telegram-main'
+ACCOUNT = 'telegram-channel'
 CHAT_ID = '@kenh_thu_nghiem'
 TOKEN = '123456:fake-token'
 CAPTION = 'Một chuyện có thật.\n#bietthem\n'
@@ -134,6 +134,9 @@ class TelegramEnvTest(unittest.TestCase):
 
 
 class BuildTelegramChannelTest(TelegramEnvTest):
+    def test_default_account_is_telegram_channel(self):
+        self.assertEqual(runner_module.DEFAULT_TELEGRAM_TARGET, 'telegram-channel')
+
     def test_full_config_returns_exactly_one_binding_on_the_approvals_queue(self):
         approvals = self.approvals()
         self.assertIsNotNone(approvals)

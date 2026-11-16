@@ -783,7 +783,7 @@ thì tăng `version`.
       "in_flight": 0,
       "cancelled": 0,
       "accounts": {
-        "telegram-main": {
+        "telegram-channel": {
           "sent": 2,
           "failed": 0,
           "waiting": 1,
@@ -927,7 +927,7 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
-| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
+| `APPROVAL_TARGET_QUEUES` | `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng và phải chứa mọi đích mặc định của brief |
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 | `APPROVAL_RESEND_DIR` | `/approval-requests` (compose) | Thư mục volume hẹp giữa `ops-mcp` và Ops cho yêu cầu gửi lại duyệt; để trống thì Ops bỏ qua kênh này. Không phải `ops-data`, không chứa DB duyệt |
 
@@ -981,7 +981,7 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
 - Gói được coi là **gói video** khi manifest khai `video.mp4` hoặc có ít nhất một đích
   là nền tảng video (ví dụ `youtube-main`; mọi tiền tố không nằm trong danh sách nền
   tảng chữ đều bị coi là video để fail closed). Gói **chỉ có chữ** — không khai video và
-  đích toàn nền tảng chữ như Telegram Channel (`telegram-main`) hoặc X (`x-main`) — vẫn
+  đích toàn nền tảng chữ như Telegram Channel (`telegram-channel`) hoặc X (`x-main`) — vẫn
   gửi tin duyệt như trước, không gọi `sendVideo`: phù hợp gói thử T040 dùng cho dry-run
   Telegram thật. Gói video không có file video thì từ chối gửi, không có phê duyệt chữ
   suông. Yêu cầu `pending` cũ không có `video_message_id` (tạo trước bản này) không được
@@ -1853,7 +1853,7 @@ from telegram_channel import TelegramChannel
 from x_intent import build_intent
 
 queue = OpsQueue("ops.db")
-queue.approve("content-1", "telegram-main", approved_hash, run_at=time.time())
+queue.approve("content-1", "telegram-channel", approved_hash, run_at=time.time())
 
 channel = TelegramChannel(
     bot_token=ops_env["TELEGRAM_CHANNEL_BOT_TOKEN"],
@@ -1925,9 +1925,9 @@ duyệt và Dispatcher.
 |---|---|---|
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops trong `secrets/ops.env`; bắt buộc để đăng |
 | `TELEGRAM_CHANNEL_CHAT_ID` | — | Kênh đích (`@kenh_thu_nghiem` hoặc ID số `-100…`); không bí mật, bắt buộc để đăng |
-| `TELEGRAM_CHANNEL_TARGET` | `telegram-main` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng lên kênh này |
+| `TELEGRAM_CHANNEL_TARGET` | `telegram-channel` | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` dùng để đăng lên kênh này |
 | `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
-| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi Telegram; DB này chỉ được chứa tài khoản Telegram |
+| `APPROVAL_TARGET_QUEUES` | `telegram-channel=/data/ops.db` | Nguồn của hàng đợi Telegram; DB này chỉ được chứa tài khoản Telegram |
 | `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/captions/telegram.txt` |
 
 Thiếu `TELEGRAM_CHANNEL_BOT_TOKEN` hoặc `TELEGRAM_CHANNEL_CHAT_ID`, thiếu phần duyệt,
@@ -1940,16 +1940,17 @@ chạy tiếp. Log lúc khởi động ghi rõ đã gắn Telegram Channel hay c
 1. Tạo một **kênh Telegram riêng để thử** (không dùng kênh thật), thêm bot của Ops làm
    admin có quyền đăng bài.
 2. Trong `shared/settings.env`: đặt `TELEGRAM_CHANNEL_CHAT_ID=@kenh_thu_nghiem` (hoặc ID
-   số của kênh), `TELEGRAM_CHANNEL_TARGET=telegram-main`, `APPROVAL_ENABLED=1`,
-   `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`, `PACKAGES_ROOT=/packages`.
+   số của kênh), `TELEGRAM_CHANNEL_TARGET=telegram-channel`, `APPROVAL_ENABLED=1`,
+   `APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db,youtube-main=/data/ops-youtube.db` (đủ hai đích
+   mặc định của brief), `PACKAGES_ROOT=/packages`.
    Trong `shared/secrets/ops.env` (quyền 600): đặt `TELEGRAM_CHANNEL_BOT_TOKEN`. Chỉ
    ghi **tên** key vào Issue/chat/log, không dán giá trị.
 3. Có một gói thật trong `PACKAGES_ROOT` với `captions/telegram.txt` (ví dụ
    `python3 -m content.run_package --package <content_id> --root <PACKAGES_ROOT>`) và
    duyệt gói bằng nút ✅ như bình thường — không gọi publisher từ tay.
 4. Khởi động lại Ops và xem log: dòng "Ops bắt đầu; đã gắn Telegram Channel qua tài
-   khoản telegram-main" (không có token). Kiểm tra kênh thử có **đúng một** tin, rồi
-   `OpsQueue.get(<content_id>, telegram-main)` cho `state=sent` và `remote_id` là
+   khoản telegram-channel" (không có token). Kiểm tra kênh thử có **đúng một** tin, rồi
+   `OpsQueue.get(<content_id>, telegram-channel)` cho `state=sent` và `remote_id` là
    `message_id`.
 5. Xóa tin trên kênh thử sau khi xác minh. Rollback: xóa `TELEGRAM_CHANNEL_CHAT_ID` rồi
    khởi động lại — Ops không gắn binding, job đã duyệt nằm nguyên trong hàng đợi.
@@ -2010,7 +2011,7 @@ với Analyst, hãy cấp đủ cả ba scope trong cùng một consent (chi ti�
   `APPROVAL_TARGET_QUEUES` (so đường dẫn thật; log nêu tên các tài khoản trùng) — nếu
   không, job của tài khoản này bị đẩy qua client của tài khoản kia, có khi đăng cùng một
   gói hai lần dưới hai khóa. Vì vậy `APPROVAL_TARGET_QUEUES` phải khai DB riêng, ví dụ
-  `telegram-main=/data/ops.db,youtube-main=/data/youtube.db`.
+  `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db`.
 - **`load_video`**: đọc `<PACKAGES_ROOT>/<content_id>/video.mp4` **và**
   `captions/youtube.txt`, cả hai đều phải được khai trong `manifest.files` (tiêu đề/mô tả
   trở thành nội dung công khai nên phải nằm trong `package_hash`); **dòng đầu** của caption
@@ -2061,7 +2062,7 @@ với Analyst, hãy cấp đủ cả ba scope trong cùng một consent (chi ti�
 | `YOUTUBE_MAX_UPLOAD_BYTES` | `134217728` (128 MiB) | Trần dung lượng video một lần đọc vào RAM; số nguyên dương, sai thì tắt binding |
 | `YOUTUBE_UPLOAD_TIMEOUT_SECONDS` | `120` | Timeout mỗi thao tác mạng với YouTube (giây); số dương, sai thì tắt binding |
 | `APPROVAL_ENABLED` | trống = tắt | Cần bật để có hàng đợi dùng chung với nút ✅ |
-| `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | Nguồn của hàng đợi YouTube; DB của nó phải **khác** DB của mọi tài khoản khác |
+| `APPROVAL_TARGET_QUEUES` | `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db` | Nguồn của hàng đợi YouTube; DB của nó phải **khác** DB của mọi tài khoản khác |
 | `PACKAGES_ROOT` | `/packages` | Kho gói chứa `<content_id>/video.mp4` và `captions/youtube.txt` |
 
 Thiếu bất kỳ bí mật nào, thiếu phần duyệt, `YOUTUBE_TARGET` không có trong
@@ -2069,7 +2070,7 @@ Thiếu bất kỳ bí mật nào, thiếu phần duyệt, `YOUTUBE_TARGET` khô
 `public` khi chưa bật `YOUTUBE_ALLOW_PUBLIC`, hoặc `YOUTUBE_MAX_UPLOAD_BYTES` /
 `YOUTUBE_UPLOAD_TIMEOUT_SECONDS` không phải số dương: Ops ghi **một dòng log** chỉ nêu
 **tên biến** (không có token/giá trị) và chạy tiếp. Dòng log khởi động liệt kê các nền
-tảng đã gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-main và
+tảng đã gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-channel và
 YouTube qua tài khoản youtube-main".
 
 ### Chạy test
@@ -2497,7 +2498,7 @@ mạng, không đọc file key.
       "paused": false,
       "counts": {"queued": 1, "sending": 0, "sent": 4, "failed": 1, "cancelled": 0},
       "failed": [
-        {"content_id": "vn-0002", "account": "telegram-main", "attempts": 6,
+        {"content_id": "vn-0002", "account": "telegram-channel", "attempts": 6,
          "next_attempt_at": 1762810000.0, "last_error": "[url]"}
       ]
     }
