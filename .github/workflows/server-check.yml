@@ -20,6 +20,10 @@
 #   Kiểm tra "dispatcher": chỉ đọc cấu hình không bí mật, log Dispatcher 24 giờ, một lượt đọc thẻ Ready
 #   qua đúng code Dispatcher và mã HTTP của API GitHub trong container ops, để biết vì sao thẻ nội dung
 #   `tt:ready` không được nhận; token chỉ báo có/không và loại, không in giá trị.
+#   Kiểm tra "approvals": chỉ đọc để tìm vì sao nút ✅ Duyệt không được ghi nhận — getWebhookInfo của bot
+#   duyệt (không gọi getUpdates), hash token bot trong các container đang chạy để phát hiện hai nơi cùng
+#   đọc một bot, sổ duyệt (yêu cầu chờ, 10 quyết định gần nhất, offset), và log Ops có callback/duyệt.
+#   Không in token, chat id hay nội dung tin nhắn.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -30,7 +34,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, dispatcher]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, dispatcher, approvals]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
