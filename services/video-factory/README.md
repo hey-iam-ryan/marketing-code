@@ -567,8 +567,9 @@ một composition cố tình gọi mạng phải bị checker chặn trước re
 
 ## Kiểm tra giọng thật trên server (không cần SSH)
 
-Workflow **Server check** (`.github/workflows/server-check.yml`, chạy tay ở tab Actions) vào
-server giống `deploy.yml` (Tailscale + SSH, cùng secret) và chạy `scripts/server-voice-check.sh`:
+Workflow **Server check** (`.github/workflows/server-check.yml`, chạy tay ở tab Actions) chạy trên
+runner self-hosted ngay trên server (transport local, không SSH, không cần secret SSH) và chạy
+`scripts/server-voice-check.sh`:
 
 1. kiểm tra `ops` và `video-factory` đang chạy, model mount chỉ đọc;
 2. tạo gói thử tạm `check-<số lần chạy>` từ `templates/scene-script.example.yaml` rồi ghi

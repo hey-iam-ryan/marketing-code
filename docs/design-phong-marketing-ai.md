@@ -435,7 +435,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 **Vì sao chọn self-hosted runner (kiểu "kéo về")?**
 - Runner trên máy của bạn **tự kết nối ra GitHub để nhận việc**. Không cần mở cổng SSH, chạy được cả trên laptop sau router lẫn trên Oracle.
 - **Bí mật không nằm trên GitHub.** Key nằm trên máy chạy (`shared/secrets/*.env`, quyền 600) hoặc trong Bitwarden (mục 13). `deploy.sh` tự đọc mỗi lần deploy. GitHub chỉ biết "deploy commit nào".
-- **Không tốn phút Actions** (self-hosted runner miễn phí). CI trên máy GitHub chỉ tốn vài phút mỗi lần.
+- **Không tốn phút Actions** (self-hosted runner miễn phí): CI và CD cùng chạy trên runner này, xem `docs/self-hosted-runner.md`.
 
 ### 12.2 Thành phần trong repo
 | File | Vai trò |

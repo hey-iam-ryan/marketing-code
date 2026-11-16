@@ -35,55 +35,37 @@ Chuyển chế độ: sửa **một dòng** `SECRETS_MODE=bitwarden` trong `sett
 Các key của `ops.env` và các key cấu hình Ops trong `settings.env` có thể do CI nạp/merge khi deploy
 (xem mục «CI nạp `ops.env` và `settings.env` khi deploy» bên dưới); phần còn lại vẫn tạo tay như bảng trên.
 
-## Deploy qua SSH bằng mật khẩu
+## Deploy trên runner self-hosted (không SSH)
 
-`deploy.yml` chạy trên runner của GitHub, gọi `scripts/deploy-ssh.sh`: SSH vào server bằng `sshpass`,
-rsync mã nguồn vào `$DEPLOY_DIR/src` rồi chạy `scripts/deploy.sh` trên server.
+`deploy.yml` chạy trên **runner self-hosted ngay trên server production** (xem
+`docs/self-hosted-runner.md`), nên deploy chạy tại chỗ chứ không SSH vào chính nó:
+`scripts/deploy-ssh.sh` nhận `DEPLOY_TRANSPORT=local`, rsync mã nguồn vào `$DEPLOY_DIR/src`, ghi/merge
+env tại chỗ rồi chạy `scripts/deploy.sh` (release theo SHA, healthcheck, tự rollback). Không cần
+`sshpass`, không cần `sudo`, không cần Tailscale.
 
 | Tên | Loại | Ghi chú |
 |---|---|---|
-| `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD` | Secret | Tài khoản SSH; user cần quyền chạy `docker` (nhóm `docker`) |
-| `SSH_KNOWN_HOSTS` | Secret | Dán kết quả `ssh-keyscan -p <port> <host>` (đối chiếu fingerprint trên server). Bắt buộc, chống gửi mật khẩu cho server giả |
-| `SSH_PORT` | Variable | Mặc định `22` |
-| `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối trên server, mặc định `~/marketing-deploy` của `SSH_USER` |
 | `DEPLOY_ENABLED` | Variable | `true` để bật CD |
-| `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Secret | Tùy chọn. Có đủ cả hai thì runner vào tailnet trước khi SSH (mục dưới) |
+| `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối; mặc định `~/marketing-deploy` của user chạy runner (`haukun`) |
+| `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS`, `SSH_PORT` | Secret/Variable | **Không còn cần cho CI.** Chỉ dùng khi chạy tay `scripts/deploy-ssh.sh` từ máy dev với `DEPLOY_TRANSPORT=ssh` (mặc định); khi đó máy chạy cần `sshpass` |
+| `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Secret | **Không còn dùng**, có thể xóa (CI không vào tailnet nữa) |
 
 Server cần sẵn: Docker Compose, `rsync`, và `$DEPLOY_DIR/shared/settings.env` (chép từ `infra/settings.env.example`, không chứa bí mật).
 
-### Kết nối qua Tailscale (IP cố định)
+### Tailscale
 
-IP LAN/public của server có thể đổi sau mỗi lần reboot, khiến `SSH_HOST` trỏ nhầm máy (CI báo
-`Host key verification failed` và dừng, không gửi mật khẩu). Server đã chạy Tailscale nên dùng IP
-Tailscale của nó làm `SSH_HOST`; IP này không đổi khi reboot hay đổi mạng.
-
-0. Server: đã join tailnet (`tailscale status`), và `sshd` nghe trên mọi interface hoặc có IP
-   Tailscale ở cổng `SSH_PORT`. Nếu `sshd` chỉ bind IP public, `tailscale ping` vẫn OK nhưng SSH
-   hết thời gian chờ.
-1. Tailscale admin console:
-   - Trong ACL/policy, khai báo `tag:ci` (`tagOwners`) và chỉ cho `tag:ci` vào cổng `SSH_PORT`
-     của server.
-   - Tạo OAuth client scope `auth_keys` (ghi), gắn tag `tag:ci`.
-   - Nếu máy server không gắn tag, tắt key expiry cho nó (máy có tag mặc định không hết hạn);
-     nếu không, đến hạn server sẽ rời tailnet.
-2. GitHub Secrets: thêm `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`; đổi `SSH_HOST` thành IP Tailscale
-   của server (`tailscale ip -4` trên server).
-3. `SSH_KNOWN_HOSTS`: từ một máy trong tailnet chạy `ssh-keyscan -p <port> <ip-tailscale>`, đối chiếu
-   fingerprint với `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy **trên server**; chỉ dán
-   khi khớp.
-
-Bước "Kết nối Tailscale" của `deploy.yml` chỉ chạy khi có đủ hai secret OAuth; runner là node
-ephemeral, tự rời tailnet khi job kết thúc, và `tailscale ping` tới `SSH_HOST` trước khi SSH. Lỗi ở
-bước này không chặn job; bước deploy mới là nơi báo lỗi kết nối. Sau khi deploy qua Tailscale chạy
-ổn định có thể đóng cổng SSH ra Internet trên router; giữ một đường vào dự phòng (console tại chỗ
-hoặc máy khác trong tailnet) vì lúc đó deploy chỉ còn đi qua OAuth client. Khi lộ hoặc thu hồi
-OAuth client, tạo client mới và thay hai secret `TS_OAUTH_*`.
+CI **không** còn vào tailnet: runner nằm trên chính server nên không có đường SSH nào cần bắc qua
+Tailscale, và job không chạy lệnh `tailscale` (server dùng daemon Tailscale của nó cho dashboard,
+mục 12.6 thiết kế). Nếu chạy tay `deploy-ssh.sh` từ ngoài tailnet, vẫn có thể đặt `SSH_HOST` là IP
+Tailscale của server (`tailscale ip -4` trên server) và `SSH_KNOWN_HOSTS` lấy bằng
+`ssh-keyscan -p <SSH_PORT> <ip-tailscale>` từ một máy trong tailnet, đối chiếu fingerprint với
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy **trên server**.
 
 ## Nạp `hermes.env` từ GitHub Secrets khi deploy (chế độ `file`)
 
 `deploy-ssh.sh` gọi `scripts/write-hermes-env.sh` trên runner: đọc các GitHub Secret cùng tên với
-`infra/secrets/hermes.env.example`, dựng file rồi đẩy lên `shared/secrets/hermes.env` trên server qua stdin
-của SSH (quyền 600, không in giá trị).
+`infra/secrets/hermes.env.example`, dựng file rồi ghi vào `shared/secrets/hermes.env` qua stdin (SSH khi
+chạy tay, hoặc tiến trình bash tại chỗ trên runner self-hosted) — quyền 600, không in giá trị.
 
 | Key trong `hermes.env` | Tên GitHub Secret (Settings → Secrets and variables → Actions) |
 |---|---|
@@ -95,7 +77,7 @@ của SSH (quyền 600, không in giá trị).
 
 - Chưa nhập secret nào: giữ nguyên `hermes.env` đang có trên máy.
 - Nhập thiếu một phần: deploy dừng, báo tên secret còn thiếu, không ghi đè file cũ.
-- Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Deploy qua SSH" của `deploy.yml`,
+- Thêm key mới vào file mẫu thì phải thêm secret tương ứng vào bước "Deploy trên server" của `deploy.yml`,
   nếu không deploy sẽ dừng vì thiếu biến.
 - `dashboard.env` **không** được tạo từ GitHub Secrets: đây là credentials dashboard dùng chung,
   chỉ nhập một lần trên server bằng `./scripts/init-secrets.sh dashboard` (quyền 600, ngoài repo).
@@ -111,8 +93,9 @@ của SSH (quyền 600, không in giá trị).
 | `scripts/write-settings-env.sh` | `shared/settings.env` | GitHub Variables của các key trong `infra/settings.env.managed` | Chỉ đẩy các key **đã đặt**; server merge + backup trước khi sửa |
 
 **Thiết kế:** file thật nằm trên server, runner không có. Runner dựng một *patch* chỉ gồm các dòng
-`KEY=VALUE` do CI quản lý (thư mục tạm trên runner, quyền 600), đẩy patch qua **stdin** của SSH; server
-chạy `scripts/merge-env-patch.sh` (cài vào `shared/merge-env-patch.sh` trong cùng lần deploy) để merge
+`KEY=VALUE` do CI quản lý (thư mục tạm trên runner, quyền 600), đẩy patch qua **stdin** (SSH khi chạy
+tay, hoặc bash tại chỗ trên runner); `scripts/merge-env-patch.sh` (cài vào `shared/merge-env-patch.sh`
+trong cùng lần deploy) merge
 **tại chỗ**. Nhờ vậy:
 
 - giá trị không bao giờ nằm trên dòng lệnh (argv) hay trong log; log chỉ in **tên key** và số đếm;
@@ -208,10 +191,7 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 
 | Tên (loại) | Nhóm | Bắt buộc ở phase này | Dùng để | Lấy ở đâu |
 |---|---|---|---|---|
-| `SSH_HOST` (Secret) | Deploy/SSH | Có | Địa chỉ server để deploy | IP Tailscale của server (`tailscale ip -4` trên server) hoặc IP/hostname; xem mục Tailscale bên trên |
-| `SSH_USER` (Secret) | Deploy/SSH | Có | Tài khoản SSH chạy `docker` | Tài khoản trên server thuộc nhóm `docker` |
-| `SSH_PASSWORD` (Secret) | Deploy/SSH | Có | Mật khẩu SSH | Trình quản lý mật khẩu của chủ dự án; không dán vào repo/chat |
-| `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Có | Host key, chống gửi mật khẩu cho server giả | `ssh-keyscan -p <SSH_PORT> <SSH_HOST>`; đối chiếu fingerprint với `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` chạy trên server |
+| `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Không | Chỉ để chạy tay `deploy-ssh.sh` với `DEPLOY_TRANSPORT=ssh`; CI chạy tại chỗ trên runner | IP/hostname server, tài khoản thuộc nhóm `docker`, mật khẩu trong trình quản lý mật khẩu, `ssh-keyscan` đối chiếu fingerprint; không dán vào repo/chat |
 | `DEPLOY_ENABLED` (Variable) | Deploy/SSH | Có | Công tắc CD | Đặt `true` để bật deploy khi push `main`; để trống/tắt thì không deploy |
 | `TELEGRAM_BOT_TOKEN` (Secret) | Hermes | Có | Bot của Hermes | BotFather (`/newbot` hoặc `/token`) |
 | `TELEGRAM_OWNER_ID` (Secret) | Hermes | Có | ID số của Giám đốc; nhận thông báo deploy, là người duy nhất bấm ✅ duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
@@ -313,7 +293,7 @@ Hermes.
 **Refresh token OAuth** (YouTube, Meta) của Publisher **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`. Analyst (T023) và Publisher (T053) cùng đọc **tên** `YOUTUBE_REFRESH_TOKEN` từ `ops.env`, nên refresh token đó phải được cấp **một lần** với đủ scope cho cả hai: `youtube.upload` (đăng), `youtube.readonly` (tra lại video đã đăng + đọc số liệu) và `yt-analytics.readonly` (Analyst); `youtube.force-ssl` thay được `upload` + `readonly`.
 
 ## Quy trình
-- **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), thêm `secrets.<TÊN>`/`vars.<TÊN>` vào bước "Deploy qua SSH" của `deploy.yml` (với `ops.env`, `scripts/test-write-ops-env.sh` sẽ báo nếu thiếu), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden/GitHub Secrets), rồi deploy.
+- **Thêm key mới:** thêm tên vào file mẫu `infra/secrets/<service>.env.example` và bảng kê (qua Pull Request), thêm `secrets.<TÊN>`/`vars.<TÊN>` vào bước "Deploy trên server" của `deploy.yml` (với `ops.env`, `scripts/test-write-ops-env.sh` sẽ báo nếu thiếu), rồi `./scripts/init-secrets.sh <service> <TÊN_KEY>` (hoặc tạo trong Bitwarden/GitHub Secrets), rồi deploy.
 - **Thêm key `settings.env` do CI quản lý:** thêm vào `infra/settings.env.example` + `infra/settings.env.managed` + `vars.<TÊN>` trong `deploy.yml` + bảng trong tài liệu này; `scripts/test-write-settings-env.sh` kiểm tra ba nơi khớp nhau.
 - **Xoay key:** tạo key mới ở nhà cung cấp → `init-secrets.sh <service> <TÊN_KEY>` (hoặc sửa trong Bitwarden) → deploy → thu hồi key cũ.
 - **Nghi bị lộ:** thu hồi ngay ở nhà cung cấp → tạo mới → cập nhật như trên → deploy. Chế độ `bitwarden`, nếu lộ **token khởi động**: thu hồi trong Bitwarden → Machine accounts.

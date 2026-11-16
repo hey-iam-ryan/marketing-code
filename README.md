@@ -18,8 +18,9 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `templates/channel-bible.md` | Mẫu "kinh thánh" của kênh |
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
+| `docs/self-hosted-runner.md` | Runner self-hosted trên server: tên, nhãn, cách restart/xem log, workflow nào chạy ở đâu, bảo mật và đĩa |
 | `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
-| `.github/workflows/` | `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD qua SSH mật khẩu, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `roadmap-sync.yml` và `roadmap-pull.yml` (đồng bộ `streams/`, `tasks/` hai chiều với Issue), `server-check.yml` (chạy tay: kiểm tra trên server không cần SSH — `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`, `dispatcher`, `approvals`), `video-factory-image.yml` (build và smoke check image dựng video) |
+| `.github/workflows/` | Chạy trên runner self-hosted ngay trên server ([chi tiết](docs/self-hosted-runner.md)): `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD chạy tại chỗ, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `server-check.yml` (chạy tay: `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`, `dispatcher`, `approvals`), `video-factory-image.yml` (build và smoke check image dựng video, dọn image sau khi chạy). `roadmap-sync.yml` cũng ở runner self-hosted; `roadmap-pull.yml` và `add-to-project.yml` giữ runner GitHub vì chỉ phản ứng sự kiện Issue và gọi API GitHub |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
 | `streams/`, `tasks/` | Epic (stream) và TODO dev, mỗi việc một file; nguồn sự thật |
@@ -37,7 +38,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 1. Chạy `scripts/install-hooks.sh` một lần sau khi clone. Tạo nhánh, sửa, mở Pull Request có `Refs: #N`.
 2. CI kiểm tra (skill, YAML, shell, compose, workflow, quét bí mật).
 3. Review + merge vào `main`.
-4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD tự deploy lên server qua Tailscale + SSH, tạo lại mọi container để mount đúng bản mới (#250), lỗi thì tự rollback.
+4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD chạy trên runner self-hosted ngay trên server (deploy tại chỗ, không SSH), tạo lại mọi container để mount đúng bản mới (#250), lỗi thì tự rollback.
 5. Cần chứng minh trên server (giọng thật, dựng video, GPU, skill Hermes…): chạy workflow **Server check** ở tab Actions, nhập số Issue để báo cáo tự comment lên Issue.
 
 Chi tiết: mục 12 trong tài liệu thiết kế. Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt):
