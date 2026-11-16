@@ -99,7 +99,11 @@ class ImageRequestTest(unittest.TestCase):
                         protocol.read_image_request(self.root, "vn-0001")
                 else:
                     self.assertEqual(len(protocol.read_image_request(self.root, "vn-0001")["images"]), count)
-        for budget in (0, 3601, True, 1.5, "600", None):
+        for budget in (1, 3600):
+            self.write({"version": 1, "budget_seconds": budget, "images": [{"scene_id": "s1", "prompt": "cat", "seed": 1}]})
+            with self.subTest(budget=budget):
+                self.assertEqual(protocol.read_image_request(self.root, "vn-0001")["budget_seconds"], budget)
+        for budget in (-1, 0, 3601, True, 1.5, "600", None):
             self.write({"version": 1, "budget_seconds": budget, "images": [{"scene_id": "s1", "prompt": "cat", "seed": 1}]})
             with self.subTest(budget=budget), self.assertRaises(protocol.ProtocolError):
                 protocol.read_image_request(self.root, "vn-0001")

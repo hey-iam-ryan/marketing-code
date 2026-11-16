@@ -301,7 +301,11 @@ class StorytellingTest(unittest.TestCase):
 
     def test_ai_generated_license_is_accepted(self):
         doc = load_example()
-        doc["scenes"][1]["visual"]["asset"]["license"] = "ai-generated"
+        doc["scenes"][1]["visual"] = {
+            "type": "ai_image", "description": "Hình hoạt hình minh họa",
+            "asset": {"source": "sdxl-base-1.0", "license": "ai-generated"},
+        }
+        doc["video"]["ai_disclosure"]["synthetic_images"] = True
         self.assertEqual(scene_script.validate(doc), [])
 
     def test_license_catalogue(self):

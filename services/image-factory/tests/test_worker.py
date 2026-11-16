@@ -138,7 +138,30 @@ class ImageWorkerTest(unittest.TestCase):
         clock = [0]
         with mock.patch.object(worker.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(self.generator, "generate", side_effect=generate):
             self.assertTrue(self.worker.run_once().ok)
-        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s2", "reason": "budget"}])
+        manifest = self.read(protocol.IMAGE_MANIFEST_NAME)
+        self.assertEqual([item["scene_id"] for item in manifest["images"]], ["s1"])
+        self.assertEqual(manifest["fallbacks"], [{"scene_id": "s2", "reason": "budget"}])
+        self.assertTrue((self.package / "assets/ai-s1.png").is_file())
+        self.assertFalse((self.package / "assets/ai-s2.png").exists())
+        self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 1)
+        self.assertEqual([call["seed"] for call in self.generator.calls], [1])
+
+    def test_transient_generation_error_retries_once_and_keeps_image(self):
+        original = self.generator.generate
+        calls = []
+
+        def generate(*args):
+            calls.append(args[2])
+            if len(calls) == 1:
+                raise RuntimeError("transient error")
+            return original(*args)
+
+        self.write_request([{"scene_id": "s1", "prompt": "cat", "seed": 1}])
+        with mock.patch.object(self.generator, "generate", side_effect=generate):
+            self.assertEqual(self.worker.run_once().reason, "images_done")
+        self.assertEqual(calls, [1, 1])
+        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [])
+        self.assertTrue((self.package / "assets/ai-s1.png").is_file())
 
     def test_words_containing_a_blocked_term_are_not_rejected(self):
         self.assertIsNone(worker.check_prompt("máy photocopy cũ trong văn phòng"))

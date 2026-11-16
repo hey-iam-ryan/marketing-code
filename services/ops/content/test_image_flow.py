@@ -11,6 +11,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
+from unittest import mock
 
 import yaml
 
@@ -164,7 +166,7 @@ class ImageFlowTest(unittest.TestCase):
         self.assertTrue(report["ai_disclosure"]["synthetic_images"])
 
     def test_many_image_jobs_and_invalid_budget(self):
-        for count in (8, 12, 25):
+        for count in (8, 12, 24, 25):
             script = ai_script()
             template = script["scenes"][0]
             script["scenes"] = [{**template, "id": f"s{i}"} for i in range(count)]
@@ -174,8 +176,14 @@ class ImageFlowTest(unittest.TestCase):
                     _image_jobs(self.root, self.content_id, protocol)
             else:
                 self.assertEqual(len(_image_jobs(self.root, self.content_id, protocol)), count)
-        for value in ("0", "-1", "bad", "3601"):
-            self.assertEqual(self.step(environ={"IMAGE_PASS_BUDGET_SECONDS": value})._image_budget(), 600)
+        self.use_script(ai_script())
+        for value in ("0", "-1", "bad", "3601", "1.5", ""):
+            with self.subTest(value=value):
+                self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": value}).start(
+                    self.content_id, self.digest, NOW
+                )
+                self.assertEqual(self.read(protocol.IMAGE_REQUEST_NAME)["budget_seconds"], 600)
+                (self.package / protocol.IMAGE_REQUEST_NAME).unlink()
 
     def test_missing_image_is_reported_when_disabled(self):
         step = self.step(images_enabled=False)
@@ -211,7 +219,10 @@ class ImageFlowTest(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(outcome[0].reason, "claim_lost")
         self.assertFalse((self.package / "assets/ai-s1.png").exists())
-        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"][0]["reason"], "image_timeout")
+        manifest = self.read(protocol.IMAGE_MANIFEST_NAME)
+        self.assertEqual(manifest["images"], [])
+        self.assertEqual(manifest["fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+        self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 0)
 
     def test_timeout_generates_fallback_and_video_report(self):
         step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
@@ -222,12 +233,53 @@ class ImageFlowTest(unittest.TestCase):
         video.run_once()
         path = self.package / protocol.IMAGE_REQUEST_NAME
         os.utime(path, (1, 1))
+        stale_image = self.package / "assets/ai-s1.png"
+        stale_image.write_bytes(b"old image")
         self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertFalse(stale_image.exists())
+        self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 0)
         self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
         self.assertTrue(video.run_once().ok)
         report = self.read(protocol.REPORT_NAME)
         self.assertEqual(report["ai_images"], [])
         self.assertEqual(report["ai_image_fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+
+    def test_timeout_starts_only_after_budget_and_grace_period(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        step.start(self.content_id, self.digest, NOW)
+        request = self.package / protocol.IMAGE_REQUEST_NAME
+        os.utime(request, (1000, 1000))
+        with mock.patch("dispatcher.time.time", return_value=1301):
+            self.assertEqual(step._image_state(protocol, self.package, self.digest), ("pending", None))
+        with mock.patch("dispatcher.time.time", return_value=1302):
+            state, manifest = step._image_state(protocol, self.package, self.digest)
+        self.assertEqual(state, "done")
+        self.assertEqual(manifest["fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+
+    def test_completed_image_while_waiting_for_timeout_lock_is_preserved(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        step.start(self.content_id, self.digest, NOW)
+        request = self.package / protocol.IMAGE_REQUEST_NAME
+        os.utime(request, (1, 1))
+        original_lock = protocol._locked_directory
+        called = []
+
+        @contextmanager
+        def finish_before_lock(directory):
+            called.append(True)
+            with mock.patch.object(protocol, "_locked_directory", original_lock):
+                self.assertEqual(self.images.run_once().reason, "images_done")
+            with original_lock(directory):
+                yield
+
+        with mock.patch.object(protocol, "_locked_directory", side_effect=finish_before_lock):
+            state, manifest = step._image_state(protocol, self.package, self.digest)
+        self.assertEqual(called, [True])
+        self.assertEqual(state, "done")
+        self.assertEqual([item["scene_id"] for item in manifest["images"]], ["s1"])
+        self.assertEqual(manifest["fallbacks"], [])
+        self.assertTrue((self.package / "assets/ai-s1.png").exists())
+        self.assertEqual(self.read(protocol.IMAGE_DONE_NAME)["images"], 1)
 
     def test_switch_off_by_default_writes_no_image_request(self):
         step = self.step(environ={})
