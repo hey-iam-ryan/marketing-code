@@ -142,7 +142,7 @@ services:
       APPROVAL_TELEGRAM_CHAT_ID: ${APPROVAL_TELEGRAM_CHAT_ID:-}
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
-      APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
+      APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-channel=/data/ops.db,youtube-main=/data/youtube.db}
       # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
       APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
       APPROVAL_DELEGATION_ENABLED: ${APPROVAL_DELEGATION_ENABLED:-}
@@ -150,7 +150,7 @@ services:
       APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
       # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.
       TELEGRAM_CHANNEL_CHAT_ID: ${TELEGRAM_CHANNEL_CHAT_ID:-}
-      TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-main}
+      TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-channel}
       # Đăng gói đã duyệt lên YouTube (T053); mặc định tắt. Key YouTube trong ops.env.
       YOUTUBE_TARGET: ${YOUTUBE_TARGET:-youtube-main}
       YOUTUBE_PRIVACY_STATUS: ${YOUTUBE_PRIVACY_STATUS:-private}

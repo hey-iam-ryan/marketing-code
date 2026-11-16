@@ -173,7 +173,7 @@ class PackageTrialTestCase(unittest.TestCase):
         self.assertEqual(manifest["state"], "packaged")
         self.assertEqual(manifest["content_id"], CONTENT_ID)
         self.assertEqual(manifest["channel"], "vn")
-        self.assertEqual(manifest["targets"], ["telegram-main"])
+        self.assertEqual(manifest["targets"], ["telegram-channel"])
         self.assertEqual(
             manifest["files"], {CAPTION_RELPATH: caption_digest(TEXT)}
         )
@@ -351,7 +351,7 @@ class PackageTrialTestCase(unittest.TestCase):
         for extra in (
             ("--target", ""),
             ("--target", "telegram main"),
-            ("--target", "telegram-main", "--target", "telegram-main"),
+            ("--target", "telegram-channel", "--target", "telegram-channel"),
             ("--target", "a=b"),
         ):
             with self.subTest(extra=extra):
@@ -373,13 +373,13 @@ class PackageTrialTestCase(unittest.TestCase):
             chat_id=CHAT_ID,
             message_thread_id=THREAD_ID,
             owner_id=OWNER,
-            target_queues={"telegram-main": queue_path},
+            target_queues={"telegram-channel": queue_path},
             state_db=str(self.base / "approvals.db"),
         )
         service = ApprovalService(
             settings,
             store,
-            {"telegram-main": queue},
+            {"telegram-channel": queue},
             bot_token=TOKEN,
             transport=fake,
             packages_root=str(self.root),
@@ -398,7 +398,7 @@ class PackageTrialTestCase(unittest.TestCase):
         service, fake, queue = self.make_approval_service()
         request = service.post_request(CONTENT_ID, now=NOW)
         self.assertEqual(request.package_hash, expected_hash)
-        self.assertEqual(request.targets, ("telegram-main",))
+        self.assertEqual(request.targets, ("telegram-channel",))
         # Gói thử chỉ có chữ: không có video để xem, nhưng tin duyệt vẫn gửi như cũ.
         self.assertIsNone(request.video_message_id)
         self.assertEqual(
@@ -418,8 +418,8 @@ class PackageTrialTestCase(unittest.TestCase):
 
         self.assertEqual(len(outcomes), 1)
         self.assertTrue(outcomes[0].authorized)
-        self.assertEqual(outcomes[0].accounts, ("telegram-main",))
-        job = queue.get(CONTENT_ID, "telegram-main")
+        self.assertEqual(outcomes[0].accounts, ("telegram-channel",))
+        job = queue.get(CONTENT_ID, "telegram-channel")
         self.assertIsNotNone(job)
         self.assertEqual(job.state, State.QUEUED)
         self.assertEqual(job.approved_hash, expected_hash)

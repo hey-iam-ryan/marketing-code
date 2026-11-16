@@ -35,7 +35,7 @@ tự đăng bài.
   chứng minh đầy đủ nhất trên Telegram; YouTube và X dùng đường thử riêng, vẫn qua đúng
   hàng đợi/duyệt và vẫn ghi bằng chứng.
 - `publish_due` chưa lọc theo tài khoản. Hàng đợi `/data/ops.db` trong tuần này **chỉ** được
-  chứa tài khoản `telegram-main` (không trộn job YouTube/Facebook).
+  chứa tài khoản `telegram-channel` (không trộn job YouTube/Facebook).
 
 ## 3. Phụ thuộc phải merge trước
 
@@ -74,10 +74,10 @@ lý do). Không bật Dispatcher chỉ để "đủ bộ" nếu đường duyệ
 - [ ] `ops.env` có `TELEGRAM_CHANNEL_BOT_TOKEN`, `TELEGRAM_OWNER_ID` (ID số của Giám đốc).
       Nếu bật Dispatcher: thêm `PLANNER_GITHUB_TOKEN` (fine-grained chỉ `marketing-code`, Issues: Read and write, không Contents).
 - [ ] `settings.env` có các tên biến ở mục 5.2; `PACKAGES_ROOT=/packages`;
-      `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`.
+      `APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db`.
 - [ ] Có ít nhất một gói thử `state: packaged` trong `/packages/<content_id>/`, có
       `captions/telegram.txt`, `captions/youtube.txt`, `captions/x.txt`, và `manifest.targets`
-      chứa `telegram-main`.
+      chứa `telegram-channel`.
 - [ ] Chạy `bash scripts/ops-preflight.sh` và xử lý hết mục ❌ (xem mục 5.5).
 - [ ] Chạy test cục bộ dưới đây; tất cả phải đạt:
 
@@ -135,9 +135,9 @@ APPROVAL_ENABLED=1
 APPROVAL_TELEGRAM_CHAT_ID=<id số của group #duyệt>
 APPROVAL_TELEGRAM_THREAD_ID=<id số của topic #duyệt>
 APPROVAL_STATE_DB=/data/ops-approvals.db
-APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db
+APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db
 TELEGRAM_CHANNEL_CHAT_ID=<@kenh_thu_nghiem hoặc ID -100...>
-TELEGRAM_CHANNEL_TARGET=telegram-main
+TELEGRAM_CHANNEL_TARGET=telegram-channel
 DISPATCHER_ENABLED=
 DISPATCHER_GITHUB_REPO=
 ```
@@ -159,7 +159,7 @@ docker compose up -d ops
 docker compose logs --tail=50 ops | grep -E "Ops bắt đầu|Telegram|tắt|không hợp lệ"
 ```
 
-Log đúng phải có dòng `Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-main`.
+Log đúng phải có dòng `Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-channel`.
 Không được có `Đăng Telegram tắt`, `Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật` hay
 `Cấu hình duyệt Telegram không hợp lệ`.
 
@@ -493,14 +493,14 @@ content_id = "vn-9999"
 conn = sqlite3.connect("/data/ops.db")
 row = conn.execute(
     "SELECT content_id FROM jobs WHERE content_id = ?"
-    " AND account = 'telegram-main' AND state = 'queued'",
+    " AND account = 'telegram-channel' AND state = 'queued'",
     (content_id,),
 ).fetchone()
 if row is None:
     raise SystemExit("không có job queued của gói thử; approve gói thử trước")
 conn.execute(
     "UPDATE jobs SET state = 'sending', updated_at = ?"
-    " WHERE content_id = ? AND account = 'telegram-main'",
+    " WHERE content_id = ? AND account = 'telegram-channel'",
     (time.time(), content_id),
 )
 conn.commit()
@@ -534,7 +534,7 @@ import sqlite3
 conn = sqlite3.connect("file:/data/ops.db?mode=ro", uri=True)
 print(conn.execute(
     "SELECT state, attempts, last_error FROM jobs"
-    " WHERE content_id = 'vn-9999' AND account = 'telegram-main'"
+    " WHERE content_id = 'vn-9999' AND account = 'telegram-channel'"
 ).fetchone())
 PY
 ```

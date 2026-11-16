@@ -24,10 +24,10 @@ Chỉ giai đoạn A nằm trong tài liệu này.
 - [ ] Một **kênh Telegram riêng để thử** (không dùng kênh thật); bot của Ops là admin có quyền đăng.
 - [ ] `secrets/ops.env` (quyền 600): `TELEGRAM_CHANNEL_BOT_TOKEN`, `TELEGRAM_OWNER_ID`
   (ID số của Giám đốc). Nếu dùng Dispatcher: `PLANNER_GITHUB_TOKEN`.
-- [ ] `shared/settings.env`: `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET=telegram-main`,
+- [ ] `shared/settings.env`: `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET=telegram-channel`,
   `APPROVAL_ENABLED=1`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID` (topic `#duyệt`),
-  `APPROVAL_TARGET_QUEUES=telegram-main=/data/ops.db`, `PACKAGES_ROOT=/packages`.
-- [ ] Hàng đợi `telegram-main` **chỉ chứa tài khoản Telegram** (`publish_due` chưa lọc theo tài khoản).
+  `APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db`, `PACKAGES_ROOT=/packages`.
+- [ ] Hàng đợi `telegram-channel` **chỉ chứa tài khoản Telegram** (`publish_due` chưa lọc theo tài khoản).
 - [ ] Có gói thật trong `/packages/<content_id>/` với `captions/telegram.txt`
   (tạo bằng `python3 -m content.run_package --package <content_id> --root <PACKAGES_ROOT>`).
   Gói chỉ có chữ và chưa chạy `run_package` sẽ `failed`, không đăng nội dung khác.
@@ -53,7 +53,7 @@ không LLM, không gọi Telegram:
    `python3 scripts/ops-package-trial.py --root <PACKAGES_ROOT> --content-id vn-9001 --text "<caption>"`
    (hoặc `--text-file <tệp UTF-8>` khi caption nhiều dòng).
 2. Đối chiếu caption trong bản in rồi thêm `--yes` để ghi `captions/telegram.txt` và
-   `manifest.json` (`state: packaged`, `targets: telegram-main`). Công cụ **từ chối** ghi
+   `manifest.json` (`state: packaged`, `targets: telegram-channel`). Công cụ **từ chối** ghi
    đè: thư mục gói đã có (kể cả rỗng) hoặc là symlink thì báo lỗi; xóa gói thử bằng tay nếu
    muốn dựng lại.
 3. `ApprovalService.post_request("<content_id>")` nhận gói này: manifest hợp lệ,
@@ -89,7 +89,7 @@ khi có model. Nó chỉ dựng đầu vào cho mục 3.2–3.3, không thay bư
 
 1. Log Ops lúc khởi động có dòng đã gắn Telegram Channel (không có token).
 2. Kênh thử có **đúng một** tin có nội dung của `captions/telegram.txt`.
-3. `OpsQueue.get(<content_id>, telegram-main)` cho `state=sent`, `remote_id` là `message_id`.
+3. `OpsQueue.get(<content_id>, telegram-channel)` cho `state=sent`, `remote_id` là `message_id`.
 4. Bấm ✅ lần nữa: vẫn một tin, không có tin thứ hai.
 5. Sửa file gói sau khi duyệt rồi để job chạy: job phải `failed`, không có tin mới.
 

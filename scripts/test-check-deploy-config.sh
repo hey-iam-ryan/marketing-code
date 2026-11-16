@@ -17,11 +17,13 @@ RC=0
 
 ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; sed 's/^/    /' "$TMP/out" 2>/dev/null || true; }
-no_values() { ! grep -qE 'fake-value-sentinel|2026-11-15T00:00:00Z' "$TMP/out"; }
+no_values() { ! grep -qE 'fake-value-sentinel|2026-11-15T00:00:00Z|/data/' "$TMP/out"; }
 
 # `gh` giả: `secret list`/`variable list` chỉ trả tên khi được gọi đúng dạng
-# `--json name -q .[].name`; gọi dạng khác thì trả cả cột giả để test bắt được việc đọc
-# giá trị (nhất là khi chạy bash -x). `repo view` trả tên repo giả. Lệnh khác: lỗi.
+# `--json name -q .[].name`; riêng giá trị của APPROVAL_TARGET_QUEUES được trả qua
+# `variable get APPROVAL_TARGET_QUEUES` (biến không bí mật, chỉ dùng để kiểm đích brief). Mọi dạng
+# khác trả cả cột giả để test bắt được việc đọc giá trị (nhất là khi chạy bash -x).
+# `repo view` trả tên repo giả. Lệnh khác: lỗi.
 mkdir -p "$TMP/bin" "$TMP/gh"
 cat >"$TMP/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
@@ -45,6 +47,13 @@ case "$kind" in
   secret) fixture="$dir/secrets.txt" ;;
   variable) fixture="$dir/variables.txt" ;;
 esac
+# `variable get <TÊN>`: chỉ trả giá trị của đúng một biến không bí mật đã thoả thuận.
+if [ "$kind" = "variable" ] && [ "${1:-}" = "get" ]; then
+  name="${2:-}"
+  [ "$name" = "APPROVAL_TARGET_QUEUES" ] || { echo "fake gh: chỉ được đọc APPROVAL_TARGET_QUEUES" >&2; exit 4; }
+  awk -F'\t' -v n="$name" '$1 == n { print $2 }' "$fixture"
+  exit 0
+fi
 repo=""
 json=""
 query=""
@@ -66,14 +75,22 @@ fi
 FAKE
 chmod +x "$TMP/bin/gh"
 
-make_fixtures() {  # danh sách TÊN lấy từ deploy.yml; cột 2/3 là dữ liệu giả, không phải giá trị
+make_fixtures() {  # danh sách TÊN lấy từ deploy.yml; cột 2/3 là dữ liệu giả, không phải bí mật
   : >"$TMP/gh/secrets.txt"
   : >"$TMP/gh/variables.txt"
   grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
     while IFS=. read -r kind name; do
       case "$kind" in
         secrets) printf '%s\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' "$name" >>"$TMP/gh/secrets.txt" ;;
-        vars) printf '%s\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' "$name" >>"$TMP/gh/variables.txt" ;;
+        vars)
+          if [ "$name" = "APPROVAL_TARGET_QUEUES" ]; then
+            # Giá trị giả của biến không bí mật này phải chứa mọi đích mặc định của brief.
+            printf '%s\ttelegram-channel=/data/ops.db,youtube-main=/data/youtube.db\tfake-value-sentinel\n' \
+              "$name" >>"$TMP/gh/variables.txt"
+          else
+            printf '%s\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' "$name" >>"$TMP/gh/variables.txt"
+          fi
+          ;;
       esac
     done
 }
@@ -83,6 +100,13 @@ drop_name() {  # bỏ một tên khỏi cả hai fixture
   awk -F'\t' -v n="$name" '$1 != n' "$TMP/gh/secrets.txt" >"$TMP/gh/secrets.new"
   mv "$TMP/gh/secrets.new" "$TMP/gh/secrets.txt"
   awk -F'\t' -v n="$name" '$1 != n' "$TMP/gh/variables.txt" >"$TMP/gh/variables.new"
+  mv "$TMP/gh/variables.new" "$TMP/gh/variables.txt"
+}
+
+set_variable_value() {  # $1 = tên biến, $2 = giá trị giả không bí mật
+  local name="$1" value="$2"
+  awk -F'\t' -v n="$name" -v v="$value" 'BEGIN { OFS = "\t" } $1 == n { $2 = v } { print }' \
+    "$TMP/gh/variables.txt" >"$TMP/gh/variables.new"
   mv "$TMP/gh/variables.new" "$TMP/gh/variables.txt"
 }
 
@@ -220,13 +244,30 @@ if [ "$RC" -eq 1 ] && grep -q "REPORT_TELEGRAM_CHAT_ID" "$TMP/out" \
    && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out"; then
   ok "có lịch báo cáo: chat/thread bắt buộc"; else bad "lịch báo cáo thiếu chat/thread (rc=$RC)"; fi
 
-# 11. TELEGRAM_CHANNEL_TARGET không bắt buộc (mặc định telegram-main): thoát 0.
+# 11. TELEGRAM_CHANNEL_TARGET không bắt buộc (mặc định telegram-channel): thoát 0.
 make_fixtures
 drop_name TELEGRAM_CHANNEL_TARGET
 run_check owner/marketing-code - 0
 if [ "$RC" -eq 0 ] && grep -q "TELEGRAM_CHANNEL_TARGET" "$TMP/out" \
-   && grep -q "telegram-main" "$TMP/out" && grep -q "không bắt buộc" "$TMP/out"; then
+   && grep -q "telegram-channel" "$TMP/out" && grep -q "không bắt buộc" "$TMP/out"; then
   ok "TELEGRAM_CHANNEL_TARGET: không bắt buộc, hiện mặc định"; else bad "TELEGRAM_CHANNEL_TARGET (rc=$RC)"; fi
+
+# 11b. APPROVAL_TARGET_QUEUES có đủ đích mặc định của brief (kể cả khi có khoảng trắng):
+#      thoát 0, không lộ giá trị.
+make_fixtures
+set_variable_value APPROVAL_TARGET_QUEUES ' youtube-main=/data/youtube.db , telegram-channel=/data/ops.db '
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 0 ] && no_values; then
+  ok "APPROVAL_TARGET_QUEUES đủ đích mặc định của brief: thoát 0"; else bad "APPROVAL_TARGET_QUEUES đủ đích (rc=$RC)"; fi
+
+# 11c. APPROVAL_TARGET_QUEUES thiếu một đích mặc định của brief: thoát 1, nêu tên đích,
+#      chỉ đọc giá trị của biến không bí mật này và không in giá trị.
+make_fixtures
+set_variable_value APPROVAL_TARGET_QUEUES 'telegram-channel=/data/ops.db'
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "youtube-main" "$TMP/out" \
+   && grep -qi "brief" "$TMP/out" && no_values; then
+  ok "APPROVAL_TARGET_QUEUES thiếu đích brief: thoát 1, nêu tên"; else bad "APPROVAL_TARGET_QUEUES thiếu đích brief (rc=$RC)"; fi
 
 # 12. OPS_DB_ENCRYPTION_KEY chưa dùng: không bắt buộc, thoát 0.
 make_fixtures

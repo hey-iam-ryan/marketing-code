@@ -73,7 +73,7 @@ REPORT_SEND_TIMEOUT_SECONDS = 5.0
 TELEGRAM_BOT_TOKEN_ENV = 'TELEGRAM_CHANNEL_BOT_TOKEN'
 TELEGRAM_CHAT_ID_ENV = 'TELEGRAM_CHANNEL_CHAT_ID'
 TELEGRAM_TARGET_ENV = 'TELEGRAM_CHANNEL_TARGET'
-DEFAULT_TELEGRAM_TARGET = 'telegram-main'
+DEFAULT_TELEGRAM_TARGET = 'telegram-channel'
 # Tệp caption do content.run_package ghi; đọc thẳng, không import content.captions.
 TELEGRAM_CAPTION_RELPATH = 'captions/telegram.txt'
 # Telegram Bot API không có tra cứu theo khóa. Không có chỉ mục thật thì phải fail closed:
@@ -480,7 +480,7 @@ def build_telegram_channel(
     trong ``ops.env``), ``TELEGRAM_CHANNEL_CHAT_ID`` (chat/kênh đích, không bí mật) và
     phần duyệt T021 đã dựng (``APPROVAL_ENABLED`` + ``APPROVAL_TARGET_QUEUES``) để dùng
     **chung** một ``OpsQueue`` với các job đã duyệt. ``TELEGRAM_CHANNEL_TARGET`` chọn
-    tên tài khoản đích (mặc định ``telegram-main``) trong ``APPROVAL_TARGET_QUEUES``.
+    tên tài khoản đích (mặc định ``telegram-channel``) trong ``APPROVAL_TARGET_QUEUES``.
 
     Thiếu token/chat id thì ghi **một dòng log** nêu tên biến thiếu rồi trả ``None``;
     hàng đợi, báo cáo, duyệt Telegram và Dispatcher vẫn chạy. ``lookup`` chỉ dùng khi
