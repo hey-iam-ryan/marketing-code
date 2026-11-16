@@ -219,6 +219,29 @@ class ImageWorkerTest(unittest.TestCase):
         self.assertIsNone(worker.check_prompt("máy photocopy cũ trong văn phòng"))
         self.assertIsNotNone(worker.check_prompt("a lifelike scene"))
 
+    def test_negated_realism_terms_are_allowed(self):
+        for prompt in (
+            "Tên cướp vẽ hoạt hình phẳng, không giống mặt người thật",
+            "nhân viên ngân hàng, tránh ảnh chụp",
+            "chẳng phải ảnh thật, chỉ là tranh vẽ",
+            "a cartoon banker, not a photo",
+            "flat non-photorealistic drawing without realistic faces",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(worker.check_prompt(prompt))
+
+    def test_realism_terms_outside_a_negation_are_still_rejected(self):
+        for prompt in (
+            "không hoạt hình mà như thật",
+            "không chữ, ảnh chụp người thật",
+            "no text, photorealistic portrait",
+            "not a cartoon but a photo",
+            "không giống mặt người thật nhưng là ảnh chụp",
+            "không có chữ trên bảng hiệu trong ảnh chụp đường phố",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertIsNotNone(worker.check_prompt(prompt))
+
     def test_bad_requests_fail_with_bad_request(self):
         cases = {
             "no images": [],
