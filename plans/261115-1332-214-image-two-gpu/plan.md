@@ -1,7 +1,7 @@
 ---
 title: "Image Factory: SDXL tối ưu, chạy trên 2 GPU"
 description: "Hai worker image-factory (GPU0 chặn 12 GB, GPU1 chặn 9 GB) nhận việc bằng claim nguyên tử; SDXL base 1.0 thêm VAE fp16-fix, chế độ tăng tốc none/lightning/lcm, LoRA phong cách tùy chọn; image-bench sinh ảnh mẫu theo chế độ; host trên server"
-status: in-progress
+status: completed
 priority: P2
 effort: "~1 ngày code + 1 lần chạy server"
 branch: feat/214-image-two-gpu
@@ -36,7 +36,7 @@ Tiếp nối `plans/261115-1130-214-ai-cartoon-images/` (Issue #214, T045). Khô
 | [01](phase-01-multi-worker-claim.md) | Claim nguyên tử để nhiều worker image cùng chạy | Codex cook | completed |
 | [02](phase-02-sdxl-optimizations.md) | VAE fp16-fix, chế độ tăng tốc, LoRA phong cách | Codex cook | completed |
 | [03](phase-03-compose-bench-docs.md) | Compose 2 GPU, image-bench theo chế độ + ảnh mẫu, tài liệu | Codex cook | completed |
-| [04](phase-04-host-on-server.md) | Tải model, chạy image-bench, bật profile | Master (Claude) | pending |
+| [04](phase-04-host-on-server.md) | Tải model, chạy image-bench, bật profile | Master (Claude) | completed |
 
 01 → 02 → 03 nối tiếp (một worker cook), rồi worker test Codex, review OpenCode + Claude Sonnet, master review,
 PR, merge, deploy; 04 sau khi merge.
@@ -60,6 +60,19 @@ PR, merge, deploy; 04 sau khi merge.
 | GPU1 thiếu VRAM vì job khác | Chặn 9 GB, bật VAE tiling khi chặn < 11 GB; profile riêng `image-gpu1` để tắt riêng |
 | Lightning bỏ negative prompt | Bộ lọc prompt + tiền tố phong cách giữ nguyên; Hậu xem ảnh mẫu trước khi chốt |
 | API LoRA của diffusers đổi | Lấy file bằng `hf_hub_download(local_files_only=True)` rồi nạp đường dẫn cục bộ |
+
+## Kết quả (2026-11-16)
+
+- PR #257 (2 GPU, claim nguyên tử, chế độ tăng tốc) và #259 (VAE tiling qua `pipe.vae.enable_tiling()` cho diffusers
+  0.43) đã merge và deploy.
+- `image-bench` (run 43690993347, ảnh mẫu ở `shared/bench/image/check-16/`): gpu0 `none` 19,7 s/hình, `lightning`
+  5,6 s, `lcm` 7,7 s, VRAM đỉnh 8,92 GB / 12 GB; gpu1 `lightning` 6,9 s, 7,18 GB / 9 GB. Hậu chốt mặc định `lightning`.
+- Server: `COMPOSE_PROFILES=dashboard,video,image,image-gpu1`, `IMAGE_MODEL_HOST_DIR` trỏ `shared/models/image`; hai
+  container `image-factory` (GPU0) và `image-factory-gpu1` (GPU1) chạy, `network_mode: none`.
+- Hậu cho bật Ops `IMAGE_FACTORY_ENABLED=1` (khác ràng buộc "vẫn tắt" ban đầu của plan này); deploy lại qua Actions,
+  đã kiểm biến trong container Ops. Số đo và chế độ ghi trên #214.
+- Còn lại thuộc plan `261115-1130-214-ai-cartoon-images` phase 05 (giới hạn 6 hình mỗi yêu cầu, ngân sách thời gian,
+  cấu hình được deploy quản lý) và phase 04 (video thật, Giám đốc duyệt).
 
 ## Rollback
 

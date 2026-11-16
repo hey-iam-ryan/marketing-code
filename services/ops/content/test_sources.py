@@ -18,6 +18,7 @@ from content.sources import (  # noqa: E402
     same_event,
 )
 from content.test_support import FakeTransport  # noqa: E402
+from content.trends import TrendConfig  # noqa: E402
 
 DAY = date(2026, 11, 11)
 ONTHISDAY_URL = "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/11/11"
@@ -297,6 +298,46 @@ class FetchCandidatesTest(unittest.TestCase):
         self.assertGreaterEqual(len(result.candidates), 2)
         self.assertEqual(len(result.warnings), 3)
         self.assertTrue(any("Featured" in warning for warning in result.warnings))
+
+    def test_limit_one_prefers_verifiable_candidate_over_trend_permalink(self):
+        reddit_url = "https://www.reddit.com/r/todayilearned/top.json"
+        transport = FakeTransport()
+        transport.add(FEED_URL, 200, RSS)
+        transport.add(
+            reddit_url,
+            200,
+            {
+                "data": {
+                    "children": [
+                        {
+                            "data": {
+                                "title": "Odd story one",
+                                "url": "https://www.youtube.com/watch?v=abc",
+                                "permalink": "/r/todayilearned/comments/1/odd/",
+                                "over_18": False,
+                            }
+                        }
+                    ]
+                }
+            },
+        )
+        config = TrendConfig(
+            youtube=False,
+            google_trends=False,
+            reddit=True,
+            reddit_subreddits=("todayilearned",),
+            news=False,
+        )
+        result = fetch_candidates(
+            transport,
+            limit=1,
+            rss_feeds=[FEED_URL],
+            include_wikipedia=False,
+            trend_config=config,
+        )
+        self.assertEqual(
+            [item.url for item in result.candidates], ["https://news.example.org/a"]
+        )
 
     def test_limit_dedupes_by_url(self):
         transport = FakeTransport()

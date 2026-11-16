@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 45/62 task xong.
+Tiến độ chung: 47/62 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -70,7 +70,7 @@ Tiến độ: 8/11
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 9/18
+Tiến độ: 11/18
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -85,10 +85,10 @@ Tiến độ: 9/18
 | T041 | MCP Ops tạo và gửi kịch bản nháp | xong | — | #172 |
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
-| T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | dang-lam | T014, T038 | — |
+| T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | — |
 | T054 | [Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | ready | — | — |
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | — |
-| T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | dang-lam | — | — |
+| T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | — |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | — |
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | — |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | ready | — | — |

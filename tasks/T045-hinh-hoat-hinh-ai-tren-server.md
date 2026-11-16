@@ -33,11 +33,12 @@ Stable Diffusion), không tốn tiền, để bổ sung cho ảnh thật có gi�
   `containsSyntheticMedia` khi `ai_disclosure` có giọng hoặc hình tổng hợp (T053, `services/ops/runner.py`);
   cảnh `ai_image` bắt buộc `synthetic_images: true` (`BG-AI-FLAG`))
 - [ ] Giám đốc duyệt hình như mọi tài nguyên khác qua bước duyệt gói
-  (chờ bật: Hậu chốt chế độ mặc định sau khi xem ảnh mẫu, đặt `COMPOSE_PROFILES=video,image` rồi
-  `IMAGE_FACTORY_ENABLED=true` cho Ops; dựng một video thật có cảnh `ai_image` để Giám đốc duyệt)
+  (16/11 đã bật: Hậu chốt `lightning`, `COMPOSE_PROFILES` có `image,image-gpu1`, Ops `IMAGE_FACTORY_ENABLED=1`.
+  Còn dựng một video thật có cảnh `ai_image` để Giám đốc duyệt; plan cũ phase 04–05)
 
 ## Ghi chú
 Quyết định của Giám đốc ngày 2026-11-14. Nếu server không có GPU phù hợp, giữ T044 và ảnh thật,
 báo lại để Giám đốc quyết định (không tự chuyển sang API trả phí).
 
-Plan: [plans/261115-1130-214-ai-cartoon-images/](../plans/261115-1130-214-ai-cartoon-images/plan.md).
+Plan: [plans/261115-1130-214-ai-cartoon-images/](../plans/261115-1130-214-ai-cartoon-images/plan.md),
+[plans/261115-1332-214-image-two-gpu/](../plans/261115-1332-214-image-two-gpu/plan.md) (2 GPU, xong).

@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: "Host trên server"
-status: pending
+status: completed
 owner: master
 ---
 
@@ -17,3 +17,9 @@ owner: master
    tra container `image-factory` chạy đúng GPU0. Không bật `image-gpu1`.
    `IMAGE_FACTORY_ENABLED` của Ops vẫn tắt.
 5. Ghi kết quả (số đo, chế độ đã chọn) vào Issue #214.
+
+## Kết quả (2026-11-16)
+
+Xong cả 5 bước. Bước 4 đổi theo quyết định của Hậu: Ops `IMAGE_FACTORY_ENABLED=1` đã bật (không giữ tắt). Bench lần
+đầu lỗi GPU1 (`enable_vae_tiling` không còn trong diffusers 0.43), sửa ở #259 rồi chạy lại đạt. Số đo: xem mục
+"Kết quả" của `plan.md` và #214.

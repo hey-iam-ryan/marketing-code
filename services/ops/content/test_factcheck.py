@@ -105,6 +105,79 @@ class FactCheckTest(unittest.TestCase):
         self.assertEqual(verified_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
         self.assertEqual(check_facts([fact], candidate_url=candidate, allowed_sources=None), (fact,))
 
+    def test_trend_links_never_count_as_fact_sources(self):
+        permalink = "https://www.reddit.com/r/nottheonion/comments/1/odd/"
+        watch = "https://www.youtube.com/watch?v=abc"
+        article = "https://news.example.org/story"
+        self.assertFalse(is_verified(Fact("A", (permalink, article))))
+        self.assertFalse(is_verified(Fact("B", (watch, article))))
+        self.assertFalse(is_verified(Fact("B2", ("https://redd.it/abc", article))))
+        self.assertFalse(
+            is_verified(
+                Fact("C", (permalink, article)), allowed_sources=[permalink, article]
+            )
+        )
+        # Ứng viên trend không có URL bài báo: chỉ cần hai host bài báo thật, không
+        # bắt host Reddit/YouTube phải nằm trong danh sách nguồn.
+        self.assertTrue(
+            is_verified(
+                Fact("D", (article, "https://en.wikipedia.org/wiki/News")),
+                candidate_url=permalink,
+            )
+        )
+        self.assertEqual(
+            verified_facts(
+                [Fact("E", (permalink, article, "https://en.wikipedia.org/wiki/News"))]
+            ),
+            (Fact("E", (article, "https://en.wikipedia.org/wiki/News")),),
+        )
+
+    def test_google_reference_hosts_still_verify(self):
+        article = "https://news.example.org/story"
+        for reference in (
+            "https://books.google.com/books?id=abc",
+            "https://research.google.com/pubs/abc.html",
+            "https://scholar.google.com/citations?user=abc",
+            "https://patents.google.com/patent/US1234567B2/en",
+        ):
+            with self.subTest(reference=reference):
+                fact = Fact("Tài liệu tham khảo", (reference, article))
+                self.assertTrue(is_verified(fact))
+                self.assertTrue(is_verified(fact, candidate_url=reference))
+                self.assertEqual(verified_facts([fact]), (fact,))
+
+    def test_google_trend_and_search_links_never_verify(self):
+        article = "https://news.example.org/story"
+        for trend in (
+            "https://trends.google.com/trends/explore?q=abc",
+            "https://trends.google.com/trending/rss?geo=US",
+            "https://news.google.com/rss/articles/CBMiabc",
+            "https://news.google.com/articles/CBMiabc",
+            "https://www.google.com/search?q=abc",
+            "https://google.com/search?q=abc",
+            "https://www.google.com/url?q=https://news.example.org/story",
+            "https://www.google.com/imgres?imgurl=https://news.example.org/x.png",
+        ):
+            with self.subTest(trend=trend):
+                self.assertFalse(
+                    is_verified(Fact("Tín hiệu xu hướng", (trend, article)))
+                )
+                self.assertFalse(
+                    is_verified(
+                        Fact("Tín hiệu xu hướng", (article,)), candidate_url=trend
+                    )
+                )
+
+    def test_youtube_short_links_never_verify(self):
+        article = "https://news.example.org/story"
+        for link in (
+            "https://yt.be/abc",
+            "https://youtu.be/abc",
+            "https://www.youtu.be/abc",
+        ):
+            with self.subTest(link=link):
+                self.assertFalse(is_verified(Fact("Video ngắn", (link, article))))
+
     def test_check_facts_preserves_order_and_summary(self):
         first = Fact("A", ("https://a.example/x", "https://b.example/y"))
         second = Fact("B", ("https://a.example/z",))
