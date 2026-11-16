@@ -60,7 +60,8 @@ Loại hình ảnh `news_image` và `news_clip` dùng ảnh/clip tin tức thậ
 ### Danh mục giấy phép
 
 `asset.license` phải là một trong: `public-domain`, `cc-by`, `cc-by-sa`, `licensed`,
-`press-kit`, `fair-use-claim`, `ai-generated`. Các giá trị thực tế hay gặp trong kịch bản cũ là `CC BY 4.0`, `CC0`,
+`press-kit`, `fair-use-claim`, `ai-generated`. `ai-generated` chỉ hợp lệ với `ai_image` và `ai_video`;
+âm thanh phải khai giấy phép riêng. Các giá trị thực tế hay gặp trong kịch bản cũ là `CC BY 4.0`, `CC0`,
 `Pexels License`, `Pixabay License` được ánh xạ về danh mục trên. Giá trị tự do khác không còn được
 chấp nhận: đây là thay đổi có chủ đích so với mẫu trước T029, nên kịch bản cũ phải đổi sang một giá trị
 trong danh mục. `asset.source` ghi URL gốc của tài nguyên, hoặc tên model và giấy phép model với `ai-generated`. `fair-use-claim`
@@ -75,7 +76,7 @@ kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đ�
 | `BG-UNIQUE` | Mỗi video có `unique_value` | `design:207` |
 | `BG-TEXT-TEMPLATE` | Chữ trên hình luôn chèn bằng template | `design:187` |
 | `BG-ASSET` | Tài nguyên ghi nguồn và giấy phép | `design:188` |
-| `BG-LICENSE` | `asset.license` nằm trong danh mục giấy phép | `design:188`, mục 6.1 |
+| `BG-LICENSE` | `asset.license` nằm trong danh mục; `ai-generated` chỉ dùng cho cảnh AI | `design:188`, mục 6.1 |
 | `BG-FAIR-USE` (cảnh báo) | `fair-use-claim` cần Giám đốc duyệt từng tài nguyên | `design` mục 6.1 (thứ tự ưu tiên nguồn) |
 | `BG-SOURCE` | Mọi số liệu trong `claims` có nguồn | `skills/truong-phong/mau-the-kanban.md` ("Mọi số liệu có nguồn") |
 | `BG-THIRD-PARTY` | Tổng `stock + news_image + news_clip` ≤ 50% tổng thời lượng | `design` mục 6.1; `templates/channel-bible.vn.md` mục 8 |

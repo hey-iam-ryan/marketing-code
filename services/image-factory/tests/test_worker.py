@@ -1,5 +1,7 @@
 """Test worker Image Factory với bộ tạo hình giả: không GPU, không model, không mạng."""
 import json
+import io
+from contextlib import redirect_stdout
 import os
 import pathlib
 import struct
@@ -115,18 +117,65 @@ class ImageWorkerTest(unittest.TestCase):
         ])
         self.assertEqual([x["scene_id"] for x in result["images"]], ["s3"])
 
-    def test_generator_unavailable_during_generation_falls_back_after_retry(self):
+    def test_generator_unavailable_during_generation_fails_or_defers(self):
         class Broken(FakeGenerator):
             def generate(self, *args):
                 self.calls.append(1)
-                raise worker.GeneratorUnavailable("one image failed")
-        generator = Broken()
-        self.worker = ImageWorker(self.root, generator=generator)
+                raise worker.GeneratorUnavailable("model failed")
+        for defer in (False, True):
+            with self.subTest(defer=defer):
+                generator = Broken()
+                self.worker = ImageWorker(self.root, generator=generator)
+                self.worker.defer_on_resource_error = defer
+                self.write_request([{"scene_id": "s1", "prompt": "cat", "seed": 1}])
+                outcome = self.worker.run_once()
+                self.assertEqual(outcome.reason, "deferred" if defer else "model_unavailable")
+                self.assertEqual(len(generator.calls), 1)
+                if not defer:
+                    self.assertEqual(self.read(protocol.IMAGE_FAILED_NAME)["reason"], "model_unavailable")
+                    (self.package / protocol.IMAGE_FAILED_NAME).unlink()
+
+    def test_heartbeat_after_fallbacks_and_between_retries(self):
+        self.write_request([{"scene_id": "s1", "prompt": "photo", "seed": 1},
+                            {"scene_id": "s2", "prompt": "cat", "seed": 2}])
+        output = io.StringIO()
+        with mock.patch.object(self.generator, "generate", side_effect=RuntimeError("bad")), \
+             mock.patch.object(protocol, "touch_inprogress", wraps=protocol.touch_inprogress) as touch, \
+             redirect_stdout(output):
+            self.assertEqual(self.worker.run_once().reason, "images_done")
+        self.assertEqual(touch.call_count, 3)
+        self.assertEqual(json.loads(output.getvalue())["fallbacks"],
+                         {"prompt_rejected": 1, "generation_failed": 1})
+
+    def test_lost_claim_on_fallback_or_retry_stops_worker(self):
+        for prompt in ("photo", "cat"):
+            with self.subTest(prompt=prompt):
+                self.write_request([{"scene_id": "s1", "prompt": prompt, "seed": 1}])
+                with mock.patch.object(self.generator, "generate", side_effect=RuntimeError("bad")), \
+                     mock.patch.object(protocol, "touch_inprogress", return_value=False):
+                    self.assertEqual(self.worker.run_once().reason, "claim_lost")
+                self.assertFalse((self.package / protocol.IMAGE_DONE_NAME).exists())
+
+    def test_cleanup_occurs_under_directory_lock(self):
         self.write_request([{"scene_id": "s1", "prompt": "cat", "seed": 1}])
-        self.assertTrue(self.worker.run_once().ok)
-        self.assertEqual(len(generator.calls), 2)
-        self.assertEqual(self.read(protocol.IMAGE_MANIFEST_NAME)["fallbacks"],
-                         [{"scene_id": "s1", "reason": "generation_failed"}])
+        original = self.worker._clean_leftovers
+        def cleanup(directory):
+            self.assertTrue(locked[0])
+            original(directory)
+        from contextlib import contextmanager
+        original_lock = protocol._locked_directory
+        locked = [False]
+        @contextmanager
+        def track(directory):
+            with original_lock(directory):
+                locked[0] = True
+                try:
+                    yield
+                finally:
+                    locked[0] = False
+        with mock.patch.object(protocol, "_locked_directory", side_effect=track), \
+             mock.patch.object(self.worker, "_clean_leftovers", side_effect=cleanup):
+            self.assertEqual(self.worker.run_once().reason, "images_done")
 
     def test_budget_expires_between_scenes(self):
         self.write_request([{"scene_id": f"s{i}", "prompt": "cat", "seed": i} for i in (1, 2)], budget_seconds=1)
@@ -136,8 +185,11 @@ class ImageWorkerTest(unittest.TestCase):
             clock[0] = 2
             return result
         clock = [0]
-        with mock.patch.object(worker.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(self.generator, "generate", side_effect=generate):
+        with mock.patch.object(worker.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(self.generator, "generate", side_effect=generate), \
+             mock.patch.object(protocol, "touch_inprogress", wraps=protocol.touch_inprogress) as touch:
             self.assertTrue(self.worker.run_once().ok)
+        self.assertEqual(touch.call_count, 2)
         manifest = self.read(protocol.IMAGE_MANIFEST_NAME)
         self.assertEqual([item["scene_id"] for item in manifest["images"]], ["s1"])
         self.assertEqual(manifest["fallbacks"], [{"scene_id": "s2", "reason": "budget"}])

@@ -36,7 +36,7 @@ Mức: **Rủi ro** (nhiều service, hợp đồng file giữa Ops ↔ image-fa
 ## Thiết kế
 
 1. **Giới hạn:** `MAX_IMAGES_PER_REQUEST = 24` (long không có trần số cảnh; 24 × ~6 s ≈ 2,5 phút, ngân sách mới là
-   giới hạn thật). Một hằng số, hai chỗ kiểm giữ nguyên.
+   giới hạn thật). Ops chỉ gửi 24 cảnh đầu; protocol vẫn từ chối yêu cầu vượt giới hạn.
 2. **Ngân sách:** Ops đọc `IMAGE_PASS_BUDGET_SECONDS` (mặc định 600, số nguyên dương; giá trị sai → mặc định) và ghi
    `budget_seconds` vào `image.request`. `read_image_request` chấp nhận trường này (tùy chọn, số nguyên 1..3600;
    thiếu → không giới hạn, tương thích yêu cầu cũ). image-factory tính từ lúc bắt đầu tạo hình; hết ngân sách thì
@@ -72,7 +72,7 @@ Mức: **Rủi ro** (nhiều service, hợp đồng file giữa Ops ↔ image-fa
 
 | # | Việc | File chính | Kiểm tra |
 |---|---|---|---|
-| A | Giấy phép, giới hạn 24, writer | `scripts/scene_script.py`, `docs/scene-script.md`, `services/video-factory/protocol.py`, `services/ops/dispatcher.py` (`_image_jobs`), `services/ops/content/text_pipeline.py` | test gate `ai-generated`; 8 và 12 cảnh không `StepError`/`ProtocolError`; 25 cảnh vẫn lỗi; prompt writer có luật mới (LLM giả) |
+| A | Giấy phép, giới hạn 24, writer | `scripts/scene_script.py`, `docs/scene-script.md`, `services/video-factory/protocol.py`, `services/ops/dispatcher.py` (`_image_jobs`), `services/ops/content/text_pipeline.py` | test gate `ai-generated`; 8 và 12 cảnh không `StepError`/`ProtocolError`; 25 cảnh gửi 24 hình và các cảnh còn lại dùng preset; protocol từ chối request vượt 24; prompt writer có luật mới (LLM giả) |
 | B | Ngân sách, rơi về preset theo cảnh, chặn treo, report | `services/image-factory/worker.py`, `services/video-factory/protocol.py`, `services/ops/dispatcher.py`, `services/video-factory/worker.py`, `services/ops/content/test_image_flow.py` | hết ngân sách giữa chừng; một cảnh lỗi (thử lại 1 lần); prompt bị chặn một cảnh; tất cả lỗi → vẫn `images.done`, video dựng; treo quá hạn → `image_timeout`; `report.json` có `ai_images` và `ai_image_fallbacks` |
 | C | Cấu hình và tài liệu | `infra/*`, `.github/workflows/deploy.yml`, `scripts/check-deploy-config.sh`, `docs/*`, plan 261115 | actionlint, compose config với env giả, `bash -n`/shellcheck |
 

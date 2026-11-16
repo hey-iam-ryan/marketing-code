@@ -198,7 +198,6 @@ class ImageWorker:
             marker, resumed = claim
             if not protocol.image_request_is_pending(directory):
                 return ImageOutcome(None, True, "idle")
-            self._clean_leftovers(directory)
             request = protocol.read_image_request(self.root, content_id)
             images = request["images"]
             entries: list[dict[str, Any]] = []
@@ -207,6 +206,7 @@ class ImageWorker:
             with protocol._locked_directory(directory):
                 if not protocol._owns_inprogress_unlocked(marker, self.owner):
                     return ImageOutcome(content_id, False, "claim_lost")
+                self._clean_leftovers(directory)
                 assets = directory / protocol.ASSETS_DIR_NAME
                 if assets.is_dir() and not assets.is_symlink():
                     for path in assets.glob("ai-*.png"):
@@ -218,9 +218,13 @@ class ImageWorker:
                 scene_id = item["scene_id"]
                 if budget is not None and time.monotonic() - pass_started >= budget:
                     fallbacks.append({"scene_id": scene_id, "reason": "budget"})
+                    if not protocol.touch_inprogress(marker, self.owner):
+                        return ImageOutcome(content_id, False, "claim_lost")
                     continue
                 if check_prompt(item["prompt"]):
                     fallbacks.append({"scene_id": scene_id, "reason": "prompt_rejected"})
+                    if not protocol.touch_inprogress(marker, self.owner):
+                        return ImageOutcome(content_id, False, "claim_lost")
                     continue
                 started = time.monotonic()
                 data = None
@@ -235,19 +239,19 @@ class ImageWorker:
                         generating = False
                         break
                     except Exception as exc:
-                        if isinstance(exc, GeneratorUnavailable) and (
-                            isinstance(self.generator, _UnavailableGenerator) or self.defer_on_resource_error
-                        ):
+                        if isinstance(exc, GeneratorUnavailable):
                             raise
                         if self.defer_on_resource_error and (_is_oom(exc) or isinstance(exc, MemoryError)):
                             raise
                         generating = False
                         if attempt == 1:
                             data = None
+                        elif not protocol.touch_inprogress(marker, self.owner):
+                            return ImageOutcome(content_id, False, "claim_lost")
                 if data is None:
-                    if not protocol.owns_inprogress(marker, self.owner):
-                        return ImageOutcome(content_id, False, "claim_lost")
                     fallbacks.append({"scene_id": scene_id, "reason": "generation_failed"})
+                    if not protocol.touch_inprogress(marker, self.owner):
+                        return ImageOutcome(content_id, False, "claim_lost")
                     continue
                 name = protocol.image_asset_name(scene_id)
                 with protocol._locked_directory(directory):
@@ -297,6 +301,10 @@ class ImageWorker:
                     "generated_at": _now(),
                 })
                 (directory / protocol.IMAGE_FAILED_NAME).unlink(missing_ok=True)
+            if fallbacks:
+                counts = {reason: sum(item["reason"] == reason for item in fallbacks)
+                          for reason in sorted({item["reason"] for item in fallbacks})}
+                print(json.dumps({"content_id": content_id, "fallbacks": counts}, ensure_ascii=False), flush=True)
             return ImageOutcome(content_id, True, "images_done", (), resumed)
         except (KeyboardInterrupt, SystemExit):
             interrupted = True

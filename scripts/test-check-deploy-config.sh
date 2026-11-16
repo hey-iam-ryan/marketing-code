@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Kiểm thử scripts/check-deploy-config.sh với `gh` giả trên PATH: không gọi mạng,
-# không dùng Secret/Variable thật. Fixture là danh sách TÊN (kèm cột giả để chắc
-# script không đọc/in giá trị: chỉ chấp nhận `--json name -q .[].name`).
+# không dùng Secret/Variable thật. Fixture liệt kê tên và một giá trị COMPOSE_PROFILES giả;
+# kiểm tra không in giá trị của các biến hay Secret.
 # Dùng: bash scripts/test-check-deploy-config.sh   (thoát mã 1 nếu có ca lỗi)
 set -euo pipefail
 
@@ -19,9 +19,8 @@ ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; sed 's/^/    /' "$TMP/out" 2>/dev/null || true; }
 no_values() { ! grep -qE 'fake-value-sentinel|2026-11-15T00:00:00Z' "$TMP/out"; }
 
-# `gh` giả: `secret list`/`variable list` chỉ trả tên khi được gọi đúng dạng
-# `--json name -q .[].name`; gọi dạng khác thì trả cả cột giả để test bắt được việc đọc
-# giá trị (nhất là khi chạy bash -x). `repo view` trả tên repo giả. Lệnh khác: lỗi.
+# `gh` giả trả tên cho list và giá trị COMPOSE_PROFILES giả cho variable get.
+# Cột giả giúp phát hiện giá trị bị in, kể cả khi chạy bash -x.
 mkdir -p "$TMP/bin" "$TMP/gh"
 cat >"$TMP/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
@@ -34,6 +33,10 @@ fi
 if [ "${FAKE_GH_FAIL:-}" = "1" ]; then
   echo "fake-gh-failure-detail" >&2
   exit 1
+fi
+if [ "${1:-}" = "variable" ] && [ "${2:-}" = "get" ]; then
+  cat "$dir/compose-profiles.txt"
+  exit 0
 fi
 kind="${1:-}"
 shift || true
@@ -67,6 +70,7 @@ FAKE
 chmod +x "$TMP/bin/gh"
 
 make_fixtures() {  # danh sách TÊN lấy từ deploy.yml; cột 2/3 là dữ liệu giả, không phải giá trị
+  printf '%s\n' 'video,image' >"$TMP/gh/compose-profiles.txt"
   : >"$TMP/gh/secrets.txt"
   : >"$TMP/gh/variables.txt"
   grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
@@ -255,6 +259,20 @@ make_fixtures
 run_check owner/marketing-code - 0 x
 if [ "$RC" -eq 0 ] && no_values; then
   ok "bash -x: không lộ giá trị"; else bad "bash -x lộ giá trị (rc=$RC)"; fi
+
+# 15. Giá trị profile không rỗng phải chứa video như một profile riêng.
+make_fixtures
+printf '%s\n' 'image,video-extra' >"$TMP/gh/compose-profiles.txt"
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q 'COMPOSE_PROFILES.*video' "$TMP/out"; then
+  ok "profile thiếu video: chặn deploy"
+else bad "profile thiếu video (rc=$RC)"; fi
+printf '%s\n' 'image,video' >"$TMP/gh/compose-profiles.txt"
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 0 ]; then ok "profile có video"; else bad "profile có video (rc=$RC)"; fi
+: >"$TMP/gh/compose-profiles.txt"
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 0 ]; then ok "profile rỗng giữ giá trị server"; else bad "profile rỗng (rc=$RC)"; fi
 
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
 [ "$FAIL" -eq 0 ]

@@ -47,7 +47,7 @@ EFFECT_DUCK_RATIO = 8
 # tests/test_audio_mixer.py::LicenceCatalogueSyncTest asserts the two catalogues
 # stay identical without coupling this module to the Ops image.
 AUDIO_LICENSES = frozenset(
-    {"ai-generated", "public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
+    {"public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 )
 AUDIO_LICENSE_ALIASES = {
     "cc0": "public-domain",

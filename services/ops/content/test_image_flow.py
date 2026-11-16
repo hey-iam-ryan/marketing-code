@@ -171,11 +171,13 @@ class ImageFlowTest(unittest.TestCase):
             template = script["scenes"][0]
             script["scenes"] = [{**template, "id": f"s{i}"} for i in range(count)]
             self.use_script(script)
+            self.assertEqual(len(_image_jobs(self.root, self.content_id, protocol)), min(count, 24))
             if count == 25:
-                with self.assertRaises(StepError):
-                    _image_jobs(self.root, self.content_id, protocol)
-            else:
-                self.assertEqual(len(_image_jobs(self.root, self.content_id, protocol)), count)
+                self.step(images_enabled=True).start(self.content_id, self.digest, NOW)
+                request = self.read(protocol.IMAGE_REQUEST_NAME)
+                self.assertEqual(len(request["images"]), 24)
+                self.assertEqual(protocol.read_image_request(self.root, self.content_id)["images"], request["images"])
+                (self.package / protocol.IMAGE_REQUEST_NAME).unlink()
         self.use_script(ai_script())
         for value in ("0", "-1", "bad", "3601", "1.5", ""):
             with self.subTest(value=value):
@@ -212,6 +214,7 @@ class ImageFlowTest(unittest.TestCase):
             self.assertTrue(started.wait(5))
             path = self.package / protocol.IMAGE_REQUEST_NAME
             os.utime(path, (1, 1))
+            os.utime(self.package / protocol.IMAGE_INPROGRESS_NAME, (1, 1))
             self.assertEqual(step.status(self.content_id, token).state, "pending")
         finally:
             resume.set()
@@ -255,6 +258,56 @@ class ImageFlowTest(unittest.TestCase):
             state, manifest = step._image_state(protocol, self.package, self.digest)
         self.assertEqual(state, "done")
         self.assertEqual(manifest["fallbacks"], [{"scene_id": "s1", "reason": "image_timeout"}])
+
+    def test_timeout_uses_latest_worker_heartbeat(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        step.start(self.content_id, self.digest, NOW)
+        os.utime(self.package / protocol.IMAGE_REQUEST_NAME, (1, 1))
+        marker = self.package / protocol.IMAGE_INPROGRESS_NAME
+        marker.write_text('{}')
+        os.utime(marker, (1200, 1200))
+        with mock.patch("dispatcher.time.time", return_value=1400):
+            self.assertEqual(step._image_state(protocol, self.package, self.digest), ("pending", None))
+        os.utime(marker, (1000, 1000))
+        with mock.patch("dispatcher.time.time", return_value=1400):
+            self.assertEqual(step._image_state(protocol, self.package, self.digest)[0], "done")
+
+    def test_heartbeat_updated_while_waiting_for_timeout_lock_is_preserved(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        step.start(self.content_id, self.digest, NOW)
+        os.utime(self.package / protocol.IMAGE_REQUEST_NAME, (1, 1))
+        marker = self.package / protocol.IMAGE_INPROGRESS_NAME
+        marker.write_text('{}')
+        os.utime(marker, (1, 1))
+        original_lock = protocol._locked_directory
+        @contextmanager
+        def heartbeat_before_lock(directory):
+            os.utime(marker, (1300, 1300))
+            with original_lock(directory):
+                yield
+        with mock.patch.object(protocol, "_locked_directory", side_effect=heartbeat_before_lock), \
+             mock.patch("dispatcher.time.time", return_value=1400):
+            self.assertEqual(step._image_state(protocol, self.package, self.digest), ("pending", None))
+        self.assertTrue(marker.exists())
+
+    def test_completed_state_is_reread_after_releasing_timeout_lock(self):
+        step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})
+        step.start(self.content_id, self.digest, NOW)
+        os.utime(self.package / protocol.IMAGE_REQUEST_NAME, (1, 1))
+        original_lock = protocol._locked_directory
+        inside = [False]
+        @contextmanager
+        def no_recursive_lock(directory):
+            self.assertFalse(inside[0], "reread attempted while lock is held")
+            with original_lock(directory):
+                inside[0] = True
+                try:
+                    yield
+                finally:
+                    inside[0] = False
+        with mock.patch.object(protocol, "_locked_directory", side_effect=no_recursive_lock), \
+             mock.patch.object(protocol, "image_request_is_pending", side_effect=[False, True]):
+            self.assertEqual(step._image_state(protocol, self.package, self.digest)[0], "done")
 
     def test_completed_image_while_waiting_for_timeout_lock_is_preserved(self):
         step = self.step(images_enabled=True, environ={"IMAGE_PASS_BUDGET_SECONDS": "1"})

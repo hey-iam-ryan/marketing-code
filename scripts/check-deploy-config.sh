@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Kiểm tra trước khi deploy: đối chiếu TÊN GitHub Secret/Variable mà deploy.yml và các
 # script ghi env dùng với tên đang có trên repo. Chỉ tải TÊN bằng
-# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị);
-# không bao giờ in giá trị.
+# `gh secret list --json name` và `gh variable list --json name`; chỉ đọc giá trị
+# COMPOSE_PROFILES để kiểm tra profile video, không bao giờ in giá trị.
 #
 # Dùng: scripts/check-deploy-config.sh
 #   Repo: $GITHUB_REPOSITORY; nếu biến này trống thì `gh repo view`.
@@ -154,6 +154,15 @@ list_names secret "$WORK/secrets.txt" \
 list_names variable "$WORK/variables.txt" \
   || die "Không đọc được danh sách Variable của $REPO (kiểm tra gh auth status)."
 
+# Giá trị rỗng giữ cấu hình trên server; giá trị khác rỗng phải giữ profile video.
+if grep -Fxq COMPOSE_PROFILES "$WORK/variables.txt"; then
+  gh variable get COMPOSE_PROFILES -R "$REPO" >"$WORK/compose-profiles" 2>/dev/null \
+    || die "Không đọc được Variable COMPOSE_PROFILES của $REPO."
+  if ! awk 'BEGIN { FS="," } { if (length($0) > 0) { present=1; for (i=1; i<=NF; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i); if ($i == "video") video=1 } } } END { exit (present && !video) }' "$WORK/compose-profiles"; then
+    die "COMPOSE_PROFILES thiếu profile video; deploy sẽ tắt container video."
+  fi
+fi
+
 # Tên thực sự được deploy.yml truyền vào: secrets.X là Secret, vars.X là Variable.
 grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
   while IFS=. read -r kind name; do
@@ -260,7 +269,7 @@ while IFS='|' read -r name kind group level eff note; do
   fi
 done <"$WORK/expected.txt"
 
-echo "Kiểm tra cấu hình deploy — chỉ tải TÊN Secret/Variable, không tải hoặc in giá trị."
+echo "Kiểm tra cấu hình deploy — không in giá trị Secret/Variable."
 echo "Repo: $REPO"
 echo
 

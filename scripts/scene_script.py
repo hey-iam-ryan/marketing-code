@@ -218,8 +218,13 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
             out.append(Finding("error", "BG-TEXT-TEMPLATE", f"{vpath}.text_render",
                                "chữ trên hình phải chèn bằng template: đặt text_render: template"))
 
+    asset = visual.get("asset")
+    if (vtype not in AI_VISUALS and isinstance(asset, dict)
+            and _s(asset.get("license")) and _license_key(asset["license"]) == "ai-generated"):
+        out.append(Finding("error", "BG-LICENSE", f"{vpath}.asset.license",
+                           "ai-generated chỉ dùng cho ai_image hoặc ai_video"))
+
     if vtype in ASSET_TYPES:
-        asset = visual.get("asset")
         if not isinstance(asset, dict):
             out.append(Finding("error", "BG-ASSET", f"{vpath}.asset", f"loại '{vtype}' cần asset có source và license"))
         else:
