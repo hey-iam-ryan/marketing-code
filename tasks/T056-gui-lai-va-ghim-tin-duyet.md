@@ -2,6 +2,7 @@
 id: T056
 title: "[Ryan] Hermes gửi lại và ghim tin duyệt"
 stream: S4
+issue: 286
 status: xong
 wait: []
 ---

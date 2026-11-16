@@ -2,6 +2,7 @@
 id: T059
 title: "[Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện"
 stream: S2
+issue: 290
 status: cho-duyet
 wait: []
 ---

@@ -2,6 +2,7 @@
 id: T054
 title: "[Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên"
 stream: S4
+issue: 285
 status: ready
 wait: []
 ---

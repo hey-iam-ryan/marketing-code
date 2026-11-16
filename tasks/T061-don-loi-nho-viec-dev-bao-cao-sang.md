@@ -2,6 +2,7 @@
 id: T061
 title: "[Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng"
 stream: S4
+issue: 292
 status: xong
 wait: []
 ---
