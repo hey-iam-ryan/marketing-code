@@ -59,6 +59,17 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import package
+from approval_resend import (
+    EXPIRE_REASON_DIRECTOR_RESEND,
+    MIN_INTERVAL_SECONDS as RESEND_MIN_INTERVAL_SECONDS,
+    PendingRequest as ResendRequest,
+    ResendChannelError,
+    discard_request as discard_resend_request,
+    is_stale as resend_request_is_stale,
+    pending_requests as pending_resend_requests,
+    read_request as read_resend_request,
+    write_reply as write_resend_reply,
+)
 from ops_queue import Job, OpsQueue, PermanentError, State, TransientError, parse_queue_map
 from telegram_channel import (
     DEFAULT_API_BASE,
@@ -88,6 +99,14 @@ PROCESSING_TEXT = "Đang xử lý…"
 REPLACED_STATUS = (
     "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi);"
     " duyệt ở tin mới nhất."
+)
+REPLACED_RESEND_STATUS = (
+    "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (theo yêu cầu của Giám đốc);"
+    " duyệt ở tin mới nhất."
+)
+RESEND_UNKNOWN_CONTENT_TEXT = (
+    "Không có yêu cầu duyệt nào đang chờ cho {content_id};"
+    " kiểm tra lại mã gói."
 )
 
 KIND_SCRIPT = "script"
@@ -175,6 +194,7 @@ class ApprovalRequest:
     decided_at: float | None = None
     message_text: str | None = None
     status_text: str | None = None
+    expire_reason: str | None = None
 
     @property
     def pinned_hash(self) -> str | None:
@@ -204,6 +224,15 @@ class RequestJob:
     account: str
     approved_hash: str
     run_at: float
+
+
+@dataclass(frozen=True)
+class ResendOutcome:
+    """Kết quả một yêu cầu gửi lại duyệt do ``ops-mcp`` gửi; dùng cho test."""
+
+    content_id: str
+    ok: bool
+    error: str | None = None
 
 
 def _enabled(value: object) -> bool:
@@ -334,6 +363,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     video_message_id TEXT,
     message_text TEXT,
     status_text TEXT,
+    expire_reason TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -369,6 +399,7 @@ CREATE TABLE approval_requests (
     video_message_id TEXT,
     message_text TEXT,
     status_text TEXT,
+    expire_reason TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
     decided_by  INTEGER
@@ -377,10 +408,12 @@ CREATE TABLE approval_requests (
     """
 INSERT INTO approval_requests
     (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-     video_message_id, message_text, status_text, created_at, decided_at, decided_by)
+     video_message_id, message_text, status_text, expire_reason, created_at,
+     decided_at, decided_by)
 SELECT
     rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
-    video_message_id, message_text, status_text, created_at, decided_at, decided_by
+    video_message_id, message_text, status_text, expire_reason, created_at,
+    decided_at, decided_by
 FROM approval_requests_old
 """,
     "DROP TABLE approval_requests_old",
@@ -455,6 +488,10 @@ class ApprovalStore:
             if "status_text" not in columns:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN status_text TEXT"
+                )
+            if "expire_reason" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN expire_reason TEXT"
                 )
             row = self._conn.execute(
                 "SELECT sql FROM sqlite_master"
@@ -651,6 +688,57 @@ class ApprovalStore:
             return None
         return self._request_from_row(row)
 
+    def latest_pending_request(
+        self, content_id: str, *, sent_only: bool = True
+    ) -> ApprovalRequest | None:
+        """Yêu cầu ``pending`` mới nhất của ``content_id``, bất kể loại.
+
+        Dùng cho yêu cầu gửi lại của Hermes: chỉ có yêu cầu đang chờ mới được gửi
+        lại. ``sent_only`` bỏ qua bản ghi chưa có ``message_id`` (đang gửi hoặc mồ
+        côi do tiến trình chết), tránh báo đã gửi lại khi không có nút thật.
+        """
+        if not isinstance(content_id, str) or not content_id.strip():
+            return None
+        condition = " AND message_id IS NOT NULL" if sent_only else ""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT * FROM approval_requests"
+                f" WHERE content_id = ? AND state = 'pending'{condition}"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (content_id.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._request_from_row(row)
+
+    def resend_requested_at(self, content_id: str) -> float | None:
+        """Mốc gửi lại duyệt gần nhất của ``content_id``; ``None`` nếu chưa có."""
+        key = _resend_key(content_id)
+        if key is None:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM approval_meta WHERE key = ?", (key,)
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def record_resend_request(self, content_id: str, when: float) -> None:
+        """Ghi mốc gửi lại duyệt để giới hạn một lần mỗi nội dung trong 2 phút."""
+        key = _resend_key(content_id)
+        if key is None:
+            raise ValueError("content_id phải là chuỗi không rỗng")
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO approval_meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(float(when))),
+            )
+
     def decide(
         self, short_id: str, state: str, decided_by: int, decided_at: float
     ) -> ApprovalRequest | None:
@@ -674,16 +762,24 @@ class ApprovalStore:
             except KeyError:
                 return None
 
-    def expire(self, short_id: str) -> ApprovalRequest | None:
+    def expire(
+        self, short_id: str, *, reason: str | None = None
+    ) -> ApprovalRequest | None:
         """Chuyển yêu cầu ``pending`` sang ``expired``; trạng thái khác giữ nguyên.
 
-        Trả yêu cầu sau khi xử lý, hoặc ``None`` nếu không có mã này.
+        ``reason`` là mã máy đọc của lý do thay yêu cầu (ví dụ ``director_resend``);
+        Dispatcher dùng để chọn đúng câu bình luận trên thẻ. Trả yêu cầu sau khi xử
+        lý, hoặc ``None`` nếu không có mã này.
         """
+        if reason is not None and (
+            not isinstance(reason, str) or not reason.strip()
+        ):
+            raise ValueError("reason phải là chuỗi không rỗng hoặc None")
         with self._lock:
             self._conn.execute(
-                "UPDATE approval_requests SET state = 'expired'"
+                "UPDATE approval_requests SET state = 'expired', expire_reason = ?"
                 " WHERE short_id = ? AND state = 'pending'",
-                (short_id,),
+                (reason, short_id),
             )
             try:
                 return self._get(short_id)
@@ -805,7 +901,14 @@ class ApprovalStore:
             ),
             message_text=row["message_text"],
             status_text=row["status_text"],
+            expire_reason=row["expire_reason"],
         )
+
+
+def _resend_key(content_id: object) -> str | None:
+    if not isinstance(content_id, str) or not content_id.strip():
+        return None
+    return "resend_at:" + content_id.strip()
 
 
 class ApprovalService:
@@ -829,6 +932,8 @@ class ApprovalService:
         packages_root: str | None = None,
         clock: Callable[[], float] = time.time,
         timezone: str | None = None,
+        resend_dir: str | None = None,
+        resend_min_interval_seconds: float = RESEND_MIN_INTERVAL_SECONDS,
     ) -> None:
         if not isinstance(settings, ApprovalSettings):
             raise TypeError("settings phải là ApprovalSettings")
@@ -847,6 +952,12 @@ class ApprovalService:
             raise ValueError("timeout_seconds phải > 0")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
+        if resend_dir is not None and (
+            not isinstance(resend_dir, str) or not resend_dir.strip()
+        ):
+            raise ValueError("resend_dir phải là chuỗi không rỗng hoặc None")
+        if resend_min_interval_seconds <= 0:
+            raise ValueError("resend_min_interval_seconds phải > 0")
 
         self._settings = settings
         self._store = store
@@ -858,6 +969,8 @@ class ApprovalService:
         self._root = packages_root
         self._clock = clock
         self._timezone = _process_timezone(timezone)
+        self._resend_dir = resend_dir.strip() if resend_dir is not None else None
+        self._resend_min_interval = float(resend_min_interval_seconds)
         self._notify_lock = threading.Lock()
         self._poll_thread: threading.Thread | None = None
         self._poll_stop: threading.Event | None = None
@@ -1021,6 +1134,7 @@ class ApprovalService:
             self._store.delete_request(short_id)
             raise PermanentError("Telegram trả về ok nhưng thiếu message_id")
         self._store.set_message_id(short_id, str(message_id), text)
+        self._pin_message(str(message_id))
         logging.getLogger(__name__).info(
             "Đã gửi yêu cầu duyệt %s (%s)", content_id, kind
         )
@@ -1082,17 +1196,20 @@ class ApprovalService:
         """Đọc yêu cầu theo mã ngắn mà Dispatcher đã lưu; ``None`` nếu không có."""
         return self._store.get_request(short_id)
 
-    def expire(self, short_id: str) -> ApprovalRequest | None:
+    def expire(
+        self, short_id: str, *, reason: str | None = None
+    ) -> ApprovalRequest | None:
         """Đánh dấu yêu cầu đang chờ là hết hiệu lực; trả ``None`` nếu không có.
 
         Chỉ yêu cầu vừa chuyển từ ``pending`` sang ``expired`` mới bị sửa tin nhắn,
         nên Dispatcher gọi lại không tạo thêm dòng trạng thái; lỗi sửa tin không làm
-        hỏng việc expire.
+        hỏng việc expire. ``reason`` được lưu để Dispatcher chọn đúng câu bình luận
+        (ví dụ ``director_resend``).
         """
         before = self._store.get_request(short_id)
         if before is None:
             return None
-        expired = self._store.expire(short_id)
+        expired = self._store.expire(short_id, reason=reason)
         if (
             expired is not None
             and before.state == "pending"
@@ -1100,6 +1217,98 @@ class ApprovalService:
         ):
             self._notify_terminal(expired, self._clock())
         return expired
+
+    def process_resend_requests(
+        self, now: float | None = None
+    ) -> list[ResendOutcome]:
+        """Nhận yêu cầu gửi lại duyệt do ``ops-mcp`` ghi, mỗi nhịp một lần.
+
+        Chỉ yêu cầu đang ``pending`` mới được thay; mỗi nội dung tối đa một lần
+        trong ``resend_min_interval_seconds`` (2 phút). Không bao giờ gọi
+        ``OpsQueue.approve`` hay Publisher. Mỗi tệp yêu cầu đều nhận đúng một tệp
+        trả lời để Hermes không phải đoán.
+        """
+        if self._resend_dir is None:
+            return []
+        now_value = self._clock() if now is None else _require_epoch("now", now)
+        outcomes: list[ResendOutcome] = []
+        for request in pending_resend_requests(self._resend_dir):
+            outcomes.append(self._handle_resend(request, now_value))
+        return outcomes
+
+    def _handle_resend(
+        self, request: ResendRequest, now: float
+    ) -> ResendOutcome:
+        logger = logging.getLogger(__name__)
+        if resend_request_is_stale(request):
+            discard_resend_request(request)
+            error = (
+                "Yêu cầu gửi lại đã quá cũ; gọi lại tool nếu vẫn cần."
+            )
+            self._reply_resend(request, ok=False, error=error)
+            return ResendOutcome(request.content_id, False, error)
+        try:
+            content_id = read_resend_request(request)
+        except ResendChannelError as exc:
+            discard_resend_request(request)
+            self._reply_resend(request, ok=False, error=str(exc))
+            logger.warning(
+                "Yêu cầu gửi lại duyệt không hợp lệ; đã bỏ qua"
+            )
+            return ResendOutcome(request.content_id, False, str(exc))
+        discard_resend_request(request)
+        pending = self._store.latest_pending_request(content_id)
+        if pending is None:
+            error = RESEND_UNKNOWN_CONTENT_TEXT.format(content_id=content_id)
+            self._reply_resend(request, ok=False, error=error)
+            logger.info(
+                "Yêu cầu gửi lại duyệt content=%s outcome=not_pending", content_id
+            )
+            return ResendOutcome(content_id, False, error)
+        last = self._store.resend_requested_at(content_id)
+        if last is not None and now < last + self._resend_min_interval:
+            wait = max(1, math.ceil(last + self._resend_min_interval - now))
+            error = (
+                f"Vừa gửi lại yêu cầu duyệt cho {content_id};"
+                f" chờ thêm {wait} giây rồi thử lại."
+            )
+            self._reply_resend(request, ok=False, error=error)
+            logger.info(
+                "Yêu cầu gửi lại duyệt content=%s outcome=rate_limited",
+                content_id,
+            )
+            return ResendOutcome(content_id, False, error)
+        self._store.record_resend_request(content_id, now)
+        expired = self._store.expire(
+            pending.short_id, reason=EXPIRE_REASON_DIRECTOR_RESEND
+        )
+        if expired is None or expired.state != "expired":
+            error = (
+                f"Yêu cầu duyệt của {content_id} vừa thay đổi; thử lại."
+            )
+            self._reply_resend(request, ok=False, error=error)
+            logger.info(
+                "Yêu cầu gửi lại duyệt content=%s outcome=raced", content_id
+            )
+            return ResendOutcome(content_id, False, error)
+        self._notify_terminal(expired, now)
+        self._reply_resend(request, ok=True)
+        logger.info(
+            "Yêu cầu gửi lại duyệt content=%s outcome=expired", content_id
+        )
+        return ResendOutcome(content_id, True)
+
+    def _reply_resend(
+        self, request: ResendRequest, *, ok: bool, error: str | None = None
+    ) -> None:
+        try:
+            write_resend_reply(
+                self._resend_dir or "", request, ok=ok, error=error
+            )
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Không ghi được trả lời yêu cầu gửi lại duyệt; bỏ qua"
+            )
 
     def tick(self, now: float | None = None) -> list[CallbackOutcome]:
         """Đọc callback mới và xử lý; trả kết quả từng callback.
@@ -1110,6 +1319,9 @@ class ApprovalService:
         thường, và ``approve`` idempotent nếu phải xử lý lại sau khi tiến trình chết.
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
+        # Yêu cầu gửi lại từ Hermes được xử lý trước callback Telegram để không phụ
+        # thuộc việc getUpdates có lỗi hay không.
+        self.process_resend_requests(now_value)
         try:
             updates = self._get_updates()
         except (TransientError, PermanentError) as exc:
@@ -1565,6 +1777,7 @@ class ApprovalService:
             )
             self._reply_to_request(fresh, status)
             self._store.set_status_text(fresh.short_id, status)
+            self._unpin_message(fresh.message_id)
 
     def _report_raced_decision(
         self,
@@ -1589,6 +1802,8 @@ class ApprovalService:
         accounts: Iterable[str] | None = None,
     ) -> str:
         if request.state == "expired":
+            if request.expire_reason == EXPIRE_REASON_DIRECTOR_RESEND:
+                return REPLACED_RESEND_STATUS
             return REPLACED_STATUS
         stamp = datetime.fromtimestamp(
             request.decided_at if request.decided_at is not None else now,
@@ -1853,6 +2068,38 @@ class ApprovalService:
         if isinstance(message_id, bool) or not isinstance(message_id, int):
             return False
         return request.message_id is not None and str(message_id) == request.message_id
+
+    def _pin_message(self, message_id: str | None) -> None:
+        """Ghim tin nhắn duyệt mới; thiếu quyền chỉ ghi WARNING, không chặn gửi."""
+        self._set_pin(message_id, pinned=True)
+
+    def _unpin_message(self, message_id: str | None) -> None:
+        """Bỏ ghim khi yêu cầu có kết quả cuối; lỗi chỉ ghi WARNING."""
+        self._set_pin(message_id, pinned=False)
+
+    def _set_pin(self, message_id: str | None, *, pinned: bool) -> None:
+        if message_id is None:
+            return
+        try:
+            numeric_id = int(message_id)
+        except (TypeError, ValueError):
+            return
+        params: dict[str, object] = {
+            "chat_id": self._settings.chat_id,
+            "message_id": numeric_id,
+        }
+        if pinned:
+            params["disable_notification"] = True
+        try:
+            self._call(
+                "pinChatMessage" if pinned else "unpinChatMessage", params
+            )
+        except (TransientError, PermanentError):
+            # Bot thường thiếu quyền "Pin messages"; việc ghim chỉ là tiện ích.
+            logging.getLogger(__name__).warning(
+                "Không %s được tin nhắn duyệt; bỏ qua",
+                "ghim" if pinned else "bỏ ghim",
+            )
 
     def _delete_message(self, message_id: str) -> None:
         """Xóa tin video mồ côi; lỗi mạng/API được bỏ qua, không che lỗi gốc."""

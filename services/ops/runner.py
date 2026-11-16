@@ -352,6 +352,7 @@ def build_approvals(
         transport=transport,
         packages_root=root,
         clock=clock,
+        resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
     )
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues

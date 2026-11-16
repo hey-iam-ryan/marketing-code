@@ -50,6 +50,7 @@ from types import ModuleType
 from typing import Any, Protocol
 
 import package
+from approval_resend import EXPIRE_REASON_DIRECTOR_RESEND
 from approvals import KIND_PACKAGE, KIND_SCRIPT
 from planner.github import validate_repo
 from planner.labels import (
@@ -146,6 +147,11 @@ PACKAGE_RESET_TARGETS_CHANGED = "targets_changed"
 PACKAGE_RESET_REQUEST_EXPIRED = "request_expired"
 PACKAGE_RESET_REQUEST_MISSING = "request_missing"
 PACKAGE_RESET_NEEDS_VIDEO = "needs_video_preview"
+PACKAGE_RESET_DIRECTOR_RESEND = EXPIRE_REASON_DIRECTOR_RESEND
+DIRECTOR_RESEND_EVENT = "Giám đốc yêu cầu gửi lại yêu cầu duyệt; duyệt lại"
+DIRECTOR_RESEND_COMMENT = (
+    "Gửi lại yêu cầu duyệt theo yêu cầu của Giám đốc."
+)
 
 # Lý do hủy yêu cầu duyệt gói cũ → (event, bình luận thẻ) để Giám đốc thấy
 # đúng nguyên nhân thay vì luôn báo "gói đã đổi".
@@ -171,6 +177,10 @@ _PACKAGE_RESET_MESSAGES: Mapping[str, tuple[str, str]] = {
         "yêu cầu duyệt gói chưa có video xem trước; duyệt lại",
         "Yêu cầu duyệt cũ chưa có video xem trước;"
         " gửi yêu cầu mới kèm video.",
+    ),
+    PACKAGE_RESET_DIRECTOR_RESEND: (
+        DIRECTOR_RESEND_EVENT,
+        DIRECTOR_RESEND_COMMENT,
     ),
 }
 
@@ -1333,7 +1343,12 @@ class Dispatcher:
         mới ghim digest hiện tại. Lỗi đọc tạm thời không vào đây.
         """
         if status == "expired":
-            return self._reset_script_review(job, now, events)
+            return self._reset_script_review(
+                job,
+                now,
+                events,
+                director_resend=self._director_resend(job.script_request),
+            )
         if status is None and job.script_request:
             return self._reset_script_review(job, now, events)
         if status != "pending":
@@ -1412,8 +1427,14 @@ class Dispatcher:
         now: float,
         events: list[str],
         script_hash: str | None = None,
+        *,
+        director_resend: bool = False,
     ) -> bool:
-        """Hủy yêu cầu duyệt kịch bản cũ và đưa job về ``text_done`` với digest hiện tại."""
+        """Hủy yêu cầu duyệt kịch bản cũ và đưa job về ``text_done`` với digest hiện tại.
+
+        ``director_resend`` chọn câu event/bình luận riêng khi Giám đốc chủ động xin
+        gửi lại; các lý do khác giữ câu "không còn hiệu lực" như trước.
+        """
         if script_hash is None:
             script_hash = self._current_script_digest(job.content_id)
         if script_hash is None:
@@ -1455,12 +1476,20 @@ class Dispatcher:
             next_attempt_at=None,
         ):
             return True
-        events.append(
-            f"{job.content_id}: yêu cầu duyệt kịch bản không còn hiệu lực; duyệt lại"
+        event_text = (
+            DIRECTOR_RESEND_EVENT
+            if director_resend
+            else "yêu cầu duyệt kịch bản không còn hiệu lực; duyệt lại"
         )
+        events.append(f"{job.content_id}: {event_text}")
         self._comment_card(
             job,
-            "Yêu cầu duyệt kịch bản không còn hiệu lực; gửi yêu cầu duyệt mới.",
+            (
+                DIRECTOR_RESEND_COMMENT
+                if director_resend
+                else "Yêu cầu duyệt kịch bản không còn hiệu lực;"
+                " gửi yêu cầu duyệt mới."
+            ),
             TEXT_DONE,
         )
         return True
@@ -1491,7 +1520,14 @@ class Dispatcher:
         """
         if status == "expired":
             return self._reset_package_request(
-                job, now, events, reason=PACKAGE_RESET_REQUEST_EXPIRED
+                job,
+                now,
+                events,
+                reason=(
+                    PACKAGE_RESET_DIRECTOR_RESEND
+                    if self._director_resend(job.package_request)
+                    else PACKAGE_RESET_REQUEST_EXPIRED
+                ),
             )
         if status is None and job.package_request:
             return self._reset_package_request(
@@ -1536,6 +1572,22 @@ class Dispatcher:
             fingerprint,
             reason=PACKAGE_RESET_PACKAGE_CHANGED,
         )
+
+    def _director_resend(self, short_id: str | None) -> bool:
+        """Yêu cầu vừa hết hiệu lực vì Giám đốc xin gửi lại (không phải gói đổi)."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return False
+        reader = getattr(self._approvals, "expire_reason", None)
+        if not callable(reader):
+            return False
+        try:
+            return reader(short_id) == PACKAGE_RESET_DIRECTOR_RESEND
+        except Exception:
+            self._log.debug(
+                "Dispatcher: không đọc được lý do hết hiệu lực của yêu cầu duyệt",
+                exc_info=True,
+            )
+            return False
 
     def _package_request_needs_video(self, job: DispatcherJob) -> bool:
         """Yêu cầu đang chờ là gói video nhưng chưa có tin video (tạo trước bản này)."""
@@ -2763,6 +2815,15 @@ class TelegramApprovalChannel:
         if not isinstance(short_id, str) or not short_id.strip():
             return None
         self._service.expire(short_id)
+
+    def expire_reason(self, short_id: str) -> str | None:
+        """Mã lý do hết hiệu lực đã lưu; ``None`` khi không có bản ghi."""
+        if not isinstance(short_id, str) or not short_id.strip():
+            return None
+        request = self._service.get_request(short_id)
+        if request is None:
+            return None
+        return getattr(request, "expire_reason", None)
 
     def script_status(self, short_id: str, expected_hash: str) -> str | None:
         return self._status(KIND_SCRIPT, short_id, expected_hash)

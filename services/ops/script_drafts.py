@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import approval_resend
 import package
 from content.brief import BriefError, load_brief
 from content.http import default_transport
@@ -375,6 +376,54 @@ class ScriptDrafts:
             self._quota(-1, day, sending=True)
             raise
         return {"content_id": content_id, "messages_sent": sent}
+
+    def resend_approval(self, content_id):
+        """Xin Ops đăng lại nút duyệt đang chờ; không bao giờ tự duyệt.
+
+        Chỉ ghi một tệp yêu cầu nhỏ vào volume riêng cho ``ops-mcp``; Ops kiểm tra
+        yêu cầu còn ``pending`` và giới hạn 2 phút mỗi nội dung. Trả lời của Ops
+        quyết định thành công hay lỗi, nên Hermes không báo nhầm khi Ops không chạy.
+        """
+        root = str(
+            self.settings.get(approval_resend.RESEND_DIR_ENV) or ""
+        ).strip()
+        if not root:
+            raise DraftError(
+                "Chưa bật kênh gửi lại yêu cầu duyệt", stage="config",
+                detail="thiếu APPROVAL_RESEND_DIR trên ops-mcp",
+            )
+        try:
+            content_id = package.validate_content_id(content_id)
+        except package.PackageError:
+            raise DraftError(
+                "Mã nội dung không hợp lệ", stage="content_id",
+                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+            ) from None
+        try:
+            reply = approval_resend.submit(root, content_id)
+        except package.InvalidContentIdError:
+            raise DraftError(
+                "Mã nội dung không hợp lệ", stage="content_id",
+                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+            ) from None
+        except approval_resend.ResendChannelError as exc:
+            raise DraftError(str(exc), stage="resend") from None
+        except OSError:
+            raise DraftError(
+                "Không ghi được yêu cầu gửi lại duyệt", stage="resend",
+                detail="kiểm tra volume approval-requests của ops-mcp",
+            ) from None
+        if not reply.ok:
+            raise DraftError(
+                reply.error or "Không gửi lại được yêu cầu duyệt",
+                stage="resend",
+            )
+        return {
+            "content_id": content_id,
+            "status": "resend_requested",
+            "message": "Đã gửi lại yêu cầu duyệt; nút ✅/❌ mới ở cuối topic"
+            " #duyệt và được ghim khi Ops đăng.",
+        }
 
     def get_bot_info(self):
         """Kiểm tra bot và quyền của bot trong chat duyệt; không gửi tin, không gọi model."""

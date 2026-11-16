@@ -145,6 +145,8 @@ services:
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-main=/data/ops.db}
       # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
       APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
+      # Kênh yêu cầu gửi lại duyệt từ ops-mcp; cả hai service dùng chung volume hẹp.
+      APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
       # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.
       TELEGRAM_CHANNEL_CHAT_ID: ${TELEGRAM_CHANNEL_CHAT_ID:-}
       TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-main}
@@ -182,6 +184,8 @@ services:
       PLANNER_ALLOWED_DOMAINS: ${PLANNER_ALLOWED_DOMAINS:-}
     volumes:
       - ops-data:/data
+      # Yêu cầu gửi lại duyệt: chỉ tệp content_id, không chứa DB duyệt hay nội dung.
+      - approval-requests-data:/approval-requests
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
       - content-data:${PACKAGES_ROOT:-/packages}
       # Dispatcher đọc Bible và hai script tools của repo, cùng protocol.py của Video
@@ -282,8 +286,12 @@ services:
       SCRIPT_DRAFT_DAILY_SEND_LIMIT: ${SCRIPT_DRAFT_DAILY_SEND_LIMIT:-10}
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
+      # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
+      # không có quyền ghi vào ops-data/DB duyệt.
+      APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
     volumes:
       - script-drafts-data:/data
+      - approval-requests-data:/approval-requests
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
       # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.
@@ -424,4 +432,5 @@ volumes:
   hermes-home:
   ops-data:
   script-drafts-data:
+  approval-requests-data:
   content-data:

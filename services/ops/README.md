@@ -891,11 +891,29 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-main=/data/ops.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng |
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
+| `APPROVAL_RESEND_DIR` | `/approval-requests` (compose) | Thư mục volume hẹp giữa `ops-mcp` và Ops cho yêu cầu gửi lại duyệt; để trống thì Ops bỏ qua kênh này. Không phải `ops-data`, không chứa DB duyệt |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưởng.
 Thành viên trong `TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt được.
+
+Tin nhắn duyệt được **ghim** ngay khi gửi (`pinChatMessage`, `disable_notification`) và
+được **bỏ ghim** khi ✅, ❌ hoặc khi yêu cầu bị thay bằng yêu cầu mới. Bot Publisher cần
+quyền **"Pin messages"** trong group; thiếu quyền thì lời gọi ghim/bỏ ghim chỉ ghi một
+dòng WARNING, không chặn gửi và không hoàn tác quyết định nào.
+
+**Giám đốc không thấy nút duyệt** (tin bị trôi trong `#duyệt`): Hermes gọi tool MCP
+`resend_approval(content_id)`; tool chỉ ghi một tệp yêu cầu nhỏ vào volume
+`approval-requests-data` dùng chung, chứa đúng `content_id` đã kiểm dạng, không có câu
+chữ tự do. Ops đọc yêu cầu mỗi nhịp (thread callback khoảng 1 giây): nếu `content_id`
+đang có yêu cầu `pending` (`package` hoặc `script`), Ops giới hạn **một lần mỗi nội dung
+trong 2 phút**, chuyển yêu cầu hiện tại sang `expired` với lý do `director_resend`, sửa
+tin cũ thành "🔁 … (theo yêu cầu của Giám đốc) …" rồi để Dispatcher gửi yêu cầu mới
+(kèm video với gói video) ở cuối `#duyệt` và ghim tin mới. Không có yêu cầu đang chờ,
+`content_id` sai dạng, đang trong 2 phút hoặc Ops không chạy: tool trả lỗi rõ ràng và
+**không có gì được duyệt**. Tool này không bao giờ gọi `OpsQueue.approve` hay Publisher,
+và `ops-mcp` không có quyền ghi vào `ops-data` hay DB duyệt.
 
 `APPROVAL_TARGET_QUEUES` thay cho một `APPROVAL_QUEUE_DB` chung: `publish_due` không lọc
 theo tài khoản và mỗi vòng lặp gắn một nền tảng cho một DB, nên dùng chung DB cho mọi đích
@@ -1059,6 +1077,12 @@ từng nền tảng hiện trong tin nhắn và bị cắt vừa 4096 UTF-16; g�
 Telegram/X gửi tin duyệt như cũ, không `sendVideo`, trong khi đích YouTube mà thiếu video
 vẫn bị từ chối; callback gắn `message_id` của tin video bị từ chối; yêu cầu `script` không
 tải video; timeout upload video tăng theo dung lượng và có trần.
+Gửi lại duyệt: yêu cầu chỉ chứa `content_id` đã kiểm (không có câu chữ), chỉ nội dung đang
+`pending` mới bị thay; lần thứ hai trong 2 phút trả lỗi và không đổi trạng thái; `content_id`
+không có yêu cầu chờ trả lỗi rõ; tệp lạ/malformed bị bỏ qua hoặc trả lỗi, không duyệt gì;
+Dispatcher đọc lý do `director_resend` để bình luận đúng câu và gửi lại nút mới; tin cũ được
+sửa và bỏ ghim; ghim/bỏ ghim lỗi quyền chỉ ghi WARNING, quyết định và job không đổi; mount
+compose chỉ chia sẻ volume `approval-requests-data`, `ops-mcp` không thấy `ops-data`.
 
 ### Giới hạn
 
@@ -1092,6 +1116,8 @@ new → text_done → script_review ──✅──> rendering → rendered → 
   kịch bản đổi sau ✅ hoặc yêu cầu duyệt mất/hết hiệu lực → text_done
     (gửi yêu cầu duyệt mới)
   gói đổi/hết hiệu lực khi chờ → packaged (gửi yêu cầu duyệt mới)
+  Giám đốc xin gửi lại (lý do director_resend) → text_done/packaged
+    (gửi yêu cầu mới ở cuối #duyệt, ghim tin mới)
   thẻ bị đóng → rejected ("Thẻ đã đóng")
 ```
 
@@ -2558,6 +2584,10 @@ hợp lệ, số file bỏ qua và `skipped_files` gồm `{"file": "<tên file>"
 `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
 `#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+`resend_approval(content_id)` xin Ops gửi lại **nút duyệt** đang chờ cho `content_id` (dạng
+`<channel>-<số>`); tool chỉ ghi yêu cầu vào volume `approval-requests-data`, chờ Ops trả lời,
+rồi báo thành công hoặc lỗi (`stage`, `detail`). Tool không duyệt và không xếp hàng đăng;
+Ops chỉ thay yêu cầu `pending`, giới hạn 2 phút mỗi nội dung như mục nút duyệt ở trên.
 
 `brief_id` là giá trị `brief_id` do `list_briefs` trả về (tên file không đuôi). Nếu không có
 file trùng nhưng đúng một brief hợp lệ có `content_id` bằng giá trị truyền vào, tool dùng brief
@@ -2614,7 +2644,10 @@ ngang hoặc gạch dưới; không có `..`. Brief cần các trường như `t
 nếu cần topic khác. Tin gửi bằng bot của Ops (`TELEGRAM_CHANNEL_BOT_TOKEN` trong `ops.env` ngoài
 repo), không dùng bot của Hermes. Khi deploy chế độ file, `deploy.sh` tạo `ops-mcp.env` quyền
 600 từ các biến cần thiết trong `ops.env`; container MCP chỉ nhận file riêng này và dùng volume
-`script-drafts-data` riêng cho DB hạn mức. Link topic dạng
+`script-drafts-data` riêng cho DB hạn mức. Volume `approval-requests-data` là kênh yêu cầu gửi
+lại duyệt: cả `ops` và `ops-mcp` mount tại `/approval-requests`, chỉ chứa tệp tên
+`<content_id>.<16 hex>.json` và tệp trả lời `.result.json`. `ops-mcp` **không** mount
+`ops-data`, nên không đọc/ghi DB duyệt hay hàng đợi đăng. Link topic dạng
 `t.me/c/<A>/<B>/<C>` cho chat id `-100<A>` và thread id `<B>`. Chọn `TEXT_LLM_PROVIDER`,
 cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
 (1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon).
