@@ -330,7 +330,18 @@ def _read_delegation(
             }
 
     request_columns = _columns(conn, "approval_requests")
-    if "delegation_id" in request_columns:
+    decision_columns = _columns(conn, "approval_auto_decisions")
+    if decision_columns:
+        for kind, key in (("package", "videos_today"), ("script", "scripts_today")):
+            result[key] = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM approval_auto_decisions"
+                    " WHERE kind = ? AND decided_at >= ? AND decided_at < ?",
+                    (kind, day_start, day_end),
+                ).fetchone()[0]
+            )
+    elif "delegation_id" in request_columns:
+        # DB cũ chưa có sổ chỉ-thêm: đọc tạm từ yêu cầu đã duyệt.
         for kind, key in (("package", "videos_today"), ("script", "scripts_today")):
             result[key] = int(
                 conn.execute(
