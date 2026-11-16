@@ -87,6 +87,9 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             listener.bind(('127.0.0.1', 0))
             port = listener.getsockname()[1]
         env = {'PATH': os.environ.get('PATH', ''), 'OPS_MCP_PORT': str(port)}
+        # Python của setup-python trên runner self-hosted là bản shared: cần LD_LIBRARY_PATH để nạp libpython.
+        if os.environ.get('LD_LIBRARY_PATH'):
+            env['LD_LIBRARY_PATH'] = os.environ['LD_LIBRARY_PATH']
         process = subprocess.Popen([sys.executable, '-u', 'mcp_server.py'], cwd=pathlib.Path(__file__).resolve().parent,
                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
