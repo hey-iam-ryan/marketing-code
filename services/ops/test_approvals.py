@@ -4103,6 +4103,110 @@ class ApprovalDelegationTest(unittest.TestCase):
             },
         )
 
+    def test_consumed_scripts_are_never_withdrawn_or_edited(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6114)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        service = self.make_service(
+            reader=lambda content_id: DispatcherJobView(
+                "script_packaged", None, None
+            )
+        )
+        edits_before = len(self.fake.bodies("editMessageText"))
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6115)
+        )
+
+        service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+        self.assertNotIn(
+            request.short_id,
+            {row.short_id for row in self.store.delegated_requests_for_sweep()},
+        )
+        self.assertEqual(
+            len(self.fake.bodies("editMessageText")), edits_before
+        )
+        self.assertFalse(
+            any(
+                "Đã hủy 0 job" in body.get("text", "")
+                for body in self.fake.bodies("sendMessage")
+            )
+        )
+
+    def test_unconsumed_script_is_withdrawn_without_a_zero_job_comment(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6116)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        def reader(content_id):
+            latest = self.store.latest_request(KIND_SCRIPT, content_id)
+            return DispatcherJobView(
+                "script_review",
+                latest.short_id if latest is not None else None,
+                None,
+            )
+
+        service = self.make_service(reader=reader)
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6117)
+        )
+
+        service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertTrue(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+        self.assertFalse(
+            any(
+                "Đã hủy 0 job" in body.get("text", "")
+                for body in self.fake.bodies("sendMessage")
+            )
+        )
+
+    def test_script_without_a_dispatcher_reader_is_not_withdrawn(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6118)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6119)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertFalse(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()

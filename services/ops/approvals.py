@@ -1648,6 +1648,27 @@ class ApprovalStore:
             ).fetchall()
         return tuple(self._request_from_row(row) for row in rows)
 
+    def settle_script_request(self, short_id: str, at: float) -> bool:
+        """Đóng yêu cầu kịch bản tự duyệt đã được Dispatcher dùng hoặc đã rút.
+
+        Kịch bản không có job đăng, nên điều kiện "đã có job" của
+        ``settle_delegated_request`` không áp dụng. Chỉ nhận trạng thái ``approved``
+        (Dispatcher đã lấy kịch bản) hoặc ``expired`` (đã rút trước khi dùng).
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET settled_at = ?"
+                " WHERE short_id = ? AND delegation_id IS NOT NULL"
+                " AND settled_at IS NULL AND kind = 'script'"
+                " AND state IN ('approved','expired')"
+                " AND NOT EXISTS (SELECT 1 FROM approval_job_claims"
+                "                 WHERE short_id = ?)",
+                (float(at), short_id, short_id),
+            )
+            return cursor.rowcount == 1
+
     def settle_delegated_request(self, short_id: str, at: float) -> bool:
         """Đánh dấu yêu cầu tự duyệt đã xong; ``True`` đúng lần đầu chuyển.
 
@@ -2430,6 +2451,9 @@ class ApprovalService:
         # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
         # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
         self._delegation_lock = threading.RLock()
+        # Chỉ log một lần mỗi yêu cầu kịch bản khi chưa xác định được Dispatcher
+        # đã dùng nó hay chưa, tránh một dòng log mỗi nhịp.
+        self._script_unknown_logged: set[str] = set()
         self._poll_thread: threading.Thread | None = None
         self._poll_stop: threading.Event | None = None
         if not settings.delegation_enabled:
@@ -3483,6 +3507,53 @@ class ApprovalService:
             )
         return settled
 
+    def _settle_script_if_done(self, short_id: str, now: float) -> bool:
+        """Đóng yêu cầu kịch bản đã dùng/đã rút và log một lần."""
+        try:
+            settled = self._store.settle_script_request(short_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đóng được yêu cầu kịch bản tự duyệt %s; thử lại sau",
+                short_id,
+            )
+            return False
+        if settled:
+            logging.getLogger(__name__).info(
+                "Đã đóng tự duyệt kịch bản %s; không còn gì để quét", short_id
+            )
+        return settled
+
+    def _script_awaiting_review(self, request: ApprovalRequest) -> bool | None:
+        """Dispatcher còn chờ đúng yêu cầu này ở bước ``script_review`` hay không.
+
+        ``None`` nghĩa là chưa xác định được (không có reader hoặc đọc lỗi): bước
+        quét không được sửa thẻ/không được rút khi chưa chứng minh kịch bản chưa bị
+        dùng. ``False`` nghĩa là Dispatcher đã dùng hoặc không còn job cho nội dung.
+        """
+        reader = self._job_state_reader
+        if reader is None:
+            return None
+        try:
+            job = reader(request.content_id)
+        except Exception:
+            return None
+        if job is None:
+            return False
+        return (
+            job.state == JOB_STATE_SCRIPT_REVIEW
+            and job.script_request == request.short_id
+        )
+
+    def _log_unknown_script_once(self, short_id: str) -> None:
+        if short_id in self._script_unknown_logged:
+            return
+        self._script_unknown_logged.add(short_id)
+        logging.getLogger(__name__).info(
+            "Chưa xác định được kịch bản %s đã được Dispatcher dùng;"
+            " giữ tự duyệt, không sửa thẻ",
+            short_id,
+        )
+
     def reconcile_delegated_jobs(self, now: float) -> list[str]:
         """Khôi phục các job tự duyệt bị kẹt giữa quyết định và xếp hàng.
 
@@ -3702,7 +3773,16 @@ class ApprovalService:
                 continue
             if request.kind == KIND_SCRIPT:
                 if request.state == "expired":
-                    self._settle_if_done(request.short_id, now)
+                    self._settle_script_if_done(request.short_id, now)
+                    continue
+                awaiting = self._script_awaiting_review(request)
+                if awaiting is None:
+                    # Chưa xác định được Dispatcher đã dùng kịch bản hay chưa:
+                    # không rút để khỏi sửa thẻ đã dùng; thử lại khi đọc được.
+                    self._log_unknown_script_once(request.short_id)
+                    continue
+                if not awaiting:
+                    self._settle_script_if_done(request.short_id, now)
                     continue
             elif self._settle_if_done(request.short_id, now):
                 continue
