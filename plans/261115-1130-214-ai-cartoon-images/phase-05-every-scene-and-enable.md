@@ -32,8 +32,12 @@ owner: tranhau2005
    Lightning trên GPU0 vào #214. Số này quyết định ngân sách ở bước 4.
 2. **Giấy phép:** thêm `ai-generated` vào `LICENSES` (`scripts/scene_script.py`) và `docs/scene-script.md`;
    `asset.source` ghi model và giấy phép model (vd `sdxl-base-1.0 · CreativeML Open RAIL++-M`). Test gate.
-3. **Không còn hỏng vì nhiều cảnh:** nâng `MAX_IMAGES_PER_REQUEST` đủ cho số cảnh tối đa của một video (khớp giới
-   hạn cảnh trong `scene_script.py`), hoặc chia nhiều yêu cầu; không còn `StepError` chỉ vì nhiều cảnh. Test 8 cảnh.
+3. **Không còn hỏng vì nhiều cảnh — nâng hằng số:** `MAX_IMAGES_PER_REQUEST = 6` chỉ là hằng số an toàn, dùng ở hai
+   chỗ kiểm tra (`services/ops/dispatcher.py` ~3571 khi ghi yêu cầu, `services/video-factory/protocol.py` ~404 khi đọc).
+   image-factory làm từng hình và báo tiến độ sau mỗi hình (`touch_inprogress`), khởi động lại thì làm tiếp, nên yêu
+   cầu nhiều hình không bị coi là treo. Đổi hằng số cho khớp số cảnh tối đa mà `scripts/scene_script.py` cho phép (kiểm
+   số này trước, dự kiến khoảng 12). **Không** chia nhiều yêu cầu (không nhanh hơn trên một GPU). Test 8 và 12 cảnh
+   `ai_image` không còn `StepError`/`ProtocolError`.
 4. **Ngân sách thời gian và rơi về preset theo cảnh:** cấu hình `IMAGE_PASS_BUDGET_SECONDS` (mặc định theo số đo
    bước 1 sao cho cả video ≤ 15 phút). Hết ngân sách, hoặc một cảnh lỗi sau một lần thử lại, thì **cảnh đó** dùng
    preset (chữ chuyển động hoặc nhân vật vẽ sẵn) và video vẫn dựng tiếp. `report.json` ghi `ai_images` (cảnh, model,
@@ -47,6 +51,12 @@ owner: tranhau2005
    bí mật); cập nhật `docs/credentials.md`.
 7. **Thiết kế:** sửa `docs/design-phong-marketing-ai.md` (đoạn "ảnh AI chỉ cho cảnh đinh") theo quyết định mới, giữ
    ghi chú lịch sử; cập nhật câu hỏi mở 2 và 3 trong `plan.md` là đã chốt.
+
+## Khi nào bật GPU1
+
+Chỉ khi số đo bước 1 cho thấy mỗi hình mất **trên khoảng 60 giây** (cả video dễ vượt 15 phút dù có ngân sách): đề xuất
+bật profile `image-gpu1` (đã có, ~9 GB VRAM) để hai GPU tạo hình song song. GPU1 đang dành cho việc khác (PR #261), nên
+Hậu quyết định. Dưới ngưỡng đó, giữ GPU0 và để ngân sách thời gian lo phần còn lại.
 
 ## Bật trên server (sau khi PR merge)
 
