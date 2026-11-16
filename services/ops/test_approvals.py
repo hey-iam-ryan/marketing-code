@@ -2064,29 +2064,84 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(fresh.exists())
 
-    def test_unpin_is_retried_on_a_later_tick(self):
+    def test_a_permanent_unpin_error_is_logged_once_and_never_retried(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)
         self.fake.failures["unpinChatMessage"] = (
             400,
-            b'{"ok": false, "description": "Bad Request: not enough rights"}',
+            b'{"ok": false, "description": "Bad Request: message to unpin not found"}',
+        )
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            self.press(request)
+            for step in range(approvals.UNPIN_RETRY_MAX_ATTEMPTS + 3):
+                self.service.tick(NOW + 60 * (step + 1))
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(self.store.pending_unpins(), ())
+        self.assertEqual(len(self.unpin_bodies()), 1)
+        warnings = [line for line in logs.output if "bỏ ghim" in line]
+        self.assertEqual(len(warnings), 1)
+        joined = "\n".join(logs.output)
+        self.assertNotIn(TOKEN, joined)
+        self.assertNotIn(CHAT_ID, joined)
+
+    def test_a_transient_unpin_error_is_retried_with_backoff_up_to_the_cap(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.failures["unpinChatMessage"] = (
+            503,
+            b'{"ok": false, "description": "Service Unavailable"}',
         )
 
         with self.assertLogs(level=logging.WARNING):
             self.press(request)
 
-        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
         self.assertEqual(
             self.store.pending_unpins(), (request.message_id,)
         )
-
-        del self.fake.failures["unpinChatMessage"]
-        self.fake.calls.clear()
+        self.assertEqual(len(self.unpin_bodies()), 1)
 
         self.service.tick(NOW)
-
         self.assertEqual(len(self.unpin_bodies()), 1)
+
+        retry_at = NOW + approvals.UNPIN_RETRY_BASE_SECONDS
+        self.service.tick(retry_at)
+        self.assertEqual(len(self.unpin_bodies()), 2)
+
+        self.service.tick(retry_at + 0.5)
+        self.assertEqual(len(self.unpin_bodies()), 2)
+
+        for step in range(approvals.UNPIN_RETRY_MAX_ATTEMPTS + 3):
+            self.service.tick(NOW + 120 * (step + 1))
+
+        self.assertLessEqual(
+            len(self.unpin_bodies()), 1 + approvals.UNPIN_RETRY_MAX_ATTEMPTS
+        )
         self.assertEqual(self.store.pending_unpins(), ())
+
+    def test_a_failed_rate_limit_write_keeps_the_successful_resend_reply(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        original = self.store.record_resend_request
+
+        def unavailable(content_id, when):
+            raise sqlite3.OperationalError("database is locked")
+
+        self.store.record_resend_request = unavailable
+        try:
+            with self.assertLogs(level=logging.WARNING) as logs:
+                self.service.tick(NOW)
+        finally:
+            self.store.record_resend_request = original
+
+        reply_file = approval_resend.reply_path(self.resend_dir, sent)
+        self.assertTrue(reply_file.exists())
+        self.assertTrue(json.loads(reply_file.read_text(encoding="utf-8"))["ok"])
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+        self.assertIsNone(self.store.resend_requested_at(CONTENT_ID))
+        self.assertTrue(any("hạn mức" in line for line in logs.output))
 
 
 class ExpireTest(unittest.TestCase):
@@ -2170,6 +2225,31 @@ class ExpireTest(unittest.TestCase):
 
         self.store.remove_pending_unpin("123")
         self.assertEqual(self.store.pending_unpins(), ("456",))
+
+    def test_old_pending_unpin_table_gains_backoff_columns(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "legacy.db"
+        conn = sqlite3.connect(path)
+        try:
+            conn.executescript(
+                "CREATE TABLE approval_unpins (message_id TEXT PRIMARY KEY);"
+                " INSERT INTO approval_unpins (message_id) VALUES ('123');"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+
+        self.assertEqual(store.pending_unpins(), ("123",))
+        self.assertEqual(store.due_pending_unpins(NOW), (("123", 0),))
+
+        store.record_unpin_failure("123", attempts=2, next_attempt_at=NOW + 10)
+
+        self.assertEqual(store.due_pending_unpins(NOW + 9), ())
+        self.assertEqual(store.due_pending_unpins(NOW + 10), (("123", 2),))
 
     def test_expire_unknown_short_id_returns_none(self):
         self.assertIsNone(self.store.expire("does-not-exist"))

@@ -54,6 +54,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -133,6 +134,10 @@ FOOTER_PACKAGE = "Bấm ✅ để xếp hàng đăng hoặc ❌ để từ chố
 MAX_CALLBACK_BYTES = 64
 MAX_CONTENT_ID_CHARS = 128
 MAX_UPDATES_PER_TICK = 10
+# Bỏ ghim lại tin duyệt: chỉ lỗi tạm thời mới thử lại, theo backoff mũ, tối đa 5 lần.
+UNPIN_RETRY_MAX_ATTEMPTS = 5
+UNPIN_RETRY_BASE_SECONDS = 1.0
+UNPIN_RETRY_MAX_SECONDS = 60.0
 ORPHAN_PENDING_SECONDS = 300.0
 # Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
@@ -456,7 +461,9 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
 );
 
 CREATE TABLE IF NOT EXISTS approval_unpins (
-    message_id TEXT PRIMARY KEY
+    message_id TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0
 );
 """
 
@@ -495,6 +502,13 @@ FROM approval_requests_old
 )
 
 _OFFSET_KEY = "update_offset"
+
+
+class _PinOutcome(Enum):
+    """Kết quả một lời gọi ghim/bỏ ghim; lỗi tạm thời mới đáng thử lại."""
+
+    DONE = "done"
+    TRANSIENT = "transient"
 
 
 class ApprovalStore:
@@ -567,6 +581,22 @@ class ApprovalStore:
             if "expire_reason" not in columns:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN expire_reason TEXT"
+                )
+            unpin_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_unpins)"
+                )
+            }
+            if "attempts" not in unpin_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_unpins ADD COLUMN"
+                    " attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "next_attempt_at" not in unpin_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_unpins ADD COLUMN"
+                    " next_attempt_at REAL NOT NULL DEFAULT 0"
                 )
             row = self._conn.execute(
                 "SELECT sql FROM sqlite_master"
@@ -814,14 +844,19 @@ class ApprovalStore:
                 (key, str(float(when))),
             )
 
-    def add_pending_unpin(self, message_id: str) -> None:
-        """Ghi tin cần bỏ ghim lại để nhịp sau thử tiếp; lỗi mạng không làm mất."""
+    def add_pending_unpin(self, message_id: str, *, retry_at: float = 0.0) -> None:
+        """Ghi tin cần bỏ ghim lại để nhịp sau thử tiếp; lỗi mạng không làm mất.
+
+        ``retry_at`` là mốc sớm nhất được gọi Telegram lại; mặc định 0 để tin cũ
+        trong DB (chưa có cột này) vẫn được thử ngay ở nhịp kế tiếp.
+        """
         if not isinstance(message_id, str) or not message_id.strip():
             raise ValueError("message_id phải là chuỗi không rỗng")
         with self._lock:
             self._conn.execute(
-                "INSERT OR IGNORE INTO approval_unpins (message_id) VALUES (?)",
-                (message_id.strip(),),
+                "INSERT OR IGNORE INTO approval_unpins"
+                " (message_id, attempts, next_attempt_at) VALUES (?, 0, ?)",
+                (message_id.strip(), float(retry_at)),
             )
 
     def pending_unpins(self) -> tuple[str, ...]:
@@ -831,6 +866,31 @@ class ApprovalStore:
                 "SELECT message_id FROM approval_unpins ORDER BY rowid"
             ).fetchall()
         return tuple(str(row["message_id"]) for row in rows)
+
+    def due_pending_unpins(self, now: float) -> tuple[tuple[str, int], ...]:
+        """Tin chờ bỏ ghim đã tới hạn, kèm số lần đã thử lại."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT message_id, attempts FROM approval_unpins"
+                " WHERE next_attempt_at <= ? ORDER BY rowid",
+                (float(now),),
+            ).fetchall()
+        return tuple(
+            (str(row["message_id"]), int(row["attempts"])) for row in rows
+        )
+
+    def record_unpin_failure(
+        self, message_id: str, *, attempts: int, next_attempt_at: float
+    ) -> None:
+        """Ghi số lần thử và mốc thử lại để backoff sống qua lần khởi động lại."""
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise ValueError("message_id phải là chuỗi không rỗng")
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_unpins SET attempts = ?, next_attempt_at = ?"
+                " WHERE message_id = ?",
+                (int(attempts), float(next_attempt_at), message_id.strip()),
+            )
 
     def remove_pending_unpin(self, message_id: str) -> None:
         """Bỏ tin khỏi danh sách chờ sau khi bỏ ghim thành công."""
@@ -1435,11 +1495,17 @@ class ApprovalService:
                 "Yêu cầu gửi lại duyệt content=%s outcome=raced", content_id
             )
             return ResendOutcome(content_id, False, error)
-        # Chỉ tính hạn mức sau khi expire thành công; từ chối/đua không chặn lần sau.
-        self._store.record_resend_request(content_id, now)
-        # Ghi trả lời ngay sau thay đổi store, trước mọi lời gọi Telegram: sửa tin
-        # và bỏ ghim có thể chậm/gãy nhưng không được biến một lần gửi lại thành lỗi.
+        # Ghi trả lời ngay sau khi expire thành công, trước khi ghi hạn mức và mọi
+        # lời gọi Telegram: ghi DB/Telegram có thể gãy nhưng không được biến một lần
+        # gửi lại đã expire thành lỗi.
         self._reply_resend(request, ok=True)
+        try:
+            self._store.record_resend_request(content_id, now)
+        except sqlite3.Error:
+            logger.warning(
+                "Không ghi được mốc hạn mức gửi lại duyệt content=%s; bỏ qua",
+                content_id,
+            )
         self._notify_resend_safely(expired, now)
         logger.info(
             "Yêu cầu gửi lại duyệt content=%s outcome=expired", content_id
@@ -1540,7 +1606,7 @@ class ApprovalService:
         if last_update_id is not None:
             self._store.set_offset(last_update_id + 1)
 
-        self._retry_pending_unpins()
+        self._retry_pending_unpins(now_value)
         try:
             self.process_resend_requests(now_value)
         except Exception:
@@ -1550,20 +1616,50 @@ class ApprovalService:
             )
         return outcomes
 
-    def _retry_pending_unpins(self) -> None:
-        """Thử bỏ ghim lại các tin đã có kết quả cuối nhưng lần trước thất bại."""
+    def _retry_pending_unpins(self, now: float) -> None:
+        """Thử bỏ ghim lại các tin đã có kết quả cuối nhưng lần trước thất bại.
+
+        Chỉ lỗi tạm thời (mạng/5xx/429) mới đáng thử lại; mỗi tin được thử lại theo
+        backoff mũ và dừng hẳn sau ``UNPIN_RETRY_MAX_ATTEMPTS`` lần. Lỗi hẳn (thiếu
+        quyền, tin đã bị xóa) dừng ngay và bỏ tin khỏi danh sách, nên một tin lỗi
+        vĩnh viễn không tốn một lời gọi Telegram mỗi nhịp.
+        """
+        logger = logging.getLogger(__name__)
         try:
-            pending = self._store.pending_unpins()
+            pending = self._store.due_pending_unpins(now)
         except sqlite3.Error:
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "Không đọc được danh sách tin duyệt chờ bỏ ghim; bỏ qua"
             )
             return
-        for message_id in pending:
-            if not self._unpin_message(message_id, log_failure=False):
+        for message_id, attempts in pending:
+            if self._unpin_message(message_id, log_failure=False) is _PinOutcome.DONE:
+                try:
+                    self._store.remove_pending_unpin(message_id)
+                except sqlite3.Error:
+                    return
                 continue
+            next_attempts = attempts + 1
+            if next_attempts >= UNPIN_RETRY_MAX_ATTEMPTS:
+                logger.warning(
+                    "Không bỏ ghim được tin nhắn duyệt sau %s lần thử; bỏ qua",
+                    next_attempts,
+                )
+                try:
+                    self._store.remove_pending_unpin(message_id)
+                except sqlite3.Error:
+                    return
+                continue
+            delay = min(
+                UNPIN_RETRY_BASE_SECONDS * 2 ** attempts,
+                UNPIN_RETRY_MAX_SECONDS,
+            )
             try:
-                self._store.remove_pending_unpin(message_id)
+                self._store.record_unpin_failure(
+                    message_id,
+                    attempts=next_attempts,
+                    next_attempt_at=now + delay,
+                )
             except sqlite3.Error:
                 return
 
@@ -2004,9 +2100,12 @@ class ApprovalService:
             )
             self._reply_to_request(fresh, status)
             self._store.set_status_text(fresh.short_id, status)
-            if not self._unpin_message(fresh.message_id):
+            if self._unpin_message(fresh.message_id) is _PinOutcome.TRANSIENT:
                 try:
-                    self._store.add_pending_unpin(fresh.message_id)
+                    self._store.add_pending_unpin(
+                        fresh.message_id,
+                        retry_at=now + UNPIN_RETRY_BASE_SECONDS,
+                    )
                 except sqlite3.Error:
                     logging.getLogger(__name__).warning(
                         "Không ghi được tin duyệt chờ bỏ ghim; bỏ qua"
@@ -2308,8 +2407,8 @@ class ApprovalService:
 
     def _unpin_message(
         self, message_id: str | None, *, log_failure: bool = True
-    ) -> bool:
-        """Bỏ ghim khi yêu cầu có kết quả cuối; trả ``False`` để nhịp sau thử lại."""
+    ) -> _PinOutcome:
+        """Bỏ ghim khi yêu cầu có kết quả cuối; trả lỗi tạm thời để nhịp sau thử lại."""
         return self._set_pin(
             message_id, pinned=False, log_failure=log_failure
         )
@@ -2320,13 +2419,13 @@ class ApprovalService:
         *,
         pinned: bool,
         log_failure: bool = True,
-    ) -> bool:
+    ) -> _PinOutcome:
         if message_id is None:
-            return True
+            return _PinOutcome.DONE
         try:
             numeric_id = int(message_id)
         except (TypeError, ValueError):
-            return True
+            return _PinOutcome.DONE
         params: dict[str, object] = {
             "chat_id": self._settings.chat_id,
             "message_id": numeric_id,
@@ -2337,16 +2436,26 @@ class ApprovalService:
             self._call(
                 "pinChatMessage" if pinned else "unpinChatMessage", params
             )
-        except (TransientError, PermanentError):
+        except TransientError as exc:
             # Bot thường thiếu quyền "Pin messages"; việc ghim chỉ là tiện ích.
             if log_failure:
                 logging.getLogger(__name__).warning(
-                    "Không %s được tin nhắn duyệt; %s",
+                    "Không %s được tin nhắn duyệt; %s: %s",
                     "ghim" if pinned else "bỏ ghim",
                     "bỏ qua" if pinned else "sẽ thử lại",
+                    _safe_reason(exc),
                 )
-            return False
-        return True
+            return _PinOutcome.DONE if pinned else _PinOutcome.TRANSIENT
+        except PermanentError as exc:
+            # Lỗi hẳn (thiếu quyền, tin đã bị xóa) không bao giờ tự khỏi: ghi một
+            # WARNING đã che token và coi như xong, không thử lại mỗi nhịp.
+            logging.getLogger(__name__).warning(
+                "Không %s được tin nhắn duyệt; bỏ qua: %s",
+                "ghim" if pinned else "bỏ ghim",
+                _safe_reason(exc),
+            )
+            return _PinOutcome.DONE
+        return _PinOutcome.DONE
 
     def _delete_message(self, message_id: str) -> None:
         """Xóa tin video mồ côi; lỗi mạng/API được bỏ qua, không che lỗi gốc."""

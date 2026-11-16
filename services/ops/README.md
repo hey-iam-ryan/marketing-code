@@ -901,8 +901,10 @@ Thành viên trong `TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt đư
 Tin nhắn duyệt được **ghim** ngay khi gửi (`pinChatMessage`, `disable_notification`) và
 được **bỏ ghim** khi ✅, ❌ hoặc khi yêu cầu bị thay bằng yêu cầu mới. Bot Publisher cần
 quyền **"Pin messages"** trong group; thiếu quyền thì lời gọi ghim/bỏ ghim chỉ ghi một
-dòng WARNING, không chặn gửi và không hoàn tác quyết định nào. Lần bỏ ghim lỗi được ghi
-nhớ trong `APPROVAL_STATE_DB` và tự thử lại ở nhịp sau.
+dòng WARNING, không chặn gửi và không hoàn tác quyết định nào. Lần bỏ ghim lỗi tạm thời
+(mạng/5xx/429) được ghi nhớ trong `APPROVAL_STATE_DB` và tự thử lại theo backoff, tối đa
+5 lần; lỗi hẳn (thiếu quyền, tin đã bị xóa) chỉ ghi một WARNING và dừng, không thử lại
+mỗi nhịp.
 
 **Giám đốc không thấy nút duyệt** (tin bị trôi trong `#duyệt`): Hermes gọi tool MCP
 `resend_approval(content_id)`; tool chỉ ghi một tệp yêu cầu nhỏ (tối đa 4 KB) vào volume
