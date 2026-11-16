@@ -93,6 +93,28 @@ class ApproveTest(BaseTest):
             self.queue.approve(CONTENT, ACCOUNT, "", run_at=0)
 
 
+class CrossThreadTest(BaseTest):
+    def test_approve_and_get_from_another_thread(self):
+        """Luồng đọc nút duyệt dùng OpsQueue mở ở luồng chính."""
+        import threading
+
+        errors = []
+
+        def worker():
+            try:
+                self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)
+                self.assertEqual(self.queue.get(CONTENT, ACCOUNT).state, State.QUEUED)
+                self.queue.cancel(CONTENT, ACCOUNT)
+            except Exception as exc:  # pragma: no cover - lỗi được báo bên dưới
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(self.queue.get(CONTENT, ACCOUNT).state, State.CANCELLED)
+
+
 class PublishDueTest(BaseTest):
     def test_publishes_once_even_if_publish_due_runs_twice(self):
         self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0)
