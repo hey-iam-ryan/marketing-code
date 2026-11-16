@@ -3,9 +3,11 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content import http as http_module  # noqa: E402
 from content.http import (  # noqa: E402
     HttpError,
     NoRedirectHandler,
@@ -15,6 +17,116 @@ from content.http import (  # noqa: E402
     wikimedia_throttled,
 )
 from content.test_support import FakeTransport  # noqa: E402
+
+
+class DripClock:
+    """Đồng hồ giả chỉ chạy khi thân phản hồi giả được đọc."""
+
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        return self.value
+
+    def advance(self, step: float) -> None:
+        self.value += step
+
+
+class SlowDripTransport:
+    """Transport giả: đọc thân theo từng byte như phản hồi nhỏ giọt của máy chủ chậm."""
+
+    def __init__(
+        self, total: int = 10, step: float = 1.0, clock: DripClock | None = None
+    ) -> None:
+        self.total = total
+        self.step = step
+        self.clock = clock
+        self.reads = 0
+        self.remaining_bytes = total
+
+    def read(self, size: int) -> bytes:
+        if self.remaining_bytes <= 0:
+            return b""
+        self.reads += 1
+        if self.clock is not None:
+            self.clock.advance(self.step)
+        self.remaining_bytes -= 1
+        return b"x"
+
+    def __call__(self, method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
+        deadline = http_module._DEADLINE.get()
+        return 200, http_module._read_body(url, self, max_bytes, deadline)
+
+
+class DripResponse:
+    """Phản hồi giả của opener: mỗi lần đọc trả một byte và làm đồng hồ chạy."""
+
+    status = 200
+
+    def __init__(self, clock: DripClock, chunks: int = 10) -> None:
+        self.clock = clock
+        self.chunks = chunks
+        self.reads = 0
+
+    def read(self, size: int) -> bytes:
+        if self.chunks <= 0:
+            return b""
+        self.chunks -= 1
+        self.reads += 1
+        self.clock.advance(1.0)
+        return b"x"
+
+    def __enter__(self) -> "DripResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class DeadlineTest(unittest.TestCase):
+    def test_urllib_transport_stops_reading_at_deadline(self):
+        clock = DripClock()
+        response = DripResponse(clock)
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with mock.patch.object(http_module, "_OPENER", opener), mock.patch.object(
+            http_module, "_clock", clock
+        ):
+            with self.assertRaises(HttpError) as ctx:
+                fetch_bytes(
+                    http_module._urllib_transport,
+                    "GET",
+                    "https://example.org/a",
+                    timeout=10.0,
+                    deadline=3.0,
+                )
+        self.assertIn("hết thời gian", str(ctx.exception))
+        self.assertLess(response.reads, 10)
+
+    def test_slow_drip_transport_aborts_at_deadline(self):
+        clock = DripClock()
+        transport = SlowDripTransport(total=10, step=1.0, clock=clock)
+        with mock.patch.object(http_module, "_clock", clock):
+            with self.assertRaises(HttpError) as ctx:
+                fetch_bytes(
+                    transport, "GET", "https://example.org/a", timeout=10.0, deadline=3.0
+                )
+        self.assertIn("hết thời gian", str(ctx.exception))
+        self.assertLess(transport.reads, transport.total)
+        self.assertIsNone(http_module._DEADLINE.get())
+
+    def test_slow_drip_without_deadline_reads_whole_body(self):
+        transport = SlowDripTransport(total=3)
+        self.assertEqual(fetch_bytes(transport, "GET", "https://example.org/a"), b"xxx")
+        self.assertEqual(transport.reads, 3)
+
+    def test_deadline_must_be_positive_seconds(self):
+        for value in (0, -1, True, "3"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    fetch_bytes(
+                        FakeTransport(), "GET", "https://example.org/a", deadline=value
+                    )
 
 
 class WikimediaThrottleTest(unittest.TestCase):

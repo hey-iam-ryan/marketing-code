@@ -33,6 +33,7 @@ from content.scoring import (
     client_from_env,
 )
 from content.sources import DEFAULT_RSS_FEEDS
+from content.trends import TrendConfig
 from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO
 
 ENV_PLANNER_REPO = "PLANNER_REPO"
@@ -140,8 +141,13 @@ def _print_stories(run: StoryRun, out) -> None:
         return
     print(f"Top {len(run.stories)}:", file=out)
     for rank, story in enumerate(run.stories, start=1):
-        print(f"\n{rank}. [{story.score}/5] {story.candidate.title}", file=out)
+        label = f"{story.score}/5"
+        if story.trend_score:
+            label += f" · xu hướng {story.trend_score:.2f}"
+        print(f"\n{rank}. [{label}] {story.candidate.title}", file=out)
         print(f"   Nguồn: {story.candidate.url}", file=out)
+        if story.trend_sources:
+            print(f"   Nguồn xu hướng: {', '.join(story.trend_sources)}", file=out)
         print(f"   Vì sao: {story.reason}", file=out)
         print("   Tình tiết đã kiểm chứng:", file=out)
         for fact in story.facts:
@@ -153,6 +159,11 @@ def _print_stories(run: StoryRun, out) -> None:
 def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, err) -> int:
     if args.max_requests is not None:
         environ = {**environ, ENV_MAX_REQUESTS: str(args.max_requests)}
+    try:
+        trend_config = TrendConfig.from_env(environ)
+    except ValueError as exc:
+        print(f"❌ {exc}", file=err)
+        return 2
     try:
         client: OpenRouterClient = client_from_env(transport, environ=environ)
     except ModelConfigError as exc:
@@ -170,6 +181,8 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
             day=args.today,
             language=args.language,
             timeout=args.timeout,
+            trend_config=trend_config,
+            environ=environ,
         )
     except (ScoringError, OSError, ValueError) as exc:
         print(f"❌ {exc}", file=err)

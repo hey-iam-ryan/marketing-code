@@ -4,11 +4,16 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 from content.corroborate import Evidence, evidence_for
 from content.factcheck import Fact, verified_facts
+from content.policy import is_verification_source
 from content.scoring import OpenRouterClient, score_candidates
 from content.sources import Candidate, SourceError, fetch_candidates
+
+if TYPE_CHECKING:
+    from content.trends import TrendConfig
 
 DEFAULT_CANDIDATES = 10
 DEFAULT_TOP = 5
@@ -16,13 +21,20 @@ DEFAULT_TOP = 5
 
 @dataclass(frozen=True)
 class Story:
-    """Một chuyện đã qua chấm điểm và kiểm chứng fact."""
+    """Một chuyện đã qua chấm điểm và kiểm chứng fact.
+
+    ``score`` là điểm phù hợp kênh (1–5); ``final_score`` = ``score`` + trọng số xu hướng ×
+    ``trend_score``. ``trend_sources`` chỉ để Giám đốc biết tín hiệu đến từ đâu.
+    """
 
     id: str
     candidate: Candidate
     score: int
     reason: str
     facts: tuple[Fact, ...]
+    trend_score: float = 0.0
+    trend_sources: tuple[str, ...] = ()
+    final_score: float = 0.0
 
     def as_dict(self, rank: int) -> dict[str, object]:
         return {
@@ -33,6 +45,9 @@ class Story:
             "url": self.candidate.url,
             "publisher": self.candidate.publisher,
             "score": self.score,
+            "trend_score": round(self.trend_score, 3),
+            "trend_sources": list(self.trend_sources),
+            "final_score": round(self.final_score, 3),
             "reason": self.reason,
             "facts": [
                 {"text": fact.text, "sources": list(fact.sources)} for fact in self.facts
@@ -87,12 +102,23 @@ def source_stories(
     language: str = "en",
     timeout: float = 20.0,
     attempts: int = 2,
+    trend_config: "TrendConfig | None" = None,
+    environ: Mapping[str, str] | None = None,
 ) -> StoryRun:
-    """Chạy trọn một lượt; chỉ trả ``Story`` đã qua schema và fact check."""
+    """Chạy trọn một lượt; chỉ trả ``Story`` đã qua schema và fact check.
+
+    ``trend_config`` bật nguồn xu hướng; trọng số của nó chỉ đổi thứ hạng, **không** thay
+    điều kiện 2 nguồn độc lập.
+    """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("limit phải là số nguyên >= 1")
     if not isinstance(top, int) or isinstance(top, bool) or top < 1:
         raise ValueError("top phải là số nguyên >= 1")
+    trend_weight = (
+        float(trend_config.weight)
+        if trend_config is not None and trend_config.enabled
+        else 0.0
+    )
 
     fetched = fetch_candidates(
         transport,
@@ -102,6 +128,8 @@ def source_stories(
         day=day,
         language=language,
         timeout=timeout,
+        trend_config=trend_config,
+        environ=environ,
     )
     candidates = list(fetched.candidates)
     warnings = list(fetched.warnings)
@@ -137,13 +165,22 @@ def source_stories(
         if identifier not in by_id:
             continue
         score, reason, facts = by_id[identifier]
+        # URL trend (watch YouTube, permalink Reddit, Google Trends explore) chỉ là tín hiệu
+        # chủ đề: không vào allow-list và không phải host neo của fact.
+        candidate_url = (
+            candidate.url if is_verification_source(candidate.url) else None
+        )
+        allowed_sources = [
+            *(url for url in (candidate.url,) if is_verification_source(url)),
+            *(item.url for item in evidence[index] if is_verification_source(item.url)),
+        ]
         checked = verified_facts(
-            facts, candidate_url=candidate.url,
-            allowed_sources=[candidate.url, *(item.url for item in evidence[index])],
+            facts, candidate_url=candidate_url, allowed_sources=allowed_sources
         )
         if not checked:
             dropped_no_fact += 1
             continue
+        trend_score = max(0.0, min(1.0, float(candidate.trend_score)))
         scored.append(
             Story(
                 id=identifier,
@@ -151,6 +188,9 @@ def source_stories(
                 score=score,
                 reason=reason,
                 facts=checked,
+                trend_score=trend_score,
+                trend_sources=candidate.trend_sources,
+                final_score=round(score + trend_weight * trend_score, 3),
             )
         )
 
@@ -159,7 +199,7 @@ def source_stories(
             f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 nguồn khác tên miền "
             "trong danh sách nguồn đã lấy và có host trùng nguồn ứng viên"
         )
-    scored.sort(key=lambda story: (-story.score, int(story.id[1:])))
+    scored.sort(key=lambda story: (-story.final_score, -story.score, int(story.id[1:])))
     return StoryRun(
         candidates_seen=len(candidates),
         stories=tuple(scored[:top]),
