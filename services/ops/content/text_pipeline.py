@@ -40,7 +40,7 @@ from content.textutil import clean_text
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
-SCRIPT_OUTPUT_MAX_TOKENS = 8000
+SCRIPT_OUTPUT_MAX_TOKENS = 16000  # chừa chỗ cho phần suy luận của model
 REVIEW_OUTPUT_MAX_TOKENS = 4000
 # Model free đôi khi trả JSON sai hợp đồng (vd gõ sai tên tiêu chí); hỏi lại reviewer 1 lần.
 REVIEW_CONTRACT_RETRIES = 1
