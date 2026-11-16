@@ -2571,8 +2571,10 @@ class ApprovalService:
             "Đã gửi yêu cầu duyệt %s (%s)", content_id, kind
         )
         if self._settings.delegation_enabled:
-            # Quyết định tự duyệt ngay sau khi tin đi: mọi chốt vẫn kiểm lại đầy đủ.
-            self.auto_approve_pending(created_at)
+            # Quyết định tự duyệt ngay sau khi tin đi, với đồng hồ **mới**: upload
+            # video có thể chậm hơn thời hạn ủy quyền hoặc qua ngày mới, và hạn
+            # mức ngày phải tính theo ngày ra quyết định chứ không phải lúc tạo.
+            self.auto_approve_pending(self._clock())
         request = self._store.get_request(short_id)
         assert request is not None
         return request

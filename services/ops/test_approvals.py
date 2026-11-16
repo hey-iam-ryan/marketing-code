@@ -3999,6 +3999,74 @@ class ApprovalDelegationTest(unittest.TestCase):
             after,
         )
 
+    def test_slow_upload_checks_the_delegation_at_decision_time(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=6110)
+        self.write_auto_package()
+        original = self.fake.before_call
+
+        def slow(method):
+            if method == "sendVideo":
+                self.now[0] = NOW + 3601
+            if original is not None:
+                original(method)
+
+        self.fake.before_call = slow
+        self.addCleanup(setattr, self.fake, "before_call", original)
+
+        request = self.service.post_request(CONTENT_ID, now=NOW)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_daily_quota_uses_the_decision_day_not_creation_day(self):
+        day_a = datetime(2027, 1, 2, 23, 59, 50, tzinfo=SAIGON).timestamp()
+        day_b = datetime(2027, 1, 3, 0, 0, 10, tzinfo=SAIGON).timestamp()
+        self.now[0] = day_a - 3600
+        self.send(
+            "tự duyệt 2 ngày, tối đa 1 video/ngày",
+            update_id=1,
+            message_id=6111,
+        )
+        self.write_auto_package(content_id="vn-0001")
+        self.now[0] = day_a
+        first = self.service.post_request("vn-0001")
+        self.assertEqual(
+            self.store.get_request(first.short_id).state, "approved"
+        )
+
+        self.write_auto_package(content_id="vn-0002")
+        self.now[0] = day_a
+        original = self.fake.before_call
+
+        def slow(method):
+            if method == "sendVideo":
+                self.now[0] = day_b
+            if original is not None:
+                original(method)
+
+        self.fake.before_call = slow
+        self.addCleanup(setattr, self.fake, "before_call", original)
+        second = self.service.post_request("vn-0002", now=day_a)
+
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "approved"
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_a - 1, day_a + 1
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_b, day_b + 60
+            ),
+            1,
+        )
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()
