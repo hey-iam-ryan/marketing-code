@@ -1,6 +1,10 @@
-# CI: chạy trên runner self-hosted ngay trên server production (nhãn self-hosted,linux,x64,marketing-code).
-# Không cần bí mật nào. Không dùng sudo/apt: runner không có sudo không mật khẩu, chỉ có sẵn rsync, ssh,
-# git, docker, compose, jq và python3; shellcheck được tải bản ghim vào $RUNNER_TEMP (xem bước bên dưới).
+# CI: chạy ở HAI nơi, chọn theo sự kiện:
+#   - pull_request  -> ubuntu-latest (máy của GitHub): mã trong PR (kể cả PR từ fork) KHÔNG bao giờ
+#     chạy trên host production;
+#   - push lên main, workflow_dispatch, workflow_call (deploy.yml gọi lại) -> runner self-hosted
+#     (nhãn self-hosted,linux,x64,marketing-code) ngay trên server production.
+# Mọi bước phải chạy được ở cả hai: không sudo/apt (runner không có sudo không mật khẩu), shellcheck
+# được tải bản ghim vào $RUNNER_TEMP (xem bước bên dưới), docker/compose có sẵn ở cả hai.
 # Chỉ ghi trong workspace của job và $RUNNER_TEMP; setup-python ghi tool cache của runner (mặc định của
 # runner, không phải thư mục hệ thống) và pip cài vào chính interpreter đó.
 # deploy.yml gọi lại workflow này (workflow_call) để chạy toàn bộ guard một lần nữa trước khi deploy.
@@ -23,6 +27,8 @@ permissions:
   issues: read
   pull-requests: read
 
+# Không bước nào push; tắt thông tin đăng nhập mà actions/checkout lưu trong .git/config.
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -30,12 +36,13 @@ concurrency:
 jobs:
   kiem-tra:
     name: Kiểm tra repo
-    runs-on: [self-hosted, linux, x64, marketing-code]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v6
         with:
@@ -113,13 +120,14 @@ jobs:
 
   quet-bi-mat:
     name: Quét bí mật (toàn bộ lịch sử)
-    runs-on: [self-hosted, linux, x64, marketing-code]
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
