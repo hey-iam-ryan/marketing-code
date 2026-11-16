@@ -1941,7 +1941,8 @@ chạy tiếp. Log lúc khởi động ghi rõ đã gắn Telegram Channel hay c
    admin có quyền đăng bài.
 2. Trong `shared/settings.env`: đặt `TELEGRAM_CHANNEL_CHAT_ID=@kenh_thu_nghiem` (hoặc ID
    số của kênh), `TELEGRAM_CHANNEL_TARGET=telegram-channel`, `APPROVAL_ENABLED=1`,
-   `APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db`, `PACKAGES_ROOT=/packages`.
+   `APPROVAL_TARGET_QUEUES=telegram-channel=/data/ops.db,youtube-main=/data/ops-youtube.db` (đủ hai đích
+   mặc định của brief), `PACKAGES_ROOT=/packages`.
    Trong `shared/secrets/ops.env` (quyền 600): đặt `TELEGRAM_CHANNEL_BOT_TOKEN`. Chỉ
    ghi **tên** key vào Issue/chat/log, không dán giá trị.
 3. Có một gói thật trong `PACKAGES_ROOT` với `captions/telegram.txt` (ví dụ

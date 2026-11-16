@@ -17,11 +17,11 @@ RC=0
 
 ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; sed 's/^/    /' "$TMP/out" 2>/dev/null || true; }
-no_values() { ! grep -qE 'fake-value-sentinel|2026-11-15T00:00:00Z' "$TMP/out"; }
+no_values() { ! grep -qE 'fake-value-sentinel|2026-11-15T00:00:00Z|/data/' "$TMP/out"; }
 
 # `gh` giả: `secret list`/`variable list` chỉ trả tên khi được gọi đúng dạng
-# `--json name -q .[].name`; riêng giá trị của APPROVAL_TARGET_QUEUES được trả khi hỏi
-# đúng dạng đã thoả thuận (biến không bí mật, chỉ dùng để kiểm đích brief). Mọi dạng
+# `--json name -q .[].name`; riêng giá trị của APPROVAL_TARGET_QUEUES được trả qua
+# `variable get APPROVAL_TARGET_QUEUES` (biến không bí mật, chỉ dùng để kiểm đích brief). Mọi dạng
 # khác trả cả cột giả để test bắt được việc đọc giá trị (nhất là khi chạy bash -x).
 # `repo view` trả tên repo giả. Lệnh khác: lỗi.
 mkdir -p "$TMP/bin" "$TMP/gh"
@@ -47,6 +47,13 @@ case "$kind" in
   secret) fixture="$dir/secrets.txt" ;;
   variable) fixture="$dir/variables.txt" ;;
 esac
+# `variable get <TÊN>`: chỉ trả giá trị của đúng một biến không bí mật đã thoả thuận.
+if [ "$kind" = "variable" ] && [ "${1:-}" = "get" ]; then
+  name="${2:-}"
+  [ "$name" = "APPROVAL_TARGET_QUEUES" ] || { echo "fake gh: chỉ được đọc APPROVAL_TARGET_QUEUES" >&2; exit 4; }
+  awk -F'\t' -v n="$name" '$1 == n { print $2 }' "$fixture"
+  exit 0
+fi
 repo=""
 json=""
 query=""
@@ -62,9 +69,6 @@ done
 [ "$repo" = "${FAKE_GH_EXPECT_REPO:-owner/marketing-code}" ] || { echo "fake gh: repo lạ" >&2; exit 3; }
 if [ "$json" = "name" ] && [ "$query" = ".[].name" ]; then
   awk -F'\t' 'NF { print $1 }' "$fixture"
-elif [ "$kind" = "variable" ] && [ "$json" = "name,value" ] \
-     && [ "$query" = '.[] | select(.name=="APPROVAL_TARGET_QUEUES") | .value' ]; then
-  awk -F'\t' '$1 == "APPROVAL_TARGET_QUEUES" { print $2 }' "$fixture"
 else
   cat "$fixture"
 fi

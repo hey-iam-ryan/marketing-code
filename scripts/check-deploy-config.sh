@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Kiểm tra trước khi deploy: đối chiếu TÊN GitHub Secret/Variable mà deploy.yml và các
 # script ghi env dùng với tên đang có trên repo. Chỉ tải TÊN bằng
-# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị);
-# không bao giờ in giá trị.
+# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị). Ngoại lệ
+# duy nhất: giá trị của Variable không bí mật APPROVAL_TARGET_QUEUES (`gh variable get`), chỉ để
+# so tên tài khoản đích. Không bao giờ in giá trị.
 #
 # Dùng: scripts/check-deploy-config.sh
 #   Repo: $GITHUB_REPOSITORY; nếu biến này trống thì `gh repo view`.
@@ -167,8 +168,7 @@ approval_targets_ok=1
 # thiếu hàng đợi. Chỉ đọc giá trị của đúng biến không bí mật APPROVAL_TARGET_QUEUES và
 # chỉ so tên tài khoản; không tải hoặc in giá trị Secret.
 if grep -Fxq APPROVAL_TARGET_QUEUES "$WORK/variables.txt"; then
-  gh variable list -R "$REPO" --json name,value \
-    -q '.[] | select(.name=="APPROVAL_TARGET_QUEUES") | .value' 2>/dev/null \
+  gh variable get APPROVAL_TARGET_QUEUES -R "$REPO" 2>/dev/null \
     | tr ',' '\n' | sed 's/=.*//' | tr -d '[:blank:]' | tr -d '\r' | awk 'NF' \
     >"$WORK/approval-queue-accounts.txt" \
     || die "Không đọc được giá trị APPROVAL_TARGET_QUEUES của $REPO (kiểm tra gh auth status)."
