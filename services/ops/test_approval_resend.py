@@ -4,6 +4,7 @@ Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 Không gọi mạng; chỉ đọc/ghi thư mục tạm.
 """
 import json
+import os
 import pathlib
 import re
 import sys
@@ -90,20 +91,70 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(replies[0].error, "Không có yêu cầu đang chờ.")
         self.assertEqual(self.files(), [])
 
-    def test_timeout_removes_the_request_and_raises_a_clear_error(self):
+    def test_timeout_returns_a_clear_processing_result_and_keeps_the_request(self):
         clock = FakeClock()
         request = approval_resend.open_request(self.root, CONTENT_ID)
+
+        reply = approval_resend.wait_for_reply(
+            self.root,
+            request,
+            timeout=1.0,
+            clock=clock,
+            sleep=clock.advance,
+        )
+
+        self.assertFalse(reply.ok)
+        self.assertTrue(reply.pending)
+        self.assertIn("đang xử lý", reply.error)
+        self.assertIn("kiểm tra lại sau ít giây", reply.error)
+        # Ops có thể vẫn đọc tệp sau khi Hermes hết kiên nhẫn, nên không xóa nó.
+        self.assertEqual(self.files(), [request.path.name])
+
+    def test_the_wait_is_longer_than_a_full_ops_tick(self):
+        self.assertGreaterEqual(approval_resend.REPLY_TIMEOUT_SECONDS, 15.0)
+
+    def test_pending_requests_ignore_files_larger_than_the_cap(self):
+        path = self.root / f"{CONTENT_ID}.0123456789abcdef.json"
+        path.write_text(
+            "x" * (approval_resend.MAX_REQUEST_BYTES + 1), encoding="utf-8"
+        )
+        valid = approval_resend.open_request(self.root, "vn-0001")
+
+        pending = approval_resend.pending_requests(self.root)
+
+        self.assertEqual([item.path for item in pending], [valid.path])
+
+    def test_reading_an_oversized_request_file_is_refused(self):
+        path = self.root / f"{CONTENT_ID}.0123456789abcdef.json"
+        path.write_text(
+            "x" * (approval_resend.MAX_REQUEST_BYTES + 1), encoding="utf-8"
+        )
+        request = approval_resend.PendingRequest(
+            CONTENT_ID, "0123456789abcdef", path
+        )
+
         with self.assertRaisesRegex(
-            approval_resend.ResendChannelError, "Ops chưa phản hồi"
+            approval_resend.ResendChannelError, "quá lớn"
         ):
-            approval_resend.wait_for_reply(
-                self.root,
-                request,
-                timeout=1.0,
-                clock=clock,
-                sleep=clock.advance,
-            )
-        self.assertEqual(self.files(), [])
+            approval_resend.read_request(request)
+
+    def test_orphan_replies_are_cleaned_up_only_after_the_short_age(self):
+        old = self.root / f"{CONTENT_ID}.0123456789abcdef.result.json"
+        old.write_text('{"ok": false}', encoding="utf-8")
+        fresh = self.root / f"vn-0001.abcdef0123456789.result.json"
+        fresh.write_text('{"ok": true}', encoding="utf-8")
+        request = approval_resend.open_request(self.root, CONTENT_ID)
+        now = time.time()
+        stale_time = now - approval_resend.ORPHAN_REPLY_MAX_AGE_SECONDS - 5.0
+        os.utime(old, (stale_time, stale_time))
+        os.utime(fresh, (now, now))
+
+        removed = approval_resend.cleanup_orphan_replies(self.root, now=now)
+
+        self.assertEqual(removed, 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+        self.assertTrue(request.path.exists())
 
     def test_pending_requests_ignore_other_files_and_free_text(self):
         (self.root / "note.txt").write_text("xin chào", encoding="utf-8")

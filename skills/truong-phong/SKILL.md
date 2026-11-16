@@ -85,13 +85,16 @@ yêu cầu duyệt đã trôi mất:
    nhiều gói đang chờ, hỏi lại **một câu** kèm mã gần nhất; không đoán.
 2. Gọi `resend_approval(content_id)` **đúng một lần**. Tool chỉ xin Ops đăng lại yêu cầu duyệt
    đang chờ; nó **không duyệt**, không xếp hàng đăng và không thay nút bằng chat.
-3. Thành công: báo ngắn gọn "Em đã gửi lại yêu cầu duyệt cho `<mã>`. Nút ✅/❌ mới ở **cuối
-   topic `#duyệt`** và đã được **ghim**; anh/chị bấm đúng nút đó." Nhắc rằng chỉ nút của bot
-   Ops mới duyệt được.
-4. Tool báo không có yêu cầu đang chờ, đang trong 2 phút chờ, mã sai hoặc Ops không phản hồi:
-   báo **nguyên văn lỗi** và đề nghị thử lại sau; không tự bấm, không tự đăng, không cam kết
+3. Thành công (`status: resend_requested`): báo ngắn gọn "Em đã gửi yêu cầu. Nút ✅/❌ mới sẽ
+   xuất hiện **trong khoảng một phút** ở **cuối topic `#duyệt`** và được ghim khi Ops đăng;
+   anh/chị bấm đúng nút đó." Không nói nút mới đã có sẵn. Nhắc rằng chỉ nút của bot Ops mới
+   duyệt được.
+4. Tool trả `status: resend_processing` (Ops đang xử lý): báo "Ops đang xử lý, kiểm tra lại
+   sau ít giây" và đề nghị Giám đốc xem lại `#duyệt`; không cam kết đã gửi lại.
+5. Tool báo không có yêu cầu đang chờ, đang trong 2 phút chờ, mã sai hoặc Ops từ chối: báo
+   **nguyên văn lỗi** và đề nghị thử lại sau; không tự bấm, không tự đăng, không cam kết
    là đã duyệt.
-5. Không bao giờ nói tin nhắn "duyệt" trong chat có hiệu lực duyệt, và không tự gửi lại nút
+6. Không bao giờ nói tin nhắn "duyệt" trong chat có hiệu lực duyệt, và không tự gửi lại nút
    bằng bot của mình.
 
 Tool này không có quyền đọc DB duyệt hay hàng đợi đăng; Ops chỉ nhận tệp yêu cầu chứa đúng

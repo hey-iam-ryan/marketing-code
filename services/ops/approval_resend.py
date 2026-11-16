@@ -23,14 +23,24 @@ import package
 
 MIN_INTERVAL_SECONDS = 120.0
 REQUEST_MAX_AGE_SECONDS = 60.0
-REPLY_TIMEOUT_SECONDS = 5.0
+# Ops xử lý yêu cầu trong thread callback khoảng 1 giây, nhưng một lượt còn đọc
+# getUpdates (timeout Bot API tới 15 giây) trước khi xử lý; chờ 30 giây là quá một
+# nhịp cộng biên an toàn, và hết giờ vẫn trả "đang xử lý" thay vì báo thất bại.
+REPLY_TIMEOUT_SECONDS = 30.0
+REPLY_PENDING_TEXT = "Ops đang xử lý, kiểm tra lại sau ít giây."
 POLL_INTERVAL_SECONDS = 0.05
 EXPIRE_REASON_DIRECTOR_RESEND = "director_resend"
 RESEND_DIR_ENV = "APPROVAL_RESEND_DIR"
+MAX_REQUEST_BYTES = 4096
+ORPHAN_REPLY_MAX_AGE_SECONDS = 300.0
 
 _REQUEST_NAME_RE = re.compile(
     r"^(?P<content_id>[a-z][a-z0-9]{0,63}-[0-9]{1,9})\."
     r"(?P<request_id>[0-9a-f]{16})\.json$",
+    re.ASCII,
+)
+_REPLY_NAME_RE = re.compile(
+    r"^[a-z][a-z0-9]{0,63}-[0-9]{1,9}\.[0-9a-f]{16}\.result\.json$",
     re.ASCII,
 )
 _REQUEST_ID_BYTES = 8
@@ -52,10 +62,15 @@ class PendingRequest:
 
 @dataclass(frozen=True)
 class ResendReply:
-    """Trả lời của Ops: ``ok`` kèm lỗi an toàn khi không gửi lại được."""
+    """Trả lời của Ops: ``ok`` kèm lỗi an toàn khi không gửi lại được.
+
+    ``pending`` nghĩa là ops-mcp hết giờ chờ trước khi Ops trả lời; yêu cầu vẫn có
+    thể đang được xử lý, nên Hermes báo "kiểm tra lại" chứ không báo thất bại.
+    """
 
     ok: bool
     error: str | None = None
+    pending: bool = False
 
 
 def open_request(
@@ -102,8 +117,8 @@ def submit(
 def pending_requests(root: str | os.PathLike[str]) -> tuple[PendingRequest, ...]:
     """Các tệp yêu cầu đúng dạng trong thư mục; bỏ qua mọi tệp khác.
 
-    Không bao giờ đoán nội dung từ tên lạ, nên rác hoặc tệp do người khác đặt vào
-    volume không thể biến thành yêu cầu gửi lại.
+    Tệp lớn hơn ``MAX_REQUEST_BYTES`` bị bỏ qua: yêu cầu hợp lệ chỉ chứa một khóa
+    ``content_id``, nên tệp lớn là rác hoặc mối đe dọa, không phải yêu cầu.
     """
     directory = pathlib.Path(root)
     try:
@@ -116,6 +131,8 @@ def pending_requests(root: str | os.PathLike[str]) -> tuple[PendingRequest, ...]
     for entry in entries:
         try:
             if not entry.is_file(follow_symlinks=False):
+                continue
+            if entry.stat(follow_symlinks=False).st_size > MAX_REQUEST_BYTES:
                 continue
         except OSError:
             continue
@@ -135,10 +152,19 @@ def pending_requests(root: str | os.PathLike[str]) -> tuple[PendingRequest, ...]
 def read_request(request: PendingRequest) -> str:
     """Đọc tệp yêu cầu; chỉ nhận đúng một khóa ``content_id`` khớp tên tệp."""
     try:
-        raw = request.path.read_text(encoding="utf-8")
+        with request.path.open("rb") as handle:
+            chunk = handle.read(MAX_REQUEST_BYTES + 1)
     except OSError as exc:
         raise ResendChannelError(
             "Không đọc được yêu cầu gửi lại duyệt."
+        ) from exc
+    if len(chunk) > MAX_REQUEST_BYTES:
+        raise ResendChannelError("Yêu cầu gửi lại duyệt quá lớn.")
+    try:
+        raw = chunk.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ResendChannelError(
+            "Yêu cầu gửi lại duyệt không hợp lệ."
         ) from exc
     try:
         payload = json.loads(raw)
@@ -194,10 +220,11 @@ def wait_for_reply(
     clock=time.monotonic,
     sleep=time.sleep,
 ) -> ResendReply:
-    """Chờ Ops trả lời; hết giờ thì bỏ yêu cầu và báo lỗi rõ ràng.
+    """Chờ Ops trả lời; hết giờ thì trả trạng thái "đang xử lý".
 
     Không bao giờ trả ``ok`` khi chưa có câu trả lời của Ops, nên Hermes không thể
-    báo Giám đốc rằng đã gửi lại khi Ops không chạy.
+    báo Giám đốc rằng đã gửi lại khi Ops không chạy. Hết giờ **không** xóa tệp yêu
+    cầu: Ops có thể vẫn đọc và xử lý nó sau đó; Hermes chỉ báo kiểm tra lại.
     """
     deadline = clock() + max(0.0, float(timeout))
     result = reply_path(root, request)
@@ -210,11 +237,45 @@ def wait_for_reply(
         if clock() >= deadline:
             break
         sleep(POLL_INTERVAL_SECONDS)
-    discard_request(request)
-    _unlink(result)
-    raise ResendChannelError(
-        f"Ops chưa phản hồi sau {float(timeout):g} giây; thử lại sau."
-    )
+    return ResendReply(ok=False, error=REPLY_PENDING_TEXT, pending=True)
+
+
+def cleanup_orphan_replies(
+    root: str | os.PathLike[str],
+    *,
+    now: float | None = None,
+    max_age: float = ORPHAN_REPLY_MAX_AGE_SECONDS,
+) -> int:
+    """Xóa tệp ``.result.json`` mồ côi cũ hơn ``max_age``; trả số tệp đã xóa.
+
+    Tệp trả lời thường được ops-mcp đọc rồi xóa ngay; tệp còn lại nghĩa là tiến
+    trình đó đã chết. Chỉ xóa tệp đúng dạng trong thư mục yêu cầu, không đụng tệp
+    yêu cầu hay rác khác.
+    """
+    directory = pathlib.Path(root)
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0
+    reference = time.time() if now is None else float(now)
+    removed = 0
+    for entry in entries:
+        if _REPLY_NAME_RE.fullmatch(entry.name) is None:
+            continue
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            age = reference - float(entry.stat(follow_symlinks=False).st_mtime)
+        except OSError:
+            continue
+        if age <= max_age:
+            continue
+        try:
+            os.unlink(entry.path)
+        except OSError:
+            continue
+        removed += 1
+    return removed
 
 
 def is_stale(request: PendingRequest, now: float | None = None) -> bool:

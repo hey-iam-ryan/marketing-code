@@ -33,9 +33,11 @@ from approvals import (  # noqa: E402
     MAX_UPDATES_PER_TICK,
     MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS,
     MIN_VIDEO_UPLOAD_BYTES_PER_SECOND,
+    RESENT_STATUS,
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
+    DispatcherJobView,
     RequestJob,
     approval_settings_from_env,
     callback_data,
@@ -59,7 +61,7 @@ REPLACED_STATUS = (
     " duyệt ở tin mới nhất."
 )
 REPLACED_RESEND_STATUS = (
-    "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (theo yêu cầu của Giám đốc);"
+    "🔁 Yêu cầu đã được gửi lại theo yêu cầu của Giám đốc;"
     " duyệt ở tin mới nhất."
 )
 INFO_REPLACED = REPLACED_STATUS
@@ -110,11 +112,14 @@ class FakeTelegram:
         self.answers = []
         self.failures = {}
         self.answered_at = None
+        self.before_call = None
         self.sent_message_ids = {"sendMessage": [], "sendVideo": []}
         self._message_id = 100
 
     def __call__(self, url, data, timeout):
         method = url.rsplit("/", 1)[-1]
+        if self.before_call is not None:
+            self.before_call(method)
         call = {
             "method": method,
             "url": url,
@@ -258,6 +263,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.resend_dir = pathlib.Path(self.tmp.name) / "approval-requests"
         self.resend_dir.mkdir()
         self.now = [NOW]
+        self.job_state = None
         self.fake = FakeTelegram()
         self.queue_path = str(pathlib.Path(self.tmp.name) / "ops.db")
         self.queue = OpsQueue(self.queue_path)
@@ -302,7 +308,19 @@ class ApprovalFlowTest(unittest.TestCase):
             packages_root=str(self.root),
             clock=lambda: self.now[0],
             resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
         )
+
+    def job_state_reader(self, content_id):
+        """Job giả khớp yêu cầu đang chờ, trừ khi test đặt ``self.job_state``."""
+        if self.job_state is not None:
+            return self.job_state
+        pending = self.store.latest_pending_request(content_id, sent_only=False)
+        if pending is None:
+            return None
+        if pending.kind == KIND_SCRIPT:
+            return DispatcherJobView("script_review", pending.short_id, None)
+        return DispatcherJobView("package_review", None, pending.short_id)
 
     def service_for(self, target_queues):
         """Dựng service với hàng đợi riêng cho từng tài khoản đích."""
@@ -327,6 +345,7 @@ class ApprovalFlowTest(unittest.TestCase):
             packages_root=str(self.root),
             clock=lambda: self.now[0],
             resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
         )
         return service, queues
 
@@ -1826,6 +1845,249 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIn("quá cũ", reply.error)
         self.assertEqual(self.store.get_request(request.short_id).state, "pending")
 
+    def test_resend_is_refused_when_the_job_is_not_at_a_review_step(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.job_state = DispatcherJobView("rendering")
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(NOW)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIsNone(self.store.resend_requested_at(CONTENT_ID))
+
+        # Lần từ chối không được tiêu hạn mức: job trở lại bước duyệt là gửi được ngay.
+        self.job_state = None
+        retry = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        self.service.tick(NOW)
+
+        self.assertTrue(
+            approval_resend.wait_for_reply(
+                self.resend_dir, retry, timeout=1.0
+            ).ok
+        )
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+
+    def test_resend_is_refused_when_the_job_points_to_another_request(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.job_state = DispatcherJobView("package_review", None, "other123")
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(NOW)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIsNone(self.store.resend_requested_at(CONTENT_ID))
+
+    def test_a_raced_expire_does_not_consume_the_rate_limit(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        original = self.store.expire
+
+        def racing(short_id, *, reason=None):
+            return None
+
+        self.store.expire = racing
+        try:
+            sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+            self.service.tick(NOW)
+        finally:
+            self.store.expire = original
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("vừa thay đổi", reply.error)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertIsNone(self.store.resend_requested_at(CONTENT_ID))
+
+        retry = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        self.service.tick(NOW)
+
+        self.assertTrue(
+            approval_resend.wait_for_reply(
+                self.resend_dir, retry, timeout=1.0
+            ).ok
+        )
+
+    def test_the_resend_result_is_written_before_the_telegram_edits(self):
+        write_package(self.root)
+        self.service.post_request(CONTENT_ID)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        result_name = (
+            f"{sent.content_id}.{sent.request_id}.result.json"
+        )
+        seen = []
+
+        def record(method):
+            if method in (
+                "editMessageText",
+                "unpinChatMessage",
+                "sendMessage",
+            ):
+                seen.append(
+                    (
+                        method,
+                        sorted(
+                            path.name for path in self.resend_dir.iterdir()
+                        ),
+                    )
+                )
+
+        self.fake.before_call = record
+        self.service.tick(NOW)
+
+        self.assertTrue(
+            approval_resend.wait_for_reply(
+                self.resend_dir, sent, timeout=1.0
+            ).ok
+        )
+        first_edit = next(item for item in seen if item[0] == "editMessageText")
+        self.assertIn(result_name, first_edit[1])
+
+    def test_a_notify_error_keeps_the_successful_resend_result(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        with mock.patch.object(
+            self.service, "_notify_terminal", side_effect=RuntimeError("boom")
+        ):
+            self.service.tick(NOW)
+
+        self.assertTrue(
+            approval_resend.wait_for_reply(
+                self.resend_dir, sent, timeout=1.0
+            ).ok
+        )
+        self.assertEqual(self.store.get_request(request.short_id).state, "expired")
+
+    def test_a_press_in_the_same_tick_wins_over_a_resend(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        self.fake.updates.append(
+            callback_update(
+                1,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+
+        outcomes = self.service.tick(NOW)
+
+        self.assertEqual(len(outcomes), 1)
+        self.assertTrue(outcomes[0].authorized)
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("Không có yêu cầu duyệt nào đang chờ", reply.error)
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        buttons = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "reply_markup" in body
+        ]
+        self.assertEqual(len(buttons), 1)
+
+    def test_pressing_an_old_button_after_a_resend_uses_the_resend_wording(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+        self.service.tick(NOW)
+        self.assertTrue(
+            approval_resend.wait_for_reply(
+                self.resend_dir, sent, timeout=1.0
+            ).ok
+        )
+        self.fake.answers.clear()
+        self.fake.updates.append(
+            callback_update(
+                2,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+
+        self.service.tick(NOW)
+
+        self.assertEqual(self.fake.answers[-1]["text"], RESENT_STATUS)
+
+    def test_a_bad_resend_file_does_not_stop_callback_processing(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        bad = self.resend_dir / f"{CONTENT_ID}.{'a' * 16}.json"
+        bad.write_text(
+            json.dumps({"content_id": CONTENT_ID}), encoding="utf-8"
+        )
+        self.fake.updates.append(
+            callback_update(
+                1,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+
+        with mock.patch(
+            "approvals.read_resend_request", side_effect=RuntimeError("boom")
+        ):
+            outcomes = self.service.tick(NOW)
+
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+
+    def test_orphan_resend_results_are_cleaned_up_on_a_tick(self):
+        old = self.resend_dir / f"{CONTENT_ID}.{'a' * 16}.result.json"
+        old.write_text('{"ok": true}', encoding="utf-8")
+        fresh = self.resend_dir / f"vn-0001.{'b' * 16}.result.json"
+        fresh.write_text('{"ok": true}', encoding="utf-8")
+        now = time.time()
+        stale = now - approval_resend.ORPHAN_REPLY_MAX_AGE_SECONDS - 5.0
+        os.utime(old, (stale, stale))
+        os.utime(fresh, (now, now))
+
+        self.service.tick(NOW)
+
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+
+    def test_unpin_is_retried_on_a_later_tick(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.failures["unpinChatMessage"] = (
+            400,
+            b'{"ok": false, "description": "Bad Request: not enough rights"}',
+        )
+
+        with self.assertLogs(level=logging.WARNING):
+            self.press(request)
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "approved")
+        self.assertEqual(
+            self.store.pending_unpins(), (request.message_id,)
+        )
+
+        del self.fake.failures["unpinChatMessage"]
+        self.fake.calls.clear()
+
+        self.service.tick(NOW)
+
+        self.assertEqual(len(self.unpin_bodies()), 1)
+        self.assertEqual(self.store.pending_unpins(), ())
+
 
 class ExpireTest(unittest.TestCase):
     def setUp(self):
@@ -1896,6 +2158,18 @@ class ExpireTest(unittest.TestCase):
         self.store.record_resend_request(CONTENT_ID, NOW)
 
         self.assertEqual(self.store.resend_requested_at(CONTENT_ID), NOW)
+
+    def test_pending_unpins_round_trip_without_duplicates(self):
+        self.assertEqual(self.store.pending_unpins(), ())
+
+        self.store.add_pending_unpin("123")
+        self.store.add_pending_unpin("123")
+        self.store.add_pending_unpin("456")
+
+        self.assertEqual(self.store.pending_unpins(), ("123", "456"))
+
+        self.store.remove_pending_unpin("123")
+        self.assertEqual(self.store.pending_unpins(), ("456",))
 
     def test_expire_unknown_short_id_returns_none(self):
         self.assertIsNone(self.store.expire("does-not-exist"))

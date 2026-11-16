@@ -381,8 +381,9 @@ class ScriptDrafts:
         """Xin Ops đăng lại nút duyệt đang chờ; không bao giờ tự duyệt.
 
         Chỉ ghi một tệp yêu cầu nhỏ vào volume riêng cho ``ops-mcp``; Ops kiểm tra
-        yêu cầu còn ``pending`` và giới hạn 2 phút mỗi nội dung. Trả lời của Ops
-        quyết định thành công hay lỗi, nên Hermes không báo nhầm khi Ops không chạy.
+        yêu cầu còn ``pending``, job Dispatcher còn đúng bước duyệt và giới hạn 2
+        phút mỗi nội dung. Trả lời của Ops quyết định thành công, đang xử lý hay
+        lỗi, nên Hermes không báo nhầm khi Ops không chạy.
         """
         root = str(
             self.settings.get(approval_resend.RESEND_DIR_ENV) or ""
@@ -413,6 +414,14 @@ class ScriptDrafts:
                 "Không ghi được yêu cầu gửi lại duyệt", stage="resend",
                 detail="kiểm tra volume approval-requests của ops-mcp",
             ) from None
+        if reply.pending:
+            return {
+                "content_id": content_id,
+                "status": "resend_processing",
+                "message": "Ops đang xử lý yêu cầu gửi lại; nút ✅/❌ mới sẽ xuất"
+                " hiện trong khoảng một phút nếu Ops nhận được, kiểm tra lại sau"
+                " ít giây.",
+            }
         if not reply.ok:
             raise DraftError(
                 reply.error or "Không gửi lại được yêu cầu duyệt",
@@ -421,8 +430,9 @@ class ScriptDrafts:
         return {
             "content_id": content_id,
             "status": "resend_requested",
-            "message": "Đã gửi lại yêu cầu duyệt; nút ✅/❌ mới ở cuối topic"
-            " #duyệt và được ghim khi Ops đăng.",
+            "message": "Đã gửi yêu cầu gửi lại duyệt; nút ✅/❌ mới sẽ xuất hiện"
+            " trong khoảng một phút ở cuối topic #duyệt và được ghim khi Ops"
+            " đăng.",
         }
 
     def get_bot_info(self):

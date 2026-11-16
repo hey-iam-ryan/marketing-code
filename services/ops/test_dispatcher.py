@@ -26,7 +26,9 @@ from approvals import (  # noqa: E402
     ApprovalService,
     ApprovalSettings,
     ApprovalStore,
+    DispatcherJobView,
     callback_data,
+    dispatcher_job_reader,
 )
 from dispatcher import (  # noqa: E402
     NEW,
@@ -2147,6 +2149,7 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             packages_root=str(self.packages),
             clock=lambda: NOW,
             resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
         )
         self.approvals = TelegramApprovalChannel(self.service)
         self.text = FakeTextStep(
@@ -2154,6 +2157,14 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
         )
         self.package_step = FakePackageStep(
             package_hash=package.current_hash_of(CONTENT_ID, str(self.packages))
+        )
+
+    def job_state_reader(self, content_id):
+        job = self.store.get(content_id)
+        if job is None:
+            return None
+        return DispatcherJobView(
+            job.state, job.script_request, job.package_request
         )
 
     def press(self, request, *, action=ACTION_APPROVE, update_id=1, from_id=OWNER,
@@ -2454,6 +2465,78 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             "Gửi lại yêu cầu duyệt theo yêu cầu của Giám đốc.",
             self.updater.comments(),
         )
+
+    def test_resend_is_refused_when_the_script_job_left_the_review_step(self):
+        dispatcher = self._reach_script_review_with_script()
+        first = self.latest("script")
+        self.press(first)
+        self.tick(dispatcher, 120)
+        self.assertEqual(self.store.get(CONTENT_ID).state, RENDERING)
+        stale = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=first.pinned_hash,
+            now=NOW + 120,
+        )
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(NOW + 120)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(
+            self.approval_store.get_request(stale.short_id).state, "pending"
+        )
+        self.assertIsNone(
+            self.approval_store.resend_requested_at(CONTENT_ID)
+        )
+
+    def test_resend_is_refused_when_the_script_job_points_to_another_request(self):
+        self._reach_script_review_with_script()
+        first = self.latest("script")
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.script_request, first.short_id)
+        later = self.clock + 1
+        newer = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=job.script_hash,
+            now=later,
+        )
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(later)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(
+            self.approval_store.get_request(newer.short_id).state, "pending"
+        )
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "pending"
+        )
+
+    def test_job_state_reader_reads_the_request_ids_from_the_dispatcher_db(self):
+        self.seed(SCRIPT_REVIEW)
+        reader = dispatcher_job_reader(self.db)
+
+        view = reader(CONTENT_ID)
+
+        self.assertIsNotNone(view)
+        self.assertEqual(view.state, SCRIPT_REVIEW)
+        self.assertEqual(view.script_request, "script-1")
+        self.assertIsNone(view.package_request)
+        self.assertIsNone(reader("vn-9999"))
+        missing = dispatcher_job_reader(str(self.root / "missing.db"))
+        self.assertIsNone(missing(CONTENT_ID))
 
     def test_request_with_a_different_pinned_hash_does_not_advance(self):
         stale = "sha256:" + "d" * 64
@@ -2812,6 +2895,50 @@ class ApprovalsIntegrationTest(BaseDispatcherTest):
             pins_after[-1]["body"]["message_id"], int(second.message_id)
         )
         self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_resend_is_refused_when_the_package_job_is_not_at_package_review(self):
+        self.seed(PACKAGED)
+        request = self.service.post_request(CONTENT_ID, kind="package", now=NOW)
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(NOW)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(
+            self.approval_store.get_request(request.short_id).state, "pending"
+        )
+        self.assertIsNone(
+            self.approval_store.resend_requested_at(CONTENT_ID)
+        )
+
+    def test_resend_is_refused_when_the_package_job_points_to_another_request(self):
+        self._reach_package_review()
+        first = self.latest("package")
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.package_request, first.short_id)
+        later = self.clock + 1
+        newer = self.service.post_request(
+            CONTENT_ID, kind="package", now=later
+        )
+        sent = approval_resend.open_request(self.resend_dir, CONTENT_ID)
+
+        self.service.tick(later)
+
+        reply = approval_resend.wait_for_reply(
+            self.resend_dir, sent, timeout=1.0
+        )
+        self.assertFalse(reply.ok)
+        self.assertIn("chưa gửi lại", reply.error)
+        self.assertEqual(
+            self.approval_store.get_request(newer.short_id).state, "pending"
+        )
+        self.assertEqual(
+            self.approval_store.get_request(first.short_id).state, "pending"
+        )
 
     def test_missing_package_request_record_posts_a_new_one_with_the_real_reason(
         self,

@@ -584,4 +584,22 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(result['content_id'], 'vn-0201')
         self.assertEqual(result['status'], 'resend_requested')
         self.assertIn('cuối topic #duyệt', result['message'])
+        self.assertIn('trong khoảng một phút', result['message'])
         self.assertIn('ghim', result['message'])
+        self.assertNotIn('đã được ghim', result['message'])
+
+        with mock.patch(
+            'approval_resend.submit',
+            return_value=approval_resend.ResendReply(
+                False,
+                'Ops đang xử lý, kiểm tra lại sau ít giây.',
+                pending=True,
+            ),
+        ):
+            processing = self.service.resend_approval('vn-0201')
+
+        self.assertEqual(processing['content_id'], 'vn-0201')
+        self.assertEqual(processing['status'], 'resend_processing')
+        self.assertIn('đang xử lý', processing['message'])
+        self.assertIn('kiểm tra lại sau ít giây', processing['message'])
+        self.assertNotIn('đã gửi lại', processing['message'])

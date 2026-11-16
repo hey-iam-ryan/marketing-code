@@ -27,7 +27,12 @@ from typing import Callable, Iterable, Mapping, Protocol
 import oauth_refresh
 import package
 from ops_queue import OpsQueue, PermanentError, Platform, TransientError
-from approvals import ApprovalService, ApprovalStore, approval_settings_from_env
+from approvals import (
+    ApprovalService,
+    ApprovalStore,
+    approval_settings_from_env,
+    dispatcher_job_reader,
+)
 from dispatcher import (
     GitHubCardSource,
     GitHubCardUpdater,
@@ -353,6 +358,9 @@ def build_approvals(
         packages_root=root,
         clock=clock,
         resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
+        job_state_reader=dispatcher_job_reader(
+            (env.get('DISPATCHER_STATE_DB') or '').strip() or None
+        ),
     )
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues

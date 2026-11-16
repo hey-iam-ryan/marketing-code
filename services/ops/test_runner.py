@@ -381,6 +381,20 @@ class BuildApprovalsTest(unittest.TestCase):
         self.assertEqual(transport.calls[0]['body']['timeout'], 0)
         self.assertEqual(transport.calls[0]['body']['limit'], 10)
 
+    def test_resend_reader_uses_the_configured_dispatcher_db(self):
+        dispatcher_db = str(self.root / 'dispatcher.db')
+        with_reader = build_approvals(
+            self.env(DISPATCHER_STATE_DB=dispatcher_db),
+            transport=FakeTransport(),
+        )
+        self.addCleanup(with_reader.close)
+        self.assertIsNotNone(with_reader.service._job_state_reader)
+        self.assertIsNone(with_reader.service._job_state_reader('vn-0001'))
+
+        without = build_approvals(self.env(), transport=FakeTransport())
+        self.addCleanup(without.close)
+        self.assertIsNone(without.service._job_state_reader)
+
     def test_targets_share_and_split_queue_connections(self):
         shared = self.root / 'shared.db'
         approvals = build_approvals(
