@@ -31,6 +31,7 @@ Nguyên tắc: mỗi file nóng chỉ một người sửa tại một thời đ
 | T061 Dọn lỗi nhỏ báo cáo sáng | Hậu | — | `services/ops/dev_progress.py` |
 | T052 Motion JSON plan (đang làm) | Max | — | `services/ops/content/motion.py`, kit video |
 | T045 AI hoạt hình (đang làm) | Vuong | — | `services/image-factory/` |
+| T062 Hình AI mọi cảnh, bật SDXL | Hậu | — | `scripts/scene_script.py`, prompt writer trong `text_pipeline.py`, phần lượt hình trong `dispatcher.py`, `video-factory/protocol.py` |
 | T019, T035, T036 chạy thật | Giám đốc + Hậu (server) | T056 | không code |
 
 ## Thứ tự để nhanh nhất

@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 45/61 task xong.
+Tiến độ chung: 45/62 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -21,7 +21,7 @@ Tiến độ: 9/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 19/23
+Tiến độ: 19/24
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -48,6 +48,7 @@ Tiến độ: 19/23
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
 | T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | dang-lam | — | — |
+| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | ready | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
