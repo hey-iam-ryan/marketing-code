@@ -2,7 +2,7 @@
 id: T053
 title: "Nối YouTube vào runner Ops để đăng gói video đã duyệt"
 stream: S4
-status: dang-lam
+status: xong
 wait: [T014, T038]
 ---
 ## Mục tiêu và đầu ra
