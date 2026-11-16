@@ -1824,6 +1824,46 @@ class ApprovalStore:
                 ),
             )
 
+    def job_ownership_is_other_valid(
+        self,
+        short_id: str,
+        content_id: str,
+        account: str,
+        approved_hash: str,
+        run_at: float,
+        now: float,
+    ) -> bool:
+        """Job đang có thuộc một yêu cầu khác còn hiệu lực (không phải yêu cầu này).
+
+        Dùng khi quét thu hồi: chỉ bỏ qua một job lạ khi chứng minh được nó thuộc
+        yêu cầu khác đã duyệt và ủy quyền của yêu cầu đó vẫn còn hiệu lực tại ``now``.
+        Không chứng minh được thì nơi gọi phải hủy job thay vì để nó đăng.
+        """
+        if not isinstance(content_id, str) or not content_id:
+            return False
+        if not isinstance(account, str) or not account:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE j.content_id = ? AND j.account = ? AND j.short_id != ?"
+                " AND j.approved_hash = ? AND j.run_at = ?"
+                " AND r.state = 'approved' AND (r.delegation_id IS NULL OR EXISTS ("
+                " SELECT 1 FROM approval_delegations d WHERE d.id = r.delegation_id"
+                " AND d.revoked_at IS NULL AND d.activated_at IS NOT NULL"
+                " AND d.expires_at > ?))",
+                (
+                    content_id,
+                    account,
+                    short_id,
+                    approved_hash,
+                    float(run_at),
+                    float(now),
+                ),
+            ).fetchone()
+        return row is not None
+
     def jobs_for(self, short_id: str) -> tuple[RequestJob, ...]:
         """Các job do yêu cầu này xếp hàng, theo thứ tự tài khoản; rỗng nếu không có."""
         if not isinstance(short_id, str) or not short_id:
@@ -3137,57 +3177,88 @@ class ApprovalService:
         """
         logger = logging.getLogger(__name__)
         already_withdrawn = request.state == "expired"
+        recorded_jobs = {
+            job.account: job for job in self._store.jobs_for(request.short_id)
+        }
+        # Cả tài khoản đã ghi nhận lẫn tài khoản đã ghim trên yêu cầu: bản cũ có
+        # thể đã xếp hàng nhưng chưa kịp ghi ``approval_jobs`` (crash giữa hai bước),
+        # nên phải kiểm cả job chưa chứng minh được chủ sở hữu.
+        accounts = set(recorded_jobs)
+        accounts.update(request.targets or ())
         cancelled: list[str] = []
         published: list[str] = []
         unresolved = False
-        for recorded in self._store.jobs_for(request.short_id):
-            queue = self._queues.get(recorded.account)
+        for account in sorted(accounts):
+            queue = self._queues.get(account)
             if queue is None:
                 continue
+            recorded = recorded_jobs.get(account)
             try:
-                current = queue.get(recorded.content_id, recorded.account)
+                current = queue.get(request.content_id, account)
             except Exception:
                 unresolved = True
                 continue
             if current is None:
                 continue
-            if not _is_recorded_job(current, recorded):
+            owns_current = recorded is not None and _is_recorded_job(
+                current, recorded
+            )
+            if current.state in (State.SENDING, State.SENT):
                 if (
-                    current.state in (State.SENDING, State.SENT)
-                    and current.approved_hash == recorded.approved_hash
-                    and current.run_at == recorded.run_at
+                    recorded is None
+                    or current.approved_hash == recorded.approved_hash
                 ):
+                    # Không có dòng sở hữu thì vẫn coi là của yêu cầu tự duyệt này:
+                    # nó đã được ghi duyệt trước khi xếp hàng, nên tuyệt đối không
+                    # rút trạng thái khi job đang gửi/đã gửi.
                     published.append(
-                        f"{recorded.account}"
-                        f" ({current.remote_id or current.state.value})"
+                        f"{account} ({current.remote_id or current.state.value})"
                     )
-                # Job đã bị quyết định mới hơn ghi đè; yêu cầu đó sở hữu nó.
                 continue
+            if current.state not in (State.QUEUED, State.FAILED):
+                continue
+            if not owns_current:
+                try:
+                    other_valid = self._store.job_ownership_is_other_valid(
+                        request.short_id,
+                        request.content_id,
+                        account,
+                        current.approved_hash,
+                        current.run_at,
+                        now,
+                    )
+                except sqlite3.Error:
+                    unresolved = True
+                    continue
+                if other_valid:
+                    # Chứng minh được job của một yêu cầu khác còn hiệu lực.
+                    continue
+                # Job chưa gửi cho đúng nội dung/tài khoản này mà không chứng minh
+                # được chủ khác: hủy để không bao giờ đăng sau khi quyền đã hết.
             try:
-                cancelled_job = queue.cancel(
-                    recorded.content_id, recorded.account
-                )
+                cancelled_job = queue.cancel(request.content_id, account)
             except Exception:
                 logger.error(
                     "Không hủy được job %s/%s khi thu hồi ủy quyền; thử lại sau",
-                    recorded.content_id,
-                    recorded.account,
+                    request.content_id,
+                    account,
                 )
                 unresolved = True
                 continue
             if cancelled_job is not None:
-                cancelled.append(recorded.account)
+                cancelled.append(account)
                 continue
             # Job vừa đổi trạng thái giữa get và cancel (sending/sent).
             try:
-                after = queue.get(recorded.content_id, recorded.account)
+                after = queue.get(request.content_id, account)
             except Exception:
                 unresolved = True
                 continue
             if after is not None and after.state in (State.SENDING, State.SENT):
-                published.append(
-                    f"{recorded.account} ({after.remote_id or after.state.value})"
-                )
+                if recorded is None or after.approved_hash == recorded.approved_hash:
+                    published.append(
+                        f"{account} ({after.remote_id or after.state.value})"
+                    )
             elif after is not None and after.state in (State.QUEUED, State.FAILED):
                 unresolved = True
         if unresolved:
@@ -3395,6 +3466,21 @@ class ApprovalService:
             )
             return CallbackOutcome(
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
+            )
+        if request.state == "approved" and action == ACTION_APPROVE:
+            # Bấm lại ✅ (kể cả bấm đúp) không được xếp hàng lần nữa: lần xếp hàng
+            # trước đã ghi danh tính job, còn ``queue.approve`` lần nữa sẽ đổi
+            # ``run_at`` khiến bước quét thu hồi không nhận ra job của mình.
+            self._answer(
+                callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
+            )
+            self._log_callback(
+                action, request.content_id, short_id, True, "already_approved"
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
             )
 
         # Trả lời trước mọi bước có thể chậm (đọc/hash gói, xếp hàng) để nút không
@@ -3642,7 +3728,11 @@ class ApprovalService:
                 before = queue.get(request.content_id, account)
                 job = queue.approve(request.content_id, account, current_hash, now)
                 approved.append((queue, account, before))
-                if delegated is not None or _click_creates_job(before):
+                if (
+                    delegated is not None
+                    or request.delegation_id is not None
+                    or _click_creates_job(before)
+                ):
                     # Quyết định tự duyệt sở hữu job nó vừa chạm, kể cả khi job đã
                     # có sẵn: lượt quét thu hồi sau đó phải tìm thấy đúng job này.
                     # Nút của Giám đốc chỉ nhận job do lần bấm này tạo, để ❌ không

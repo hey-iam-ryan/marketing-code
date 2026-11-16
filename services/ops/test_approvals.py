@@ -1256,7 +1256,12 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(len(self.queue.list_jobs()), 2)
         for job in self.queue.list_jobs():
             self.assertEqual(job.approved_hash, posted_hash)
-        self.assertIn("yêu cầu duyệt mới", self.replies()[-1]["text"])
+        # Bấm ✅ lần nữa trên yêu cầu đã duyệt là no-op: chỉ trả lời callback,
+        # không xếp hàng lại và không đụng hash/run_at của job đã có.
+        self.assertIn(
+            "đã được duyệt trước đó",
+            [body.get("text", "") for body in self.fake.answers][-1],
+        )
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
         write_package(self.root, text="bản được duyệt")
@@ -3777,6 +3782,77 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertTrue(finished.is_set())
 
     # ------------------------------------------------------------ tự duyệt
+
+    def press(self, request, *, action=ACTION_APPROVE, update_id=90):
+        self.fake.updates.append(
+            callback_update(
+                update_id,
+                callback_data(action, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+        return self.service.tick(self.now[0])
+
+    def test_second_approve_click_on_an_auto_approved_card_is_a_noop(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6100)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        before = self.queue.get(CONTENT_ID, "telegram-main")
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+        self.now[0] = NOW + 5
+        self.press(request, update_id=2)
+
+        after = self.queue.get(CONTENT_ID, "telegram-main")
+        self.assertEqual(after.run_at, before.run_at)
+        self.assertTrue(
+            any("đã được duyệt trước đó" in body.get("text", "") for body in self.fake.answers)
+        )
+
+        self.send("dừng tự duyệt", update_id=3, message_id=6101)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.queue.publish_due(
+            self.now[0] + 10,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+
+    def test_sweep_cancels_a_queued_job_with_no_ownership_row(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6102)
+        request = self.pending_package("vn-0006", 6)
+        delegation = self.store.active_delegation(self.now[0])
+        assert delegation is not None
+        self.store.decide_auto(
+            request.short_id, delegation.id, OWNER, self.now[0]
+        )
+        digest = package.current_hash_of("vn-0006", str(self.root))
+        self.queue.approve("vn-0006", "telegram-main", digest, self.now[0])
+        self.assertEqual(self.store.jobs_for(request.short_id), ())
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6103)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
 
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
