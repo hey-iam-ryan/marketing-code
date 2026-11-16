@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import pathlib
 import re
+import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -90,11 +91,17 @@ def parse_front(text: str) -> tuple[dict[str, str], str]:
     return meta, "\n".join(lines[end + 1:])
 
 
-def load_tasks(directory: str | pathlib.Path) -> list[DevTask]:
-    """Đọc mọi tệp ``*.md`` hợp lệ trong ``directory``, sắp xếp theo id.
+def _task_id_key(task_id: str) -> tuple[int, str]:
+    """Khóa sắp xếp theo số (T999 trước T1000), rồi theo chuỗi để ổn định."""
+    return (int(task_id[1:]), task_id)
 
-    Bỏ qua tệp sai định dạng, sai id/trạng thái, thiếu tiêu đề, là symlink hoặc quá
-    lớn. Thư mục không tồn tại/không đọc được thì ném ``DevProgressError``.
+
+def load_tasks(directory: str | pathlib.Path) -> list[DevTask]:
+    """Đọc mọi tệp ``*.md`` hợp lệ trong ``directory``, sắp xếp theo số của id.
+
+    Bỏ qua tệp sai định dạng, sai id/trạng thái, thiếu tiêu đề, không phải tệp thường
+    (symlink, FIFO, thiết bị) hoặc quá lớn. Thư mục không tồn tại/không đọc được thì
+    ném ``DevProgressError``.
     """
     root = pathlib.Path(directory)
     if not root.is_dir():
@@ -111,7 +118,7 @@ def load_tasks(directory: str | pathlib.Path) -> list[DevTask]:
             continue
         seen.add(task.id)
         tasks.append(task)
-    return sorted(tasks, key=lambda task: task.id)
+    return sorted(tasks, key=lambda task: _task_id_key(task.id))
 
 
 def build_dev_progress_section(tasks: Iterable[DevTask]) -> dict[str, object]:
@@ -129,13 +136,23 @@ def build_dev_progress_section(tasks: Iterable[DevTask]) -> dict[str, object]:
     open_tasks = [task for task in items if task.status != "xong"]
     preferred = [task for task in open_tasks if task.status != "bi-chan"]
     pool = preferred or open_tasks
-    pool.sort(key=lambda task: (STATUS_ORDER.get(task.status, len(STATUSES)), task.id))
+    pool.sort(
+        key=lambda task: (
+            STATUS_ORDER.get(task.status, len(STATUSES)),
+            _task_id_key(task.id),
+        )
+    )
     waiting = [
         task
         for task in open_tasks
         if task.status == "cho-duyet" or task.waiting_on_director
     ]
-    waiting.sort(key=lambda task: (STATUS_ORDER.get(task.status, len(STATUSES)), task.id))
+    waiting.sort(
+        key=lambda task: (
+            STATUS_ORDER.get(task.status, len(STATUSES)),
+            _task_id_key(task.id),
+        )
+    )
     return {
         "available": True,
         "total": total,
@@ -185,7 +202,8 @@ def dev_progress_section_from_env(env: Mapping[str, str]) -> dict[str, object]:
 
 def _read_task(path: pathlib.Path) -> DevTask | None:
     try:
-        if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
             return None
         text = path.read_text(encoding="utf-8", errors="replace")
         meta, body = parse_front(text)
