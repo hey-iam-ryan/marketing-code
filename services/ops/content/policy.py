@@ -58,7 +58,7 @@ def is_blocked_domain(value: str) -> bool:
     return any(host == blocked or host.endswith("." + blocked) for blocked in BLOCKED_DOMAINS)
 
 
-TREND_SIGNAL_DOMAINS = frozenset({"reddit.com", "google.com"})
+TREND_SIGNAL_DOMAINS = frozenset({"reddit.com", "redd.it", "google.com"})
 
 
 def is_verification_source(value: str) -> bool:

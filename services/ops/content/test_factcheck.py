@@ -111,6 +111,7 @@ class FactCheckTest(unittest.TestCase):
         article = "https://news.example.org/story"
         self.assertFalse(is_verified(Fact("A", (permalink, article))))
         self.assertFalse(is_verified(Fact("B", (watch, article))))
+        self.assertFalse(is_verified(Fact("B2", ("https://redd.it/abc", article))))
         self.assertFalse(
             is_verified(
                 Fact("C", (permalink, article)), allowed_sources=[permalink, article]
