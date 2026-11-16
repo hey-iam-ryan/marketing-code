@@ -3923,6 +3923,82 @@ class ApprovalDelegationTest(unittest.TestCase):
             self.store.get_request(request.short_id).state, "expired"
         )
 
+    def test_notification_survives_a_crash_before_the_telegram_call(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6107)
+        self.write_auto_package()
+        original = self.service._flush_pending_notifications
+
+        def crashing(*args, **kwargs):
+            raise KeyboardInterrupt("tiến trình chết trước khi gửi thông báo")
+
+        self.service._flush_pending_notifications = crashing
+        with self.assertRaises(KeyboardInterrupt):
+            self.service.post_request(CONTENT_ID)
+        self.service._flush_pending_notifications = original
+        self.assertEqual(self.auto_edits(), [])
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.assertEqual(
+            self.store.latest_request(KIND_PACKAGE, CONTENT_ID).state,
+            "approved",
+        )
+
+        self.make_service()
+
+        self.assertEqual(len(self.auto_edits()), 1)
+        self.assertEqual(self.store.pending_notifications(), ())
+        self.service.tick(self.now[0])
+        self.assertEqual(len(self.auto_edits()), 1)
+
+    def test_withdraw_notice_retries_after_a_telegram_failure(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6108)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6109)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.fake.failures.clear()
+        before = len(
+            [
+                body
+                for body in self.fake.bodies("editMessageText")
+                if "thu hồi hoặc hết hạn" in body.get("text", "")
+            ]
+        )
+
+        self.service.tick(self.now[0])
+
+        self.assertEqual(self.store.pending_notifications(), ())
+        after = len(
+            [
+                body
+                for body in self.fake.bodies("editMessageText")
+                if "thu hồi hoặc hết hạn" in body.get("text", "")
+            ]
+        )
+        self.assertEqual(after, before + 1)
+        self.service.tick(self.now[0])
+        self.assertEqual(
+            len(
+                [
+                    body
+                    for body in self.fake.bodies("editMessageText")
+                    if "thu hồi hoặc hết hạn" in body.get("text", "")
+                ]
+            ),
+            after,
+        )
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()

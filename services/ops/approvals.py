@@ -148,6 +148,9 @@ DELEGATION_CONFIRM_FAILED = "confirm_failed"
 DELEGATION_AUTO_APPROVED = "auto_approved"
 DELEGATION_WITHDRAWN = "withdrawn"
 DELEGATION_DISABLED = "disabled"
+NOTICE_AUTO_APPROVED = "auto_approved"
+NOTICE_WITHDRAWN = "withdrawn"
+_NOTIFICATION_PARTS = frozenset({"edited", "replied", "extra"})
 EXPIRE_REASON_DELEGATION = "delegation_revoked"
 DELEGATION_WITHDRAWN_STATUS = (
     "🔁 Ủy quyền đã thu hồi hoặc hết hạn; chờ Giám đốc duyệt bằng nút."
@@ -420,6 +423,22 @@ class JobClaim:
     account: str
     approved_hash: str
     created_at: float
+
+
+@dataclass(frozen=True)
+class PendingNotification:
+    """Thông báo ủy quyền đã ghi cùng quyết định, chờ gửi Telegram đúng một lần."""
+
+    id: int
+    short_id: str
+    kind: str
+    accounts: tuple[str, ...] | None
+    detail: str | None
+    created_at: float
+    edited_at: float | None = None
+    replied_at: float | None = None
+    extra_replied_at: float | None = None
+    sent_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -916,6 +935,20 @@ CREATE TABLE IF NOT EXISTS approval_job_claims (
     approved_hash TEXT NOT NULL,
     created_at    REAL NOT NULL,
     PRIMARY KEY (short_id, account)
+);
+
+CREATE TABLE IF NOT EXISTS approval_notifications (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    short_id         TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    accounts         TEXT,
+    detail           TEXT,
+    created_at       REAL NOT NULL,
+    edited_at        REAL,
+    replied_at       REAL,
+    extra_replied_at REAL,
+    sent_at          REAL,
+    UNIQUE (short_id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS approval_unpins (
@@ -1692,6 +1725,7 @@ class ApprovalStore:
         decided_at: float,
         *,
         claims: Iterable[tuple[str, str]] | None = None,
+        notify_accounts: Iterable[str] | None = None,
     ) -> tuple[ApprovalRequest | None, bool]:
         """Ghi ✅ tự duyệt **chỉ khi** ủy quyền vẫn còn hiệu lực tại lúc ghi.
 
@@ -1758,6 +1792,24 @@ class ApprovalStore:
                                 short_id,
                             ),
                         )
+                    # Thông báo nằm cùng giao dịch với quyết định: tiến trình chết
+                    # trước khi gọi Telegram vẫn gửi lại được ở nhịp/khởi động sau.
+                    accounts_json = (
+                        json.dumps(list(notify_accounts), ensure_ascii=False)
+                        if notify_accounts is not None
+                        else None
+                    )
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO approval_notifications"
+                        " (short_id, kind, accounts, detail, created_at)"
+                        " VALUES (?, ?, ?, NULL, ?)",
+                        (
+                            short_id,
+                            NOTICE_AUTO_APPROVED,
+                            accounts_json,
+                            float(decided_at),
+                        ),
+                    )
             except BaseException:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -1793,23 +1845,52 @@ class ApprovalStore:
                 return None
 
     def withdraw_auto_approval(
-        self, short_id: str, *, reason: str
+        self,
+        short_id: str,
+        *,
+        reason: str,
+        cancelled: int = 0,
+        at: float | None = None,
+        notify: bool = True,
     ) -> ApprovalRequest | None:
         """Rút một lần tự duyệt đã ghi, chỉ khi yêu cầu đang ``approved``.
 
         Khác ``expire`` (chỉ đổi ``pending``): dùng khi thu hồi/hết hạn ủy quyền và
-        Dispatcher vẫn đang chờ duyệt, để nó quay về gửi yêu cầu mới có nút.
+        Dispatcher vẫn đang chờ duyệt, để nó quay về gửi yêu cầu mới có nút. Cùng
+        giao dịch ghi thông báo chờ gửi (số job đã hủy) để tiến trình chết trước khi
+        gọi Telegram vẫn báo lại được ở nhịp sau.
         """
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("reason phải là chuỗi không rỗng")
+        if isinstance(cancelled, bool) or not isinstance(cancelled, int):
+            raise TypeError("cancelled phải là số nguyên")
         with self._lock:
-            self._conn.execute(
-                "UPDATE approval_requests SET state = 'expired', expire_reason = ?,"
-                " status_text = NULL"
-                " WHERE short_id = ? AND state = 'approved'"
-                " AND delegation_id IS NOT NULL",
-                (reason.strip(), short_id),
-            )
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'expired',"
+                    " expire_reason = ?, status_text = NULL"
+                    " WHERE short_id = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL",
+                    (reason.strip(), short_id),
+                )
+                if cursor.rowcount == 1 and notify:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO approval_notifications"
+                        " (short_id, kind, accounts, detail, created_at)"
+                        " VALUES (?, ?, NULL, ?, ?)",
+                        (
+                            short_id,
+                            NOTICE_WITHDRAWN,
+                            str(int(cancelled)),
+                            float(at) if at is not None else 0.0,
+                        ),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
             try:
                 return self._get(short_id)
             except KeyError:
@@ -1836,6 +1917,10 @@ class ApprovalStore:
                 if cursor.rowcount == 1:
                     self._conn.execute(
                         "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM approval_notifications WHERE short_id = ?",
                         (short_id,),
                     )
             except BaseException:
@@ -2054,6 +2139,75 @@ class ApprovalStore:
                 " WHERE short_id = ? AND account = ?",
                 (float(at), short_id, account),
             )
+
+    def pending_notifications(self) -> tuple[PendingNotification, ...]:
+        """Thông báo ủy quyền chưa gửi xong, theo thứ tự đã ghi."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_notifications WHERE sent_at IS NULL"
+                " ORDER BY id"
+            ).fetchall()
+        return tuple(self._notification_from_row(row) for row in rows)
+
+    def mark_notification_part(
+        self, notification_id: int, part: str, at: float
+    ) -> None:
+        """Ghi một phần thông báo đã gửi (sửa thẻ, dòng trả lời, dòng phụ)."""
+        if part not in _NOTIFICATION_PARTS:
+            raise ValueError(f"part phải là {sorted(_NOTIFICATION_PARTS)}")
+        column = {
+            "edited": "edited_at",
+            "replied": "replied_at",
+            "extra": "extra_replied_at",
+        }[part]
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE approval_notifications SET {column} = ? WHERE id = ?",
+                (float(at), int(notification_id)),
+            )
+
+    def mark_notification_sent(self, notification_id: int, at: float) -> None:
+        """Đánh dấu thông báo đã gửi đủ; nhịp sau không đọc lại dòng này."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET sent_at = ?, edited_at ="
+                " COALESCE(edited_at, ?), replied_at = COALESCE(replied_at, ?),"
+                " extra_replied_at = COALESCE(extra_replied_at, ?)"
+                " WHERE id = ?",
+                (
+                    float(at),
+                    float(at),
+                    float(at),
+                    float(at),
+                    int(notification_id),
+                ),
+            )
+
+    @staticmethod
+    def _notification_from_row(row: sqlite3.Row) -> PendingNotification:
+        accounts: tuple[str, ...] | None = None
+        raw = row["accounts"]
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list) and all(
+                isinstance(item, str) for item in parsed
+            ):
+                accounts = tuple(parsed)
+        return PendingNotification(
+            id=int(row["id"]),
+            short_id=str(row["short_id"]),
+            kind=str(row["kind"]),
+            accounts=accounts,
+            detail=row["detail"],
+            created_at=float(row["created_at"]),
+            edited_at=row["edited_at"],
+            replied_at=row["replied_at"],
+            extra_replied_at=row["extra_replied_at"],
+            sent_at=row["sent_at"],
+        )
 
     def offset(self) -> int | None:
         """Offset ``getUpdates`` đã lưu; ``None`` nếu chưa xử lý update nào."""
@@ -3613,7 +3767,10 @@ class ApprovalService:
             )
             return False
         expired = self._store.withdraw_auto_approval(
-            request.short_id, reason=EXPIRE_REASON_DELEGATION
+            request.short_id,
+            reason=EXPIRE_REASON_DELEGATION,
+            cancelled=len(cancelled),
+            at=now,
         )
         if expired is None or expired.state != "expired":
             return False
@@ -3622,18 +3779,6 @@ class ApprovalService:
             delegation.revoke_reason
             if delegation is not None and delegation.revoke_reason
             else DELEGATION_WITHDRAWN
-        )
-        comment = (
-            "🔁 Ủy quyền đã thu hồi hoặc hết hạn."
-            f" Đã hủy {len(cancelled)} job chưa gửi."
-        )
-        notifications.append(
-            lambda request=expired: self._notify_terminal(request, now)
-        )
-        notifications.append(
-            lambda request=expired, text=comment: self._reply_to_request(
-                request, text
-            )
         )
         self._record_delegation_event(
             now,
@@ -3658,7 +3803,11 @@ class ApprovalService:
     def _flush_notifications(
         self, notifications: Iterable[Callable[[], None]]
     ) -> None:
-        """Gửi các thông báo đã gom sau khi nhả khóa; lỗi một mục không chặn mục sau."""
+        """Gửi thông báo đã gom và các thông báo bền còn chờ sau khi nhả khóa.
+
+        Lỗi một mục không chặn mục sau; thông báo bền chỉ được đánh dấu xong sau
+        khi mọi lời gọi Telegram của nó thành công, nên nhịp/khởi động sau còn thử lại.
+        """
         for action in notifications:
             try:
                 action()
@@ -3666,6 +3815,112 @@ class ApprovalService:
                 logging.getLogger(__name__).warning(
                     "Không gửi được thông báo ủy quyền sau khóa; bỏ qua"
                 )
+        try:
+            self._flush_pending_notifications(self._clock())
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không gửi được thông báo ủy quyền còn chờ; thử lại sau"
+            )
+
+    def _flush_pending_notifications(self, now: float) -> list[str]:
+        """Gửi thông báo đã ghi cùng quyết định; xong hẳn mới xóa dấu chờ."""
+        logger = logging.getLogger(__name__)
+        try:
+            rows = self._store.pending_notifications()
+        except sqlite3.Error:
+            logger.warning("Không đọc được thông báo ủy quyền còn chờ; bỏ qua")
+            return []
+        delivered: list[str] = []
+        for row in rows:
+            request = self._store.get_request(row.short_id)
+            if request is None:
+                self._mark_notification_sent(row.id, now)
+                continue
+            try:
+                complete = self._deliver_notification(request, row, now)
+            except Exception:
+                logger.warning(
+                    "Không gửi được thông báo ủy quyền %s; thử lại sau",
+                    row.short_id,
+                )
+                continue
+            if complete:
+                self._mark_notification_sent(row.id, now)
+                delivered.append(row.short_id)
+        return delivered
+
+    def _deliver_notification(
+        self, request: ApprovalRequest, row: PendingNotification, now: float
+    ) -> bool:
+        """Gửi từng phần còn thiếu của một thông báo bền; trả ``True`` khi đủ."""
+        stamp = row.created_at if row.created_at > 0 else now
+        if request.message_id is None or request.status_text is not None:
+            # Không có thẻ để sửa, hoặc thẻ đã được một đường khác báo xong.
+            return True
+        if row.kind == NOTICE_AUTO_APPROVED:
+            if request.state != "approved" or not request.auto_approved:
+                return True
+            status = self._status_line(
+                request, stamp, accounts=row.accounts
+            )
+        elif row.kind == NOTICE_WITHDRAWN:
+            if request.state != "expired":
+                return True
+            status = self._status_line(request, stamp)
+        else:
+            return True
+        if not status:
+            return True
+        edited = row.edited_at
+        replied = row.replied_at
+        extra = row.extra_replied_at
+        if edited is None:
+            if not self._edit_status(request, status):
+                return False
+            self._store.mark_notification_part(row.id, "edited", now)
+            edited = now
+        if replied is None:
+            if not self._reply_to_request(request, status):
+                return False
+            self._store.mark_notification_part(row.id, "replied", now)
+            replied = now
+        if (
+            row.kind == NOTICE_WITHDRAWN
+            and request.kind != KIND_SCRIPT
+            and extra is None
+        ):
+            try:
+                cancelled = int(row.detail or "0")
+            except (TypeError, ValueError):
+                cancelled = 0
+            comment = (
+                "🔁 Ủy quyền đã thu hồi hoặc hết hạn."
+                f" Đã hủy {cancelled} job chưa gửi."
+            )
+            if not self._reply_to_request(request, comment):
+                return False
+            self._store.mark_notification_part(row.id, "extra", now)
+            extra = now
+        self._store.set_status_text(request.short_id, status)
+        if self._unpin_message(request.message_id) is _PinOutcome.TRANSIENT:
+            try:
+                self._store.add_pending_unpin(
+                    request.message_id,
+                    retry_at=now + UNPIN_RETRY_BASE_SECONDS,
+                )
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được tin duyệt chờ bỏ ghim; bỏ qua"
+                )
+        return True
+
+    def _mark_notification_sent(self, notification_id: int, now: float) -> None:
+        try:
+            self._store.mark_notification_sent(notification_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đánh dấu xong được thông báo ủy quyền; thử lại sau"
+            )
 
     def _send_topic_message(
         self, text: str, *, reply_to: int | None = None
@@ -3903,7 +4158,12 @@ class ApprovalService:
             # T033: duyệt kịch bản chỉ ghi quyết định; Dispatcher đọc rồi chuyển sang
             # bước dựng. Không xếp hàng đăng, không gọi publisher.
             decided, applied = self._decide_approval(
-                short_id, approved_by, now, delegated, claims=()
+                short_id,
+                approved_by,
+                now,
+                delegated,
+                claims=(),
+                notify_accounts=(),
             )
             if (
                 decided is None
@@ -3929,12 +4189,13 @@ class ApprovalService:
                     authorized=True,
                 )
             decided = self._mark_delegated(decided, delegated, now)
-            self._defer_notification(
-                notifications,
-                lambda: self._notify_terminal(
-                    decided, now, fallback_text=fallback_text
-                ),
-            )
+            if delegated is None:
+                self._defer_notification(
+                    notifications,
+                    lambda: self._notify_terminal(
+                        decided, now, fallback_text=fallback_text
+                    ),
+                )
             self._log_callback(
                 ACTION_APPROVE,
                 request.content_id,
@@ -4036,7 +4297,12 @@ class ApprovalService:
             # hữu job được ghi **cùng giao dịch** để lần khởi động sau còn biết
             # phải xếp hàng lại hay hủy nếu tiến trình chết ngay sau đây.
             decided, applied = self._decide_approval(
-                short_id, approved_by, now, delegated, claims=claims
+                short_id,
+                approved_by,
+                now,
+                delegated,
+                claims=claims,
+                notify_accounts=accounts,
             )
             if decided is None or decided.state != "approved" or not applied:
                 self._defer_notification(
@@ -4181,12 +4447,13 @@ class ApprovalService:
                 authorized=True,
             )
         decided = self._mark_delegated(decided, delegated, now)
-        self._defer_notification(
-            notifications,
-            lambda: self._notify_terminal(
-                decided, now, accounts=accounts, fallback_text=fallback_text
-            ),
-        )
+        if delegated is None:
+            self._defer_notification(
+                notifications,
+                lambda: self._notify_terminal(
+                    decided, now, accounts=accounts, fallback_text=fallback_text
+                ),
+            )
         self._log_callback(
             ACTION_APPROVE, request.content_id, short_id, True, "approved"
         )
@@ -4205,6 +4472,7 @@ class ApprovalService:
         delegation: Delegation | None,
         *,
         claims: Iterable[tuple[str, str]] = (),
+        notify_accounts: Iterable[str] | None = None,
     ) -> tuple[ApprovalRequest | None, bool]:
         """Ghi ✅ và cho biết quyết định có thực sự được ghi bởi lượt này không.
 
@@ -4219,7 +4487,12 @@ class ApprovalService:
             )
             return decided, decided is not None and decided.state == "approved"
         return self._store.decide_auto(
-            short_id, delegation.id, approved_by, now, claims=claims
+            short_id,
+            delegation.id,
+            approved_by,
+            now,
+            claims=claims,
+            notify_accounts=notify_accounts,
         )
 
     @staticmethod
@@ -4274,24 +4547,25 @@ class ApprovalService:
         *,
         accounts: Iterable[str] | None = None,
         fallback_text: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Sửa tin nhắn nút thành trạng thái cuối và trả lời trong đúng topic.
 
         Mỗi yêu cầu chỉ nhận một dòng trạng thái (``status_text``); bấm lại hoặc
         Dispatcher expire lần nữa không sửa/gửi lặp. Lỗi Bot API chỉ ghi log, không
-        bao giờ làm hỏng quyết định đã ghi trong SQLite.
+        bao giờ làm hỏng quyết định đã ghi trong SQLite. Trả ``True`` khi không còn
+        việc phải làm (đã báo xong hoặc không có thẻ), ``False`` khi còn lỗi.
         """
         with self._notify_lock:
             fresh = self._store.get_request(request.short_id) or request
             if fresh.message_id is None or fresh.status_text is not None:
-                return
+                return True
             status = self._status_line(fresh, now, accounts=accounts)
             if not status:
-                return
-            self._edit_status(
+                return True
+            edited = self._edit_status(
                 fresh, status, fallback_text=fallback_text
             )
-            self._reply_to_request(fresh, status)
+            replied = self._reply_to_request(fresh, status)
             self._store.set_status_text(fresh.short_id, status)
             if self._unpin_message(fresh.message_id) is _PinOutcome.TRANSIENT:
                 try:
@@ -4303,6 +4577,7 @@ class ApprovalService:
                     logging.getLogger(__name__).warning(
                         "Không ghi được tin duyệt chờ bỏ ghim; bỏ qua"
                     )
+            return edited and replied
 
     def _report_raced_decision(
         self,
@@ -4373,14 +4648,14 @@ class ApprovalService:
         status: str,
         *,
         fallback_text: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Thay tin nhắn nút bằng nội dung cũ + dòng trạng thái, bỏ inline keyboard."""
         if request.message_id is None:
-            return
+            return False
         try:
             message_id = int(request.message_id)
         except (TypeError, ValueError):
-            return
+            return False
         base_text = request.message_text or fallback_text
         params: dict[str, object] = {
             "chat_id": self._settings.chat_id,
@@ -4400,15 +4675,17 @@ class ApprovalService:
                 "Không sửa được tin nhắn duyệt %s; quyết định vẫn được ghi",
                 request.short_id,
             )
+            return False
+        return True
 
-    def _reply_to_request(self, request: ApprovalRequest, text: str) -> None:
+    def _reply_to_request(self, request: ApprovalRequest, text: str) -> bool:
         """Gửi một dòng ngắn vào đúng topic, trả lời tin nhắn duyệt (best effort)."""
         if request.message_id is None:
-            return
+            return False
         try:
             message_id = int(request.message_id)
         except (TypeError, ValueError):
-            return
+            return False
         try:
             self._call(
                 "sendMessage",
@@ -4425,6 +4702,8 @@ class ApprovalService:
                 "Không gửi được dòng trạng thái duyệt %s; bỏ qua",
                 request.short_id,
             )
+            return False
+        return True
 
     def _log_callback(
         self,
