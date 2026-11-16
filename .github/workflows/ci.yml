@@ -120,7 +120,9 @@ jobs:
 
   quet-bi-mat:
     name: Quét bí mật (toàn bộ lịch sử)
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
+    # Luôn chạy trên runner GitHub: chỉ quét lịch sử repo, không cần host production; gitleaks-action
+    # khôi phục binary từ cache không chạy được trên runner self-hosted ("Unable to locate executable").
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
