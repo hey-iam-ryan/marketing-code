@@ -407,6 +407,22 @@ class RequestJob:
 
 
 @dataclass(frozen=True)
+class JobClaim:
+    """Quyền sở hữu job đã ghi **cùng giao dịch** với quyết định tự duyệt.
+
+    Dòng này tồn tại từ lúc quyết định commit tới khi job thật được ghi vào
+    ``approval_jobs``; nhờ vậy tiến trình chết giữa hai bước vẫn biết job nào thuộc
+    yêu cầu nào để xếp hàng lại hoặc hủy.
+    """
+
+    short_id: str
+    content_id: str
+    account: str
+    approved_hash: str
+    created_at: float
+
+
+@dataclass(frozen=True)
 class PublishNotice:
     """Một job do ủy quyền tự duyệt đã đăng, chờ báo link trong topic."""
 
@@ -891,6 +907,15 @@ CREATE TABLE IF NOT EXISTS approval_auto_decisions (
     delegation_id INTEGER NOT NULL,
     decided_at    REAL NOT NULL,
     decided_by    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS approval_job_claims (
+    short_id      TEXT NOT NULL,
+    content_id    TEXT NOT NULL,
+    account       TEXT NOT NULL,
+    approved_hash TEXT NOT NULL,
+    created_at    REAL NOT NULL,
+    PRIMARY KEY (short_id, account)
 );
 
 CREATE TABLE IF NOT EXISTS approval_unpins (
@@ -1665,13 +1690,17 @@ class ApprovalStore:
         delegation_id: int,
         decided_by: int,
         decided_at: float,
+        *,
+        claims: Iterable[tuple[str, str]] | None = None,
     ) -> tuple[ApprovalRequest | None, bool]:
         """Ghi ✅ tự duyệt **chỉ khi** ủy quyền vẫn còn hiệu lực tại lúc ghi.
 
         Điều kiện ủy quyền nằm trong cùng câu UPDATE, nên một tin thu hồi đến sau
         bước kiểm nhưng trước bước ghi sẽ thắng: yêu cầu vẫn ``pending`` và job đã
         xếp (nếu có) bị ``_apply_approval`` hủy. Cùng giao dịch ghi một dòng sổ
-        ``approval_auto_decisions`` chỉ thêm, để hạn mức ngày không reset khi thu hồi.
+        ``approval_auto_decisions`` chỉ thêm, để hạn mức ngày không reset khi thu hồi,
+        và ghi trước quyền sở hữu ``(content, account, hash)`` của các job sắp xếp:
+        tiến trình chết trước khi gọi hàng đợi vẫn khôi phục được ở lần khởi động sau.
         Trả ``(yêu cầu, đã_ghi)``; ``đã_ghi`` là ``False`` khi một quyết định khác
         (ví dụ Giám đốc bấm nút) đến trước.
         """
@@ -1705,6 +1734,30 @@ class ApprovalStore:
                         " decided_by FROM approval_requests WHERE short_id = ?",
                         (short_id,),
                     )
+                    for account, approved_hash in claims or ():
+                        if (
+                            not isinstance(account, str)
+                            or not account.strip()
+                            or not isinstance(approved_hash, str)
+                            or not approved_hash.strip()
+                        ):
+                            raise ValueError("claim job không hợp lệ")
+                        self._conn.execute(
+                            "INSERT INTO approval_job_claims"
+                            " (short_id, content_id, account, approved_hash,"
+                            " created_at)"
+                            " SELECT short_id, content_id, ?, ?, ?"
+                            " FROM approval_requests WHERE short_id = ?"
+                            " ON CONFLICT(short_id, account) DO UPDATE SET"
+                            " approved_hash = excluded.approved_hash,"
+                            " created_at = excluded.created_at",
+                            (
+                                account,
+                                approved_hash,
+                                float(decided_at),
+                                short_id,
+                            ),
+                        )
             except BaseException:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -1766,15 +1819,30 @@ class ApprovalStore:
         """Trả một lần tự duyệt về ``pending`` khi xếp hàng lỗi trước khi kịp ghi job.
 
         Chỉ đổi yêu cầu ``approved`` bởi ủy quyền, không đụng quyết định của Giám đốc.
+        Quyền sở hữu đã ghi cùng quyết định bị xóa trong cùng giao dịch, để bước quét
+        sau không tưởng nhầm là còn job của yêu cầu đã quay về chờ.
         """
         with self._lock:
-            self._conn.execute(
-                "UPDATE approval_requests SET state = 'pending', decided_at = NULL,"
-                " decided_by = NULL, delegation_id = NULL, status_text = NULL"
-                " WHERE short_id = ? AND state = 'approved'"
-                " AND delegation_id IS NOT NULL",
-                (short_id,),
-            )
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'pending',"
+                    " decided_at = NULL, decided_by = NULL, delegation_id = NULL,"
+                    " status_text = NULL"
+                    " WHERE short_id = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL",
+                    (short_id,),
+                )
+                if cursor.rowcount == 1:
+                    self._conn.execute(
+                        "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
             try:
                 return self._get(short_id)
             except KeyError:
@@ -1805,24 +1873,92 @@ class ApprovalStore:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} phải là chuỗi không rỗng")
         with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "INSERT INTO approval_jobs"
+                    " (short_id, content_id, account, approved_hash, run_at,"
+                    " created_at, notified_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, NULL)"
+                    " ON CONFLICT(short_id, account) DO UPDATE SET"
+                    " content_id = excluded.content_id,"
+                    " approved_hash = excluded.approved_hash,"
+                    " run_at = excluded.run_at, created_at = excluded.created_at,"
+                    " notified_at = NULL",
+                    (
+                        short_id,
+                        content_id,
+                        account,
+                        approved_hash,
+                        float(run_at),
+                        float(created_at),
+                    ),
+                )
+                # Đã ghi danh tính thật của job thì quyền sở hữu tạm không cần nữa.
+                self._conn.execute(
+                    "DELETE FROM approval_job_claims"
+                    " WHERE short_id = ? AND account = ?",
+                    (short_id, account),
+                )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def job_claims_for(self, short_id: str) -> tuple[JobClaim, ...]:
+        """Quyền sở hữu job đã ghi cùng quyết định nhưng chưa ghi job thật."""
+        if not isinstance(short_id, str) or not short_id:
+            return ()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT short_id, content_id, account, approved_hash, created_at"
+                " FROM approval_job_claims WHERE short_id = ? ORDER BY account",
+                (short_id,),
+            ).fetchall()
+        return tuple(self._claim_from_row(row) for row in rows)
+
+    def pending_job_claims(self) -> tuple[JobClaim, ...]:
+        """Mọi quyền sở hữu job chưa được ghi thật; dùng khi khởi động lại."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT short_id, content_id, account, approved_hash, created_at"
+                " FROM approval_job_claims ORDER BY created_at, short_id, account"
+            ).fetchall()
+        return tuple(self._claim_from_row(row) for row in rows)
+
+    def release_job_claim(self, short_id: str, account: str) -> None:
+        """Bỏ một quyền sở hữu tạm khi job đã do yêu cầu khác sở hữu."""
+        if not isinstance(short_id, str) or not short_id:
+            return
+        if not isinstance(account, str) or not account:
+            return
+        with self._lock:
             self._conn.execute(
-                "INSERT INTO approval_jobs"
-                " (short_id, content_id, account, approved_hash, run_at, created_at,"
-                " notified_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, NULL)"
-                " ON CONFLICT(short_id, account) DO UPDATE SET"
-                " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
-                " run_at = excluded.run_at, created_at = excluded.created_at,"
-                " notified_at = NULL",
-                (
-                    short_id,
-                    content_id,
-                    account,
-                    approved_hash,
-                    float(run_at),
-                    float(created_at),
-                ),
+                "DELETE FROM approval_job_claims"
+                " WHERE short_id = ? AND account = ?",
+                (short_id, account),
             )
+
+    def release_job_claims(self, short_id: str) -> None:
+        """Bỏ mọi quyền sở hữu tạm của một yêu cầu."""
+        if not isinstance(short_id, str) or not short_id:
+            return
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM approval_job_claims WHERE short_id = ?",
+                (short_id,),
+            )
+
+    @staticmethod
+    def _claim_from_row(row: sqlite3.Row) -> JobClaim:
+        return JobClaim(
+            short_id=str(row["short_id"]),
+            content_id=str(row["content_id"]),
+            account=str(row["account"]),
+            approved_hash=str(row["approved_hash"]),
+            created_at=float(row["created_at"]),
+        )
 
     def job_ownership_is_other_valid(
         self,
@@ -2113,8 +2249,14 @@ class ApprovalService:
             self._clock() - ORPHAN_PENDING_SECONDS
         ):
             self._delete_message(video_message_id)
-        # Quét lúc khởi động: một lần thu hồi/hết hạn đã ghi nhưng tiến trình chết
-        # trước khi hủy job vẫn được xử lý, và tắt công tắc cũng hủy job đã xếp.
+        # Khôi phục quyết định tự duyệt đã commit nhưng tiến trình chết trước khi
+        # xếp hàng, rồi quét thu hồi/hết hạn và tắt công tắc.
+        try:
+            self.reconcile_delegated_jobs(self._clock())
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không khôi phục được job tự duyệt lúc khởi động; bỏ qua"
+            )
         self.sweep_withdrawn_delegations(self._clock())
 
     def __repr__(self) -> str:
@@ -2555,6 +2697,14 @@ class ApprovalService:
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
         outcomes: list[CallbackOutcome] = []
+        try:
+            # Mức-trigger mỗi nhịp: quyết định đã ghi nhưng chưa xếp hàng được vẫn
+            # được thử lại, và thu hồi/hết hạn/tắt công tắc phải chặn job đăng.
+            self.reconcile_delegated_jobs(now_value)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Khôi phục job tự duyệt thất bại; tiếp tục nhận callback"
+            )
         try:
             # Mức-trigger mỗi nhịp: thu hồi/hết hạn/tắt công tắc đã ghi ở lần trước
             # nhưng job chưa hủy được (mạng/DB lỗi) vẫn phải bị chặn đăng.
@@ -3115,6 +3265,188 @@ class ApprovalService:
                 )
         return sorted(grouped)
 
+    def reconcile_delegated_jobs(self, now: float) -> list[str]:
+        """Khôi phục các job tự duyệt bị kẹt giữa quyết định và xếp hàng.
+
+        Quyết định tự duyệt ghi quyền sở hữu ``(content, account, hash)`` cùng giao
+        dịch, nên sau khi tiến trình chết vẫn biết phải làm gì: nếu ủy quyền còn hiệu
+        lực thì xếp hàng (và ghi danh tính job thật), nếu không thì trả yêu cầu về
+        ``pending`` khi chưa có job nào. Không bao giờ mở lại ``pending`` khi job
+        đang còn trong hàng đợi; trường hợp đó để bước quét hủy rồi mới rút.
+        """
+        if not self._settings.delegation_enabled:
+            return []
+        logger = logging.getLogger(__name__)
+        reconciled: list[str] = []
+        with self._delegation_lock:
+            try:
+                claims = self._store.pending_job_claims()
+                approved = self._store.auto_approved_requests()
+            except sqlite3.Error:
+                logger.warning(
+                    "Không đọc được quyền sở hữu job tự duyệt; bỏ lượt này"
+                )
+                return []
+            grouped: dict[str, list[JobClaim]] = {}
+            for claim in claims:
+                grouped.setdefault(claim.short_id, []).append(claim)
+            requests = {request.short_id: request for request in approved}
+            for short_id in sorted(set(grouped) | set(requests)):
+                request = requests.get(short_id)
+                if request is None:
+                    request = self._store.get_request(short_id)
+                if (
+                    request is None
+                    or request.state != "approved"
+                    or request.delegation_id is None
+                ):
+                    try:
+                        self._store.release_job_claims(short_id)
+                    except sqlite3.Error:
+                        pass
+                    continue
+                try:
+                    self._reconcile_request(
+                        request, grouped.get(short_id, []), now, reconciled
+                    )
+                except sqlite3.Error:
+                    logger.warning(
+                        "Không khôi phục được job tự duyệt %s; thử lại sau",
+                        short_id,
+                    )
+        return sorted(set(reconciled))
+
+    def _reconcile_request(
+        self,
+        request: ApprovalRequest,
+        claims: list[JobClaim],
+        now: float,
+        reconciled: list[str],
+    ) -> None:
+        logger = logging.getLogger(__name__)
+        active = self._store.delegation_is_active(request.delegation_id, now)
+        has_job = False
+        unresolved = False
+        for claim in claims:
+            queue = self._queues.get(claim.account)
+            if queue is None:
+                unresolved = True
+                continue
+            try:
+                current = queue.get(claim.content_id, claim.account)
+            except Exception:
+                unresolved = True
+                continue
+            if current is not None:
+                has_job = True
+                if current.approved_hash == claim.approved_hash:
+                    self._record_reconciled_job(
+                        request.short_id, claim.account, current, now, reconciled
+                    )
+                else:
+                    # Job đã bị quyết định khác ghi đè; quyền sở hữu này cũ hơn.
+                    self._store.release_job_claim(
+                        request.short_id, claim.account
+                    )
+                continue
+            if not active:
+                continue
+            try:
+                job = queue.approve(
+                    claim.content_id, claim.account, claim.approved_hash, now
+                )
+            except Exception:
+                logger.warning(
+                    "Chưa xếp lại được job %s/%s; thử lại sau",
+                    claim.content_id,
+                    claim.account,
+                )
+                unresolved = True
+                continue
+            self._record_reconciled_job(
+                request.short_id, claim.account, job, now, reconciled
+            )
+        for recorded in self._store.jobs_for(request.short_id):
+            queue = self._queues.get(recorded.account)
+            if queue is None:
+                continue
+            try:
+                current = queue.get(recorded.content_id, recorded.account)
+            except Exception:
+                unresolved = True
+                continue
+            if current is not None:
+                has_job = True
+        if claims:
+            if not active and not unresolved and not has_job:
+                # Quyết định đã ghi nhưng chưa từng xếp hàng, và quyền đã hết:
+                # không có job nào để hủy nên trả về nút duyệt là an toàn.
+                if self._store.reopen_auto_approval(request.short_id) is not None:
+                    logger.info(
+                        "Trả tự duyệt %s về chờ duyệt vì không còn job nào",
+                        request.short_id,
+                    )
+            return
+        if self._store.jobs_for(request.short_id):
+            return
+        if request.kind != KIND_PACKAGE:
+            return
+        pinned = request.pinned_hash
+        targets = request.targets
+        if not isinstance(pinned, str) or not pinned or not targets:
+            return
+        if not active:
+            if self._store.reopen_auto_approval(request.short_id) is not None:
+                logger.info(
+                    "Trả tự duyệt %s về chờ duyệt vì quyền đã hết trước khi xếp hàng",
+                    request.short_id,
+                )
+            return
+        for account in targets:
+            queue = self._queues.get(account)
+            if queue is None:
+                return
+            try:
+                current = queue.get(request.content_id, account)
+            except Exception:
+                return
+            if current is not None:
+                if current.approved_hash == pinned:
+                    self._record_reconciled_job(
+                        request.short_id, account, current, now, reconciled
+                    )
+                continue
+            try:
+                job = queue.approve(request.content_id, account, pinned, now)
+            except Exception:
+                logger.warning(
+                    "Chưa xếp lại được job %s/%s; thử lại sau",
+                    request.content_id,
+                    account,
+                )
+                return
+            self._record_reconciled_job(
+                request.short_id, account, job, now, reconciled
+            )
+
+    def _record_reconciled_job(
+        self,
+        short_id: str,
+        account: str,
+        job: Job,
+        now: float,
+        reconciled: list[str],
+    ) -> None:
+        self._store.record_job(
+            short_id=short_id,
+            content_id=job.content_id,
+            account=account,
+            approved_hash=job.approved_hash,
+            run_at=job.run_at,
+            created_at=now,
+        )
+        reconciled.append(short_id)
+
     def sweep_withdrawn_delegations(self, now: float) -> list[str]:
         """Quét mức-trigger: rút mọi tự duyệt có ủy quyền không còn hiệu lực.
 
@@ -3571,7 +3903,7 @@ class ApprovalService:
             # T033: duyệt kịch bản chỉ ghi quyết định; Dispatcher đọc rồi chuyển sang
             # bước dựng. Không xếp hàng đăng, không gọi publisher.
             decided, applied = self._decide_approval(
-                short_id, approved_by, now, delegated
+                short_id, approved_by, now, delegated, claims=()
             )
             if (
                 decided is None
@@ -3695,13 +4027,16 @@ class ApprovalService:
                 authorized=True,
             )
 
+        claims = tuple((account, current_hash) for account in accounts)
         approved: list[tuple[OpsQueue, str, Job | None]] = []
         decided: ApprovalRequest | None = None
         if delegated is not None:
             # Ghi quyết định trước khi xếp hàng: thu hồi đến sau bước này luôn thấy
-            # yêu cầu đã duyệt và hủy được job, không để lại job mồ côi.
+            # yêu cầu đã duyệt và hủy được job, không để lại job mồ côi. Quyền sở
+            # hữu job được ghi **cùng giao dịch** để lần khởi động sau còn biết
+            # phải xếp hàng lại hay hủy nếu tiến trình chết ngay sau đây.
             decided, applied = self._decide_approval(
-                short_id, approved_by, now, delegated
+                short_id, approved_by, now, delegated, claims=claims
             )
             if decided is None or decided.state != "approved" or not applied:
                 self._defer_notification(
@@ -3726,7 +4061,15 @@ class ApprovalService:
             for account in accounts:
                 queue = self._queues[account]
                 before = queue.get(request.content_id, account)
-                job = queue.approve(request.content_id, account, current_hash, now)
+                try:
+                    job = queue.approve(
+                        request.content_id, account, current_hash, now
+                    )
+                except Exception:
+                    # Hàng đợi có thể đã ghi job rồi mới lỗi; đưa vào danh sách
+                    # hoàn tác để không để lại job đăng sau khi xếp hàng thất bại.
+                    approved.append((queue, account, before))
+                    raise
                 approved.append((queue, account, before))
                 if (
                     delegated is not None
@@ -3746,31 +4089,51 @@ class ApprovalService:
                         created_at=now,
                     )
         except Exception:
-            # Hoàn tác các job do lượt này tạo để ❌ sau đó không còn gì để đăng. Job đã
-            # có sẵn từ trước (kể cả job của yêu cầu khác) được giữ nguyên.
+            # Hoàn tác các job do lượt này chạm để ❌ sau đó không còn gì để đăng.
+            # Nút của Giám đốc chỉ hủy job do lần bấm này tạo (job đã có sẵn của
+            # yêu cầu khác được giữ); đường tự duyệt đã ghi quyền sở hữu nên hủy
+            # mọi job chưa gửi mà lượt này vừa đặt hash/run_at.
+            cancel_failed = False
             for queue, account, before in approved:
-                if not _click_creates_job(before):
+                if delegated is None:
+                    if not _click_creates_job(before):
+                        continue
+                elif before is not None and before.state in (
+                    State.SENDING,
+                    State.SENT,
+                ):
                     continue
                 try:
                     queue.cancel(request.content_id, account)
                 except Exception:
+                    cancel_failed = True
                     logger.error(
                         "Không hủy được job %s/%s sau lỗi xếp hàng",
                         request.content_id,
                         account,
                     )
             if delegated is not None:
-                self._store.reopen_auto_approval(short_id)
+                if cancel_failed:
+                    # Còn job chưa hủy được: giữ yêu cầu ``approved`` để bước quét
+                    # tiếp tục hủy, tuyệt đối không mở lại ``pending`` khi job vẫn
+                    # còn trong hàng đợi.
+                    logger.error(
+                        "Giữ tự duyệt %s vì chưa hủy hết job; bước quét sẽ thử lại",
+                        short_id,
+                    )
+                else:
+                    self._store.reopen_auto_approval(short_id)
             # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
             logger.error(
                 "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
             )
-            self._defer_notification(
-                notifications,
-                lambda: self._reply_to_request(
-                    request, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
-                ),
-            )
+            if delegated is None:
+                self._defer_notification(
+                    notifications,
+                    lambda: self._reply_to_request(
+                        request, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
+                    ),
+                )
             self._log_callback(
                 ACTION_APPROVE, request.content_id, short_id, True, "queue_error"
             )
@@ -3840,12 +4203,15 @@ class ApprovalService:
         approved_by: int,
         now: float,
         delegation: Delegation | None,
+        *,
+        claims: Iterable[tuple[str, str]] = (),
     ) -> tuple[ApprovalRequest | None, bool]:
         """Ghi ✅ và cho biết quyết định có thực sự được ghi bởi lượt này không.
 
         Khi tự duyệt, điều kiện ủy quyền còn hiệu lực nằm trong cùng UPDATE; một
         cú bấm của Giám đốc chen trước làm UPDATE không đổi dòng nào, nên không
-        được ghi sổ ``auto_approved`` cho quyết định của người khác.
+        được ghi sổ ``auto_approved`` cho quyết định của người khác. ``claims`` là
+        quyền sở hữu job được ghi cùng giao dịch với quyết định.
         """
         if delegation is None:
             decided = self._store.decide(
@@ -3853,7 +4219,7 @@ class ApprovalService:
             )
             return decided, decided is not None and decided.state == "approved"
         return self._store.decide_auto(
-            short_id, delegation.id, approved_by, now
+            short_id, delegation.id, approved_by, now, claims=claims
         )
 
     @staticmethod

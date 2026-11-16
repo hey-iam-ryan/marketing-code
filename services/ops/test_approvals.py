@@ -3854,6 +3854,75 @@ class ApprovalDelegationTest(unittest.TestCase):
             self.store.get_request(request.short_id).state, "expired"
         )
 
+    def test_restart_enqueues_a_decision_that_crashed_before_queueing(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6104)
+        self.write_auto_package()
+        original = self.queue.approve
+
+        def crashing(*args, **kwargs):
+            raise KeyboardInterrupt("tiến trình chết trước khi xếp hàng")
+
+        self.queue.approve = crashing
+        self.addCleanup(setattr, self.queue, "approve", original)
+        with self.assertRaises(KeyboardInterrupt):
+            self.service.post_request(CONTENT_ID)
+        request = self.store.latest_request(KIND_PACKAGE, CONTENT_ID)
+        assert request is not None
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        self.queue.approve = original
+        self.make_service()
+
+        jobs = self.queue.list_jobs()
+        self.assertEqual(
+            {(job.content_id, job.account) for job in jobs},
+            {
+                (CONTENT_ID, "telegram-main"),
+                (CONTENT_ID, "telegram-channel"),
+            },
+        )
+        self.assertEqual(len(self.store.jobs_for(request.short_id)), 2)
+
+    def test_failure_to_queue_and_cancel_keeps_the_request_approved(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6105)
+        self.write_auto_package()
+        original_approve = self.queue.approve
+        original_cancel = self.queue.cancel
+
+        def approve_then_fail(content_id, account, approved_hash, run_at):
+            original_approve(content_id, account, approved_hash, run_at)
+            raise RuntimeError("xếp hàng lỗi")
+
+        def cancel_fails(content_id, account):
+            raise RuntimeError("hủy job lỗi")
+
+        self.queue.approve = approve_then_fail
+        self.queue.cancel = cancel_fails
+        self.addCleanup(setattr, self.queue, "approve", original_approve)
+        self.addCleanup(setattr, self.queue, "cancel", original_cancel)
+
+        request = self.service.post_request(CONTENT_ID)
+
+        fresh = self.store.get_request(request.short_id)
+        self.assertEqual(fresh.state, "approved")
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.queue.approve = original_approve
+        self.queue.cancel = original_cancel
+        self.send("dừng tự duyệt", update_id=2, message_id=6106)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
     def test_auto_approves_a_package_that_passes_every_check(self):
         self.send("em tự duyệt 24h, 3 video/ngày")
         self.write_auto_package()
@@ -3901,9 +3970,17 @@ class ApprovalDelegationTest(unittest.TestCase):
         request = self.pending_package("vn-0005", 5)
         original = self.store.decide_auto
 
-        def director_wins(short_id, delegation_id, decided_by, decided_at):
+        def director_wins(
+            short_id, delegation_id, decided_by, decided_at, **kwargs
+        ):
             self.store.decide(short_id, "approved", OWNER, decided_at)
-            return original(short_id, delegation_id, decided_by, decided_at)
+            return original(
+                short_id,
+                delegation_id,
+                decided_by,
+                decided_at,
+                **kwargs,
+            )
 
         with mock.patch.object(
             self.store, "decide_auto", side_effect=director_wins
