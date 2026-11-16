@@ -29,16 +29,27 @@ outcome``; lỗi ``getUpdates`` ghi WARNING kèm mã HTTP/description đã che t
 
 Khi ``APPROVAL_DELEGATION_ENABLED`` bật (T058), cùng một ``getUpdates`` còn nhận tin
 nhắn nhóm; callback vẫn được xử lý trước. Chỉ tin của ``TELEGRAM_OWNER_ID`` trong đúng
-chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Ý định đọc bằng bộ từ khóa cố định
-(``ủy quyền``, ``tự duyệt``, ``tự quyết``, ``thu hồi``, ``dừng tự duyệt``…), thời hạn và
-số video mỗi ngày là tùy chọn (mặc định 24 giờ, 3 video; trần 7 ngày, 10 video). Câu mơ
-hồ nhận đúng một tin hỏi lại và **không** cấp quyền; Ops chỉ xác nhận bằng một tin sau
-khi đã ghi sổ, và tin xác nhận gửi lỗi thì ủy quyền bị hủy. Trong thời hạn, yêu cầu
-``pending`` chỉ được tự duyệt khi Brand Guard đạt, QA gói đạt đủ luật, có nhãn AI, mọi
-tài nguyên có nguồn/giấy phép, không có cờ đỏ, hash đã ghim còn khớp và mọi tài khoản
-đích có hàng đợi; thiếu một điều kiện thì giữ nút như cũ. Mỗi lần tự duyệt ghi sổ (ai
-cấp, khi nào, phạm vi) và sửa tin thành "🤖 Tự duyệt theo ủy quyền lúc …". Thu hồi có
-hiệu lực ngay; hết hạn tự quay về duyệt bằng nút.
+chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Chuỗi được chuẩn hóa NFC, ``casefold``
+và bỏ dấu khi so khớp, nên "ủy/uỷ", "hủy/huỷ" và các biến thể dấu thanh cũ/mới là một.
+Stop word (``đừng``, ``ngưng``, ``hủy``, ``bỏ``, ``thôi``, ``dừng``, ``tắt``,
+``thu hồi``, ``không``) đi cùng từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp;
+"tự quyết" một mình chỉ nhận câu hỏi lại. Tin chuyển tiếp, tin qua bot khác, tin trả
+lời trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa chat + message id
+lưu trong DB) bị bỏ qua, nên khởi động lại hoặc phát lại update không áp lại quyền cũ.
+Thời hạn và số video/kịch bản mỗi ngày là tùy chọn (mặc định 24 giờ, 3; trần 7 ngày,
+10); số thập phân như "0,5 ngày" được làm tròn giờ, tối thiểu 1 giờ. Ủy quyền được
+ghi ở trạng thái chờ, chỉ kích hoạt sau khi tin xác nhận gửi thành công; gửi lỗi thì
+không bao giờ có quyền. Trong thời hạn, yêu cầu ``pending`` có thẻ đã gửi chỉ được tự
+duyệt khi Brand Guard đạt, QA gói đạt đủ luật, có nhãn AI, mọi tài nguyên có
+nguồn/giấy phép, không có cờ đỏ, hash đã ghim còn khớp và mọi tài khoản đích có hàng
+đợi; thiếu một điều kiện thì giữ nút như cũ. Kiểm hạn mức, ghi quyết định và xếp hàng
+chạy dưới một khóa chung của service, nên hai nhịp không thể vượt trần; quyết định
+được ghi trước khi xếp hàng để thu hồi luôn hủy được job vừa tạo. Mỗi lần tự duyệt ghi
+sổ (ai cấp, khi nào, phạm vi), sửa tin thành "🤖 Tự duyệt theo ủy quyền lúc …", và báo
+link khi hàng đợi đã đăng xong. Thu hồi/hết hạn có hiệu lực ngay: hủy job ``queued``/
+``failed`` của các lần tự duyệt, báo job ``sending``/``sent`` chứ không đụng, rồi đưa
+yêu cầu về nút. Tắt công tắc lúc khởi động thu hồi mọi ủy quyền cũ, nên bật lại không
+làm sống lại quyền trước đó.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
@@ -64,6 +75,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -124,10 +136,12 @@ DELEGATION_SUPERSEDED = "superseded"
 DELEGATION_CONFIRM_FAILED = "confirm_failed"
 DELEGATION_AUTO_APPROVED = "auto_approved"
 DELEGATION_WITHDRAWN = "withdrawn"
+DELEGATION_DISABLED = "disabled"
 EXPIRE_REASON_DELEGATION = "delegation_revoked"
 DELEGATION_WITHDRAWN_STATUS = (
     "🔁 Ủy quyền đã thu hồi hoặc hết hạn; chờ Giám đốc duyệt bằng nút."
 )
+DELEGATION_MESSAGE_MAX_AGE_SECONDS = 120.0
 _DELEGATION_EVENT_CHOICES = frozenset(
     {
         DELEGATION_GRANTED,
@@ -139,33 +153,49 @@ _DELEGATION_EVENT_CHOICES = frozenset(
         DELEGATION_WITHDRAWN,
     }
 )
-_GRANT_PHRASES = (
-    "ủy quyền",
-    "uỷ quyền",
-    "tự duyệt",
-    "tự quyết",
+# Khóa so khớp đã bỏ dấu: "ủy/uỷ" và "hủy/huỷ" cùng một dạng, nên mọi biến thể
+# dấu thanh cũ/mới đều khớp mà không phải liệt kê từng cặp.
+_GRANT_PHRASES = ("uy quyen", "tu duyet")
+_DELEGATION_PHRASES = ("uy quyen", "tu duyet", "tu quyet")
+_STOP_WORDS = (
+    "dung",
+    "ngung",
+    "huy",
+    "bo",
+    "thoi",
+    "tat",
+    "thu hoi",
+    "khong",
 )
-_REVOKE_PHRASES = (
-    "thu hồi",
-    "dừng tự duyệt",
-    "ngừng tự duyệt",
-    "tắt tự duyệt",
-    "thôi tự duyệt",
-    "đừng tự duyệt",
-    "dừng ủy quyền",
-    "tắt ủy quyền",
-    "bỏ ủy quyền",
-    "hủy ủy quyền",
-    "huỷ ủy quyền",
-    "không ủy quyền",
+_QUESTION_MARKERS = ("?", "？", "khong", "chua", "ha", "nhi", "the nao")
+# Tin chuyển tiếp, tin qua bot khác hoặc tin trả lời trích nội dung khác chỉ là dữ
+# liệu: không bao giờ là nguồn ý định cấp/thu hồi quyền.
+_UNTRUSTED_MESSAGE_KEYS = (
+    "forward_origin",
+    "forward_date",
+    "forward_from",
+    "forward_from_chat",
+    "forward_from_message_id",
+    "forward_signature",
+    "forward_sender_name",
+    "via_bot",
+    "reply_to_message",
 )
-_QUESTION_MARKERS = ("?", "？", "không", "chưa", "hả", "nhỉ", "thế nào")
 _DURATION_PATTERNS = (
-    (re.compile(r"(\d{1,3})\s*(?:giờ|tiếng|h)\b"), 1.0),
-    (re.compile(r"(\d{1,3})\s*ngày\b"), 24.0),
-    (re.compile(r"(\d{1,2})\s*tuần\b"), 24.0 * 7),
+    (
+        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:giờ|tiếng|h)\b"),
+        1.0,
+    ),
+    (
+        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*ngày\b"),
+        24.0,
+    ),
+    (
+        re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*tuần\b"),
+        24.0 * 7,
+    ),
 )
-_VIDEO_COUNT_RE = re.compile(r"(\d{1,3})\s*(?:video|vid)\b")
+_VIDEO_COUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3})\s*(?:video|vid)\b")
 _DELEGATION_GRANT_HINT = (
     'Nhắn "tự duyệt trong 24 giờ, tối đa 3 video/ngày" để ủy quyền,'
     ' hoặc "dừng tự duyệt" để thu hồi.'
@@ -333,6 +363,18 @@ class RequestJob:
     account: str
     approved_hash: str
     run_at: float
+    notified_at: float | None = None
+
+
+@dataclass(frozen=True)
+class PublishNotice:
+    """Một job do ủy quyền tự duyệt đã đăng, chờ báo link trong topic."""
+
+    short_id: str
+    content_id: str
+    account: str
+    approved_hash: str
+    run_at: float
 
 
 @dataclass(frozen=True)
@@ -345,6 +387,7 @@ class Delegation:
     max_videos_per_day: int
     granted_by: int
     source_message_id: str | None = None
+    activated_at: float | None = None
     revoked_at: float | None = None
     revoke_reason: str | None = None
 
@@ -563,26 +606,39 @@ def parse_callback_data(value: object) -> tuple[str, str, str] | None:
 def parse_delegation_intent(text: object) -> DelegationIntent:
     """Đọc ý định ủy quyền bằng từ khóa; câu mơ hồ trả ``clarify``, không bao giờ cấp.
 
-    Chỉ nhận chuỗi tin nhắn của ``TELEGRAM_OWNER_ID`` trong topic ``#duyệt``. Từ khóa
-    thu hồi được xét trước từ khóa cấp quyền để "dừng tự duyệt" không bị hiểu thành
-    "tự duyệt". Câu hỏi hoặc câu vừa cấp vừa thu hồi cần Giám đốc nói lại rõ.
+    Chỉ nhận chuỗi tin nhắn của ``TELEGRAM_OWNER_ID`` trong topic ``#duyệt``. Chuỗi
+    được chuẩn hóa NFC, ``casefold`` và gộp khoảng trắng; khi so khớp còn bỏ dấu để
+    "ủy/uỷ" và "hủy/huỷ" (cùng các biến thể dấu thanh cũ/mới) là một. Từ khóa thu
+    hồi/stop word được xét trước từ khóa cấp quyền, nên "dừng tự duyệt" không bao giờ
+    bị hiểu thành "tự duyệt"; "tự quyết" một mình chỉ là câu mơ hồ. Câu hỏi hoặc câu
+    vừa cấp vừa thu hồi cần Giám đốc nói lại rõ.
     """
     if not isinstance(text, str) or not text.strip():
         return DelegationIntent("ignore")
-    normalized = " ".join(text.casefold().split())
-    has_revoke = any(phrase in normalized for phrase in _REVOKE_PHRASES)
-    has_grant = any(phrase in normalized for phrase in _GRANT_PHRASES)
+    normalized = unicodedata.normalize("NFC", text).casefold()
+    normalized = " ".join(normalized.split())
+    folded = _fold_spelling(normalized)
+    has_stop = any(_contains_phrase(folded, word) for word in _STOP_WORDS)
+    has_delegation = any(
+        _contains_phrase(folded, phrase) for phrase in _DELEGATION_PHRASES
+    )
+    has_grant = any(
+        _contains_phrase(folded, phrase) for phrase in _GRANT_PHRASES
+    )
     hard_question = "?" in normalized or "？" in normalized
-    if has_revoke:
+    question = _question_like(folded, hard_question)
+    if has_stop or _contains_phrase(folded, "thu hoi"):
+        if not has_delegation and not _contains_phrase(folded, "thu hoi"):
+            return DelegationIntent("ignore")
         # Câu hỏi về việc thu hồi vẫn là mơ hồ: hỏi lại thay vì đoán ý.
-        if hard_question:
+        if question:
             return DelegationIntent("clarify", reason="question")
         return DelegationIntent("revoke")
     if not has_grant:
+        if _contains_phrase(folded, "tu quyet"):
+            return DelegationIntent("clarify", reason="ambiguous")
         return DelegationIntent("ignore")
-    if hard_question or any(
-        marker in normalized for marker in _QUESTION_MARKERS
-    ):
+    if question:
         return DelegationIntent("clarify", reason="question")
     hours, duration_ambiguous = _parse_duration_hours(normalized)
     videos, videos_ambiguous = _parse_video_limit(normalized)
@@ -591,15 +647,51 @@ def parse_delegation_intent(text: object) -> DelegationIntent:
     return DelegationIntent("grant", hours=hours, videos=videos)
 
 
+def _question_like(folded: str, hard_question: bool) -> bool:
+    """Câu hỏi thật: dấu hỏi, hoặc từ để hỏi; "không" đầu câu là phủ định."""
+    if hard_question:
+        return True
+    for marker in _QUESTION_MARKERS:
+        if marker in ("?", "？"):
+            continue
+        if marker == "khong":
+            # "ủy quyền không" là câu hỏi; "không ủy quyền" là thu hồi.
+            if re.search(r"(?<!\w)khong$", folded) is not None:
+                return True
+            continue
+        if _contains_phrase(folded, marker):
+            return True
+    return False
+
+
+def _fold_spelling(text: str) -> str:
+    """Bỏ dấu tiếng Việt để so khớp; giữ nguyên cấu trúc từ và khoảng trắng."""
+    decomposed = unicodedata.normalize("NFD", text)
+    without_marks = "".join(
+        char for char in decomposed if unicodedata.category(char) != "Mn"
+    )
+    return without_marks.replace("đ", "d")
+
+
+def _contains_phrase(text: str, phrase: str) -> bool:
+    """Khớp nguyên từ/cụm từ đã bỏ dấu, không khớp bên trong một từ khác."""
+    return re.search(
+        r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text
+    ) is not None
+
+
 def _parse_duration_hours(text: str) -> tuple[float | None, bool]:
-    """Số giờ Giám đốc nói; nhiều mốc khác nhau là mơ hồ."""
+    """Số giờ Giám đốc nói; số thập phân làm tròn giờ, tối thiểu 1 giờ."""
     found: set[float] = set()
     for pattern, factor in _DURATION_PATTERNS:
         for match in pattern.finditer(text):
-            value = int(match.group(1))
-            if value <= 0:
+            raw = match.group(1).replace(",", ".")
+            try:
+                value = float(raw)
+            except ValueError:
                 return None, True
-            found.add(value * factor)
+            hours = max(1.0, float(math.floor(value * factor + 0.5)))
+            found.add(hours)
     if not found:
         return None, False
     if len(found) > 1:
@@ -660,8 +752,16 @@ CREATE TABLE IF NOT EXISTS approval_delegations (
     max_videos_per_day INTEGER NOT NULL,
     granted_by        INTEGER NOT NULL,
     source_message_id TEXT,
+    activated_at      REAL,
     revoked_at        REAL,
     revoke_reason     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS approval_delegation_messages (
+    chat_id    TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    seen_at    REAL NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS approval_delegation_events (
@@ -688,6 +788,7 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
     approved_hash TEXT NOT NULL,
     run_at        REAL NOT NULL,
     created_at    REAL NOT NULL,
+    notified_at   REAL,
     PRIMARY KEY (short_id, account)
 );
 
@@ -817,6 +918,29 @@ class ApprovalStore:
             if "delegation_id" not in columns:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN delegation_id INTEGER"
+                )
+            delegation_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_delegations)"
+                )
+            }
+            if "activated_at" not in delegation_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_delegations ADD COLUMN activated_at REAL"
+                )
+                # Dòng cũ đã có hiệu lực từ lúc cấp; chỉ dòng mới chờ xác nhận.
+                self._conn.execute(
+                    "UPDATE approval_delegations SET activated_at = granted_at"
+                    " WHERE revoked_at IS NULL"
+                )
+            job_columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(approval_jobs)")
+            }
+            if "notified_at" not in job_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_jobs ADD COLUMN notified_at REAL"
                 )
             unpin_columns = {
                 row["name"]
@@ -1088,29 +1212,53 @@ class ApprovalStore:
         max_videos_per_day: int,
         granted_by: int,
         source_message_id: str | None = None,
+        active: bool = True,
     ) -> Delegation:
-        """Ghi một lần ủy quyền mới; dòng mới nhất chưa thu hồi là dòng có hiệu lực."""
+        """Ghi một lần ủy quyền mới; dòng mới nhất đã kích hoạt mới có hiệu lực.
+
+        Ops đặt ``active=False`` để chờ gửi tin xác nhận rồi mới gọi
+        ``activate_delegation``; mặc định ``True`` giữ tương thích cho nơi gọi trực
+        tiếp đã xác nhận trước khi ghi.
+        """
         if expires_at <= granted_at:
             raise ValueError("expires_at phải sau granted_at")
         if not 1 <= int(max_videos_per_day) <= MAX_DELEGATION_VIDEOS:
             raise ValueError("max_videos_per_day ngoài giới hạn")
+        activated_at = float(granted_at) if active else None
         with self._lock:
             cursor = self._conn.execute(
                 "INSERT INTO approval_delegations"
                 " (granted_at, expires_at, max_videos_per_day, granted_by,"
-                " source_message_id) VALUES (?, ?, ?, ?, ?)",
+                " source_message_id, activated_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     float(granted_at),
                     float(expires_at),
                     int(max_videos_per_day),
                     int(granted_by),
                     source_message_id,
+                    activated_at,
                 ),
             )
             delegation_id = int(cursor.lastrowid)
         delegation = self.get_delegation(delegation_id)
         assert delegation is not None
         return delegation
+
+    def activate_delegation(
+        self, delegation_id: int, activated_at: float
+    ) -> Delegation | None:
+        """Kích hoạt dòng ủy quyền sau khi tin xác nhận đã gửi thành công.
+
+        Chỉ đổi dòng chưa bị thu hồi và chưa kích hoạt; trả ``None`` nếu dòng đã đổi
+        trạng thái trong lúc gửi xác nhận.
+        """
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_delegations SET activated_at = ?"
+                " WHERE id = ? AND revoked_at IS NULL AND activated_at IS NULL",
+                (float(activated_at), int(delegation_id)),
+            )
+        return self.get_delegation(int(delegation_id))
 
     def get_delegation(self, delegation_id: int) -> Delegation | None:
         """Đọc một dòng ủy quyền theo khóa; ``None`` nếu không có."""
@@ -1131,6 +1279,8 @@ class ApprovalStore:
             return None
         delegation = self._delegation_from_row(row)
         if delegation.revoked_at is not None:
+            return None
+        if delegation.activated_at is None:
             return None
         if delegation.expires_at <= float(now):
             return None
@@ -1156,6 +1306,25 @@ class ApprovalStore:
                 (float(now), reason.strip(), int(row["id"])),
             )
         return self.get_delegation(int(row["id"]))
+
+    def revoke_disabled_delegations(self, now: float) -> tuple[Delegation, ...]:
+        """Thu hồi mọi dòng chưa thu hồi khi công tắc ủy quyền tắt lúc khởi động.
+
+        Kể cả dòng đã hết hạn hoặc chưa kích hoạt: bật lại công tắc sau này không bao
+        giờ làm sống lại quyền cũ.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_delegations WHERE revoked_at IS NULL"
+            ).fetchall()
+            if not rows:
+                return ()
+            self._conn.execute(
+                "UPDATE approval_delegations SET revoked_at = ?, revoke_reason = ?"
+                " WHERE revoked_at IS NULL",
+                (float(now), DELEGATION_DISABLED),
+            )
+        return tuple(self._delegation_from_row(row) for row in rows)
 
     def expire_delegations(self, now: float) -> tuple[Delegation, ...]:
         """Đánh dấu hết hạn các dòng đã quá ``expires_at``; trả các dòng vừa đổi."""
@@ -1365,7 +1534,8 @@ class ApprovalStore:
                 " decided_by = ?, delegation_id = ?"
                 " WHERE short_id = ? AND state = 'pending' AND EXISTS ("
                 " SELECT 1 FROM approval_delegations"
-                " WHERE id = ? AND revoked_at IS NULL AND expires_at > ?)",
+                " WHERE id = ? AND revoked_at IS NULL AND activated_at IS NOT NULL"
+                " AND expires_at > ?)",
                 (
                     float(decided_at),
                     int(decided_by),
@@ -1427,6 +1597,24 @@ class ApprovalStore:
             except KeyError:
                 return None
 
+    def reopen_auto_approval(self, short_id: str) -> ApprovalRequest | None:
+        """Trả một lần tự duyệt về ``pending`` khi xếp hàng lỗi trước khi kịp ghi job.
+
+        Chỉ đổi yêu cầu ``approved`` bởi ủy quyền, không đụng quyết định của Giám đốc.
+        """
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_requests SET state = 'pending', decided_at = NULL,"
+                " decided_by = NULL, delegation_id = NULL, status_text = NULL"
+                " WHERE short_id = ? AND state = 'approved'"
+                " AND delegation_id IS NOT NULL",
+                (short_id,),
+            )
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
+
     def record_job(
         self,
         *,
@@ -1454,11 +1642,13 @@ class ApprovalStore:
         with self._lock:
             self._conn.execute(
                 "INSERT INTO approval_jobs"
-                " (short_id, content_id, account, approved_hash, run_at, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
+                " (short_id, content_id, account, approved_hash, run_at, created_at,"
+                " notified_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, NULL)"
                 " ON CONFLICT(short_id, account) DO UPDATE SET"
                 " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
-                " run_at = excluded.run_at, created_at = excluded.created_at",
+                " run_at = excluded.run_at, created_at = excluded.created_at,"
+                " notified_at = NULL",
                 (
                     short_id,
                     content_id,
@@ -1475,8 +1665,8 @@ class ApprovalStore:
             return ()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
-                " WHERE short_id = ? ORDER BY account",
+                "SELECT content_id, account, approved_hash, run_at, notified_at"
+                " FROM approval_jobs WHERE short_id = ? ORDER BY account",
                 (short_id,),
             ).fetchall()
         return tuple(
@@ -1485,9 +1675,44 @@ class ApprovalStore:
                 account=row["account"],
                 approved_hash=row["approved_hash"],
                 run_at=float(row["run_at"]),
+                notified_at=row["notified_at"],
             )
             for row in rows
         )
+
+    def unnotified_delegated_jobs(self) -> tuple[PublishNotice, ...]:
+        """Job của yêu cầu tự duyệt chưa báo link; đọc một lần mỗi nhịp."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT j.short_id, j.content_id, j.account, j.approved_hash,"
+                " j.run_at FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE j.notified_at IS NULL AND r.delegation_id IS NOT NULL"
+                " ORDER BY j.created_at, j.short_id, j.account"
+            ).fetchall()
+        return tuple(
+            PublishNotice(
+                short_id=row["short_id"],
+                content_id=row["content_id"],
+                account=row["account"],
+                approved_hash=row["approved_hash"],
+                run_at=float(row["run_at"]),
+            )
+            for row in rows
+        )
+
+    def mark_job_notified(self, short_id: str, account: str, at: float) -> None:
+        """Ghi đã báo link một job để nhịp sau không gửi lặp."""
+        if not isinstance(short_id, str) or not short_id:
+            raise ValueError("short_id phải là chuỗi không rỗng")
+        if not isinstance(account, str) or not account:
+            raise ValueError("account phải là chuỗi không rỗng")
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_jobs SET notified_at = ?"
+                " WHERE short_id = ? AND account = ?",
+                (float(at), short_id, account),
+            )
 
     def offset(self) -> int | None:
         """Offset ``getUpdates`` đã lưu; ``None`` nếu chưa xử lý update nào."""
@@ -1509,6 +1734,24 @@ class ApprovalStore:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (_OFFSET_KEY, str(int(update_id))),
             )
+
+    def mark_delegation_message_seen(
+        self, chat_id: str, message_id: int, seen_at: float
+    ) -> bool:
+        """Ghi nhận tin nhắn ủy quyền đã xử lý; ``False`` nếu đã thấy trước đó.
+
+        Khóa ``(chat_id, message_id)`` sống qua khởi động lại, nên Telegram phát lại
+        update cũ hoặc offset bị tua lại không thể áp lại một lần cấp quyền cũ.
+        """
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("chat_id phải là chuỗi không rỗng")
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO approval_delegation_messages"
+                " (chat_id, message_id, seen_at) VALUES (?, ?, ?)",
+                (chat_id, int(message_id), float(seen_at)),
+            )
+            return cursor.rowcount == 1
 
     def close(self) -> None:
         with self._lock:
@@ -1555,6 +1798,11 @@ class ApprovalStore:
             max_videos_per_day=int(row["max_videos_per_day"]),
             granted_by=int(row["granted_by"]),
             source_message_id=row["source_message_id"],
+            activated_at=(
+                float(row["activated_at"])
+                if row["activated_at"] is not None
+                else None
+            ),
             revoked_at=(
                 float(row["revoked_at"]) if row["revoked_at"] is not None else None
             ),
@@ -1633,8 +1881,21 @@ class ApprovalService:
         self._resend_min_interval = float(resend_min_interval_seconds)
         self._job_state_reader = job_state_reader
         self._notify_lock = threading.Lock()
+        # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
+        # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
+        self._delegation_lock = threading.RLock()
         self._poll_thread: threading.Thread | None = None
         self._poll_stop: threading.Event | None = None
+        if not settings.delegation_enabled:
+            # Tắt công tắc thì quyền cũ không bao giờ sống lại khi bật lại.
+            for delegation in self._store.revoke_disabled_delegations(self._clock()):
+                self._record_delegation_event(
+                    self._clock(),
+                    DELEGATION_REVOKED,
+                    delegation.id,
+                    actor_id=None,
+                    detail=f"{DELEGATION_DISABLED}: APPROVAL_DELEGATION_ENABLED tắt",
+                )
         # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin; xóa
         # luôn tin video đã biết để không để lại video không có nút duyệt.
         for video_message_id in self._store.delete_orphan_pending(
@@ -2124,6 +2385,12 @@ class ApprovalService:
 
         self._retry_pending_unpins(now_value)
         try:
+            self.report_published(now_value)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Báo link video đã đăng thất bại; tiếp tục nhận callback"
+            )
+        try:
             self.process_resend_requests(now_value)
         except Exception:
             # Tệp yêu cầu lỗi hoặc DB tạm trục trặc không được làm dừng nhịp sau.
@@ -2266,8 +2533,10 @@ class ApprovalService:
         """Đọc tin nhắn tự nhiên trong ``#duyệt``; chỉ tin của chủ mới có hiệu lực.
 
         Kiểm người gửi bằng code (không phải AI): đúng ``TELEGRAM_OWNER_ID``, đúng
-        chat và đúng topic đã cấu hình. Tin của người khác, bot khác, hoặc nội dung
-        thẻ/tool không đi qua đường này nên không bao giờ cấp quyền.
+        chat và đúng topic đã cấu hình. Tin của người khác, bot khác, nội dung
+        thẻ/tool không đi qua đường này nên không bao giờ cấp quyền. Tin chuyển
+        tiếp, tin qua bot khác, tin trả lời trích nội dung khác, tin cũ hơn 2 phút
+        và tin đã xử lý trước đó đều bị bỏ qua.
         """
         logger = logging.getLogger(__name__)
         sender = message.get("from")
@@ -2298,12 +2567,38 @@ class ApprovalService:
             return
         if intent.action == "ignore":
             return
+        if any(
+            message.get(key) is not None for key in _UNTRUSTED_MESSAGE_KEYS
+        ):
+            logger.info(
+                "Bỏ qua tin nhắn ủy quyền chuyển tiếp/qua bot/trả lời nội dung khác"
+            )
+            return
+        message_date = message.get("date")
         message_id = message.get("message_id")
-        reply_to = (
-            message_id
-            if isinstance(message_id, int) and not isinstance(message_id, bool)
-            else None
-        )
+        if (
+            isinstance(message_date, bool)
+            or not isinstance(message_date, int)
+            or isinstance(message_id, bool)
+            or not isinstance(message_id, int)
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền thiếu ngày hoặc mã tin")
+            return
+        if (
+            float(now) - float(message_date)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+            or float(message_date) - float(now)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền quá cũ hoặc sai giờ")
+            return
+        if not self._store.mark_delegation_message_seen(
+            str(chat_id), message_id, float(now)
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền đã xử lý trước đó")
+            return
+        effective_now = float(message_date)
+        reply_to = message_id
         if intent.action == "clarify":
             self._send_topic_message(
                 "Em chưa rõ ý anh/chị. " + _DELEGATION_GRANT_HINT,
@@ -2312,23 +2607,24 @@ class ApprovalService:
             logger.info("Tin nhắn ủy quyền mơ hồ; đã hỏi lại và không cấp quyền")
             return
         if intent.action == "revoke":
-            revoked = self._store.revoke_delegation(
-                now, reason=DELEGATION_REVOKED, actor_id=from_id
-            )
-            if revoked is None:
-                self._send_topic_message(
-                    "Hiện chưa có ủy quyền tự duyệt nào để thu hồi.",
-                    reply_to=reply_to,
+            with self._delegation_lock:
+                revoked = self._store.revoke_delegation(
+                    effective_now, reason=DELEGATION_REVOKED, actor_id=from_id
                 )
-                return
-            self._record_delegation_event(
-                now,
-                DELEGATION_REVOKED,
-                revoked.id,
-                actor_id=from_id,
-                detail="Giám đốc nhắn thu hồi",
-            )
-            self._withdraw_auto_approved(now, DELEGATION_REVOKED)
+                if revoked is None:
+                    self._send_topic_message(
+                        "Hiện chưa có ủy quyền tự duyệt nào để thu hồi.",
+                        reply_to=reply_to,
+                    )
+                    return
+                self._record_delegation_event(
+                    effective_now,
+                    DELEGATION_REVOKED,
+                    revoked.id,
+                    actor_id=from_id,
+                    detail="Giám đốc nhắn thu hồi",
+                )
+                self._withdraw_auto_approved(effective_now, DELEGATION_REVOKED)
             self._send_topic_message(
                 "Đã thu hồi ủy quyền tự duyệt. Từ giờ mọi yêu cầu duyệt dùng nút"
                 " như cũ.",
@@ -2338,34 +2634,31 @@ class ApprovalService:
             return
 
         hours, videos = delegation_limits(intent.hours, intent.videos)
-        expires_at = now + hours * 3600.0
-        previous = self._store.active_delegation(now)
-        if previous is not None:
-            superseded = self._store.revoke_delegation(
-                now, reason=DELEGATION_SUPERSEDED, actor_id=from_id
-            )
-            if superseded is not None:
-                self._record_delegation_event(
-                    now,
-                    DELEGATION_SUPERSEDED,
-                    superseded.id,
+        expires_at = effective_now + hours * 3600.0
+        with self._delegation_lock:
+            previous = self._store.active_delegation(effective_now)
+            if previous is not None:
+                superseded = self._store.revoke_delegation(
+                    effective_now,
+                    reason=DELEGATION_SUPERSEDED,
                     actor_id=from_id,
-                    detail="Giám đốc cấp ủy quyền mới",
                 )
-        delegation = self._store.grant_delegation(
-            granted_at=now,
-            expires_at=expires_at,
-            max_videos_per_day=videos,
-            granted_by=from_id,
-            source_message_id=str(reply_to) if reply_to is not None else None,
-        )
-        self._record_delegation_event(
-            now,
-            DELEGATION_GRANTED,
-            delegation.id,
-            actor_id=from_id,
-            detail=f"hours={hours:g},videos={videos}",
-        )
+                if superseded is not None:
+                    self._record_delegation_event(
+                        effective_now,
+                        DELEGATION_SUPERSEDED,
+                        superseded.id,
+                        actor_id=from_id,
+                        detail="Giám đốc cấp ủy quyền mới",
+                    )
+            delegation = self._store.grant_delegation(
+                granted_at=effective_now,
+                expires_at=expires_at,
+                max_videos_per_day=videos,
+                granted_by=from_id,
+                source_message_id=str(reply_to),
+                active=False,
+            )
         confirmation = (
             "Đã ủy quyền tự duyệt đến "
             + datetime.fromtimestamp(expires_at, self._timezone).strftime(
@@ -2377,11 +2670,13 @@ class ApprovalService:
         if not self._send_topic_message(confirmation, reply_to=reply_to):
             # Không có tin xác nhận nghĩa là chưa có quyền (chốt an toàn của phase).
             failed = self._store.revoke_delegation(
-                now, reason=DELEGATION_CONFIRM_FAILED, actor_id=from_id
+                effective_now,
+                reason=DELEGATION_CONFIRM_FAILED,
+                actor_id=from_id,
             )
             if failed is not None:
                 self._record_delegation_event(
-                    now,
+                    effective_now,
                     DELEGATION_CONFIRM_FAILED,
                     failed.id,
                     actor_id=from_id,
@@ -2391,6 +2686,19 @@ class ApprovalService:
                 "Không gửi được tin xác nhận ủy quyền; đã hủy ủy quyền"
             )
             return
+        activated = self._store.activate_delegation(delegation.id, effective_now)
+        if activated is None or activated.revoked_at is not None:
+            logger.warning(
+                "Ủy quyền vừa bị thu hồi trước khi kích hoạt; không cấp quyền"
+            )
+            return
+        self._record_delegation_event(
+            effective_now,
+            DELEGATION_GRANTED,
+            delegation.id,
+            actor_id=from_id,
+            detail=f"hours={hours:g},videos={videos}",
+        )
         logger.info(
             "Đã cấp ủy quyền tự duyệt delegation=%s hours=%s videos=%s",
             delegation.id,
@@ -2402,11 +2710,17 @@ class ApprovalService:
         """Tự duyệt mọi yêu cầu đang chờ khi ủy quyền còn hiệu lực và đủ điều kiện.
 
         Trả mã ngắn của các yêu cầu vừa được tự duyệt. Yêu cầu thiếu bất kỳ chốt
-        nào vẫn giữ nguyên nút để Giám đốc quyết định. Hết hạn/ thu hồi được đánh
-        dấu trong sổ ở đây, nên nhịp sau tự quay về duyệt bằng nút.
+        nào vẫn giữ nguyên nút để Giám đốc quyết định. Hết hạn/thu hồi được đánh
+        dấu trong sổ ở đây, nên nhịp sau tự quay về duyệt bằng nút. Toàn bộ lượt
+        chạy dưới ``_delegation_lock`` để thread callback và thread Dispatcher không
+        cùng vượt hạn mức ngày.
         """
         if not self._settings.delegation_enabled:
             return []
+        with self._delegation_lock:
+            return self._auto_approve_pending_locked(now)
+
+    def _auto_approve_pending_locked(self, now: float) -> list[str]:
         expired_rows = self._store.expire_delegations(now)
         for expired in expired_rows:
             self._record_delegation_event(
@@ -2456,6 +2770,9 @@ class ApprovalService:
         """Lý do chưa được tự duyệt; ``None`` nghĩa là đạt mọi chốt của phase 02."""
         if request.state != "pending":
             return "not_pending"
+        if request.message_id is None:
+            # Thẻ chưa gửi: tự duyệt bây giờ sẽ không có tin để sửa trạng thái.
+            return "card_not_sent"
         if self._request_requires_video(request):
             # Yêu cầu gói tạo trước bản có video: Giám đốc chưa xem video, không tự duyệt.
             return "needs_video"
@@ -2482,7 +2799,7 @@ class ApprovalService:
                 return "hash_changed"
             if not _ai_label_ok(manifest, {}):
                 return "ai_label"
-            return None
+            return self._daily_limit_blocker(request, delegation, now)
         if request.kind != KIND_PACKAGE:
             return "unknown_kind"
         if manifest.get("state") != "packaged":
@@ -2498,72 +2815,149 @@ class ApprovalService:
             return "ai_label"
         if not _asset_licences_ok(report):
             return "licences"
+        return self._daily_limit_blocker(request, delegation, now)
+
+    def _daily_limit_blocker(
+        self,
+        request: ApprovalRequest,
+        delegation: Delegation,
+        now: float,
+    ) -> str | None:
+        """Hạn mức ngày dùng chung số với video, tính riêng theo loại nội dung."""
         day_start, day_end = _day_bounds(now, self._timezone)
         if (
-            self._store.count_auto_approved(KIND_PACKAGE, day_start, day_end)
+            self._store.count_auto_approved(
+                request.kind, day_start, day_end
+            )
             >= delegation.max_videos_per_day
         ):
             return "daily_limit"
         return None
 
-    def _withdraw_auto_approved(self, now: float, reason: str) -> list[str]:
-        """Rút các lần tự duyệt còn chờ Dispatcher, kể cả khi vừa xếp hàng.
+    def report_published(self, now: float | None = None) -> list[str]:
+        """Báo link video đã đăng cho các gói tự duyệt, mỗi job đúng một lần.
 
-        Chỉ rút khi job Dispatcher vẫn đang ở đúng bước duyệt và ghim đúng yêu cầu
-        này: lúc đó ``expire`` khiến Dispatcher quay về ``packaged``/``text_done`` và
-        gửi yêu cầu mới có nút. Video đã qua bước duyệt và đang chờ đăng không bị
-        rút âm thầm (không làm kẹt trạng thái); thu hồi chặn mọi lần tự duyệt sau.
+        Đọc ``remote_id`` mà hàng đợi đã lưu sau khi ``publish_due`` thành công;
+        không gọi lại nền tảng. Trả các ``short_id`` vừa được báo.
         """
-        reader = self._job_state_reader
-        if reader is None:
-            return []
-        withdrawn: list[str] = []
-        for request in self._store.auto_approved_requests():
+        now_value = self._clock() if now is None else _require_epoch("now", now)
+        grouped: dict[str, list[str]] = {}
+        notified: list[tuple[str, str]] = []
+        for notice in self._store.unnotified_delegated_jobs():
+            queue = self._queues.get(notice.account)
+            if queue is None:
+                continue
+            job = queue.get(notice.content_id, notice.account)
+            if job is None or job.state is not State.SENT:
+                continue
+            notified.append((notice.short_id, notice.account))
+            if job.approved_hash != notice.approved_hash:
+                continue
+            if not job.remote_id:
+                continue
+            grouped.setdefault(notice.short_id, []).append(
+                f"{notice.account}: {_publish_link(notice.account, job.remote_id)}"
+            )
+        for short_id, lines in grouped.items():
+            request = self._store.get_request(short_id)
+            if request is None or not lines:
+                continue
+            self._reply_to_request(
+                request,
+                "🎬 Đã đăng video theo ủy quyền:\n" + "\n".join(lines),
+            )
+        for short_id, account in notified:
             try:
-                job = reader(request.content_id)
-            except Exception:
-                continue
-            if job is None:
-                continue
-            if request.kind == KIND_SCRIPT:
-                if (
-                    job.state != JOB_STATE_SCRIPT_REVIEW
-                    or job.script_request != request.short_id
-                ):
+                self._store.mark_job_notified(short_id, account, now_value)
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được mốc báo link của %s; bỏ qua", short_id
+                )
+        return sorted(grouped)
+
+    def _withdraw_auto_approved(self, now: float, reason: str) -> list[str]:
+        """Rút các lần tự duyệt khi thu hồi/hết hạn và dọn job đăng chưa gửi.
+
+        Job ``queued``/``failed`` do chính yêu cầu tự duyệt xếp hàng bị hủy theo
+        ``approval_jobs``; job ``sending``/``sent`` không bị đụng tới mà được báo lại
+        trên thẻ. Yêu cầu chuyển ``expired`` để Dispatcher gửi yêu cầu mới có nút.
+        Toàn bộ chạy dưới ``_delegation_lock`` chung với bước tự duyệt, nên một tin
+        thu hồi không thể chen giữa lúc quyết định và lúc xếp hàng.
+        """
+        with self._delegation_lock:
+            withdrawn: list[str] = []
+            for request in self._store.auto_approved_requests():
+                cancelled: list[str] = []
+                published: list[str] = []
+                for recorded in self._store.jobs_for(request.short_id):
+                    queue = self._queues.get(recorded.account)
+                    if queue is None:
+                        continue
+                    try:
+                        current = queue.get(
+                            recorded.content_id, recorded.account
+                        )
+                    except Exception:
+                        continue
+                    if current is None:
+                        continue
+                    if _is_recorded_job(current, recorded):
+                        try:
+                            if queue.cancel(
+                                recorded.content_id, recorded.account
+                            ) is not None:
+                                cancelled.append(recorded.account)
+                        except Exception:
+                            logging.getLogger(__name__).error(
+                                "Không hủy được job %s/%s khi thu hồi ủy quyền",
+                                recorded.content_id,
+                                recorded.account,
+                            )
+                    elif (
+                        current.state in (State.SENDING, State.SENT)
+                        and current.approved_hash == recorded.approved_hash
+                        and current.run_at == recorded.run_at
+                    ):
+                        detail = current.remote_id or current.state.value
+                        published.append(f"{recorded.account} ({detail})")
+                expired = self._store.withdraw_auto_approval(
+                    request.short_id, reason=EXPIRE_REASON_DELEGATION
+                )
+                if expired is None or expired.state != "expired":
                     continue
-            elif request.kind == KIND_PACKAGE:
-                if (
-                    job.state != JOB_STATE_PACKAGE_REVIEW
-                    or job.package_request != request.short_id
-                ):
-                    continue
-            else:
-                continue
-            self._cancel_pinned_jobs(request)
-            expired = self._store.withdraw_auto_approval(
-                request.short_id, reason=EXPIRE_REASON_DELEGATION
-            )
-            if expired is None or expired.state != "expired":
-                continue
-            self._notify_terminal(expired, now)
-            self._record_delegation_event(
-                now,
-                DELEGATION_WITHDRAWN,
-                request.delegation_id,
-                actor_id=None,
-                content_id=request.content_id,
-                short_id=request.short_id,
-                kind=request.kind,
-                detail=reason,
-            )
-            withdrawn.append(request.short_id)
-            logging.getLogger(__name__).info(
-                "Đã rút tự duyệt %s content=%s (%s)",
-                request.kind,
-                request.content_id,
-                reason,
-            )
-        return withdrawn
+                self._notify_terminal(expired, now)
+                comment = (
+                    "🔁 Ủy quyền đã thu hồi hoặc hết hạn."
+                    f" Đã hủy {len(cancelled)} job chưa gửi."
+                )
+                if published:
+                    comment += (
+                        " Không hủy job đã đăng/đang gửi: "
+                        + ", ".join(published)
+                        + "."
+                    )
+                self._reply_to_request(expired, comment)
+                self._record_delegation_event(
+                    now,
+                    DELEGATION_WITHDRAWN,
+                    request.delegation_id,
+                    actor_id=None,
+                    content_id=request.content_id,
+                    short_id=request.short_id,
+                    kind=request.kind,
+                    detail=(
+                        f"{reason};cancelled={len(cancelled)};"
+                        f"published={len(published)}"
+                    ),
+                )
+                withdrawn.append(request.short_id)
+                logging.getLogger(__name__).info(
+                    "Đã rút tự duyệt %s content=%s (%s)",
+                    request.kind,
+                    request.content_id,
+                    reason,
+                )
+            return withdrawn
 
     def _send_topic_message(
         self, text: str, *, reply_to: int | None = None
@@ -2886,6 +3280,27 @@ class ApprovalService:
             )
 
         approved: list[tuple[OpsQueue, str, Job | None]] = []
+        decided: ApprovalRequest | None = None
+        if delegated is not None:
+            # Ghi quyết định trước khi xếp hàng: thu hồi đến sau bước này luôn thấy
+            # yêu cầu đã duyệt và hủy được job, không để lại job mồ côi.
+            decided = self._decide_approval(short_id, approved_by, now, delegated)
+            if decided is None or decided.state != "approved":
+                self._report_raced_decision(
+                    request, decided, now, fallback_text
+                )
+                self._log_callback(
+                    ACTION_APPROVE,
+                    request.content_id,
+                    short_id,
+                    True,
+                    "expired_race",
+                )
+                return CallbackOutcome(
+                    action=ACTION_APPROVE,
+                    content_id=request.content_id,
+                    authorized=True,
+                )
         try:
             for account in accounts:
                 queue = self._queues[account]
@@ -2917,6 +3332,8 @@ class ApprovalService:
                         request.content_id,
                         account,
                     )
+            if delegated is not None:
+                self._store.reopen_auto_approval(short_id)
             # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
             logger.error(
                 "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
@@ -2933,7 +3350,8 @@ class ApprovalService:
                 authorized=True,
             )
 
-        decided = self._decide_approval(short_id, approved_by, now, delegated)
+        if delegated is None:
+            decided = self._decide_approval(short_id, approved_by, now, delegated)
         if decided is None or decided.state != "approved":
             # Yêu cầu vừa bị Dispatcher đánh dấu hết hiệu lực trong lúc xếp hàng:
             # hủy các job do lượt này tạo, không để lại job đăng nào. Job đã có sẵn
@@ -3620,6 +4038,17 @@ def _day_bounds(now: float, tz: ZoneInfo) -> tuple[float, float]:
     local = datetime.fromtimestamp(now, tz)
     start = local.replace(hour=0, minute=0, second=0, microsecond=0)
     return start.timestamp(), (start + timedelta(days=1)).timestamp()
+
+
+def _publish_link(account: str, remote_id: str) -> str:
+    """Link bài đã đăng từ ``remote_id`` hàng đợi lưu; nền tảng lạ giữ nguyên mã."""
+    value = remote_id.strip()
+    if "://" in value:
+        return value
+    prefix = account.split("-", 1)[0].casefold()
+    if prefix in ("youtube", "yt"):
+        return f"https://youtu.be/{value}"
+    return value
 
 
 def _callback_message_text(callback: Mapping[str, Any]) -> str | None:

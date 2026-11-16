@@ -309,7 +309,15 @@ def _read_delegation(
             "revoke_reason": row["revoke_reason"],
         }
         result["last"] = last
-        if last["revoked_at"] is None and last["expires_at"] > now:
+        activated = (
+            "activated_at" not in columns
+            or row["activated_at"] is not None
+        )
+        if (
+            last["revoked_at"] is None
+            and activated
+            and last["expires_at"] > now
+        ):
             result["active"] = {
                 key: last[key]
                 for key in (
