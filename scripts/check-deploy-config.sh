@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Kiểm tra trước khi deploy: đối chiếu TÊN GitHub Secret/Variable mà deploy.yml và các
 # script ghi env dùng với tên đang có trên repo. Chỉ tải TÊN bằng
-# `gh secret list --json name` và `gh variable list --json name`; chỉ đọc giá trị
-# COMPOSE_PROFILES để kiểm tra profile video, không bao giờ in giá trị.
+# `gh secret list --json name` và `gh variable list --json name` (không tải giá trị). Ngoại lệ:
+# giá trị của hai Variable không bí mật qua `gh variable get`: APPROVAL_TARGET_QUEUES (so tên tài
+# khoản đích) và COMPOSE_PROFILES (kiểm còn profile video). Không bao giờ in giá trị.
 #
 # Dùng: scripts/check-deploy-config.sh
 #   Repo: $GITHUB_REPOSITORY; nếu biến này trống thì `gh repo view`.
@@ -73,7 +74,7 @@ APPROVAL_STATE_DB|Telegram duyệt|0|
 APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS|Telegram duyệt|0|
 TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
 TELEGRAM_CHANNEL_CHAT_ID|Telegram Channel|1|
-TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-main
+TELEGRAM_CHANNEL_TARGET|Telegram Channel|0|mặc định telegram-channel; APPROVAL_TARGET_QUEUES phải chứa mọi đích mặc định của brief
 DISPATCHER_ENABLED|Dispatcher|1|
 DISPATCHER_GITHUB_REPO|Dispatcher|0|mặc định marketing-code
 DISPATCHER_INTERVAL_SECONDS|Dispatcher|0|
@@ -174,6 +175,28 @@ grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
 [ -s "$WORK/deploy-names.txt" ] || die "Không thấy secrets./vars. nào trong $DEPLOY_YML"
 
 drift=0
+approval_targets_ok=1
+
+# Brief không khai ``targets`` sẽ dùng DEFAULT_TARGETS; gói đó bị từ chối khi duyệt nếu
+# thiếu hàng đợi. Chỉ đọc giá trị của đúng biến không bí mật APPROVAL_TARGET_QUEUES và
+# chỉ so tên tài khoản; không tải hoặc in giá trị Secret.
+if grep -Fxq APPROVAL_TARGET_QUEUES "$WORK/variables.txt"; then
+  gh variable get APPROVAL_TARGET_QUEUES -R "$REPO" 2>/dev/null \
+    | tr ',' '\n' | sed 's/=.*//' | tr -d '[:blank:]' | tr -d '\r' | awk 'NF' \
+    >"$WORK/approval-queue-accounts.txt" \
+    || die "Không đọc được giá trị APPROVAL_TARGET_QUEUES của $REPO (kiểm tra gh auth status)."
+  awk -F'[()]' '/^DEFAULT_TARGETS = / { print $2 }' \
+    "$SRC/services/ops/content/brief.py" \
+    | tr ',' '\n' | tr -d ' "' | awk 'NF' >"$WORK/brief-default-targets.txt"
+  [ -s "$WORK/brief-default-targets.txt" ] \
+    || die "Không đọc được DEFAULT_TARGETS trong services/ops/content/brief.py."
+  while IFS= read -r target; do
+    if ! grep -Fxq "$target" "$WORK/approval-queue-accounts.txt"; then
+      echo "❌ APPROVAL_TARGET_QUEUES thiếu đích mặc định của brief: $target; thêm tài khoản này vào Variable."
+      approval_targets_ok=0
+    fi
+  done <"$WORK/brief-default-targets.txt"
+fi
 
 # Các key mà script ghi env đọc cũng phải được deploy.yml truyền vào, nếu không giá trị
 # không bao giờ tới server.
@@ -328,6 +351,11 @@ echo "Đã có: $have/$total tên."
 
 if [ "$drift" -ne 0 ]; then
   echo "❌ Cấu hình lệch giữa deploy.yml và các script ghi env: xem lỗi phía trên."
+  exit 1
+fi
+
+if [ "$approval_targets_ok" -ne 1 ]; then
+  echo "❌ APPROVAL_TARGET_QUEUES thiếu đích mặc định của brief: xem lỗi phía trên."
   exit 1
 fi
 

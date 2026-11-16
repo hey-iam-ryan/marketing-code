@@ -290,7 +290,7 @@ queue_dbs=()
 if [ "$SETTINGS_OK" -eq 1 ]; then
   targets_raw="$(env_value "$SETTINGS" APPROVAL_TARGET_QUEUES || true)"
   channel_target="$(env_value "$SETTINGS" TELEGRAM_CHANNEL_TARGET || true)"
-  channel_target="${channel_target:-telegram-main}"
+  channel_target="${channel_target:-telegram-channel}"
   if [ -n "$targets_raw" ]; then
     IFS=',' read -r -a parts <<<"$targets_raw"
     target_found=0

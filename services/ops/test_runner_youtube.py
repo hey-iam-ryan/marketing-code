@@ -36,7 +36,7 @@ from youtube_channel import Video, YoutubeChannel
 
 CONTENT_ID = 'vn-0001'
 ACCOUNT = 'youtube-main'
-TELEGRAM_ACCOUNT = 'telegram-main'
+TELEGRAM_ACCOUNT = 'telegram-channel'
 CHAT_ID = '@kenh_thu_nghiem'
 BOT_TOKEN = '123456:fake-token'
 CLIENT_ID = 'client-id.apps.googleusercontent.test'

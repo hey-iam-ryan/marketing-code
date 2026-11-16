@@ -223,10 +223,10 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `APPROVAL_ENABLED` (Variable) | Telegram duyệt | Có | Bật nút ✅ duyệt | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) |
 | `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Có | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
 | `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
-| `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-main=/data/ops.db`; tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
+| `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db`; phải chứa mọi đích mặc định của brief và tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Có | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
 | `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
-| `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-main`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-main`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
+| `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-channel`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-channel`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
 | `DISPATCHER_ENABLED` (Variable) | Dispatcher | Có | Bật Dispatcher | Đặt `true` (code nhận `1`, `true`, `yes`, `on`) |
 | `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Không (mặc định `marketing-code`) | Repo chứa thẻ nội dung `tt:ready` + `loai:noi-dung` | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
 | `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Không (mặc định `marketing-code`) | Repo để Planner `--apply` tạo thẻ nội dung | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
@@ -239,7 +239,7 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 `REPORT_MORNING_TIME` là khuyến nghị (Giám đốc muốn báo cáo sáng ở phase này) nhưng không
 chặn deploy: `services/ops/reports.py` chỉ bật báo cáo khi có lịch, và chỉ khi có lịch mới cần
 `REPORT_TELEGRAM_CHAT_ID`/`REPORT_TELEGRAM_THREAD_ID`. `TELEGRAM_CHANNEL_TARGET` mặc định
-`telegram-main` (`services/ops/runner.py`). `OPS_DB_ENCRYPTION_KEY` chưa được code nào đọc;
+`telegram-channel` (`services/ops/runner.py`). `OPS_DB_ENCRYPTION_KEY` chưa được code nào đọc;
 `infra/secrets/ops.env.example` mới chỉ khai báo tên.
 
 Chưa bắt buộc ở phase hiện tại: `YOUTUBE_*` (bắt buộc từ T035; `scripts/check-deploy-config.sh`
@@ -305,7 +305,7 @@ khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo c�
 **cấu hình không bí mật** trong `settings.env`. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
 đích → DB hàng đợi của nền tảng, dạng `tên=đường_dẫn`) cũng nằm trong `settings.env`.
 `TELEGRAM_CHANNEL_CHAT_ID` (kênh đích để đăng gói đã duyệt) và `TELEGRAM_CHANNEL_TARGET`
-(tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-main`) cũng là cấu
+(tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-channel`) cũng là cấu
 hình không bí mật trong `settings.env`; bot token vẫn là `TELEGRAM_CHANNEL_BOT_TOKEN` trong
 `ops.env`. Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
 (không phải key/token) của Giám đốc — người duy nhất được bấm ✅ — nằm trong `ops.env` quyền 600

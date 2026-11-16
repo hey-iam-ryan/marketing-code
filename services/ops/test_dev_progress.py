@@ -3,9 +3,11 @@
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 Mọi tệp đều nằm trong thư mục tạm của test; không đọc tasks/ thật của repo.
 """
+import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -13,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dev_progress  # noqa: E402
 from dev_progress import (  # noqa: E402
     DEFAULT_TASKS_DIR,
+    MAX_FILE_BYTES,
     MAX_ITEMS,
     MAX_TITLE_CHARS,
     TASKS_DIR_ENV,
@@ -84,6 +87,50 @@ class LoadTasksTest(unittest.TestCase):
 
         self.assertEqual([task.id for task in tasks], ["T001", "T002"])
         self.assertEqual(tasks[0].status, "xong")
+
+    def test_ids_sort_numerically_not_lexically(self):
+        self.write("T1000-b.md", task_text("T1000", "Việc lớn", "ready"))
+        self.write("T999-a.md", task_text("T999", "Việc nhỏ", "ready"))
+
+        tasks = load_tasks(self.root)
+
+        self.assertEqual([task.id for task in tasks], ["T999", "T1000"])
+
+    def test_symlink_is_skipped(self):
+        target = self.root / "target.txt"
+        target.write_text(task_text("T002", "Qua symlink", "ready"), encoding="utf-8")
+        (self.root / "T002-link.md").symlink_to(target)
+        self.write("T001-a.md", task_text("T001", "Việc thật", "ready"))
+
+        tasks = load_tasks(self.root)
+
+        self.assertEqual([task.id for task in tasks], ["T001"])
+
+    def test_file_over_the_size_limit_is_skipped(self):
+        self.write("T001-a.md", task_text("T001", "Việc thật", "ready"))
+        self.write(
+            "T002-big.md",
+            task_text("T002", "Việc quá lớn", "ready") + "#" * MAX_FILE_BYTES,
+        )
+
+        tasks = load_tasks(self.root)
+
+        self.assertEqual([task.id for task in tasks], ["T001"])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "cần os.mkfifo")
+    def test_fifo_is_skipped_without_blocking(self):
+        os.mkfifo(self.root / "T002-fifo.md")
+        self.write("T001-a.md", task_text("T001", "Việc thật", "ready"))
+
+        result = []
+        thread = threading.Thread(
+            target=lambda: result.append(load_tasks(self.root)), daemon=True
+        )
+        thread.start()
+        thread.join(2)
+
+        self.assertFalse(thread.is_alive(), "load_tasks bị chặn bởi FIFO")
+        self.assertEqual([task.id for task in result[0]], ["T001"])
 
     def test_skips_invalid_status_id_and_malformed_files(self):
         self.write("T001-a.md", task_text("T001", "Hợp lệ", "ready"))
@@ -161,6 +208,13 @@ class BuildSectionTest(unittest.TestCase):
             [item["id"] for item in section["items"]],
             ["T002", "T004", "T011", "T006", "T010"],
         )
+
+    def test_items_order_ids_numerically(self):
+        section = build_dev_progress_section(
+            [self.task("T1000", "inbox"), self.task("T999", "inbox")]
+        )
+
+        self.assertEqual([item["id"] for item in section["items"]], ["T999", "T1000"])
 
     def test_items_are_capped_and_the_rest_counted(self):
         tasks = [self.task(f"T{index:03d}", "inbox") for index in range(1, 9)]
