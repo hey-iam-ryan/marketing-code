@@ -2132,6 +2132,13 @@ class ApprovalStore:
                     " AND delegation_id IS NOT NULL",
                     (reason.strip(), short_id),
                 )
+                if cursor.rowcount == 1:
+                    # Yêu cầu không còn ``approved``: quyền sở hữu job chưa ghi
+                    # không bao giờ được dùng để xếp hàng lại nữa.
+                    self._conn.execute(
+                        "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
                 if cursor.rowcount == 1 and notify:
                     self._conn.execute(
                         "INSERT OR IGNORE INTO approval_notifications"
@@ -2322,16 +2329,27 @@ class ApprovalStore:
             return False
         if not isinstance(account, str) or not account:
             return False
+        active_delegation = (
+            " EXISTS (SELECT 1 FROM approval_delegations d"
+            " WHERE d.id = r.delegation_id AND d.revoked_at IS NULL"
+            " AND d.activated_at IS NOT NULL AND d.expires_at > ?)"
+        )
         with self._lock:
             row = self._conn.execute(
                 "SELECT 1 FROM approval_jobs j"
                 " JOIN approval_requests r ON r.short_id = j.short_id"
                 " WHERE j.content_id = ? AND j.account = ? AND j.short_id != ?"
                 " AND j.approved_hash = ? AND j.run_at = ?"
-                " AND r.state = 'approved' AND (r.delegation_id IS NULL OR EXISTS ("
-                " SELECT 1 FROM approval_delegations d WHERE d.id = r.delegation_id"
-                " AND d.revoked_at IS NULL AND d.activated_at IS NOT NULL"
-                " AND d.expires_at > ?))",
+                " AND r.state = 'approved' AND (r.delegation_id IS NULL OR"
+                + active_delegation
+                + ")"
+                " UNION ALL SELECT 1 FROM approval_job_claims c"
+                " JOIN approval_requests r ON r.short_id = c.short_id"
+                " WHERE c.content_id = ? AND c.account = ? AND c.short_id != ?"
+                " AND c.approved_hash = ? AND r.state = 'approved'"
+                " AND (r.delegation_id IS NULL OR"
+                + active_delegation
+                + ") AND ? >= c.created_at",
                 (
                     content_id,
                     account,
@@ -2339,6 +2357,12 @@ class ApprovalStore:
                     approved_hash,
                     float(run_at),
                     float(now),
+                    content_id,
+                    account,
+                    short_id,
+                    approved_hash,
+                    float(now),
+                    float(run_at),
                 ),
             ).fetchone()
         return row is not None
@@ -4032,7 +4056,9 @@ class ApprovalService:
         # thể đã xếp hàng nhưng chưa kịp ghi ``approval_jobs`` (crash giữa hai bước),
         # nên phải kiểm cả job chưa chứng minh được chủ sở hữu.
         accounts = set(recorded_jobs)
-        accounts.update(request.targets or ())
+        if request.kind == KIND_PACKAGE:
+            # Kịch bản không xếp hàng đăng; không đụng job cùng nội dung của loại khác.
+            accounts.update(request.targets or ())
         cancelled: list[str] = []
         published: list[str] = []
         unresolved = False
@@ -4732,7 +4758,7 @@ class ApprovalService:
                 ):
                     continue
                 try:
-                    queue.cancel(request.content_id, account)
+                    cancelled_job = queue.cancel(request.content_id, account)
                 except Exception:
                     cancel_failed = True
                     logger.error(
@@ -4740,6 +4766,20 @@ class ApprovalService:
                         request.content_id,
                         account,
                     )
+                    continue
+                if cancelled_job is None:
+                    # Job vừa đổi trạng thái giữa approve và cancel: còn
+                    # queued/failed nghĩa là chưa dọn được, không được mở lại.
+                    try:
+                        after = queue.get(request.content_id, account)
+                    except Exception:
+                        cancel_failed = True
+                        continue
+                    if after is not None and after.state in (
+                        State.QUEUED,
+                        State.FAILED,
+                    ):
+                        cancel_failed = True
             if delegated is not None:
                 if cancel_failed:
                     # Còn job chưa hủy được: giữ yêu cầu ``approved`` để bước quét
