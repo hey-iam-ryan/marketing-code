@@ -18,10 +18,11 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def list_script_drafts(self): return {'drafts': []}
             def create_script_draft(self, brief_id): return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def resend_approval(self, content_id): return {'content_id': content_id, 'status': 'resend_requested'}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         tools = {tool.name: tool for tool in await server.list_tools()}
-        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft'})
+        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
         self.assertTrue(tools['list_briefs'].annotations.read_only_hint)
         self.assertTrue(tools['list_script_drafts'].annotations.read_only_hint)
         self.assertTrue(tools['get_bot_info'].annotations.read_only_hint)
@@ -42,6 +43,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 error.quota_warning = 'không hoàn được lượt hạn mức ngày'
                 raise error
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
@@ -61,6 +63,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 release.wait(5)
                 return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         task = asyncio.create_task(server.call_tool('create_script_draft', {'brief_id': 'x'}))
@@ -102,7 +105,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         result = await client.list_tools()
-                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft'})
+                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
                         response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
                         self.assertIn('Thiếu cấu hình', str(response))
                         self.assertIsNone(process.poll())

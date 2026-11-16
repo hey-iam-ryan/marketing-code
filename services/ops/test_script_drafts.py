@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import approval_resend
 from content.test_text_pipeline import REPO_ROOT, SAMPLE_BRIEF, FakeRole, WRITER_MODEL, REVIEWER_MODEL, script_text, guard_response
 from script_drafts import DraftError, ScriptDrafts
 from test_telegram_channel import FakeTransport
@@ -530,3 +531,75 @@ class DraftTest(unittest.TestCase):
         config['TELEGRAM_BOT_TOKEN'] = 'hermes-token'
         with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
             ScriptDrafts(config, telegram_transport=self.transport).send_script_draft('vn-0001')
+
+    def test_resend_approval_requires_config_and_a_valid_content_id(self):
+        service = ScriptDrafts(
+            {k: v for k, v in self.config.items() if k != 'APPROVAL_RESEND_DIR'}
+        )
+        with self.assertRaises(DraftError) as caught:
+            service.resend_approval('vn-0201')
+        self.assertEqual(caught.exception.stage, 'config')
+        self.assertIn('APPROVAL_RESEND_DIR', caught.exception.detail)
+
+        self.service.settings['APPROVAL_RESEND_DIR'] = str(self.root / 'resend')
+        for value in ('vn-1a', '../vn-0201', '', 'vn-0201 '):
+            with self.subTest(value=value), self.assertRaises(DraftError) as invalid:
+                self.service.resend_approval(value)
+            self.assertEqual(invalid.exception.stage, 'content_id')
+            self.assertNotIn('../', str(invalid.exception))
+
+    def test_resend_approval_returns_the_ops_error_and_success(self):
+        root = str(self.root / 'resend')
+        self.service.settings['APPROVAL_RESEND_DIR'] = root
+        with mock.patch(
+            'approval_resend.submit',
+            return_value=approval_resend.ResendReply(
+                False, 'Không có yêu cầu duyệt nào đang chờ cho vn-0201.'
+            ),
+        ):
+            with self.assertRaises(DraftError) as caught:
+                self.service.resend_approval('vn-0201')
+        self.assertEqual(caught.exception.stage, 'resend')
+        self.assertIn('Không có yêu cầu duyệt nào đang chờ', str(caught.exception))
+
+        with mock.patch(
+            'approval_resend.submit',
+            side_effect=approval_resend.ResendChannelError(
+                'Ops chưa phản hồi yêu cầu gửi lại.'
+            ),
+        ):
+            with self.assertRaises(DraftError) as timed_out:
+                self.service.resend_approval('vn-0201')
+        self.assertEqual(timed_out.exception.stage, 'resend')
+        self.assertIn('chưa phản hồi', str(timed_out.exception))
+
+        with mock.patch(
+            'approval_resend.submit',
+            return_value=approval_resend.ResendReply(True),
+        ) as submit:
+            result = self.service.resend_approval('vn-0201')
+
+        self.assertEqual(submit.call_args.args[0], root)
+        self.assertEqual(submit.call_args.args[1], 'vn-0201')
+        self.assertEqual(result['content_id'], 'vn-0201')
+        self.assertEqual(result['status'], 'resend_requested')
+        self.assertIn('cuối topic #duyệt', result['message'])
+        self.assertIn('trong khoảng một phút', result['message'])
+        self.assertIn('ghim', result['message'])
+        self.assertNotIn('đã được ghim', result['message'])
+
+        with mock.patch(
+            'approval_resend.submit',
+            return_value=approval_resend.ResendReply(
+                False,
+                'Ops đang xử lý, kiểm tra lại sau ít giây.',
+                pending=True,
+            ),
+        ):
+            processing = self.service.resend_approval('vn-0201')
+
+        self.assertEqual(processing['content_id'], 'vn-0201')
+        self.assertEqual(processing['status'], 'resend_processing')
+        self.assertIn('đang xử lý', processing['message'])
+        self.assertIn('kiểm tra lại sau ít giây', processing['message'])
+        self.assertNotIn('đã gửi lại', processing['message'])

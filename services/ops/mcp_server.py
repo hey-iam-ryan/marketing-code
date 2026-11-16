@@ -55,6 +55,10 @@ def make_server(service):
     async def send_script_draft(content_id: str) -> dict:
         return await invoke(service.send_script_draft, content_id)
 
+    @server.tool(description="Xin Ops đăng lại nút duyệt đang chờ cho content_id; không duyệt, không xếp hàng đăng. Lỗi trả thêm stage và detail.")
+    async def resend_approval(content_id: str) -> dict:
+        return await invoke(service.resend_approval, content_id)
+
     return server
 
 
