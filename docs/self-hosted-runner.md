@@ -38,7 +38,8 @@ Unit là **user unit**: nếu sau khi reboot server mà runner không tự chạ
 
 | Workflow | Runner | Lý do |
 |---|---|---|
-| `ci.yml` (cả hai job) | `pull_request` → `ubuntu-latest`; push `main` / `workflow_dispatch` / `workflow_call` → self-hosted | Mã trong PR (kể cả PR từ fork) **không** được chạy trên host production; các lượt còn lại cần docker thật của host (compose config, actionlint bằng image) và không tốn phút Actions |
+| `ci.yml` job `Kiểm tra repo` | `pull_request` → `ubuntu-latest`; push `main` / `workflow_dispatch` / `workflow_call` → self-hosted | Mã trong PR (kể cả PR từ fork) **không** được chạy trên host production; các lượt còn lại cần docker thật của host (compose config, actionlint bằng image) và không tốn phút Actions |
+| `ci.yml` job `Quét bí mật` | luôn `ubuntu-latest` | Chỉ quét lịch sử repo, không cần host; `gitleaks-action` không chạy được binary khôi phục từ cache trên self-hosted |
 | `deploy.yml` | self-hosted | Workflow chỉ chạy do push `main` hoặc `workflow_dispatch`; deploy phải chạy **tại chỗ** (cùng máy, cùng user với deploy target): `DEPLOY_TRANSPORT=local`, không SSH, không Tailscale, không sshpass. Guard gọi qua `workflow_call` cũng chạy self-hosted vì sự kiện gọi là push/dispatch |
 | `server-check.yml` | self-hosted | Chạy tay (`workflow_dispatch`, cần quyền write); các check đọc trạng thái thật của máy: container, GPU, file trong `$DEPLOY_DIR`, nên phải chạy tại chỗ |
 | `video-factory-image.yml` | `pull_request` → `ubuntu-latest`; push `main` / `workflow_dispatch` → self-hosted | Mã PR không chạy trên host production; khi vào `main` thì build bằng docker của host và dọn image/builder ở cuối |

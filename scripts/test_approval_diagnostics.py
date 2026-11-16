@@ -535,6 +535,10 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 "APPROVAL_PROBE_PROC_ROOT": str(proc_root),
                 "TELEGRAM_OWNER_ID": USER_ID,
             }
+            # Python do actions/setup-python cài trên runner self-hosted là bản shared: tiến trình con
+            # cần LD_LIBRARY_PATH để nạp libpython, nên giữ biến này nếu có (không chứa bí mật).
+            if os.environ.get("LD_LIBRARY_PATH"):
+                env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
             try:
                 proc = subprocess.run(
                     [sys.executable, "-c", ad._OPS_PROBE],
