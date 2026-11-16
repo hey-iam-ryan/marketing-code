@@ -20,7 +20,8 @@ Tiêu đề/mô tả vẫn chỉ là **dữ liệu**: đi qua đúng các helper
 Lỗi của một nước/geo/subreddit/feed chỉ thêm cảnh báo và bỏ qua phần đó; cả lượt lấy trend có
 ngân sách thời gian tổng (``TrendConfig.total_timeout``, mặc định 60 giây) và mỗi request bị
 chặn bởi ``TrendConfig.request_timeout`` (mặc định 10 giây), nên không lượt chạy nào treo
-hàng phút vì một nguồn chậm.
+hàng phút vì một nguồn chậm. Ngân sách là hạn cứng: hạn còn lại được truyền xuống lớp HTTP
+và kiểm tra giữa các khối đọc, nên phản hồi nhỏ giọt cũng bị bỏ với cảnh báo.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ from content.http import (
     MAX_RESPONSE_BYTES,
     HttpError,
     Transport,
+    deadline_scope,
     fetch_json,
     fetch_text,
 )
@@ -259,12 +261,12 @@ class _TimeBudget:
     def start(cls, total: float, request_timeout: float) -> "_TimeBudget":
         return cls(_monotonic() + total, request_timeout)
 
-    def timeout(self) -> float | None:
-        """Timeout cho request kế tiếp, hoặc ``None`` khi đã hết ngân sách."""
+    def remaining(self) -> float | None:
+        """Số giây còn lại của cả lượt, hoặc ``None`` khi đã hết ngân sách."""
         remaining = self.deadline - _monotonic()
         if remaining <= 0:
             return None
-        return min(self.request_timeout, remaining)
+        return remaining
 
 
 def _record_failure(warnings: list[str] | None, message: str) -> None:
@@ -274,19 +276,25 @@ def _record_failure(warnings: list[str] | None, message: str) -> None:
     warnings.append(message)
 
 
-def _request_timeout(
+def _request_window(
     budget: _TimeBudget | None,
     timeout: float,
     warnings: list[str] | None,
     label: str,
-) -> float | None:
-    """Timeout ngắn cho một request; ``None`` nghĩa là hết ngân sách, dừng phần còn lại."""
+) -> tuple[float, float | None] | None:
+    """(timeout socket, hạn cứng còn lại) cho request kế tiếp; ``None`` khi hết ngân sách.
+
+    Hạn cứng là số giây còn lại của cả lượt, không phải timeout từng lần đọc, nên lớp HTTP
+    dừng phản hồi nhỏ giọt dù mỗi khối vẫn về trước timeout socket.
+    """
     if budget is None:
-        return timeout
-    value = budget.timeout()
-    if value is None and warnings is not None:
-        warnings.append(f"{label}: hết ngân sách thời gian, bỏ phần còn lại")
-    return value
+        return timeout, None
+    remaining = budget.remaining()
+    if remaining is None:
+        if warnings is not None:
+            warnings.append(f"{label}: hết ngân sách thời gian, bỏ phần còn lại")
+        return None
+    return min(budget.request_timeout, remaining), remaining
 
 
 def _rank_scores(total: int) -> list[float]:
@@ -296,20 +304,27 @@ def _rank_scores(total: int) -> list[float]:
     return [round(1.0 - index / total, 4) for index in range(total)]
 
 
-def _token_transport(transport: Transport):
-    """Chuyển transport 6 tham số của ``content`` sang dạng 5 tham số của OAuth."""
+def _token_transport(transport: Transport, deadline: float | None = None):
+    """Chuyển transport 6 tham số của ``content`` sang dạng 5 tham số của OAuth.
+
+    ``deadline`` là số giây còn lại của ngân sách trend, áp cho cả lời gọi đổi token.
+    """
 
     def send(method, url, headers, data, timeout):  # noqa: ANN001
-        status, body = transport(
-            method, url, dict(headers or {}), data, float(timeout), MAX_RESPONSE_BYTES
-        )
+        with deadline_scope(deadline):
+            status, body = transport(
+                method, url, dict(headers or {}), data, float(timeout), MAX_RESPONSE_BYTES
+            )
         return status, {}, body
 
     return send
 
 
 def _youtube_access_token(
-    transport: Transport, environ: Mapping[str, str], timeout: float
+    transport: Transport,
+    environ: Mapping[str, str],
+    timeout: float,
+    deadline: float | None = None,
 ) -> str:
     """Dùng lại luồng OAuth của Analyst/Publisher (refresh token, fallback token tĩnh).
 
@@ -329,7 +344,7 @@ def _youtube_access_token(
                 refresh_token,
                 client_id,
                 client_secret,
-                transport=_token_transport(transport),
+                transport=_token_transport(transport, deadline),
                 timeout=timeout,
             )
             return refreshed.access_token
@@ -362,15 +377,19 @@ def fetch_youtube_trends(
     Lỗi một nước chỉ cảnh báo và bỏ qua nước đó khi có ``warnings``; ngân sách thời gian
     dừng các nước còn lại khi hết.
     """
-    token_timeout = _request_timeout(budget, timeout, warnings, "YouTube xu hướng")
-    if token_timeout is None:
+    token_window = _request_window(budget, timeout, warnings, "YouTube xu hướng")
+    if token_window is None:
         return []
-    token = _youtube_access_token(transport, environ, token_timeout)
+    token_timeout, token_deadline = token_window
+    token = _youtube_access_token(
+        transport, environ, token_timeout, deadline=token_deadline
+    )
     found: list[Candidate] = []
     for region in regions:
-        request_timeout = _request_timeout(budget, timeout, warnings, "YouTube xu hướng")
-        if request_timeout is None:
+        window = _request_window(budget, timeout, warnings, "YouTube xu hướng")
+        if window is None:
             break
+        request_timeout, request_deadline = window
         query = urllib.parse.urlencode(
             {
                 "part": "snippet,statistics",
@@ -386,6 +405,7 @@ def fetch_youtube_trends(
                 url,
                 headers={**_headers(), "Authorization": f"Bearer {token}"},
                 timeout=request_timeout,
+                deadline=request_deadline,
             )
         except HttpError as exc:
             _record_failure(warnings, f"YouTube xu hướng {region}: {exc}")
@@ -470,13 +490,18 @@ def fetch_google_trends(
     """RSS "trending now" của Google Trends theo từng ``geo``; lỗi một geo chỉ cảnh báo."""
     found: list[Candidate] = []
     for geo in geos:
-        request_timeout = _request_timeout(budget, timeout, warnings, "Google Trends")
-        if request_timeout is None:
+        window = _request_window(budget, timeout, warnings, "Google Trends")
+        if window is None:
             break
+        request_timeout, request_deadline = window
         url = f"{GOOGLE_TRENDS_RSS_URL}?{urllib.parse.urlencode({'geo': geo})}"
         try:
             text = fetch_text(
-                transport, url, headers=_headers(), timeout=request_timeout
+                transport,
+                url,
+                headers=_headers(),
+                timeout=request_timeout,
+                deadline=request_deadline,
             )
         except HttpError as exc:
             _record_failure(warnings, f"Google Trends {geo}: {exc}")
@@ -529,16 +554,21 @@ def fetch_reddit_trends(
     """Bài top/day của từng subreddit qua JSON công khai; lỗi một sub chỉ cảnh báo."""
     found: list[Candidate] = []
     for subreddit in subreddits:
-        request_timeout = _request_timeout(budget, timeout, warnings, "Reddit")
-        if request_timeout is None:
+        window = _request_window(budget, timeout, warnings, "Reddit")
+        if window is None:
             break
+        request_timeout, request_deadline = window
         query = urllib.parse.urlencode(
             {"t": "day", "limit": str(max(1, limit)), "raw_json": "1"}
         )
         url = f"{REDDIT_TOP_URL.format(subreddit=subreddit)}?{query}"
         try:
             payload = fetch_json(
-                transport, url, headers=_headers(), timeout=request_timeout
+                transport,
+                url,
+                headers=_headers(),
+                timeout=request_timeout,
+                deadline=request_deadline,
             )
         except HttpError as exc:
             _record_failure(warnings, f"Reddit r/{subreddit}: {exc}")
@@ -584,12 +614,17 @@ def fetch_trend_news(
     """Ứng viên từ mục tin lạ/khoa học; mỗi feed giữ nhãn "Báo <tên báo>"."""
     found: list[Candidate] = []
     for feed in feeds:
-        request_timeout = _request_timeout(budget, timeout, warnings, "Tin xu hướng")
-        if request_timeout is None:
+        window = _request_window(budget, timeout, warnings, "Tin xu hướng")
+        if window is None:
             break
+        request_timeout, request_deadline = window
         try:
             items = fetch_news_rss(
-                transport, feed, limit=limit, timeout=request_timeout
+                transport,
+                feed,
+                limit=limit,
+                timeout=request_timeout,
+                deadline=request_deadline,
             )
         except SourceError as exc:
             _record_failure(warnings, str(exc))

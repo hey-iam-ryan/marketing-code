@@ -2,12 +2,14 @@
 import json
 import pathlib
 import sys
+import time
 import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content import http as http_module  # noqa: E402
 from content.http import USER_AGENT  # noqa: E402
 from content.sources import Candidate, SourceError  # noqa: E402
 from content.test_support import FakeTransport  # noqa: E402
@@ -519,6 +521,76 @@ class TimeoutBudgetTest(unittest.TestCase):
         )
         fetch_trend_candidates(transport, config, timeout=20.0)
         self.assertEqual(transport.calls[0]["timeout"], 5.0)
+
+    def test_budget_passes_hard_deadline_to_http_layer(self):
+        seen = []
+
+        def transport(method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
+            seen.append(http_module._DEADLINE.get())
+            return 200, TRENDS_RSS.encode()
+
+        config = TrendConfig(
+            youtube=False,
+            google_trends=True,
+            reddit=False,
+            news=False,
+            regions=("US",),
+            total_timeout=7.0,
+            request_timeout=2.0,
+        )
+        with mock.patch("content.trends._monotonic", self.Clock(1.0)):
+            result = fetch_trend_candidates(transport, config)
+        self.assertTrue(result.candidates)
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0])
+        remaining = seen[0] - time.monotonic()
+        self.assertGreater(remaining, 0)
+        self.assertLessEqual(remaining, 6.0)
+
+    def test_slow_drip_source_is_dropped_with_budget_warning(self):
+        class ManualClock:
+            def __init__(self) -> None:
+                self.value = 0.0
+
+            def __call__(self) -> float:
+                return self.value
+
+        clock = ManualClock()
+
+        class Drip:
+            def __init__(self) -> None:
+                self.chunks = 10
+
+            def read(self, size):  # noqa: ANN001
+                if self.chunks <= 0:
+                    return b""
+                self.chunks -= 1
+                clock.value += 1.0
+                return b"x"
+
+        def transport(method, url, headers, data, timeout, max_bytes):  # noqa: ANN001
+            drip = Drip()
+            return 200, http_module._read_body(
+                url, drip, max_bytes, http_module._DEADLINE.get()
+            )
+
+        config = TrendConfig(
+            youtube=False,
+            google_trends=True,
+            reddit=False,
+            news=False,
+            regions=("US",),
+            total_timeout=2.0,
+            request_timeout=5.0,
+        )
+        with mock.patch("content.trends._monotonic", clock), mock.patch.object(
+            http_module, "_clock", clock
+        ):
+            result = fetch_trend_candidates(transport, config)
+        self.assertEqual(result.candidates, ())
+        self.assertTrue(
+            any("hết thời gian" in warning for warning in result.warnings)
+        )
 
 
 if __name__ == "__main__":

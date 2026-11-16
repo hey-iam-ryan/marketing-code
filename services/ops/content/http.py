@@ -13,10 +13,17 @@ theo redirect (client kiểm tra đúng HTTP 200).
 
 Không hàm nào ở đây ghi log, in hay đưa header vào thông điệp lỗi: key OpenRouter chỉ
 nằm trong header ``Authorization`` và không bao giờ xuất hiện trong ``HttpError``.
+
+``fetch_*`` nhận thêm ``deadline`` (giây, tính từ lúc gọi) là hạn cứng cho cả lời gọi:
+transport thật đọc thân theo khối và bỏ dở khi quá hạn, nên phản hồi nhỏ giọt không thể
+vượt ngân sách thời gian của nơi gọi (ví dụ một lượt lấy trend).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -27,6 +34,12 @@ from typing import Any, Callable, Optional, Tuple
 DEFAULT_TIMEOUT_SECONDS = 20.0
 # Giới hạn thân phản hồi để một feed/API lạ không làm ngốn bộ nhớ.
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# Đọc theo khối để kiểm tra hạn giữa các lần đọc; một khối 64 KiB đủ lớn để không chậm.
+READ_CHUNK_BYTES = 64 * 1024
+_clock = time.monotonic
+_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "content_http_deadline", default=None
+)
 # User-Agent mô tả ứng dụng, không có thông tin cá nhân; Wikimedia yêu cầu header này.
 USER_AGENT = "marketing-code-content/1.0 (story sourcing)"
 WIKIMEDIA_MIN_INTERVAL_SECONDS = 6.5
@@ -57,6 +70,37 @@ def _display_url(url: str) -> str:
     return url.split("?", 1)[0]
 
 
+@contextlib.contextmanager
+def deadline_scope(seconds: float | None):
+    """Đặt hạn cứng (giây, tính từ bây giờ) cho các lượt đọc của transport thật trong khối.
+
+    ``None`` không đặt hạn. Dùng cho lời gọi transport không đi qua ``fetch_bytes``
+    (ví dụ đổi OAuth token) vẫn phải chịu chung ngân sách thời gian.
+    """
+    absolute = None if seconds is None else _clock() + float(seconds)
+    token = _DEADLINE.set(absolute)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _read_body(url: str, response: Any, max_bytes: int, deadline: float | None) -> bytes:
+    """Đọc thân theo khối; quá hạn tuyệt đối thì dừng ngay thay vì chờ hết phản hồi."""
+    read = getattr(response, "read1", None) or response.read
+    chunks: list[bytes] = []
+    total = 0
+    while total <= max_bytes:
+        if deadline is not None and _clock() >= deadline:
+            raise HttpError(f"{_display_url(url)}: hết thời gian đọc phản hồi")
+        chunk = read(min(READ_CHUNK_BYTES, max_bytes + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def _urllib_transport(
     method: str,
     url: str,
@@ -66,10 +110,11 @@ def _urllib_transport(
     max_bytes: int,
 ) -> tuple[int, bytes]:
     """Gửi request bằng urllib; trả cả mã lỗi HTTP thay vì ném để nơi gọi phân loại."""
+    deadline = _DEADLINE.get()
     request = urllib.request.Request(url, data=data, headers=dict(headers), method=method)
     try:
         with _OPENER.open(request, timeout=timeout) as response:
-            body = response.read(max_bytes + 1)
+            body = _read_body(url, response, max_bytes, deadline)
             if len(body) > max_bytes:
                 raise HttpError(
                     f"{method} {_display_url(url)} trả thân lớn hơn {max_bytes} byte"
@@ -77,7 +122,7 @@ def _urllib_transport(
             return int(response.status), body
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), exc.read(max_bytes + 1)
+            return int(exc.code), _read_body(url, exc, max_bytes, deadline)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # Không kèm ngoại lệ gốc: thông điệp của nó có thể chứa URL/header của request.
         reason = getattr(exc, "reason", None)
@@ -135,11 +180,13 @@ def fetch_bytes(
     data: bytes | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int | None = MAX_RESPONSE_BYTES,
+    deadline: float | None = None,
 ) -> bytes:
     """Gọi transport và trả thân phản hồi khi HTTP 2xx; ném ``HttpError`` cho mã khác.
 
     ``max_bytes`` được chuyển tiếp xuống transport; ``None`` dùng mức mặc định 2 MB.
-    Không theo redirect: 3xx bị coi là lỗi.
+    ``deadline`` (giây, tính từ lúc gọi) là hạn cứng cho cả lời gọi: transport thật dừng
+    đọc khi quá hạn. Không theo redirect: 3xx bị coi là lỗi.
     """
     if not callable(transport):
         raise ValueError("transport phải là hàm gọi được")
@@ -155,16 +202,25 @@ def fetch_bytes(
         effective_max = max_bytes
     else:
         raise ValueError("max_bytes phải là số nguyên > 0")
+    if deadline is not None:
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+            raise ValueError("deadline phải là số giây > 0")
+        if not math.isfinite(float(deadline)) or float(deadline) <= 0:
+            raise ValueError("deadline phải là số giây > 0")
+        scope = deadline_scope(float(deadline))
+    else:
+        scope = contextlib.nullcontext()
 
     try:
-        status, body = transport(
-            method.strip().upper(),
-            url,
-            dict(headers or {}),
-            data,
-            float(timeout),
-            effective_max,
-        )
+        with scope:
+            status, body = transport(
+                method.strip().upper(),
+                url,
+                dict(headers or {}),
+                data,
+                float(timeout),
+                effective_max,
+            )
     except HttpError:
         raise
     except Exception as exc:
@@ -193,10 +249,17 @@ def fetch_text(
     headers: Mapping[str, str] | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int | None = MAX_RESPONSE_BYTES,
+    deadline: float | None = None,
 ) -> str:
     """Tải văn bản UTF-8; lỗi giải mã được báo rõ thay vì trả chuỗi rác."""
     body = fetch_bytes(
-        transport, "GET", url, headers=headers, timeout=timeout, max_bytes=max_bytes
+        transport,
+        "GET",
+        url,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        deadline=deadline,
     )
     try:
         return body.decode("utf-8")
@@ -211,10 +274,16 @@ def fetch_json(
     headers: Mapping[str, str] | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int | None = MAX_RESPONSE_BYTES,
+    deadline: float | None = None,
 ) -> Any:
     """Tải và giải mã JSON; lỗi JSON được báo rõ để nơi gọi không đoán dữ liệu."""
     text = fetch_text(
-        transport, url, headers=headers, timeout=timeout, max_bytes=max_bytes
+        transport,
+        url,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        deadline=deadline,
     )
     try:
         return json.loads(text)

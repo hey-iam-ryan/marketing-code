@@ -427,6 +427,7 @@ def fetch_news_rss(
     *,
     limit: int = MAX_ITEMS_PER_SOURCE,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    deadline: float | None = None,
 ) -> list[Candidate]:
     """Ứng viên từ một feed RSS/Atom; lỗi được gói trong ``SourceError``."""
     safe_feed = _safe_url(feed_url)
@@ -438,7 +439,13 @@ def fetch_news_rss(
             f"{_display_feed(safe_feed)}"
         )
     try:
-        text = fetch_text(transport, safe_feed, headers=_headers(), timeout=timeout)
+        text = fetch_text(
+            transport,
+            safe_feed,
+            headers=_headers(),
+            timeout=timeout,
+            deadline=deadline,
+        )
     except HttpError as exc:
         raise SourceError(f"{_display_feed(feed_url)}: {exc}") from None
     candidates = _parse_feed(text, safe_feed)
