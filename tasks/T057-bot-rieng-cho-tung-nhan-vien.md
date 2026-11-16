@@ -2,6 +2,7 @@
 id: T057
 title: "[Vuong] Bot riêng cho từng nhân viên (tùy chọn)"
 stream: S4
+issue: 288
 status: inbox
 wait: [T054]
 ---

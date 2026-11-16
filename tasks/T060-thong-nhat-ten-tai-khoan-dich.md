@@ -2,6 +2,7 @@
 id: T060
 title: "[Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy"
 stream: S3
+issue: 291
 status: xong
 wait: []
 ---

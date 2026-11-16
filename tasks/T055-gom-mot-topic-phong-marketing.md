@@ -2,6 +2,7 @@
 id: T055
 title: "[Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng"
 stream: S4
+issue: 287
 status: inbox
 wait: [T054, T056]
 ---
