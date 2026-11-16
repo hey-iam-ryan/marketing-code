@@ -11,13 +11,16 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Bản sao repo tối thiểu: SRC của script là thư mục cha của chính nó, nên script kiểm tra được thay
-# bằng stub (không chạy docker, không đọc trạng thái thật của máy).
+# bằng stub (không chạy docker, không đọc trạng thái thật của máy). Stub ghi `env` vào đường dẫn
+# nhúng sẵn lúc tạo file, vì env của job KHÔNG được đi qua transport local.
 REPO="$TMP/repo"
 mkdir -p "$REPO/scripts"
 cp "$ROOT/scripts/server-check-ssh.sh" "$REPO/scripts/"
-cat >"$REPO/scripts/server-voice-check.sh" <<'STUB'
+CHECK_ENV_FILE="$TMP/check-env.txt"
+cat >"$REPO/scripts/server-voice-check.sh" <<STUB
 #!/usr/bin/env bash
-printf 'voice-check args=%s deploy_dir=%s\n' "$*" "${DEPLOY_DIR:-}" >>"$STUB_ARGS"
+env | sort >"$CHECK_ENV_FILE"
+printf 'voice-check args=%s deploy_dir=%s\n' "\$*" "\${DEPLOY_DIR:-}" >>"$TMP/args"
 printf '=====REPORT-BEGIN=====\n### voice ok\n=====REPORT-END=====\n'
 STUB
 cat >"$REPO/scripts/server-hardware-check.sh" <<'STUB'
@@ -31,9 +34,9 @@ mkdir -p "$TMP/home"
 # ssh/sshpass bị cấm ở transport local: nếu bị gọi thì ghi log và thoát 99.
 FORBIDDEN="$TMP/forbidden"; mkdir -p "$FORBIDDEN"
 for c in ssh sshpass; do
-  cat >"$FORBIDDEN/$c" <<'STUB'
+  cat >"$FORBIDDEN/$c" <<STUB
 #!/usr/bin/env bash
-printf '%s %s\n' "$(basename "$0")" "$*" >>"$STUB_FORBIDDEN_LOG"
+printf '%s\n' "\$*" >>"$TMP/forbidden.log"
 exit 99
 STUB
   chmod +x "$FORBIDDEN/$c"
@@ -57,11 +60,13 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; sed 's/^/    /' "$TMP/out" 2>/dev/null || true; }
 
+# HOME=$TMP để mọi DEPLOY_DIR dưới đây nằm dưới $HOME; PACKAGES_ROOT/TELEGRAM_BOT_TOKEN giả lập
+# env của job (biến settings.env + secret) để chứng minh transport local không chuyển chúng đi.
 run_local() {  # $@ = tham số cho script kiểm tra
-  : >"$TMP/args"; : >"$TMP/forbidden.log"
-  env -i PATH="$FORBIDDEN:$PATH_BASE" HOME="$TMP/home" \
+  : >"$TMP/args"; : >"$TMP/forbidden.log"; : >"$CHECK_ENV_FILE"
+  env -i PATH="$FORBIDDEN:$PATH_BASE" HOME="$TMP" \
+    PACKAGES_ROOT=/khong-duoc-lot VIDEO_FACTORY_DIR=/khong-duoc-lot TELEGRAM_BOT_TOKEN=fake-secret-token \
     DEPLOY_TRANSPORT=local DEPLOY_DIR="$TMP/deploy" REPORT_FILE="$TMP/report.md" \
-    STUB_ARGS="$TMP/args" STUB_FORBIDDEN_LOG="$TMP/forbidden.log" \
     bash "$REPO/scripts/server-check-ssh.sh" "$@" >"$TMP/out" 2>&1
 }
 
@@ -73,6 +78,13 @@ if run_local voice check-1 120 1 \
    && grep -q "transport local" "$TMP/out"; then
   ok "local: chạy tại chỗ, đủ tham số, không SSH"; else bad "local: chạy tại chỗ"; fi
 
+# 1b. Môi trường sạch: kiểm tra thấy HOME/DEPLOY_DIR, KHÔNG thấy secret hay biến settings.env của job.
+if [ -s "$CHECK_ENV_FILE" ] \
+   && grep -q "^HOME=$TMP$" "$CHECK_ENV_FILE" \
+   && grep -q "^DEPLOY_DIR=$TMP/deploy$" "$CHECK_ENV_FILE" \
+   && ! grep -qE '^(PACKAGES_ROOT|VIDEO_FACTORY_DIR|TELEGRAM_BOT_TOKEN)=' "$CHECK_ENV_FILE"; then
+  ok "local: kiểm tra chạy trong môi trường sạch (không lộ secret/biến settings.env)"; else bad "local: môi trường sạch"; fi
+
 # 2. Local: mã thoát của script kiểm tra được giữ nguyên, báo cáo vẫn ghi dù thất bại.
 rc=0; run_local hardware tag 60 0 || rc=$?
 if [ "$rc" = "3" ] && grep -q "hardware fail" "$TMP/report.md" && [ ! -s "$TMP/forbidden.log" ]; then
@@ -80,12 +92,26 @@ if [ "$rc" = "3" ] && grep -q "hardware fail" "$TMP/report.md" && [ ! -s "$TMP/f
 
 # 3. Local: DEPLOY_DIR tương đối bị từ chối trước khi chạy kiểm tra.
 : >"$TMP/args"
-if env -i PATH="$FORBIDDEN:$PATH_BASE" HOME="$TMP/home" DEPLOY_TRANSPORT=local \
-   DEPLOY_DIR=srv/app REPORT_FILE="$TMP/report.md" STUB_ARGS="$TMP/args" \
+if env -i PATH="$FORBIDDEN:$PATH_BASE" HOME="$TMP" DEPLOY_TRANSPORT=local \
+   DEPLOY_DIR=srv/app REPORT_FILE="$TMP/report.md" \
    bash "$REPO/scripts/server-check-ssh.sh" voice tag 60 0 >"$TMP/out" 2>&1; then
   bad "local: DEPLOY_DIR không hợp lệ vẫn chạy"
 elif grep -q "DEPLOY_DIR" "$TMP/out" && [ ! -s "$TMP/args" ]; then
   ok "local: DEPLOY_DIR không hợp lệ bị từ chối"; else bad "local: DEPLOY_DIR không hợp lệ"; fi
+
+# 3b. '..', '.', '//', '/' cuối, chính $HOME và ngoài $HOME đều bị từ chối trước khi chạy kiểm tra.
+for bad_dir in "$TMP/../x" "$TMP/./x" "$TMP//x" "$TMP/x/" "$TMP" "/tmp/ngoai-home"; do
+  : >"$TMP/args"
+  if env -i PATH="$FORBIDDEN:$PATH_BASE" HOME="$TMP" DEPLOY_TRANSPORT=local \
+       DEPLOY_DIR="$bad_dir" REPORT_FILE="$TMP/report.md" \
+       bash "$REPO/scripts/server-check-ssh.sh" voice tag 60 0 >"$TMP/out" 2>&1; then
+    bad "local: từ chối DEPLOY_DIR '$bad_dir' (vẫn chạy)"
+  elif ! grep -q "DEPLOY_DIR" "$TMP/out" || [ -s "$TMP/args" ]; then
+    bad "local: từ chối DEPLOY_DIR '$bad_dir'"
+  else
+    ok "local: từ chối DEPLOY_DIR '$bad_dir'"
+  fi
+done
 
 # 4. Transport lạ: từ chối, không chạy kiểm tra.
 : >"$TMP/args"

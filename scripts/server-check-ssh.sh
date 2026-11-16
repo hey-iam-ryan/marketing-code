@@ -3,6 +3,10 @@
 # Runner của workflow là self-hosted NGAY TRÊN server, nên mặc định của workflow là
 # DEPLOY_TRANSPORT=local (chạy tại chỗ, không SSH, không sudo). Chạy tay từ máy dev vẫn dùng
 # transport ssh như cũ: mật khẩu qua sshpass -e, host key kiểm bằng SSH_KNOWN_HOSTS.
+# Transport local chạy script kiểm tra trong môi trường SẠCH (`env -i` + allowlist HOME, PATH, USER,
+# LOGNAME, SHELL, TMPDIR, LANG/LANGUAGE, LC_*), giống một phiên SSH: env của job (secret, biến rỗng
+# của Variable chưa đặt) không lọt vào container/lệnh kiểm tra. DEPLOY_DIR ở transport local phải nằm
+# dưới $HOME (không phải chính $HOME), không chứa '..', '.' hay '//'.
 # Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm rồi chạy; báo cáo
 # Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
@@ -15,6 +19,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 CHECK="${1:?thiếu tên kiểm tra}"
 shift
+die() { echo "❌ $*"; exit 1; }
 REMOTE_RUNNER="bash"
 case "$CHECK" in
   voice) REMOTE_SCRIPT="$SRC/scripts/server-voice-check.sh" ;;
@@ -38,6 +43,30 @@ TRANSPORT="${DEPLOY_TRANSPORT:-ssh}"
 SSH_PORT="${SSH_PORT:-22}"
 REPORT_FILE="${REPORT_FILE:-server-check-report.md}"
 
+# DEPLOY_DIR an toàn: tuyệt đối, không '.', '..', '//' hay '/' ở cuối; ở transport local phải nằm
+# DƯỚI $HOME (không phải chính $HOME) vì runner chạy bằng chính user sở hữu server.
+validate_deploy_dir() {
+  local dir="$1" part
+  [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DEPLOY_DIR phải là đường dẫn tuyệt đối"
+  case "$dir" in
+    */) die "DEPLOY_DIR không được kết thúc bằng '/': $dir" ;;
+  esac
+  local IFS='/'
+  # shellcheck disable=SC2086  # cố ý tách theo '/' để bắt từng thành phần rỗng, '.', '..'
+  for part in ${dir#/}; do
+    case "$part" in
+      ''|.|..) die "DEPLOY_DIR không được chứa '//', '.' hay '..': $dir" ;;
+    esac
+  done
+  if [ "$TRANSPORT" = "local" ]; then
+    [ -n "${HOME:-}" ] || die 'Không xác định được $HOME để kiểm tra DEPLOY_DIR'
+    case "$dir" in
+      "${HOME%/}"/*) ;;
+      *) die "DEPLOY_DIR phải nằm dưới \$HOME (${HOME%/}), không phải chính \$HOME hay ngoài \$HOME: $dir" ;;
+    esac
+  fi
+}
+
 case "$TRANSPORT" in
   ssh)
     missing=""
@@ -56,7 +85,7 @@ case "$TRANSPORT" in
 esac
 
 if [ -n "${DEPLOY_DIR:-}" ]; then
-  [[ "$DEPLOY_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "❌ DEPLOY_DIR phải là đường dẫn tuyệt đối"; exit 1; }
+  validate_deploy_dir "$DEPLOY_DIR"
 fi
 
 WORK="$(mktemp -d)"
@@ -74,9 +103,19 @@ if [ "$TRANSPORT" = "ssh" ]; then
   rsh() { sshpass -e ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" "$@"; }
   echo "▶ Chạy kiểm tra '$CHECK' trên $SSH_USER@<server>:$SSH_PORT"
 else
-  # Chạy tại chỗ: cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để chép script).
-  rsh() { bash -c "$*"; }
-  echo "▶ Chạy kiểm tra '$CHECK' tại chỗ trên máy này (transport local, không SSH)"
+  # Chạy tại chỗ với môi trường SẠCH như một phiên SSH: chỉ chuyển các biến hạ tầng cần thiết.
+  # Không chuyển env của job (secret, biến rỗng của Variable chưa đặt, PACKAGES_ROOT, APPROVAL_*).
+  [ -n "${PATH:-}" ] || die "Không có PATH để chạy lệnh tại chỗ"
+  LOCAL_ENV=(env -i)
+  for v in HOME PATH USER LOGNAME SHELL TMPDIR LANG LANGUAGE; do
+    [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
+  done
+  while IFS= read -r v; do
+    [ -z "$v" ] || LOCAL_ENV+=("$v=${!v}")
+  done < <(compgen -v | grep -E '^LC_' || true)
+  # Cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để chép script).
+  rsh() { "${LOCAL_ENV[@]}" bash -c "$*"; }
+  echo "▶ Chạy kiểm tra '$CHECK' tại chỗ trên máy này (transport local, không SSH, môi trường sạch)"
 fi
 
 # stdin chỉ dùng để chép script; script chạy từ file tạm nên lệnh docker bên trong không đọc

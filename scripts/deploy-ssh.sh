@@ -7,6 +7,12 @@
 #   local chạy ngay trên máy hiện tại (runner self-hosted = chính server production): không cần SSH_*,
 #         không cần sshpass; lệnh chạy bằng bash tại chỗ, stdin giữ nguyên, rsync chép $SRC/ vào
 #         $DEPLOY_DIR/src. DEPLOY_DIR mặc định $HOME/marketing-deploy của user đang chạy.
+#         Mọi lệnh chạy qua rsh đi qua `env -i` + allowlist ngắn (HOME, PATH, USER, LOGNAME, SHELL,
+#         TMPDIR, LANG/LANGUAGE, LC_*), giống một phiên SSH: env của job (secret, biến settings.env
+#         rỗng, PACKAGES_ROOT, APPROVAL_*, ...) KHÔNG được lọt vào deploy.sh hay docker compose.
+#         DEPLOY_DIR ở transport local phải nằm DƯỚI $HOME (không phải chính $HOME), không chứa
+#         '..', '.' hay '//', và $DEPLOY_DIR/src không được trùng/chứa/nằm trong $SRC — vì rsync
+#         --delete sẽ xoá sạch đích.
 #
 # Luồng ở CẢ HAI transport: kiểm tra tham số → (nếu có) ghi hermes.env → (nếu có) merge ops.env và
 #        settings.env → rsync mã nguồn vào $DEPLOY_DIR/src → chạy scripts/deploy.sh (release theo SHA,
@@ -33,6 +39,44 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 TRANSPORT="${DEPLOY_TRANSPORT:-ssh}"
 SSH_PORT="${SSH_PORT:-22}"
+DEPLOY_HOME=""
+
+die() { echo "❌ $*"; exit 1; }
+
+# Đường dẫn thật, kể cả khi phần cuối chưa tồn tại: đi lên tổ tiên gần nhất đã có rồi nối phần còn lại.
+canonical_path() {
+  local p="$1" suffix=""
+  while [ ! -e "$p" ] && [ "$p" != "/" ]; do
+    suffix="/$(basename "$p")$suffix"
+    p="$(dirname "$p")"
+  done
+  printf '%s%s\n' "$(cd -P "$p" && pwd -P)" "$suffix"
+}
+
+# DEPLOY_DIR an toàn: tuyệt đối, không '.', '..', '//' hay '/' ở cuối. Ở transport local còn phải nằm
+# DƯỚI $HOME (runner chạy bằng chính user sở hữu server), không phải chính $HOME hay ngoài $HOME.
+validate_deploy_dir() {
+  local dir="$1" part
+  [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] \
+    || die "DEPLOY_DIR phải là đường dẫn tuyệt đối, chỉ gồm chữ/số . _ - /"
+  case "$dir" in
+    */) die "DEPLOY_DIR không được kết thúc bằng '/': $dir" ;;
+  esac
+  local IFS='/'
+  # shellcheck disable=SC2086  # cố ý tách theo '/' để bắt từng thành phần rỗng, '.', '..'
+  for part in ${dir#/}; do
+    case "$part" in
+      ''|.|..) die "DEPLOY_DIR không được chứa '//', '.' hay '..': $dir" ;;
+    esac
+  done
+  if [ "$TRANSPORT" = "local" ]; then
+    [ -n "$DEPLOY_HOME" ] || die "Không xác định được \$HOME để kiểm tra DEPLOY_DIR"
+    case "$dir" in
+      "${DEPLOY_HOME%/}"/*) ;;
+      *) die "DEPLOY_DIR phải nằm dưới \$HOME (${DEPLOY_HOME%/}), không phải chính \$HOME hay ngoài \$HOME: $dir" ;;
+    esac
+  fi
+}
 
 case "$TRANSPORT" in
   ssh)
@@ -71,18 +115,43 @@ if [ "$TRANSPORT" = "ssh" ]; then
   rsh() { sshpass -e ssh "${SSH_OPTS[@]}" "$TARGET" "$@"; }
   echo "▶ Kết nối $SSH_USER@<server>:$SSH_PORT (kiểm tra host key)"
 else
-  # Chạy tại chỗ: cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để ghi file/patch).
-  rsh() { bash -c "$*"; }
-  echo "▶ Chạy tại chỗ trên máy này (transport local, không SSH)"
+  # Chạy tại chỗ với môi trường SẠCH như một phiên SSH: chỉ chuyển đúng các biến hạ tầng cần thiết.
+  # Không chuyển env của job (secret, biến rỗng của Variable chưa đặt, PACKAGES_ROOT, APPROVAL_*, ...):
+  # trên server thật chúng chưa từng tồn tại, và biến rỗng còn ghi đè giá trị trong shared/settings.env.
+  [ -n "${PATH:-}" ] || die "Không có PATH để chạy lệnh tại chỗ"
+  LOCAL_ENV=(env -i)
+  for v in HOME PATH USER LOGNAME SHELL TMPDIR LANG LANGUAGE; do
+    [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
+  done
+  while IFS= read -r v; do
+    [ -z "$v" ] || LOCAL_ENV+=("$v=${!v}")
+  done < <(compgen -v | grep -E '^LC_' || true)
+  # Cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để ghi file/patch).
+  rsh() { "${LOCAL_ENV[@]}" bash -c "$*"; }
+  echo "▶ Chạy tại chỗ trên máy này (transport local, không SSH, môi trường sạch)"
 fi
 
-if [ -z "${DEPLOY_DIR:-}" ]; then
-  deploy_home="$(rsh 'printf %s "$HOME"')"
-  [ -n "$deploy_home" ] || { echo "❌ Không xác định được \$HOME để mặc định DEPLOY_DIR"; exit 1; }
-  DEPLOY_DIR="$deploy_home/marketing-deploy"
+if [ -z "${DEPLOY_DIR:-}" ] || [ "$TRANSPORT" = "local" ]; then
+  DEPLOY_HOME="$(rsh 'printf %s "$HOME"')"
+  [ -n "$DEPLOY_HOME" ] || die 'Không xác định được $HOME của máy chạy deploy'
 fi
-[[ "$DEPLOY_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "❌ DEPLOY_DIR phải là đường dẫn tuyệt đối, chỉ gồm chữ/số . _ - /"; exit 1; }
+if [ -z "${DEPLOY_DIR:-}" ]; then
+  DEPLOY_DIR="$DEPLOY_HOME/marketing-deploy"
+fi
+validate_deploy_dir "$DEPLOY_DIR"
 STAGE="$DEPLOY_DIR/src"
+
+if [ "$TRANSPORT" = "local" ]; then
+  # rsync --delete xoá sạch đích: đích trùng, chứa hoặc nằm trong mã nguồn là mất mã nguồn.
+  src_real="$(canonical_path "$SRC")"
+  stage_real="$(canonical_path "$STAGE")"
+  case "$stage_real/" in
+    "$src_real/"*) die "DEPLOY_DIR/src trùng hoặc nằm trong SRC: $stage_real trong $src_real" ;;
+  esac
+  case "$src_real/" in
+    "$stage_real/"*) die "SRC nằm trong DEPLOY_DIR/src: $src_real trong $stage_real" ;;
+  esac
+fi
 
 # ---- Key của Hermes: dựng trên runner (thư mục tạm) rồi ghi qua stdin, không qua tham số ----
 DEPLOY_DIR="$WORK/deploy" "$SRC/scripts/write-hermes-env.sh"

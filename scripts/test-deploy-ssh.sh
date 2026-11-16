@@ -109,19 +109,27 @@ if ! run TELEGRAM_OWNER_ID=owner TELEGRAM_CHANNEL_BOT_TOKEN=fake-ch-token \
 
 # ---- Transport local: chạy tại chỗ (runner self-hosted), không SSH, không sshpass ----------------
 # Bản sao repo tối thiểu: SRC của deploy-ssh.sh là thư mục cha của chính nó, nên bản sao dùng
-# scripts/deploy.sh stub (không chạy docker, không đụng bản deploy thật trên máy).
-REPO="$TMP/repo"
-mkdir -p "$REPO/scripts" "$REPO/.git" "$REPO/infra/secrets"
-for f in deploy-ssh.sh write-hermes-env.sh write-ops-env.sh write-settings-env.sh merge-env-patch.sh; do
-  cp "$ROOT/scripts/$f" "$REPO/scripts/$f"
-done
-cp "$ROOT/infra/secrets/hermes.env.example" "$ROOT/infra/secrets/ops.env.example" "$REPO/infra/secrets/"
-cp "$ROOT/infra/settings.env.managed" "$ROOT/infra/settings.env.example" "$REPO/infra/"
-cat >"$REPO/scripts/deploy.sh" <<'STUB'
+# scripts/deploy.sh stub (không chạy docker, không đụng bản deploy thật trên máy). Stub ghi log và
+# `env` NGAY CẠNH nó (không nhận đường dẫn qua env) để chứng minh env của job không lọt vào.
+make_repo() {  # $1 = thư mục repo tối thiểu (SRC)
+  local dir="$1" f
+  mkdir -p "$dir/scripts" "$dir/.git" "$dir/infra/secrets"
+  for f in deploy-ssh.sh write-hermes-env.sh write-ops-env.sh write-settings-env.sh merge-env-patch.sh; do
+    cp "$ROOT/scripts/$f" "$dir/scripts/$f"
+  done
+  cp "$ROOT/infra/secrets/hermes.env.example" "$ROOT/infra/secrets/ops.env.example" "$dir/infra/secrets/"
+  cp "$ROOT/infra/settings.env.managed" "$ROOT/infra/settings.env.example" "$dir/infra/"
+  printf 'khong duoc chep\n' >"$dir/.git/config"
+  cat >"$dir/scripts/deploy.sh" <<'STUB'
 #!/usr/bin/env bash
-printf 'deploy-stub sha=%s dir=%s\n' "${GITHUB_SHA:-}" "${DEPLOY_DIR:-}" >>"$STUB_DEPLOY_LOG"
+here="$(cd "$(dirname "$0")" && pwd)"
+printf 'deploy-stub sha=%s dir=%s\n' "${GITHUB_SHA:-}" "${DEPLOY_DIR:-}" >>"$here/deploy.log"
+env | sort >"$here/deploy-env.txt"
 STUB
-chmod +x "$REPO/scripts/deploy.sh"
+  chmod +x "$dir/scripts/deploy.sh"
+}
+
+REPO="$TMP/repo"; make_repo "$REPO"
 printf 'KHONG_DUOC_CHEP=1\n' >"$REPO/leak.env"
 
 # ssh/sshpass bị cấm ở transport local: nếu bị gọi thì ghi log và thoát 99.
@@ -143,26 +151,32 @@ mode_of() {
 }
 
 LOCAL_HOME="$TMP/home"
-TARGET="$TMP/target"
+TARGET="$LOCAL_HOME/target"   # DEPLOY_DIR phải nằm dưới $HOME
 prepare_local() {  # thư mục đích có sẵn file do người vận hành tự thêm, để kiểm merge giữ nguyên
   rm -rf "$TARGET"
   mkdir -p "$TARGET/shared/secrets"
   printf '# giu nguyen chu thich\nGIU_NGUYEN=1\nTELEGRAM_CHANNEL_CHAT_ID=cu\n' >"$TARGET/shared/settings.env"
   printf 'GIU_OPS=1\n' >"$TARGET/shared/secrets/ops.env"
 }
-run_local() {  # tham số: KEY=VALUE bổ sung; ca gọi tự đặt DEPLOY_DIR hoặc để trống để dùng $HOME
-  : >"$TMP/deploy.log"; : >"$TMP/forbidden.log"
+run_local_script() {  # $1 = deploy-ssh.sh cần chạy; còn lại: KEY=VALUE bổ sung
+  local script="$1"; shift
+  : >"$TMP/forbidden.log"
   env -i PATH="$FORBIDDEN:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$LOCAL_HOME" \
-    STUB_DEPLOY_LOG="$TMP/deploy.log" STUB_FORBIDDEN_LOG="$TMP/forbidden.log" \
+    STUB_FORBIDDEN_LOG="$TMP/forbidden.log" \
     DEPLOY_TRANSPORT=local DEPLOY_SHA="$SHA" "$@" \
-    bash "$REPO/scripts/deploy-ssh.sh" >"$TMP/out" 2>&1
+    bash "$script" >"$TMP/out" 2>&1
+}
+run_local() {  # tham số: KEY=VALUE bổ sung; ca gọi tự đặt DEPLOY_DIR hoặc để trống để dùng $HOME
+  run_local_script "$REPO/scripts/deploy-ssh.sh" "$@"
 }
 
 # 10. Local đủ key: không cần SSH_*, không gọi ssh/sshpass; rsync chép mã nguồn (giữ excludes),
 #     ghi env/merge tại chỗ với quyền 600/700, giữ dòng không do CI quản lý, rồi chạy deploy.sh.
+#     Thêm secret/biến settings.env vào env của job để chứng minh chúng KHÔNG tới deploy.sh.
 prepare_local
 if run_local DEPLOY_DIR="$TARGET" "${HERMES[@]}" "${OPS[@]}" "${SETTINGS[@]}" \
-   && [ "$(cat "$TMP/deploy.log")" = "deploy-stub sha=$SHA dir=$TARGET" ] \
+     PACKAGES_ROOT=/khong-duoc-lot VIDEO_FACTORY_DIR=/khong-duoc-lot \
+   && [ "$(cat "$TARGET/src/scripts/deploy.log")" = "deploy-stub sha=$SHA dir=$TARGET" ] \
    && [ -f "$TARGET/src/scripts/deploy.sh" ] \
    && [ ! -e "$TARGET/src/.git" ] && [ ! -e "$TARGET/src/leak.env" ] \
    && [ "$(mode_of "$TARGET/shared/secrets")" = "700" ] \
@@ -180,28 +194,83 @@ if run_local DEPLOY_DIR="$TARGET" "${HERMES[@]}" "${OPS[@]}" "${SETTINGS[@]}" \
    && ! grep -q "fake-" "$TMP/out"; then
   ok "local: chép mã nguồn, ghi env tại chỗ, không SSH"; else bad "local: luồng đầy đủ"; fi
 
+# 10b. Môi trường sạch: deploy.sh phải thấy đúng biến hạ tầng, và KHÔNG thấy secret/biến settings.env
+#      của job (nếu lọt, docker compose sẽ nhận secret và biến rỗng ghi đè shared/settings.env).
+DEPLOY_ENV="$TARGET/src/scripts/deploy-env.txt"
+if [ -s "$DEPLOY_ENV" ] \
+   && grep -q "^GITHUB_SHA=$SHA$" "$DEPLOY_ENV" \
+   && grep -q "^DEPLOY_DIR=$TARGET$" "$DEPLOY_ENV" \
+   && grep -q "^HOME=$LOCAL_HOME$" "$DEPLOY_ENV" \
+   && ! grep -qE '^(PACKAGES_ROOT|VIDEO_FACTORY_DIR|TELEGRAM_BOT_TOKEN|OPENROUTER_API_KEY|HERMES_GITHUB_TOKEN|TELEGRAM_CHANNEL_BOT_TOKEN|TELEGRAM_CHANNEL_CHAT_ID|MODEL_CHEAP|APPROVAL_ENABLED)=' "$DEPLOY_ENV"; then
+  ok "local: deploy.sh chạy trong môi trường sạch (không lộ secret/biến settings.env)"; else bad "local: môi trường sạch"; fi
+
 # 11. Local không đặt DEPLOY_DIR: mặc định $HOME/marketing-deploy của user đang chạy.
 rm -rf "$LOCAL_HOME"; mkdir -p "$LOCAL_HOME"
-if run_local && [ "$(cat "$TMP/deploy.log")" = "deploy-stub sha=$SHA dir=$LOCAL_HOME/marketing-deploy" ] \
+if run_local && [ "$(cat "$LOCAL_HOME/marketing-deploy/src/scripts/deploy.log")" = "deploy-stub sha=$SHA dir=$LOCAL_HOME/marketing-deploy" ] \
    && [ -f "$LOCAL_HOME/marketing-deploy/src/scripts/deploy.sh" ] \
    && [ ! -s "$TMP/forbidden.log" ]; then
   ok "local: DEPLOY_DIR mặc định \$HOME/marketing-deploy"; else bad "local: DEPLOY_DIR mặc định"; fi
 
 # 12. Local vẫn từ chối DEPLOY_DIR tương đối: dừng trước rsync và trước deploy.sh.
 prepare_local
-if ! run_local DEPLOY_DIR=srv/app && [ ! -s "$TMP/deploy.log" ] && grep -q "DEPLOY_DIR" "$TMP/out"; then
+if ! run_local DEPLOY_DIR=srv/app && [ ! -e "$TARGET/src" ] && grep -q "DEPLOY_DIR" "$TMP/out"; then
   ok "local: DEPLOY_DIR không hợp lệ bị từ chối"; else bad "local: DEPLOY_DIR không hợp lệ"; fi
+
+# 12b. Chuẩn hoá DEPLOY_DIR: '..', '.', '//', '/' cuối, chính $HOME và ngoài $HOME đều bị từ chối
+#      TRƯỚC khi rsync --delete chạy.
+for bad_dir in "$LOCAL_HOME/../x" "$LOCAL_HOME/./x" "$LOCAL_HOME//x" "$LOCAL_HOME/x/" \
+               "$LOCAL_HOME" "$TMP/ngoai-home"; do
+  prepare_local
+  if run_local DEPLOY_DIR="$bad_dir" "${OPS[@]}"; then
+    bad "local: từ chối DEPLOY_DIR '$bad_dir' (vẫn chạy)"
+  elif [ -e "$TARGET/src" ]; then
+    bad "local: từ chối DEPLOY_DIR '$bad_dir' (đã rsync)"
+  elif ! grep -q "DEPLOY_DIR" "$TMP/out"; then
+    bad "local: từ chối DEPLOY_DIR '$bad_dir' (không báo lỗi)"
+  else
+    ok "local: từ chối DEPLOY_DIR '$bad_dir'"
+  fi
+done
+
+# 12c. $DEPLOY_DIR/src trùng $SRC: từ chối (rsync --delete giữa hai đường dẫn bằng nhau).
+make_repo "$TMP/eq/src"
+if run_local_script "$TMP/eq/src/scripts/deploy-ssh.sh" HOME="$TMP" DEPLOY_DIR="$TMP/eq"; then
+  bad "local: chặn STAGE trùng SRC (vẫn chạy)"
+elif [ -e "$TMP/eq/src/scripts/deploy.log" ] || ! grep -q "SRC" "$TMP/out"; then
+  bad "local: chặn STAGE trùng SRC"
+else
+  ok "local: chặn STAGE trùng SRC"
+fi
+
+# 12d. $DEPLOY_DIR/src nằm TRONG $SRC: từ chối.
+if run_local_script "$REPO/scripts/deploy-ssh.sh" HOME="$TMP" DEPLOY_DIR="$REPO/sub"; then
+  bad "local: chặn STAGE nằm trong SRC (vẫn chạy)"
+elif [ -e "$REPO/sub" ] || ! grep -q "SRC" "$TMP/out"; then
+  bad "local: chặn STAGE nằm trong SRC"
+else
+  ok "local: chặn STAGE nằm trong SRC"
+fi
+
+# 12e. $SRC nằm TRONG $DEPLOY_DIR/src: từ chối.
+make_repo "$TMP/cont/src/repo"
+if run_local_script "$TMP/cont/src/repo/scripts/deploy-ssh.sh" HOME="$TMP" DEPLOY_DIR="$TMP/cont"; then
+  bad "local: chặn SRC nằm trong STAGE (vẫn chạy)"
+elif [ -e "$TMP/cont/src/repo/scripts/deploy.log" ] || ! grep -q "SRC" "$TMP/out"; then
+  bad "local: chặn SRC nằm trong STAGE"
+else
+  ok "local: chặn SRC nằm trong STAGE"
+fi
 
 # 13. Local vẫn dừng khi key Hermes thiếu một phần (không rsync, không deploy).
 prepare_local
 if ! run_local DEPLOY_DIR="$TARGET" TELEGRAM_BOT_TOKEN=fake-bot \
-   && [ ! -s "$TMP/deploy.log" ] && [ ! -e "$TARGET/src/scripts/deploy.sh" ]; then
+   && [ ! -e "$TARGET/src/scripts/deploy.sh" ]; then
   ok "local: key Hermes thiếu một phần thì dừng"; else bad "local: key Hermes thiếu một phần"; fi
 
 # 14. DEPLOY_TRANSPORT lạ: từ chối, không chạy gì.
 prepare_local
 if ! run_local DEPLOY_TRANSPORT=bogus DEPLOY_DIR="$TARGET" \
-   && [ ! -s "$TMP/deploy.log" ] && grep -q "DEPLOY_TRANSPORT" "$TMP/out"; then
+   && [ ! -e "$TARGET/src" ] && grep -q "DEPLOY_TRANSPORT" "$TMP/out"; then
   ok "transport không hợp lệ: từ chối"; else bad "transport không hợp lệ"; fi
 
 # 15. Local không cần SSHPASS: thiếu hẳn biến vẫn chạy (đã kiểm ở ca 10), còn transport ssh vẫn đòi.
