@@ -6,6 +6,9 @@
 # qua workflow_call, còn job không lọc được path; build image vài phút nên chỉ nên chạy khi
 # Dockerfile/requirements/kit/scene script đổi. Không cần bí mật, không login registry, không push.
 # Cache build dùng cache của GitHub Actions (type=gha) để lần sau nhanh hơn.
+# Chạy trên runner self-hosted ngay trên server (có sẵn docker + buildx; image này chính là image
+# production). Vì đĩa server chỉ còn ~120 GB, bước cuối LUÔN dọn image marketing/video-factory:ci
+# và buildx builder của workflow này, kể cả khi job lỗi giữa đường.
 name: Video Factory image
 
 on:
@@ -40,13 +43,16 @@ concurrency:
 jobs:
   build:
     name: Build image và smoke check SDK
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
       - name: Dựng Buildx (cần cho cache type=gha)
         uses: docker/setup-buildx-action@v3
+        with:
+          # Tên cố định để bước dọn cuối job xóa đúng builder này, không đụng builder khác trên server.
+          name: video-factory-ci
 
       - name: Build image (không push, không login registry)
         uses: docker/build-push-action@v6
@@ -97,3 +103,12 @@ jobs:
         run: |
           docker image inspect --format '{{.Size}}' marketing/video-factory:ci | \
             awk '{printf "Dung lượng image: %.2f GB (%d bytes)\n", $1/1073741824, $1}'
+
+      - name: Dọn image CI (luôn chạy, kể cả khi job lỗi)
+        if: always()
+        # Runner nằm trên server production: không dọn thì mỗi lần chạy để lại image + cache build
+        # và đĩa sẽ đầy. Chỉ xóa đúng tài nguyên của workflow này, không prune toàn bộ docker.
+        run: |
+          docker image rm -f marketing/video-factory:ci >/dev/null 2>&1 || true
+          docker buildx rm video-factory-ci >/dev/null 2>&1 || true
+          df -h / | awk 'NR==1 || /\// {print}'

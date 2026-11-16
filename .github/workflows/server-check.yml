@@ -1,7 +1,8 @@
 # Kiểm tra trên server, chạy tay (Actions → Server check → Run workflow). Không deploy, không đổi cấu hình.
-# - Vào server giống deploy.yml: Tailscale (nếu có OAuth client) rồi SSH bằng mật khẩu, host key kiểm
-#   bằng SSH_KNOWN_HOSTS. Dùng chung secret/biến với deploy.yml: SSH_HOST, SSH_USER, SSH_PASSWORD,
-#   SSH_KNOWN_HOSTS, TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET; vars SSH_PORT, DEPLOY_DIR, DEPLOY_ENABLED.
+# - Chạy NGAY TRÊN server: job dùng runner self-hosted (cùng máy, cùng user với deploy) và
+#   scripts/server-check-ssh.sh với DEPLOY_TRANSPORT=local, nên không cần SSH_*, không sshpass,
+#   không sudo. Dùng chung vars DEPLOY_DIR, DEPLOY_ENABLED với deploy.yml; dùng chung concurrency
+#   group để không chạy chồng lúc đang deploy.
 # - Chỉ chạy script kiểm tra cố định trong repo (scripts/server-check-ssh.sh), không nhận lệnh tự do.
 #   Kiểm tra "voice": một lượt giọng VieNeu trên gói thử tạm, đo thời gian và RAM (T037, #155).
 #   Kiểm tra "brand-guard": dây chuyền chữ thật (model/key của Ops) trên 3 brief thử của T027,
@@ -60,14 +61,12 @@ jobs:
   check:
     name: Kiểm tra trên server
     if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     # image-bench: build image GPU lần đầu và bốn lượt, mỗi lượt tới timeout_seconds.
     timeout-minutes: 150
     permissions:
       contents: read
       issues: write
-    env:
-      TAILSCALE_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -80,27 +79,11 @@ jobs:
           [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
             || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
 
-      - name: Kết nối Tailscale
-        if: env.TAILSCALE_ENABLED == 'true'
-        continue-on-error: true
-        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-          ping: ${{ secrets.SSH_HOST }}
-
-      - name: Cài sshpass
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
-
       - name: Chạy kiểm tra
         id: run
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSHPASS: ${{ secrets.SSH_PASSWORD }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          SSH_PORT: ${{ vars.SSH_PORT }}
+          # Chạy tại chỗ trên chính server (runner self-hosted); không SSH, không cần SSH_* hay sshpass.
+          DEPLOY_TRANSPORT: local
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
           REPORT_FILE: ${{ runner.temp }}/report.md
           CHECK: ${{ inputs.check }}

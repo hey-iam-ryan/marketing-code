@@ -9,6 +9,7 @@
 # Tắt mặc định như CD: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true. Bước 3 cần bật
 # Settings > Actions > "Allow GitHub Actions to create pull requests". Bước 3 cần secret
 # PROJECT_TOKEN có quyền Projects (không cần quyền repo: thêm theo node id).
+# Chạy trên runner self-hosted (cùng nhãn với ci.yml) vì đọc/ghi file trong repo; không cần sudo.
 name: Chiếu roadmap lên Issue
 
 on:
@@ -30,7 +31,7 @@ jobs:
   chieu-roadmap:
     name: Tạo Issue, chiếu label, mở PR ghi số Issue
     if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

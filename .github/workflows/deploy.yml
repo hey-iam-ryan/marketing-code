@@ -1,15 +1,12 @@
-# CD: deploy lên server qua SSH bằng mật khẩu, chạy trên runner của GitHub (không cần runner trên server).
+# CD: deploy lên server NGAY TRÊN runner self-hosted (cùng máy, cùng user `haukun` — không SSH vào chính nó).
 # - Trước khi deploy, chạy lại TOÀN BỘ guard của ci.yml (gọi qua workflow_call) trên đúng commit cần deploy.
-# - scripts/deploy-ssh.sh: dựng env trên runner rồi đẩy qua stdin của SSH (không qua tham số),
-#   rsync mã nguồn lên $DEPLOY_DIR/src trên server rồi chạy scripts/deploy.sh tại đó
-#   (release theo SHA, healthcheck, tự rollback). Server cần: docker compose, rsync, shared/settings.env.
+# - scripts/deploy-ssh.sh với DEPLOY_TRANSPORT=local: dựng env trên runner rồi ghi thẳng vào
+#   $DEPLOY_DIR/shared, rsync mã nguồn vào $DEPLOY_DIR/src rồi chạy scripts/deploy.sh tại đó
+#   (release theo SHA, healthcheck, tự rollback). Không cần SSH_*, không cần sshpass, không sudo.
 #   hermes.env ghi cả file; ops.env và settings.env chỉ nhận các key do CI quản lý, server merge
 #   tại chỗ nên mọi dòng khác (key tự thêm, chú thích) được giữ nguyên.
-# - Secrets (Settings → Secrets and variables → Actions → Secrets):
-#     SSH_HOST, SSH_USER, SSH_PASSWORD, SSH_KNOWN_HOSTS (= `ssh-keyscan -p <port> <host>`).
-#     TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET (tùy chọn): có cả hai thì runner vào tailnet dưới tag:ci
-#       (node ephemeral) trước khi SSH; khi đó SSH_HOST là IP Tailscale của server (không đổi khi
-#       reboot) và SSH_KNOWN_HOSTS lấy bằng keyscan qua Tailscale. Thiếu: SSH thẳng như cũ.
+# - Secrets (Settings → Secrets and variables → Actions → Secrets): không cần SSH_HOST/SSH_USER/
+#   SSH_PASSWORD/SSH_KNOWN_HOSTS nữa (chạy tại chỗ). Các secret còn lại:
 #     Hermes (hermes.env): TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, TELEGRAM_ALLOWED_USERS,
 #       OPENROUTER_API_KEY, HERMES_GITHUB_TOKEN (= GITHUB_TOKEN của hermes.env vì GitHub cấm tiền tố
 #       GITHUB_), OPENCODE_GO_API_KEY (tùy chọn).
@@ -19,9 +16,10 @@
 #       (tùy chọn, chỉ khi TEXT_LLM_PROVIDER=opencode-go hoặc MOTION_LLM_PROVIDER=opencode-go).
 #     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
 #     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
+#     Chạy tay từ máy dev với SSH (DEPLOY_TRANSPORT=ssh) vẫn cần SSH_* như cũ.
 # - Variables (Settings → Secrets and variables → Actions → Variables):
-#     DEPLOY_ENABLED=true để bật (tắt mặc định), SSH_PORT (mặc định 22), DEPLOY_DIR (mặc định
-#     ~/marketing-deploy của SSH_USER).
+#     DEPLOY_ENABLED=true để bật (tắt mặc định), DEPLOY_DIR (mặc định $HOME/marketing-deploy của user
+#     chạy runner).
 #     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION,
 #       TEXT_LLM_PROVIDER (openrouter mặc định hoặc opencode-go), MOTION_LLM_PROVIDER
 #       (openrouter mặc định hoặc opencode-go; riêng vai trò motion, T052).
@@ -80,48 +78,25 @@ jobs:
       ref: ${{ inputs.ref || github.sha }}
 
   deploy:
-    name: Deploy lên server qua SSH
+    name: Deploy trên server (runner self-hosted)
     # Chỉ chạy khi đã bật DEPLOY_ENABLED (không giới hạn người kích hoạt) và mọi guard đạt.
+    # Runner nằm ngay trên server: deploy chạy tại chỗ (DEPLOY_TRANSPORT=local), không SSH, không sudo.
     needs: guards
     if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 20
-    env:
-      # Bật bước Tailscale chỉ khi đã nhập đủ OAuth client (docs/credentials.md).
-      TAILSCALE_ENABLED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      # IP LAN/public của server đổi sau reboot; IP Tailscale thì cố định. Node ephemeral gắn
-      # tag:ci, ACL của tailnet chỉ cho tag:ci vào cổng SSH của server. Host key vẫn được kiểm
-      # bằng SSH_KNOWN_HOSTS ở bước deploy. Action pin theo SHA của v4.3.0. Lỗi Tailscale không
-      # chặn job: nếu SSH_HOST chưa chuyển sang IP tailnet thì SSH thẳng vẫn chạy; nếu đã chuyển
-      # thì bước deploy tự thất bại sau ConnectTimeout.
-      - name: Kết nối Tailscale
-        if: env.TAILSCALE_ENABLED == 'true'
-        continue-on-error: true
-        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-          ping: ${{ secrets.SSH_HOST }}
-
       - name: Kiểm tra cú pháp script
         run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
 
-      - name: Cài sshpass
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
-
-      - name: Deploy qua SSH
+      - name: Deploy trên server
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
-          SSHPASS: ${{ secrets.SSH_PASSWORD }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          SSH_PORT: ${{ vars.SSH_PORT }}
+          # Chạy ngay trên máy này (cùng user, cùng $HOME); không SSH, không cần SSH_* hay sshpass.
+          DEPLOY_TRANSPORT: local
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
           # Hermes (hermes.env) — cùng tên infra/secrets/hermes.env.example
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
