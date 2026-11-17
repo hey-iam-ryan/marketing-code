@@ -236,20 +236,28 @@ cần bấm xác nhận.
   khác hay dữ liệu Internet không bao giờ cấp được quyền. Hermes không tự cấp quyền, chỉ
   giải thích cách ủy quyền/thu hồi.
 - **Ý định đọc bằng từ khóa trước** (`ủy quyền`, `tự duyệt`, `tự quyết`, `thu hồi`,
-  `dừng tự duyệt`…). Câu mơ hồ nhận một tin hỏi lại và không cấp. Không nói thời hạn thì
-  mặc định 24 giờ, tối đa 3 video/ngày; trần 7 ngày và 10 video/ngày. Ops xác nhận bằng
-  một tin nêu giờ kết thúc (theo `REPORT_TIMEZONE`), giới hạn video/ngày và cách thu hồi;
-  không có tin xác nhận nghĩa là chưa có quyền.
+  `dừng tự duyệt`…). Allowlist cấp quyền so trên chữ còn dấu (địa chỉ, cụm cấp quyền,
+  lịch sự) nên `chớ`/`chờ`/`chợ` không lọt vào `cho`; `chớ`/`cấm` là phủ định thu hồi.
+  Câu mơ hồ nhận một tin hỏi lại và không cấp. Không nói thời hạn thì mặc định 24 giờ,
+  tối đa 3 video/ngày; trần 7 ngày và 10 video/ngày; `0 giờ`/`0,1 giờ` hỏi lại thay vì
+  thành một giờ. Ops xác nhận bằng một tin nêu giờ kết thúc (theo `REPORT_TIMEZONE`),
+  giới hạn video/ngày và cách thu hồi; không có tin xác nhận nghĩa là chưa có quyền.
 - **Chỉ tự duyệt khi đạt hết:** Brand Guard đạt ngưỡng, QA gói đạt đủ luật, nhãn AI, mọi
   tài nguyên có nguồn/giấy phép, không có cờ 🔴, hash/digest đã ghim còn khớp và mọi tài
   khoản đích có ánh xạ hàng đợi. Thiếu một điều kiện thì vẫn gửi nút như cũ; quá số
   video/ngày cũng quay về nút.
 - **Báo lại từng lần:** sửa tin duyệt thành "🤖 Tự duyệt theo ủy quyền lúc …", gửi một
-  dòng trong topic, ghi sổ ai cấp/khi nào/phạm vi. `ops_status` và báo cáo sáng hiện ủy
-  quyền đang bật đến khi nào và số video/kịch bản đã tự duyệt hôm nay.
-- **Thu hồi có hiệu lực ngay**, kể cả yêu cầu đang chờ; hết hạn tự quay về duyệt bằng
-  nút. Công tắc `APPROVAL_DELEGATION_ENABLED` mặc định tắt; bật thì bot Ops phải tắt
-  privacy mode (hoặc tin phải nhắc bot) để đọc được tin nhóm.
+  dòng trong topic, ghi sổ ai cấp/khi nào/phạm vi; thông báo bền, lỗi tạm thời thử lại
+  theo backoff (tôn trọng 429 `retry_after`), lỗi hẳn dừng retry. Hạn mức ngày ghi một
+  dòng cho mỗi lần quyết định nên tự duyệt lại vào ngày khác vẫn tính thêm suất.
+  `ops_status` và báo cáo sáng hiện ủy quyền đang bật đến khi nào và số video/kịch bản
+  đã tự duyệt hôm nay.
+- **Thu hồi có hiệu lực ngay**, kể cả yêu cầu đang chờ; lệnh thu hồi của chủ trong đúng
+  chat/topic được nhận kể cả khi tin cũ, tin trả lời thẻ hay tin chuyển tiếp. Hết hạn tự
+  quay về duyệt bằng nút. Công tắc `APPROVAL_DELEGATION_ENABLED` mặc định tắt; bật thì
+  bot Ops phải tắt privacy mode (hoặc tin phải nhắc bot) để đọc được tin nhóm. Khi
+  `APPROVAL_ENABLED` tắt, Ops vẫn quét tối thiểu lúc khởi động để hủy job tự duyệt
+  `queued`/`failed` còn sót.
 
 ---
 
