@@ -58,7 +58,6 @@ from content.llm import (
 
 ROLE = "motion"
 MAX_REPAIRS = 2
-MOTION_OUTPUT_MAX_TOKENS = 8000
 JSON_MODE = {"type": "json_object"}
 KIT_DIR_ENV = "VIDEO_FACTORY_KIT"
 VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
@@ -283,6 +282,7 @@ class CompositionOutcome:
     custom_scenes: tuple[str, ...]
     requests: int
     tokens: int
+    image_overrides: tuple[str, ...] = ()
 
 
 def _repo_root() -> Path:
@@ -457,13 +457,15 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - Không markdown, không giải thích ngoài JSON.
 
 ĐỊNH HƯỚNG THIẾT KẾ:
-- Cảnh đầu là hook. Cảnh cuối là CTA: dùng template `transition` với variant `cta` (hoặc
-  template khác thật khớp nội dung CTA) và một câu hành động ngắn, cụ thể.
-- Hai cảnh liền nhau phải khác template hoặc khác variant và khác nhịp (tĩnh/động);
-  không lặp cùng một bố cục cho cả video. Chọn theo `use_when` của danh mục và visual_type
-  của cảnh: news_image, stock, ai_image → news-image-zoom; news_clip, ai_video,
-  screen_capture → clip-in-frame; map_code → map; timeline_code → timeline; chart_code →
-  big-number nếu có một số liệu, split-compare nếu so sánh hai đại lượng.
+- Cảnh đầu là hook. Cảnh cuối không có ảnh AI là CTA: dùng template `transition` với
+  variant `cta` (hoặc template khác khớp CTA), với câu hành động ngắn, cụ thể.
+- Cảnh có `ai_image_asset` bắt buộc dùng `news-image-zoom` với đúng asset đó, kể cả cảnh
+  cuối: đưa câu CTA vào slot `standfirst`. Hai cảnh ảnh liền nhau dùng các variant
+  full/split/inset khác nhau thay vì đổi template.
+- Các cảnh khác liền nhau cần khác template hoặc variant và khác nhịp (tĩnh/động).
+  Chọn theo `use_when` và visual_type: news_image, stock → news-image-zoom;
+  news_clip, ai_video, screen_capture → clip-in-frame; map_code → map; timeline_code →
+  timeline; chart_code → big-number nếu có một số liệu, split-compare nếu so sánh.
 - text_card không mặc định dùng một thẻ: hook/câu trích → kinetic-quote; năm/số liệu nổi
   bật → big-number (giữ số khoảng 5–6 ký tự, viết gọn như "1,2 triệu", dùng variant
   compact cho số dài); câu hỏi/punchline ngắn → sticker-pop; người kể chuyện →
@@ -497,6 +499,17 @@ def _chars(messages: Sequence[Mapping[str, str]]) -> int:
     return sum(len(str(message.get("content") or "")) for message in messages)
 
 
+def _timeline_with_images(
+    script: Mapping[str, Any], durations: Mapping[str, float], assets: Sequence[str]
+) -> list[dict[str, object]]:
+    timeline = scene_timeline(script, durations)
+    available = set(assets)
+    for scene in timeline:
+        image = f"assets/ai-{scene['id']}.png"
+        scene["ai_image_asset"] = image if image in available else None
+    return timeline
+
+
 def build_motion_messages(
     script: Mapping[str, Any],
     durations: Mapping[str, float],
@@ -504,7 +517,7 @@ def build_motion_messages(
     catalog: Mapping[str, Any],
 ) -> list[dict[str, str]]:
     """Prompt kế hoạch: kịch bản + timeline + tài nguyên + danh mục, không dump kit."""
-    timeline = scene_timeline(script, durations)
+    timeline = _timeline_with_images(script, durations, assets)
     user = "\n".join(
         [
             "Lập kế hoạch cảnh JSON cho video dưới đây.",
@@ -537,7 +550,7 @@ def build_plan_repair_messages(
     ``complete=True`` khi kế hoạch trước không đọc được (JSON hỏng): khi đó model phải
     trả lại cả kế hoạch, còn bình thường chỉ trả các cảnh lỗi.
     """
-    timeline = scene_timeline(script, durations)
+    timeline = _timeline_with_images(script, durations, assets)
     failing = [entry for entry in entries if isinstance(entry, Mapping)]
     if complete or not failing:
         instruction = (
@@ -1134,7 +1147,7 @@ def compose_scene_plan(
     messages = build_motion_messages(script, durations, asset_list, catalog)
     chars += _chars(messages)
     raw = client.reply(
-        messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS, response_format=JSON_MODE
+        messages, max_tokens=None, response_format=JSON_MODE
     )
     chars += len(str(raw))
     try:
@@ -1181,7 +1194,7 @@ def compose_scene_plan(
         chars += _chars(messages)
         try:
             raw = client.reply(
-                messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS, response_format=JSON_MODE
+                messages, max_tokens=None, response_format=JSON_MODE
             )
         except BudgetExceeded:
             # Trần request của lượt chạy đã hết (không phải lỗi model): kế hoạch đang có
@@ -1199,9 +1212,10 @@ def compose_scene_plan(
                 merged = _merge_plan(
                     entries, _plan_entries(replacement), allowed, scene_ids
                 )
+                plan = merged
                 prepared, kinds, errors = _apply_plan(
                     scene_templates,
-                    merged,
+                    plan,
                     scene_ids=scene_ids,
                     assets=asset_list,
                     starts=starts,
@@ -1217,6 +1231,71 @@ def compose_scene_plan(
             for error in errors:
                 prepared.pop(error["scene_id"], None)
                 kinds.pop(error["scene_id"], None)
+
+    # Bảo đảm ảnh đã tạo được dùng trong đúng cảnh, kể cả khi model chọn CTA/custom.
+    entries = {
+        _entry_id(entry): entry
+        for entry in _plan_entries(plan)
+        if isinstance(entry, Mapping)
+    }
+    image_overrides: list[str] = []
+    previous_variant: str | None = None
+    image_spec = catalog["templates"]["news-image-zoom"]
+    variants = image_spec["variants"]
+    caption_limit = image_spec["slots"]["caption"]["max_chars"]
+    standfirst_limit = image_spec["slots"]["standfirst"]["max_chars"]
+    for scene_id in scene_ids:
+        entry = entries.get(scene_id, {})
+        image = f"assets/ai-{scene_id}.png"
+        template = entry.get("template") if scene_id in prepared else None
+        slots = entry.get("slots") if isinstance(entry.get("slots"), Mapping) else {}
+        if image in asset_list and scene_id in prepared and not (
+            template == "news-image-zoom" and slots.get("asset") == image
+        ):
+            variant = (
+                variants[(variants.index(previous_variant) + 1) % len(variants)]
+                if previous_variant in variants else variants[0]
+            )
+            source = script_scenes[scene_id]
+            visual = source.get("visual") if isinstance(source.get("visual"), Mapping) else {}
+            caption = str(visual.get("on_screen_text") or "").strip()
+            if not caption:
+                narration = str(source.get("narration") or "").strip()
+                caption = re.split(r"(?<=[.!?])\s+", narration, maxsplit=1)[0]
+            caption = " ".join(caption.split())[:caption_limit].strip() or "Hình minh họa"
+            image_slots = {"asset": image, "caption": caption}
+            if scene_id == scene_ids[-1]:
+                keys = ("headline", "quote", "text", "support")
+                values = [slots.get(key) for key in keys]
+                values.extend(value for key, value in slots.items() if key not in (*keys, "asset"))
+                cta = next((value.strip() for value in values if isinstance(value, str) and value.strip()), "")
+                if not cta:
+                    narration = str(source.get("narration") or "").strip()
+                    sentences = re.split(r"(?<=[.!?])\s+", narration)
+                    cta = sentences[-1].strip()
+                if cta:
+                    image_slots["standfirst"] = cta[:standfirst_limit].strip()
+            replacement = {
+                "id": scene_id, "template": "news-image-zoom",
+                "variant": variant, "slots": image_slots,
+            }
+            try:
+                rendered = scene_templates.render_scene(
+                    replacement, scene_id=scene_id, start_s=starts[scene_id],
+                    duration_s=measured[scene_id], assets=asset_list,
+                )
+            except scene_templates.SceneTemplateError:
+                previous_variant = None
+                continue
+            prepared[scene_id] = rendered
+            kinds[scene_id] = "template"
+            image_overrides.append(scene_id)
+            template = "news-image-zoom"
+            previous_variant = variant
+        elif template == "news-image-zoom":
+            previous_variant = str(entry.get("variant") or image_spec["default_variant"])
+        else:
+            previous_variant = None
 
     def preset_section(scene_id: str) -> str:
         return presets_module.build_scene_section(
@@ -1261,7 +1340,7 @@ def compose_scene_plan(
         )
         chars += _chars(messages)
         try:
-            raw = client.reply(messages, max_tokens=MOTION_OUTPUT_MAX_TOKENS)
+            raw = client.reply(messages, max_tokens=None)
         except BudgetExceeded:
             # Hết trần request: dừng sửa, cảnh lỗi đi preset, cảnh đã đúng được giữ.
             break
@@ -1289,10 +1368,13 @@ def compose_scene_plan(
                 script, measured, asset_list, kit_dir=kit_dir()
             )
             kinds = {scene_id: "preset" for scene_id in scene_ids}
+            image_overrides.clear()
         else:
             for scene_id in known:
                 scene_html[scene_id] = preset_section(scene_id)
                 kinds[scene_id] = "preset"
+                if scene_id in image_overrides:
+                    image_overrides.remove(scene_id)
             html_text = build()
         findings = checker.check_html(html_text, expected)
     if findings:
@@ -1315,6 +1397,7 @@ def compose_scene_plan(
         ),
         requests=requests_used,
         tokens=tokens,
+        image_overrides=tuple(image_overrides),
     )
 
 
@@ -1404,6 +1487,7 @@ def run_motion(
         "tokens_estimated": True,
         "template_scenes": list(outcome.template_scenes),
         "custom_scenes": list(outcome.custom_scenes),
+        "image_overrides": list(outcome.image_overrides),
     }
     return _write_render_request(
         package, outcome.html, durations, asset_list,

@@ -118,7 +118,8 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertTrue(call["command"][-1].endswith("silent.mp4"))
         self.assertNotIn("shell", call)
         self.assertGreater(call["timeout"], 0)
-        self.assertLessEqual(call["timeout"], 900.0)
+        self.assertGreater(call["timeout"], 2699.0)
+        self.assertLessEqual(call["timeout"], 2700.0)
         self.assertEqual(call["cwd"], str(self.project))
         self.assertEqual(call["stdin"], subprocess.DEVNULL)
         self.assertTrue(BASE_ENV <= set(call["env"]))
@@ -485,7 +486,7 @@ class HyperFramesRendererTest(unittest.TestCase):
         self.assertIn(str(narration), runner.calls[-1]["command"])
         self.assertTrue(self.out.is_file())
 
-    def test_render_stages_share_one_900_second_deadline(self):
+    def test_render_stages_share_one_2700_second_deadline(self):
         runner = Runner()
         narration = support.write_tiny_wav(self.dir / "narration.wav")
         music_path = support.write_tiny_wav(self.dir / "music.wav")
@@ -506,7 +507,7 @@ class HyperFramesRendererTest(unittest.TestCase):
 
         self.assertEqual(
             [call["timeout"] for call in runner.calls],
-            [900.0, 400.0, 100.0, 50.0, 40.0],
+            [2700.0, 2200.0, 1900.0, 1850.0, 1840.0],
         )
 
     def test_timeout_is_explicit(self):

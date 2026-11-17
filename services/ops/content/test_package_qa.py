@@ -150,6 +150,10 @@ class QaRuleTest(unittest.TestCase):
         cls.scene_script = load_repo_tools(REPO_ROOT).scene_script
 
     def test_duration_pass_and_fail(self):
+        self.assertEqual(check_duration(facts(duration=110)), [])
+        self.assertEqual(check_duration(facts(duration=180)), [])
+        self.assertEqual(len(check_duration(facts(duration=180.01))), 1)
+        self.assertEqual(len(check_duration(facts(duration=181))), 1)
         self.assertEqual(check_duration(facts(duration=MAX_SHORT_SECONDS)), [])
         self.assertEqual(len(check_duration(facts(duration=MAX_SHORT_SECONDS + 0.1))), 1)
         self.assertEqual(len(check_duration(None, probe_error="thiếu ffprobe")), 1)

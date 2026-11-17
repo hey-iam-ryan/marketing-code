@@ -32,6 +32,7 @@ from content.http import (
 ENV_API_KEY = "OPENROUTER_API_KEY"
 # Sinh kịch bản dài (hàng nghìn token) mất hơn mốc 20 giây dùng cho fetch nguồn.
 LLM_TIMEOUT_SECONDS = 180.0
+LONG_OUTPUT_TIMEOUT_SECONDS = 600.0
 ENV_TEXT_PROVIDER = "TEXT_LLM_PROVIDER"
 # T052: provider riêng cho vai trò motion (kế hoạch cảnh JSON). Tách khỏi dây chuyền chữ
 # để Ops có thể chạy motion trên OpenCode Go trong khi writer/reviewer vẫn OpenRouter.
@@ -402,7 +403,7 @@ class ChatClient:
         self,
         messages: Sequence[Mapping[str, object]],
         *,
-        max_tokens: int = 2000,
+        max_tokens: int | None = 2000,
         temperature: float = 0.0,
         response_format: Mapping[str, object] | None = None,
         timeout: float | None = None,
@@ -441,8 +442,9 @@ class ChatClient:
             "model": self._model,
             "messages": normalised,
             "temperature": temperature,
-            "max_tokens": max_tokens,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if self._send_reasoning and self._reasoning_effort is not None:
             payload["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
         if response_format is not None:
@@ -519,6 +521,8 @@ class ChatClient:
                 if type(reasoning_tokens) is int and reasoning_tokens >= 0
                 else ""
             )
+            if max_tokens is None:
+                raise ModelError(f"model chạm giới hạn đầu ra của provider{count}; hãy đổi model")
             raise ModelError(
                 f"model dùng hết max_tokens{count}; hãy tăng ngân sách hoặc đổi model"
             )
@@ -616,6 +620,7 @@ def role_client_from_env(
         api_key=api_key,
         model=model,
         max_requests=cap,
+        timeout=LONG_OUTPUT_TIMEOUT_SECONDS if role in {"writer-vn", "motion"} else LLM_TIMEOUT_SECONDS,
         role=role,
         provider=provider,
     )
