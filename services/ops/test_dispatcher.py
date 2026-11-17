@@ -4346,6 +4346,16 @@ def scoped_card(extra, number=7, content_id=CONTENT_ID):
     )
 
 
+def card_with_line(line, number=7, content_id=CONTENT_ID):
+    body = "## Đầu vào\n\n" + line + "\n\n```yaml\n" + brief_yaml(content_id) + "```\n"
+    return ContentCard(
+        number=number,
+        title="Viết kịch bản VN",
+        body=body,
+        labels=("tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL),
+    )
+
+
 def repo_max_total_seconds():
     from content.text_pipeline import load_repo_tools
 
@@ -4354,14 +4364,20 @@ def repo_max_total_seconds():
 
 
 class ScopeGuardTest(BaseDispatcherTest):
-    def run_card(self, extra):
-        self.cards.cards = [scoped_card(extra)]
+    def run_cards(self, card):
+        self.cards.cards = [card]
         dispatcher = self.dispatcher(max_total_seconds=repo_max_total_seconds())
         self.tick(dispatcher)
         return dispatcher
 
-    def assert_stopped(self, extra, needle):
-        self.run_card(extra)
+    def run_card(self, extra):
+        return self.run_cards(scoped_card(extra))
+
+    def run_body(self, line):
+        return self.run_cards(card_with_line(line))
+
+    def assert_stopped_card(self, card, needle):
+        self.run_cards(card)
         self.assertEqual(self.text.calls, 0)
         self.assertIsNone(self.store.get(CONTENT_ID))
         self.assertIn("tt:bi-chan", self.updater.statuses())
@@ -4369,6 +4385,12 @@ class ScopeGuardTest(BaseDispatcherTest):
         self.assertEqual(len(comments), 1)
         self.assertTrue(comments[0].startswith("🔴"))
         self.assertIn(needle, comments[0])
+
+    def assert_stopped(self, extra, needle):
+        self.assert_stopped_card(scoped_card(extra), needle)
+
+    def assert_body_stopped(self, line, needle):
+        self.assert_stopped_card(card_with_line(line), needle)
 
     def test_long_form_format_is_stopped_before_the_text_step(self):
         self.assert_stopped("format: long-form\n", "long-form")
@@ -4407,6 +4429,76 @@ class ScopeGuardTest(BaseDispatcherTest):
     def test_card_without_declared_format_runs_normally(self):
         self.run_card("")
         self.assertEqual(self.text.calls, 1)
+
+    def test_card_307_markdown_format_line_is_stopped_before_the_text_step(self):
+        self.assert_body_stopped(
+            "**Định dạng:** long-form 4–5 phút", "Thẻ khai định dạng"
+        )
+
+    def test_markdown_format_line_variants_are_stopped(self):
+        lines = (
+            "Định dạng: long-form",
+            "định dạng: LONG-FORM",
+            "**Định dạng:** Long Form",
+            "**Định dạng:** video dài",
+            "Định dạng: landscape 16:9",
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                self.setUp()
+                self.assert_body_stopped(line, "Thẻ khai định dạng")
+
+    def test_markdown_shorts_lines_pass(self):
+        lines = (
+            "**Định dạng:** Shorts 60s",
+            "Định dạng: tối đa 3 phút",
+            "**Định dạng:** short-form",
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                self.setUp()
+                self.run_body(line)
+                self.assertEqual(self.text.calls, 1)
+                self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+
+    def test_markdown_shorts_duration_over_the_limit_is_stopped(self):
+        self.assert_body_stopped(
+            "**Định dạng:** Shorts 4–5 phút", "vượt giới hạn Shorts"
+        )
+
+    def test_string_durations_over_the_limit_are_stopped(self):
+        values = (
+            ("duration_minutes", "4–5 phút"),
+            ("duration_seconds", "3-4 phut"),
+            ("duration_minutes", "4-5"),
+        )
+        for key, value in values:
+            with self.subTest(value=value):
+                self.setUp()
+                self.assert_stopped(
+                    f"{key}: '{value}'\n", "vượt giới hạn Shorts"
+                )
+
+    def test_string_durations_within_the_limit_pass(self):
+        values = (
+            ("duration_seconds", "90 giây"),
+            ("duration_minutes", "2 minutes"),
+            ("duration_seconds", "150s"),
+        )
+        for key, value in values:
+            with self.subTest(value=value):
+                self.setUp()
+                self.run_card(f"{key}: '{value}'\n")
+                self.assertEqual(self.text.calls, 1)
+
+    def test_unparseable_string_duration_passes(self):
+        self.run_card("duration_minutes: 'một lúc'\n")
+        self.assertEqual(self.text.calls, 1)
+
+    def test_yaml_format_is_checked_by_substring(self):
+        self.assert_stopped(
+            "format: 'Kịch bản long-form 4-5 phút'\n", "Thẻ khai định dạng"
+        )
 
 
 class BlockedAlertTest(BaseDispatcherTest):
@@ -4743,6 +4835,26 @@ class StoreTest(unittest.TestCase):
             [(TEXT_DONE, SCRIPT_REVIEW)],
         )
 
+
+
+import dispatcher  # noqa: E402
+
+
+class CardScopeInlineFormatTest(unittest.TestCase):
+    """Thẻ #307 khai định dạng giữa dòng: ``- **Kênh:** VN · **Định dạng:** long-form``."""
+
+    def _problem(self, body):
+        import scene_script
+        card = dispatcher.ContentCard(1, "t", body, ("loai:noi-dung",))
+        return dispatcher.card_scope_problem(card, scene_script.max_total_seconds)
+
+    def test_inline_long_form_is_blocked(self):
+        body = "- **Kênh:** VN · **Định dạng:** long-form 4–5 phút\n\n```yaml\ncontent_id: vn-9999\n```"
+        self.assertIsNotNone(self._problem(body))
+
+    def test_inline_shorts_passes(self):
+        body = "- **Kênh:** VN · **Định dạng:** Shorts 60s\n\n```yaml\ncontent_id: vn-9999\n```"
+        self.assertIsNone(self._problem(body))
 
 if __name__ == "__main__":
     unittest.main()
