@@ -2358,6 +2358,22 @@ class ApprovalStore:
             except KeyError:
                 return None
 
+    def reopen_manual_approval(self, short_id: str) -> bool:
+        """Trả quyết định của Giám đốc về ``pending`` khi xếp hàng lỗi.
+
+        Chỉ đụng yêu cầu ``approved`` không do ủy quyền; nhờ vậy lỗi hàng đợi
+        không để lại một quyết định đã duyệt nhưng không có job nào.
+        """
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET state = 'pending',"
+                " decided_at = NULL, decided_by = NULL, status_text = NULL"
+                " WHERE short_id = ? AND state = 'approved'"
+                " AND delegation_id IS NULL",
+                (short_id,),
+            )
+            return cursor.rowcount == 1
+
     def reopen_auto_approval(self, short_id: str) -> ApprovalRequest | None:
         """Trả một lần tự duyệt về ``pending`` khi xếp hàng lỗi trước khi kịp ghi job.
 
@@ -4998,9 +5014,21 @@ class ApprovalService:
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
             )
 
-        return self._apply_approval(
-            request, from_id, now, fallback_text=fallback_text
-        )
+        # Quyết định của Giám đốc đi cùng khóa với tự duyệt: quyết định được ghi
+        # trước khi xếp hàng, nên một cú bấm luôn thắng và ở lại đường duyệt tay
+        # (không mang ``delegation_id``, không bị thu hồi rút).
+        notifications: list[Callable[[], None]] = []
+        try:
+            with self._delegation_lock:
+                return self._apply_approval(
+                    request,
+                    from_id,
+                    now,
+                    fallback_text=fallback_text,
+                    notifications=notifications,
+                )
+        finally:
+            self._flush_notifications(notifications)
 
     def _apply_approval(
         self,
@@ -5160,38 +5188,39 @@ class ApprovalService:
         claims = tuple((account, current_hash) for account in accounts)
         approved: list[tuple[OpsQueue, str, Job | None]] = []
         decided: ApprovalRequest | None = None
-        if delegated is not None:
-            # Ghi quyết định trước khi xếp hàng: thu hồi đến sau bước này luôn thấy
-            # yêu cầu đã duyệt và hủy được job, không để lại job mồ côi. Quyền sở
-            # hữu job được ghi **cùng giao dịch** để lần khởi động sau còn biết
-            # phải xếp hàng lại hay hủy nếu tiến trình chết ngay sau đây.
-            decided, applied = self._decide_approval(
-                short_id,
-                approved_by,
-                now,
-                delegated,
-                claims=claims,
-                notify_accounts=accounts,
+        # Luôn ghi quyết định trước khi chạm hàng đợi. Với nút của Giám đốc, quyết
+        # định này không có ``delegation_id``, nên tự duyệt chen ngang không thể
+        # biến nó thành quyết định bị thu hồi rút; với tự duyệt, quyền sở hữu job
+        # được ghi cùng giao dịch để khởi động lại vẫn khôi phục/hủy được.
+        decided, applied = self._decide_approval(
+            short_id,
+            approved_by,
+            now,
+            delegated,
+            claims=claims if delegated is not None else (),
+            notify_accounts=accounts if delegated is not None else None,
+        )
+        if decided is None or decided.state != "approved" or (
+            delegated is not None and not applied
+        ):
+            self._defer_notification(
+                notifications,
+                lambda: self._report_raced_decision(
+                    request, decided, now, fallback_text
+                ),
             )
-            if decided is None or decided.state != "approved" or not applied:
-                self._defer_notification(
-                    notifications,
-                    lambda: self._report_raced_decision(
-                        request, decided, now, fallback_text
-                    ),
-                )
-                self._log_callback(
-                    ACTION_APPROVE,
-                    request.content_id,
-                    short_id,
-                    True,
-                    "expired_race",
-                )
-                return CallbackOutcome(
-                    action=ACTION_APPROVE,
-                    content_id=request.content_id,
-                    authorized=True,
-                )
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "expired_race",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
         try:
             for account in accounts:
                 queue = self._queues[account]
@@ -5272,6 +5301,8 @@ class ApprovalService:
                     )
                 else:
                     self._store.reopen_auto_approval(short_id)
+            else:
+                self._store.reopen_manual_approval(short_id)
             # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
             logger.error(
                 "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
@@ -5292,10 +5323,6 @@ class ApprovalService:
                 authorized=True,
             )
 
-        if delegated is None:
-            decided, _ = self._decide_approval(
-                short_id, approved_by, now, delegated
-            )
         if decided is None or decided.state != "approved":
             # Yêu cầu vừa bị Dispatcher đánh dấu hết hiệu lực trong lúc xếp hàng:
             # hủy các job do lượt này tạo, không để lại job đăng nào. Job đã có sẵn

@@ -1304,22 +1304,22 @@ class ApprovalFlowTest(unittest.TestCase):
     def test_expire_racing_with_approve_creates_no_publish_job(self):
         write_package(self.root, targets=("telegram-main",))
         request = self.service.post_request(CONTENT_ID)
-        original = self.queue.approve
+        original = self.service._current_targets_and_hash
 
-        def expire_then_approve(content_id, account, approved_hash, now):
+        def expire_then_read(*args, **kwargs):
             self.store.expire(request.short_id)
-            return original(content_id, account, approved_hash, now)
+            return original(*args, **kwargs)
 
         with mock.patch.object(
-            self.queue, "approve", side_effect=expire_then_approve
+            self.service,
+            "_current_targets_and_hash",
+            side_effect=expire_then_read,
         ):
             outcomes = self.press(request)
 
         self.assertEqual(outcomes[0].accounts, ())
         self.assertEqual(self.store.get_request(request.short_id).state, "expired")
-        jobs = self.queue.list_jobs()
-        self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0].state, State.CANCELLED)
+        self.assertEqual(self.queue.list_jobs(), [])
         self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
         self.assertIn(INFO_REPLACED, self.replies()[-1]["text"])
         platform = FakePlatform()
@@ -1337,14 +1337,16 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs()[0].state, State.QUEUED)
 
         newer = self.service.post_request(CONTENT_ID)
-        original = self.queue.approve
+        original = self.service._current_targets_and_hash
 
-        def expire_then_approve(content_id, account, approved_hash, now):
+        def expire_then_read(*args, **kwargs):
             self.store.expire(newer.short_id)
-            return original(content_id, account, approved_hash, now)
+            return original(*args, **kwargs)
 
         with mock.patch.object(
-            self.queue, "approve", side_effect=expire_then_approve
+            self.service,
+            "_current_targets_and_hash",
+            side_effect=expire_then_read,
         ):
             outcomes = self.press(newer, update_id=2, now=NOW + 10)
 
@@ -4695,6 +4697,55 @@ class ApprovalDelegationTest(unittest.TestCase):
         events = [event.event for event in self.store.delegation_events()]
         self.assertNotIn("auto_approved", events)
         self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_a_manual_click_wins_over_a_racing_auto_approval(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6200)
+        request = self.pending_package("vn-0005", 5)
+        original = self.queue.approve
+        finished = threading.Event()
+        errors = []
+        workers = []
+
+        def approve_and_auto(content_id, account, approved_hash, run_at):
+            def auto():
+                try:
+                    self.service.auto_approve_pending(self.now[0])
+                except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                    errors.append(exc)
+                finally:
+                    finished.set()
+
+            worker = threading.Thread(target=auto)
+            worker.start()
+            workers.append(worker)
+            time.sleep(0.05)
+            self.assertFalse(
+                finished.is_set(),
+                "tự duyệt chen được vào giữa lúc Giám đốc bấm",
+            )
+            return original(content_id, account, approved_hash, run_at)
+
+        self.queue.approve = approve_and_auto
+        self.addCleanup(setattr, self.queue, "approve", original)
+
+        self.fake.updates.append(
+            callback_update(
+                2,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=int(request.message_id),
+            )
+        )
+        self.service.tick(self.now[0])
+        for worker in workers:
+            worker.join(timeout=5)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.delegation_id)
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertNotIn("auto_approved", events)
+        self.assertEqual(errors, [])
 
     def test_auto_approves_a_script_without_queueing(self):
         self.send("em tự duyệt đi")
