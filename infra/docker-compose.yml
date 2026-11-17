@@ -188,6 +188,8 @@ services:
       DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
       # Dòng thời gian 7 ngày cho kanban-mirror; cùng volume, cùng người ghi (Ops).
       DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
+      # Số liệu "Nút thắt" cho thẻ ghim trên board; Ops ghi tối đa 15 phút/lần.
+      KANBAN_BOTTLENECK_FILE: ${KANBAN_BOTTLENECK_FILE:-/ops-status/kanban-bottleneck.json}
       DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
       # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
@@ -273,6 +275,12 @@ services:
       # State của mirror nằm ngoài HERMES_HOME, trên volume nhỏ riêng.
       KANBAN_MIRROR_STATE_PATH: /state/state.json
       DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
+      # Số liệu nút thắt Ops ghi trên cùng volume (mirror chỉ đọc).
+      KANBAN_BOTTLENECK_FILE: ${KANBAN_BOTTLENECK_FILE:-/ops-status/kanban-bottleneck.json}
+      # Board phong-marketing thành board hiện tại trong dashboard; mặc định bật.
+      KANBAN_MIRROR_SWITCH_CURRENT: ${KANBAN_MIRROR_SWITCH_CURRENT:-1}
+      # Múi giờ hiển thị giờ trên thẻ; mặc định Asia/Ho_Chi_Minh.
+      REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Ho_Chi_Minh}
       # Script nằm trên mount chỉ đọc; không cần ghi __pycache__.
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:

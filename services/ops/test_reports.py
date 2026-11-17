@@ -30,6 +30,8 @@ from ops_queue import (  # noqa: E402
     TransientError,
 )
 from reports import (  # noqa: E402
+    BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS,
+    BottleneckSnapshotWriter,
     MAX_MESSAGE_LENGTH,
     MORNING_WINDOW_SECONDS,
     REPORT_FORMAT_VERSION,
@@ -49,6 +51,7 @@ from reports import (  # noqa: E402
     pipeline_section_from_env,
     read_queue_jobs,
     report_settings_from_env,
+    write_bottleneck_snapshot,
 )
 from reports import main as reports_main  # noqa: E402
 
@@ -2122,6 +2125,88 @@ class BottleneckReportTest(unittest.TestCase):
             section["window"]["seconds"], WEEKLY_WINDOW_SECONDS + 3_600
         )
         self.assertEqual(section["step_counts"], {"new": 1})
+
+
+
+class BottleneckSnapshotWriterTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.path = self.root / "bottleneck.json"
+
+    def section(self):
+        return {
+            "version": 1,
+            "generated_at": NOW,
+            "timezone": "Asia/Saigon",
+            "steps": [],
+            "step_counts": {"new": 1},
+            "published": 0,
+        }
+
+    def test_writer_writes_atomically_and_throttles_to_15_minutes(self):
+        calls = []
+        writer = BottleneckSnapshotWriter(
+            {},
+            path=str(self.path),
+            section_source=lambda _env, now: calls.append(now) or self.section(),
+        )
+
+        self.assertTrue(writer.tick(NOW))
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), self.section())
+        self.assertFalse(writer.tick(NOW + BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS - 1))
+        self.assertEqual(calls, [NOW])
+        self.assertTrue(writer.tick(NOW + BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS))
+        self.assertEqual(calls, [NOW, NOW + BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS])
+        self.assertEqual(
+            [item.name for item in self.root.iterdir() if item.name.endswith(".tmp")],
+            [],
+        )
+
+    def test_no_section_keeps_the_old_file_and_does_not_rescan_every_tick(self):
+        self.path.write_text('{"version": 1, "old": true}\n', encoding="utf-8")
+        calls = []
+        writer = BottleneckSnapshotWriter(
+            {},
+            path=str(self.path),
+            section_source=lambda _env, now: calls.append(now),
+        )
+
+        self.assertFalse(writer.tick(NOW))
+        self.assertFalse(writer.tick(NOW + 1))
+        self.assertEqual(calls, [NOW])
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8")), {"version": 1, "old": True}
+        )
+
+    def test_failed_write_leaves_the_previous_file_and_no_temp_file(self):
+        self.path.write_text('{"version": 1}\n', encoding="utf-8")
+
+        with self.assertRaises(TypeError):
+            write_bottleneck_snapshot(str(self.path), {"bad": object()})
+
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8")), {"version": 1}
+        )
+        self.assertEqual(
+            [item.name for item in self.root.iterdir() if item.name.endswith(".tmp")],
+            [],
+        )
+
+    def test_path_comes_from_env_with_a_stable_default(self):
+        writer = BottleneckSnapshotWriter(
+            {"KANBAN_BOTTLENECK_FILE": str(self.path)},
+            section_source=lambda _env, _now: None,
+        )
+        self.assertEqual(writer.path, str(self.path))
+        self.assertEqual(
+            BottleneckSnapshotWriter(
+                {"KANBAN_BOTTLENECK_FILE": "/ops-status/kanban-bottleneck.json"},
+                section_source=lambda _env, _now: None,
+            ).path,
+            "/ops-status/kanban-bottleneck.json",
+        )
 
 
 class RunnerBottleneckTest(unittest.TestCase):
