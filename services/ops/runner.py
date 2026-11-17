@@ -1434,9 +1434,37 @@ def build_dispatcher(
             return None
         return files.get('script.yaml')
 
+    scene_script = None
+    try:
+        from content.text_pipeline import load_repo_tools
+
+        scene_script = load_repo_tools(repo_root).scene_script
+    except Exception:
+        logging.warning(
+            'Dispatcher: không nạp được scene_script; bỏ kiểm tra thời lượng thẻ'
+        )
+
+    # Tin báo kẹt đi vào topic duyệt bằng bot Ops sẵn có (chỉ sendMessage).
+    notifier = None
+    try:
+        approval_settings = approval_settings_from_env(env)
+        if approval_settings is not None:
+            notifier = TelegramSender(
+                env.get(TELEGRAM_BOT_TOKEN_ENV, '').strip(),
+                approval_settings.chat_id,
+                message_thread_id=approval_settings.message_thread_id,
+                timeout_seconds=REPORT_SEND_TIMEOUT_SECONDS,
+            ).send
+    except (TypeError, ValueError):
+        logging.warning('Dispatcher: tắt tin báo kẹt vì cấu hình topic duyệt sai')
+
     store: DispatcherStore | None = None
     try:
-        store = DispatcherStore(settings.state_db, clock=clock)
+        store = DispatcherStore(
+            settings.state_db,
+            clock=clock,
+            max_step_attempts=settings.max_step_attempts,
+        )
         card_source = GitHubCardSource(
             http_transport,
             repo=settings.repo,
@@ -1475,6 +1503,10 @@ def build_dispatcher(
             ),
             approvals=TelegramApprovalChannel(approvals.service),
             script_digest_of=script_digest_of,
+            max_total_seconds=(
+                scene_script.max_total_seconds if scene_script is not None else None
+            ),
+            notifier=notifier,
             executor=ThreadExecutor() if executor is None else executor,
             clock=clock,
         )
