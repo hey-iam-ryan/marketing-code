@@ -3,7 +3,7 @@ id: T054
 title: "[Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên"
 stream: S4
 issue: 285
-status: cho-duyet
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra

@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 51/68 task xong.
+Tiến độ chung: 54/68 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -71,7 +71,7 @@ Tiến độ: 9/11
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 14/23
+Tiến độ: 17/23
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -87,14 +87,14 @@ Tiến độ: 14/23
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
 | T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | #274 |
-| T054 | [Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | cho-duyet | — | #285 |
+| T054 | [Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | xong | — | #285 |
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | — |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | — |
-| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | — |
-| T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | cho-duyet | — | — |
+| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | xong | — | — |
+| T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | xong | — | — |
 | T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | — |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | — |
