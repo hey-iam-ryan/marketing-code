@@ -272,6 +272,26 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(store.error)
         self.assertIsNone(store.offset)
 
+    def test_invalid_approver_ids_flag_is_reported(self):
+        probe = base_probe()
+        probe["store"]["approver_ids_invalid"] = True
+        probe["store"]["decisions"] = [
+            {
+                "at": NOW - 60,
+                "action": "approved",
+                "content_id": "vn-0200",
+                "authorized": None,
+            }
+        ]
+
+        store = ad.store_from_probe(probe, NOW)
+        self.assertTrue(store.approver_ids_invalid)
+        self.assertIsNone(store.decisions[0].authorized)
+        report = ad.format_report(make_report(probe=probe))
+        self.assertIn("APPROVAL_APPROVER_IDS", report)
+        self.assertIn("không hợp lệ", report)
+        self.assertIn("APPROVAL_APPROVER_IDS", ad.verdict_text(make_report(probe=probe)))
+
     def test_store_error_is_sanitized(self):
         probe = base_probe()
         probe["store"]["error"] = f"unable to open {BOT_TOKEN}"
@@ -600,6 +620,28 @@ class OpsProbeExecutionTest(unittest.TestCase):
             )
             self.assertEqual(data["processes"], ["python3 (pid 4242)"])
             self.assertEqual(before, db_path.read_bytes())
+
+            invalid_env = dict(env)
+            invalid_env["APPROVAL_APPROVER_IDS"] = "*,222"
+            invalid = subprocess.run(
+                [sys.executable, "-c", ad._OPS_PROBE],
+                capture_output=True,
+                text=True,
+                env=invalid_env,
+                timeout=60,
+            )
+            self.assertEqual(invalid.returncode, 0, invalid.stderr)
+            invalid_data = ad.parse_probe_output(invalid.stdout)
+            invalid_store = ad.store_from_probe(invalid_data, NOW)
+            self.assertTrue(invalid_store.approver_ids_invalid)
+            self.assertEqual(
+                [item.authorized for item in invalid_store.decisions],
+                [None, None],
+            )
+            self.assertIn(
+                "APPROVAL_APPROVER_IDS",
+                ad.format_report(make_report(probe=invalid_data)),
+            )
 
 
 class NoConsumingCallTest(unittest.TestCase):

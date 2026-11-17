@@ -130,6 +130,7 @@ result = {
         "pending": [],
         "decisions": [],
         "offset": None,
+        "approver_ids_invalid": False,
     },
     "processes": [],
 }
@@ -223,13 +224,22 @@ db_path = os.environ.get("APPROVAL_STATE_DB", "").strip() or "/data/ops-approval
 owner_raw = os.environ.get("TELEGRAM_OWNER_ID", "").strip()
 owner_id = int(owner_raw) if owner_raw.isdigit() else None
 approver_ids = {owner_id} if owner_id is not None else set()
+approver_ids_invalid = False
 approvers_raw = os.environ.get("APPROVAL_APPROVER_IDS", "").strip()
 if approvers_raw:
     for part in approvers_raw.split(","):
         part = part.strip()
-        if part.isascii() and part.isdigit() and int(part) > 0:
-            approver_ids.add(int(part))
+        if (
+            not part
+            or not part.isascii()
+            or not part.isdigit()
+            or int(part) <= 0
+        ):
+            approver_ids_invalid = True
+            break
+        approver_ids.add(int(part))
 store = result["store"]
+store["approver_ids_invalid"] = approver_ids_invalid
 store["path"] = db_path
 store["present"] = os.path.exists(db_path)
 if store["present"]:
@@ -265,7 +275,11 @@ if store["present"]:
                     "content_id": str(row["content_id"]),
                     "authorized": (
                         None
-                        if decided_by is None or not approver_ids
+                        if (
+                            decided_by is None
+                            or not approver_ids
+                            or approver_ids_invalid
+                        )
                         else int(decided_by) in approver_ids
                     ),
                 }
@@ -351,6 +365,7 @@ class StoreSnapshot:
     pending: tuple[PendingRequest, ...] = ()
     decisions: tuple[Decision, ...] = ()
     offset: int | None = None
+    approver_ids_invalid: bool = False
 
 
 @dataclass(frozen=True)
@@ -563,6 +578,7 @@ def store_from_probe(data: Mapping[str, Any] | None, now: float) -> StoreSnapsho
             if isinstance(offset, int) and not isinstance(offset, bool)
             else None
         ),
+        approver_ids_invalid=raw.get("approver_ids_invalid") is True,
     )
 
 
@@ -651,6 +667,8 @@ def verdict_issues(report: Report) -> list[str]:
         issues.append("thiếu token bot duyệt trong Ops")
     if ops.webhook.error:
         issues.append("không gọi được getWebhookInfo")
+    if ops.store.approver_ids_invalid:
+        issues.append("APPROVAL_APPROVER_IDS không hợp lệ: phần duyệt đang tắt")
     pending_updates = ops.webhook.pending_update_count
     if pending_updates:
         issues.append(f"Telegram còn {pending_updates} update chưa ai đọc")
@@ -729,6 +747,11 @@ def format_report(report: Report) -> str:
         "- Token bot duyệt (`TELEGRAM_CHANNEL_BOT_TOKEN`): "
         + ("có" if ops.token_present else "KHÔNG CÓ")
     )
+    if ops.store.approver_ids_invalid:
+        lines.append(
+            "- ❌ `APPROVAL_APPROVER_IDS` không hợp lệ: Ops tắt phần duyệt"
+            " (fail closed); quyền duyệt của các quyết định là không rõ."
+        )
 
     lines.extend(["", "**getWebhookInfo** (không gọi getUpdates)"])
     webhook = ops.webhook

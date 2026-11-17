@@ -1127,9 +1127,58 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIn("(@alice)", edits[0]["text"])
         self.assertNotIn("(@bob)", edits[0]["text"])
         replies = self.replies()
-        self.assertEqual(len(replies), 2)
-        self.assertIn("đã được duyệt trước đó", replies[-1]["text"])
-        self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
+        self.assertEqual(len(replies), 1)
+        self.assertIn("(@alice)", replies[0]["text"])
+        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        self.assertNotIn("Đang xử lý", self.fake.answers[-1]["text"])
+
+    def test_reject_after_approval_keeps_the_approval_and_jobs(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(
+            approver_ids=frozenset({APPROVER, SECOND_APPROVER})
+        )
+
+        first = self.press(
+            request, from_id=APPROVER, service=service, username="alice"
+        )
+        with mock.patch.object(
+            self.queue, "approve", wraps=self.queue.approve
+        ) as approve:
+            second = self.press(
+                request,
+                action=ACTION_REJECT,
+                update_id=2,
+                from_id=SECOND_APPROVER,
+                service=service,
+                username="bob",
+            )
+
+        self.assertEqual(approve.call_count, 0)
+        self.assertTrue(first[0].authorized)
+        self.assertEqual(second[0].action, ACTION_REJECT)
+        decided = self.store.get_request(request.short_id)
+        self.assertEqual(decided.state, "approved")
+        self.assertEqual(decided.decided_by, APPROVER)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual({job.state for job in jobs}, {State.QUEUED})
+        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("(@alice)", self.fake.bodies("editMessageText")[-1]["text"])
+
+    def test_bool_user_id_is_refused_even_when_one_is_an_approver(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({1}))
+
+        with self.assertLogs(level=logging.WARNING):
+            outcomes = self.press(request, from_id=True, service=service)
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
 
     def test_package_approve_answers_before_the_slow_queue_work(self):
         write_package(self.root)
@@ -1382,7 +1431,8 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(len(self.queue.list_jobs()), 2)
         for job in self.queue.list_jobs():
             self.assertEqual(job.approved_hash, posted_hash)
-        self.assertIn("yêu cầu duyệt mới", self.replies()[-1]["text"])
+        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        self.assertNotIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
         write_package(self.root, text="bản được duyệt")

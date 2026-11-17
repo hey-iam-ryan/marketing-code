@@ -1866,6 +1866,19 @@ class ApprovalService:
             return CallbackOutcome(
                 action=ACTION_REJECT, content_id=request.content_id, authorized=True
             )
+        if request.state == "approved" and action == ACTION_APPROVE:
+            # Người khác đã duyệt trước: trả lời ngay, không đọc/hash gói hay xếp
+            # hàng lần nữa; quyết định và job của lần bấm đầu giữ nguyên.
+            self._answer(
+                callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
+            )
+            self._notify_terminal(request, now, fallback_text=fallback_text)
+            self._log_callback(
+                action, request.content_id, short_id, True, "already_approved"
+            )
+            return CallbackOutcome(
+                action=action, content_id=request.content_id, authorized=True
+            )
 
         # Trả lời trước mọi bước có thể chậm (đọc/hash gói, xếp hàng) để nút không
         # hết cửa sổ callback; kết quả cuối hiện bằng cách sửa tin nhắn + dòng trả lời.
@@ -2011,8 +2024,9 @@ class ApprovalService:
             )
         current = self._store.get_request(short_id) or request
         if current.state == "approved":
-            # Người khác vừa duyệt trong lúc kiểm hash/targets: giữ quyết định đầu
-            # tiên, không xếp hàng lại và không đổi ``run_at`` của job đã có.
+            # Đua thật: request còn ``pending`` lúc đọc nhưng người khác vừa duyệt
+            # trong lúc kiểm hash/targets. Giữ quyết định đầu tiên, không xếp hàng
+            # lại và không đổi ``run_at`` của job đã có.
             self._reply_to_request(
                 current,
                 f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
