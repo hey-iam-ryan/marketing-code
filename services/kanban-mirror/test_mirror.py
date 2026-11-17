@@ -112,6 +112,10 @@ if verb == "create":
     tid = "t_%d" % state["next"]
     state["next"] += 1
     status = "triage" if triage else options.get("--initial-status", "running")
+    # Hermes v0.22.5: initial_task_state biến "running" thành READY. Fake CLI phải
+    # trả đúng như bản thật để lỗi quay lại sẽ bị test bắt.
+    if status == "running":
+        status = "ready"
     state["tasks"][tid] = {
         "id": tid,
         "status": status,
@@ -186,9 +190,12 @@ if verb == "comment":
     sys.exit(0)
 
 if verb == "request-review":
+    forced = "--force" in tail
     tid = tail[-1]
     task = state["tasks"].get(tid)
-    if task is None or task["status"] != "running":
+    if task is None:
+        sys.exit(1)
+    if not forced and task["status"] != "running":
         print("cannot request review", file=sys.stderr)
         sys.exit(1)
     task["status"] = "review"
@@ -201,7 +208,7 @@ if verb == "block":
     task = state["tasks"].get(tid)
     if task is None:
         sys.exit(1)
-    if task["status"] == "running":
+    if task["status"] in ("triage", "running", "ready", "review"):
         task["status"] = "blocked"
         save()
         print("Blocked %s" % tid)
@@ -215,7 +222,9 @@ if verb == "block":
 if verb == "complete":
     tid = tail[-1]
     task = state["tasks"].get(tid)
-    if task is None or task["status"] not in ("running", "review", "blocked"):
+    if task is None or task["status"] not in (
+        "triage", "running", "ready", "review", "blocked"
+    ):
         print("cannot complete", file=sys.stderr)
         sys.exit(1)
     task["status"] = "done"
@@ -227,6 +236,9 @@ if verb == "archive":
     tid = tail[-1]
     task = state["tasks"].get(tid)
     if task is None:
+        sys.exit(1)
+    if task["status"] == "archived":
+        print("already archived", file=sys.stderr)
         sys.exit(1)
     task["status"] = "archived"
     save()
@@ -356,20 +368,13 @@ class MirrorTest(unittest.TestCase):
         return json.loads(self.fake_state.read_text(encoding="utf-8"))
 
     def task_for(self, content_id=CONTENT_ID):
-        tasks = self.cli_state()["tasks"]
-        for task in tasks.values():
-            if (
-                task.get("idempotency") == f"ops:{content_id}"
-                and task.get("status") != "archived"
-            ):
-                return task
-        return None
+        return self.active_tasks(content_id)[-1] if self.active_tasks(content_id) else None
 
     def active_tasks(self, content_id=CONTENT_ID):
         return [
             task
             for task in self.cli_state()["tasks"].values()
-            if task.get("idempotency") == f"ops:{content_id}"
+            if str(task.get("idempotency", "")).startswith(f"ops:{content_id}:g")
             and task.get("status") != "archived"
         ]
 
@@ -412,12 +417,15 @@ class MirrorTest(unittest.TestCase):
         self.write_feed([job(state="new", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
+        self.assertIn("Mới nhận", self.task_for()["title"])
 
         events.append(event(2, "text_done", from_state="new", seconds=10))
         self.write_feed([job(state="text_done", events=list(events))])
         mirror_service.tick()
-        self.assertEqual(self.task_for()["status"], "running")
-        self.assertIn("archive", self.verbs())
+        self.assertEqual(self.task_for()["status"], "triage")
+        self.assertIn("Đã viết kịch bản", self.task_for()["title"])
+        self.assertIn(CONTENT_ID, self.task_for()["title"])
+        self.assertNotIn("archive", self.verbs())
 
         events.append(
             event(3, "script_review", from_state="text_done", seconds=20)
@@ -429,9 +437,18 @@ class MirrorTest(unittest.TestCase):
         events.append(event(4, "rendering", from_state="script_review", seconds=30))
         self.write_feed([job(state="rendering", events=list(events))])
         mirror_service.tick()
-        self.assertEqual(self.task_for()["status"], "running")
+        self.assertEqual(self.task_for()["status"], "triage")
+        self.assertTrue(
+            self.task_for()["title"].startswith(f"🎬 Đang dựng · {CONTENT_ID} · ")
+        )
+        self.assertIn("archive", self.verbs())
 
         events.append(event(5, "rendered", from_state="rendering", seconds=40))
+        self.write_feed([job(state="rendered", events=list(events))])
+        mirror_service.tick()
+        self.assertEqual(self.task_for()["status"], "triage")
+        self.assertIn("Đã dựng xong", self.task_for()["title"])
+
         events.append(event(6, "packaged", from_state="rendered", seconds=50))
         events.append(
             event(7, "package_review", from_state="packaged", seconds=60)
@@ -451,12 +468,137 @@ class MirrorTest(unittest.TestCase):
             [item["status"] for item in self.cli_state()["tasks"].values()].count(
                 "archived"
             ),
-            2,
+            1,
+        )
+        self.assertNotIn(
+            "ready",
+            [item["status"] for item in self.cli_state()["tasks"].values()],
         )
         for argv in self.commands():
-            self.assertNotIn("ready", argv)
+            self.assertNotIn("--initial-status", argv)
             if "unblock" in argv or "promote" in argv or "reopen-review" in argv:
                 self.fail(f"lệnh nguy hiểm: {argv}")
+
+    def test_no_command_can_yield_ready(self):
+        mirror_service = mirror.KanbanMirror(self.settings())
+        events = [event(1, "new")]
+        for number, state in enumerate(
+            ("new", "text_done", "script_review", "rendering", "rendered",
+             "packaged", "package_review", "queued"),
+            start=1,
+        ):
+            if number > 1:
+                events.append(
+                    event(number, state, from_state=events[-1]["to"], seconds=5)
+                )
+            self.write_feed([job(state=state, events=list(events))])
+            mirror_service.tick()
+
+        statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
+        self.assertNotIn("ready", statuses)
+        for argv in self.commands():
+            self.assertNotIn("--initial-status", argv)
+        creates = [argv for argv in self.commands() if "--triage" in argv]
+        self.assertGreaterEqual(len(creates), 2)
+
+    def test_recreate_happens_once_per_transition_without_new_events(self):
+        mirror_service = mirror.KanbanMirror(self.settings())
+        events = [
+            event(1, "new"),
+            event(2, "script_review", from_state="new", seconds=10),
+        ]
+        self.write_feed([job(state="script_review", events=events)])
+        mirror_service.tick()
+        self.assertEqual(self.task_for()["status"], "review")
+        keys = [task["idempotency"] for task in self.active_tasks()]
+        self.assertEqual(keys, [f"ops:{CONTENT_ID}:g1"])
+
+        events.append(event(3, "rendering", from_state="script_review", seconds=10))
+        self.write_feed([job(state="rendering", events=events)])
+        mirror_service.tick()
+        self.assertEqual(self.task_for()["status"], "triage")
+        self.assertEqual(
+            [task["idempotency"] for task in self.active_tasks()],
+            [f"ops:{CONTENT_ID}:g2"],
+        )
+        archived = [
+            task
+            for task in self.cli_state()["tasks"].values()
+            if task["status"] == "archived"
+        ]
+        self.assertEqual(len(archived), 1)
+        before = len(self.commands())
+
+        mirror_service.tick()
+        mirror_service.tick()
+
+        writes = [
+            argv
+            for argv in self.commands()[before:]
+            if not (len(argv) > 3 and argv[3] == "boards")
+        ]
+        self.assertEqual(writes, [])
+
+    def test_already_archived_is_treated_as_success(self):
+        mirror_service = mirror.KanbanMirror(self.settings())
+        events = [
+            event(1, "new"),
+            event(2, "script_review", from_state="new", seconds=10),
+        ]
+        self.write_feed([job(state="script_review", events=events)])
+        mirror_service.tick()
+        cli_state = self.cli_state()
+        for task in cli_state["tasks"].values():
+            task["status"] = "archived"
+        self.fake_state.write_text(json.dumps(cli_state), encoding="utf-8")
+
+        events.append(event(3, "rendering", from_state="script_review", seconds=10))
+        self.write_feed([job(state="rendering", events=events)])
+        mirror_service.tick()
+
+        self.assertEqual(self.task_for()["status"], "triage")
+        self.assertEqual(
+            [task["idempotency"] for task in self.active_tasks()],
+            [f"ops:{CONTENT_ID}:g2"],
+        )
+
+    def test_stores_the_intended_status_not_the_cli_returned_one(self):
+        class ReadyCli:
+            def __init__(self):
+                self.comments = []
+
+            def board_slugs(self):
+                return ["phong-marketing"]
+
+            def create_task(self, **_kwargs):
+                return {"id": "t_ready", "status": "ready"}
+
+            def comment(self, task_id, *, author, text):
+                self.comments.append((task_id, author, text))
+                return True
+
+        cli = ReadyCli()
+        mirror_service = mirror.KanbanMirror(self.settings(), cli=cli)
+        self.write_feed([job()])
+
+        mirror_service.tick()
+
+        state = json.loads(
+            pathlib.Path(self.settings().state_path).read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["jobs"][CONTENT_ID]["status"], "triage")
+
+    def test_second_mirror_instance_cannot_take_the_lock(self):
+        path = str(self.root / "state" / "state.json")
+        first = mirror._acquire_lock(path)
+        self.assertIsNotNone(first)
+        try:
+            self.assertIsNone(mirror._acquire_lock(path))
+        finally:
+            mirror._release_lock(first)
+        second = mirror._acquire_lock(path)
+        self.assertIsNotNone(second)
+        mirror._release_lock(second)
 
     def test_rejected_job_is_blocked_with_capability(self):
         mirror_service = mirror.KanbanMirror(self.settings())
@@ -501,6 +643,12 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(mutating, [])
         self.assertEqual(len(self.task_for()["comments"]), comments_before)
         self.assertEqual(len(self.active_tasks()), 1)
+
+    def test_positive_chat_id_is_sanitized(self):
+        text = mirror._sanitize_text("chat 1234567890 và -1001234567890")
+
+        self.assertNotIn("1234567890", text)
+        self.assertEqual(text, "chat [chat] và [chat]")
 
     def test_comment_is_deduplicated_and_sanitized(self):
         note = (
@@ -630,10 +778,7 @@ class MirrorTest(unittest.TestCase):
         self.assertTrue(settings.enabled)
         self.assertEqual(settings.board, mirror.DEFAULT_BOARD)
         self.assertEqual(settings.interval_seconds, mirror.MIN_INTERVAL_SECONDS)
-        self.assertEqual(
-            settings.state_path,
-            "/opt/data/kanban-mirror/state.json",
-        )
+        self.assertEqual(settings.state_path, mirror.DEFAULT_STATE_PATH)
 
         off = mirror.settings_from_env({})
         self.assertFalse(off.enabled)

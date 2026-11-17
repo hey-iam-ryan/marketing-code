@@ -12,8 +12,10 @@ An toàn:
   tên nhân viên (``Copywriter``, ``Brand Guard``, …), không phải profile Hermes.
 * Không bao giờ gọi ``unblock``, ``promote`` hay ``reopen-review`` — các lệnh
   này đưa thẻ về ``ready`` và có thể khiến Hermes khởi chạy agent.
-* Không bao giờ tạo thẻ ở ``ready``: mỗi lần tạo dùng ``--triage`` hoặc
-  ``--initial-status running|blocked``.
+* Không bao giờ tạo thẻ ở ``ready``: Hermes v0.22.5 biến
+  ``create --initial-status running`` thành ``ready`` (``initial_task_state``),
+  nên mọi bước đang chạy đều tạo bằng ``--triage``; chỉ ``blocked`` và ``triage``
+  là trạng thái khởi tạo an toàn.
 * CLI lỗi chỉ ghi log và thử lại nhịp sau; vòng lặp không chết.
 
 Ánh xạ trạng thái và cách chuyển được ghi trong ``README.md`` cùng thư mục.
@@ -40,6 +42,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - service chạy Linux; test có fcntl
+    fcntl = None  # type: ignore[assignment]
+
 ENABLED_ENV = "KANBAN_MIRROR_ENABLED"
 BOARD_ENV = "KANBAN_MIRROR_BOARD"
 INTERVAL_ENV = "KANBAN_MIRROR_INTERVAL_SECONDS"
@@ -53,8 +60,9 @@ MAX_INTERVAL_SECONDS = 3600
 DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
 DEFAULT_HERMES_HOME = "/opt/data"
 BOARD_DISPLAY_NAME = "Phòng Marketing"
-STATE_DIRNAME = "kanban-mirror"
-STATE_FILENAME = "state.json"
+DEFAULT_STATE_PATH = "/state/state.json"
+STATE_ENV = "KANBAN_MIRROR_STATE_PATH"
+LOCK_SUFFIX = ".lock"
 STATE_VERSION = 1
 ACTIVITY_VERSION = 1
 MAX_JOBS = 200
@@ -92,7 +100,6 @@ OPS_STATES = (
 )
 
 TRIAGE = "triage"
-RUNNING = "running"
 REVIEW = "review"
 BLOCKED = "blocked"
 DONE = "done"
@@ -115,18 +122,32 @@ STATE_LABELS: Mapping[str, str] = {
     SCRIPT_REVIEW: "Chờ duyệt kịch bản",
     RENDERING: "Đang dựng video",
     RENDERED: "Đã dựng xong",
-    PACKAGED: "Đang đóng gói",
+    PACKAGED: "Đã đóng gói",
     PACKAGE_REVIEW: "Chờ duyệt gói",
     QUEUED: "Đã xếp hàng đăng",
     REJECTED: "Bị từ chối",
 }
+
+# Tiền tố tiêu đề thẻ cho từng bước; bước đang chạy vẫn ở cột Triage nên tiêu đề
+# phải nói rõ đang làm gì (ví dụ "🎬 Đang dựng · vn-0204 · …").
+STEP_PREFIX: Mapping[str, str] = {
+    NEW: "🆕 Mới nhận",
+    TEXT_DONE: "✍️ Đã viết kịch bản",
+    SCRIPT_REVIEW: "🔎 Chờ duyệt kịch bản",
+    RENDERING: "🎬 Đang dựng",
+    RENDERED: "🎬 Đã dựng xong",
+    PACKAGED: "📦 Đã đóng gói",
+    PACKAGE_REVIEW: "🔎 Chờ duyệt gói",
+    QUEUED: "✅ Đã đăng",
+}
+BLOCKED_PREFIX = "⛔ Cần người xử lý"
 
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 _BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.ASCII)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_+/=:-]{24,}")
-_CHAT_ID_RE = re.compile(r"(?<!\d)-100\d{6,}")
+_CHAT_ID_RE = re.compile(r"(?<![\d-])(?:-100\d{6,}|[1-9]\d{7,11})(?!\d)")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -145,7 +166,8 @@ class MirrorSettings:
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     activity_file: str = DEFAULT_ACTIVITY_FILE
     hermes_home: str = DEFAULT_HERMES_HOME
-    state_path: str = f"{DEFAULT_HERMES_HOME}/{STATE_DIRNAME}/{STATE_FILENAME}"
+    # State của mirror nằm ngoài HERMES_HOME (volume riêng), không lẫn dữ liệu Hermes.
+    state_path: str = DEFAULT_STATE_PATH
 
 
 def _env_text(env: Mapping[str, str], name: str) -> str:
@@ -183,6 +205,7 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
                 MIN_INTERVAL_SECONDS, min(MAX_INTERVAL_SECONDS, interval)
             )
     home = _env_text(env, HERMES_HOME_ENV) or DEFAULT_HERMES_HOME
+    state_path = _env_text(env, STATE_ENV) or DEFAULT_STATE_PATH
     return MirrorSettings(
         enabled=_enabled(env.get(ENABLED_ENV)),
         board=board,
@@ -191,7 +214,7 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
             _env_text(env, ACTIVITY_FILE_ENV) or DEFAULT_ACTIVITY_FILE
         ),
         hermes_home=home,
-        state_path=str(Path(home) / STATE_DIRNAME / STATE_FILENAME),
+        state_path=state_path,
     )
 
 
@@ -505,27 +528,28 @@ class HermesCli:
         title: str,
         body: str,
         assignee: str,
-        desired: str,
+        cycle: int,
     ) -> dict[str, Any] | None:
+        """Tạo thẻ ở Triage; không bao giờ dùng ``--initial-status running``.
+
+        Hermes v0.22.5 ánh xạ ``running`` khi tạo thành ``ready`` — trạng thái mà
+        bộ điều phối có thể nhận và khởi chạy agent. Khóa idempotency kèm thế hệ
+        ``g<cycle>`` để lần tạo lại sau archive không gặp thẻ đã archive.
+        """
         args = [
             "create",
             "--json",
             "--idempotency-key",
-            f"ops:{content_id}",
+            f"ops:{content_id}:g{max(1, int(cycle))}",
             "--created-by",
             "ops",
             "--assignee",
             assignee,
             "--body",
             _truncate(body, MAX_BODY_CHARS),
+            "--triage",
+            _truncate(title, MAX_TITLE_CHARS),
         ]
-        if desired == TRIAGE:
-            args.append("--triage")
-        elif desired == BLOCKED:
-            args.extend(["--initial-status", "blocked"])
-        else:
-            args.extend(["--initial-status", "running"])
-        args.append(_plain_title(title))
         result = self._run(args)
         if not result.ok:
             return None
@@ -541,7 +565,7 @@ class HermesCli:
             [
                 "edit",
                 "--title",
-                _plain_title(title),
+                _truncate(title, MAX_TITLE_CHARS),
                 "--body",
                 _truncate(body, MAX_BODY_CHARS),
                 task_id,
@@ -579,8 +603,16 @@ class HermesCli:
             ["complete", "--result", _truncate(result, 400), task_id]
         ).ok
 
-    def archive_task(self, task_id: str) -> bool:
-        return self._run(["archive", task_id]).ok
+    def archive_task(self, task_id: str) -> CliResult:
+        return self._run(["archive", task_id])
+
+
+def _archive_ok(result: CliResult) -> bool:
+    """Archive thành công hoặc thẻ đã archive từ trước đều coi là xong."""
+    if result.ok:
+        return True
+    message = f"{result.stdout}\n{result.stderr}".casefold()
+    return "already archived" in message or "đã archive" in message
 
 
 def _task_id_of(payload: Mapping[str, Any]) -> str | None:
@@ -594,21 +626,28 @@ def _task_id_of(payload: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _status_of(payload: Mapping[str, Any]) -> str | None:
-    status = payload.get("status")
-    if isinstance(status, str) and status.strip():
-        return status.strip()
-    task = payload.get("task")
-    if isinstance(task, Mapping):
-        return _status_of(task)
-    return None
+def _last_event_id(job: Mapping[str, Any]) -> int:
+    events = job.get("events")
+    if not isinstance(events, Sequence):
+        return 0
+    ids = [
+        event["id"]
+        for event in events
+        if isinstance(event, Mapping) and isinstance(event.get("id"), int)
+    ]
+    return max(ids, default=0)
 
 
 # ------------------------------------------------------------------ ánh xạ
 
 
 def desired_status(job: Mapping[str, Any]) -> str:
-    """Cột đích theo trạng thái Ops; lỗi đã dừng hoặc bị từ chối → Blocked."""
+    """Cột đích theo trạng thái Ops, chỉ dùng các chuyển an toàn của v0.22.5.
+
+    Mọi bước đang chạy (kể cả mới nhận, đã viết, đang/đã dựng, đang/đã đóng gói)
+    đều ở Triage; tên bước nằm ở tiêu đề thẻ. Chỉ hai bước chờ duyệt sang Review,
+    job dừng/từ chối sang Blocked và đã đăng sang Done.
+    """
     state = job["state"]
     if job.get("stopped") or state == REJECTED:
         return BLOCKED
@@ -616,9 +655,7 @@ def desired_status(job: Mapping[str, Any]) -> str:
         return DONE
     if state in (SCRIPT_REVIEW, PACKAGE_REVIEW):
         return REVIEW
-    if state == NEW:
-        return TRIAGE
-    return RUNNING
+    return TRIAGE
 
 
 def persona_for(state: str) -> str:
@@ -626,7 +663,13 @@ def persona_for(state: str) -> str:
 
 
 def _task_title(job: Mapping[str, Any]) -> str:
-    return _plain_title(f"#{job['card_number']} · {job['title']}")
+    """Tiêu đề thẻ: bước hiện tại · content_id · tiêu đề đã lọc."""
+    if job.get("stopped") or job["state"] == REJECTED:
+        prefix = BLOCKED_PREFIX
+    else:
+        prefix = STEP_PREFIX.get(job["state"], "🔄 Đang xử lý")
+    title = _plain_title(job["title"])
+    return _truncate(f"{prefix} · {job['content_id']} · {title}", MAX_TITLE_CHARS)
 
 
 def _approval_line(item: Mapping[str, Any]) -> str:
@@ -749,6 +792,40 @@ def _write_state(path: str, state: Mapping[str, Any]) -> None:
         raise
 
 
+# ------------------------------------------------------------------ khóa một tiến trình
+
+
+def _lock_path(state_path: str) -> str:
+    return f"{state_path}{LOCK_SUFFIX}"
+
+
+def _acquire_lock(state_path: str) -> Any | None:
+    """Khóa độc quyền không chờ; ``None`` nghĩa là đã có tiến trình khác giữ."""
+    path = Path(_lock_path(state_path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+", encoding="utf-8")
+    if fcntl is None:
+        return handle
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _release_lock(handle: Any | None) -> None:
+    if handle is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        handle.close()
+
+
 # ------------------------------------------------------------------ mirror
 
 
@@ -782,13 +859,31 @@ class KanbanMirror:
         if shutil.which("hermes") is None:
             _LOG.error("không thấy CLI hermes trên PATH; kanban-mirror dừng")
             return 2
-        while not self._stop.is_set():
-            try:
-                self.tick()
-            except Exception as exc:  # noqa: BLE001 - vòng lặp không được chết
-                _LOG.error("nhịp phản chiếu lỗi %s; thử lại", type(exc).__name__)
-            if self._stop.wait(self._settings.interval_seconds):
-                break
+        try:
+            lock = _acquire_lock(self._settings.state_path)
+        except OSError as exc:
+            _LOG.error(
+                "không tạo được khóa %s (%s); kanban-mirror dừng",
+                _lock_path(self._settings.state_path),
+                type(exc).__name__,
+            )
+            return 2
+        if lock is None:
+            _LOG.warning(
+                "một tiến trình kanban-mirror khác đang giữ %s; thoát",
+                _lock_path(self._settings.state_path),
+            )
+            return 0
+        try:
+            while not self._stop.is_set():
+                try:
+                    self.tick()
+                except Exception as exc:  # noqa: BLE001 - vòng lặp không được chết
+                    _LOG.error("nhịp phản chiếu lỗi %s; thử lại", type(exc).__name__)
+                if self._stop.wait(self._settings.interval_seconds):
+                    break
+        finally:
+            _release_lock(lock)
         return 0
 
     def tick(self) -> list[str]:
@@ -864,10 +959,10 @@ class KanbanMirror:
 
         desired = desired_status(job)
         if not record.get("task_id"):
-            if not self._create_task(job, desired, record, state):
+            if not self._create_task(job, record, state):
                 return False
         else:
-            current = record.get("status")
+            current = record.get("status") or TRIAGE
             if current != desired and not self._transition(
                 job, desired, current, record, state
             ):
@@ -908,16 +1003,26 @@ class KanbanMirror:
     def _create_task(
         self,
         job: Mapping[str, Any],
-        desired: str,
         record: dict[str, Any],
         state: dict[str, Any],
     ) -> bool:
+        """Tạo thẻ Triage rồi áp bước đích nếu cần.
+
+        Luôn ghi trạng thái **mirror muốn** (Triage/Review/Blocked/Done), không lấy
+        trạng thái CLI trả về: v0.22.5 có thể trả ``ready`` cho ``running``, và tin
+        vào nó sẽ làm mirror archive/tạo lại mỗi nhịp.
+        """
+        desired = desired_status(job)
+        cycle = _as_int(record.get("cycle"))
+        if cycle is None or cycle < 1:
+            cycle = 1
+        record["cycle"] = cycle
         payload = self._cli.create_task(
             content_id=job["content_id"],
             title=_task_title(job),
             body=build_body(job),
             assignee=persona_for(job["state"]),
-            desired=desired,
+            cycle=cycle,
         )
         if payload is None:
             return False
@@ -928,30 +1033,17 @@ class KanbanMirror:
         record.update(
             {
                 "task_id": task_id,
-                "status": _status_of(payload)
-                or (TRIAGE if desired == TRIAGE else BLOCKED if desired == BLOCKED else RUNNING),
+                "status": TRIAGE,
                 "assignee": persona_for(job["state"]),
                 "last_event_id": 0,
                 "body_hash": _hash(build_body(job)),
                 "title_hash": _hash(_task_title(job)),
             }
         )
-        record["cycle"] = (_as_int(record.get("cycle")) or 0) + 1
-        if desired == REVIEW and not self._cli.request_review(task_id):
-            return False
-        if desired == DONE and not self._cli.complete_task(
-            task_id, "Đã đăng theo dây chuyền Ops"
-        ):
-            return False
-        if desired == BLOCKED and job["state"] == REJECTED:
-            if not self._cli.block_task(
-                task_id, job.get("last_error") or "Bị từ chối trong dây chuyền Ops"
-            ):
-                return False
-        if desired in (REVIEW, DONE, BLOCKED):
-            record["status"] = desired
         _write_state(self._settings.state_path, state)
-        return True
+        if desired == TRIAGE:
+            return True
+        return self._transition(job, desired, TRIAGE, record, state)
 
     def _transition(
         self,
@@ -964,36 +1056,27 @@ class KanbanMirror:
         task_id = record["task_id"]
         if desired == current:
             return True
-        if desired == RUNNING:
-            if current == RUNNING:
-                return True
-            return self._recreate(job, desired, record, state)
+        if desired == TRIAGE:
+            return self._recreate_guarded(job, record, state)
         if desired == REVIEW:
-            if current == REVIEW:
-                return True
-            if current == RUNNING:
+            if current == TRIAGE:
                 if not self._cli.request_review(task_id):
                     return False
                 record["status"] = REVIEW
                 _write_state(self._settings.state_path, state)
                 return True
-            return self._recreate(job, desired, record, state)
+            return self._recreate_guarded(job, record, state)
         if desired == BLOCKED:
-            if current == BLOCKED:
-                return True
-            if current == RUNNING:
-                if not self._cli.block_task(
-                    task_id, job.get("last_error") or "Cần người xử lý"
-                ):
+            if current in (TRIAGE, REVIEW):
+                reason = job.get("last_error") or "Cần người xử lý"
+                if not self._cli.block_task(task_id, reason):
                     return False
                 record["status"] = BLOCKED
                 _write_state(self._settings.state_path, state)
                 return True
-            return self._recreate(job, desired, record, state)
+            return self._recreate_guarded(job, record, state)
         if desired == DONE:
-            if current == DONE:
-                return True
-            if current in (RUNNING, REVIEW, BLOCKED):
+            if current in (TRIAGE, REVIEW, BLOCKED):
                 if not self._cli.complete_task(
                     task_id, "Đã đăng theo dây chuyền Ops"
                 ):
@@ -1001,29 +1084,49 @@ class KanbanMirror:
                 record["status"] = DONE
                 _write_state(self._settings.state_path, state)
                 return True
-            return self._recreate(job, desired, record, state)
-        if desired == TRIAGE:
-            if current == TRIAGE:
-                return True
-            return self._recreate(job, desired, record, state)
+            return self._recreate_guarded(job, record, state)
         return False
+
+    def _recreate_guarded(
+        self,
+        job: Mapping[str, Any],
+        record: dict[str, Any],
+        state: dict[str, Any],
+    ) -> bool:
+        """Chỉ archive/tạo lại một lần cho mỗi chuyển thật của Dispatcher.
+
+        Không có sự kiện mới thì không có chuyển mới; lặp lại archive/create mỗi
+        nhịp chỉ tạo thẻ rác và làm chậm board.
+        """
+        event_id = _last_event_id(job)
+        if record.get("recreate_event") == event_id and record.get("task_id"):
+            _LOG.debug(
+                "job %s đã tạo lại cho sự kiện %s; bỏ qua",
+                job["content_id"],
+                event_id,
+            )
+            return True
+        return self._recreate(job, record, state, event_id)
 
     def _recreate(
         self,
         job: Mapping[str, Any],
-        desired: str,
         record: dict[str, Any],
         state: dict[str, Any],
+        event_id: int,
     ) -> bool:
         """Archive rồi tạo lại khi CLI không có lệnh chuyển an toàn.
 
         ``unblock``/``promote``/``reopen-review`` đều đưa thẻ về ``ready`` nên không
-        dùng. Thay vào đó thẻ cũ được archive và thẻ mới giữ nguyên idempotency key
-        ``ops:<content_id>``; toàn bộ sự kiện được phát lại thành bình luận.
+        dùng. Thẻ cũ được archive và thẻ mới dùng khóa idempotency kèm thế hệ
+        ``ops:<content_id>:g<cycle>``; toàn bộ sự kiện được phát lại thành bình luận.
         """
         old_id = record.get("task_id")
-        if old_id and not self._cli.archive_task(old_id):
-            return False
+        if old_id:
+            result = self._cli.archive_task(old_id)
+            if not _archive_ok(result):
+                return False
+        cycle = (_as_int(record.get("cycle")) or 1) + 1
         record.update(
             {
                 "task_id": None,
@@ -1032,10 +1135,14 @@ class KanbanMirror:
                 "last_event_id": 0,
                 "body_hash": None,
                 "title_hash": None,
+                "cycle": cycle,
             }
         )
         _write_state(self._settings.state_path, state)
-        return self._create_task(job, desired, record, state)
+        if not self._create_task(job, record, state):
+            return False
+        record["recreate_event"] = event_id
+        return True
 
 
 # ------------------------------------------------------------------ vào chương trình
