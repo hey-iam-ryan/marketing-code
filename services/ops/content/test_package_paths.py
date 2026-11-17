@@ -37,6 +37,41 @@ class ScanPackageRelpathsTest(unittest.TestCase):
 
         self.assertEqual(relpaths, ["captions/youtube.txt", "script.yaml"])
 
+    def test_skips_the_director_artifacts(self):
+        """T070 slice 2: scene_plan.json/director.json là artifact, không vào package_hash."""
+        self.write("script.yaml")
+        self.write("render.request")
+        self.write("scene_plan.json")
+        self.write("director.json")
+
+        self.assertEqual(
+            scan_package_relpaths(self.directory),
+            ["render.request", "script.yaml"],
+        )
+
+    def test_director_artifacts_do_not_change_the_manifest_files(self):
+        import package as package_module  # noqa: PLC0415
+
+        root = self.directory.parent
+        self.write("script.yaml", b"version: 1\n")
+        before = package_module.collect_file_hashes(
+            root, self.directory.name, scan_package_relpaths(self.directory)
+        )
+        self.write("scene_plan.json", b'{"scenes": []}')
+        self.write("director.json", b'{"status": "ok"}')
+        for name in (
+            "composition.pre-director.html",
+            "scene_plan.pre-director.json",
+            "render.request.pre-director",
+        ):
+            self.write(name, b"old")
+        after = package_module.collect_file_hashes(
+            root, self.directory.name, scan_package_relpaths(self.directory)
+        )
+        self.assertEqual(before, after)
+        self.assertEqual(package_module.compute_package_hash(before),
+                         package_module.compute_package_hash(after))
+
     def test_keeps_regular_nested_files(self):
         self.write("captions/x.txt")
         self.write("assets/anh.jpg")

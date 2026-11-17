@@ -158,5 +158,17 @@ if write_ops_mcp_env "$TMP/missing-fixture" "$TMP/output-fixture" >"$TMP/out" 2>
   ok "ops-mcp: nguồn thiếu tạo file rỗng, không giữ key cũ"
 else bad "ops-mcp nguồn thiếu"; fi
 
+# 14. Biến của Đạo diễn dựng (T070 slice 2) đi qua writer như mọi key khác, không lộ giá trị.
+d="$TMP/c14"; s="$TMP/s14/shared/secrets"; mkdir -p "$s"
+if run "$d" RENDER_DIRECTOR_ENABLED=1 RENDER_DIRECTOR_BUDGET_SECONDS=180 \
+     RENDER_DIRECTOR_MAX_SCENES=8 MODEL_RENDER_DIRECTOR=fake-model \
+     RENDER_DIRECTOR_LLM_PROVIDER=opencode-go \
+   && apply "$s/ops.env" "$(patch_of "$d")" \
+   && [ "$(grep -c '^RENDER_DIRECTOR_' "$s/ops.env")" -eq 4 ] \
+   && grep -q '^MODEL_RENDER_DIRECTOR=fake-model$' "$s/ops.env" \
+   && out_clean; then
+  ok "biến Đạo diễn dựng: writer chép đúng key"
+else bad "biến Đạo diễn dựng"; fi
+
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
 [ "$FAIL" -eq 0 ]

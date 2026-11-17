@@ -45,6 +45,8 @@ Mỗi gói một thư mục trong volume `content-data`, mount tại `/packages`
   voice.done         # worker ghi CUỐI CÙNG của lượt giọng
   voice.failed       # worker ghi khi lượt giọng lỗi: reason, errors
   composition.html   # Ops ghi: code dựng từ kế hoạch cảnh của LLM motion theo voice.json (hoặc preset), 1080x1920
+  scene_plan.json    # Ops ghi: kế hoạch cảnh đã chuẩn hóa + mốc câu cho Đạo diễn dựng (không thuộc package_hash)
+  director.json      # Ops ghi: kết quả vòng Đạo diễn dựng cho bản dựng hiện tại (không thuộc package_hash)
   render.request     # Ops ghi: yêu cầu dựng (version 1), ghim cùng digest
   timing.json        # worker ghi: start/end từng cảnh/câu, lệch so với kế hoạch
   video.mp4          # worker ghi
@@ -67,15 +69,32 @@ không đổi.
 2. **Lượt motion (Ops, có mạng):** khi có `voice.done`, Ops kiểm tra `voice.json` khớp digest, gọi vai trò
    LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`, kèm `beats`
    tùy chọn) với thời lượng thật và danh sách câu (số, chữ, mốc) của `voice.json`; code của Video Factory
-   (`scene_templates.py`) dựng `composition.html` và cộng dồn thời lượng câu cho mốc `--beat`, rồi Ops
-   ghi `render.request` ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
-   `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest kịch bản + digest `voice.json` → **preset cho mọi
-   cảnh** (D4, 0 USD), lý do ghi ở `render.request.motion.reason`.
+   (`scene_templates.py`) dựng `composition.html` và cộng dồn thời lượng câu cho mốc `--beat`, ghi
+   `scene_plan.json` (kế hoạch đã chuẩn hóa + mốc câu + `composition_sha256`), rồi Ops ghi
+   `render.request` ghim cùng digest.
+   Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest
+   kịch bản + digest `voice.json` → **preset cho mọi cảnh** (D4, 0 USD), lý do ghi ở
+   `render.request.motion.reason`; chỉ đường `run_preset` này mới không có `scene_plan.json`. Khi model
+   chạy nhưng một cảnh lỗi và code rơi về preset **từng cảnh**, kế hoạch vẫn được ghi và cảnh đó có
+   `kind: preset` (Đạo diễn bỏ qua cảnh preset).
 3. **Lượt dựng (worker):** dùng lại giọng đã lưu nếu `voice.json` khớp digest `script.yaml` và giọng được
    yêu cầu; không khớp hoặc thiếu WAV → `voice_stale`, không bao giờ ghép composition với giọng khác. Gói
    không có lượt giọng (gói thử làm tay) thì TTS ngay trong lượt dựng. Worker kiểm tra tĩnh **trên bản
    copy** (gồm hình–tiếng lệch ≤ 0,2 giây) rồi mới gọi renderer từ bản copy trong thư mục dựng riêng
    (chống TOCTOU khi Ops ghi đè file giữa lúc kiểm tra và dựng).
+4. **Lượt Đạo diễn dựng (Ops, tùy chọn, `RENDER_DIRECTOR_ENABLED`):** sau `render.done`, Đạo diễn xem
+   contact sheet từng cảnh template dựng từ chính video đó (mốc câu từ `scene_plan.json`, mốc cảnh từ
+   `report.json`) và có thể đề xuất beat. Nếu đề xuất hợp lệ và khác beat hiện tại, Ops ghi nguyên tử
+   `composition.html` + `scene_plan.json` + `render.request` mới hơn `render.done` (cùng
+   `script_hash`/`voice_digest`, thêm khối `director`) + `director.json` + ba bản sao
+   `*.pre-director.*` rồi trả `pending` để worker dựng lại; nếu không đổi gì thì `director.json`
+   `status: "ok"` và bản dựng giữ nguyên. Hạn cứng **một** vòng cho mỗi cặp (digest kịch bản, digest
+   `voice.json`); mọi lỗi (thiếu ffmpeg/key/model, mạng, quota, hết ngân sách, JSON hỏng hai lần, thiếu
+   kế hoạch, kế hoạch lệch composition, `static_check` trượt) ghi `status: "skipped"` + `reason` và
+   **không** chặn bước dựng. Lượt dựng lại mà lỗi thì Ops trả composition/kế hoạch/yêu cầu trước Đạo
+   diễn về (yêu cầu mang `director_reverted`, `director.json` `status: "reverted"`) và worker dựng lại
+   bản cũ đúng một lần; lỗi tiếp theo là lỗi bình thường, không vòng lặp. Lượt dựng lại không tính vào
+   hạn mức motion và không gọi lại model motion.
 
 - Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
   `render.done`. File dở dang không bao giờ được tính là xong.
@@ -123,6 +142,16 @@ không đổi.
 }
 ```
 
+Bản dựng lại sau Đạo diễn dựng mang thêm khối `director` (khóa `motion` giữ nguyên, không tính
+thêm lượt motion):
+
+```json
+"director": {"role": "render-director", "model": "deepseek-v4.1-flash",
+             "prompt_version": "render-director-v1", "requests": 4,
+             "scenes_reviewed": 3, "scenes_changed": 1,
+             "issues": [{"scene_id": "s1", "labels": ["hien_som"], "sequence_ok": false}]}
+```
+
 ### 3.2 Manifest gói
 
 `manifest.json` do các bước trong dây chuyền ghi và Ops đọc (module `services/ops/package.py`):
@@ -140,8 +169,9 @@ không đổi.
 `ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
-`motion.requests/tokens`, `motion.template_scenes`/`motion.custom_scenes`/`motion.beat_scenes`, tỷ lệ nội dung bên thứ ba và
-cảnh `fair-use-claim`.
+`motion.requests/tokens`, `motion.template_scenes`/`motion.custom_scenes`/`motion.beat_scenes`, khối
+`director` (model, prompt_version, requests, scenes_reviewed, scenes_changed, issues; rỗng khi không qua
+Đạo diễn), tỷ lệ nội dung bên thứ ba và cảnh `fair-use-claim`.
 `kit_assets[]` ghi nguồn, giấy phép, phiên bản, hash nguồn và `shipped_sha256` của tài
 nguyên kit mà composition dùng (nhân vật Open Peeps, animation Lottie, runner). Worker đọc
 `kit/asset-manifest.json`, kiểm tra tệp trong kit tồn tại và hash nguồn khớp, rồi dừng

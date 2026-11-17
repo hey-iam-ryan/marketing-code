@@ -19,6 +19,7 @@ import scene_templates  # noqa: E402
 import static_check  # noqa: E402
 from content import motion as motion_module  # noqa: E402
 from content.llm import BudgetExceeded, QuotaExhausted  # noqa: E402
+from content.package_paths import composition_digest  # noqa: E402
 from content.motion import (  # noqa: E402
     CUSTOM_SCENE_ALLOWED_TAGS,
     CUSTOM_SCENE_CLASSES,
@@ -1730,6 +1731,124 @@ class FrameNotesWiringTest(PackageCase):
         with mock.patch("video_reviews.prompt_notes_for", return_value=""):
             self.run_motion(client)
         self.assertNotIn("<loi-hinh-lap-lai>", client.calls[0]["messages"][1]["content"])
+
+
+class ScenePlanFileTest(PackageCase):
+    """T070 slice 2: kế hoạch cảnh chuẩn hóa được lưu cho Đạo diễn dựng."""
+
+    def plan_file(self) -> dict:
+        return json.loads(
+            (self.package / motion_module.SCENE_PLAN_NAME).read_text(encoding="utf-8")
+        )
+
+    def test_run_motion_persists_the_normalized_plan(self):
+        client = FakeMotionClient([beat_plan()])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=BEAT_SCRIPT,
+            scene_durations=BEAT_SCENE_DURATIONS,
+            client=client,
+            assets=ASSETS,
+            sentence_durations=BEAT_SENTENCES,
+        )
+        plan = self.plan_file()
+        self.assertEqual(plan["version"], 1)
+        self.assertEqual(
+            [scene["id"] for scene in plan["scenes"]], ["s1", "s2", "s3"]
+        )
+        first = plan["scenes"][0]
+        self.assertEqual(first["kind"], "template")
+        self.assertEqual(first["template"], "kinetic-quote")
+        self.assertEqual(first["variant"], "left")
+        self.assertEqual(first["slots"], {"lines": ["Mở đầu câu chuyện"]})
+        self.assertEqual(
+            first["beats"], [{"slot": "lines", "sentence": 2, "effect": "slide-left"}]
+        )
+        self.assertEqual(first["start_s"], 0.0)
+        self.assertEqual(first["duration_s"], 4.0)
+        self.assertEqual(
+            [row["start_s"] for row in first["sentences"]], BEAT_SENTENCE_STARTS
+        )
+        self.assertEqual(
+            [row["text"] for row in first["sentences"]],
+            ["Câu một.", "Câu hai.", "Câu ba."],
+        )
+        self.assertEqual(
+            [row["duration_s"] for row in first["sentences"]], [1.0, 1.5, 1.5]
+        )
+
+    def test_a_preset_scene_is_recorded_as_preset(self):
+        client = FakeMotionClient([plan_json(hook_entry(), news_entry(), cta_entry())])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=client,
+            assets=ASSETS,
+        )
+        kinds = {scene["id"]: scene["kind"] for scene in self.plan_file()["scenes"]}
+        self.assertEqual(kinds, {"s1": "template", "s2": "template", "s3": "template"})
+
+    def test_a_custom_scene_is_recorded_without_its_html(self):
+        client = FakeMotionClient([custom_plan()])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=client,
+            assets=ASSETS,
+        )
+        second = self.plan_file()["scenes"][1]
+        self.assertEqual(second["kind"], "custom")
+        self.assertEqual(second["template"], "custom")
+        self.assertNotIn("html", second)
+
+    def test_run_preset_removes_a_stale_plan(self):
+        client = FakeMotionClient([valid_plan()])
+        self.run_motion(client)
+        self.assertTrue((self.package / motion_module.SCENE_PLAN_NAME).is_file())
+
+        motion_module.run_preset(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            reason="test",
+            assets=ASSETS,
+        )
+
+        self.assertFalse((self.package / motion_module.SCENE_PLAN_NAME).exists())
+
+    def test_the_plan_pins_the_written_composition(self):
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=FakeMotionClient([beat_plan()]),
+            assets=ASSETS,
+            sentence_durations=BEAT_SENTENCES,
+        )
+        composition = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertEqual(
+            self.plan_file()["composition_sha256"],
+            composition_digest(composition),
+        )
+
+    def test_the_per_scene_preset_fallback_still_writes_a_plan(self):
+        # Đạo diễn cần scene_plan.json kể cả khi một cảnh lỗi và code rơi về preset cho
+        # đúng cảnh đó; chỉ đường run_preset (không có client motion) mới không có plan.
+        html = HOSTILE_CUSTOM_SCENES[0][1]
+        client = FakeMotionClient([custom_plan(html), custom_plan(html)])
+
+        result = self.run_motion(client)
+
+        self.assertEqual(result.preset_scenes, ("s2",))
+        plan = self.plan_file()
+        self.assertEqual(
+            {scene["id"]: scene["kind"] for scene in plan["scenes"]},
+            {"s1": "template", "s2": "preset", "s3": "template"},
+        )
+        composition = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertEqual(plan["composition_sha256"], composition_digest(composition))
 
 
 if __name__ == "__main__":

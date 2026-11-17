@@ -136,7 +136,12 @@ FRAME_REVIEW_ENABLED|Dispatcher|0|T063, review frame sau QA, mặc định tắt
 FRAME_REVIEW_BUDGET_SECONDS|Dispatcher|0|T063, ngân sách mỗi video, 30-600 giây, mặc định 120
 VIDEO_REVIEW_STATE_DB|Dispatcher|0|T063, SQLite nhận xét frame trên volume ops-data
 FRAME_REVIEW_NOTES_ENABLED|Dispatcher|0|T063 slice 2, ghép ghi chú lỗi hình lặp lại vào prompt writer/motion, mặc định tắt
-OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER hoặc FRAME_REVIEW_LLM_PROVIDER=opencode-go
+MODEL_RENDER_DIRECTOR|Model|0|T070, model vision của vai trò render-director, mặc định deepseek-v4.1-flash
+RENDER_DIRECTOR_LLM_PROVIDER|Model|0|provider riêng của vai trò render-director, mặc định opencode-go
+RENDER_DIRECTOR_ENABLED|Dispatcher|0|T070 slice 2, Đạo diễn dựng xem frame và chỉnh beat, mặc định tắt
+RENDER_DIRECTOR_BUDGET_SECONDS|Dispatcher|0|T070, ngân sách mỗi video, 30-600 giây, mặc định 180
+RENDER_DIRECTOR_MAX_SCENES|Dispatcher|0|T070, trần cảnh xem mỗi video, 1-12, mặc định 8
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER, FRAME_REVIEW_LLM_PROVIDER hoặc RENDER_DIRECTOR_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
 YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035

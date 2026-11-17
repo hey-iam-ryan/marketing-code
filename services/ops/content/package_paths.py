@@ -5,6 +5,7 @@ Cùng quy tắc với ``content.text_pipeline``: từ chối thư mục gói là
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from pathlib import Path
@@ -115,15 +116,48 @@ VOICE_ARTIFACT_NAMES = frozenset(
     {"voice.request", "voice.done", "voice.failed", "voice.json"}
 )
 VOICE_DIR_NAME = "voice"
+# T070 slice 2: kế hoạch cảnh chuẩn hóa (Ops ghi cùng composition) và nhận xét của Đạo
+# diễn dựng cho bản dựng hiện tại. Cả hai là artifact của lượt dựng, không phải nội dung
+# Giám đốc duyệt, nên không được làm đổi ``package_hash`` khi Đạo diễn chạy lại.
+SCENE_PLAN_NAME = "scene_plan.json"
+DIRECTOR_NAME = "director.json"
+# Bản sao trước Đạo diễn dựng, ghi trong cùng lô với composition/plan/request mới để một
+# lượt dựng lại lỗi có thể trả về đúng bản cũ. Cũng là artifact của lượt dựng.
+PRE_DIRECTOR_COMPOSITION_NAME = "composition.pre-director.html"
+PRE_DIRECTOR_SCENE_PLAN_NAME = "scene_plan.pre-director.json"
+PRE_DIRECTOR_REQUEST_NAME = "render.request.pre-director"
+PRE_DIRECTOR_BACKUP_NAMES = frozenset(
+    {
+        PRE_DIRECTOR_COMPOSITION_NAME,
+        PRE_DIRECTOR_SCENE_PLAN_NAME,
+        PRE_DIRECTOR_REQUEST_NAME,
+    }
+)
+DIRECTOR_ARTIFACT_NAMES = frozenset({SCENE_PLAN_NAME, DIRECTOR_NAME}) | frozenset(
+    PRE_DIRECTOR_BACKUP_NAMES
+)
+WORKER_ARTIFACT_NAMES = VOICE_ARTIFACT_NAMES | DIRECTOR_ARTIFACT_NAMES
+# Khóa trong ``scene_plan.json`` ghim composition mà kế hoạch được dựng cùng (T070 slice 2);
+# Đạo diễn chỉ áp beat khi digest còn khớp composition hiện tại.
+COMPOSITION_DIGEST_KEY = "composition_sha256"
+
+
+def composition_digest(html: str) -> str:
+    """Digest ``sha256:`` trên byte UTF-8 của composition (cùng dạng digest kịch bản)."""
+    if not isinstance(html, str):
+        raise TypeError("composition phải là chuỗi")
+    return "sha256:" + hashlib.sha256(html.encode("utf-8")).hexdigest()
 
 
 def scan_package_relpaths(directory: Path) -> list[str]:
-    """Liệt kê file thật trong gói, bỏ manifest, file tạm, artifact giọng; từ chối symlink.
+    """Liệt kê file thật trong gói, bỏ manifest, file tạm, artifact giọng/Đạo diễn.
 
     Bỏ mọi đường dẫn có thành phần bắt đầu bằng ``.`` (thư mục làm việc tạm như
-    ``.voice-work-*``/``.render-work-*``) và ``voice.request``/``voice.done``/
-    ``voice.failed``/``voice.json`` cùng cả thư mục ``voice/``. Đây là artifact của
-    worker, không phải nội dung Giám đốc duyệt, nên không được làm đổi ``package_hash``.
+    ``.voice-work-*``/``.render-work-*``) và các artifact của worker: ``voice.request``,
+    ``voice.done``, ``voice.failed``, ``voice.json`` cùng cả thư mục ``voice/``,
+    ``scene_plan.json``/``director.json`` và ba bản sao ``*.pre-director.*`` (T070 slice 2).
+    Đây là artifact của worker, không phải nội dung Giám đốc duyệt, nên không được làm đổi
+    ``package_hash``.
     """
     if directory.is_symlink():
         raise package.UnsafePathError(f"thư mục gói là symlink, từ chối: {directory}")
@@ -146,7 +180,7 @@ def scan_package_relpaths(directory: Path) -> list[str]:
             continue
         if any(part.startswith(".") for part in relpath.split("/")):
             continue
-        if relpath in VOICE_ARTIFACT_NAMES or relpath.startswith(VOICE_DIR_NAME + "/"):
+        if relpath in WORKER_ARTIFACT_NAMES or relpath.startswith(VOICE_DIR_NAME + "/"):
             continue
         relpaths.append(relpath)
     return relpaths

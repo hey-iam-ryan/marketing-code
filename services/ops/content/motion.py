@@ -36,6 +36,7 @@ Chỉ dùng thư viện chuẩn + PyYAML (do scene_script) và code kit của Vi
 """
 from __future__ import annotations
 
+import copy
 import html
 import html.parser
 import importlib.util
@@ -56,6 +57,11 @@ from content.llm import (
     ModelOutputError,
     extract_json_text,
     json_data_text,
+)
+from content.package_paths import (
+    COMPOSITION_DIGEST_KEY,
+    SCENE_PLAN_NAME,
+    composition_digest,
 )
 
 ROLE = "motion"
@@ -288,6 +294,10 @@ class CompositionOutcome:
     tokens: int
     image_overrides: tuple[str, ...] = ()
     beat_scenes: tuple[str, ...] = ()
+    # T070 slice 2: cảnh đã chuẩn hóa theo đúng thứ tự kịch bản, mỗi mục có ``kind``
+    # (template/custom/preset) và các trường dựng cảnh; ``run_motion`` ghi thành
+    # ``scene_plan.json`` cho Đạo diễn dựng.
+    plan_scenes: tuple[dict[str, Any], ...] = ()
 
 
 def _repo_root() -> Path:
@@ -324,6 +334,16 @@ def _load_tool(name: str) -> ModuleType:
         ) from None
     _TOOL_CACHE[name] = module
     return module
+
+
+def video_factory_tool(name: str) -> ModuleType:
+    """Nạp một module công cụ read-only của Video Factory, dùng chung cache với motion.
+
+    ``render_director`` cần ``scene_templates``/``static_check``/``presets`` đúng bản
+    trong ``services/video-factory`` (mount chỉ đọc) như lượt motion; đi qua đây để chỉ
+    có một chỗ nạp và một cache.
+    """
+    return _load_tool(name)
 
 
 def load_kit(directory: str | Path | None = None) -> dict[str, str]:
@@ -1212,12 +1232,15 @@ def _apply_plan(
     durations: Mapping[str, float],
     sentence_counts: Mapping[str, int] | None = None,
     sentence_offsets: Mapping[str, Sequence[float]] | None = None,
-) -> tuple[dict[str, str], dict[str, str], set[str], list[dict[str, str]]]:
+) -> tuple[
+    dict[str, str], dict[str, str], set[str], list[dict[str, str]], dict[str, dict]
+]:
     """Chuẩn hóa kế hoạch rồi dựng sẵn section của từng cảnh hợp lệ.
 
-    Trả ``(section theo id, loại cảnh, cảnh có beat, lỗi)``. Cảnh custom sai khung hoặc
-    template không dựng được cũng thành lỗi theo cảnh để đi tiếp vòng sửa/preset. Mốc
-    beat chỉ đến từ ``sentence_offsets`` (thời lượng câu đo được), không từ kế hoạch.
+    Trả ``(section theo id, loại cảnh, cảnh có beat, lỗi, cảnh đã chuẩn hóa)``. Cảnh
+    custom sai khung hoặc template không dựng được cũng thành lỗi theo cảnh để đi tiếp
+    vòng sửa/preset. Mốc beat chỉ đến từ ``sentence_offsets`` (thời lượng câu đo được),
+    không từ kế hoạch.
     """
     scenes, errors = scene_templates.validate_scene_plan(
         plan, scene_ids, assets, sentence_counts=sentence_counts
@@ -1225,6 +1248,7 @@ def _apply_plan(
     prepared: dict[str, str] = {}
     kinds: dict[str, str] = {}
     beat_scenes: set[str] = set()
+    normalized: dict[str, dict] = {}
     offsets = sentence_offsets or {}
     for scene in scenes:
         scene_id = str(scene["id"])
@@ -1242,6 +1266,7 @@ def _apply_plan(
                 )
             else:
                 kinds[scene_id] = "custom"
+                normalized[scene_id] = scene
             continue
         try:
             prepared[scene_id] = scene_templates.render_scene(
@@ -1256,9 +1281,10 @@ def _apply_plan(
             errors.append(_error(scene_id, "template_render", str(exc)))
         else:
             kinds[scene_id] = "template"
+            normalized[scene_id] = scene
             if scene.get("beats") and offsets.get(scene_id):
                 beat_scenes.add(scene_id)
-    return prepared, kinds, beat_scenes, errors
+    return prepared, kinds, beat_scenes, errors, normalized
 
 
 def compose_scene_plan(
@@ -1325,7 +1351,7 @@ def compose_scene_plan(
     else:
         parse_error = None
 
-    prepared, kinds, beat_scenes, errors = _apply_plan(
+    prepared, kinds, beat_scenes, errors, normalized = _apply_plan(
         scene_templates,
         plan,
         scene_ids=scene_ids,
@@ -1382,7 +1408,7 @@ def compose_scene_plan(
                     entries, _plan_entries(replacement), allowed, scene_ids
                 )
                 plan = merged
-                prepared, kinds, beat_scenes, errors = _apply_plan(
+                prepared, kinds, beat_scenes, errors, normalized = _apply_plan(
                     scene_templates,
                     plan,
                     scene_ids=scene_ids,
@@ -1466,6 +1492,11 @@ def compose_scene_plan(
             image_overrides.append(scene_id)
             template = "news-image-zoom"
             previous_variant = variant
+            validated, _ = scene_templates.validate_scene_plan(
+                {"scenes": [replacement]}, [scene_id], asset_list
+            )
+            if validated:
+                normalized[scene_id] = validated[0]
         elif template == "news-image-zoom":
             previous_variant = str(entry.get("variant") or image_spec["default_variant"])
         else:
@@ -1559,6 +1590,24 @@ def compose_scene_plan(
 
     requests_used = int(getattr(client, "requests_used", requests_before)) - requests_before
     tokens = max(1, chars // 4)
+    plan_scenes: list[dict[str, Any]] = []
+    for scene_id in scene_ids:
+        kind = kinds.get(scene_id, "preset")
+        if kind not in ("template", "custom"):
+            kind = "preset"
+        row: dict[str, Any] = {"id": scene_id, "kind": kind}
+        entry = normalized.get(scene_id) if kind != "preset" else None
+        if entry is not None:
+            template = str(entry.get("template") or "")
+            row["template"] = template
+            if template != CUSTOM_TEMPLATE:
+                row["variant"] = entry.get("variant")
+                row["slots"] = dict(entry.get("slots") or {})
+                if entry.get("mood"):
+                    row["mood"] = entry["mood"]
+                if entry.get("beats"):
+                    row["beats"] = [dict(beat) for beat in entry["beats"]]
+        plan_scenes.append(row)
     return CompositionOutcome(
         html=html_text,
         repairs=repairs,
@@ -1579,7 +1628,57 @@ def compose_scene_plan(
         requests=requests_used,
         tokens=tokens,
         image_overrides=tuple(image_overrides),
+        plan_scenes=tuple(plan_scenes),
     )
+
+
+def build_scene_plan(
+    plan_scenes: Sequence[Mapping[str, Any]],
+    *,
+    starts: Mapping[str, float],
+    durations: Mapping[str, float],
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
+) -> dict[str, Any]:
+    """Kế hoạch cảnh chuẩn hóa + mốc câu, đúng dữ liệu ghi vào ``scene_plan.json``.
+
+    ``plan_scenes`` là ``CompositionOutcome.plan_scenes`` (mỗi cảnh có ``kind``); ``starts``
+    là mốc đầu cảnh theo timeline đo, ``durations`` là thời lượng đo từ WAV, và
+    ``sentence_durations`` là dữ liệu câu của ``voice.json``. Cảnh không có dữ liệu câu
+    chỉ có ``start_s``/``duration_s`` — Đạo diễn bỏ qua cảnh đó thay vì đoán mốc.
+    """
+    scene_ids = [str(scene["id"]) for scene in plan_scenes]
+    offsets, _counts, texts = _sentence_timing(scene_ids, sentence_durations)
+    keys = ("id", "kind", "template", "variant", "slots", "mood", "beats")
+    rows: list[dict[str, Any]] = []
+    for scene in plan_scenes:
+        scene_id = str(scene["id"])
+        row = {key: copy.deepcopy(scene[key]) for key in keys if key in scene}
+        row["start_s"] = round(float(starts[scene_id]), 3)
+        row["duration_s"] = round(float(durations[scene_id]), 3)
+        values = offsets.get(scene_id) or []
+        labels = texts.get(scene_id) or []
+        sentences: list[dict[str, Any]] = []
+        for index, offset in enumerate(values):
+            if index + 1 < len(values):
+                length = values[index + 1] - offset
+            else:
+                length = max(0.0, float(durations[scene_id]) - offset)
+            sentences.append(
+                {
+                    "n": index + 1,
+                    "text": str(labels[index]) if index < len(labels) else "",
+                    "start_s": round(float(offset), 3),
+                    "duration_s": round(float(length), 3),
+                }
+            )
+        if sentences:
+            row["sentences"] = sentences
+        rows.append(row)
+    return {
+        "version": 1,
+        "total_s": round(sum(float(durations[scene_id]) for scene_id in scene_ids), 3),
+        "scenes": rows,
+    }
 
 
 def compose_with_repairs(
@@ -1681,11 +1780,19 @@ def run_motion(
         "beat_scenes": list(outcome.beat_scenes),
         "image_overrides": list(outcome.image_overrides),
     }
+    timeline = scene_timeline(script, durations)
+    scene_plan = build_scene_plan(
+        outcome.plan_scenes,
+        starts={str(item["id"]): float(item["start_s"]) for item in timeline},
+        durations=durations,
+        sentence_durations=sentence_durations,
+    )
     return _write_render_request(
         package, outcome.html, durations, asset_list,
         voice=voice, motion=motion, repairs=outcome.repairs,
         preset_scenes=outcome.preset_scenes,
         script_hash=script_hash, voice_digest=voice_digest, now=now,
+        scene_plan=scene_plan,
     )
 
 
@@ -1744,6 +1851,7 @@ def _write_render_request(
     script_hash: str | None,
     voice_digest: str | None,
     now: str | None,
+    scene_plan: Mapping[str, Any] | None = None,
 ) -> MotionResult:
     protocol = _load_tool("protocol")
     created_at = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1769,6 +1877,22 @@ def _write_render_request(
     _remove_marker(package, protocol.DONE_NAME)
     _remove_marker(package, protocol.FAILED_NAME)
     composition_path = _write_package_file(package, protocol.COMPOSITION_NAME, html)
+    if scene_plan is not None:
+        # Kế hoạch đi kèm composition để Đạo diễn dựng (T070 slice 2) biết cảnh nào là
+        # template, slot/beat hiện tại và mốc câu; file này không thuộc package_hash.
+        # ``composition_sha256`` ghim đúng composition đã ghi: Đạo diễn chỉ áp beat khi
+        # digest còn khớp, nên kế hoạch của bản dựng khác không bao giờ bị áp nhầm.
+        plan_payload = dict(scene_plan)
+        plan_payload[COMPOSITION_DIGEST_KEY] = composition_digest(html)
+        _write_package_file(
+            package,
+            SCENE_PLAN_NAME,
+            json.dumps(plan_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        )
+    else:
+        # Composition toàn preset không có kế hoạch cảnh; bỏ kế hoạch cũ để Đạo diễn
+        # không áp beat của một bản dựng khác.
+        _remove_marker(package, SCENE_PLAN_NAME)
     request_path = _write_package_file(
         package,
         protocol.REQUEST_NAME,
@@ -1800,10 +1924,12 @@ __all__ = [
     "MotionError",
     "MotionOutputError",
     "MotionResult",
+    "SCENE_PLAN_NAME",
     "VideoFactoryToolsError",
     "build_motion_messages",
     "build_plan_repair_messages",
     "build_repair_messages",
+    "build_scene_plan",
     "compose_scene_plan",
     "compose_with_repairs",
     "custom_scene_violations",
@@ -1814,4 +1940,5 @@ __all__ = [
     "run_motion",
     "run_preset",
     "scene_timeline",
+    "video_factory_tool",
 ]

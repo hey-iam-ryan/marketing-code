@@ -803,6 +803,7 @@ class RenderWorker:
         local_assets = self._local_assets(protocol.package_dir(self.root, content_id))
         ai_images = self._ai_images(protocol.package_dir(self.root, content_id), local_assets)
         motion = _as_mapping(request.get("motion"))
+        director = _as_mapping(request.get("director"))
         disclosure = _as_mapping(doc.get("video", {}).get("ai_disclosure")) if isinstance(doc.get("video"), Mapping) else {}
         return {
             "version": REPORT_VERSION,
@@ -849,6 +850,21 @@ class RenderWorker:
                 ],
                 "beat_scenes": [
                     str(item) for item in _as_sequence(motion.get("beat_scenes"))
+                ],
+            },
+            # T070 slice 2: bản dựng lại sau Đạo diễn dựng mang khối ``director`` trong
+            # ``render.request``; report giữ lại để người duyệt thấy model, số cảnh đã
+            # xem/đổi và nhãn lỗi trình tự. Bản dựng không qua Đạo diễn có khối rỗng.
+            "director": {
+                "model": director.get("model") if director else None,
+                "prompt_version": director.get("prompt_version") if director else None,
+                "requests": _as_int(director.get("requests")),
+                "scenes_reviewed": _as_int(director.get("scenes_reviewed")),
+                "scenes_changed": _as_int(director.get("scenes_changed")),
+                "issues": [
+                    dict(item)
+                    for item in _as_sequence(director.get("issues"))
+                    if isinstance(item, Mapping)
                 ],
             },
             "repairs": _as_int(request.get("repairs")),

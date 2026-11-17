@@ -41,6 +41,10 @@ ENV_MOTION_PROVIDER = "MOTION_LLM_PROVIDER"
 # vision đã qua POC; để trống cũng là opencode-go (khác motion).
 ENV_FRAME_REVIEW_PROVIDER = "FRAME_REVIEW_LLM_PROVIDER"
 DEFAULT_FRAME_REVIEW_PROVIDER = "opencode-go"
+# T070 slice 2: provider riêng cho vai trò render-director (Đạo diễn dựng). Cùng model
+# vision đã qua POC của T063; để trống cũng là opencode-go.
+ENV_RENDER_DIRECTOR_PROVIDER = "RENDER_DIRECTOR_LLM_PROVIDER"
+DEFAULT_RENDER_DIRECTOR_PROVIDER = "opencode-go"
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROVIDERS = {
     "openrouter": {
@@ -72,6 +76,9 @@ ENV_TEXT_MAX_REQUESTS = "TEXT_LLM_MAX_REQUESTS"
 # dây chuyền chữ nhưng vẫn có hạn cứng để một video không đốt bao nhiêu request cũng được.
 MAX_FRAME_REVIEW_REQUESTS = 24
 ENV_FRAME_REVIEW_MAX_REQUESTS = "FRAME_REVIEW_MAX_REQUESTS"
+# Đạo diễn dựng xem tối đa 8 cảnh, mỗi cảnh một ảnh ghép và tối đa một lượt hỏi lại,
+# nên trần 24 request là hạn cứng rộng hơn nhu cầu thực (8 cảnh × 2 = 16).
+MAX_RENDER_DIRECTOR_REQUESTS = 24
 
 # Vai trò -> tên biến môi trường chứa model id (chỉ tên, không bao giờ giá trị key).
 ROLE_MODEL_ENVS = {
@@ -80,16 +87,19 @@ ROLE_MODEL_ENVS = {
     "cheap": "MODEL_CHEAP",
     "motion": "MODEL_MOTION",
     "frame-review": "MODEL_FRAME_REVIEW",
+    "render-director": "MODEL_RENDER_DIRECTOR",
 }
 # Trần request mỗi vai trò cho dây chuyền chữ: writer cần 1 lần viết + 2 lần sửa lỗi +
 # 1 lần sửa theo Brand Guard; reviewer cần chấm lần đầu + chấm lại sau khi sửa.
 # frame-review: 9 frame mặc định, mỗi frame tối đa 2 request (lần đầu + hỏi lại).
+# render-director: 8 cảnh mặc định, mỗi cảnh tối đa 2 request (lần đầu + hỏi lại).
 DEFAULT_ROLE_MAX_REQUESTS = {
     "writer-vn": 4,
     "reviewer": 4,
     "cheap": DEFAULT_MAX_REQUESTS,
     "motion": 3,
     "frame-review": 18,
+    "render-director": 16,
 }
 # Vai trò có biến trần request riêng; vai trò khác dùng TEXT_LLM_MAX_REQUESTS như trước.
 ROLE_MAX_REQUESTS_ENVS = {"frame-review": ENV_FRAME_REVIEW_MAX_REQUESTS}
@@ -257,6 +267,8 @@ def _request_limit(role: str) -> int:
     """Trần cứng số request của một vai trò (frame-review cần nhiều hơn dây chuyền chữ)."""
     if role == "frame-review":
         return MAX_FRAME_REVIEW_REQUESTS
+    if role == "render-director":
+        return MAX_RENDER_DIRECTOR_REQUESTS
     return MAX_TEXT_REQUESTS_LIMIT
 
 
@@ -566,8 +578,8 @@ def _provider_from_env(role: str, env: Mapping[str, str]) -> str:
 
     Biến rỗng là **mặc định** của vai trò: ``openrouter`` cho writer/reviewer/motion
     (đúng như ``infra/secrets/ops.env.example`` giao) và ``opencode-go`` cho
-    ``frame-review`` (model vision đã qua POC). Chỉ giá trị khác rỗng và không hợp lệ
-    mới là lỗi cấu hình.
+    ``frame-review``/``render-director`` (model vision đã qua POC). Chỉ giá trị khác rỗng
+    và không hợp lệ mới là lỗi cấu hình.
     """
     if role in ("writer-vn", "reviewer"):
         name, default = ENV_TEXT_PROVIDER, "openrouter"
@@ -575,6 +587,8 @@ def _provider_from_env(role: str, env: Mapping[str, str]) -> str:
         name, default = ENV_MOTION_PROVIDER, "openrouter"
     elif role == "frame-review":
         name, default = ENV_FRAME_REVIEW_PROVIDER, DEFAULT_FRAME_REVIEW_PROVIDER
+    elif role == "render-director":
+        name, default = ENV_RENDER_DIRECTOR_PROVIDER, DEFAULT_RENDER_DIRECTOR_PROVIDER
     else:
         return "openrouter"
     provider = (env.get(name) or "").strip() or default

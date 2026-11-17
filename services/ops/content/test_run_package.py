@@ -290,6 +290,42 @@ class PromoteTest(PackageFixture):
         self.assertEqual(with_voice["files"], clean["files"])
         self.assertEqual(with_voice["package_hash"], clean["package_hash"])
 
+    def test_director_artifacts_are_not_declared_or_hashed(self):
+        with_director_root = pathlib.Path(self.tmp.name) / "packages-c"
+        self.root = with_director_root
+        directory = self.make_package()
+        for name in (
+            "scene_plan.json",
+            "director.json",
+            "composition.pre-director.html",
+            "scene_plan.pre-director.json",
+            "render.request.pre-director",
+        ):
+            (directory / name).write_text("{}", encoding="utf-8")
+
+        code, _out, err = self.run_cli()
+        self.assertEqual(code, EXIT_OK, err)
+        with_director = package.read_manifest(with_director_root, CONTENT_ID)
+        for name in with_director["files"]:
+            self.assertNotIn("pre-director", name)
+            self.assertNotIn(name, {"scene_plan.json", "director.json"})
+        self.assertEqual(
+            with_director["package_hash"],
+            package.package_hash_from_disk(
+                with_director_root, CONTENT_ID, with_director["files"]
+            ),
+        )
+
+        clean_root = pathlib.Path(self.tmp.name) / "packages-d"
+        self.root = clean_root
+        self.make_package()
+        code, _out, err = self.run_cli()
+        self.assertEqual(code, EXIT_OK, err)
+        clean = package.read_manifest(clean_root, CONTENT_ID)
+
+        self.assertEqual(with_director["files"], clean["files"])
+        self.assertEqual(with_director["package_hash"], clean["package_hash"])
+
 
 class StateGuardTest(PackageFixture):
     def test_draft_is_not_promoted(self):
