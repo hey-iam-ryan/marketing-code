@@ -1,6 +1,6 @@
 # Runner self-hosted của repo
 
-Repo `hey-iam-ryan/marketing-code` chạy **mọi job** GitHub Actions trên **một runner self-hosted nằm
+Repo `hey-iam-ryan/marketing-code` chạy **mọi job** GitHub Actions trên **5 runner self-hosted nằm
 ngay trên server production**, kể cả `pull_request` và các workflow phản ứng sự kiện Issue. Tài liệu
 này ghi tên, nhãn, cách vận hành và lý do workflow nào chạy ở đâu.
 Không có giá trị bí mật nào trong file này.
@@ -9,16 +9,18 @@ Không có giá trị bí mật nào trong file này.
 
 | Mục | Giá trị |
 |---|---|
-| Tên runner | `z10pe-marketing-code` |
+| Tên runner | `z10pe-marketing-code` (runner 1), `z10pe-marketing-code-2` … `-5` |
 | Nhãn (`runs-on`) | `self-hosted`, `linux`, `x64`, `z10pe`, `marketing-code` — mọi job dùng `[self-hosted, linux, x64, marketing-code]` |
-| Thư mục cài | `/home/haukun/actions-runner/marketing-code` |
-| systemd unit | `marketing-runner.service` (user unit: `~/.config/systemd/user/marketing-runner.service`) |
+| Thư mục cài | `/home/haukun/actions-runner/marketing-code` (runner 1), `…/marketing-code-2` … `-5` |
+| systemd unit | Runner 1: `marketing-runner.service`; runner 2–5: template `marketing-runner@.service` (`marketing-runner@2` … `@5`), cùng ở `~/.config/systemd/user/` |
 | ExecStart | `/usr/bin/sg docker -c "exec ./run.sh"` (chạy trong nhóm `docker`), `Restart=always` |
 | Máy | Server production, Ubuntu 22.04 x86_64, user `haukun` (thuộc nhóm `docker`) |
-| Số runner của repo | 1 — job xếp hàng lần lượt, không chạy song song |
+| Số runner của repo | 5 — tối đa 5 job chạy song song trên cùng máy |
+| Thêm runner | `~/actions-runner/add-marketing-runners.sh` (hỏi registration token, nhập ẩn) |
 
-Vì chỉ có một runner, các job self-hosted **không bao giờ chạy chồng nhau**: chúng xếp hàng (xem
-mục «Hàng đợi» bên dưới). Đừng thiết kế workflow dựa vào việc nhiều job chạy song song.
+Vì có 5 runner trên **cùng một máy**, các job self-hosted **có thể chạy chồng nhau**. Workflow nào dùng
+tài nguyên có tên cố định trên host (image/tag docker, buildx builder, container, cổng, file ngoài
+workspace) phải tự xếp hàng bằng `concurrency` với một nhóm chung (xem mục «Chạy song song»).
 
 ## Xem trạng thái, khởi động lại, xem log
 
@@ -26,6 +28,7 @@ Chạy trên server dưới user `haukun`:
 
 ```sh
 systemctl --user status marketing-runner          # trạng thái + 10 dòng log gần nhất
+systemctl --user status 'marketing-runner@*'     # runner 2–5
 systemctl --user restart marketing-runner         # khởi động lại sau khi sửa cấu hình runner
 journalctl --user -u marketing-runner -f          # theo dõi log trực tiếp
 journalctl --user -u marketing-runner --since "1 hour ago"
@@ -47,18 +50,17 @@ Unit là **user unit**: nếu sau khi reboot server mà runner không tự chạ
 | `add-to-project.yml` | self-hosted | Do sự kiện **Issue** kích hoạt — `PLANNER_GITHUB_TOKEN` (Issues: RW) tạo Issue được; workflow chỉ gọi API GitHub, không đưa nội dung Issue vào shell |
 | `roadmap-pull.yml` | self-hosted | Cũng do sự kiện Issue kích hoạt; đọc payload bằng `python3` (host không chắc có `jq`), mở PR bằng API GitHub |
 
-## Hàng đợi (một runner, job chạy lần lượt)
+## Chạy song song (5 runner trên cùng máy)
 
-Chỉ có một runner và nó không chạy song song job nào: mọi job self-hosted (CI, deploy, server-check,
-build image) xếp hàng. Hệ quả cần biết:
+Năm runner nhận job độc lập, nên tối đa 5 job self-hosted chạy cùng lúc. Hệ quả cần biết:
 
-- Một lượt `server-check` dài (`image-bench` tới 150 phút) hoặc một lượt build image Video Factory đang
-  chạy sẽ **làm deploy chờ**; deploy chỉ bắt đầu khi runner rảnh.
-- CI của mọi PR cũng vào hàng đợi này: nhiều PR mở cùng lúc sẽ chờ nhau, và có thể làm deploy chờ.
-- Rollback bằng `workflow_dispatch` cũng vào **cùng hàng đợi** với job đang chạy — không có đường tắt.
-  Nếu cần rollback gấp, huỷ job đang chiếm runner trước, rồi chạy lại Deploy.
-- `concurrency` của từng workflow chỉ gộp/huỷ các lượt của **chính workflow đó**; nó không vượt qua
-  hàng đợi của runner.
+- `deploy.yml` và `server-check.yml` dùng chung `concurrency: deploy`: deploy và server-check không bao
+  giờ chạy chồng nhau, nhưng có thể chạy song song với CI.
+- `video-factory-image.yml` dùng một nhóm chung `video-factory-image` cho mọi ref, vì image và builder có
+  tên cố định; các lượt build xếp hàng với nhau.
+- Khi cả 5 runner bận (ví dụ một `server-check` `image-bench` tới 150 phút cùng nhiều PR), job mới vẫn
+  chờ. Rollback gấp: huỷ bớt job đang chạy rồi chạy lại Deploy.
+- Job song song dùng chung CPU, RAM, GPU và đĩa với production; build image song song tốn đĩa nhiều.
 
 Xem và huỷ hàng đợi (chạy ở máy có `gh` đã đăng nhập):
 
@@ -98,9 +100,9 @@ Vì vậy:
 
 - `video-factory-image.yml` có bước `if: always()` xóa image `marketing/video-factory:ci` và buildx
   builder `video-factory-ci` sau mỗi lần chạy, kể cả khi job lỗi; in thêm `df -h /`.
-- Workflow đó gộp theo `github.ref` và đặt `cancel-in-progress: false`: nếu huỷ lượt đang chạy, bước
-  dọn `if: always()` của lượt cũ có thể xoá image/builder của lượt mới cùng ref. Xếp hàng thì bước dọn
-  của lượt trước luôn kết thúc trước khi lượt sau bắt đầu.
+- Workflow đó dùng một nhóm `concurrency` chung cho mọi ref và đặt `cancel-in-progress: false`: nếu
+  chạy song song hoặc huỷ lượt đang chạy, bước dọn `if: always()` của lượt này có thể xoá image/builder
+  lượt kia đang dùng. Xếp hàng thì bước dọn của lượt trước luôn kết thúc trước khi lượt sau bắt đầu.
 - Không chạy `docker system prune`/`docker builder prune` toàn cục trong job: sẽ xóa cache và image
   của production.
 - `$RUNNER_TEMP` được GitHub Actions dọn đầu mỗi job; workspace nằm trong `_work` của runner.
