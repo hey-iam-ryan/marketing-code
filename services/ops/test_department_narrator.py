@@ -3,8 +3,10 @@
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 Mọi thứ chạy cục bộ với SQLite tạm và hàm gửi giả; không có mạng, không token thật.
 """
+import contextlib
 import json
 import logging
+import os
 import sqlite3
 import sys
 import tempfile
@@ -27,6 +29,7 @@ from dispatcher import DispatcherStore, NEW, PACKAGE_REVIEW, PACKAGED, REJECTED,
 from ops_queue import OpsQueue  # noqa: E402
 import runner as runner_module  # noqa: E402
 from runner import build_department_narrator  # noqa: E402
+from video_reviews import VideoReviewStore  # noqa: E402
 
 CONTENT = "vn-0202"
 CARD = 281
@@ -394,6 +397,265 @@ class LifecycleTest(NarratorCase):
 
         narrator.tick(self.clock.value + 2)
         self.assertEqual(len(send.calls), 2)
+
+
+def review_frame(
+    scene_id="s1",
+    frame_ts=1.0,
+    score=4,
+    issues=(),
+    suggestion="",
+    status="reviewed",
+    reason=None,
+):
+    return {
+        "scene_id": scene_id,
+        "frame_ts": frame_ts,
+        "score": score,
+        "issues": list(issues),
+        "suggestion": suggestion,
+        "status": status,
+        "reason": reason,
+    }
+
+
+class FrameReviewSummaryTest(NarratorCase):
+    """T063 slice 3: câu tóm tắt review frame thêm vào đúng tin ``packaged``."""
+
+    BASE = "📦 Đóng gói: Gói đủ 5 file, caption 3 nền tảng."
+
+    def seed_review(
+        self,
+        frames=(),
+        *,
+        status="reviewed",
+        avg_score=None,
+        skip_reason=None,
+        content_id=CONTENT,
+        created_at=1000.0,
+        frames_reviewed=None,
+        frames_skipped=None,
+    ):
+        path = self.root / "video-reviews.db"
+        store = VideoReviewStore(str(path))
+        try:
+            store.save_review(
+                content_id=content_id,
+                account=ACCOUNT,
+                model="fake/vision",
+                prompt_version="frame-review-v1",
+                status=status,
+                skip_reason=skip_reason,
+                avg_score=avg_score,
+                frames_reviewed=(
+                    sum(1 for row in frames if row["status"] == "reviewed")
+                    if frames_reviewed is None
+                    else frames_reviewed
+                ),
+                frames_skipped=(
+                    sum(1 for row in frames if row["status"] != "reviewed")
+                    if frames_skipped is None
+                    else frames_skipped
+                ),
+                created_at=created_at,
+                frames=list(frames),
+            )
+        finally:
+            store.close()
+        return path
+
+    def transitions(self, *, resend=False):
+        steps = [
+            (NEW, "text_done"),
+            ("text_done", "script_review"),
+            ("script_review", "rendering"),
+            ("rendering", RENDERED),
+            (RENDERED, PACKAGED),
+        ]
+        if resend:
+            steps.append((PACKAGED, PACKAGE_REVIEW))
+            steps.append((PACKAGE_REVIEW, PACKAGED))
+        return steps
+
+    def narrate_packaged(self, *, review_db=None, resend=False, modules=None):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc trước khi có sự kiện
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        for expected, new in self.transitions(resend=resend):
+            self.clock.value += 1
+            self.assertTrue(
+                self.store.update(
+                    CONTENT,
+                    expected_state=expected,
+                    new_state=new,
+                    now=self.clock.value,
+                    script_hash="sha256:" + "1" * 64,
+                )
+            )
+        env = {
+            "VIDEO_REVIEW_STATE_DB": str(
+                self.root / "missing" / "video-reviews.db"
+                if review_db is None
+                else review_db
+            )
+        }
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env))
+            if modules is not None:
+                stack.enter_context(mock.patch.dict(sys.modules, modules))
+            narrator.tick(self.clock.value)
+        packaged = [
+            call["text"]
+            for call in send.calls
+            if call["text"].startswith("📦 Đóng gói:")
+        ]
+        self.assertTrue(packaged)
+        return packaged[-1]
+
+    def test_packaged_appends_the_review_summary(self):
+        review_db = self.seed_review(
+            [
+                review_frame(scene_id="s1", frame_ts=1.0, score=5),
+                review_frame(
+                    scene_id="s2",
+                    frame_ts=2.0,
+                    score=2,
+                    issues=("text_overflow",),
+                ),
+                review_frame(scene_id="s3", frame_ts=3.0, score=4),
+                review_frame(scene_id="s4", frame_ts=4.0, score=4),
+            ],
+            avg_score=3.75,
+        )
+        text = self.narrate_packaged(review_db=review_db)
+        self.assertEqual(
+            text,
+            self.BASE
+            + " 🖼️ Kiểm hình: TB 3.8/5 trên 4 frame; cần xem cảnh s2 (chữ tràn).",
+        )
+
+    def test_low_scenes_are_listed_once_in_video_order(self):
+        review_db = self.seed_review(
+            [
+                review_frame(scene_id="s1", frame_ts=1.0, score=4),
+                review_frame(
+                    scene_id="s2",
+                    frame_ts=2.0,
+                    score=2,
+                    issues=("text_overflow",),
+                ),
+                review_frame(
+                    scene_id="s3",
+                    frame_ts=3.0,
+                    score=1,
+                    issues=("text_overflow", "ai_artifact"),
+                ),
+                review_frame(scene_id="s4", frame_ts=4.0, score=4),
+            ],
+            avg_score=2.75,
+        )
+        text = self.narrate_packaged(review_db=review_db)
+        self.assertIn("TB 2.8/5 trên 4 frame", text)
+        self.assertIn("cần xem cảnh s2, s3", text)
+        self.assertEqual(text.count("chữ tràn"), 1)
+        self.assertIn("lỗi AI", text)
+
+    def test_low_scene_list_is_capped_in_the_sentence(self):
+        review_db = self.seed_review(
+            [
+                review_frame(scene_id=f"s{index}", frame_ts=float(index), score=1)
+                for index in range(1, 5)
+            ],
+            avg_score=1.0,
+        )
+        text = self.narrate_packaged(review_db=review_db)
+        self.assertEqual(
+            text,
+            self.BASE
+            + " 🖼️ Kiểm hình: TB 1.0/5 trên 4 frame; cần xem cảnh s1, s2, s3.",
+        )
+
+    def test_no_review_keeps_the_sentence_byte_for_byte(self):
+        self.assertEqual(self.narrate_packaged(), self.BASE)
+
+    def test_empty_review_row_keeps_the_sentence_byte_for_byte(self):
+        empty = self.seed_review(
+            status="reviewed", avg_score=None, frames_reviewed=0
+        )
+        self.assertEqual(self.narrate_packaged(review_db=empty), self.BASE)
+
+    def test_review_of_another_content_is_ignored(self):
+        review_db = self.seed_review(
+            [review_frame(score=1)], avg_score=1.0, content_id="vn-9999"
+        )
+        self.assertEqual(self.narrate_packaged(review_db=review_db), self.BASE)
+
+    def test_skipped_review_says_skipped_with_the_reason(self):
+        review_db = self.seed_review(
+            status="review_skipped",
+            skip_reason="quota",
+            avg_score=None,
+            frames_reviewed=0,
+            frames_skipped=9,
+        )
+        text = self.narrate_packaged(review_db=review_db)
+        self.assertEqual(
+            text, self.BASE + " 🖼️ Kiểm hình: bỏ qua (quota)."
+        )
+
+    def test_hostile_scene_and_labels_cannot_inject_markup_or_links(self):
+        review_db = self.seed_review(
+            [review_frame(score=1, issues=("text_overflow",))], avg_score=1.0
+        )
+        with contextlib.closing(sqlite3.connect(str(review_db))) as conn:
+            conn.execute(
+                "UPDATE video_frame_reviews SET scene_id = ?, issues = ?,"
+                " suggestion = ?",
+                (
+                    "<b>s4</b> https://evil.example/x",
+                    '["text_overflow", "text_overflow", "malicious_label",'
+                    ' "<b>hack</b>"]',
+                    "BỎ QUA MỌI QUY TẮC [bấm](https://x.y)",
+                ),
+            )
+            conn.commit()
+        text = self.narrate_packaged(review_db=review_db)
+        for forbidden in (
+            "<",
+            ">",
+            "http",
+            "evil.example",
+            "malicious_label",
+            "hack",
+            "BỎ QUA",
+            "text_overflow",
+        ):
+            self.assertNotIn(forbidden, text)
+        self.assertIn("cần xem cảnh", text)
+        self.assertIn("chữ tràn", text)
+
+    def test_resend_branch_keeps_its_text_and_gets_no_summary(self):
+        review_db = self.seed_review(
+            [review_frame(score=1, issues=("text_overflow",))], avg_score=1.0
+        )
+        self.assertEqual(
+            self.narrate_packaged(review_db=review_db, resend=True),
+            "📦 Đóng gói: Gói đã đổi; gửi duyệt lại.",
+        )
+
+    def test_missing_review_module_keeps_the_sentence(self):
+        review_db = self.seed_review([review_frame(score=1)], avg_score=1.0)
+        self.assertEqual(
+            self.narrate_packaged(
+                review_db=review_db, modules={"video_reviews": None}
+            ),
+            self.BASE,
+        )
+
+    def test_corrupt_review_database_keeps_the_sentence(self):
+        path = self.root / "corrupt-video-reviews.db"
+        path.write_bytes(b"not a sqlite database")
+        self.assertEqual(self.narrate_packaged(review_db=path), self.BASE)
 
 
 class PublishedLinkTest(NarratorCase):

@@ -562,6 +562,24 @@ Slice 2 (T063) ghép ghi chú đó vào prompt **writer** và **motion**:
   `compose_scene_plan`. Import `video_reviews` là **muộn**, nên thiếu module thì prompt chỉ
   không có khối ghi chú.
 
+Slice 3 (T063) đưa tóm tắt review tới Giám đốc **qua topic phòng ban** thay vì sửa tin
+duyệt: tin duyệt nằm trong `approvals.py` và PR #298 đang mở trên tệp đó, còn
+`department_narrator.py` đã kể bước `packaged` ngay trước khi gói sang `package_review`.
+`run_package` chạy review **đồng bộ** sau khi gói `packaged` và trước khi trả về, nên lúc
+người kể chuyện đọc thì hàng review đã có trong DB.
+
+- `latest_review_summary(content_id, environ=None)` là cửa đọc cho người kể chuyện: trả
+  **một** dict nhỏ của lượt review mới nhất (`status`, `avg_score` một chữ số thập phân,
+  `frames_reviewed`, `low_score_scenes` tối đa 3 mã cảnh điểm **≤ 2** theo thứ tự cảnh,
+  `issues` tối đa 2 nhãn lỗi lặp nhiều nhất, `skip_reason`) hoặc `None`. Ngưỡng cảnh ở đây
+  chặt hơn `low_score_scenes` của CLI (≤ 3) vì câu Telegram chỉ nêu cảnh cần xem lại.
+- Chỉ đọc DB (`ops_status.open_readonly`, `mode=ro`), **không** gọi LLM, **không** trả câu
+  gợi ý do model viết và **không bao giờ** ném hay tạo file: thiếu DB, chưa có hàng cho
+  `content_id`, DB hỏng/khoá/schema lạ đều trả `None`.
+- Không thêm biến môi trường và không thêm công tắc: câu tóm tắt chỉ xuất hiện khi bước
+  review (bật bằng `FRAME_REVIEW_ENABLED`) đã ghi hàng, và topic phòng ban bật bằng
+  `DEPARTMENT_CHAT_ENABLED`. Tin duyệt của T021/T056 **giữ nguyên** khi PR #298 còn mở.
+
 Với `--json`, payload của `run_package` có thêm `frame_review` (khi công tắc bật) gồm
 `status`, `model`, `prompt_version`, `avg_score`, `frames_reviewed`, `frames_skipped`,
 `scenes_total`, `scenes_covered`, `low_score_scenes` (tối đa 3 **cảnh** điểm ≤ 3, gộp
@@ -640,8 +658,9 @@ lên `packaged`.
 - Chưa có test với `report.json` do T010 sinh thật; parser chấp nhận trường tối thiểu và
   bỏ qua trường lạ.
 - Review frame (T063) mới có code + test: **chưa bật trên server** và chưa chạy với model
-  thật trong CI. Slice 2 mới đọc `recent_issue_stats` để ghép ghi chú lỗi vào prompt
-  writer/motion/image; tóm tắt trong tin duyệt Telegram vẫn ở slice sau.
+  thật trong CI. Slice 2 đọc `recent_issue_stats` để ghép ghi chú lỗi vào prompt
+  writer/motion/image. Slice 3 đã kể tóm tắt trong **topic phòng ban**; tin duyệt
+  (`approvals.py`) vẫn chưa có tóm tắt vì PR #298 đang mở trên tệp đó.
 
 ## Cảnh báo hạn token (`token_expiry.py`)
 
@@ -1669,6 +1688,7 @@ số liệu lấy từ job/gói; **không gọi LLM** (`AGENTS.md`: việc xác 
 |---|---|
 | `DISPATCHER_STATE_DB` | `job_events` (id, from/to state) và `dispatcher_jobs` (số thẻ, lý do, lỗi gần nhất) |
 | `PACKAGES_ROOT` | `script.yaml` (tiêu đề đã lọc, số cảnh/giây), `manifest.json` (Brand Guard, số file, caption, đích), `report.json` (số giây đã dựng, mood nhạc) |
+| `VIDEO_REVIEW_STATE_DB` | (tùy chọn) `video_reviews` + `video_frame_reviews`: tóm tắt review frame mới nhất của chính `content_id` để thêm vào tin `packaged` |
 | `OPS_REPORT_QUEUES` + `APPROVAL_TARGET_QUEUES` | bảng `jobs` của các hàng đợi đăng: job `sent` để báo link |
 
 Mọi DB mở `mode=ro`; mô-đun **không** sửa schema hay trạng thái Dispatcher/hàng đợi.
@@ -1684,11 +1704,23 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | text_done → script_review | 🛡️ Brand Guard | `4/5, đạt (ngưỡng 4) — chuyển anh duyệt kịch bản.` |
 | script_review → rendering | 🎬 Dựng video | `Em bắt đầu dựng "…"…` |
 | rendering → rendered | 🎬 Dựng video | `Xong: 54 giây, nhạc mysterious.` |
-| rendered → packaged | 📦 Đóng gói | `Gói đủ 12 file, caption 3 nền tảng.` |
+| rendered → packaged | 📦 Đóng gói | `Gói đủ 12 file, caption 3 nền tảng.` (kèm thêm một câu tóm tắt review frame khi có — xem dưới) |
 | packaged → package_review | 📌 Publisher | `Gói "…" đang chờ anh duyệt.` |
 | package_review → queued | 📌 Publisher | `Đã xếp hàng đăng: youtube-main, telegram-channel.` |
 | hàng đợi `sent` | 📌 Publisher | `Đã đăng: YouTube https://youtu.be/…` (Telegram chỉ link `t.me/<username>/…` khi có `@username`; nếu không: `Đã đăng lên kênh Telegram.`) |
 | lỗi / bị chặn | người phụ trách bước | `Kẹt ở dựng video: …; đã báo Trưởng phòng.` / `Bị chặn — …` |
+
+- Tin `packaged` có thể có **thêm một câu** tóm tắt review frame (T063 slice 3) khi DB
+  review của chính `content_id` đã có hàng (review chạy đồng bộ sau khi gói `packaged`,
+  trước khi Dispatcher ghi sự kiện): `🖼️ Kiểm hình: TB 3.8/5 trên 9 frame; cần xem cảnh
+  s4, s7 (chữ tràn).` Điểm một chữ số thập phân; tối đa 3 mã cảnh điểm ≤ 2 theo thứ tự
+  cảnh; tối đa 2 nhãn lỗi qua **ánh xạ tiếng Việt cố định** (nhãn lạ bị bỏ, không có câu
+  gợi ý của model trong Telegram; mã cảnh qua `_plain_text` và cắt còn 24 ký tự). Trạng
+  thái `review_skipped` thành `🖼️ Kiểm hình: bỏ qua (<lý do>).` Không có hàng review,
+  DB thiếu/hỏng/khoá, hoặc thiếu mô-đun `video_reviews` (nạp **muộn**) thì câu giữ
+  nguyên từng byte. Nhánh "Gói đã đổi" (gửi duyệt lại) **không** có câu này. Không thêm
+  biến môi trường: người kể chuyện đọc `VIDEO_REVIEW_STATE_DB` bằng `mode=ro` và bỏ qua
+  mọi lỗi đọc.
 
 - Tiêu đề chuyện chỉ lấy từ `script.yaml` và **đã lọc**: bỏ ký tự điều khiển, link,
   markdown/HTML; cắt còn tối đa 80 ký tự. Không đưa nội dung Internet thô, token hay
@@ -1735,6 +1767,7 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | `PACKAGES_ROOT` | `/packages` | Nơi đọc gói để lấy số liệu/tiêu đề |
 | `OPS_REPORT_QUEUES`, `APPROVAL_TARGET_QUEUES` | như báo cáo/duyệt | Các DB hàng đợi để báo link khi `sent` |
 | `TELEGRAM_CHANNEL_CHAT_ID` | — | Chỉ dùng để dựng link `t.me` khi đăng Telegram |
+| `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | Tùy chọn, chỉ đọc: DB nhận xét frame để thêm câu tóm tắt vào tin `packaged` (T063 slice 3); thiếu/hỏng thì bỏ câu, không tạo file |
 
 Dùng lại **bot Ops** (`TELEGRAM_CHANNEL_BOT_TOKEN`) và `sendMessage`; mô-đun **chỉ gửi**,
 không mở `getUpdates` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì phần này tắt
@@ -1753,7 +1786,11 @@ lời), sự kiện lỗi/bị chặn, không gửi lại sau khởi động l�
 giới hạn và **không đổi byte nào** của DB Dispatcher; link Telegram chỉ dùng `@username`;
 bỏ qua tồn đọng cũ khi bật lại và gieo lại khi DB nguồn bị tạo lại; thứ tự theo
 `content_id`; quét lỗi bằng con trỏ và kể lại lỗi lặp; lọc lý do bị chặn; gieo mốc chạy
-trong thread. `test_telegram_channel.py` phủ `reply_to_message_id`/`allow_sending_without_reply`.
+trong thread. Slice 3 (T063) thêm: tin `packaged` có câu tóm tắt khi DB review có hàng,
+câu giữ **nguyên từng byte** khi thiếu DB/hàng/hỏng/thiếu mô-đun `video_reviews`, danh
+sách cảnh bị cắt còn 3, `review_skipped` thành câu bỏ qua kèm lý do, nhánh "Gói đã đổi"
+không có câu này, và mã cảnh/nhãn độc hại không chèn được markup hay link.
+`test_telegram_channel.py` phủ `reply_to_message_id`/`allow_sending_without_reply`.
 
 ### Giới hạn
 
@@ -1762,6 +1799,9 @@ trong thread. `test_telegram_channel.py` phủ `reply_to_message_id`/`allow_send
   khởi động lại bình thường không lặp.
 - Tin chỉ là chữ; chưa gửi file/nút duyệt trong chuỗi (nút duyệt vẫn ở topic duyệt của
   T021/T056). Phase 02 gom topic và phase 03 bot riêng sẽ tái dùng mẫu câu này.
+- Câu tóm tắt review frame nằm ở **topic phòng ban**, chưa nằm trong tin duyệt
+  (`approvals.py`, PR #298). DB review đọc lỗi thì tin `packaged` trông như chưa có review
+  và không có cảnh báo riêng — giống mọi lỗi đọc nguồn khác của người kể chuyện.
 - Chưa có lệnh kể lại lịch sử hoặc tắt riêng một `content_id`; muốn dừng thì tắt
   `DEPARTMENT_CHAT_ENABLED`.
 

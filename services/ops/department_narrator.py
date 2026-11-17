@@ -57,6 +57,11 @@ DEFAULT_BACKFILL_WINDOW_SECONDS = 2 * 60 * 60.0
 # Số sự kiện tối đa xử lý mỗi lượt để một DB lớn không giữ thread quá lâu.
 EVENT_BATCH = 50
 MAX_TITLE_CHARS = 80
+# T063 slice 3: câu tóm tắt review frame thêm vào tin `packaged`.
+MAX_FRAME_REVIEW_SCENES = 3
+MAX_FRAME_REVIEW_SCENE_CHARS = 24
+MAX_FRAME_REVIEW_LABELS = 2
+MAX_FRAME_REVIEW_REASON_CHARS = 40
 
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[a-z0-9][a-z0-9-]*$")
@@ -65,6 +70,21 @@ _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
 _SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
 _CAPTION_PLATFORMS = ("youtube", "telegram", "x")
+_FRAME_REVIEW_STATUSES = frozenset({"reviewed", "partial", "review_skipped"})
+# Ánh xạ nhãn lỗi cố định sang câu tiếng Việt. Nhãn lạ bị bỏ, nên chữ do model viết
+# không bao giờ vào Telegram.
+_FRAME_REVIEW_LABELS: Mapping[str, str] = {
+    "text_overflow": "chữ tràn",
+    "text_overlap": "chữ đè",
+    "text_hard_to_read": "chữ khó đọc",
+    "ai_artifact": "lỗi AI",
+    "distorted_image": "hình méo",
+    "off_brand": "lệch brand",
+    "empty_scene": "cảnh trống",
+    "real_person_likeness": "mặt giống người thật",
+    "low_contrast": "tương phản thấp",
+    "other": "khác",
+}
 
 _ROLE_BY_STATE: Mapping[str, tuple[str, str]] = {
     "new": ("", "Trưởng phòng"),
@@ -257,6 +277,23 @@ class JobView:
 
 
 @dataclass(frozen=True)
+class FrameReviewFacts:
+    """Tóm tắt review frame của chính gói (T063) để ghép vào tin ``packaged``.
+
+    Đã lọc ở chỗ đọc: mã cảnh qua ``_plain_text`` và cắt độ dài, nhãn chỉ giữ nhãn có
+    trong :data:`_FRAME_REVIEW_LABELS`, lý do bỏ qua qua ``_sanitize_error_detail``.
+    Không chứa câu gợi ý do model viết.
+    """
+
+    status: str
+    avg_score: float | None = None
+    frames_reviewed: int | None = None
+    low_scenes: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()
+    skip_reason: str = ""
+
+
+@dataclass(frozen=True)
 class PackageFacts:
     title: str = ""
     scene_count: int | None = None
@@ -270,6 +307,7 @@ class PackageFacts:
     caption_platforms: int | None = None
     targets: tuple[str, ...] = ()
     music_mood: str = ""
+    frame_review: FrameReviewFacts | None = None
 
 
 def _open_readonly(path: str) -> sqlite3.Connection | None:
@@ -350,6 +388,91 @@ def _scene_totals(document: Mapping[str, Any]) -> tuple[int | None, float | None
     if not counted:
         return len(scenes), None
     return counted, total
+
+
+def _frame_review_facts(content_id: str) -> FrameReviewFacts | None:
+    """Tóm tắt review frame của gói (T063) đọc read-only; thiếu module/DB/lỗi thì bỏ.
+
+    Nạp muộn ``video_reviews`` để người kể chuyện vẫn chạy khi mô-đun review không có
+    trong ảnh Ops. Không có công tắc riêng: review chỉ ghi hàng khi
+    ``FRAME_REVIEW_ENABLED`` bật, nên không có hàng thì tin giữ nguyên từng byte.
+    DB lấy theo ``VIDEO_REVIEW_STATE_DB`` của tiến trình (cùng biến với bước review).
+    """
+    try:
+        from video_reviews import latest_review_summary  # noqa: PLC0415
+    except Exception:
+        return None
+    try:
+        summary = latest_review_summary(content_id)
+    except Exception:
+        return None
+    if not isinstance(summary, Mapping):
+        return None
+    status = summary.get("status")
+    if status not in _FRAME_REVIEW_STATUSES:
+        return None
+    raw_reason = summary.get("skip_reason")
+    reason = _plain_text(
+        _sanitize_error_detail(
+            "" if raw_reason is None else raw_reason,
+            limit=MAX_FRAME_REVIEW_REASON_CHARS,
+        ),
+        limit=MAX_FRAME_REVIEW_REASON_CHARS,
+    )
+    return FrameReviewFacts(
+        status=str(status),
+        avg_score=_frame_review_score(summary.get("avg_score")),
+        frames_reviewed=_frame_review_count(summary.get("frames_reviewed")),
+        low_scenes=_frame_review_scenes(summary.get("low_score_scenes")),
+        labels=_frame_review_labels(summary.get("issues")),
+        skip_reason=reason,
+    )
+
+
+def _frame_review_score(value: object) -> float | None:
+    """Điểm trung bình hợp lệ trong 0–5; ``None`` cho giá trị lạ."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 5.0:
+        return None
+    return number
+
+
+def _frame_review_count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _frame_review_scenes(value: object) -> tuple[str, ...]:
+    """Mã cảnh đã lọc/cắt độ dài, tối đa :data:`MAX_FRAME_REVIEW_SCENES`, không trùng."""
+    items = value if isinstance(value, (list, tuple)) else ()
+    scenes: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        scene = _plain_text(item, limit=MAX_FRAME_REVIEW_SCENE_CHARS)
+        if scene and scene not in scenes:
+            scenes.append(scene)
+        if len(scenes) >= MAX_FRAME_REVIEW_SCENES:
+            break
+    return tuple(scenes)
+
+
+def _frame_review_labels(value: object) -> tuple[str, ...]:
+    """Chỉ giữ nhãn có trong ánh xạ cố định; nhãn do model bịa bị bỏ."""
+    items = value if isinstance(value, (list, tuple)) else ()
+    labels: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        label = item.strip()
+        if label in _FRAME_REVIEW_LABELS and label not in labels:
+            labels.append(label)
+        if len(labels) >= MAX_FRAME_REVIEW_LABELS:
+            break
+    return tuple(labels)
 
 
 def _read_facts(packages_root: str | None, content_id: str) -> PackageFacts:
@@ -441,6 +564,7 @@ def _read_facts(packages_root: str | None, content_id: str) -> PackageFacts:
         caption_platforms=caption_platforms,
         targets=tuple(targets),
         music_mood=music_mood,
+        frame_review=_frame_review_facts(content_id),
     )
 
 
@@ -469,6 +593,30 @@ def _read_job(conn: sqlite3.Connection | None, content_id: str) -> JobView | Non
 
 
 # ------------------------------------------------------------------ mẫu câu
+
+
+def _frame_review_sentence(facts: FrameReviewFacts | None) -> str:
+    """Câu thêm cho tin ``packaged``; rỗng khi chưa có review hoặc chưa có điểm.
+
+    Mẫu cố định, không gọi LLM: nhãn lỗi qua ánh xạ tiếng Việt, không kèm câu gợi ý.
+    """
+    if facts is None:
+        return ""
+    if facts.status == "review_skipped":
+        suffix = f" ({facts.skip_reason})" if facts.skip_reason else ""
+        return f"🖼️ Kiểm hình: bỏ qua{suffix}."
+    if facts.avg_score is None:
+        return ""
+    line = (
+        f"🖼️ Kiểm hình: TB {facts.avg_score:.1f}/5 trên"
+        f" {facts.frames_reviewed or 0} frame"
+    )
+    if facts.low_scenes:
+        line += "; cần xem cảnh " + ", ".join(facts.low_scenes)
+    if facts.labels:
+        rendered = ", ".join(_FRAME_REVIEW_LABELS[label] for label in facts.labels)
+        line += f" ({rendered})"
+    return line + "."
 
 
 def _render_event(
@@ -533,8 +681,13 @@ def _render_event(
             line = f"📦 Đóng gói: Gói đủ {facts.file_count} file"
             if facts.caption_platforms is not None:
                 line += f", caption {facts.caption_platforms} nền tảng"
-            return line + "."
-        return "📦 Đóng gói: Gói đã đóng xong."
+            text = line + "."
+        else:
+            text = "📦 Đóng gói: Gói đã đóng xong."
+        review = _frame_review_sentence(facts.frame_review)
+        if not review:
+            return text
+        return f"{text} {review}"
 
     if target == "package_review":
         return f"📌 Publisher: Gói {titled} đang chờ anh duyệt."

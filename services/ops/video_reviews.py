@@ -28,6 +28,12 @@ và nâng DB. Vì DB dùng WAL, một lần đọc ``mode=ro`` vẫn có thể t
 file; nếu ``/data`` không cho phép tạo/ghi hai file sidecar đó thì lần đọc lỗi và hàm trả
 ``""`` (ghi chú **im lặng** tắt), nên volume phải cho phép hai file sidecar đó.
 
+``latest_review_summary(content_id)`` là cửa đọc cho người kể chuyện phòng ban (T063
+slice 3): trả **một** dict nhỏ của lượt review mới nhất (trạng thái, điểm trung bình một
+chữ số thập phân, số frame, tối đa ba mã cảnh điểm thấp, tối đa hai nhãn lỗi, lý do bỏ
+qua) hoặc ``None``. Hàm cũng mở DB read-only, **không** trả câu gợi ý do model viết và
+**không bao giờ** ném hay tạo file.
+
 Đường dẫn mặc định ``/data/video-reviews.db`` (env ``VIDEO_REVIEW_STATE_DB``), cùng kiểu
 với ``REPORT_STATE_DB``/``SCRIPT_DRAFT_STATE_DB``. Schema có phiên bản qua
 ``PRAGMA user_version`` và migration chỉ chạy một lần; mở DB của bản mới hơn thì từ chối
@@ -77,6 +83,10 @@ MAX_SUGGESTION_CHARS = 200
 MAX_REASON_CHARS = 32
 MAX_EXAMPLE_CHARS = 160
 MAX_NOTE_CHARS = 400
+# T063 slice 3: tóm tắt một lượt review cho người kể chuyện phòng ban.
+MAX_SUMMARY_SCENES = 3
+MAX_SUMMARY_LABELS = 2
+LOW_SCORE_SCENE_MAX = 2
 
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS video_reviews (
@@ -501,6 +511,145 @@ def prompt_notes_for(
         return render_issue_notes(stats, max_chars=MAX_NOTE_CHARS)
     except Exception:
         return ""
+
+
+def latest_review_summary(
+    content_id: str, environ: Mapping[str, str] | None = None
+) -> dict[str, Any] | None:
+    """Tóm tắt lượt review **mới nhất** của một ``content_id`` cho người kể chuyện (T063).
+
+    Trả dict nhỏ gồm ``status``, ``avg_score`` (một chữ số thập phân), ``frames_reviewed``,
+    ``low_score_scenes`` (tối đa :data:`MAX_SUMMARY_SCENES` mã cảnh có frame điểm
+    <= :data:`LOW_SCORE_SCENE_MAX`, theo thứ tự cảnh trong video), ``issues`` (tối đa
+    :data:`MAX_SUMMARY_LABELS` nhãn lỗi lặp nhiều nhất) và ``skip_reason``. Chỉ đọc DB,
+    **không** gọi model và **không** trả câu gợi ý do model viết; người gọi tự ánh xạ nhãn
+    sang câu tiếng Việt.
+
+    DB mở **read-only** qua ``ops_status.open_readonly``; trả ``None`` khi thiếu DB, chưa
+    có hàng cho ``content_id`` hoặc lỗi bất kỳ (hỏng/khoá/schema lạ) và **không bao giờ**
+    tạo file. ``environ`` mặc định ``os.environ``, dùng cùng biến ``VIDEO_REVIEW_STATE_DB``
+    với bước review.
+    """
+    try:
+        if not isinstance(content_id, str) or not content_id.strip():
+            return None
+        env = os.environ if environ is None else environ
+        path = db_path_from_env(env)
+        if path == ":memory:" or not Path(path).expanduser().is_file():
+            return None
+        return _read_latest_summary(path, content_id.strip())
+    except Exception:
+        return None
+
+
+def _read_latest_summary(path: str, content_id: str) -> dict[str, Any] | None:
+    """Đọc một hàng review mới nhất + frame của nó qua ``ops_status.open_readonly``."""
+    # Import muộn như ``prompt_notes_for``: đường ghi (frame-review/writer) không kéo
+    # theo approvals/telegram.
+    from ops_status import open_readonly  # noqa: PLC0415
+
+    conn = open_readonly(path)
+    if conn is None:
+        return None
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {READ_BUSY_TIMEOUT_MS}")
+        review = conn.execute(
+            "SELECT id, status, skip_reason, avg_score, frames_reviewed"
+            " FROM video_reviews WHERE content_id = ?"
+            " ORDER BY created_at DESC, id DESC LIMIT 1",
+            (content_id,),
+        ).fetchone()
+        if review is None:
+            return None
+        status = str(review["status"])
+        if status not in REVIEW_STATUSES:
+            return None
+        frames = conn.execute(
+            "SELECT scene_id, frame_ts, score, issues FROM video_frame_reviews"
+            " WHERE review_id = ? ORDER BY frame_ts, id",
+            (int(review["id"]),),
+        ).fetchall()
+        raw_avg = review["avg_score"]
+        avg_score = None
+        if (
+            isinstance(raw_avg, (int, float))
+            and not isinstance(raw_avg, bool)
+            and math.isfinite(float(raw_avg))
+            and 0.0 <= float(raw_avg) <= 5.0
+        ):
+            avg_score = round(float(raw_avg), 1)
+        raw_reviewed = review["frames_reviewed"]
+        frames_reviewed = (
+            int(raw_reviewed)
+            if isinstance(raw_reviewed, int)
+            and not isinstance(raw_reviewed, bool)
+            and raw_reviewed >= 0
+            else 0
+        )
+        raw_reason = review["skip_reason"]
+        return {
+            "status": status,
+            "avg_score": avg_score,
+            "frames_reviewed": frames_reviewed,
+            "low_score_scenes": _low_score_scenes(frames),
+            "issues": _summary_issue_labels(frames),
+            "skip_reason": raw_reason if isinstance(raw_reason, str) else "",
+        }
+    finally:
+        conn.close()
+
+
+def _low_score_scenes(rows: Sequence[sqlite3.Row]) -> list[str]:
+    """Mã cảnh có ít nhất một frame điểm <= ngưỡng, theo thứ tự cảnh trong video.
+
+    Sắp theo ``frame_ts`` sớm nhất của frame điểm thấp trong cảnh (hoà thì theo mã cảnh)
+    để câu tiếng Việt đọc theo đúng thứ tự video, rồi cắt :data:`MAX_SUMMARY_SCENES`.
+    """
+    scenes: dict[str, float] = {}
+    for row in rows:
+        score = row["score"]
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, int)
+            or score > LOW_SCORE_SCENE_MAX
+        ):
+            continue
+        raw_scene = row["scene_id"]
+        if not isinstance(raw_scene, str) or not raw_scene.strip():
+            continue
+        name = raw_scene.strip()[:64]
+        moment = row["frame_ts"]
+        seconds = (
+            float(moment)
+            if isinstance(moment, (int, float)) and not isinstance(moment, bool)
+            else 0.0
+        )
+        if name not in scenes or seconds < scenes[name]:
+            scenes[name] = seconds
+    ordered = sorted(scenes.items(), key=lambda item: (item[1], item[0]))
+    return [name for name, _ in ordered[:MAX_SUMMARY_SCENES]]
+
+
+def _summary_issue_labels(rows: Sequence[sqlite3.Row]) -> list[str]:
+    """Nhãn lỗi lặp nhiều nhất của các frame **đã chấm** trong một lượt review."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        score = row["score"]
+        if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5:
+            continue
+        try:
+            labels = json.loads(row["issues"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(labels, list):
+            continue
+        for label in labels:
+            if not isinstance(label, str) or not label.strip():
+                continue
+            name = label.strip()
+            counts[name] = counts.get(name, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [label for label, _ in ordered[:MAX_SUMMARY_LABELS]]
 
 
 def _read_only_issue_stats(
