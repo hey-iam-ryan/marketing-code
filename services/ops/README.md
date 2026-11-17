@@ -732,6 +732,7 @@ mount chỉ đọc. Vòng `runner.py` gọi báo cáo sau mỗi lượt đăng.
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Danh sách `tên_nền_tảng=đường_dẫn_DB`, cách nhau bằng dấu phẩy |
 | `REPORT_TASKS_DIR` | `/app/tasks` | Thư mục `tasks/*.md` cho phần "Việc dev" của báo cáo sáng (compose mount `../tasks:ro`) |
 | `REPORT_PIPELINE_ENABLED` | `1` (bật) | `0`/`false`/`no`/`off` để tắt phần đường ống trong tin báo cáo |
+| `REPORT_BOTTLENECK_ENABLED` | `1` (bật) | `0`/`false`/`no`/`off` để tắt phần "Nút thắt" của báo cáo tuần |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher để đếm trạng thái và lỗi (chỉ đọc, tuỳ chọn) |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt để đếm yêu cầu chờ (chỉ đọc, tuỳ chọn) |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops (dùng chung với đăng Channel); bắt buộc khi bật |
@@ -783,6 +784,7 @@ gửi, không đọc/ghi file key và không deploy. Chạy các lệnh dưới 
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | DB hàng đợi để đếm số liệu |
 | `REPORT_TASKS_DIR` | `/app/tasks` | `tasks/*.md` mount chỉ đọc cho phần "Việc dev" của báo cáo sáng |
 | `REPORT_PIPELINE_ENABLED` | `1` | `0` để tắt phần đường ống; thiếu DB thì phần này tự bỏ qua |
+| `REPORT_BOTTLENECK_ENABLED` | `1` | `0` để tắt phần "Nút thắt" của báo cáo tuần |
 
 Phần đường ống dùng thêm `DISPATCHER_STATE_DB` và `APPROVAL_STATE_DB` (mục Dispatcher/nút
 duyệt); cả hai đều mở ở chế độ chỉ đọc.
@@ -945,6 +947,13 @@ thì tăng `version`.
   `ops_status.collect_status`: `counts` theo trạng thái Dispatcher, `failing` (job lỗi/đã
   dừng), `pending_approvals` (yêu cầu chờ duyệt) và `failed_jobs` (job đăng lỗi theo nền
   tảng). Không có DB đọc được thì trường này vắng mặt và tin nhắn giữ nguyên như trước.
+- Trường `bottleneck` tuỳ chọn (chỉ báo cáo tuần) do `bottleneck_section_from_env` dựng từ
+  `job_events` của Dispatcher và DB duyệt (chỉ đọc): `steps` (trung vị/p90 giây từng cặp
+  `from_state → to_state`), `problem_step` (bước nhiều lần thử lại/lỗi nhất), `errors`
+  (tối đa 3 lỗi đã làm sạch), `approval_waits` (chờ duyệt `script`/`package` riêng),
+  `step_counts` và `published`. Hàm trả dict này để phase sau ghi vào volume trạng thái;
+  hiện **không** ghi tệp. Thiếu DB, DB rỗng hoặc không có số liệu trong 7 ngày thì trường
+  này vắng mặt.
 
 ### Phần đường ống trong tin nhắn
 
@@ -964,6 +973,36 @@ bằng `ops_status.collect_status` với SQLite `mode=ro`: không ghi DB, không
 gọi mạng. Chưa đặt đường dẫn (`DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`), DB không đọc
 được hoặc `REPORT_PIPELINE_ENABLED=0` thì khối này bị bỏ qua với **một dòng log DEBUG**
 không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường.
+
+### Phần "Nút thắt" trong tin nhắn (chỉ báo cáo tuần)
+
+Báo cáo tuần có thêm khối `Nút thắt (7 ngày):` tính **hoàn toàn bằng code, không gọi LLM**
+từ hai nguồn chỉ đọc: bảng append-only `job_events` của Dispatcher và bảng
+`approval_requests` của DB duyệt. Cửa sổ là 7 ngày theo lịch địa phương của
+`REPORT_TIMEZONE` tính đến lúc dựng báo cáo (qua DST vẫn đúng ngày trên lịch). Khối gồm:
+
+- tối đa 3 bước chậm nhất, mỗi dòng `from_state → to_state · trung vị … · p90 … (N lượt)`;
+  thời gian mỗi bước chỉ tính khi sự kiện trước và sự kiện chuyển tiếp đều trong cửa sổ và
+  nối tiếp trạng thái;
+- `Nhiều lần thử/lỗi nhất:` bước có tổng số lần chuyển lùi (không tính `rejected`) và số
+  job đang lỗi nhiều nhất;
+- `Lỗi hay gặp:` tối đa 3 thông điệp lỗi lặp nhiều nhất từ `dispatcher_jobs.last_error`
+  (và ghi chú lỗi trong `job_events.note` nếu có), đã đi qua
+  `dispatcher._sanitize_error_detail`;
+- `Chờ duyệt:` trung vị/p90 thời gian từ lúc gửi yêu cầu đến lúc quyết định, tách riêng
+  `script` (kịch bản) và `package` (gói); yêu cầu còn `pending`/`expired` không được tính;
+- `Video qua bước:` số video phân biệt đã qua mỗi trạng thái Dispatcher và `đã đăng` (số
+  video sang `queued`, tức đã duyệt gói và bàn giao Publisher).
+
+Khối tối đa **14 dòng** (3 bước + 3 lỗi + các dòng tổng); tin nhắn vẫn được cắt theo giới
+hạn 4096 đơn vị UTF-16. Số liệu đọc bằng SQLite `mode=ro`, không ghi DB, không gọi mạng.
+Hàm `bottleneck_section_from_env(env, now)` trả **cùng số liệu** dưới dạng dict JSON-able
+(`version`, `window`, `steps`, `problem_step`, `errors`, `approval_waits`, `step_counts`,
+`published`) để phase sau ghi vào volume trạng thái; hiện hàm **không** ghi tệp. Thiếu
+`DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`, DB/bảng chưa có, DB rỗng hoặc không có sự kiện,
+lỗi và quyết định nào trong cửa sổ thì khối bị bỏ qua với **một dòng log DEBUG** không
+chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường. `REPORT_BOTTLENECK_ENABLED=0`
+tắt hẳn khối này.
 
 ### Phần "Việc dev" trong tin nhắn (chỉ báo cáo sáng)
 
@@ -1006,7 +1045,11 @@ chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thi�
 bởi chính `DispatcherStore`/`ApprovalStore`/`OpsQueue`: có đủ bốn nhóm số liệu, lỗi được
 làm sạch, mỗi danh sách cắt ở 5 dòng kèm `và N mục khác`, bỏ qua an toàn khi thiếu/không
 đọc được DB, `REPORT_PIPELINE_ENABLED=0` tắt phần này, và sha256 + mtime của cả ba DB
-không đổi sau khi dựng báo cáo. Phần "Việc dev" có test riêng trong
+không đổi sau khi dựng báo cáo. Phần "Nút thắt" có test riêng trong `test_reports.py` với
+DB giả (`job_events` + yêu cầu duyệt): nút thắt rõ (bước dựng chậm, hai lần thử lại, lỗi
+lặp lại), top 3 lỗi đã làm sạch, trung vị/p90 chờ duyệt theo `script`/`package`, DB rỗng
+hoặc thiếu bảng thì bỏ khối, biên cửa sổ 7 ngày theo `REPORT_TIMEZONE` (kể cả DST), và
+báo cáo sáng không có khối này. Phần "Việc dev" có test riêng trong
 `test_dev_progress.py` (frontmatter, thứ tự ưu tiên, cắt 5 việc, `bi-chan`, dòng chờ
 Giám đốc, thư mục thiếu) và test tích hợp trong `test_reports.py` (tin nhắn, CLI xem
 trước, chỉ báo cáo sáng, nguồn lỗi không chặn báo cáo).

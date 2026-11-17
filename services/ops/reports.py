@@ -10,7 +10,11 @@ chỉ được đọc trong hàm thuần ``report_settings_from_env`` và CLI xe
 đúng định dạng này. Phần ``pipeline`` tuỳ chọn đọc trạng thái Dispatcher/duyệt/hàng đợi
 qua ``ops_status.collect_status`` (chỉ đọc) và tự bỏ qua khi thiếu DB hoặc đặt
 ``REPORT_PIPELINE_ENABLED=0``. Phần ``dev_progress`` (chỉ báo cáo sáng) đọc tiến độ
-``tasks/*.md`` qua ``dev_progress`` (chỉ đọc, không gọi LLM).
+``tasks/*.md`` qua ``dev_progress`` (chỉ đọc, không gọi LLM). Phần ``bottleneck`` (chỉ
+báo cáo tuần) tính trung vị/p90 từng bước, lần thử lại, lỗi hay gặp và thời gian chờ
+duyệt từ ``job_events`` của Dispatcher và DB duyệt (chỉ đọc, không gọi LLM); hàm
+``bottleneck_section_from_env`` trả cùng số liệu dưới dạng dict để phase sau ghi vào
+volume trạng thái.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#báo-cáo``),
 mục 4.4 (việc định kỳ do Dispatcher chạy bằng code) và mục 9 Phase 4.
@@ -48,6 +52,8 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import approvals
+import dispatcher
 import ops_status
 from dev_progress import dev_progress_section_from_env
 from dispatcher import _sanitize_error_detail
@@ -68,6 +74,14 @@ MAX_PIPELINE_ERROR_CHARS = 160
 MAX_PIPELINE_TEXT_CHARS = 80
 MAX_DEV_ITEMS = 5
 MAX_DEV_TITLE_CHARS = 64
+BOTTLENECK_FORMAT_VERSION = 1
+BOTTLENECK_ENABLED_ENV = "REPORT_BOTTLENECK_ENABLED"
+BOTTLENECK_WINDOW_DAYS = 7
+MAX_BOTTLENECK_STEPS = 3
+MAX_BOTTLENECK_ERRORS = 3
+MAX_BOTTLENECK_ERROR_CHARS = 160
+MAX_BOTTLENECK_LINES = 14
+_BOTTLENECK_CREATE_NOTE = "tạo job"
 DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_MAX_SECONDS = 900.0
 
@@ -190,12 +204,14 @@ def build_report(
     analyst: Mapping[str, Any] | None = None,
     pipeline: Mapping[str, Any] | None = None,
     dev_progress: Mapping[str, Any] | None = None,
+    bottleneck: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dựng dict số liệu version 1 cho một loại báo cáo.
 
     ``analyst`` là phần tuỳ chọn do T023 cung cấp (số liệu tuần + đề xuất),
-    ``pipeline`` là phần tuỳ chọn đọc từ ``ops_status.collect_status`` và
-    ``dev_progress`` là phần "Việc dev" đọc từ ``tasks/*.md`` (chỉ báo cáo sáng).
+    ``pipeline`` là phần tuỳ chọn đọc từ ``ops_status.collect_status``,
+    ``dev_progress`` là phần "Việc dev" đọc từ ``tasks/*.md`` (chỉ báo cáo sáng) và
+    ``bottleneck`` là phần "Nút thắt" đọc từ DB Dispatcher/duyệt (chỉ báo cáo tuần).
     Chỉ thêm các trường này khi có, nên báo cáo không bật các phần đó giữ nguyên định
     dạng cũ.
     """
@@ -224,6 +240,10 @@ def build_report(
         if not isinstance(dev_progress, Mapping):
             raise TypeError("dev_progress phải là mapping hoặc None")
         result["dev_progress"] = dict(dev_progress)
+    if bottleneck is not None and kind is ReportKind.WEEKLY:
+        if not isinstance(bottleneck, Mapping):
+            raise TypeError("bottleneck phải là mapping hoặc None")
+        result["bottleneck"] = dict(bottleneck)
     return result
 
 
@@ -371,6 +391,211 @@ def pipeline_section_from_env(
     return section
 
 
+def build_bottleneck_section(
+    events: Iterable[Mapping[str, Any]],
+    jobs: Iterable[Mapping[str, Any]],
+    approvals_data: Iterable[Mapping[str, Any]],
+    now: float,
+    *,
+    timezone: str = DEFAULT_TIMEZONE,
+) -> dict[str, Any] | None:
+    """Tính phần "Nút thắt" từ dữ liệu Ops đã đọc; ``None`` khi không có số liệu.
+
+    Cửa sổ là 7 ngày theo lịch địa phương của ``timezone`` tính đến ``now`` (qua DST
+    vẫn đúng ngày trên lịch). Đầu vào là các mapping thô:
+
+    - ``events``: ``content_id``, ``at``, ``from_state``, ``to_state`` (``note`` tuỳ chọn)
+      từ ``job_events`` của Dispatcher.
+    - ``jobs``: ``state``, ``last_error``, ``updated_at`` từ ``dispatcher_jobs``.
+    - ``approvals_data``: ``kind``, ``state``, ``created_at``, ``decided_at`` từ
+      ``approval_requests``.
+
+    Thời gian mỗi bước chỉ tính khi cả sự kiện trước và sự kiện chuyển tiếp đều nằm
+    trong cửa sổ và nối tiếp trạng thái (``previous.to_state == event.from_state``),
+    nên số liệu không bị kéo dài bởi job cũ. Trả dict JSON-able gồm ``steps`` (trung vị
+    và p90 từng cặp ``from_state → to_state``), ``problem_step`` (bước nhiều lần thử
+    lại/lỗi nhất), ``errors`` (tối đa 3 lỗi đã làm sạch), ``approval_waits`` (script và
+    package riêng), ``step_counts`` (số video phân biệt qua mỗi bước) và ``published``
+    (số video đã sang ``queued``, tức đã duyệt gói và bàn giao Publisher).
+    """
+    now_value = _require_epoch("now", now)
+    tz = _require_timezone(timezone)
+    window_start = _bottleneck_window_start(now_value, tz)
+
+    by_content: dict[str, list[dict[str, Any]]] = {}
+    for order, raw in enumerate(events):
+        row = _bottleneck_event(raw)
+        if row is not None:
+            by_content.setdefault(row["content_id"], []).append(
+                {**row, "_order": order}
+            )
+
+    step_samples: dict[tuple[str, str], list[float]] = {}
+    step_counts: dict[str, set[str]] = {}
+    retries: dict[str, int] = {}
+    error_counts: dict[str, int] = {}
+    messages: dict[str, int] = {}
+
+    for content_id, rows in by_content.items():
+        rows.sort(key=lambda row: (row["at"], row["_order"]))
+        for index, row in enumerate(rows):
+            if not window_start <= row["at"] <= now_value:
+                continue
+            step_counts.setdefault(row["to_state"], set()).add(content_id)
+            if _is_bottleneck_retry(row["from_state"], row["to_state"]):
+                assert row["from_state"] is not None
+                retries[row["from_state"]] = retries.get(row["from_state"], 0) + 1
+            note = row["note"]
+            if note and note != _BOTTLENECK_CREATE_NOTE:
+                _count_bottleneck_error(messages, note)
+            if index == 0:
+                continue
+            previous = rows[index - 1]
+            if previous["to_state"] != row["from_state"]:
+                continue
+            if not window_start <= previous["at"] <= now_value:
+                continue
+            step_samples.setdefault(
+                (str(row["from_state"]), row["to_state"]), []
+            ).append(max(0.0, row["at"] - previous["at"]))
+
+    for raw in jobs:
+        row = _bottleneck_job(raw)
+        if row is None or not window_start <= row["updated_at"] <= now_value:
+            continue
+        if row["last_error"]:
+            error_counts[row["state"]] = error_counts.get(row["state"], 0) + 1
+            _count_bottleneck_error(messages, row["last_error"])
+
+    waits: dict[str, list[float]] = {}
+    for raw in approvals_data:
+        row = _bottleneck_approval(raw)
+        if row is None or row["state"] not in ("approved", "rejected"):
+            continue
+        if row["decided_at"] is None or row["created_at"] is None:
+            continue
+        if not window_start <= row["decided_at"] <= now_value:
+            continue
+        waits.setdefault(row["kind"], []).append(
+            max(0.0, row["decided_at"] - row["created_at"])
+        )
+
+    approval_waits = {
+        kind: _duration_stats(waits.get(kind, []))
+        for kind in (approvals.KIND_SCRIPT, approvals.KIND_PACKAGE)
+    }
+    if (
+        not step_counts
+        and not messages
+        and not any(data["count"] for data in approval_waits.values())
+    ):
+        return None
+
+    steps = [
+        {
+            "from_state": from_state,
+            "to_state": to_state,
+            "count": len(values),
+            "median_seconds": _rounded_seconds(_percentile(values, 0.5)),
+            "p90_seconds": _rounded_seconds(_percentile(values, 0.9)),
+        }
+        for (from_state, to_state), values in step_samples.items()
+    ]
+    steps.sort(
+        key=lambda item: (
+            -item["median_seconds"],
+            -item["p90_seconds"],
+            item["from_state"],
+            item["to_state"],
+        )
+    )
+
+    problem_step = _bottleneck_problem_step(retries, error_counts)
+    top_errors = [
+        {"message": message, "count": count}
+        for message, count in sorted(
+            messages.items(), key=lambda item: (-item[1], item[0])
+        )[:MAX_BOTTLENECK_ERRORS]
+    ]
+    counts = {
+        state: len(step_counts[state])
+        for state in sorted(step_counts, key=_bottleneck_state_key)
+    }
+    return {
+        "version": BOTTLENECK_FORMAT_VERSION,
+        "generated_at": now_value,
+        "timezone": timezone,
+        "window": {
+            "seconds": int(round(now_value - window_start)),
+            "from": window_start,
+            "to": now_value,
+        },
+        "steps": steps,
+        "problem_step": problem_step,
+        "errors": top_errors,
+        "approval_waits": approval_waits,
+        "step_counts": counts,
+        "published": len(step_counts.get(dispatcher.QUEUED, ())),
+    }
+
+
+def bottleneck_section_from_env(
+    env: Mapping[str, str], now: float
+) -> dict[str, Any] | None:
+    """Đọc DB Dispatcher/duyệt ở chế độ chỉ đọc và trả phần "Nút thắt" cho báo cáo tuần.
+
+    Cùng số liệu với phần hiển thị trên Telegram, dưới dạng dict JSON-able để phase sau
+    ghi vào volume trạng thái (hàm này **không** ghi tệp). Chỉ đọc
+    ``DISPATCHER_STATE_DB``/``APPROVAL_STATE_DB``/``REPORT_TIMEZONE``; thiếu cấu hình,
+    DB/bảng chưa có, DB rỗng hoặc đọc lỗi thì trả ``None`` và log DEBUG một dòng không
+    chứa đường dẫn. ``REPORT_BOTTLENECK_ENABLED=0`` tắt hẳn phần này.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if not _bottleneck_enabled(env):
+        return None
+    if not _env_text(env, ops_status.DISPATCHER_DB_ENV) and not _env_text(
+        env, ops_status.APPROVAL_DB_ENV
+    ):
+        logging.getLogger(__name__).debug(
+            "Bỏ phần Nút thắt của báo cáo tuần;"
+            " chưa cấu hình DB Dispatcher hoặc duyệt"
+        )
+        return None
+
+    now_value = _require_epoch("now", now)
+    timezone = _env_text(env, ops_status.TIMEZONE_ENV) or DEFAULT_TIMEZONE
+    try:
+        tz = _require_timezone(timezone)
+        window_start = _bottleneck_window_start(now_value, tz)
+        events, jobs, approval_rows = _read_bottleneck_sources(
+            env, window_start, now_value
+        )
+    except Exception:
+        logging.getLogger(__name__).debug(
+            "Bỏ phần Nút thắt của báo cáo tuần; không đọc được DB trạng thái"
+        )
+        return None
+    try:
+        section = build_bottleneck_section(
+            events,
+            jobs,
+            approval_rows,
+            now_value,
+            timezone=timezone,
+        )
+    except (TypeError, ValueError):
+        logging.getLogger(__name__).debug(
+            "Bỏ phần Nút thắt của báo cáo tuần; dữ liệu không hợp lệ"
+        )
+        return None
+    if section is None:
+        logging.getLogger(__name__).debug(
+            "Bỏ phần Nút thắt của báo cáo tuần; chưa có số liệu trong 7 ngày"
+        )
+    return section
+
+
 def format_message(report: Mapping[str, Any]) -> str:
     """Soạn tin nhắn tiếng Việt ngắn cho topic ``#báo-cáo`` từ dict số liệu.
 
@@ -439,6 +664,11 @@ def format_message(report: Mapping[str, Any]) -> str:
         if not isinstance(pipeline, Mapping):
             raise TypeError("pipeline trong report phải là mapping")
         lines.extend(_pipeline_lines(pipeline))
+    bottleneck = report.get("bottleneck")
+    if bottleneck is not None and kind is ReportKind.WEEKLY:
+        if not isinstance(bottleneck, Mapping):
+            raise TypeError("bottleneck trong report phải là mapping")
+        lines.extend(_bottleneck_lines(bottleneck))
     return _fit_message(lines)
 
 
@@ -754,6 +984,7 @@ class ReportRunner:
         analyst_auto: bool = True,
         pipeline_source: Callable[[float], Mapping[str, Any] | None] | None = None,
         dev_progress_source: Callable[[], Mapping[str, Any] | None] | None = None,
+        bottleneck_source: Callable[[float], Mapping[str, Any] | None] | None = None,
     ) -> None:
         if not isinstance(settings, ReportSettings):
             raise TypeError("settings phải là ReportSettings")
@@ -771,6 +1002,8 @@ class ReportRunner:
             raise TypeError("pipeline_source phải là hàm gọi được hoặc None")
         if dev_progress_source is not None and not callable(dev_progress_source):
             raise TypeError("dev_progress_source phải là hàm gọi được hoặc None")
+        if bottleneck_source is not None and not callable(bottleneck_source):
+            raise TypeError("bottleneck_source phải là hàm gọi được hoặc None")
         base = _require_positive("backoff_base_seconds", backoff_base_seconds)
         cap = _require_positive("backoff_max_seconds", backoff_max_seconds)
         if cap < base:
@@ -795,6 +1028,8 @@ class ReportRunner:
         self._pipeline_logged = False
         self._dev_progress_source = dev_progress_source
         self._dev_progress_logged = False
+        self._bottleneck_source = bottleneck_source
+        self._bottleneck_logged = False
         # Trạng thái chỉ trong bộ nhớ, mất khi khởi động lại (đúng ý "đến khi restart").
         self._failures: dict[ReportKind, int] = {}
         self._retry_at: dict[ReportKind, float] = {}
@@ -842,6 +1077,9 @@ class ReportRunner:
             if kind is ReportKind.MORNING and not dev_loaded:
                 dev_section = self._dev_progress()
                 dev_loaded = True
+            bottleneck_section = (
+                self._bottleneck(now_value) if kind is ReportKind.WEEKLY else None
+            )
             report = build_report(
                 kind,
                 jobs_by_platform,
@@ -850,6 +1088,7 @@ class ReportRunner:
                 analyst=analyst_section,
                 pipeline=pipeline_section,
                 dev_progress=dev_section if kind is ReportKind.MORNING else None,
+                bottleneck=bottleneck_section,
             )
             message = format_message(report)
             try:
@@ -965,6 +1204,34 @@ class ReportRunner:
                 self._dev_progress_logged = True
                 logging.getLogger(__name__).debug(
                     "Phần Việc dev không phải mapping; bỏ phần này"
+                )
+            return None
+        return dict(section)
+
+    def _bottleneck(self, now: float) -> Mapping[str, Any] | None:
+        """Dựng phần "Nút thắt" của báo cáo tuần; lỗi thì bỏ phần này.
+
+        Không nối thông điệp ngoại lệ vào log vì nguồn dữ liệu có thể chứa đường dẫn
+        nội bộ; chỉ log DEBUG một lần cho mỗi tiến trình.
+        """
+        if self._bottleneck_source is None:
+            return None
+        try:
+            section = self._bottleneck_source(now)
+        except Exception:
+            if not self._bottleneck_logged:
+                self._bottleneck_logged = True
+                logging.getLogger(__name__).debug(
+                    "Bỏ phần Nút thắt của báo cáo tuần; không đọc được số liệu"
+                )
+            return None
+        if section is None:
+            return None
+        if not isinstance(section, Mapping):
+            if not self._bottleneck_logged:
+                self._bottleneck_logged = True
+                logging.getLogger(__name__).debug(
+                    "Phần Nút thắt không phải mapping; bỏ phần này"
                 )
             return None
         return dict(section)
@@ -1169,6 +1436,363 @@ def _pipeline_failed_line(item: Mapping[str, Any]) -> str:
     if error:
         parts.append(f"lỗi: {error}")
     return " · ".join(parts)
+
+
+_BOTTLENECK_STATE_ORDER = {
+    state: index for index, state in enumerate(dispatcher.STATES)
+}
+_BOTTLENECK_EVENT_COLUMNS = frozenset(
+    {"content_id", "at", "from_state", "to_state", "note"}
+)
+_BOTTLENECK_JOB_COLUMNS = frozenset({"state", "last_error", "updated_at"})
+_BOTTLENECK_APPROVAL_COLUMNS = frozenset(
+    {"kind", "state", "created_at", "decided_at"}
+)
+
+
+def _bottleneck_enabled(env: Mapping[str, str]) -> bool:
+    value = _env_text(env, BOTTLENECK_ENABLED_ENV).casefold()
+    return value not in _PIPELINE_OFF_VALUES
+
+
+def _bottleneck_window_start(now: float, tz: ZoneInfo) -> float:
+    """Mốc đầu cửa sổ 7 ngày theo lịch địa phương (đúng qua DST)."""
+    local = dt.datetime.fromtimestamp(now, tz)
+    return (local - dt.timedelta(days=BOTTLENECK_WINDOW_DAYS)).timestamp()
+
+
+def _bottleneck_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) else None
+
+
+def _bottleneck_event(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    content_id = raw.get("content_id")
+    at = _bottleneck_number(raw.get("at"))
+    to_state = raw.get("to_state")
+    if not isinstance(content_id, str) or not content_id:
+        return None
+    if at is None or not isinstance(to_state, str) or not to_state:
+        return None
+    from_state = raw.get("from_state")
+    if from_state is not None and not isinstance(from_state, str):
+        from_state = None
+    note = raw.get("note")
+    return {
+        "content_id": content_id,
+        "at": at,
+        "from_state": from_state,
+        "to_state": to_state,
+        "note": note if isinstance(note, str) else None,
+    }
+
+
+def _bottleneck_job(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    state = raw.get("state")
+    updated_at = _bottleneck_number(raw.get("updated_at"))
+    if not isinstance(state, str) or not state or updated_at is None:
+        return None
+    last_error = raw.get("last_error")
+    return {
+        "state": state,
+        "last_error": last_error if isinstance(last_error, str) else None,
+        "updated_at": updated_at,
+    }
+
+
+def _bottleneck_approval(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    kind = raw.get("kind")
+    state = raw.get("state")
+    if not isinstance(kind, str) or not kind or not isinstance(state, str):
+        return None
+    return {
+        "kind": kind,
+        "state": state,
+        "created_at": _bottleneck_number(raw.get("created_at")),
+        "decided_at": _bottleneck_number(raw.get("decided_at")),
+    }
+
+
+def _is_bottleneck_retry(from_state: object, to_state: object) -> bool:
+    """Chuyển lùi trong dây chuyền (không tính ``rejected``) là một lần thử lại."""
+    if not isinstance(from_state, str) or not isinstance(to_state, str):
+        return False
+    if to_state == dispatcher.REJECTED:
+        return False
+    source = _BOTTLENECK_STATE_ORDER.get(from_state)
+    target = _BOTTLENECK_STATE_ORDER.get(to_state)
+    return source is not None and target is not None and target < source
+
+
+def _bottleneck_state_key(state: str) -> tuple[int, str]:
+    return (
+        _BOTTLENECK_STATE_ORDER.get(state, len(_BOTTLENECK_STATE_ORDER)),
+        state,
+    )
+
+
+def _count_bottleneck_error(messages: dict[str, int], text: str) -> None:
+    sanitized = _sanitize_error_detail(text, limit=MAX_BOTTLENECK_ERROR_CHARS)
+    if sanitized:
+        messages[sanitized] = messages.get(sanitized, 0) + 1
+
+
+def _bottleneck_problem_step(
+    retries: Mapping[str, int], errors: Mapping[str, int]
+) -> dict[str, Any] | None:
+    candidates = []
+    for state in set(retries) | set(errors):
+        retry_count = retries.get(state, 0)
+        error_count = errors.get(state, 0)
+        total = retry_count + error_count
+        if total:
+            candidates.append((total, retry_count, error_count, state))
+    if not candidates:
+        return None
+    total, retry_count, error_count, state = max(
+        candidates,
+        key=lambda item: (
+            item[0],
+            item[1],
+            -_bottleneck_state_key(item[3])[0],
+            item[3],
+        ),
+    )
+    return {
+        "state": state,
+        "retries": retry_count,
+        "errors": error_count,
+        "total": total,
+    }
+
+
+def _percentile(values: Sequence[float], fraction: float) -> float:
+    """Phân vị nội suy tuyến tính; danh sách một phần tử trả chính giá trị đó."""
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError("không tính được phân vị của danh sách rỗng")
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return ordered[lower]
+    weight = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * weight
+
+
+def _rounded_seconds(value: float) -> int:
+    return int(round(value))
+
+
+def _duration_stats(values: Sequence[float]) -> dict[str, Any]:
+    if not values:
+        return {"count": 0, "median_seconds": None, "p90_seconds": None}
+    return {
+        "count": len(values),
+        "median_seconds": _rounded_seconds(_percentile(values, 0.5)),
+        "p90_seconds": _rounded_seconds(_percentile(values, 0.9)),
+    }
+
+
+def _read_bottleneck_sources(
+    env: Mapping[str, str], window_start: float, now: float
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Đọc job_events, lỗi hiện tại và yêu cầu duyệt trong cửa sổ, chỉ đọc.
+
+    DB/bảng chưa có thì trả danh sách rỗng; thiếu cột thì ``_require_columns`` ném
+    ``ValueError`` để nơi gọi bỏ phần này. Không ghi, không migrate, không gọi mạng.
+    """
+    dispatcher_path = (
+        _env_text(env, ops_status.DISPATCHER_DB_ENV) or dispatcher.DEFAULT_STATE_DB
+    )
+    approval_path = (
+        _env_text(env, ops_status.APPROVAL_DB_ENV) or approvals.DEFAULT_STATE_DB
+    )
+
+    events: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
+    conn = ops_status.open_readonly(dispatcher_path)
+    if conn is not None:
+        try:
+            if ops_status._require_columns(
+                conn, "job_events", _BOTTLENECK_EVENT_COLUMNS
+            ):
+                events = [
+                    {
+                        "content_id": str(row["content_id"]),
+                        "at": float(row["at"]),
+                        "from_state": row["from_state"],
+                        "to_state": str(row["to_state"]),
+                        "note": row["note"],
+                    }
+                    for row in conn.execute(
+                        "SELECT content_id, at, from_state, to_state, note"
+                        " FROM job_events WHERE at >= ? AND at <= ?"
+                        " ORDER BY content_id, id",
+                        (window_start, now),
+                    )
+                ]
+            if ops_status._require_columns(
+                conn, "dispatcher_jobs", _BOTTLENECK_JOB_COLUMNS
+            ):
+                jobs = [
+                    {
+                        "state": str(row["state"]),
+                        "last_error": row["last_error"],
+                        "updated_at": float(row["updated_at"]),
+                    }
+                    for row in conn.execute(
+                        "SELECT state, last_error, updated_at"
+                        " FROM dispatcher_jobs"
+                        " WHERE updated_at >= ? AND updated_at <= ?",
+                        (window_start, now),
+                    )
+                ]
+        finally:
+            conn.close()
+
+    approval_rows: list[dict[str, Any]] = []
+    conn = ops_status.open_readonly(approval_path)
+    if conn is not None:
+        try:
+            if ops_status._require_columns(
+                conn, "approval_requests", _BOTTLENECK_APPROVAL_COLUMNS
+            ):
+                approval_rows = [
+                    {
+                        "kind": str(row["kind"]),
+                        "state": str(row["state"]),
+                        "created_at": row["created_at"],
+                        "decided_at": row["decided_at"],
+                    }
+                    for row in conn.execute(
+                        "SELECT kind, state, created_at, decided_at"
+                        " FROM approval_requests"
+                        " WHERE decided_at IS NOT NULL"
+                        " AND decided_at >= ? AND decided_at <= ?",
+                        (window_start, now),
+                    )
+                ]
+        finally:
+            conn.close()
+    return events, jobs, approval_rows
+
+
+def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
+    """Các dòng "Nút thắt" ngắn: tối đa 3 bước chậm, 3 lỗi và 14 dòng.
+
+    Dữ liệu đến từ DB nên được làm phẳng và cắt độ dài; lỗi đã qua sanitizer của
+    Dispatcher. Bước không có đủ trung vị/p90 bị bỏ qua thay vì làm hỏng tin nhắn.
+    """
+    lines = ["Nút thắt (7 ngày):"]
+
+    steps = section.get("steps")
+    if isinstance(steps, (list, tuple)):
+        shown = 0
+        for item in steps:
+            if shown >= MAX_BOTTLENECK_STEPS:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            from_state = _pipeline_text(item.get("from_state"), 40) or "tạo"
+            to_state = _pipeline_text(item.get("to_state"), 40)
+            median = _pipeline_age(item.get("median_seconds"))
+            p90 = _pipeline_age(item.get("p90_seconds"))
+            count = _pipeline_int(item.get("count"))
+            if not to_state or median is None or p90 is None:
+                continue
+            lines.append(
+                f"- {from_state} → {to_state} · trung vị"
+                f" {ops_status._format_age(median)} ·"
+                f" p90 {ops_status._format_age(p90)} ({count} lượt)"
+            )
+            shown += 1
+
+    problem = section.get("problem_step")
+    if isinstance(problem, Mapping):
+        state = _pipeline_text(problem.get("state"), 40)
+        retry_count = _pipeline_int(problem.get("retries"))
+        error_count = _pipeline_int(problem.get("errors"))
+        parts = []
+        if retry_count:
+            parts.append(f"{retry_count} lần thử lại")
+        if error_count:
+            parts.append(f"{error_count} lỗi")
+        if state and parts:
+            lines.append(
+                f"- Nhiều lần thử/lỗi nhất: {state} · " + " · ".join(parts)
+            )
+
+    errors = section.get("errors")
+    if isinstance(errors, (list, tuple)) and errors:
+        error_lines: list[str] = []
+        for item in errors:
+            if len(error_lines) >= MAX_BOTTLENECK_ERRORS:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            message = _pipeline_error(item.get("message"))
+            if not message:
+                continue
+            count = _pipeline_int(item.get("count"))
+            error_lines.append(f"  - {message}" + (f" ({count})" if count else ""))
+        if error_lines:
+            lines.append("- Lỗi hay gặp:")
+            lines.extend(error_lines)
+
+    waits = section.get("approval_waits")
+    if isinstance(waits, Mapping):
+        parts = []
+        for kind, label in (("script", "kịch bản"), ("package", "gói")):
+            data = waits.get(kind)
+            if not isinstance(data, Mapping):
+                continue
+            count = _pipeline_int(data.get("count"))
+            median = _pipeline_age(data.get("median_seconds"))
+            p90 = _pipeline_age(data.get("p90_seconds"))
+            if not count or median is None or p90 is None:
+                continue
+            parts.append(
+                f"{label} trung vị {ops_status._format_age(median)}"
+                f" · p90 {ops_status._format_age(p90)} ({count})"
+            )
+        lines.append(
+            "- Chờ duyệt: " + ("; ".join(parts) if parts else "chưa có số liệu")
+        )
+
+    counts = section.get("step_counts")
+    if isinstance(counts, Mapping):
+        parts = []
+        known = [
+            state for state in dispatcher.STATES if state != dispatcher.QUEUED
+        ]
+        unknown = sorted(
+            name
+            for name in counts
+            if isinstance(name, str) and name not in _BOTTLENECK_STATE_ORDER
+        )
+        for state in known + unknown:
+            count = _pipeline_int(counts.get(state))
+            if count:
+                parts.append(f"{_pipeline_text(state, 40)} {count}")
+        published = _pipeline_int(section.get("published"))
+        lines.append(
+            "- Video qua bước: "
+            + (" · ".join(parts) if parts else "chưa có")
+            + f" · đã đăng {published}"
+        )
+
+    return lines[:MAX_BOTTLENECK_LINES]
 
 
 def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
@@ -1400,6 +2024,11 @@ def main(
             if kind == ReportKind.MORNING.value
             else None
         )
+        bottleneck_section = (
+            bottleneck_section_from_env(environment, now)
+            if kind == ReportKind.WEEKLY.value
+            else None
+        )
         message = format_message(
             build_report(
                 ReportKind(kind),
@@ -1408,6 +2037,7 @@ def main(
                 timezone=_env_text(environment, "REPORT_TIMEZONE") or DEFAULT_TIMEZONE,
                 pipeline=pipeline_section_from_env(environment, now),
                 dev_progress=dev_section,
+                bottleneck=bottleneck_section,
             )
         )
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:

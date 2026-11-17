@@ -40,6 +40,7 @@ from reports import (  # noqa: E402
     ReportStateStore,
     WEEKLY_WINDOW_SECONDS,
     aggregate,
+    bottleneck_section_from_env,
     build_pipeline_section,
     build_report,
     format_message,
@@ -1442,6 +1443,505 @@ class RunnerPipelineTest(unittest.TestCase):
         self.assertEqual(len(self.messages), 1)
         self.assertIn("Báo cáo sáng Ops", self.messages[0])
         self.assertNotIn("Đường ống nội dung:", self.messages[0])
+        self.assertNotIn("secret-value-123", str(logs.output))
+        self.assertNotIn("/tmp/private.db", str(logs.output))
+
+
+BOTTLENECK_RAW_ERROR = (
+    "Timeout gọi video-factory tại https://video.example/render?token=secret"
+    " file /srv/ops/out.mp4 hash abcdefghijklmnopqrstuvwxyz0123456789"
+)
+BOTTLENECK_CLEAN_ERROR = (
+    "Timeout gọi video-factory tại [url] file [path] hash [token]"
+)
+
+
+class BottleneckReportTest(unittest.TestCase):
+    """Phần "Nút thắt" của báo cáo tuần, đọc job_events và yêu cầu duyệt giả."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.dispatcher_db = str(self.root / "ops-dispatcher.db")
+        self.approvals_db = str(self.root / "ops-approvals.db")
+        self.env = {
+            "DISPATCHER_STATE_DB": self.dispatcher_db,
+            "APPROVAL_STATE_DB": self.approvals_db,
+            "OPS_REPORT_QUEUES": "ops=:memory:",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+
+    def create_schema(self):
+        DispatcherStore(self.dispatcher_db).close()
+        ApprovalStore(self.approvals_db).close()
+
+    def insert_dispatcher(self, events, jobs=()):
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.executemany(
+                "INSERT INTO job_events"
+                " (content_id, at, from_state, to_state, note)"
+                " VALUES (?, ?, ?, ?, ?)",
+                events,
+            )
+            conn.executemany(
+                "INSERT INTO dispatcher_jobs"
+                " (content_id, card_number, state, last_error, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                jobs,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def insert_approvals(self, rows):
+        conn = sqlite3.connect(self.approvals_db)
+        try:
+            conn.executemany(
+                "INSERT INTO approval_requests"
+                " (short_id, kind, content_id, state, created_at, decided_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def timeline(self, content_id, card_number, start, transitions, last_error=None):
+        events = [(content_id, start, None, dispatcher.NEW, "tạo job")]
+        state = dispatcher.NEW
+        at = start
+        for to_state, seconds in transitions:
+            at += seconds
+            events.append((content_id, at, state, to_state, None))
+            state = to_state
+        job = (content_id, card_number, state, last_error, start, at)
+        return events, job
+
+    def build_fixture(self):
+        """DB giả có nút thắt rõ: bước dựng chậm, hai lần thử lại, lỗi lặp lại."""
+        self.create_schema()
+        start = NOW - 2 * 86_400
+        finish = [
+            (dispatcher.TEXT_DONE, 100),
+            (dispatcher.SCRIPT_REVIEW, 100),
+            (dispatcher.RENDERING, 100),
+            (dispatcher.RENDERED, 600),
+            (dispatcher.PACKAGED, 100),
+            (dispatcher.PACKAGE_REVIEW, 100),
+            (dispatcher.QUEUED, 100),
+        ]
+        slow_finish = [
+            (to_state, 900 if to_state is dispatcher.RENDERED else seconds)
+            for to_state, seconds in finish
+        ]
+        retry_finish = [
+            (dispatcher.TEXT_DONE, 100),
+            (dispatcher.SCRIPT_REVIEW, 100),
+            (dispatcher.RENDERING, 100),
+            (dispatcher.TEXT_DONE, 50),
+            (dispatcher.SCRIPT_REVIEW, 100),
+            (dispatcher.RENDERING, 100),
+            (dispatcher.RENDERED, 600),
+            (dispatcher.PACKAGED, 100),
+            (dispatcher.PACKAGE_REVIEW, 100),
+            (dispatcher.QUEUED, 100),
+        ]
+        retry_open = [
+            (dispatcher.TEXT_DONE, 100),
+            (dispatcher.SCRIPT_REVIEW, 100),
+            (dispatcher.RENDERING, 100),
+            (dispatcher.TEXT_DONE, 50),
+        ]
+        stopped = [
+            (dispatcher.TEXT_DONE, 100),
+            (dispatcher.SCRIPT_REVIEW, 100),
+            (dispatcher.RENDERING, 100),
+        ]
+
+        plans = [
+            ("vn-0001", 1, finish, None),
+            ("vn-0002", 2, slow_finish, None),
+            ("vn-0003", 3, retry_finish, None),
+            ("vn-0004", 4, retry_open, None),
+            ("vn-0005", 5, stopped, BOTTLENECK_RAW_ERROR),
+            ("vn-0006", 6, stopped, BOTTLENECK_RAW_ERROR),
+            ("vn-0007", 7, stopped, "Lỗi mạng tạm thời"),
+            ("vn-0008", 8, stopped, "Lỗi gói không hợp lệ"),
+            ("vn-0009", 9, stopped, "Lỗi token hết hạn"),
+        ]
+        events, jobs = [], []
+        for content_id, card_number, transitions, error in plans:
+            item_events, item_job = self.timeline(
+                content_id, card_number, start, transitions, error
+            )
+            events.extend(item_events)
+            jobs.append(item_job)
+        self.insert_dispatcher(events, jobs)
+
+        script_created = NOW - 4 * 86_400
+        package_created = NOW - 3 * 86_400
+        approval_rows = []
+        for index, wait in enumerate((60, 120, 300)):
+            short_id = f"Script{index:03d}"
+            approval_rows.append(
+                (
+                    short_id,
+                    "script",
+                    f"vn-000{index + 1}",
+                    "approved",
+                    script_created + index * 1_000,
+                    script_created + index * 1_000 + wait,
+                )
+            )
+        for index, wait in enumerate((600, 1_200)):
+            short_id = f"Package{index:03d}"
+            approval_rows.append(
+                (
+                    short_id,
+                    "package",
+                    f"vn-000{index + 1}",
+                    "approved",
+                    package_created + index * 1_000,
+                    package_created + index * 1_000 + wait,
+                )
+            )
+        approval_rows.append(
+            ("Pending01", "script", "vn-0010", "pending", NOW - 86_400, None)
+        )
+        approval_rows.append(
+            ("Expired01", "package", "vn-0011", "expired", NOW - 2 * 86_400, None)
+        )
+        self.insert_approvals(approval_rows)
+
+    def fingerprint(self, path):
+        data = pathlib.Path(path).read_bytes()
+        return hashlib.sha256(data).hexdigest(), pathlib.Path(path).stat().st_mtime_ns
+
+    def test_clear_bottleneck_numbers_come_from_the_fake_databases(self):
+        self.build_fixture()
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertIsNotNone(section)
+        self.assertEqual(section["version"], 1)
+        self.assertEqual(section["generated_at"], NOW)
+        self.assertEqual(section["timezone"], "Asia/Saigon")
+        self.assertEqual(section["window"]["to"], NOW)
+        self.assertEqual(section["window"]["seconds"], WEEKLY_WINDOW_SECONDS)
+        self.assertEqual(
+            section["window"]["from"], NOW - WEEKLY_WINDOW_SECONDS
+        )
+        self.assertEqual(section["step_counts"]["new"], 9)
+        self.assertEqual(section["step_counts"]["rendering"], 9)
+        self.assertEqual(section["step_counts"]["queued"], 3)
+        self.assertEqual(section["published"], 3)
+        rendered = next(
+            step
+            for step in section["steps"]
+            if (step["from_state"], step["to_state"])
+            == (dispatcher.RENDERING, dispatcher.RENDERED)
+        )
+        self.assertEqual(rendered["count"], 3)
+        self.assertEqual(rendered["median_seconds"], 600)
+        self.assertEqual(rendered["p90_seconds"], 840)
+        self.assertEqual(
+            section["problem_step"],
+            {"state": "rendering", "retries": 2, "errors": 5, "total": 7},
+        )
+        self.assertEqual(len(section["errors"]), 3)
+        self.assertEqual(section["errors"][0]["message"], BOTTLENECK_CLEAN_ERROR)
+        self.assertEqual(section["errors"][0]["count"], 2)
+        self.assertNotIn(
+            "Lỗi token hết hạn",
+            [item["message"] for item in section["errors"]],
+        )
+        script = section["approval_waits"]["script"]
+        self.assertEqual(script["count"], 3)
+        self.assertEqual(script["median_seconds"], 120)
+        self.assertEqual(script["p90_seconds"], 264)
+        package = section["approval_waits"]["package"]
+        self.assertEqual(package["count"], 2)
+        self.assertEqual(package["median_seconds"], 900)
+        self.assertEqual(package["p90_seconds"], 1140)
+
+    def test_weekly_message_shows_a_short_bottleneck_block_without_secrets(self):
+        self.build_fixture()
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        message = format_message(
+            build_report(ReportKind.WEEKLY, {}, NOW, bottleneck=section)
+        )
+
+        self.assertIn("Nút thắt (7 ngày):", message)
+        self.assertIn(
+            "rendering → rendered · trung vị 10 phút · p90 14 phút (3 lượt)",
+            message,
+        )
+        self.assertIn(
+            "Nhiều lần thử/lỗi nhất: rendering · 2 lần thử lại · 5 lỗi",
+            message,
+        )
+        self.assertIn("Lỗi hay gặp:", message)
+        self.assertIn(BOTTLENECK_CLEAN_ERROR, message)
+        self.assertIn(
+            "Chờ duyệt: kịch bản trung vị 2 phút · p90 4 phút (3);"
+            " gói trung vị 15 phút · p90 19 phút (2)",
+            message,
+        )
+        self.assertIn("đã đăng 3", message)
+        self.assertEqual(
+            sum(
+                1
+                for line in message.splitlines()
+                if line.startswith("- ") and " → " in line
+            ),
+            3,
+        )
+        self.assertLessEqual(
+            len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH
+        )
+        for secret in ("https://", "/srv/", "abcdefghijklmnopqrstuvwxyz0123456789"):
+            self.assertNotIn(secret, message)
+
+    def test_morning_report_does_not_include_the_bottleneck_block(self):
+        self.build_fixture()
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        report = build_report(ReportKind.MORNING, {}, NOW, bottleneck=section)
+
+        self.assertNotIn("bottleneck", report)
+        self.assertNotIn("Nút thắt", format_message(report))
+
+    def test_empty_databases_skip_the_section(self):
+        self.create_schema()
+
+        self.assertIsNone(bottleneck_section_from_env(self.env, NOW))
+        message = format_message(build_report(ReportKind.WEEKLY, {}, NOW))
+        self.assertNotIn("Nút thắt", message)
+
+    def test_missing_tables_are_treated_as_empty_databases(self):
+        for path in (self.dispatcher_db, self.approvals_db):
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute("CREATE TABLE unrelated (id INTEGER)")
+                conn.commit()
+            finally:
+                conn.close()
+
+        self.assertIsNone(bottleneck_section_from_env(self.env, NOW))
+
+    def test_missing_databases_skip_the_section_without_a_path_in_the_log(self):
+        missing = self.root / "missing"
+        env = {
+            "DISPATCHER_STATE_DB": str(missing / "dispatcher.db"),
+            "APPROVAL_STATE_DB": str(missing / "approvals.db"),
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            section = bottleneck_section_from_env(env, NOW)
+
+        self.assertIsNone(section)
+        self.assertEqual(len(logs.records), 1)
+        for path in env.values():
+            self.assertNotIn(path, str(logs.output))
+        self.assertFalse(missing.exists())
+
+    def test_unreadable_database_skips_the_section_without_a_path_in_the_log(self):
+        broken = self.root / "broken.db"
+        broken.write_bytes(b"not a sqlite database")
+        env = dict(self.env, DISPATCHER_STATE_DB=str(broken))
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            section = bottleneck_section_from_env(env, NOW)
+
+        self.assertIsNone(section)
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn(str(broken), str(logs.output))
+
+    def test_section_can_be_disabled(self):
+        self.build_fixture()
+
+        self.assertIsNone(
+            bottleneck_section_from_env(
+                dict(self.env, REPORT_BOTTLENECK_ENABLED="0"), NOW
+            )
+        )
+
+    def test_databases_are_unchanged_after_building_the_section(self):
+        self.build_fixture()
+        paths = (self.dispatcher_db, self.approvals_db)
+        before = {path: self.fingerprint(path) for path in paths}
+
+        section = bottleneck_section_from_env(self.env, NOW)
+        format_message(build_report(ReportKind.WEEKLY, {}, NOW, bottleneck=section))
+
+        self.assertEqual({path: self.fingerprint(path) for path in paths}, before)
+
+    def test_cli_preview_includes_the_bottleneck_block(self):
+        self.build_fixture()
+        out, err = io.StringIO(), io.StringIO()
+
+        code = reports_main(
+            ["weekly"],
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=out,
+            stderr=err,
+        )
+
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn("Nút thắt (7 ngày):", out.getvalue())
+        self.assertIn("rendering → rendered", out.getvalue())
+
+    def test_window_boundaries_follow_the_report_timezone(self):
+        self.create_schema()
+        window_start = NOW - WEEKLY_WINDOW_SECONDS
+        self.insert_dispatcher(
+            [
+                ("vn-0001", window_start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0002", window_start - 1, None, dispatcher.NEW, "tạo job"),
+            ],
+            [
+                ("vn-0001", 1, dispatcher.NEW, None, window_start, window_start),
+                ("vn-0002", 2, dispatcher.NEW, None, window_start, window_start),
+            ],
+        )
+        self.insert_approvals(
+            [
+                (
+                    "Inside001",
+                    "script",
+                    "vn-0001",
+                    "approved",
+                    window_start - 1_000,
+                    window_start,
+                ),
+                (
+                    "Outside01",
+                    "script",
+                    "vn-0002",
+                    "approved",
+                    window_start - 1_000,
+                    window_start - 1,
+                ),
+            ]
+        )
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertIsNotNone(section)
+        self.assertEqual(section["step_counts"], {"new": 1})
+        self.assertEqual(section["approval_waits"]["script"]["count"], 1)
+
+    def test_dst_window_uses_the_local_calendar_of_report_timezone(self):
+        new_york = ZoneInfo("America/New_York")
+        now = dt.datetime(2026, 11, 2, 12, 0, tzinfo=new_york).timestamp()
+        window_start = dt.datetime(2026, 10, 26, 12, 0, tzinfo=new_york).timestamp()
+        self.create_schema()
+        self.insert_dispatcher(
+            [
+                ("vn-0001", window_start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0002", window_start - 1, None, dispatcher.NEW, "tạo job"),
+            ]
+        )
+        env = dict(self.env, REPORT_TIMEZONE="America/New_York")
+
+        section = bottleneck_section_from_env(env, now)
+
+        self.assertIsNotNone(section)
+        self.assertEqual(section["window"]["from"], window_start)
+        self.assertEqual(
+            section["window"]["seconds"], WEEKLY_WINDOW_SECONDS + 3_600
+        )
+        self.assertEqual(section["step_counts"], {"new": 1})
+
+
+class RunnerBottleneckTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(pathlib.Path(self.tmp.name) / "reports.db")
+        self.messages = []
+
+    def settings(self, **schedule):
+        return ReportSettings(
+            schedule=ReportSchedule(**schedule),
+            chat_id="-100123",
+            message_thread_id=7,
+            state_db=self.path,
+            queues={"telegram": ":memory:"},
+        )
+
+    def section(self, now):
+        return {
+            "version": 1,
+            "generated_at": now,
+            "timezone": "Asia/Saigon",
+            "window": {
+                "seconds": WEEKLY_WINDOW_SECONDS,
+                "from": now - WEEKLY_WINDOW_SECONDS,
+                "to": now,
+            },
+            "steps": [],
+            "problem_step": None,
+            "errors": [],
+            "approval_waits": {
+                "script": {"count": 0, "median_seconds": None, "p90_seconds": None},
+                "package": {"count": 0, "median_seconds": None, "p90_seconds": None},
+            },
+            "step_counts": {},
+            "published": 0,
+        }
+
+    def test_bottleneck_source_is_used_for_the_weekly_report_only(self):
+        calls = []
+
+        def source(now):
+            calls.append(now)
+            return self.section(now)
+
+        runner = ReportRunner(
+            self.settings(
+                morning_time=dt.time(7, 30), weekly_day=2, weekly_time=dt.time(7, 30)
+            ),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            bottleneck_source=source,
+        )
+        self.addCleanup(runner.close)
+
+        self.assertEqual(runner.tick(NOW), [ReportKind.MORNING, ReportKind.WEEKLY])
+        self.assertEqual(calls, [NOW])
+        self.assertEqual(len(self.messages), 2)
+        self.assertNotIn("Nút thắt", self.messages[0])
+        self.assertIn("Nút thắt (7 ngày):", self.messages[1])
+        self.assertIn("Chờ duyệt: chưa có số liệu", self.messages[1])
+
+    def test_bottleneck_source_failure_does_not_block_the_report(self):
+        def broken(_now):
+            raise RuntimeError("secret-value-123 in /tmp/private.db")
+
+        runner = ReportRunner(
+            self.settings(weekly_day=2, weekly_time=dt.time(7, 30)),
+            ReportStateStore(self.path),
+            send=self.messages.append,
+            source=lambda: {"telegram": []},
+            bottleneck_source=broken,
+        )
+        self.addCleanup(runner.close)
+
+        with self.assertLogs("reports", level="DEBUG") as logs:
+            sent = runner.tick(NOW)
+
+        self.assertEqual(sent, [ReportKind.WEEKLY])
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("Báo cáo tuần Ops", self.messages[0])
+        self.assertNotIn("Nút thắt", self.messages[0])
         self.assertNotIn("secret-value-123", str(logs.output))
         self.assertNotIn("/tmp/private.db", str(logs.output))
 
