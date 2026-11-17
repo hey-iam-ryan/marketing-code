@@ -5,10 +5,15 @@ Service nhỏ (chỉ thư viện chuẩn) đọc **dòng thời gian job** do Di
 hiển thị cột theo bước hiện tại, người phụ trách, bảng chi tiết (giây từng bước, lần thử, lỗi cuối,
 điểm Brand Guard, thời gian chờ duyệt, link đăng) và dòng thời gian là bình luận theo từng sự kiện.
 
+Từ T069, service cũng là **bảng điều khiển**: thẻ do Giám đốc/Hermes tạo và kéo sang Ready được
+chuyển thành yêu cầu cho Ops tạo Issue `loai:noi-dung`, rồi chính thẻ đó được nhận làm thẻ của
+video. Xem mục [Tạo video từ board](#tạo-video-từ-board).
+
 ## An toàn
 
-- **Board chỉ để xem.** Compose đặt `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false` cho service `hermes`
-  để bộ điều phối Kanban không bao giờ nhận, reclaim hay khởi chạy agent cho thẻ phản chiếu.
+- **Board điều khiển bằng code, không bằng agent.** Compose đặt
+  `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false` cho service `hermes` để bộ điều phối Kanban không bao
+  giờ nhận, reclaim hay khởi chạy agent cho bất kỳ thẻ nào; mọi bước chạy trong Ops.
 - Assignee là **tên hiển thị của nhân viên** (`✍️ Copywriter`, `🛡️ Brand Guard`,
   `🎬 Dựng video`, `📦 Đóng gói`, `📌 Publisher`, `👔 Giám đốc`), không phải profile
   Hermes — chốt chặn thứ hai nếu ai đó bật lại bộ điều phối.
@@ -22,7 +27,13 @@ hiển thị cột theo bước hiện tại, người phụ trách, bảng chi 
   đều tạo bằng **`--triage`**; job đã ở bước cuối (đã đăng, từ chối, chờ duyệt) tạo
   bằng **`--initial-status blocked`**. Chỉ `blocked` và `triage` là trạng thái khởi tạo an toàn.
 - Không mở `kanban.db`, không ghi SQLite, không gọi mạng, không mount Docker socket, không token.
-  Service **chỉ gọi CLI chính thức `hermes kanban …`** bằng `subprocess` (không qua shell).
+  Service **chỉ gọi CLI chính thức `hermes kanban …`** bằng `subprocess` (không qua shell). Từ
+  T069, service ghi `requests/` và đọc `results/` trên volume `kanban-intake`; quyền tạo/đóng
+  Issue vẫn chỉ nằm ở Ops (`PLANNER_GITHUB_TOKEN`), mirror chỉ chuyển dữ liệu thẻ.
+- Thẻ do người tạo là **dữ liệu**: mirror ghi nguyên tiêu đề/thân thẻ vào tệp JSON (cắt theo giới
+  hạn hợp đồng 120/8000 ký tự), không chạy lệnh, không gọi LLM, không đọc nội dung để quyết định.
+  Ops mới là bên làm sạch và tạo Issue.
+- Không log tiêu đề/thân thẻ hay lý do chứa nội dung; log chỉ có `task_id`, trạng thái và tên lỗi.
 - Compose ghi đè `entrypoint` của image Hermes để chạy thẳng `python3 /mirror/mirror.py`, đặt
   `HERMES_SKIP_CONFIG_MIGRATION=1`; hook cấu hình/migration của image không chạy trên home dùng
   chung. State/idempotency của mirror nằm ngoài `HERMES_HOME`, trên volume `kanban-mirror-state`
@@ -80,10 +91,61 @@ có `id` lớn hơn `last_event_id` đã lưu, nên khởi động lại không 
 kiện là một bình luận của persona bước đích, dạng `⏳ Đang viết → Chờ duyệt kịch bản (42s)`
 kèm ghi chú đã làm sạch; không bao giờ ghi trùng.
 
+## Tạo video từ board
+
+Giám đốc (hoặc Hermes bằng tool Kanban) tạo thẻ trên board **Phòng Marketing**, viết tiêu đề và
+mô tả/brief, rồi kéo thẻ sang **Ready**. Bộ điều phối Kanban của Hermes đã tắt nên Ready không
+khởi chạy agent; mirror đọc board mỗi nhịp và chuyển thẻ thành yêu cầu cho Ops:
+
+```text
+thẻ người tạo ở Ready ──mirror (không token)──► requests/<task_id>.json {action:"create"}
+                                                          │
+                                    Ops tạo Issue + ghi results/<task_id>.json
+                                                          │
+thẻ đó thành thẻ video ◄──mirror comment link + content_id, nhận thẻ (adopt)
+```
+
+Quy trình trên board:
+
+1. **Nhịp đầu thấy thẻ ở Ready.** Mirror ghi **một** tệp yêu cầu `create` (nguyên tử, tên là
+   `task_id`; bỏ qua nếu đã có request hoặc result), rồi **đưa thẻ ra khỏi Ready ngay** bằng
+   `block --kind needs_input` và tiêu đề `⏳ Đang nhận việc · …`. Thẻ của người vẫn còn nguyên.
+2. **Ops tạo Issue.** Ops ghi `results/<task_id>.json` với `status:"created"`, số Issue và
+   `content_id`.
+3. **Nhận thẻ làm thẻ video.** Mirror bình luận **một lần** vào thẻ (link Issue + `content_id`)
+   rồi ghi `content_id → task_id` vào state. Từ nhịp sau, luồng phản chiếu bình thường cập nhật
+   tiêu đề, thân, người phụ trách và bình luận trên **chính thẻ của Giám đốc**; không tạo thẻ
+   thứ hai cho cùng `content_id` (nếu đã có thẻ mirror cũ, thẻ đó được archive).
+4. **Từ chối/lỗi.** Kết quả `rejected`/`error` được bình luận **một lần**; thẻ bị chặn bằng
+   `block --kind capability` với tiêu đề `⛔ Không nhận: <lý do>`.
+5. **Lưu trữ.** Giám đốc archive thẻ đã có kết quả `created`: mirror ghi **một** yêu cầu `cancel`;
+   Ops đóng Issue, Dispatcher dừng job ("Thẻ đã đóng"), và mirror ngừng cập nhật thẻ đã lưu trữ.
+
+**Vì sao thẻ được nhận vẫn nằm ở Blocked trong lúc chạy?** Hermes v0.22.5 không có lệnh chuyển an
+toàn `blocked → triage` (`unblock` đưa về `ready`, còn archive rồi tạo lại sẽ mất thẻ của Giám
+đốc). Mirror chọn **giữ thẻ của người**: thẻ ở Blocked, tiêu đề/thân/người phụ trách/bình luận
+vẫn đổi theo từng bước, và `complete` đưa sang **Done** khi video đã đăng. Cột không nhảy theo
+Triage như thẻ mirror tự tạo, nhưng không bao giờ có thẻ `ready` và không mất thẻ gốc. Khi
+Hermes có lệnh chuyển an toàn sang Triage, chỉ cần đổi `_adopted_desired`.
+
+**Chống trùng và quyền sở hữu.** `list --json` của v0.22.5 không trả khóa idempotency, nên mirror
+nhận diện thẻ của mình bằng `created_by == "ops"` (mọi thẻ mirror tạo đều ghi `--created-by ops`)
+**và** danh sách `task_id` đã lưu trong state (thẻ phản chiếu, thẻ tóm tắt, thẻ đã nhận). Thẻ có
+`created_by` khác `ops` và chưa có trong state là thẻ người/Hermes tạo. Mỗi `task_id` chỉ có một
+request đang chờ; kết quả cũ chặn request mới. State mất thì tệp `requests/`/`results/` và marker
+`kanban:<task_id>` của Ops vẫn chặn tạo Issue trùng; bình luận có thể lặp lại như mọi lần mất state.
+
+**Chốt chặn Ready.** Mỗi nhịp, mirror quét cả thẻ đang mở: thẻ do mirror sở hữu (kể cả thẻ vừa
+được nhận) mà ở `ready` đều bị chặn `needs_input` ngay. Không lệnh nào của mirror gọi `unblock`,
+`promote`, `reopen-review` hay `--initial-status running`.
+
+Hợp đồng tệp đầy đủ (trường JSON, giới hạn, cách Ops xử lý) nằm ở
+`services/ops/README.md`, mục "Nhận thẻ từ board Kanban".
+
 ## Trên board trông thế nào
 
 Board có tên **Phòng Marketing**, icon 🎬 và mô tả
-"Dây chuyền video: mỗi thẻ là một video, chỉ để xem; duyệt bằng nút Telegram".
+"Dây chuyền video: mỗi thẻ là một video; thẻ ở Ready bắt đầu, duyệt bằng nút Telegram".
 Dashboard mở thẳng board này; mỗi video là một thẻ, cột theo bước, tiêu đề ≤ 80 ký tự.
 
 ```text
@@ -183,6 +245,26 @@ không sửa). Tệp thiếu/hỏng thì giữ nguyên thẻ cũ.
       "cycle": 2,
       "recreate_event": 4,
       "last_seen_at": 1800000000.0
+    },
+    "vn-0204": {
+      "task_id": "t_human1",
+      "status": "blocked",
+      "adopted": true,
+      "last_event_id": 3,
+      "cycle": 1,
+      "last_seen_at": 1800000000.0
+    }
+  },
+  "adoptions": {"t_human1": "vn-0204"},
+  "intake": {
+    "t_human1": {
+      "task_id": "t_human1",
+      "phase": "created",
+      "issue_number": 204,
+      "content_id": "vn-0204",
+      "notified": true,
+      "waiting": true,
+      "blocked": true
     }
   }
 }
@@ -192,6 +274,12 @@ không sửa). Tệp thiếu/hỏng thì giữ nguyên thẻ cũ.
 trùng khi khởi động lại; khóa `flock` cạnh nó bảo đảm chỉ một tiến trình mirror chạy. Nếu mất
 tệp, `create` với khóa `ops:<content_id>:g<cycle>` vẫn trả thẻ đang có (trừ khi đã archive) nên
 không sinh thẻ thứ hai, nhưng bình luận cũ có thể được phát lại.
+
+`intake` giữ trạng thái một lần cho mỗi thẻ người tạo (`phase`, `notified`, `waiting`,
+`cancel_requested`); `adoptions` là ánh xạ ngược `task_id → content_id`. Thẻ đã hủy hoặc đã lưu
+trữ còn một bản ghi `jobs[content_id]` với `card_archived`/`cancelled` để nhịp sau không sửa thẻ
+đã archive và không tạo thẻ mới cho cùng video. Mất tệp state chỉ làm bình luận/nhận thẻ lặp lại
+một lần; tệp yêu cầu/kết quả và marker của Ops vẫn chặn Issue trùng.
 
 ## Biến môi trường
 
@@ -203,6 +291,7 @@ không sinh thẻ thứ hai, nhưng bình luận cũ có thể được phát l�
 | `KANBAN_MIRROR_SWITCH_CURRENT` | bật | Đặt `phong-marketing` làm board hiện tại khi board khác đang mở; `0`/`false` để tắt |
 | `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Tệp dòng thời gian Ops ghi (chỉ đọc) |
 | `KANBAN_BOTTLENECK_FILE` | `/ops-status/kanban-bottleneck.json` | Tệp nút thắt Ops ghi (chỉ đọc) |
+| `KANBAN_INTAKE_DIR` | `/kanban-intake` | Thư mục hợp đồng với Ops; mirror ghi `requests/` và đọc `results/` (volume `kanban-intake`) |
 | `REPORT_TIMEZONE` | `Asia/Ho_Chi_Minh` | Múi giờ cho giờ trên thẻ và bình luận (`HH:MM dd/mm`) |
 | `HERMES_HOME` | `/opt/data` | Nơi CLI ghi `kanban.db`; **không** chứa state của mirror |
 | `KANBAN_MIRROR_STATE_PATH` | `/state/state.json` | State/idempotency của mirror trên volume `kanban-mirror-state` |

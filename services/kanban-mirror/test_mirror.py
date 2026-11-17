@@ -60,7 +60,7 @@ def parse_options(items):
     index = 0
     while index < len(items):
         item = items[index]
-        if item in ("--json", "--triage", "--force", "--switch"):
+        if item in ("--json", "--triage", "--force", "--switch", "--archived"):
             flags.add(item)
             index += 1
         elif item.startswith("--"):
@@ -145,6 +145,25 @@ if verb == "boards":
     print("unsupported boards action", file=sys.stderr)
     sys.exit(2)
 
+if verb in ("list", "ls"):
+    options, flags, positional = parse_options(tail[1:])
+    include_archived = "--archived" in flags
+    rows = []
+    for task in state["tasks"].values():
+        if not include_archived and task["status"] == "archived":
+            continue
+        rows.append({
+            "id": task["id"],
+            "title": task.get("title", ""),
+            "body": task.get("body", ""),
+            "assignee": task.get("assignee"),
+            "status": task["status"],
+            "priority": task.get("priority"),
+            "created_by": task.get("created_by", "user"),
+        })
+    print(json.dumps(rows, ensure_ascii=False))
+    sys.exit(0)
+
 if verb == "create":
     options, flags, positional = parse_options(tail[1:])
     triage = "--triage" in flags
@@ -180,6 +199,7 @@ if verb == "create":
         "priority": options.get("--priority"),
         "title": positional[-1] if positional else "",
         "body": options.get("--body", ""),
+        "created_by": options.get("--created-by", "user"),
         "comments": [],
     }
     save()
@@ -253,18 +273,23 @@ if verb == "request-review":
     sys.exit(0)
 
 if verb == "block":
-    tid = tail[3]
+    options, flags, positional = parse_options(tail[1:])
+    tid = positional[0] if positional else ""
     task = state["tasks"].get(tid)
     if task is None:
         sys.exit(1)
+    kind = options.get("--kind")
     # v0.22.5 thật chỉ nhận running/ready (review tuỳ bản); từ triage phải lỗi.
     if task["status"] in ("running", "ready"):
         task["status"] = "blocked"
-        task["block_kind"] = tail[2] if len(tail) > 2 else None
+        task["block_kind"] = kind
         save()
         print("Blocked %s" % tid)
         sys.exit(0)
     if task["status"] == "blocked":
+        if kind:
+            task["block_kind"] = kind
+            save()
         print("classified %s" % tid)
         sys.exit(0)
     print("cannot block", file=sys.stderr)
@@ -361,8 +386,8 @@ class MirrorTest(unittest.TestCase):
         hermes.chmod(hermes.stat().st_mode | stat.S_IXUSR)
         self.log = self.root / "commands.jsonl"
         self.fake_state = self.root / "cli-state.json"
-        self.fail = self.root / "fail.json"
-        self.fail.write_text("{}", encoding="utf-8")
+        self.fail_file = self.root / "fail.json"
+        self.fail_file.write_text("{}", encoding="utf-8")
         self.feed = self.root / "activity.json"
         self.home = self.root / "home"
         self.home.mkdir()
@@ -373,7 +398,7 @@ class MirrorTest(unittest.TestCase):
                 f"{pathlib.Path('/bin')}",
                 "FAKE_HERMES_LOG": str(self.log),
                 "FAKE_HERMES_STATE": str(self.fake_state),
-                "FAKE_HERMES_FAIL": str(self.fail),
+                "FAKE_HERMES_FAIL": str(self.fail_file),
             },
         )
         self.env.start()
@@ -390,6 +415,7 @@ class MirrorTest(unittest.TestCase):
             "timezone": "Asia/Ho_Chi_Minh",
             "switch_current": True,
             "state_path": str(self.home / "kanban-mirror" / "state.json"),
+            "intake_dir": str(self.root / "kanban-intake"),
         }
         values.update(overrides)
         return mirror.MirrorSettings(**values)
@@ -457,6 +483,78 @@ class MirrorTest(unittest.TestCase):
 
     def cli_state(self):
         return json.loads(self.fake_state.read_text(encoding="utf-8"))
+
+    def write_cli_state(self, state):
+        self.fake_state.write_text(
+            json.dumps(state, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def seed_task(
+        self,
+        task_id,
+        *,
+        title="Video mới về AI",
+        body="Mô tả ngắn.",
+        status="ready",
+        created_by="Giám đốc",
+    ):
+        try:
+            state = self.cli_state()
+        except FileNotFoundError:
+            state = {"board": False, "tasks": {}, "next": 1}
+        state["tasks"][task_id] = {
+            "id": task_id,
+            "status": status,
+            "idempotency": None,
+            "assignee": None,
+            "priority": "0",
+            "title": title,
+            "body": body,
+            "created_by": created_by,
+            "comments": [],
+        }
+        self.write_cli_state(state)
+
+    def set_task_status(self, task_id, status):
+        state = self.cli_state()
+        state["tasks"][task_id]["status"] = status
+        self.write_cli_state(state)
+
+    def request_path(self, task_id):
+        return self.root / "kanban-intake" / "requests" / f"{task_id}.json"
+
+    def result_path(self, task_id):
+        return self.root / "kanban-intake" / "results" / f"{task_id}.json"
+
+    def write_result(
+        self,
+        task_id,
+        *,
+        status="created",
+        issue_number=204,
+        content_id=CONTENT_ID,
+        message="Đã tạo Issue từ thẻ Kanban",
+    ):
+        self.result_path(task_id).parent.mkdir(parents=True, exist_ok=True)
+        self.result_path(task_id).write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "task_id": task_id,
+                    "status": status,
+                    "issue_number": issue_number,
+                    "content_id": content_id,
+                    "message": message,
+                    "updated_at": NOW,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        try:
+            self.request_path(task_id).unlink()
+        except FileNotFoundError:
+            pass
 
     def task_for(self, content_id=CONTENT_ID):
         return self.active_tasks(content_id)[-1] if self.active_tasks(content_id) else None
@@ -781,7 +879,10 @@ class MirrorTest(unittest.TestCase):
         writes = [
             argv
             for argv in self.commands()[before:]
-            if not (len(argv) > 3 and argv[3] == "boards")
+            if not (
+                len(argv) > 3
+                and argv[3] in ("boards", "list", "ls")
+            )
         ]
         self.assertEqual(writes, [])
 
@@ -999,7 +1100,7 @@ class MirrorTest(unittest.TestCase):
         self.assertLessEqual(len(comment["text"]), mirror.MAX_COMMENT_CHARS)
 
     def test_cli_failure_is_retried_without_crashing(self):
-        self.fail.write_text(json.dumps({"create": 1}), encoding="utf-8")
+        self.fail_file.write_text(json.dumps({"create": 1}), encoding="utf-8")
         self.write_feed([job()])
         mirror_service = mirror.KanbanMirror(self.settings())
 
@@ -1024,7 +1125,7 @@ class MirrorTest(unittest.TestCase):
         mirror_service = mirror.KanbanMirror(self.settings())
         mirror_service.tick()
         self.assertEqual(len(self.task_for()["comments"]), 2)
-        self.fail.write_text(json.dumps({"comment": 1}), encoding="utf-8")
+        self.fail_file.write_text(json.dumps({"comment": 1}), encoding="utf-8")
 
         self.write_feed(
             [
@@ -1274,6 +1375,313 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(self.active_tasks("summary:bottleneck"), [])
         self.assertIsNotNone(self.task_for())
 
+    def test_ready_human_card_writes_one_create_request_and_leaves_ready(self):
+        self.seed_task("t_human1", title="Video về AI", body="Mô tả ngắn.")
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        payload = json.loads(self.request_path("t_human1").read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["task_id"], "t_human1")
+        self.assertEqual(payload["action"], "create")
+        self.assertEqual(payload["title"], "Video về AI")
+        self.assertEqual(payload["body"], "Mô tả ngắn.")
+        self.assertEqual(payload["created_by"], "Giám đốc")
+        self.assertIsInstance(payload["requested_at"], float)
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["block_kind"], "needs_input")
+        self.assertTrue(task["title"].startswith(mirror.WAITING_TITLE_PREFIX))
+        self.assertNotIn(
+            "ready",
+            [item["status"] for item in self.cli_state()["tasks"].values()],
+        )
+        self.assertEqual(
+            [
+                argv
+                for argv in self.commands()
+                if len(argv) > 3 and argv[3] == "create"
+            ],
+            [],
+        )
+
+        mirror_service.tick()
+
+        self.assertEqual(
+            list((self.root / "kanban-intake" / "requests").glob("*.json")),
+            [self.request_path("t_human1")],
+        )
+
+    def test_created_result_comments_once_and_adopts_the_human_card(self):
+        self.seed_task("t_human1")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+        self.write_result("t_human1")
+        self.write_feed([job(content_id=CONTENT_ID, state="new")])
+
+        mirror_service.tick()
+
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertTrue(
+            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+        )
+        self.assertIn(
+            "https://github.com/hey-iam-ryan/marketing-code/issues/7",
+            task["body"],
+        )
+        intake_comments = [
+            comment
+            for comment in task["comments"]
+            if "Issue #204" in comment["text"]
+        ]
+        self.assertEqual(len(intake_comments), 1)
+        self.assertEqual(intake_comments[0]["author"], mirror.INTAKE_AUTHOR)
+        self.assertIn(CONTENT_ID, intake_comments[0]["text"])
+        self.assertFalse(
+            any(
+                str(item.get("idempotency", "")).startswith(
+                    f"ops:{CONTENT_ID}:g"
+                )
+                for item in self.cli_state()["tasks"].values()
+            )
+        )
+        state = json.loads(
+            (self.home / "kanban-mirror" / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["jobs"][CONTENT_ID]["task_id"], "t_human1")
+        self.assertTrue(state["jobs"][CONTENT_ID]["adopted"])
+
+        mirror_service.tick()
+
+        self.assertEqual(
+            len(
+                [
+                    comment
+                    for comment in self.cli_state()["tasks"]["t_human1"]["comments"]
+                    if "Issue #204" in comment["text"]
+                ]
+            ),
+            1,
+        )
+
+    def test_adoption_archives_an_existing_mirror_card_instead_of_duplicating(self):
+        self.seed_task("t_human1")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        self.write_feed([job(content_id=CONTENT_ID, state="new")])
+        mirror_service.tick()
+        self.assertEqual(len(self.active_tasks(CONTENT_ID)), 1)
+
+        self.write_result("t_human1")
+        mirror_service.tick()
+
+        tasks = self.cli_state()["tasks"]
+        self.assertEqual(self.active_tasks(CONTENT_ID), [])
+        self.assertEqual(tasks["t_human1"]["status"], "blocked")
+        self.assertTrue(
+            tasks["t_human1"]["title"].startswith(
+                f"✍️ Đang viết · {CONTENT_ID} · "
+            )
+        )
+        archived = [
+            task
+            for task in tasks.values()
+            if task["status"] == "archived"
+            and str(task.get("idempotency", "")).startswith(
+                f"ops:{CONTENT_ID}:g"
+            )
+        ]
+        self.assertEqual(len(archived), 1)
+        state = json.loads(
+            (self.home / "kanban-mirror" / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["jobs"][CONTENT_ID]["task_id"], "t_human1")
+
+    def test_rejected_result_comments_reason_and_blocks_with_capability(self):
+        self.seed_task("t_human1")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+        self.write_result(
+            "t_human1",
+            status="rejected",
+            issue_number=None,
+            content_id=None,
+            message="vượt trần tạo thẻ mỗi giờ; thử lại sau",
+        )
+
+        mirror_service.tick()
+
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["block_kind"], "capability")
+        self.assertTrue(task["title"].startswith(mirror.REJECTED_TITLE_PREFIX))
+        self.assertIn("vượt trần tạo thẻ mỗi giờ", task["title"])
+        rejected_comments = [
+            comment
+            for comment in task["comments"]
+            if "vượt trần tạo thẻ mỗi giờ" in comment["text"]
+        ]
+        self.assertEqual(len(rejected_comments), 1)
+
+        mirror_service.tick()
+
+        self.assertEqual(
+            len(
+                [
+                    comment
+                    for comment in self.cli_state()["tasks"]["t_human1"][
+                        "comments"
+                    ]
+                    if "vượt trần tạo thẻ mỗi giờ" in comment["text"]
+                ]
+            ),
+            1,
+        )
+        self.assertFalse(
+            any(
+                str(item.get("idempotency", "")).startswith(
+                    f"ops:{CONTENT_ID}:g"
+                )
+                for item in self.cli_state()["tasks"].values()
+            )
+        )
+
+    def test_archived_adopted_card_writes_one_cancel_request(self):
+        self.seed_task("t_human1")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+        self.write_result("t_human1")
+        self.write_feed([job(content_id=CONTENT_ID, state="new")])
+        mirror_service.tick()
+        self.set_task_status("t_human1", "archived")
+
+        mirror_service.tick()
+
+        payload = json.loads(
+            self.request_path("t_human1").read_text(encoding="utf-8")
+        )
+        self.assertEqual(payload["action"], "cancel")
+        self.assertEqual(payload["created_by"], "Giám đốc")
+        state = json.loads(
+            (self.home / "kanban-mirror" / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(state["jobs"][CONTENT_ID]["card_archived"])
+
+        mirror_service.tick()
+        self.assertEqual(
+            list((self.root / "kanban-intake" / "requests").glob("*.json")),
+            [self.request_path("t_human1")],
+        )
+
+        self.write_result(
+            "t_human1",
+            status="cancelled",
+            message="Đã đóng Issue theo yêu cầu lưu trữ thẻ",
+        )
+        mirror_service.tick()
+
+        state = json.loads(
+            (self.home / "kanban-mirror" / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["intake"]["t_human1"]["phase"], "cancelled")
+        self.assertTrue(state["jobs"][CONTENT_ID]["cancelled"])
+        self.assertFalse(
+            any(
+                str(item.get("idempotency", "")).startswith(
+                    f"ops:{CONTENT_ID}:g"
+                )
+                for item in self.cli_state()["tasks"].values()
+            )
+        )
+
+    def test_restart_does_not_duplicate_request_comment_or_card(self):
+        self.seed_task("t_human1")
+        mirror.KanbanMirror(self.settings()).tick()
+        self.assertTrue(self.request_path("t_human1").exists())
+
+        mirror.KanbanMirror(self.settings()).tick()
+
+        self.assertEqual(
+            list((self.root / "kanban-intake" / "requests").glob("*.json")),
+            [self.request_path("t_human1")],
+        )
+        self.assertEqual(self.cli_state()["tasks"]["t_human1"]["status"], "blocked")
+
+        self.write_result("t_human1")
+        self.write_feed([job(content_id=CONTENT_ID, state="new")])
+        mirror.KanbanMirror(self.settings()).tick()
+        mirror.KanbanMirror(self.settings()).tick()
+
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(
+            len(
+                [
+                    comment
+                    for comment in task["comments"]
+                    if "Issue #204" in comment["text"]
+                ]
+            ),
+            1,
+        )
+        self.assertTrue(
+            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+        )
+        self.assertFalse(
+            any(
+                str(item.get("idempotency", "")).startswith(
+                    f"ops:{CONTENT_ID}:g"
+                )
+                for item in self.cli_state()["tasks"].values()
+            )
+        )
+
+    def test_no_mirror_owned_card_is_left_in_ready(self):
+        self.seed_task("t_human1")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+        self.assertEqual(self.cli_state()["tasks"]["t_human1"]["status"], "blocked")
+
+        self.write_result("t_human1")
+        self.write_feed([job(content_id=CONTENT_ID, state="new")])
+        mirror_service.tick()
+        self.set_task_status("t_human1", "ready")
+
+        mirror_service.tick()
+        self.assertEqual(self.cli_state()["tasks"]["t_human1"]["status"], "blocked")
+
+        self.seed_task("t_ops1", status="ready", created_by="ops")
+        mirror_service.tick()
+        self.assertEqual(self.cli_state()["tasks"]["t_ops1"]["status"], "blocked")
+        self.assertEqual(
+            self.cli_state()["tasks"]["t_ops1"]["block_kind"], "needs_input"
+        )
+        self.assertNotIn(
+            "ready",
+            [item["status"] for item in self.cli_state()["tasks"].values()],
+        )
+        for forbidden in ("unblock", "promote", "reopen-review"):
+            self.assertNotIn(forbidden, self.verbs())
+
+    def test_existing_result_prevents_a_second_request(self):
+        self.seed_task("t_human1")
+        self.write_result(
+            "t_human1",
+            status="error",
+            issue_number=None,
+            content_id=None,
+            message="lỗi khi xử lý yêu cầu; xem log Ops",
+        )
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        self.assertFalse(self.request_path("t_human1").exists())
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["block_kind"], "capability")
+        self.assertTrue(task["title"].startswith(mirror.REJECTED_TITLE_PREFIX))
+
     def test_settings_fall_back_safely(self):
         settings = mirror.settings_from_env(
             {
@@ -1288,6 +1696,7 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(settings.interval_seconds, mirror.MIN_INTERVAL_SECONDS)
         self.assertEqual(settings.state_path, mirror.DEFAULT_STATE_PATH)
         self.assertEqual(settings.bottleneck_file, mirror.DEFAULT_BOTTLENECK_FILE)
+        self.assertEqual(settings.intake_dir, mirror.DEFAULT_INTAKE_DIR)
         self.assertEqual(settings.timezone, mirror.DEFAULT_TIMEZONE)
         self.assertTrue(settings.switch_current)
 

@@ -5,14 +5,23 @@ Service này **chỉ đọc** dòng thời gian JSON do Dispatcher ghi trên vol
 ``hermes kanban …`` để cập nhật một thẻ cho mỗi ``content_id``. Không mở
 ``kanban.db``, không ghi SQLite, không gọi mạng, không mount Docker socket.
 
+Từ T069 (phase 02 của plan ``261117-1352-kanban-control-surface``), service cũng
+làm **bảng điều khiển**: thẻ do người/Hermes tạo ở ``ready`` được ghi thành yêu
+cầu ``create`` cho Ops (không token trong mirror); kết quả ``created`` biến chính
+thẻ đó thành thẻ của video, kết quả ``rejected``/``error`` chặn thẻ kèm lý do, và
+thẻ bị Giám đốc lưu trữ được ghi yêu cầu ``cancel``. Nội dung thẻ là **dữ liệu**,
+không phải chỉ dẫn: mirror chỉ chuyển tiêu đề/thân thẻ qua tệp JSON, Ops làm sạch.
+
 An toàn:
 
-* Board chỉ để xem. Bộ điều phối Kanban của Hermes phải tắt
+* Board không tự chạy agent. Bộ điều phối Kanban của Hermes phải tắt
   (``HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`` trong compose) và assignee là
   tên hiển thị của nhân viên (``✍️ Copywriter``, ``🛡️ Brand Guard``, …), không
-  phải profile Hermes.
+  phải profile Hermes. Mọi bước chạy trong Ops bằng code.
 * Không bao giờ gọi ``unblock``, ``promote`` hay ``reopen-review`` — các lệnh
-  này đưa thẻ về ``ready`` và có thể khiến Hermes khởi chạy agent.
+  này đưa thẻ về ``ready`` và có thể khiến Hermes khởi chạy agent. Thẻ vừa được
+  nhận từ board bị chặn ``needs_input`` ngay và giữ ở Blocked cho tới khi
+  ``complete`` sang Done; v0.22.5 không có chuyển an toàn ``blocked → triage``.
 * Không bao giờ tạo thẻ ở ``ready``: Hermes v0.22.5 biến
   ``create --initial-status running`` thành ``ready`` (``initial_task_state``),
   nên bước đang chạy tạo bằng ``--triage``, còn job đã ở bước cuối (đã đăng, từ
@@ -59,6 +68,7 @@ BOARD_ENV = "KANBAN_MIRROR_BOARD"
 INTERVAL_ENV = "KANBAN_MIRROR_INTERVAL_SECONDS"
 ACTIVITY_FILE_ENV = "DISPATCHER_ACTIVITY_FILE"
 BOTTLENECK_FILE_ENV = "KANBAN_BOTTLENECK_FILE"
+INTAKE_DIR_ENV = "KANBAN_INTAKE_DIR"
 SWITCH_CURRENT_ENV = "KANBAN_MIRROR_SWITCH_CURRENT"
 HERMES_HOME_ENV = "HERMES_HOME"
 
@@ -68,11 +78,12 @@ MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 3600
 DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
 DEFAULT_BOTTLENECK_FILE = "/ops-status/kanban-bottleneck.json"
+DEFAULT_INTAKE_DIR = "/kanban-intake"
 DEFAULT_HERMES_HOME = "/opt/data"
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 BOARD_DISPLAY_NAME = "Phòng Marketing"
 BOARD_DESCRIPTION = (
-    "Dây chuyền video: mỗi thẻ là một video, chỉ để xem; duyệt bằng nút Telegram"
+    "Dây chuyền video: mỗi thẻ là một video; thẻ ở Ready bắt đầu, duyệt bằng nút Telegram"
 )
 BOARD_ICON = "🎬"
 DEFAULT_STATE_PATH = "/state/state.json"
@@ -95,6 +106,30 @@ CONTENT_REPO_URL = "https://github.com/hey-iam-ryan/marketing-code"
 SUMMARY_TITLE = "📊 Nút thắt 7 ngày"
 SUMMARY_ASSIGNEE = "👔 Giám đốc"
 SUMMARY_IDEMPOTENCY = "ops:summary:bottleneck"
+
+# Hợp đồng tệp với Ops (phase 01, ``services/ops/kanban_intake.py``). Mirror là bên
+# ghi ``requests/`` và đọc ``results/``; token Issue chỉ nằm ở Ops.
+INTAKE_VERSION = 1
+INTAKE_CREATE = "create"
+INTAKE_CANCEL = "cancel"
+INTAKE_CREATED = "created"
+INTAKE_CANCELLED = "cancelled"
+INTAKE_REJECTED = "rejected"
+INTAKE_ERROR = "error"
+INTAKE_RESULT_STATUSES = frozenset(
+    {INTAKE_CREATED, INTAKE_CANCELLED, INTAKE_REJECTED, INTAKE_ERROR}
+)
+INTAKE_PROCESSED_PHASES = frozenset(
+    {INTAKE_CREATED, INTAKE_CANCELLED, INTAKE_REJECTED, INTAKE_ERROR}
+)
+INTAKE_OPS_CREATED_BY = "ops"
+MAX_INTAKE_TITLE_CHARS = 120
+MAX_INTAKE_BODY_CHARS = 8000
+MAX_INTAKE_FILE_BYTES = 64 * 1024
+MAX_INTAKE_MESSAGE_CHARS = 300
+WAITING_TITLE_PREFIX = "⏳ Đang nhận việc"
+REJECTED_TITLE_PREFIX = "⛔ Không nhận"
+INTAKE_AUTHOR = "🤖 Kanban mirror"
 
 # Trạng thái Dispatcher (``services/ops/dispatcher.py``).
 NEW = "new"
@@ -176,6 +211,7 @@ PRIORITY_DONE = 0
 
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 _BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.ASCII)
+_TASK_ID_RE = re.compile(r"^t_[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", re.ASCII)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_+/=:-]{24,}")
@@ -199,6 +235,7 @@ class MirrorSettings:
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     activity_file: str = DEFAULT_ACTIVITY_FILE
     bottleneck_file: str = DEFAULT_BOTTLENECK_FILE
+    intake_dir: str = DEFAULT_INTAKE_DIR
     hermes_home: str = DEFAULT_HERMES_HOME
     timezone: str = DEFAULT_TIMEZONE
     switch_current: bool = True
@@ -275,6 +312,7 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
         bottleneck_file=(
             _env_text(env, BOTTLENECK_FILE_ENV) or DEFAULT_BOTTLENECK_FILE
         ),
+        intake_dir=_env_text(env, INTAKE_DIR_ENV) or DEFAULT_INTAKE_DIR,
         hermes_home=home,
         timezone=timezone,
         switch_current=_flag(env.get(SWITCH_CURRENT_ENV), default=True),
@@ -560,6 +598,28 @@ class CliResult:
     stderr: str
 
 
+@dataclass(frozen=True)
+class BoardTask:
+    """Một thẻ đọc từ ``hermes kanban list --json`` (chỉ các trường cần dùng)."""
+
+    task_id: str
+    title: str
+    body: str
+    status: str
+    created_by: str
+
+
+@dataclass(frozen=True)
+class IntakeResult:
+    """Tệp kết quả Ops ghi cho một ``task_id`` (đã kiểm hình dạng, đã làm sạch lý do)."""
+
+    task_id: str
+    status: str
+    issue_number: int | None
+    content_id: str | None
+    message: str
+
+
 class HermesCli:
     """Gọi ``hermes kanban …`` qua subprocess; không bao giờ dùng shell."""
 
@@ -623,6 +683,38 @@ class HermesCli:
             for item in boards
             if isinstance(item.get("slug"), str)
         ]
+
+    def list_tasks(self, *, include_archived: bool = True) -> list[dict[str, Any]] | None:
+        """Đọc thẻ của board; ``--archived`` để thấy cả thẻ Giám đốc đã lưu trữ.
+
+        Hermes v0.22.5 trả **mảng** dict với ``id``, ``title``, ``body``,
+        ``status``, ``assignee``, ``priority``, ``created_by``, … (không có khóa
+        idempotency trong ``list --json``); bản khác bọc trong ``{"tasks": […]}``.
+        """
+        args = ["list", "--json"]
+        if include_archived:
+            args.append("--archived")
+        result = self._run(args)
+        if not result.ok and include_archived:
+            # CLI cũ không có --archived: vẫn nhận được thẻ mới ở ready, chỉ
+            # không thấy thẻ đã lưu trữ để hủy.
+            _LOG.warning(
+                "list --archived không được hỗ trợ; đọc thẻ đang mở"
+            )
+            result = self._run(["list", "--json"])
+        if not result.ok:
+            return None
+        try:
+            data = json.loads(result.stdout)
+        except ValueError:
+            _LOG.warning("list --json trả về không phải JSON")
+            return None
+        if isinstance(data, Mapping) and isinstance(data.get("tasks"), list):
+            data = data["tasks"]
+        if not isinstance(data, list):
+            _LOG.warning("list --json không trả về mảng thẻ")
+            return None
+        return [dict(item) for item in data if isinstance(item, Mapping)]
 
     def create_board(self) -> bool:
         """Tạo board kèm nhận diện; cờ mới thiếu thì lùi về tạo tối thiểu."""
@@ -793,8 +885,22 @@ class HermesCli:
             return fallback.ok, False
         return False, False
 
+    def edit_title(self, task_id: str, title: str) -> bool:
+        """Chỉ đổi tiêu đề, giữ nguyên thân thẻ của người tạo."""
+        return self._run(
+            ["edit", "--title", _truncate(title, MAX_TITLE_CHARS), task_id]
+        ).ok
+
     def assign_task(self, task_id: str, assignee: str) -> bool:
         return self._run(["assign", task_id, assignee]).ok
+
+    def block_task(self, task_id: str, kind: str) -> bool:
+        """Chặn thẻ bằng ``block --kind``; chỉ dùng cho thẻ đang ready/blocked.
+
+        v0.22.5 nhận ``running|ready`` (và coi thẻ đã ``blocked`` là phân loại
+        lại), không bao giờ đưa thẻ về ``ready`` như ``unblock``.
+        """
+        return self._run(["block", task_id, "--kind", kind]).ok
 
     def comment(self, task_id: str, *, author: str, text: str) -> bool:
         result = self._run(
@@ -859,6 +965,153 @@ def _last_event_id(job: Mapping[str, Any]) -> int:
         if isinstance(event, Mapping) and isinstance(event.get("id"), int)
     ]
     return max(ids, default=0)
+
+
+# ------------------------------------------------------------------ intake
+
+
+def _valid_task_id(value: object) -> str | None:
+    if isinstance(value, str) and _TASK_ID_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _normalize_board_task(raw: Mapping[str, Any]) -> BoardTask | None:
+    """Đọc thẻ của board; thiếu id/tiêu đề thì bỏ qua, không đoán."""
+    task_id = _valid_task_id(raw.get("id"))
+    if task_id is None:
+        return None
+    title = raw.get("title")
+    title = title if isinstance(title, str) else ""
+    body = raw.get("body")
+    body = body if isinstance(body, str) else ""
+    status = raw.get("status")
+    status = status if isinstance(status, str) else ""
+    created_by = raw.get("created_by")
+    created_by = created_by.strip() if isinstance(created_by, str) else ""
+    if not title.strip():
+        return None
+    return BoardTask(
+        task_id=task_id,
+        title=title,
+        body=body,
+        status=status,
+        created_by=created_by,
+    )
+
+
+def _is_ops_card(task: BoardTask) -> bool:
+    return task.created_by.casefold() == INTAKE_OPS_CREATED_BY
+
+
+def _owned_task_ids(state: Mapping[str, Any]) -> set[str]:
+    """Id thẻ do mirror sở hữu: thẻ phản chiếu và thẻ người đã được nhận."""
+    owned: set[str] = set()
+    jobs = state.get("jobs")
+    if isinstance(jobs, Mapping):
+        for record in jobs.values():
+            if isinstance(record, Mapping):
+                task_id = record.get("task_id")
+                if isinstance(task_id, str):
+                    owned.add(task_id)
+    summary = state.get("summary")
+    if isinstance(summary, Mapping):
+        task_id = summary.get("task_id")
+        if isinstance(task_id, str):
+            owned.add(task_id)
+    adoptions = state.get("adoptions")
+    if isinstance(adoptions, Mapping):
+        for task_id in adoptions:
+            if isinstance(task_id, str):
+                owned.add(task_id)
+    return owned
+
+
+def _waiting_title(original: str) -> str:
+    title = _plain_title(original, limit=MAX_TITLE_CHARS) or "thẻ mới"
+    return _truncate(f"{WAITING_TITLE_PREFIX} · {title}", MAX_TITLE_CHARS)
+
+
+def _rejected_title(message: str) -> str:
+    reason = _sanitize_text(message, limit=MAX_INTAKE_MESSAGE_CHARS)
+    if not reason:
+        reason = "Ops không nhận thẻ này"
+    return _truncate(f"{REJECTED_TITLE_PREFIX}: {reason}", MAX_TITLE_CHARS)
+
+
+def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
+    """Ghi JSON nguyên tử: tệp tạm cùng thư mục, fsync rồi ``os.replace``.
+
+    Cùng hợp đồng với ``services/ops/kanban_intake.write_json_atomic``.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _read_intake_result(path: Path, task_id: str) -> IntakeResult | None:
+    """Đọc tệp kết quả Ops; sai hình dạng thì trả ``None`` và không log nội dung."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.stat().st_size > MAX_INTAKE_FILE_BYTES:
+            _LOG.warning("kết quả intake %s quá lớn; bỏ qua", task_id)
+            return None
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        _LOG.warning(
+            "không đọc được kết quả intake %s (%s)", task_id, type(exc).__name__
+        )
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        _LOG.warning("kết quả intake %s không phải JSON; bỏ qua", task_id)
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    if payload.get("version") != INTAKE_VERSION:
+        return None
+    if payload.get("task_id") != task_id:
+        return None
+    status = payload.get("status")
+    if not isinstance(status, str) or status not in INTAKE_RESULT_STATUSES:
+        return None
+    issue_number = payload.get("issue_number")
+    if isinstance(issue_number, bool) or not isinstance(issue_number, int):
+        issue_number = None
+    if issue_number is not None and issue_number < 1:
+        issue_number = None
+    content_id = payload.get("content_id")
+    if not isinstance(content_id, str) or not _CONTENT_ID_RE.fullmatch(content_id):
+        content_id = None
+    message = payload.get("message")
+    message = _sanitize_text(
+        message if isinstance(message, str) else "", limit=MAX_INTAKE_MESSAGE_CHARS
+    )
+    return IntakeResult(
+        task_id=task_id,
+        status=status,
+        issue_number=issue_number,
+        content_id=content_id,
+        message=message,
+    )
 
 
 # ------------------------------------------------------------------ ánh xạ
@@ -1150,7 +1403,14 @@ def build_summary_body(section: Mapping[str, Any]) -> str:
 
 
 def _load_state(path: str, board: str) -> dict[str, Any]:
-    empty = {"version": STATE_VERSION, "board": board, "jobs": {}, "summary": {}}
+    empty = {
+        "version": STATE_VERSION,
+        "board": board,
+        "jobs": {},
+        "summary": {},
+        "intake": {},
+        "adoptions": {},
+    }
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -1170,11 +1430,15 @@ def _load_state(path: str, board: str) -> dict[str, Any]:
     ):
         return empty
     summary = data.get("summary")
+    intake = data.get("intake")
+    adoptions = data.get("adoptions")
     return {
         "version": STATE_VERSION,
         "board": board,
         "jobs": dict(data["jobs"]),
         "summary": dict(summary) if isinstance(summary, Mapping) else {},
+        "intake": dict(intake) if isinstance(intake, Mapping) else {},
+        "adoptions": dict(adoptions) if isinstance(adoptions, Mapping) else {},
     }
 
 
@@ -1257,6 +1521,8 @@ class KanbanMirror:
         self._stop = threading.Event()
         self._board_identity_checked = False
         self._current_board_checked = False
+        self._intake_paths: tuple[Path, Path] | None = None
+        self._intake_error_logged = False
 
     def stop(self) -> None:
         self._stop.set()
@@ -1297,9 +1563,22 @@ class KanbanMirror:
         return 0
 
     def tick(self) -> list[str]:
-        """Một nhịp; trả ``content_id`` đã phản chiếu để test/log."""
+        """Một nhịp: nhận thẻ từ board → phản chiếu dây chuyền → ghi state.
+
+        Thẻ do người/Hermes tạo được xử lý kể cả khi chưa có job nào, nên bước
+        bảo đảm board chạy trước khi đọc dòng thời gian.
+        """
         if not self._settings.enabled:
             return []
+        if not self._ensure_board():
+            return []
+        state = _load_state(self._settings.state_path, self._settings.board)
+        try:
+            self._mirror_intake(state)
+        except Exception as exc:  # noqa: BLE001 - intake không được làm chết nhịp
+            _LOG.error(
+                "nhận thẻ từ board lỗi %s; bỏ qua nhịp này", type(exc).__name__
+            )
         raw_jobs = _read_activity(self._settings.activity_file)
         jobs = [
             job
@@ -1307,11 +1586,6 @@ class KanbanMirror:
             if job is not None
         ]
         summary = _read_bottleneck(self._settings.bottleneck_file)
-        if not jobs and summary is None:
-            return []
-        if not self._ensure_board():
-            return []
-        state = _load_state(self._settings.state_path, self._settings.board)
         if summary is not None:
             try:
                 self._mirror_summary(summary, state)
@@ -1421,6 +1695,412 @@ class KanbanMirror:
             self._settings.board,
         )
 
+    # ---------------------------------------------------------------- intake
+
+    def _intake_dirs(self) -> tuple[Path, Path] | None:
+        """Thư mục ``requests/`` và ``results/``; thiếu/không ghi được thì bỏ qua."""
+        if self._intake_paths is not None:
+            return self._intake_paths
+        base = Path(self._settings.intake_dir)
+        requests_dir = base / "requests"
+        results_dir = base / "results"
+        try:
+            requests_dir.mkdir(parents=True, exist_ok=True)
+            results_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            if not self._intake_error_logged:
+                _LOG.error(
+                    "intake tắt: không mở được %s (%s)",
+                    INTAKE_DIR_ENV,
+                    type(exc).__name__,
+                )
+                self._intake_error_logged = True
+            return None
+        self._intake_error_logged = False
+        self._intake_paths = (requests_dir, results_dir)
+        return self._intake_paths
+
+    def _intake_record(
+        self, state: dict[str, Any], task_id: str
+    ) -> dict[str, Any]:
+        records = state.get("intake")
+        if not isinstance(records, dict):
+            records = {}
+            state["intake"] = records
+        record = records.get(task_id)
+        if not isinstance(record, dict):
+            record = {}
+            records[task_id] = record
+        return record
+
+    def _adoptions(self, state: dict[str, Any]) -> dict[str, Any]:
+        adoptions = state.get("adoptions")
+        if not isinstance(adoptions, dict):
+            adoptions = {}
+            state["adoptions"] = adoptions
+        return adoptions
+
+    def _jobs(self, state: dict[str, Any]) -> dict[str, Any]:
+        jobs = state.get("jobs")
+        if not isinstance(jobs, dict):
+            jobs = {}
+            state["jobs"] = jobs
+        return jobs
+
+    def _save_state(self, state: dict[str, Any]) -> None:
+        _write_state(self._settings.state_path, state)
+
+    def _mirror_intake(self, state: dict[str, Any]) -> None:
+        """Nhận thẻ người tạo, đọc kết quả Ops và bảo đảm không thẻ mirror ở ready."""
+        paths = self._intake_dirs()
+        if paths is None:
+            return
+        requests_dir, results_dir = paths
+        lister = getattr(self._cli, "list_tasks", None)
+        if not callable(lister):
+            return
+        raw_tasks = lister(include_archived=True)
+        if raw_tasks is None:
+            _LOG.warning("không đọc được danh sách thẻ; bỏ qua intake nhịp này")
+            return
+        tasks = [
+            task
+            for task in (_normalize_board_task(raw) for raw in raw_tasks)
+            if task is not None
+        ]
+        if not tasks:
+            return
+        for task in tasks:
+            if _is_ops_card(task):
+                continue
+            result = _read_intake_result(
+                results_dir / f"{task.task_id}.json", task.task_id
+            )
+            if result is not None:
+                self._apply_result(task, result, state)
+        owned = _owned_task_ids(state)
+        for task in tasks:
+            if task.status != "ready":
+                continue
+            if _is_ops_card(task) or task.task_id in owned:
+                self._ensure_not_ready(task)
+            else:
+                self._request_create(task, state)
+        for task in tasks:
+            if task.status != "blocked" or _is_ops_card(task):
+                continue
+            # Nhịp trước có thể đã chặn nhưng chưa đổi được tiêu đề; thử lại.
+            record = state.get("intake", {}).get(task.task_id)
+            if (
+                isinstance(record, dict)
+                and record.get("phase") == "requested"
+                and not record.get("waiting")
+                and not (results_dir / f"{task.task_id}.json").exists()
+            ):
+                self._announce_waiting(task, record, state)
+        for task in tasks:
+            if task.status == "archived" and not _is_ops_card(task):
+                self._maybe_cancel(task, state)
+
+    def _apply_result(
+        self, task: BoardTask, result: IntakeResult, state: dict[str, Any]
+    ) -> None:
+        record = self._intake_record(state, task.task_id)
+        previous_content_id = record.get("content_id")
+        if not isinstance(previous_content_id, str):
+            previous_content_id = None
+        previous_issue_number = record.get("issue_number")
+        record["task_id"] = task.task_id
+        record["phase"] = result.status
+        record["issue_number"] = (
+            result.issue_number
+            if result.issue_number is not None
+            else previous_issue_number
+        )
+        record["content_id"] = result.content_id or previous_content_id
+        if result.status == INTAKE_CREATED:
+            adopted = False
+            if result.content_id is not None and task.status != "archived":
+                adopted = self._adopt(task, result.content_id, state)
+            if not record.get("notified"):
+                if self._notify_created(task, result, adopted=adopted):
+                    record["notified"] = True
+        elif result.status in (INTAKE_REJECTED, INTAKE_ERROR):
+            if not record.get("notified"):
+                if self._notify_rejected(task, result):
+                    record["notified"] = True
+            if task.status != "archived":
+                if self._reject_card(task, result, record):
+                    record["rejected"] = True
+        elif result.status == INTAKE_CANCELLED:
+            fallback = record.get("content_id")
+            self._drop_adoption(
+                task.task_id,
+                result.content_id
+                or (fallback if isinstance(fallback, str) else None),
+                state,
+            )
+            record["notified"] = True
+        self._save_state(state)
+
+    def _notify_created(
+        self, task: BoardTask, result: IntakeResult, *, adopted: bool
+    ) -> bool:
+        parts = ["✅ Đã nhận việc"]
+        if result.issue_number is not None:
+            url = f"{CONTENT_REPO_URL}/issues/{result.issue_number}"
+            parts.append(f"[Issue #{result.issue_number}]({url})")
+        if result.content_id is not None:
+            parts.append(f"mã nội dung `{result.content_id}`")
+        else:
+            parts.append("chưa có mã nội dung")
+        if adopted:
+            parts.append("thẻ này giờ là thẻ của video")
+        return self._cli.comment(
+            task.task_id,
+            author=INTAKE_AUTHOR,
+            text=_truncate(" · ".join(parts), MAX_COMMENT_CHARS),
+        )
+
+    def _notify_rejected(self, task: BoardTask, result: IntakeResult) -> bool:
+        reason = result.message or "Ops không nhận thẻ này"
+        prefix = (
+            "⛔ Không nhận thẻ"
+            if result.status == INTAKE_REJECTED
+            else "⛔ Lỗi khi nhận thẻ"
+        )
+        return self._cli.comment(
+            task.task_id,
+            author=INTAKE_AUTHOR,
+            text=_truncate(f"{prefix}: {reason}", MAX_COMMENT_CHARS),
+        )
+
+    def _reject_card(
+        self,
+        task: BoardTask,
+        result: IntakeResult,
+        record: dict[str, Any],
+    ) -> bool:
+        """Chặn thẻ bằng ``capability`` và đổi tiêu đề nêu lý do Ops trả về."""
+        if record.get("rejected") and task.status != "ready":
+            return True
+        title_ok = self._cli.edit_title(
+            task.task_id, _rejected_title(result.message)
+        )
+        block_ok = self._cli.block_task(task.task_id, "capability")
+        if not (title_ok and block_ok):
+            _LOG.warning(
+                "intake: chưa chặn được thẻ %s bằng capability; thử lại nhịp sau",
+                task.task_id,
+            )
+            return False
+        return True
+
+    def _adopt(
+        self, task: BoardTask, content_id: str, state: dict[str, Any]
+    ) -> bool:
+        """Gắn thẻ người tạo làm thẻ của ``content_id``; không tạo thẻ thứ hai."""
+        jobs = self._jobs(state)
+        existing = jobs.get(content_id)
+        if isinstance(existing, dict):
+            old_id = existing.get("task_id")
+            if isinstance(old_id, str) and old_id != task.task_id:
+                if existing.get("adopted"):
+                    _LOG.warning(
+                        "mã nội dung %s đã thuộc thẻ khác; không nhận thẻ %s",
+                        content_id,
+                        task.task_id,
+                    )
+                    return False
+                if not _archive_ok(self._cli.archive_task(old_id)):
+                    _LOG.warning(
+                        "chưa archive được thẻ cũ của %s; thử lại nhịp sau",
+                        content_id,
+                    )
+                    return False
+        jobs[content_id] = {
+            "task_id": task.task_id,
+            "status": BLOCKED,
+            "adopted": True,
+            "assignee": None,
+            "priority": None,
+            "last_event_id": 0,
+            "body_hash": None,
+            "title_hash": None,
+            "cycle": 1,
+            "last_seen_at": self._clock(),
+        }
+        self._adoptions(state)[task.task_id] = content_id
+        _LOG.info(
+            "intake: nhận thẻ %s làm thẻ của %s", task.task_id, content_id
+        )
+        return True
+
+    def _drop_adoption(
+        self, task_id: str, content_id: str | None, state: dict[str, Any]
+    ) -> None:
+        self._adoptions(state).pop(task_id, None)
+        jobs = self._jobs(state)
+        record = jobs.get(content_id) if content_id is not None else None
+        if isinstance(record, dict) and record.get("task_id") == task_id:
+            record["card_archived"] = True
+            record["cancelled"] = True
+        elif content_id is not None and not isinstance(record, dict):
+            jobs[content_id] = {
+                "task_id": task_id,
+                "status": "archived",
+                "adopted": True,
+                "cancelled": True,
+                "card_archived": True,
+                "cycle": 1,
+                "last_seen_at": self._clock(),
+            }
+
+    def _request_create(self, task: BoardTask, state: dict[str, Any]) -> None:
+        paths = self._intake_dirs()
+        if paths is None:
+            return
+        requests_dir, results_dir = paths
+        request_path = requests_dir / f"{task.task_id}.json"
+        result_path = results_dir / f"{task.task_id}.json"
+        record = self._intake_record(state, task.task_id)
+        if result_path.exists() or record.get("phase") in INTAKE_PROCESSED_PHASES:
+            # Thẻ bị từ chối đã được chặn bằng ``capability``; đừng đổi sang
+            # ``needs_input`` chỉ vì danh sách còn nhớ trạng thái ready cũ.
+            if not record.get("rejected"):
+                self._ensure_not_ready(task)
+            return
+        if request_path.exists():
+            self._announce_waiting(task, record, state)
+            return
+        payload = {
+            "version": INTAKE_VERSION,
+            "task_id": task.task_id,
+            "action": INTAKE_CREATE,
+            "title": _truncate(task.title, MAX_INTAKE_TITLE_CHARS),
+            "body": _truncate(task.body, MAX_INTAKE_BODY_CHARS),
+            "created_by": _truncate(task.created_by, MAX_INTAKE_TITLE_CHARS),
+            "requested_at": float(self._clock()),
+        }
+        try:
+            _write_json_atomic(request_path, payload)
+        except OSError as exc:
+            _LOG.error(
+                "không ghi được yêu cầu tạo cho thẻ %s (%s)",
+                task.task_id,
+                type(exc).__name__,
+            )
+            return
+        record["phase"] = "requested"
+        record["requested_at"] = payload["requested_at"]
+        _LOG.info("intake: đã ghi yêu cầu tạo cho thẻ %s", task.task_id)
+        self._save_state(state)
+        self._announce_waiting(task, record, state)
+
+    def _announce_waiting(
+        self, task: BoardTask, record: dict[str, Any], state: dict[str, Any]
+    ) -> None:
+        """Đưa thẻ ra khỏi ready ngay: đổi tiêu đề chờ và chặn ``needs_input``."""
+        if record.get("waiting") and task.status != "ready":
+            return
+        title_ok = self._cli.edit_title(task.task_id, _waiting_title(task.title))
+        block_ok = self._cli.block_task(task.task_id, "needs_input")
+        if title_ok and block_ok:
+            record["waiting"] = True
+            record["blocked"] = True
+            self._save_state(state)
+            _LOG.info("intake: đã đưa thẻ %s ra khỏi ready", task.task_id)
+        elif not block_ok:
+            _LOG.warning(
+                "intake: chưa chặn được thẻ %s; thử lại nhịp sau", task.task_id
+            )
+
+    def _ensure_not_ready(self, task: BoardTask) -> None:
+        """Chốt chặn: không thẻ nào do mirror sở hữu được nằm ở ``ready``."""
+        if task.status != "ready":
+            return
+        if self._cli.block_task(task.task_id, "needs_input"):
+            _LOG.info(
+                "intake: đã chặn thẻ mirror %s đang ở ready", task.task_id
+            )
+        else:
+            _LOG.warning(
+                "intake: chưa chặn được thẻ mirror %s ở ready", task.task_id
+            )
+
+    def _maybe_cancel(self, task: BoardTask, state: dict[str, Any]) -> None:
+        """Thẻ Giám đốc lưu trữ đã có kết quả ``created`` → ghi yêu cầu ``cancel``."""
+        paths = self._intake_dirs()
+        if paths is None:
+            return
+        requests_dir, results_dir = paths
+        record = self._intake_record(state, task.task_id)
+        result = _read_intake_result(
+            results_dir / f"{task.task_id}.json", task.task_id
+        )
+        if result is not None:
+            if result.status == INTAKE_CANCELLED:
+                return
+            if result.status != INTAKE_CREATED:
+                return
+            content_id = result.content_id
+            if content_id is None:
+                known = record.get("content_id")
+                content_id = known if isinstance(known, str) else None
+        else:
+            if record.get("phase") != INTAKE_CREATED:
+                return
+            content_id = record.get("content_id")
+            if not isinstance(content_id, str):
+                content_id = None
+        if record.get("cancel_requested") or record.get("phase") == INTAKE_CANCELLED:
+            return
+        request_path = requests_dir / f"{task.task_id}.json"
+        if request_path.exists():
+            self._mark_card_archived(task, content_id, state)
+            return
+        payload = {
+            "version": INTAKE_VERSION,
+            "task_id": task.task_id,
+            "action": INTAKE_CANCEL,
+            "title": _truncate(task.title, MAX_INTAKE_TITLE_CHARS),
+            "body": _truncate(task.body, MAX_INTAKE_BODY_CHARS),
+            "created_by": _truncate(task.created_by, MAX_INTAKE_TITLE_CHARS),
+            "requested_at": float(self._clock()),
+        }
+        try:
+            _write_json_atomic(request_path, payload)
+        except OSError as exc:
+            _LOG.error(
+                "không ghi được yêu cầu hủy cho thẻ %s (%s)",
+                task.task_id,
+                type(exc).__name__,
+            )
+            return
+        record["cancel_requested"] = True
+        record["cancel_requested_at"] = payload["requested_at"]
+        self._mark_card_archived(task, content_id, state)
+        self._save_state(state)
+        _LOG.info("intake: đã ghi yêu cầu hủy cho thẻ %s", task.task_id)
+
+    def _mark_card_archived(
+        self, task: BoardTask, content_id: str | None, state: dict[str, Any]
+    ) -> None:
+        """Dừng cập nhật thẻ đã bị lưu trữ; giữ chỗ ``content_id`` để không tạo thẻ mới."""
+        jobs = self._jobs(state)
+        record = jobs.get(content_id) if content_id is not None else None
+        if isinstance(record, dict) and record.get("task_id") == task.task_id:
+            record["card_archived"] = True
+        elif content_id is not None and not isinstance(record, dict):
+            jobs[content_id] = {
+                "task_id": task.task_id,
+                "status": "archived",
+                "adopted": True,
+                "card_archived": True,
+                "cycle": 1,
+                "last_seen_at": self._clock(),
+            }
+
     def _prune_state(
         self, state: dict[str, Any], jobs: Sequence[Mapping[str, Any]]
     ) -> None:
@@ -1501,11 +2181,24 @@ class KanbanMirror:
             record = {}
             records[content_id] = record
         record["last_seen_at"] = self._clock()
+        if record.get("cancelled") or record.get("card_archived"):
+            # Thẻ đã bị Giám đốc lưu trữ; không sửa, không tạo thẻ thay thế.
+            return True
 
         desired = desired_status(job)
         if not record.get("task_id"):
             if not self._create_task(job, record, state):
                 return False
+        elif record.get("adopted"):
+            desired = self._adopted_desired(job, desired)
+            current = record.get("status") or BLOCKED
+            if desired == DONE and current != DONE:
+                if not self._cli.complete_task(
+                    record["task_id"], "Đã đăng theo dây chuyền Ops"
+                ):
+                    return False
+                record["status"] = DONE
+                _write_state(self._settings.state_path, state)
         else:
             current = record.get("status") or TRIAGE
             if current != desired and not self._transition(
@@ -1558,6 +2251,20 @@ class KanbanMirror:
             record["last_event_id"] = event["id"]
             _write_state(self._settings.state_path, state)
         return True
+
+    @staticmethod
+    def _adopted_desired(job: Mapping[str, Any], desired: str) -> str:
+        """Thẻ người tạo đã bị chặn để ra khỏi ready: giữ nguyên cột Blocked.
+
+        Hermes v0.22.5 không có chuyển an toàn ``blocked → triage`` (``unblock``
+        đưa về ``ready``, còn archive/tạo lại sẽ mất thẻ của Giám đốc). Vì vậy
+        thẻ được nhận vẫn nằm ở Blocked trong lúc dây chuyền chạy; tiêu đề, thân,
+        người phụ trách, bình luận vẫn cập nhật theo bước và ``complete`` đưa
+        sang Done khi đã đăng. Xem README mục "Tạo video từ board".
+        """
+        if desired == DONE:
+            return DONE
+        return BLOCKED
 
     def _create_task(
         self,
