@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 49/66 task xong.
+Tiến độ chung: 49/67 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -71,7 +71,7 @@ Tiến độ: 9/11
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 12/21
+Tiến độ: 12/22
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -96,3 +96,4 @@ Tiến độ: 12/21
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | cho-duyet | — | — |
 | T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | — |
 | T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | ready | — | — |
+| T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | inbox | — | — |
