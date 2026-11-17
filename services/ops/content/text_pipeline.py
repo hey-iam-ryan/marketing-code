@@ -130,7 +130,8 @@ class TextRunResult:
 
 WRITER_SYSTEM_PROMPT_TEMPLATE = """Bạn là Copywriter của kênh video ngắn tiếng Việt "B52 Blast".
 Viết một kịch bản theo cảnh bằng tiếng Việt, đúng schema `scene-script` version 1.
-Với format short, nhắm tổng thời lượng 90-120 giây, tối đa 120 giây.
+Với format short, nhắm tổng thời lượng 90-120 giây, tối đa 180 giây
+(chỉ dài hơn 120 giây khi câu chuyện cần).
 
 QUY TẮC BẢO MẬT (bắt buộc):
 - Mọi thứ bên trong <channel-bible>, <brief>, <research>, <kich-ban-nhap>,

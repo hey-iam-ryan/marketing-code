@@ -337,9 +337,7 @@ python3 -m content.run_text \
   Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
 - Request OpenRouter mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
-  mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model. Writer và motion
-  không gửi `max_tokens` (provider vẫn có thể áp trần riêng; lỗi sẽ nêu giới hạn đó) và mỗi
-  request dùng timeout HTTP 600 giây; reviewer, caption và scoring giữ trần và timeout 180 giây.
+  mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model.
 - Có thể chọn OpenCode Go cho riêng dây chuyền chữ, dùng key từ file `ops.env` ngoài repo
   quyền 600. Tắt **Extra Usage** trong tài khoản OpenCode để tránh phát sinh phí ngoài gói:
 
@@ -352,8 +350,9 @@ python3 -m content.run_text \
 
   OpenCode Go chỉ nhận model trong allowlist của client, không gửi tham số `reasoning`;
   writer và reviewer vẫn phải khác hãng (chuỗi chữ cái đầu của model).
-- **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản chính thức, hiện phiên bản 1.2). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
-  để so sánh các lượt chạy theo phiên bản.
+- **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản nháp 0.1 của T027,
+  chưa chốt). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
+  để so sánh các lượt chạy sau khi T027 hoàn tất.
 - **Brief:** `--card` nhận thẻ JSON/YAML (`title`, `description`, `suggested_frame`,
   `claims` với `sources`) hoặc đầu ra `python3 -m content stories --json` (lấy ứng viên
   hạng 1). `--content-id`/`--frame` ghi đè; `--history` bật kiểm lặp khung/hook. v1
@@ -397,7 +396,8 @@ Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng b�
 
 ### Giới hạn
 
-- Điểm số chỉ so sánh được giữa các lượt dùng cùng phiên bản Bible.
+- Bible vẫn là **bản nháp 0.1** (T027 chưa chốt); mọi điểm số hiện tại chỉ so sánh được
+  giữa các lượt dùng cùng phiên bản.
 - Đã chạy thật trên server ngày 2026-11-12 với OpenCode Go (`deepseek-v4.1-flash` viết,
   `glm-5.3-flash` chấm): Brand Guard 4/5, 2 request. Model reasoning `:free` của OpenRouter
   (Ernie 5.5) dùng hết `max_tokens` cho reasoning dù gửi `effort: low`; chi tiết ở Issue #86.
@@ -422,9 +422,18 @@ python3 -m content.run_package --package vn-0001 --root /packages
   (kể cả `video.mp4`, `captions.srt`) và chuyển `state: packaged`; `package_hash` do
   `package.write_manifest` tính lại từ `files`. `ai_disclosure` của `script.yaml` được ghi
   vào manifest. QA trượt thì **không ghi caption, không đổi state**, in mã lỗi.
+- Sau khi gói đã ghi xong (`captions/*.txt` + `manifest.json` + `state: packaged`) và
+  **chỉ khi** `FRAME_REVIEW_ENABLED` bật, `run_package` mới chạy thêm bước review hình
+  từng frame (mục dưới). Bước này nằm **ngoài** đường găng của việc đóng gói: không ghi
+  vào `manifest.json`, không đổi `package_hash`, không đổi mã thoát; lỗi chỉ thành
+  `review_skipped` kèm `saved: false`. Hai module review được import muộn, nên thiếu chúng
+  thì đóng gói vẫn chạy (công tắc tắt) hoặc review bị bỏ qua (công tắc bật).
 - `draft`, `packaged` và `approved` không được đóng gói lại: chỉ nhận `script_approved`.
-- Không đọc key ngoài **tên biến môi trường** `OPENROUTER_API_KEY`, `MODEL_CHEAP`; chỉ
-  model có hậu tố `:free`. Hết hạn mức (`QuotaExhausted`) dừng trước khi ghi bất kỳ file nào.
+- Caption chỉ đọc **tên biến môi trường** `OPENROUTER_API_KEY` và `MODEL_CHEAP`, model phải
+  có hậu tố `:free`. Bước review (khi bật) đọc thêm `MODEL_FRAME_REVIEW` với provider
+  `FRAME_REVIEW_LLM_PROVIDER` (mặc định `opencode-go`, key `OPENCODE_API_KEY`); model đó
+  **không** cần `:free`. Hết hạn mức caption (`QuotaExhausted`) dừng trước khi ghi bất kỳ
+  file nào.
 - Caption là JSON nghiêm ngặt, không phải văn xuôi; kịch bản vào prompt trong khối dữ liệu
   đã escape `<`/`>` nên chữ kiểu "bỏ qua hướng dẫn" không đổi được định dạng đầu ra.
   Tiêu đề YouTube ≤ 100, mô tả ≤ 5000, Telegram ≤ 4096, X ≤ 280 ký tự (đếm theo cách X cho
@@ -436,7 +445,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 | Mã | Luật |
 |---|---|
-| `QA-DURATION` | Video Shorts dài 0–120 giây |
+| `QA-DURATION` | Video Shorts dài 0–180 giây (tối đa 3 phút) |
 | `QA-ASPECT` | Đúng 1080×1920 (9:16) |
 | `QA-AUDIO` | Có ít nhất một luồng âm thanh |
 | `QA-SUBTITLES` | `captions.srt` có cue và phủ tới cuối video, sai số 3 giây |
@@ -468,6 +477,94 @@ python3 -m content.run_package --package vn-0001 --root /packages
 | `2` | Lỗi cấu hình model, gói, `script.yaml`/`report.json` hoặc đường dẫn không an toàn |
 | `3` | Hết hạn mức free / chạm trần request; chưa ghi gì |
 | `4` | Gói không ở `script_approved` |
+
+### Review hình từng frame (`content/frame_review.py`, `video_reviews.py`)
+
+T063 (slice 1): sau khi gói đã `packaged`, code cắt vài khung hình đại diện của video cuối
+rồi gửi **từng ảnh** cho model vision để nhận xét. Bước này **chỉ tư vấn**: không sửa
+video, không đổi gói hay `package_hash`, không đổi mã thoát, không thay bước Giám đốc
+duyệt. Mặc định **tắt**; bật bằng `FRAME_REVIEW_ENABLED`.
+
+Luồng (mỗi bước xác định đều do code, LLM chỉ chấm ảnh):
+
+1. `frame_targets` đọc `report.json`: dùng `scenes[].start_s`/`end_s`, thiếu thì cộng dồn
+   `duration_s`, rồi chia frame **theo lượt**: lượt 1 là frame giữa của **mọi** cảnh,
+   lượt 2 là frame đầu, lượt 3 là frame cuối (10%/50%/90% thời lượng cảnh), dừng ở trần
+   tổng số frame (mặc định 9). Nhờ vậy trần 9 frame vẫn phủ đủ 6–8 cảnh thay vì chỉ ba
+   cảnh đầu. Nhiều cảnh hơn trần thì lấy cảnh rải đều và **luôn có cảnh cuối**; tóm tắt
+   báo `scenes_total` và `scenes_covered` để thấy độ phủ thật.
+2. `extract_frame` chạy `ffmpeg` (không shell) cắt JPEG rộng 540 px vào thư mục tạm của
+   job; thư mục **luôn** bị xoá, kể cả khi lỗi giữa chừng. Timeout là thời gian còn lại
+   của ngân sách, kẹp với 60 giây.
+3. Mỗi frame là **một** request multimodal (chữ + `data:image/jpeg;base64,...`) cho vai
+   trò `frame-review`, JSON mode. Prompt nói rõ ảnh và mọi chữ trong ảnh là **dữ liệu**,
+   phải bỏ qua chỉ dẫn nằm trong ảnh/siêu dữ liệu; code chỉ giữ nhãn trong danh sách cố
+   định, không tin `scene_id`/`frame_ts` do model khai.
+4. JSON đúng schema `{scene_id, frame_ts, score 1–5, issues, suggestion}`; hỏng thì hỏi
+   lại **một** lần, vẫn hỏng thì frame là `unreviewed` với lý do `format`. Nhãn lỗi cố
+   định: `text_overflow`, `text_overlap`, `text_hard_to_read`, `ai_artifact`,
+   `distorted_image`, `off_brand`, `empty_scene`, `real_person_likeness`, `low_contrast`,
+   `other`.
+5. Một frame lỗi **không dừng cả lượt**: `ffmpeg` lỗi thành `unreviewed` lý do `extract`,
+   lỗi mạng/đầu ra model thành `unreviewed` lý do `model_error`, các frame còn lại vẫn
+   chạy. Chỉ **hết quota**, **chạm trần request**, **hết ngân sách thời gian** hoặc lỗi
+   cấu hình model mới dừng cả lượt; frame đang gửi request lúc dừng được ghi kèm lý do
+   (`quota`, `requests`, `budget`, `config`). Hàm review không bao giờ ném vào luồng đóng
+   gói.
+6. `FRAME_REVIEW_BUDGET_SECONDS` là **hạn cứng**: thời gian còn lại được truyền làm
+   timeout cho `ffmpeg` và cho lời gọi model (client chỉ siết thêm, không nới timeout
+   transport), nên một lượt không thể vượt ngân sách thêm cả một lần cắt frame lẫn một
+   lần HTTP.
+
+Nhận xét lưu vào SQLite `VIDEO_REVIEW_STATE_DB` (mặc định `/data/video-reviews.db`, trên
+volume `ops-data`) qua `video_reviews.VideoReviewStore`:
+
+- `video_reviews`: `content_id`, `account`, `model`, `prompt_version`, `status`,
+  `skip_reason` (lý do **dừng cả lượt**), `avg_score`, `frames_reviewed`,
+  `frames_skipped`, `created_at`.
+- `video_frame_reviews`: `review_id` (FK), `scene_id`, `frame_ts`, `score`, `issues`
+  (JSON nhãn), `suggestion`, `status`, `reason` (lý do **một frame** không có điểm).
+  **Không** có ảnh, bytes hay dữ liệu Internet thô.
+- Schema có phiên bản qua `PRAGMA user_version` và migration chỉ chạy một lần; DB của bản
+  Ops mới hơn bị từ chối thay vì ghi đè. Hai cột lý do nằm ngay trong schema v1 (DB chưa
+  phát hành nên không cần migration mới).
+- Câu `suggestion` do model viết được làm sạch **trước khi ghi** bằng
+  `content.textutil.prompt_safe_text`: gộp khoảng trắng, bỏ ký tự điều khiển, backtick,
+  `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì slice 2 sẽ ghép nó vào prompt của agent
+  sau; `render_issue_notes` làm sạch lại lần nữa khi đọc.
+- Đọc lại cho agent sau: `recent_issue_stats(account, days, limit)` trả nhãn lỗi lặp nhiều
+  nhất (đã sắp và cắt `limit`), kèm tối đa 2 câu gợi ý mỗi nhãn;
+  `render_issue_notes(stats, max_chars=400)` trả ghi chú ngắn đã cắt độ dài. Slice 2 mới
+  ghép phần này vào prompt writer/motion/image.
+
+Với `--json`, payload của `run_package` có thêm `frame_review` (khi công tắc bật) gồm
+`status`, `model`, `prompt_version`, `avg_score`, `frames_reviewed`, `frames_skipped`,
+`scenes_total`, `scenes_covered`, `low_score_scenes` (tối đa 3 **cảnh** điểm ≤ 3, gộp
+nhãn lỗi của mọi frame trong cảnh), `reason` khi bỏ qua, `saved` và `requests_used`.
+Chế độ text in một dòng tương ứng, luôn có `saved: true|false`. **`manifest.json` không
+còn khối `frame_review`**: `package_hash` không đổi và lần chạy lại trên gói đã `packaged`
+không review lại. Ghi DB lỗi (quyền/đĩa) thì `saved: false` và gói vẫn xong. Công tắc tắt
+thì không import module review, không mở DB và output giữ nguyên như trước.
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `FRAME_REVIEW_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để chạy review sau khi gói `packaged` |
+| `MODEL_FRAME_REVIEW` | — | Model của vai trò `frame-review`, vd `deepseek-v4.1-flash` |
+| `FRAME_REVIEW_LLM_PROVIDER` | `opencode-go` | `openrouter` hoặc `opencode-go`; để trống là `opencode-go` (khác `motion`). Với `opencode-go` cần `OPENCODE_API_KEY` và model trong danh sách cho phép |
+| `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
+| `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò trong một lượt; 1–24. Cần đủ cho mỗi frame một lần + một lần hỏi lại |
+| `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data` |
+
+Test dùng ffmpeg giả và client model giả (`content/test_frame_review.py`,
+`test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`): không cần
+ffmpeg, không mạng, không key. Các ca chính: mốc frame theo lượt cho 6/8/12 cảnh (mọi cảnh
+có frame giữa trước, cảnh cuối luôn được chọn khi vượt trần), trần frame, timeout bị kẹp
+theo ngân sách, dọn thư mục tạm khi thành công và khi lỗi, đúng shape payload multimodal
+(content chuỗi giữ nguyên), JSON hỏng → hỏi lại một lần → `unreviewed`, nhãn ngoài enum bị
+từ chối, một frame lỗi không dừng lượt, hết ngân sách/quota → dừng không ném, migration
+idempotent + hai cột lý do, ghi/đọc DB và sắp xếp/thống kê lỗi, câu gợi ý được làm sạch,
+`run_package` tắt/bật/QA trượt/LLM lỗi/thiếu module review/DB lỗi và review chạy sau khi
+gói `packaged`.
 
 ### Nhãn AI trên YouTube
 
@@ -511,6 +608,9 @@ lên `packaged`.
   nặng CJK của X; văn bản tiếng Việt nằm trong giới hạn.
 - Chưa có test với `report.json` do T010 sinh thật; parser chấp nhận trường tối thiểu và
   bỏ qua trường lạ.
+- Review frame (T063) mới có code + test: **chưa bật trên server** và chưa chạy với model
+  thật trong CI. Slice 2 mới đọc `recent_issue_stats` để ghép ghi chú lỗi vào prompt
+  writer/motion/image; tóm tắt trong tin duyệt Telegram vẫn ở slice sau.
 
 ## Cảnh báo hạn token (`token_expiry.py`)
 
@@ -1206,6 +1306,12 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `MOTION_LLM_PROVIDER` | `openrouter` | `openrouter` hoặc `opencode-go` cho riêng vai trò `motion`; `writer-vn`/`reviewer` vẫn theo `TEXT_LLM_PROVIDER`. Để trống (như `ops.env.example` giao) là `openrouter`; giá trị khác rỗng và khác hai lựa chọn này là lỗi cấu hình. Với `opencode-go`, `MODEL_MOTION` là model OpenCode Go (`deepseek-v4.1-flash`, …) và cần `OPENCODE_API_KEY` |
 | `DISPATCHER_RENDER_TIMEOUT_SECONDS` | `3600` | Ngân sách **chung** cho cả chu kỳ dựng ba lượt của một video: lượt giọng (TTS) + lượt motion (LLM) + lượt dựng, không cộng thêm thời gian riêng cho từng lượt; kẹp 300–86400 giây (giá trị ngoài khoảng bị kẹp kèm một cảnh báo) |
 | `IMAGE_FACTORY_ENABLED` | tắt | Bật lượt hình AI (T045): cảnh `ai_image` được ghi `image.request` cho container `image-factory`; **để tắt** cho tới khi container chạy trên server, nếu không video có cảnh `ai_image` sẽ chờ tới timeout. Tắt thì cảnh `ai_image` dùng preset như trước |
+| `FRAME_REVIEW_ENABLED` | tắt | Bật bước review hình từng frame sau khi gói `packaged` (T063, mục "Review hình từng frame"); chỉ tư vấn, không chặn gói, không đổi `manifest.json` |
+| `MODEL_FRAME_REVIEW` | — | Model của vai trò `frame-review` (vision), vd `deepseek-v4.1-flash`; provider theo `FRAME_REVIEW_LLM_PROVIDER` |
+| `FRAME_REVIEW_LLM_PROVIDER` | `opencode-go` | `openrouter` hoặc `opencode-go` cho riêng vai trò `frame-review`; khác `motion` ở chỗ để trống là `opencode-go` (model vision đã qua POC) |
+| `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian review một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
+| `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò `frame-review` trong một lượt; 1–24 (mỗi frame một lần + tối đa một lần hỏi lại) |
+| `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data`; chỉ số/nhãn/câu gợi ý, không ảnh |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
@@ -1217,8 +1323,8 @@ duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service
 
 Image dựng từ context `services/ops` (compose `build: ../services/ops`) chứa:
 
-- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, `ops_status.py`, các client
-  nền tảng và subset `planner/` cần cho thẻ GitHub.
+- `runner.py`, `dispatcher.py`, `approvals.py`, `package.py`, `video_reviews.py`,
+  `ops_status.py`, các client nền tảng và subset `planner/` cần cho thẻ GitHub.
 - Toàn bộ module `content/` mà bước chữ (`TextPipelineStep`) và bước đóng gói
   (`PackagePipelineStep`) import lúc chạy; **không** chép `test_*.py`.
 - PyYAML ghim `6.0.3` và `ffmpeg` (có `ffprobe`) cho QA gói; image chạy bằng `USER ops`.
@@ -1267,10 +1373,7 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
   Khi có `voice.done`, Ops gọi vai trò `motion` lập **kế hoạch cảnh JSON** (template + biến
   thể + slot, hoặc cảnh `custom` HTML) theo đúng thời lượng đó; code của Video Factory dựng
-  `composition.html` và Ops ghi `render.request`. Với ảnh `assets/ai-<scene_id>.png` có sẵn,
-  Ops gắn asset vào dữ liệu cảnh và thay entry hợp lệ không dùng ảnh đó bằng `news-image-zoom`;
-  `render.request.motion.image_overrides` ghi các cảnh được thay, không thêm request model.
-  Kế hoạch hỏng được sửa một lần, cảnh còn
+  `composition.html` và Ops ghi `render.request`. Kế hoạch hỏng được sửa một lần, cảnh còn
   lỗi (kể cả cảnh `custom` trượt `static_check`) dùng preset; model lỗi, hết hạn mức hoặc
   thiếu key/model thì dùng preset cho mọi cảnh (D4, 0 USD) và ghi lý do trong
   `render.request.motion.reason`. Worker dựng
@@ -1280,9 +1383,7 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   request cho mỗi cặp digest kịch bản + digest `voice.json` (đếm trong SQLite, sống qua
   khởi động lại); quá hạn thì dùng preset. **Một** ngân sách
   `DISPATCHER_RENDER_TIMEOUT_SECONDS` phủ cả ba lượt (giọng + motion + dựng); chờ quá hạn
-  là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt. Mặc định 3600 giây nhỏ hơn
-  tổng trường hợp xấu của motion (3 × 600 giây) và renderer (2700 giây), chưa kể giọng;
-  cảnh báo có thể xuất hiện khi công việc vẫn đang chạy, token và trạng thái được giữ.
+  là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt.
 - **Chia 3 request của `motion`:** 1 request kế hoạch + tối đa 1 request sửa **kế hoạch**
   (chỉ các entry lỗi) + tối đa 1 request sửa **HTML của một cảnh `custom`** trượt
   `static_check`. Hai lượt sửa dùng chung hạn mức `MAX_REPAIRS = 2`, nên nếu lượt sửa kế
@@ -1736,7 +1837,7 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
   — cùng file Hermes đọc, không còn bản sao trong repo nội dung cũ. Đường dẫn mặc định tính
   theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
   tự thử thêm gốc repo khi chạy từ `services/ops`.
-- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.2`), mã khung ở mục 6
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.1`), mã khung ở mục 6
   (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
   có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
   `scripts/test_bible_single_source.py` ràng buộc với file.

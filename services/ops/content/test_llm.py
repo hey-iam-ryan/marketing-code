@@ -13,6 +13,7 @@ from content.llm import (  # noqa: E402
     ENV_MOTION_PROVIDER,
     ENV_TEXT_PROVIDER,
     ENV_TEXT_MAX_REQUESTS,
+    LLM_TIMEOUT_SECONDS,
     ROLE_MODEL_ENVS,
     BudgetExceeded,
     ChatClient,
@@ -351,6 +352,27 @@ class OpenCodeGoTest(unittest.TestCase):
         transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
         ChatClient(transport, api_key=API_KEY, model=WRITER).complete("system", "user")
         self.assertGreaterEqual(transport.calls[0]["timeout"], 120)
+
+    def test_a_call_can_only_tighten_the_transport_timeout(self):
+        # Ngân sách còn lại của nơi gọi (review frame) siết timeout, không bao giờ nới.
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        client = ChatClient(transport, api_key=API_KEY, model=WRITER, max_requests=3)
+        client.complete("system", "user", timeout=7.5)
+        client.complete("system", "user", timeout=9999)
+        client.complete("system", "user")
+        self.assertEqual(transport.calls[0]["timeout"], 7.5)
+        self.assertEqual(transport.calls[1]["timeout"], LLM_TIMEOUT_SECONDS)
+        self.assertEqual(transport.calls[2]["timeout"], LLM_TIMEOUT_SECONDS)
+
+    def test_invalid_call_timeout_is_refused(self):
+        transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))
+        client = ChatClient(transport, api_key=API_KEY, model=WRITER)
+        for value in (0, -1, True, "5", float("nan")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    client.complete("system", "user", timeout=value)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(client.requests_used, 0)
 
     def test_openrouter_sends_user_agent_without_session_header(self):
         transport = FakeTransport().add("https://openrouter.ai/", 200, openrouter_envelope("ok"))

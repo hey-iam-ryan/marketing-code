@@ -23,7 +23,7 @@ script.yaml + scene durations ──(Ops: LLM motion + code dựng)──> compo
 | `timing.py` | Timeline cảnh/câu từ narration + thời lượng TTS; sinh `captions.srt` mức câu |
 | `tts.py` | Giao diện `tts(text, voice) -> WAV + duration`; `SilentTTS` cho test; `VieNeuTTS` gọi SDK `vieneu` (v3 Turbo, ONNX CPU) nạp lười, model lấy từ `VIENEU_MODEL_DIR` mount chỉ đọc |
 | `voice_poc.py` | POC T008: cùng đoạn văn mẫu, adapter VieNeu/Kokoro/tự thu âm, đo WAV thật + RTF + RSS, ghi `report.md`/`report.json` ngoài repo |
-| `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; tổng deadline 2700 giây; ffmpeg trộn/ghép audio; injectable cho test |
+| `renderer.py` | `hyperframes render <thư mục dựng> -o ...` qua subprocess danh sách tham số; thư mục dựng phải có `index.html`, `HYPERFRAMES_RENDER_LOCK=off` và `TMPDIR` trên volume gói; tổng deadline 900 giây; ffmpeg trộn/ghép audio; injectable cho test |
 | `audio_mixer.py` | Đọc manifest audio ngoài repo, chọn nhạc theo `video.mood`, đặt hiệu ứng ở đầu cảnh theo timeline TTS, tạo lệnh FFmpeg duck nhạc/hiệu ứng dưới lời kể và chuẩn hoá loudness hai lượt về -14 LUFS / -1.5 dBTP |
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
@@ -117,7 +117,7 @@ Thời lượng: Ops truyền `scene_durations` từ `voice.json` (WAV thật c�
 `content/motion.py` (không fallback `duration_s` trong kịch bản). `duration_s` của kịch bản chỉ
 là kế hoạch: lệch được ghi vào `report.json`, không dừng dựng. Ngưỡng 0,2 giây áp cho
 composition so với giọng đã lưu (kiểm tra tĩnh, `static_check`); giọng thật quá giới hạn của
-định dạng (`short` ≤ 120 giây) dừng với `too_long`. Composition được copy
+định dạng (`short` ≤ 180 giây) dừng với `too_long`. Composition được copy
 cùng `assets/`/`kit/` vào thư mục dựng riêng, kiểm tra và dựng trên bản copy (chống
 TOCTOU khi Ops ghi đè file).
 
@@ -213,13 +213,13 @@ Sau khi trộn (hoặc khi không có thư viện, với chính lời kể), ren
 true peak -1.5 dBTP** (mức Shorts/Reels). Nhờ vậy video có hay không có nhạc đều cùng độ lớn;
 số đo đầu ra nằm ở `report.json.audio.loudness`. Trên clip thử 48 kHz stereo tại máy phát
 triển với ffmpeg 9.0.2, lượt đo + lượt chuẩn hoá tốn khoảng **0,4 giây cho clip 13 giây** và
-**1,4 giây cho clip 60 giây** (dưới 3% thời lượng), không đáng kể so với ngân sách 2700 giây;
+**1,4 giây cho clip 60 giây** (dưới 3% thời lượng), không đáng kể so với ngân sách 900 giây;
 máy chủ chậm hơn có thể lâu hơn.
 
 Mọi lỗi audio tùy chọn — file hỏng, kế hoạch mix sai, ffmpeg trộn quá thời gian, hoặc lượt
 chuẩn hoá loudness lỗi — chỉ ghi cảnh báo và quay về ghép lời kể (đã chuẩn hoá nếu lượt đó
 thành công), không làm hỏng gói. Deadline tổng HyperFrames + trộn + chuẩn hoá + mux vẫn là
-2700 giây; hết deadline ở bước mux vẫn dừng render như trước.
+900 giây; hết deadline ở bước mux vẫn dừng render như trước.
 
 Thư viện thật chưa được tải; `video.mood` và `scene.audio.effect` là metadata tùy
 chọn ở gói script. Prompt writer (T050) đã sinh hai nhãn này từ tập đóng ở

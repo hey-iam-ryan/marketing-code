@@ -14,7 +14,7 @@
 | Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
 
 ## 1. Định vị
-Mỗi ngày một chuyện có thật nghe như bịa, kể trong 90-120 giây cho người thích biết thêm điều lạ mà không phải đọc dài.
+Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 phút, ưu tiên ngắn gọn cho người thích biết thêm điều lạ mà không phải đọc dài.
 
 ## 2. Nhân vật dẫn kênh
 - **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm. Không phải người thật có tiểu sử; không có linh vật ở v1.
@@ -76,6 +76,6 @@ Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các k�
 ## 11. Lịch sử thay đổi
 | Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
 |---|---|---|---|
-| 1.2 | 2026-11-17 | Nâng thời lượng kể chuyện mục tiêu lên 90-120 giây | Issue #294 |
+| 1.2 | 2026-11-17 | Thời lượng kể tối đa 3 phút, ưu tiên ngắn gọn, theo quyết định của Giám đốc ngày 17/11/2026 | Issue #294, #307 |
 | 1.1 | 2026-11-15 | Đổi tên kênh thành **B52 Blast** (YouTube `@B52Blast`) theo quyết định của Giám đốc, thay cho Biết Thêm (`@bietthem.x`); chỉ đổi tên và handle, định vị, định dạng, nhân vật dẫn, giọng điệu, trụ cột và quy tắc giữ nguyên | — |
 | 0.1 | 2026-11-11 | Bản nháp đầu theo hướng kể chuyện lạ có thật (Q2) | — |

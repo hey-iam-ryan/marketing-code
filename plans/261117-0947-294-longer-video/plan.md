@@ -1,5 +1,5 @@
 ---
-title: "Video dài tới 120 giây, bỏ trần token, sửa bộ lọc prompt hình AI"
+title: "Video dài hơn 60 giây, bỏ trần token, sửa bộ lọc prompt hình AI"
 status: completed
 issue: 294
 branch: feat/294-longer-video
@@ -14,6 +14,11 @@ cần idea dài hơn 60 giây. Lượt đó còn lộ hai lỗi: writer hết `m
 bộ lọc prompt của image-factory chặn nhầm cụm phủ định "không giống mặt người thật" (3/7
 cảnh mất hình AI). Chủ dự án quyết định ngày 17/11: bỏ trần token, làm video dài hơn 60
 giây, sửa bộ lọc prompt.
+
+> **Cập nhật khi merge `main` (17/11):** PR #314 đã nâng giới hạn Shorts lên 180 giây theo quyết
+> định của Giám đốc cùng ngày. Nhánh này theo quyết định đó: giới hạn gate/QA là 180 giây, writer vẫn
+> nhắm 90-120 giây. Các chỗ ghi "trần 120 giây" bên dưới là thiết kế ban đầu, đã thay bằng 180 giây.
+> Rủi ro 50 MB của Telegram tăng: video 180 giây ước ~61 MB ở bitrate bản 40 giây.
 
 ## Contract
 

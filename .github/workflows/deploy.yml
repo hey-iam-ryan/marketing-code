@@ -15,7 +15,8 @@
 #     Ops (ops.env): TELEGRAM_CHANNEL_BOT_TOKEN, YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET,
 #       YOUTUBE_REFRESH_TOKEN, YOUTUBE_ANALYST_ACCESS_TOKEN, META_APP_ID, META_APP_SECRET,
 #       FB_PAGE_ID, FB_PAGE_TOKEN, OPS_DB_ENCRYPTION_KEY, PLANNER_GITHUB_TOKEN, OPENCODE_API_KEY
-#       (tùy chọn, chỉ khi TEXT_LLM_PROVIDER=opencode-go hoặc MOTION_LLM_PROVIDER=opencode-go).
+#       (tùy chọn, chỉ khi TEXT_LLM_PROVIDER=opencode-go, MOTION_LLM_PROVIDER=opencode-go
+#       hoặc FRAME_REVIEW_LLM_PROVIDER=opencode-go).
 #     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
 #     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
 #     Chạy tay từ máy dev với SSH (DEPLOY_TRANSPORT=ssh) vẫn cần SSH_* như cũ.
@@ -24,7 +25,10 @@
 #     chạy runner).
 #     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION,
 #       TEXT_LLM_PROVIDER (openrouter mặc định hoặc opencode-go), MOTION_LLM_PROVIDER
-#       (openrouter mặc định hoặc opencode-go; riêng vai trò motion, T052).
+#       (openrouter mặc định hoặc opencode-go; riêng vai trò motion, T052),
+#       MODEL_FRAME_REVIEW, FRAME_REVIEW_LLM_PROVIDER (mặc định opencode-go; T063),
+#       FRAME_REVIEW_ENABLED, FRAME_REVIEW_BUDGET_SECONDS, FRAME_REVIEW_MAX_REQUESTS,
+#       VIDEO_REVIEW_STATE_DB.
 #     settings.env (đúng allowlist infra/settings.env.managed): TELEGRAM_CHANNEL_CHAT_ID,
 #       TELEGRAM_CHANNEL_TARGET, APPROVAL_ENABLED, APPROVAL_TELEGRAM_CHAT_ID,
 #       APPROVAL_TELEGRAM_THREAD_ID, APPROVAL_STATE_DB, APPROVAL_TARGET_QUEUES,
@@ -130,6 +134,13 @@ jobs:
           MODEL_MOTION: ${{ vars.MODEL_MOTION }}
           TEXT_LLM_PROVIDER: ${{ vars.TEXT_LLM_PROVIDER }}
           MOTION_LLM_PROVIDER: ${{ vars.MOTION_LLM_PROVIDER }}
+          # T063: review frame bằng model vision (tắt mặc định) và DB nhận xét.
+          MODEL_FRAME_REVIEW: ${{ vars.MODEL_FRAME_REVIEW }}
+          FRAME_REVIEW_LLM_PROVIDER: ${{ vars.FRAME_REVIEW_LLM_PROVIDER }}
+          FRAME_REVIEW_ENABLED: ${{ vars.FRAME_REVIEW_ENABLED }}
+          FRAME_REVIEW_BUDGET_SECONDS: ${{ vars.FRAME_REVIEW_BUDGET_SECONDS }}
+          FRAME_REVIEW_MAX_REQUESTS: ${{ vars.FRAME_REVIEW_MAX_REQUESTS }}
+          VIDEO_REVIEW_STATE_DB: ${{ vars.VIDEO_REVIEW_STATE_DB }}
           # settings.env — allowlist infra/settings.env.managed (cấu hình không bí mật)
           TELEGRAM_CHANNEL_CHAT_ID: ${{ vars.TELEGRAM_CHANNEL_CHAT_ID }}
           TELEGRAM_CHANNEL_TARGET: ${{ vars.TELEGRAM_CHANNEL_TARGET }}

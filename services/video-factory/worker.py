@@ -147,7 +147,7 @@ class StaticCheckError(WorkerError):
 
 
 class TooLongError(WorkerError):
-    """Tổng thời lượng giọng thật vượt giới hạn định dạng (``short``: 120 giây)."""
+    """Tổng thời lượng giọng thật vượt giới hạn định dạng (``short``: 180 giây)."""
 
     reason = "too_long"
 

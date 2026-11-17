@@ -42,9 +42,10 @@ AI_VISUALS = {"ai_image", "ai_video"}
 # Ngưỡng là đề xuất của phase 00; T035 chốt lại sau khi thử video unlisted.
 MAX_THIRD_PARTY_RATIO = 0.50
 MAX_CLIP_SECONDS = 5  # mỗi news_clip tối đa 5 giây (design mục 6.1)
-# Tổng thời lượng tối đa theo định dạng (Channel Bible: "kể trong 90-120 giây"). Worker Video Factory dùng
-# cùng giới hạn cho thời lượng giọng thật, vì duration_s trong kịch bản chỉ là kế hoạch.
-MAX_TOTAL_SECONDS = {"short": 120.0}
+# Tổng thời lượng tối đa theo định dạng (Channel Bible: "kể trong tối đa 3 phút, ưu tiên
+# ngắn gọn"). Worker Video Factory dùng cùng giới hạn cho thời lượng giọng thật, vì
+# duration_s trong kịch bản chỉ là kế hoạch.
+MAX_TOTAL_SECONDS = {"short": 180.0}
 MIN_FACT_SOURCES = 2  # mỗi tình tiết cần ít nhất 2 nguồn độc lập (design mục 6.3)
 LICENSES = {"ai-generated", "public-domain", "cc-by", "cc-by-sa", "licensed", "press-kit", "fair-use-claim"}
 # Giá trị giấy phép thực tế hay gặp trong kịch bản cũ, ánh xạ về danh mục (không phân biệt hoa thường).
