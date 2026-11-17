@@ -4837,6 +4837,47 @@ class ApprovalDelegationTest(unittest.TestCase):
             self.store.get_request(request.short_id).state, "pending"
         )
 
+    def test_startup_sweep_sqlite_errors_do_not_stop_ops(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6300)
+        request = self.pending_package("vn-0009", 9)
+        delegation = self.store.active_delegation(self.now[0])
+        assert delegation is not None
+        self.store.decide_auto(
+            request.short_id, delegation.id, OWNER, self.now[0]
+        )
+        digest = package.current_hash_of("vn-0009", str(self.root))
+        self.store.record_job(
+            short_id=request.short_id,
+            content_id="vn-0009",
+            account="telegram-main",
+            approved_hash=digest,
+            run_at=self.now[0],
+            created_at=self.now[0],
+        )
+        self.queue.approve("vn-0009", "telegram-main", digest, self.now[0])
+        self.store.revoke_delegation(
+            self.now[0] + 1, reason="test", actor_id=OWNER
+        )
+        original = self.store.withdraw_auto_approval
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        self.store.withdraw_auto_approval = broken
+        self.addCleanup(
+            setattr, self.store, "withdraw_auto_approval", original
+        )
+        with self.assertLogs(level=logging.WARNING):
+            service = self.make_service()
+        self.addCleanup(service.close)
+
+        self.store.withdraw_auto_approval = original
+        service.tick(self.now[0])
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "expired")
+
     def test_grant_applies_to_a_request_already_waiting(self):
         self.write_auto_package()
         request = self.disabled_service().post_request(CONTENT_ID)

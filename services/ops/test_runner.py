@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -429,6 +430,17 @@ class BuildApprovalsTest(unittest.TestCase):
         self.assertEqual(
             {job.state for job in queue.list_jobs()}, {State.CANCELLED}
         )
+
+    def test_sqlite_error_while_building_the_service_keeps_ops_running(self):
+        with mock.patch.object(
+            runner_module,
+            'ApprovalService',
+            side_effect=sqlite3.OperationalError('database is locked'),
+        ):
+            with self.assertLogs(level=logging.ERROR):
+                self.assertIsNone(
+                    build_approvals(self.env(), transport=FakeTransport())
+                )
 
     def test_complete_config_polls_callbacks_through_fake_transport(self):
         transport = FakeTransport()

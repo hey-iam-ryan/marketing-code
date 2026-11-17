@@ -362,21 +362,32 @@ def build_approvals(
         )
         return None
 
-    service = ApprovalService(
-        settings,
-        store,
-        account_queues,
-        bot_token=token.strip(),
-        transport=transport,
-        packages_root=root,
-        clock=clock,
-        resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
-        job_state_reader=dispatcher_job_reader(
-            (env.get('DISPATCHER_STATE_DB') or '').strip() or None
-        ),
-        telegram_username=(env.get('TELEGRAM_CHANNEL_CHAT_ID') or '').strip()
-        or None,
-    )
+    try:
+        service = ApprovalService(
+            settings,
+            store,
+            account_queues,
+            bot_token=token.strip(),
+            transport=transport,
+            packages_root=root,
+            clock=clock,
+            resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
+            job_state_reader=dispatcher_job_reader(
+                (env.get('DISPATCHER_STATE_DB') or '').strip() or None
+            ),
+            telegram_username=(env.get('TELEGRAM_CHANNEL_CHAT_ID') or '').strip()
+            or None,
+        )
+    except (OSError, sqlite3.Error):
+        # Quét khởi động lỗi DB không được làm Ops chết; tắt phần duyệt và để
+        # vòng lặp chính tiếp tục chạy (các job còn lại không tự đăng qua đây).
+        store.close()
+        for queue in by_path.values():
+            queue.close()
+        logging.error(
+            'Duyệt Telegram tắt: không dựng được dịch vụ duyệt do lỗi DB'
+        )
+        return None
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues
     )

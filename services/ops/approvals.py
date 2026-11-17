@@ -3051,7 +3051,13 @@ class ApprovalService:
             logging.getLogger(__name__).warning(
                 "Không khôi phục được job tự duyệt lúc khởi động; bỏ qua"
             )
-        self.sweep_withdrawn_delegations(self._clock())
+        try:
+            self.sweep_withdrawn_delegations(self._clock())
+        except Exception:
+            # Lỗi SQLite lúc khởi động không được làm Ops chết: nhịp sau quét lại.
+            logging.getLogger(__name__).warning(
+                "Quét thu hồi ủy quyền lúc khởi động thất bại; thử lại ở nhịp sau"
+            )
 
     def __repr__(self) -> str:
         return (
@@ -4417,35 +4423,46 @@ class ApprovalService:
                 "Không đọc được yêu cầu tự duyệt để quét thu hồi; bỏ lượt này"
             )
             return withdrawn
+        logger = logging.getLogger(__name__)
         for request in requests:
-            if request.delegation_id is None:
-                continue
-            if request.kind == KIND_SCRIPT:
-                if request.state == "expired":
-                    self._settle_script_if_done(request.short_id, now)
-                    continue
-                awaiting = self._script_awaiting_review(request)
-                if awaiting is None:
-                    # Chưa xác định được Dispatcher đã dùng kịch bản hay chưa:
-                    # không rút để khỏi sửa thẻ đã dùng; thử lại khi đọc được.
-                    self._log_unknown_script_once(request.short_id)
-                    continue
-                if not awaiting:
-                    self._settle_script_if_done(request.short_id, now)
-                    continue
-            elif self._settle_if_done(request.short_id, now):
-                continue
             try:
-                active = self._store.delegation_is_active(
-                    request.delegation_id, now
-                )
+                if request.delegation_id is None:
+                    continue
+                if request.kind == KIND_SCRIPT:
+                    if request.state == "expired":
+                        self._settle_script_if_done(request.short_id, now)
+                        continue
+                    awaiting = self._script_awaiting_review(request)
+                    if awaiting is None:
+                        # Chưa xác định được Dispatcher đã dùng kịch bản hay chưa:
+                        # không rút để khỏi sửa thẻ đã dùng; thử lại khi đọc được.
+                        self._log_unknown_script_once(request.short_id)
+                        continue
+                    if not awaiting:
+                        self._settle_script_if_done(request.short_id, now)
+                        continue
+                elif self._settle_if_done(request.short_id, now):
+                    continue
+                try:
+                    active = self._store.delegation_is_active(
+                        request.delegation_id, now
+                    )
+                except sqlite3.Error:
+                    continue
+                if active:
+                    continue
+                if self._withdraw_request_locked(
+                    request, now, notifications
+                ):
+                    withdrawn.append(request.short_id)
+                    self._settle_if_done(request.short_id, now)
             except sqlite3.Error:
+                # Một dòng lỗi DB không được làm dừng nhịp; lượt sau thử lại.
+                logger.warning(
+                    "Không quét được yêu cầu tự duyệt %s; thử lại sau",
+                    request.short_id,
+                )
                 continue
-            if active:
-                continue
-            if self._withdraw_request_locked(request, now, notifications):
-                withdrawn.append(request.short_id)
-                self._settle_if_done(request.short_id, now)
         return withdrawn
 
     def _withdraw_request_locked(
