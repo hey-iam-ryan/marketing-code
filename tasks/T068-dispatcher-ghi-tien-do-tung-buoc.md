@@ -1,5 +1,5 @@
 ---
-id: T065
+id: T068
 title: "[Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái"
 stream: S4
 status: cho-duyet

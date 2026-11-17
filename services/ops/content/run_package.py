@@ -211,12 +211,17 @@ def _store_frame_review(
     environment: Mapping[str, str],
 ) -> None:
     """Ghi nhận xét vào SQLite; ném lỗi để nơi gọi chỉ cảnh báo, không chặn gói."""
-    from video_reviews import VideoReviewStore, db_path_from_env
+    from video_reviews import (
+        VideoReviewStore,
+        channel_from_content_id,
+        db_path_from_env,
+    )
 
     store = VideoReviewStore(db_path_from_env(environment))
     try:
         store.save_review(
             content_id=content_id,
+            channel=channel_from_content_id(content_id),
             account=account,
             model=result.model or "unknown",
             prompt_version=result.prompt_version or prompt_version,

@@ -71,6 +71,7 @@ APPROVAL_ENABLED|Telegram duyệt|1|
 APPROVAL_TELEGRAM_CHAT_ID|Telegram duyệt|1|
 APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|
 APPROVAL_TARGET_QUEUES|Telegram duyệt|1|
+APPROVAL_APPROVER_IDS|Telegram duyệt|0|tùy chọn; TELEGRAM_OWNER_ID luôn duyệt được
 APPROVAL_STATE_DB|Telegram duyệt|0|
 APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS|Telegram duyệt|0|
 TELEGRAM_CHANNEL_BOT_TOKEN|Telegram Channel|1|
@@ -123,6 +124,7 @@ FRAME_REVIEW_MAX_REQUESTS|Model|0|trần request mỗi video, 1-24, mặc địn
 FRAME_REVIEW_ENABLED|Dispatcher|0|T063, review frame sau QA, mặc định tắt
 FRAME_REVIEW_BUDGET_SECONDS|Dispatcher|0|T063, ngân sách mỗi video, 30-600 giây, mặc định 120
 VIDEO_REVIEW_STATE_DB|Dispatcher|0|T063, SQLite nhận xét frame trên volume ops-data
+FRAME_REVIEW_NOTES_ENABLED|Dispatcher|0|T063 slice 2, ghép ghi chú lỗi hình lặp lại vào prompt writer/motion, mặc định tắt
 OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER hoặc FRAME_REVIEW_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035

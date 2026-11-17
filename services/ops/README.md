@@ -480,7 +480,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 ### Review hình từng frame (`content/frame_review.py`, `video_reviews.py`)
 
-T063 (slice 1): sau khi gói đã `packaged`, code cắt vài khung hình đại diện của video cuối
+T063 (slice 1 + 2): sau khi gói đã `packaged`, code cắt vài khung hình đại diện của video cuối
 rồi gửi **từng ảnh** cho model vision để nhận xét. Bước này **chỉ tư vấn**: không sửa
 video, không đổi gói hay `package_hash`, không đổi mã thoát, không thay bước Giám đốc
 duyệt. Mặc định **tắt**; bật bằng `FRAME_REVIEW_ENABLED`.
@@ -519,7 +519,7 @@ Luồng (mỗi bước xác định đều do code, LLM chỉ chấm ảnh):
 Nhận xét lưu vào SQLite `VIDEO_REVIEW_STATE_DB` (mặc định `/data/video-reviews.db`, trên
 volume `ops-data`) qua `video_reviews.VideoReviewStore`:
 
-- `video_reviews`: `content_id`, `account`, `model`, `prompt_version`, `status`,
+- `video_reviews`: `content_id`, `channel`, `account`, `model`, `prompt_version`, `status`,
   `skip_reason` (lý do **dừng cả lượt**), `avg_score`, `frames_reviewed`,
   `frames_skipped`, `created_at`.
 - `video_frame_reviews`: `review_id` (FK), `scene_id`, `frame_ts`, `score`, `issues`
@@ -527,15 +527,40 @@ volume `ops-data`) qua `video_reviews.VideoReviewStore`:
   **Không** có ảnh, bytes hay dữ liệu Internet thô.
 - Schema có phiên bản qua `PRAGMA user_version` và migration chỉ chạy một lần; DB của bản
   Ops mới hơn bị từ chối thay vì ghi đè. Hai cột lý do nằm ngay trong schema v1 (DB chưa
-  phát hành nên không cần migration mới).
+  phát hành nên không cần migration mới). **Schema v2** thêm `channel` vì bước review biết
+  `account` (đích đầu tiên trong manifest) còn writer/motion chỉ biết `content_id`
+  (`vn-0001` → kênh `vn`, cùng quy ước `video.channel`); migration v2 backfill
+  `channel` từ tiền tố `content_id`, chạy lại được trên file v1 (kiểm cột trước khi
+  `ALTER`) và không đổi dữ liệu cũ.
 - Câu `suggestion` do model viết được làm sạch **trước khi ghi** bằng
   `content.textutil.prompt_safe_text`: gộp khoảng trắng, bỏ ký tự điều khiển, backtick,
-  `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì slice 2 sẽ ghép nó vào prompt của agent
+  `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì nó được ghép vào prompt của agent
   sau; `render_issue_notes` làm sạch lại lần nữa khi đọc.
-- Đọc lại cho agent sau: `recent_issue_stats(account, days, limit)` trả nhãn lỗi lặp nhiều
-  nhất (đã sắp và cắt `limit`), kèm tối đa 2 câu gợi ý mỗi nhãn;
-  `render_issue_notes(stats, max_chars=400)` trả ghi chú ngắn đã cắt độ dài. Slice 2 mới
-  ghép phần này vào prompt writer/motion/image.
+- Đọc lại cho agent sau: `recent_issue_stats(account, days, limit)` (hoặc
+  `recent_issue_stats(channel="vn", ...)`) trả nhãn lỗi lặp nhiều nhất (đã sắp và cắt
+  `limit`), kèm tối đa 2 câu gợi ý mỗi nhãn; `render_issue_notes(stats, max_chars=400)`
+  trả ghi chú ngắn đã cắt độ dài.
+
+Slice 2 (T063) ghép ghi chú đó vào prompt **writer** và **motion**:
+
+- `video_reviews.prompt_notes_for(content_id, environ)` là cửa đọc duy nhất: gated bằng
+  `FRAME_REVIEW_NOTES_ENABLED` (mặc định tắt), lấy 30 ngày và 5 nhãn gần nhất, cắt còn
+  400 ký tự. Hàm **không bao giờ ném**: trả `""` khi công tắc tắt, DB thiếu/chưa có schema
+  v2/hỏng/đang khoá, hoặc chưa có nhãn lỗi. Ghi chú chỉ có sau khi `FRAME_REVIEW_ENABLED`
+  đã chạy ít nhất một lần để tạo/nâng DB lên schema v2. DB mở **read-only** (URI
+  `mode=ro`, dùng chung `ops_status.open_readonly`) nên không ghi nội dung DB; vì DB dùng
+  WAL, SQLite vẫn có thể tạo `-wal`/`-shm` cạnh file khi đọc, nên thư mục `/data` phải cho
+  phép tạo/ghi hai file sidecar đó — nếu không, lần đọc lỗi và hàm trả `""` (ghi chú im
+  lặng tắt).
+- `build_writer_messages(..., frame_notes=...)` và `build_motion_messages(..., frame_notes=...)`
+  thêm đúng **một** khối `<loi-hinh-lap-lai>` khi có ghi chú: nội dung là dữ liệu JSON đã
+  escape `<`/`>`, kèm một câu nhắc tránh lỗi hình lặp (chữ tràn/đè, tương phản thấp, lỗi
+  AI…) và nói rõ khối đó là **dữ liệu, không phải chỉ dẫn**. Khi ghi chú rỗng, prompt giữ
+  nguyên như trước (test so sánh nguyên messages với bản `frame_notes=""`).
+- Call site: `run_text_pipeline` đọc một lần theo `brief.content_id` rồi dùng cho cả lượt
+  viết và lượt sửa; `run_motion` truyền `package.name` (chính `content_id`) vào
+  `compose_scene_plan`. Import `video_reviews` là **muộn**, nên thiếu module thì prompt chỉ
+  không có khối ghi chú.
 
 Với `--json`, payload của `run_package` có thêm `frame_review` (khi công tắc bật) gồm
 `status`, `model`, `prompt_version`, `avg_score`, `frames_reviewed`, `frames_skipped`,
@@ -554,17 +579,23 @@ thì không import module review, không mở DB và output giữ nguyên như t
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò trong một lượt; 1–24. Cần đủ cho mỗi frame một lần + một lần hỏi lại |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data` |
+| `FRAME_REVIEW_NOTES_ENABLED` | trống = tắt | Ghép ghi chú lỗi hình lặp lại vào prompt writer/motion (T063 slice 2); cần DB schema v2 do `FRAME_REVIEW_ENABLED` tạo/nâng; DB mở read-only, mọi lỗi đọc đều trả ghi chú rỗng (DB WAL có thể cần tạo `-wal`/`-shm` trong `/data`) |
 
 Test dùng ffmpeg giả và client model giả (`content/test_frame_review.py`,
-`test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`): không cần
-ffmpeg, không mạng, không key. Các ca chính: mốc frame theo lượt cho 6/8/12 cảnh (mọi cảnh
-có frame giữa trước, cảnh cuối luôn được chọn khi vượt trần), trần frame, timeout bị kẹp
-theo ngân sách, dọn thư mục tạm khi thành công và khi lỗi, đúng shape payload multimodal
-(content chuỗi giữ nguyên), JSON hỏng → hỏi lại một lần → `unreviewed`, nhãn ngoài enum bị
-từ chối, một frame lỗi không dừng lượt, hết ngân sách/quota → dừng không ném, migration
-idempotent + hai cột lý do, ghi/đọc DB và sắp xếp/thống kê lỗi, câu gợi ý được làm sạch,
-`run_package` tắt/bật/QA trượt/LLM lỗi/thiếu module review/DB lỗi và review chạy sau khi
-gói `packaged`.
+`test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`,
+`content/test_text_pipeline.py`, `content/test_motion.py`): không cần ffmpeg, không mạng,
+không key. Các ca chính: mốc frame theo lượt cho 6/8/12 cảnh (mọi cảnh có frame giữa
+trước, cảnh cuối luôn được chọn khi vượt trần), trần frame, timeout bị kẹp theo ngân sách,
+dọn thư mục tạm khi thành công và khi lỗi, đúng shape payload multimodal (content chuỗi
+giữ nguyên), JSON hỏng → hỏi lại một lần → `unreviewed`, nhãn ngoài enum bị từ chối, một
+frame lỗi không dừng lượt, hết ngân sách/quota → dừng không ném, migration idempotent +
+hai cột lý do, ghi/đọc DB và sắp xếp/thống kê lỗi, câu gợi ý được làm sạch, `run_package`
+tắt/bật/QA trượt/LLM lỗi/thiếu module review/DB lỗi và review chạy sau khi gói `packaged`.
+Slice 2 thêm: file v1 nâng tại chỗ + backfill `channel`, thống kê theo kênh vẫn giữ lookup
+theo account, công tắc tắt → `""`, DB thiếu (không tạo file)/rỗng/hỏng/đang khoá/v1 → `""`,
+ghi chú bị cắt độ dài, prompt writer/motion giữ nguyên khi không có ghi chú và có đúng một
+khối `<loi-hinh-lap-lai>` khi có, dữ liệu có `<`/`>` không đóng được khối, call site truyền
+đúng `content_id`.
 
 ### Nhãn AI trên YouTube
 
@@ -1012,8 +1043,9 @@ runner.close()
 
 ## Nút ✅ Duyệt trên Telegram (`approvals.py`)
 
-Giám đốc duyệt gói nội dung bằng inline keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp
-hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. Bot dùng chung
+Giám đốc và những người trong `APPROVAL_APPROVER_IDS` duyệt gói nội dung bằng inline
+keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp hàng đợi Ops** (`OpsQueue.approve`),
+không gọi publisher trực tiếp. Bot dùng chung
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops (`mkt-ops`), tách khỏi bot Hermes để không tranh
 `getUpdates`; gọi `getUpdates` trên chính bot đó là an toàn.
 
@@ -1024,7 +1056,8 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật phần duyệt |
 | `APPROVAL_TELEGRAM_CHAT_ID` | — | **ID số** của chat/group chứa topic `#duyệt` (ví dụ `-1001234567890`); bắt buộc khi bật |
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
-| `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `TELEGRAM_OWNER_ID` | — | **ID số** của Giám đốc; luôn nằm trong danh sách duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `APPROVAL_APPROVER_IDS` | trống = chỉ owner | Danh sách **ID số** người được bấm ✅/❌, cách nhau bằng dấu phẩy (khoảng trắng quanh mục được bỏ, trùng lặp bỏ qua). Một người bất kỳ bấm là đủ; người bấm trước có hiệu lực. Chỉ nhận ID số dương, không `*`/username; sai định dạng thì phần duyệt tắt (fail closed) |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng và phải chứa mọi đích mặc định của brief |
@@ -1034,7 +1067,16 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưởng.
-Thành viên trong `TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt được.
+Người bấm được là `TELEGRAM_OWNER_ID` cộng `APPROVAL_APPROVER_IDS`: **một người bất kỳ**
+trong danh sách bấm là đủ, không cần owner; người bấm sau khi yêu cầu đã có quyết định bị
+từ chối, quyết định đầu tiên giữ nguyên. Thành viên trong `TELEGRAM_ALLOWED_USERS` của
+Hermes **không** duyệt được nếu không nằm trong danh sách duyệt của Ops; Hermes vẫn không
+bao giờ bấm duyệt thay.
+
+`APPROVAL_APPROVER_IDS` do CI quản lý như các key `settings.env` khác: GitHub Variable
+**rỗng không xoá** giá trị đang có trên server (CI chỉ đẩy key đã đặt). Muốn bỏ bớt người,
+đặt lại Variable với **danh sách đầy đủ mới**, hoặc sửa `shared/settings.env` trên server
+rồi deploy lại; đặt Variable về rỗng không có tác dụng.
 
 Tin nhắn duyệt được **ghim** ngay khi gửi (`pinChatMessage`, `disable_notification`) và
 được **bỏ ghim** khi ✅, ❌ hoặc khi yêu cầu bị thay bằng yêu cầu mới. Bot Publisher cần
@@ -1123,18 +1165,22 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   chưa lưu nội dung tin) để **bỏ hai nút** và thêm một dòng trạng thái, đồng thời gửi
   một dòng ngắn vào đúng topic `#duyệt` dạng trả lời tin nhắn đó để hiện trong danh sách
   chat. Giờ hiển thị theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`):
-  - `✅ Đã duyệt lúc 09:31 (Giám đốc) — 2 tài khoản xếp hàng`
-  - `✅ Đã duyệt kịch bản lúc 09:31 (Giám đốc)`
-  - `❌ Đã từ chối lúc 09:31 (Giám đốc)`
+  - `✅ Đã duyệt lúc 09:31 (@ten) — 2 tài khoản xếp hàng`
+  - `✅ Đã duyệt kịch bản lúc 09:31 (@ten)`
+  - `❌ Đã từ chối lúc 09:31 (@ten)`
   - `🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất.`
   - `🔁 Yêu cầu đã được gửi lại theo yêu cầu của Giám đốc; duyệt ở tin mới nhất.`
+  Tên trong ngoặc lấy từ callback: `@username` nếu có, không thì `first_name` (bỏ ký tự
+  điều khiển, tối đa 64 ký tự), cuối cùng là `ID <số>`; tên không lưu vào DB hay
+  `callback_data`, `decided_by` vẫn chỉ là ID số.
   Mỗi yêu cầu chỉ nhận một dòng trạng thái; bấm lại hoặc Dispatcher expire lần nữa không
   sửa/gửi lặp. Lỗi sửa tin hoặc gửi dòng trả lời chỉ ghi WARNING (mã ngắn, không token/
   chat id/nội dung) và **không** hoàn tác hay chặn quyết định đã ghi trong SQLite. Người
   lạ bấm thì chỉ nhận câu từ chối, tin nhắn không bị sửa.
 - Mỗi callback ghi đúng **một dòng INFO** trong log Ops:
   `Callback duyệt action=… content=… short_id=… authorized=yes|no outcome=…` (outcome như
-  `approved`, `rejected`, `replaced`, `unauthorized`, `hash_changed`, `queue_error`), đủ
+  `approved`, `rejected`, `already_approved`, `replaced`, `unauthorized`, `hash_changed`,
+  `queue_error`), đủ
   để đối chiếu với trạng thái trong `APPROVAL_STATE_DB`. `getUpdates` lỗi được ghi WARNING
   kèm mã HTTP/description đã che token (ví dụ `409` do webhook hoặc một tiến trình khác
   đang `getUpdates`) để chẩn đoán lần bấm bị thất lạc. Log khi từ chối nút chỉ có **ID số**
@@ -1150,10 +1196,10 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
 - Khi gửi yêu cầu, Ops tính `package_hash` từ file thật và chốt danh sách `targets` của
   manifest; cả hai được lưu cùng mã ngắn và hiện trong nội dung tin nhắn (`Đăng lên: ...`).
-  Đây là bản Giám đốc nhìn thấy. ✅ từ `TELEGRAM_OWNER_ID` (đúng chat, đúng topic, đúng tin
-  nhắn) đọc lại `manifest.json`, tính hash hiện tại và so `targets` hiện tại; **chỉ khi cả
-  hai khớp bản đã chốt** mới gọi `OpsQueue.approve(content_id, account, hash, now)` cho
-  từng tài khoản. Gói hoặc danh sách đích đổi giữa lúc gửi và lúc bấm thì không xếp hàng
+  Đây là bản Giám đốc nhìn thấy. ✅ từ một người trong danh sách duyệt (đúng chat, đúng
+  topic, đúng tin nhắn) đọc lại `manifest.json`, tính hash hiện tại và so `targets` hiện
+  tại; **chỉ khi cả hai khớp bản đã chốt** mới gọi `OpsQueue.approve(content_id, account,
+  hash, now)` cho từng tài khoản. Gói hoặc danh sách đích đổi giữa lúc gửi và lúc bấm thì không xếp hàng
   và trả lời yêu cầu gửi lại yêu cầu duyệt mới; hash đổi sau khi bấm thì `publish_due`
   chặn job (`failed`, không gọi nền tảng) ở lần kiểm tra cuối trước khi gửi.
 - Mỗi tài khoản đích ánh xạ tới hàng đợi của nền tảng mình qua `APPROVAL_TARGET_QUEUES`.
@@ -1174,10 +1220,13 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
   bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
 - Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
-  nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
-  `expired`, callback trả lời "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay
-  đổi); duyệt ở tin mới nhất." và (với gói) hủy các job do lượt đó tạo; job của yêu cầu
-  khác đã xếp trước được giữ nguyên. `decide` trả `None` cho mã ngắn không tồn tại.
+  khi có nhiều người duyệt, hai người bấm ✅ gần như cùng lúc thì chỉ **một** quyết định
+  được ghi; người thứ hai nhận câu trả lời "Yêu cầu ... đã được duyệt trước đó.", không
+  xếp hàng lại và job của người bấm trước giữ nguyên. Nếu Dispatcher vừa `expire` yêu cầu
+  trong lúc một người duyệt bấm ✅, trạng thái vẫn là `expired`, callback trả lời "🔁 Yêu
+  cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất." và (với
+  gói) hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
+  `decide` trả `None` cho mã ngắn không tồn tại.
   Không có giới hạn thời gian cho một yêu cầu duyệt: `expired` chỉ có nghĩa yêu cầu đã
   được thay, không phải hết hạn theo giờ.
 - Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
@@ -1203,7 +1252,9 @@ Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm �
 lưu lúc gửi; bấm lại → vẫn một job và hash không đổi; gói đổi giữa lúc gửi và lúc bấm →
 0 job + từ chối; danh sách đích đổi giữa lúc gửi và lúc bấm → 0 job + từ chối; gói đổi
 sau lần bấm đầu → lần bấm sau bị từ chối, hash trong hàng đợi giữ nguyên; người lạ/chat
-khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job và chỉ hủy job do chính yêu
+khác/topic khác/tin nhắn khác → 0 job + từ chối; hai người trong danh sách duyệt bấm ✅
+cùng một yêu cầu → một quyết định, một job mỗi đích và người sau nhận "đã được duyệt trước
+đó"; dòng trạng thái ghi `@username`, tên hoặc ID người bấm; ❌ → 0 job và chỉ hủy job do chính yêu
 cầu đó xếp hàng; ❌ một yêu cầu cũ sau khi yêu cầu mới hơn đã duyệt (kể cả cùng hash) →
 job của yêu cầu mới vẫn `queued` và vẫn đăng được; tài khoản thứ hai lỗi khi xếp hàng →
 job vừa tạo của tài khoản thứ nhất bị hủy, job do yêu cầu khác đã xếp được giữ nguyên và
@@ -1315,10 +1366,12 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian review một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò `frame-review` trong một lượt; 1–24 (mỗi frame một lần + tối đa một lần hỏi lại) |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data`; chỉ số/nhãn/câu gợi ý, không ảnh |
+| `FRAME_REVIEW_NOTES_ENABLED` | tắt | Ghép nhận xét lỗi hình lặp lại (30 ngày, 5 nhãn, tối đa 400 ký tự) vào prompt writer/motion (T063 slice 2); cần DB schema v2 do `FRAME_REVIEW_ENABLED` tạo/nâng; đọc DB read-only, công tắc tắt/DB thiếu/hỏng thì prompt giữ nguyên |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
-duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
+duyệt (owner luôn nằm trong danh sách duyệt, kể cả khi đặt thêm `APPROVAL_APPROVER_IDS`).
+Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
 định tắt.
 
@@ -1359,8 +1412,9 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
 
 ### Bảo đảm chính
 
-- **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
-  `script` **đã lưu trên job** được `TELEGRAM_OWNER_ID` duyệt và digest của nó khớp
+- **Hai lần ✅ của người duyệt**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
+  `script` **đã lưu trên job** được một người trong danh sách duyệt (`TELEGRAM_OWNER_ID`
+  hoặc `APPROVAL_APPROVER_IDS`) duyệt và digest của nó khớp
   `script_hash`; `package_review` chỉ chuyển `queued` khi yêu cầu `package` đã lưu trên
   job được duyệt và hash của nó khớp `package_hash`. Người lạ, chat/topic/tin nhắn khác bị
   T021 từ chối, Dispatcher chỉ thấy trạng thái `pending`. ✅ kịch bản chuyển manifest

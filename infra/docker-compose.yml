@@ -149,6 +149,8 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-channel=/data/ops.db,youtube-main=/data/youtube.db}
+      # Danh sách ID người duyệt, cách nhau dấu phẩy; TELEGRAM_OWNER_ID luôn duyệt được.
+      APPROVAL_APPROVER_IDS: ${APPROVAL_APPROVER_IDS:-}
       # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
       APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
       # Kênh yêu cầu gửi lại duyệt từ ops-mcp; cả hai service dùng chung volume hẹp.
