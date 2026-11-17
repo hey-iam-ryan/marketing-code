@@ -436,7 +436,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 | Mã | Luật |
 |---|---|
-| `QA-DURATION` | Video Shorts dài 0–60 giây |
+| `QA-DURATION` | Video Shorts dài 0–180 giây (tối đa 3 phút) |
 | `QA-ASPECT` | Đúng 1080×1920 (9:16) |
 | `QA-AUDIO` | Có ít nhất một luồng âm thanh |
 | `QA-SUBTITLES` | `captions.srt` có cue và phủ tới cuối video, sai số 3 giây |

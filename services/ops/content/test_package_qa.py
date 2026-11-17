@@ -155,6 +155,15 @@ class QaRuleTest(unittest.TestCase):
         self.assertEqual(len(check_duration(None, probe_error="thiếu ffprobe")), 1)
         self.assertEqual(len(check_duration(facts(duration=None))), 1)
 
+    def test_duration_allows_three_minute_shorts(self):
+        self.assertEqual(MAX_SHORT_SECONDS, 180.0)
+        self.assertEqual(check_duration(facts(duration=116.167)), [])
+        self.assertEqual(check_duration(facts(duration=180.0)), [])
+        findings = check_duration(facts(duration=181.0))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].code, "QA-DURATION")
+        self.assertIn("tối đa 180 giây", findings[0].message)
+
     def test_aspect_pass_and_fail(self):
         self.assertEqual(check_aspect(facts()), [])
         self.assertEqual(len(check_aspect(facts(width=1920, height=1080))), 1)
