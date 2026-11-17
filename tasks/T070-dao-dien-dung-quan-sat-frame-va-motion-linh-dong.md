@@ -2,8 +2,9 @@
 id: T070
 title: "Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động"
 stream: S2
-status: inbox
-wait: [T052, T063]
+issue: 364
+status: dang-lam
+wait: []
 ---
 ## Mục tiêu và đầu ra
 Thêm một vai trò LLM mới, **Đạo diễn dựng** (`render_director`), chạy OpenCode Go
@@ -58,7 +59,9 @@ kế hoạch cảnh JSON (T052) ─> code thêm beat mặc định theo timeline
       khớp lời hơn, chuyển động đa dạng hơn
 
 ## Ghi chú
-Chờ T052 (bộ dựng cảnh JSON chạy thật) và T063 (bộ cắt frame + DB review). Việc dựng nháp tăng thời
+Đã bỏ chờ T052/T063 (17/11/2026): code bộ dựng cảnh JSON (T052) và bộ cắt frame + DB review (T063)
+đã vào `main`; hai task chỉ còn bài chạy thật trên server, không chặn slice 1. Slice 2 cần T063 chạy
+thật để dùng lại bộ cắt frame. Việc dựng nháp tăng thời
 gian dựng mỗi video; đo trên server và ghi vào PR. Chạm `services/` nên PR sẽ kích hoạt Deploy; thay đổi
 không chạm luồng duyệt/đăng, nhưng sửa `static_check`/kit nên cần review OpenCode + tự review.
 Model cố định `deepseek-v4.1-flash`; nếu vision không đủ cho contact sheet thì dừng và chờ Giám đốc
