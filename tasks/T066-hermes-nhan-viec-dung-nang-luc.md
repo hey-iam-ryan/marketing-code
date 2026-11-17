@@ -2,7 +2,7 @@
 id: T066
 title: "[Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc"
 stream: S4
-status: cho-duyet
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
