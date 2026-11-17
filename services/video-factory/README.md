@@ -80,8 +80,9 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   ứng dài nhất trong `kit/animations.css`, nên hiệu ứng của beat chạy hết trong cảnh.
   Slot lồng nhau nhận mốc hiệu lực `max(con, cha)` — hiện chỉ
   `news-image-zoom` lồng `caption` trong khối ảnh của slot `asset`, nên chú thích không
-  hiện sớm hơn ảnh còn ẩn. Không có beats hoặc không có `sentence_offsets` thì HTML giống hệt trước
-  T070.
+  hiện sớm hơn ảnh còn ẩn. Không có beats thì HTML giống hệt trước T070; cảnh có beats
+  mà thiếu `sentence_offsets` (hoặc mốc ngắn hơn câu cao nhất) là `SceneTemplateError`,
+  không đoán mốc — Ops coi đó là `template_render` và đi vòng sửa/preset.
 - `build_document(sections, total_s)` — ghép bằng `presets.build_shell`; nạp đúng một
   `kit/lottie-runner.js` khi có cảnh `illustrated-narrator` dùng Lottie.
 

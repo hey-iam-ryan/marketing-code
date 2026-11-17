@@ -1270,7 +1270,7 @@ def compose_scene_plan(
     *,
     max_repairs: int = MAX_REPAIRS,
     content_id: str = "",
-    sentence_durations: Mapping[str, Sequence[float]] | None = None,
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
 ) -> CompositionOutcome:
     """Một lượt motion đầy đủ: kế hoạch JSON → validate → sửa/preset → tài liệu HTML.
 
@@ -1278,8 +1278,9 @@ def compose_scene_plan(
     còn dump kit mà dùng ``scene_templates.catalog()``. Tổng số lần sửa (kế hoạch + HTML)
     không vượt ``max_repairs`` và tổng request không vượt trần của client. ``content_id``
     chỉ dùng để đọc ghi chú lỗi hình lặp lại của đúng kênh (T063 slice 2).
-    ``sentence_durations`` là thời lượng từng câu của mỗi cảnh (đọc từ ``sentences``
-    trong ``voice.json``); thiếu nó thì beat bị từ chối và cảnh dựng như trước T070.
+    ``sentence_durations`` là thời lượng (và tuỳ chọn chữ) từng câu của mỗi cảnh (đọc
+    từ ``sentences`` trong ``voice.json``); thiếu nó thì beat bị từ chối với
+    ``beat_no_timing`` và cảnh đi preset, không đoán mốc.
     """
     scene_templates = _load_tool("scene_templates")
     checker = _load_tool("static_check")
@@ -1644,7 +1645,7 @@ def run_motion(
     script_hash: str | None = None,
     voice_digest: str | None = None,
     now: str | None = None,
-    sentence_durations: Mapping[str, Sequence[float]] | None = None,
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
 ) -> MotionResult:
     """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì.
 

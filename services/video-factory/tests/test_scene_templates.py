@@ -1129,8 +1129,26 @@ class BeatRenderTest(unittest.TestCase):
                 html = scene_templates.build_document([section], 6)
                 self.assertEqual(static_check.check_html(html, [("s1", 6.0)]), [])
 
-    def test_scenes_without_beats_or_without_offsets_render_the_same_html(self):
-        """Tương thích T052: không có beats, hoặc không có mốc câu ⇒ HTML y như trước."""
+    def test_beats_without_offsets_raise_instead_of_dropping_them(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 1, "effect": "fade-up"}]
+        for offsets in (None, []):
+            with self.subTest(offsets=offsets):
+                with self.assertRaises(scene_templates.SceneTemplateError) as caught:
+                    self.render(payload, sentence_offsets=offsets)
+                self.assertIn("sentence_offsets", str(caught.exception))
+
+    def test_beats_beyond_the_offsets_raise_instead_of_moving_to_zero(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 3, "effect": "fade-up"}]
+        with self.assertRaises(scene_templates.SceneTemplateError) as caught:
+            self.render(payload, sentence_offsets=[0.0, 1.0])
+        message = str(caught.exception)
+        self.assertIn("câu 3", message)
+        self.assertIn("2 mốc câu", message)
+
+    def test_scenes_without_beats_render_the_same_html(self):
+        """Tương thích T052: không có beats, hoặc beats rỗng ⇒ HTML y như trước."""
         for name, item in TEMPLATES.items():
             for variant in item["variants"]:
                 with self.subTest(template=name, variant=variant):
@@ -1138,19 +1156,6 @@ class BeatRenderTest(unittest.TestCase):
                     plain = self.render(payload)
                     self.assertNotIn("--beat", plain)
                     self.assertNotIn("fx-", plain)
-
-                    with_beats = entry(name, variant)
-                    with_beats["beats"] = [
-                        {
-                            "slot": first_beatable_slot(name),
-                            "sentence": 1,
-                            "effect": "fade-up",
-                        }
-                    ]
-                    self.assertEqual(self.render(with_beats), plain)
-                    self.assertEqual(
-                        self.render(with_beats, sentence_offsets=None), plain
-                    )
 
                     empty = entry(name, variant)
                     empty["beats"] = []

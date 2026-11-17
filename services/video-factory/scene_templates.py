@@ -29,7 +29,9 @@ Bốn phần công khai, đúng hợp đồng trong
     ``.tpl-<template>--<variant>``; biến thể chỉ đổi CSS, không đổi markup. Cảnh có
     ``beats`` nhận thêm class hiệu ứng ``fx-<effect>`` và ``style="--beat: <giây>s"``
     trên phần tử của slot; mốc lấy từ ``sentence_offsets`` (mốc bắt đầu từng câu trong
-    cảnh, do Ops tính từ ``voice.json``), không bao giờ từ kế hoạch.
+    cảnh, do Ops tính từ ``voice.json``), không bao giờ từ kế hoạch. Cảnh có ``beats``
+    mà thiếu mốc câu, hoặc mốc ngắn hơn câu cao nhất mà beat nhắm tới, là
+    ``SceneTemplateError`` — không đoán mốc và không âm thầm bỏ beat.
 
 ``build_document(sections, total_s)``
     Ghép các section thành tài liệu chuẩn bằng ``presets.build_shell`` (thêm
@@ -1405,6 +1407,19 @@ def _beat_styles(
     return styles
 
 
+def _highest_sentence(beats: Sequence[object]) -> int | None:
+    """Số câu lớn nhất mà ``beats`` (thô) nhắm tới; ``None`` nếu không có số hợp lệ."""
+    highest: int | None = None
+    for item in beats:
+        if not isinstance(item, Mapping):
+            continue
+        sentence = item.get("sentence")
+        if isinstance(sentence, bool) or not isinstance(sentence, int):
+            continue
+        highest = sentence if highest is None else max(highest, sentence)
+    return highest
+
+
 def render_scene(
     entry: Mapping,
     *,
@@ -1419,8 +1434,9 @@ def render_scene(
     Mốc ``start_s``/``duration_s`` đến từ timeline đo bằng TTS, không bao giờ từ kế
     hoạch. Cảnh ``custom`` bị từ chối ở đây: HTML tự do do Ops kiểm tra bằng
     ``static_check`` và vòng sửa cảnh như trước. ``sentence_offsets`` là mốc bắt đầu
-    từng câu trong cảnh do Ops tính từ ``voice.json``; thiếu nó (hoặc cảnh không có
-    ``beats``) thì HTML giống hệt trước T070.
+    từng câu trong cảnh do Ops tính từ ``voice.json``; thiếu nó (hoặc thiếu mốc cho câu
+    mà beat nhắm tới) là ``SceneTemplateError`` thay vì dựng beat sai mốc — Ops coi đó
+    là ``template_render`` và đi vòng sửa/preset. Cảnh không có beats dựng như trước T070.
     """
     start = _seconds(start_s, "start_s")
     duration = _seconds(duration_s, "duration_s", positive=True)
@@ -1430,14 +1446,26 @@ def render_scene(
     payload["id"] = scene_id
     offsets = _sentence_offsets(sentence_offsets)
     raw_beats = payload.get("beats", _MISSING)
-    has_beats = (
-        raw_beats is not _MISSING and raw_beats is not None and raw_beats != []
+    beat_items = (
+        list(raw_beats)
+        if isinstance(raw_beats, (list, tuple))
+        and not isinstance(raw_beats, (str, bytes))
+        else []
     )
-    apply_beats = has_beats and offsets is not None
-    if has_beats and not apply_beats:
-        # Không có mốc câu ⇒ dựng y như trước T070 thay vì đoán thời gian.
-        payload.pop("beats", None)
-    counts = {scene_id: len(offsets)} if apply_beats and offsets else None
+    has_beats = bool(beat_items)
+    highest = _highest_sentence(beat_items) if has_beats else None
+    if highest is not None:
+        if offsets is None:
+            raise SceneTemplateError(
+                f"cảnh '{scene_id}' có 'beats' nhưng thiếu 'sentence_offsets' "
+                "(mốc câu đo từ voice.json); không dựng beat khi chưa có mốc"
+            )
+        if highest > len(offsets):
+            raise SceneTemplateError(
+                f"cảnh '{scene_id}' có beat ở câu {highest} nhưng chỉ có "
+                f"{len(offsets)} mốc câu trong 'sentence_offsets'"
+            )
+    counts = {scene_id: len(offsets)} if has_beats and offsets else None
     scenes, errors = validate_scene_plan(
         {"scenes": [payload]}, [scene_id], assets, sentence_counts=counts
     )
@@ -1451,6 +1479,7 @@ def render_scene(
             f"cảnh '{scene_id}' là custom: dựng bằng static_check + vòng sửa, "
             "không dùng render_scene"
         )
+    apply_beats = has_beats and offsets is not None
     beats = _beat_styles(scene, duration, offsets or ()) if apply_beats else {}
     return _section(str(scene["id"]), start, duration, _scene_body(scene, beats))
 
