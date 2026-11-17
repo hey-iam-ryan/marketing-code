@@ -14,6 +14,7 @@ from content.captions import (  # noqa: E402
     YOUTUBE_FILE,
     YOUTUBE_TITLE_MAX,
     CAPTION_SYSTEM_PROMPT,
+    CAPTION_OUTPUT_MAX_TOKENS,
     CaptionError,
     build_caption_messages,
     generate_captions,
@@ -77,6 +78,7 @@ class FakeClient:
         self._responses = list(responses)
         self.requests_used = 0
         self.messages = []
+        self.max_tokens = []
 
     @property
     def model(self):
@@ -90,6 +92,7 @@ class FakeClient:
         index = min(self.requests_used, len(self._responses) - 1)
         self.requests_used += 1
         self.messages.append(messages)
+        self.max_tokens.append(max_tokens)
         item = self._responses[index]
         if isinstance(item, BaseException):
             raise item
@@ -155,6 +158,7 @@ class GenerateCaptionTest(unittest.TestCase):
         captions = generate_captions(script_doc(), client)
         self.assertEqual(captions.x, "Bản sửa ngắn.")
         self.assertEqual(client.requests_used, 2)
+        self.assertEqual(client.max_tokens, [CAPTION_OUTPUT_MAX_TOKENS] * 2)
         self.assertIn("loi-caption", client.messages[1][1]["content"])
 
     def test_schema_error_twice_fails_without_output(self):

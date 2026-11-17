@@ -230,20 +230,21 @@ class PipelineTest(unittest.TestCase):
             FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer"),
         )
 
-    def test_writer_output_budget_leaves_room_after_reasoning(self):
-        # Model suy luận (vd deepseek qua OpenCode Go) từng dùng hết 8000 token chỉ cho phần
-        # suy luận, không còn chỗ viết kịch bản.
+    def test_writer_output_has_no_token_cap(self):
         writer, reviewer = self.success_clients()
         self.run_pipeline(writer, reviewer)
-        self.assertEqual(writer.max_tokens, [16000])
+        self.assertEqual(writer.max_tokens, [None])
+        self.assertEqual(reviewer.max_tokens, [4000])
 
     def test_writer_receives_image_rules(self):
         writer = FakeRole(WRITER_MODEL, [script_text()], "writer-vn")
         reviewer = FakeRole(REVIEWER_MODEL, [guard_response(5)], "reviewer")
         self.run_pipeline(writer, reviewer)
         prompt = writer.messages[0][0]["content"]
+        self.assertIn("90-120 giây", prompt)
+        self.assertIn("kể cả dạng phủ định", prompt)
         for text in ("mọi cảnh có thể", "chart_code", "map_code", "timeline_code", "Channel Bible",
-                     "không chữ", "không giống mặt", "tên người thật", "photorealistic", "ai-generated",
+                     "không chữ", "không giống ai cụ thể", "tên người thật", "photorealistic", "ai-generated",
                      "sdxl-base-1.0", "synthetic_images: true"):
             self.assertIn(text, prompt)
 
@@ -437,6 +438,8 @@ class PipelineTest(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertTrue(result.revision)
         self.assertEqual(writer.requests_used, 2)
+        self.assertEqual(writer.max_tokens, [None, None])
+        self.assertEqual(reviewer.max_tokens, [4000, 4000])
         revision_user = writer.messages[1][1]["content"]
         self.assertIn('"scene_id": "s1"', revision_user)
         self.assertIn('"start_s": 0', revision_user)
@@ -471,7 +474,7 @@ class PipelineTest(unittest.TestCase):
 
         directory = self.root / CONTENT_ID
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["bible"]["version"], "1.1")
+        self.assertEqual(report["bible"]["version"], "1.2")
         self.assertFalse(report["bible"]["draft"])
         self.assertEqual(report["status"], "ok")
         self.assertEqual(report["roles"]["writer-vn"]["requests"], 1)

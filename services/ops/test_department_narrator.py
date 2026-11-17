@@ -1,0 +1,810 @@
+"""Kiểm thử người kể chuyện phòng ban (T054).
+
+Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
+Mọi thứ chạy cục bộ với SQLite tạm và hàm gửi giả; không có mạng, không token thật.
+"""
+import json
+import logging
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from department_narrator import (  # noqa: E402
+    DepartmentNarrator,
+    NarratorSettings,
+    NarratorStore,
+    department_narrator_settings_from_env,
+    filter_title,
+)
+from dispatcher import DispatcherStore, NEW, PACKAGE_REVIEW, PACKAGED, REJECTED, RENDERED  # noqa: E402
+from ops_queue import OpsQueue  # noqa: E402
+import runner as runner_module  # noqa: E402
+from runner import build_department_narrator  # noqa: E402
+
+CONTENT = "vn-0202"
+CARD = 281
+ACCOUNT = "youtube-main"
+VIDEO_ID = "dQw4w9WgXcQ"
+NOW = 1_800_000_000.0
+
+
+class FakeSend:
+    """Ghi lại tin đã gửi; trả message_id tăng dần như Telegram."""
+
+    def __init__(self) -> None:
+        self.calls = []
+        self._next = 100
+
+    def __call__(self, text, reply_to=None):
+        self._next += 1
+        self.calls.append({"text": text, "reply_to": reply_to})
+        return str(self._next)
+
+
+class FailingSend:
+    """Transport Telegram giả luôn lỗi; đếm số lần thử."""
+
+    def __init__(self, *, fail_times=None, message="telegram down secret-token") -> None:
+        self.calls = 0
+        self._fail_times = fail_times
+        self._message = message
+
+    def __call__(self, _text, _reply_to=None):
+        self.calls += 1
+        if self._fail_times is None or self.calls <= self._fail_times:
+            raise RuntimeError(self._message)
+        return "999"
+
+
+class FakePlatform:
+    def __init__(self, remote_id=VIDEO_ID):
+        self.remote_id = remote_id
+        self.sent = []
+
+    def find_by_key(self, _key):
+        return None
+
+    def publish(self, key, payload):
+        self.sent.append((key, payload))
+        return self.remote_id
+
+
+class Clock:
+    def __init__(self, value=NOW):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def write_package(root: Path, content_id=CONTENT):
+    directory = root / content_id
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "script.yaml").write_text(
+        "version: 1\n"
+        "video:\n"
+        f"  title: \"Chuyện lạ: bán tháp Eiffel **gấp** https://evil.example/x"
+        " [bấm](https://x.y) <b>ngay</b>\"\n"
+        "scenes:\n"
+        "  - {id: s1, duration_s: 10}\n"
+        "  - {id: s2, duration_s: 14}\n"
+        "  - {id: s3, duration_s: 16}\n"
+        "  - {id: s4, duration_s: 16}\n",
+        encoding="utf-8",
+    )
+    (directory / "report.json").write_text(
+        json.dumps(
+            {
+                "scenes": [
+                    {"id": "s1", "duration_s": 12.5},
+                    {"id": "s2", "duration_s": 14},
+                    {"id": "s3", "duration_s": 14},
+                    {"id": "s4", "duration_s": 13.5},
+                ],
+                "audio": {
+                    "files": [
+                        {"kind": "music", "file": "music/a.wav", "mood": "mysterious"}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "content_id": content_id,
+                "channel": content_id.partition("-")[0],
+                "format": "short",
+                "state": "packaged",
+                "files": {
+                    "video.mp4": "sha256:" + "a" * 64,
+                    "captions/youtube.txt": "sha256:" + "b" * 64,
+                    "captions/telegram.txt": "sha256:" + "c" * 64,
+                    "captions/x.txt": "sha256:" + "d" * 64,
+                    "manifest.json": "sha256:" + "e" * 64,
+                },
+                "ai_disclosure": {"synthetic_voice": True},
+                "brand_guard": {
+                    "score": 4,
+                    "threshold": 4,
+                    "passed": True,
+                    "reasons": [],
+                },
+                "targets": ["youtube-main", "telegram-channel"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class NarratorCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.clock = Clock()
+        self.dispatcher_path = self.root / "dispatcher.db"
+        self.state_path = self.root / "narrator.db"
+        self.packages = self.root / "packages"
+        write_package(self.packages)
+        self.store = DispatcherStore(str(self.dispatcher_path), clock=self.clock)
+        self.addCleanup(self.store.close)
+
+    def settings(self, queues=None, **overrides):
+        values = dict(
+            chat_id="@phong-ban",
+            thread_id=7,
+            state_db=str(self.state_path),
+            dispatcher_db=str(self.dispatcher_path),
+            packages_root=str(self.packages),
+            queues=queues or {},
+            telegram_chat_id="-1001234567890",
+            max_attempts=2,
+            backoff_base_seconds=10.0,
+            backoff_max_seconds=60.0,
+        )
+        values.update(overrides)
+        return NarratorSettings(**values)
+
+    def narrator(self, send=None, queues=None, **overrides):
+        send = send or FakeSend()
+        store = NarratorStore(str(self.state_path))
+        self.addCleanup(store.close)
+        return (
+            DepartmentNarrator(
+                self.settings(queues=queues, **overrides),
+                store=store,
+                send=send,
+                clock=self.clock,
+            ),
+            send,
+        )
+
+    def lifecycle(self):
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        for expected, new in (
+            (NEW, "text_done"),
+            ("text_done", "script_review"),
+            ("script_review", "rendering"),
+            ("rendering", RENDERED),
+            (RENDERED, PACKAGED),
+            (PACKAGED, PACKAGE_REVIEW),
+            (PACKAGE_REVIEW, "queued"),
+        ):
+            self.clock.value += 1
+            self.assertTrue(
+                self.store.update(
+                    CONTENT,
+                    expected_state=expected,
+                    new_state=new,
+                    now=self.clock.value,
+                    script_hash="sha256:" + "1" * 64,
+                )
+            )
+
+
+class SettingsTest(unittest.TestCase):
+    def test_disabled_by_default(self):
+        self.assertIsNone(department_narrator_settings_from_env({}))
+        self.assertIsNone(
+            department_narrator_settings_from_env({"DEPARTMENT_CHAT_ENABLED": "0"})
+        )
+
+    def test_required_chat_and_thread_when_enabled(self):
+        with self.assertRaises(ValueError):
+            department_narrator_settings_from_env(
+                {"DEPARTMENT_CHAT_ENABLED": "1"}
+            )
+        with self.assertRaises(ValueError):
+            department_narrator_settings_from_env(
+                {
+                    "DEPARTMENT_CHAT_ENABLED": "1",
+                    "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+                    "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "abc",
+                }
+            )
+
+    def test_reads_optional_variables(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "true",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+                "DEPARTMENT_CHAT_STATE_DB": "/data/test-narrator.db",
+                "DISPATCHER_STATE_DB": "/data/test-dispatcher.db",
+                "PACKAGES_ROOT": "/packages",
+                "OPS_REPORT_QUEUES": "ops=/data/ops.db",
+                "APPROVAL_TARGET_QUEUES": "youtube-main=/data/youtube.db",
+                "TELEGRAM_CHANNEL_CHAT_ID": "-1001234567890",
+            }
+        )
+        self.assertIsNotNone(settings)
+        self.assertEqual(settings.chat_id, "@phong-ban")
+        self.assertEqual(settings.thread_id, 42)
+        self.assertEqual(settings.state_db, "/data/test-narrator.db")
+        self.assertEqual(settings.dispatcher_db, "/data/test-dispatcher.db")
+        self.assertEqual(settings.packages_root, "/packages")
+        self.assertIn("/data/ops.db", settings.queues.values())
+        self.assertIn("/data/youtube.db", settings.queues.values())
+        self.assertEqual(settings.telegram_chat_id, "-1001234567890")
+        self.assertEqual(settings.backfill_window_seconds, 7200.0)
+
+    def test_reads_and_validates_backfill_window(self):
+        base = {
+            "DEPARTMENT_CHAT_ENABLED": "1",
+            "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+            "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+        }
+        settings = department_narrator_settings_from_env(
+            dict(base, DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS="600")
+        )
+        self.assertEqual(settings.backfill_window_seconds, 600.0)
+        for invalid in ("abc", "-1"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    department_narrator_settings_from_env(
+                        dict(base, DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS=invalid)
+                    )
+
+
+class TitleFilterTest(unittest.TestCase):
+    def test_strips_links_markdown_and_control_characters(self):
+        title = filter_title(
+            "Chuyện lạ: **bán** tháp [Eiffel](https://evil.example/x)\x00 "
+            "https://evil.example/y <b>ngay</b>"
+        )
+        self.assertEqual(title, "Chuyện lạ: bán tháp Eiffel ngay")
+
+    def test_truncates_long_titles(self):
+        self.assertLessEqual(len(filter_title("a" * 500)), 80)
+
+
+class LifecycleTest(NarratorCase):
+    def test_first_tick_does_not_replay_history(self):
+        self.lifecycle()
+        queue_path = self.root / "youtube.db"
+        queue = OpsQueue(str(queue_path))
+        self.addCleanup(queue.close)
+        queue.approve(CONTENT, ACCOUNT, "hash", 0)
+        queue.publish_due(time.time() + 10, FakePlatform(), lambda _content_id: "hash")
+        narrator, send = self.narrator(queues={"youtube": str(queue_path)})
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(send.calls, [])
+
+    def test_full_lifecycle_threads_messages_from_the_root(self):
+        queue_path = self.root / "youtube.db"
+        queue = OpsQueue(str(queue_path))
+        self.addCleanup(queue.close)
+        queue.approve(CONTENT, ACCOUNT, "hash", 0)
+        narrator, send = self.narrator(queues={"youtube": str(queue_path)})
+        narrator.tick(self.clock.value)  # gieo mốc, không kể sự kiện cũ
+        self.assertEqual(send.calls, [])
+
+        self.lifecycle()
+        platform = FakePlatform()
+        queue.publish_due(
+            time.time() + 10, platform, lambda _content_id: "hash"
+        )
+        self.assertEqual(len(platform.sent), 1)
+        narrator.tick(time.time() + 11)
+
+        self.assertEqual(len(send.calls), 9)
+        root = send.calls[0]
+        self.assertIsNone(root["reply_to"])
+        self.assertIn("Trưởng phòng:", root["text"])
+        self.assertIn(f"#{CARD}", root["text"])
+        self.assertIn(CONTENT, root["text"])
+        root_id = "101"
+        for call in send.calls[1:]:
+            self.assertEqual(call["reply_to"], root_id)
+
+        texts = [call["text"] for call in send.calls]
+        self.assertIn("✍️ Copywriter:", texts[1])
+        self.assertIn("4 cảnh", texts[1])
+        self.assertIn("56 giây", texts[1])
+        self.assertNotIn("https", texts[1])
+        self.assertNotIn("**", texts[1])
+        self.assertNotIn("evil.example", texts[1])
+        self.assertIn("🛡️ Brand Guard: 4/5, đạt", texts[2])
+        self.assertIn("🎬 Dựng video:", texts[3])
+        self.assertIn("bắt đầu dựng", texts[3])
+        self.assertIn("Xong: 54 giây, nhạc mysterious", texts[4])
+        self.assertIn("📦 Đóng gói: Gói đủ 5 file, caption 3 nền tảng", texts[5])
+        self.assertIn("📌 Publisher:", texts[6])
+        self.assertIn("Đã xếp hàng đăng: youtube-main, telegram-channel", texts[7])
+        self.assertIn(f"Đã đăng: YouTube https://youtu.be/{VIDEO_ID}", texts[8])
+
+    def test_sent_once_across_restarts(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc trước khi có sự kiện
+        self.lifecycle()
+        narrator.tick(self.clock.value)
+        self.assertEqual(len(send.calls), 8)
+
+        second_narrator, second_send = self.narrator()
+        second_narrator.tick(self.clock.value + 100)
+        self.assertEqual(second_send.calls, [])
+
+    def test_rejected_event_uses_staff_persona_and_reason(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        self.clock.value += 1
+        self.assertTrue(
+            self.store.update(
+                CONTENT,
+                expected_state=NEW,
+                new_state=REJECTED,
+                now=self.clock.value,
+                reason="Thẻ thiếu nguồn thứ hai",
+            )
+        )
+        narrator.tick(self.clock.value)
+        self.assertEqual(len(send.calls), 2)
+        self.assertIn("✍️ Copywriter:", send.calls[1]["text"])
+        self.assertIn("Bị chặn", send.calls[1]["text"])
+        self.assertIn("Thẻ thiếu nguồn thứ hai", send.calls[1]["text"])
+
+    def test_error_event_posts_once_and_hides_paths(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        self.store.set_error(
+            CONTENT,
+            "đóng gói: không đọc được /srv/marketing/secret "
+            "(https://internal.example/x)",
+            self.clock.value,
+        )
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), 2)
+        self.assertIn("Kẹt ở", send.calls[1]["text"])
+        self.assertIn("[path]", send.calls[1]["text"])
+        self.assertIn("đã báo Trưởng phòng", send.calls[1]["text"])
+        self.assertNotIn("/srv", send.calls[1]["text"])
+        self.assertNotIn("https", send.calls[1]["text"])
+
+        narrator.tick(self.clock.value + 2)
+        self.assertEqual(len(send.calls), 2)
+
+
+class PublishedLinkTest(NarratorCase):
+    def publish_telegram(self, chat_id, remote_id="4242"):
+        queue_path = self.root / "telegram.db"
+        queue = OpsQueue(str(queue_path))
+        self.addCleanup(queue.close)
+        narrator, send = self.narrator(
+            queues={"telegram": str(queue_path)}, telegram_chat_id=chat_id
+        )
+        narrator.tick(self.clock.value)  # gieo mốc trước khi có tin đã đăng
+        queue.approve(CONTENT, "telegram-main", "hash", 0)
+        platform = FakePlatform(remote_id=remote_id)
+        queue.publish_due(time.time() + 10, platform, lambda _content_id: "hash")
+        narrator.tick(time.time() + 11)
+        return send.calls
+
+    def test_numeric_chat_id_never_appears_in_the_message(self):
+        calls = self.publish_telegram("-1001234567890")
+        self.assertEqual(len(calls), 1)
+        text = calls[0]["text"]
+        self.assertIn("đã đăng lên kênh telegram", text.casefold())
+        self.assertNotIn("1001234567890", text)
+        self.assertNotIn("4242", text)
+        self.assertNotIn("t.me/c", text)
+
+    def test_username_chat_id_produces_a_public_link(self):
+        calls = self.publish_telegram("@kenh_thu_nghiem")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("https://t.me/kenh_thu_nghiem/4242", calls[0]["text"])
+
+
+class BackfillTest(NarratorCase):
+    def test_re_enable_skips_old_events_and_posts_one_summary(self):
+        narrator, send = self.narrator(backfill_window_seconds=7200)
+        narrator.tick(NOW)  # gieo mốc khi chưa có sự kiện
+
+        self.clock.value = NOW + 10_000
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        for expected, new in ((NEW, "text_done"), ("text_done", "script_review")):
+            self.clock.value += 1
+            self.assertTrue(
+                self.store.update(
+                    CONTENT, expected_state=expected, new_state=new, now=self.clock.value
+                )
+            )
+
+        self.clock.value = NOW + 20_000
+        self.assertTrue(
+            self.store.update(
+                CONTENT,
+                expected_state="script_review",
+                new_state="rendering",
+                now=self.clock.value,
+            )
+        )
+
+        narrator.tick(NOW + 20_010)
+        texts = [call["text"] for call in send.calls]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("bỏ qua", texts[0].casefold())
+        self.assertIn("3", texts[0])
+        self.assertIn("Dựng video", texts[1])
+
+        narrator.tick(NOW + 20_020)
+        self.assertEqual(len(send.calls), 2)
+
+    def test_cursor_beyond_max_reseeds_and_narrates_future_events(self):
+        narrator, send = self.narrator()
+        narrator.tick(NOW)
+        state = NarratorStore(str(self.state_path))
+        self.addCleanup(state.close)
+        state.set_meta("dispatcher_cursor", "999")
+
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW + 1)
+        narrator.tick(NOW + 2)
+        self.assertEqual(send.calls, [])
+
+        self.clock.value = NOW + 3
+        self.assertTrue(
+            self.store.update(
+                CONTENT,
+                expected_state=NEW,
+                new_state="text_done",
+                now=NOW + 3,
+            )
+        )
+        narrator.tick(NOW + 4)
+        self.assertEqual(len(send.calls), 1)
+        self.assertIn("Copywriter", send.calls[0]["text"])
+
+    def test_changed_dispatcher_identity_reseeds_and_narrates_future_events(self):
+        narrator, send = self.narrator()
+        narrator.tick(NOW)
+        state = NarratorStore(str(self.state_path))
+        self.addCleanup(state.close)
+        state.set_meta("dispatcher_identity", "0:0")
+
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW + 1)
+        narrator.tick(NOW + 2)
+        self.assertEqual(send.calls, [])
+
+        self.clock.value = NOW + 3
+        self.assertTrue(
+            self.store.update(
+                CONTENT,
+                expected_state=NEW,
+                new_state="text_done",
+                now=NOW + 3,
+            )
+        )
+        narrator.tick(NOW + 4)
+        self.assertEqual(len(send.calls), 1)
+        self.assertIn("Copywriter", send.calls[0]["text"])
+
+
+class OrderingTest(NarratorCase):
+    def test_error_waits_for_the_step_message_backoff(self):
+        calls = []
+
+        def flaky(text, reply_to=None):
+            calls.append(text)
+            if len(calls) == 1:
+                raise RuntimeError("first send failed")
+            return str(100 + len(calls))
+
+        narrator, _ = self.narrator(send=flaky, max_attempts=2)
+        narrator.tick(NOW)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW)
+        self.store.set_error(CONTENT, "bước chữ: lỗi kết nối", NOW)
+
+        narrator.tick(NOW + 1)  # tin bước lỗi, đang backoff
+        self.assertEqual(len(calls), 1)
+
+        narrator.tick(NOW + 2)  # vẫn trong backoff
+        self.assertEqual(len(calls), 1)
+
+        narrator.tick(NOW + 100)  # gửi lại tin bước, rồi mới kể lỗi
+        self.assertEqual(len(calls), 3)
+        self.assertIn("Nhận thẻ", calls[1])
+        self.assertIn("Kẹt ở", calls[2])
+
+    def test_published_message_waits_for_the_step_message_backoff(self):
+        calls = []
+
+        def flaky(text, reply_to=None):
+            calls.append(text)
+            if len(calls) == 1:
+                raise RuntimeError("first send failed")
+            return str(100 + len(calls))
+
+        queue_path = self.root / "youtube.db"
+        queue = OpsQueue(str(queue_path))
+        self.addCleanup(queue.close)
+        narrator, _ = self.narrator(queues={"youtube": str(queue_path)}, send=flaky)
+        narrator.tick(NOW)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW)
+        queue.approve(CONTENT, ACCOUNT, "hash", 0)
+        queue.publish_due(time.time() + 10, FakePlatform(), lambda _content_id: "hash")
+
+        narrator.tick(NOW + 1)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(any("Đã đăng" in text for text in calls))
+
+        narrator.tick(NOW + 100)
+        self.assertTrue(any("Đã đăng" in text for text in calls))
+
+
+class ErrorScanTest(NarratorCase):
+    def test_scan_advances_past_narrated_errors_instead_of_starving(self):
+        narrator, send = self.narrator()
+        narrator.tick(NOW)  # gieo mốc khi chưa có lỗi
+
+        for index in range(60):
+            content_id = f"vn-{1000 + index}"
+            self.store.create(
+                content_id=content_id, card_number=index + 1, now=NOW
+            )
+            self.store.set_error(content_id, "bước chữ: lỗi", NOW)
+        with sqlite3.connect(str(self.dispatcher_path)) as conn:
+            conn.execute("DELETE FROM job_events")
+
+        narrator.tick(NOW + 1)
+        self.assertEqual(len(send.calls), 50)
+        narrator.tick(NOW + 2)
+        self.assertEqual(len(send.calls), 60)
+
+    def test_same_error_after_recovery_is_narrated_again(self):
+        narrator, send = self.narrator()
+        narrator.tick(NOW)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW)
+        self.store.set_error(CONTENT, "bước chữ: lỗi kết nối", NOW)
+        with sqlite3.connect(str(self.dispatcher_path)) as conn:
+            conn.execute("DELETE FROM job_events")
+        narrator.tick(NOW + 1)
+        self.assertEqual(len(send.calls), 1)
+
+        self.store.clear_error(CONTENT, NOW + 2)
+        self.store.set_error(CONTENT, "bước chữ: lỗi kết nối", NOW + 3)
+        narrator.tick(NOW + 4)
+        self.assertEqual(len(send.calls), 2)
+        self.assertIn("Kẹt ở", send.calls[1]["text"])
+
+
+class RejectedReasonTest(NarratorCase):
+    def test_reason_is_sanitized_like_errors(self):
+        narrator, send = self.narrator()
+        narrator.tick(NOW)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=NOW)
+        self.assertTrue(
+            self.store.update(
+                CONTENT,
+                expected_state=NEW,
+                new_state=REJECTED,
+                now=NOW + 1,
+                reason=(
+                    "dẫn https://evil.example/x token "
+                    + "sk-"
+                    + "a" * 40
+                    + " tại /srv/marketing/secret"
+                ),
+            )
+        )
+        narrator.tick(NOW + 2)
+        text = send.calls[1]["text"]
+        self.assertIn("[url]", text)
+        self.assertIn("[token]", text)
+        self.assertIn("[path]", text)
+        self.assertNotIn("evil.example", text)
+        self.assertNotIn("sk-aaaa", text)
+        self.assertNotIn("/srv", text)
+
+
+class ThreadStartTest(NarratorCase):
+    def test_seeding_runs_in_the_narrator_thread(self):
+        narrator, _ = self.narrator()
+        seen = []
+        seeded = threading.Event()
+
+        def fake_seed(_now):
+            seen.append(threading.current_thread().name)
+            seeded.set()
+
+        with mock.patch.object(narrator, "_seed", side_effect=fake_seed):
+            narrator.start(interval=60)
+            self.assertTrue(seeded.wait(5))
+        self.assertEqual(seen[:1], ["department-narrator"])
+        narrator.stop()
+
+    def test_start_does_not_fail_when_seeding_raises(self):
+        narrator, _ = self.narrator()
+        with mock.patch.object(
+            narrator, "_seed", side_effect=RuntimeError("boom")
+        ):
+            narrator.start(interval=60)
+            self.assertTrue(narrator.is_running)
+        narrator.stop()
+
+
+class FailureTest(NarratorCase):
+    def test_queue_resumes_after_failure_at_the_same_timestamp(self):
+        queue_path = self.root / "youtube.db"
+        queue = OpsQueue(str(queue_path))
+        self.addCleanup(queue.close)
+        queue.approve(CONTENT, "youtube-main", "hash", 0)
+        queue.approve(CONTENT, "telegram-main", "hash", 0)
+        platform = FakePlatform()
+        queue.publish_due(time.time() + 10, platform, lambda _content_id: "hash")
+        stamp = time.time() + 20
+        with sqlite3.connect(str(queue_path)) as conn:
+            conn.execute("UPDATE jobs SET updated_at = ?", (stamp,))
+
+        seed_store = NarratorStore(str(self.root / "narrator-seed.db"))
+        self.addCleanup(seed_store.close)
+        seed_narrator = DepartmentNarrator(
+            self.settings(queues={"youtube": str(queue_path)}),
+            store=seed_store,
+            send=FakeSend(),
+            clock=self.clock,
+        )
+        seed_narrator.tick(stamp + 1)  # gieo mốc: không kể lại tin đã sent
+
+        # Cùng mốc updated_at: tin đầu gửi được, tin thứ hai lỗi; lượt sau phải gửi tiếp
+        # dù con trỏ vẫn mang đúng mốc thời gian đó.
+        calls = []
+
+        def flaky(text, reply_to=None):
+            calls.append((text, reply_to))
+            if len(calls) == 1:
+                raise RuntimeError("first send failed")
+            return str(100 + len(calls))
+
+        store = NarratorStore(str(self.root / "narrator-flaky.db"))
+        self.addCleanup(store.close)
+        flaky_narrator = DepartmentNarrator(
+            self.settings(queues={"youtube": str(queue_path)}),
+            store=store,
+            send=flaky,
+            clock=self.clock,
+        )
+        store.set_meta("seeded", "1")
+        store.set_meta("queue_cursor:youtube", f"{stamp!r}\x1f\x1f")
+        flaky_narrator.tick(stamp + 3)
+        self.assertEqual(len(calls), 1)
+        flaky_narrator.tick(stamp + 4)  # còn backoff
+        self.assertEqual(len(calls), 1)
+        flaky_narrator.tick(stamp + 100)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(any("youtube-main" in call[0] or "YouTube" in call[0] for call in calls))
+        self.assertTrue(any("Telegram" in call[0] for call in calls))
+
+    def test_failing_transport_retries_with_bounded_attempts(self):
+        send = FailingSend()
+        narrator, _ = self.narrator(send=send, max_attempts=2)
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            narrator.tick(self.clock.value + 1)
+        self.assertEqual(send.calls, 1)
+        self.assertNotIn("secret-token", "\n".join(logs.output))
+
+        narrator.tick(self.clock.value + 2)  # còn trong backoff
+        self.assertEqual(send.calls, 1)
+
+        narrator.tick(self.clock.value + 100)  # hết backoff, thử lần hai
+        self.assertEqual(send.calls, 2)
+
+        narrator.tick(self.clock.value + 500)  # đã chạm trần: không thử nữa
+        self.assertEqual(send.calls, 2)
+
+    def test_failure_never_changes_the_dispatcher_database(self):
+        send = FailingSend()
+        narrator, _ = self.narrator(send=send)
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        before = self.dispatcher_path.read_bytes()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertEqual(self.dispatcher_path.read_bytes(), before)
+        self.assertEqual(self.store.get(CONTENT).state, NEW)
+        self.assertTrue(
+            self.store.update(
+                CONTENT, expected_state=NEW, new_state="text_done", now=self.clock.value
+            )
+        )
+
+    def test_unreadable_dispatcher_database_does_not_raise(self):
+        narrator, send = self.narrator()
+        Path(narrator.settings.dispatcher_db).write_bytes(b"not sqlite")
+        narrator.tick(self.clock.value)
+        self.assertEqual(send.calls, [])
+
+
+class RunnerWiringTest(unittest.TestCase):
+    def env(self, **extra):
+        values = {
+            "DEPARTMENT_CHAT_ENABLED": "1",
+            "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+            "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "7",
+            "TELEGRAM_CHANNEL_BOT_TOKEN": "123456:fake-token",
+        }
+        values.update(extra)
+        return values
+
+    def test_disabled_by_default(self):
+        self.assertIsNone(build_department_narrator({}))
+
+    def test_missing_token_disables_without_raising(self):
+        env = self.env()
+        env.pop("TELEGRAM_CHANNEL_BOT_TOKEN")
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_department_narrator(env))
+
+    def test_complete_config_builds_a_threaded_narrator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            built = build_department_narrator(
+                self.env(
+                    DEPARTMENT_CHAT_STATE_DB=str(root / "narrator.db"),
+                    DISPATCHER_STATE_DB=str(root / "dispatcher.db"),
+                    OPS_REPORT_QUEUES=f"ops={root / 'ops.db'}",
+                ),
+                transport=lambda _url, _data, _timeout: (200, b'{"ok": true}'),
+            )
+            self.assertIsNotNone(built)
+            self.addCleanup(built.close)
+            built.start()
+            self.assertTrue(built.is_running)
+            built.stop()
+            self.assertFalse(built.is_running)
+
+    def test_main_starts_and_closes_the_narrator(self):
+        narrator = mock.Mock()
+        with mock.patch.object(
+            runner_module, "ensure_shared_store"
+        ), mock.patch.object(runner_module, "build_reports", return_value=None), \
+                mock.patch.object(runner_module, "build_approvals", return_value=None), \
+                mock.patch.object(runner_module, "build_telegram_channel", return_value=None), \
+                mock.patch.object(runner_module, "build_youtube_channel", return_value=None), \
+                mock.patch.object(runner_module, "build_dispatcher", return_value=None), \
+                mock.patch.object(
+                    runner_module, "build_department_narrator", return_value=narrator
+                ), mock.patch.object(
+                    runner_module, "run_loop", side_effect=lambda *args, **kwargs: None
+                ):
+            runner_module.main(Path("heartbeat"), env=self.env())
+        narrator.start.assert_called_once_with()
+        narrator.close.assert_called_once_with()
+
+
+if __name__ == "__main__":
+    unittest.main()
