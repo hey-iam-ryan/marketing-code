@@ -249,12 +249,23 @@ class StatsTest(StoreFixture):
             MAX_RECENT_DAYS,
         )
 
+    def test_limit_above_the_cap_is_clamped(self):
+        # Đọc lại không bao giờ ném vì caller xin nhiều: vượt trần thì kẹp, cắt đúng trần.
+        labels = [f"label_{index:02d}" for index in range(MAX_RECENT_LIMIT + 5)]
+        self.save([frame(issues=tuple(labels))])
+        stats = self.store.recent_issue_stats(
+            "youtube-main", MAX_RECENT_DAYS + 5, MAX_RECENT_LIMIT + 5, now=1060.0
+        )
+        self.assertEqual(stats["days"], MAX_RECENT_DAYS)
+        self.assertEqual(len(stats["issues"]), MAX_RECENT_LIMIT)
+
     def test_invalid_arguments_are_refused(self):
         for account, days, limit in (
             ("", 7, 5),
             ("youtube-main", 0, 5),
             ("youtube-main", 7, 0),
-            ("youtube-main", 7, MAX_RECENT_LIMIT + 1),
+            ("youtube-main", 7, -1),
+            ("youtube-main", True, 5),
         ):
             with self.assertRaises(ValueError):
                 self.store.recent_issue_stats(account, days, limit, now=1060.0)
