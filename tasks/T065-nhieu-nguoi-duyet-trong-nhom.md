@@ -2,7 +2,7 @@
 id: T065
 title: "[Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt"
 stream: S4
-status: dang-lam
+status: cho-duyet
 wait: []
 ---
 ## Mục tiêu và đầu ra

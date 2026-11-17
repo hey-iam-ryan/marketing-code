@@ -94,4 +94,4 @@ Tiến độ: 12/20
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | inbox | T056 | — |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | cho-duyet | — | — |
-| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | dang-lam | — | — |
+| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | — |
