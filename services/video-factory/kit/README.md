@@ -8,7 +8,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 |---|---|
 | `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
 | `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` cho bộ dựng cảnh JSON (T052) |
-| `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` |
+| `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` và 8 hiệu ứng beat `fx-*` (`fx-fade-up`, `fx-pop`, `fx-slide-left`, `fx-slide-right`, `fx-zoom-in`, `fx-pan`, `fx-line-reveal`, `fx-highlight`) |
 | `scenes/*.html` | 10 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare`, `illustrated-narrator` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
 | `asset-manifest.json` | Nguồn, giấy phép, phiên bản và checksum nguồn của tài nguyên nhân vật/Lottie; worker kiểm tra rồi ghi vào `report.json` |
@@ -41,6 +41,36 @@ trong image; runner và tài nguyên đều được copy trước khi container
   `data:` URI và neo `#`.
 - Đường dẫn được percent-decode lặp, từ chối ký tự điều khiển/khoảng trắng, chuẩn hóa
   `posixpath.normpath`; `%2e%2e`, `../` và đường dẫn ra ngoài kit/gói bị từ chối.
+
+## Hiệu ứng beat theo câu (T070 slice 1)
+
+Tám class `fx-*` trong `animations.css` cho phép một phần tử hiện đúng lúc câu lời kể
+được đọc. Model `motion` chỉ chọn **tên hiệu ứng** trong danh mục; code của
+`scene_templates.py` ghi `style="--beat: <giây>s"` từ timeline câu đo bằng TTS, nên
+không có giá trị thời gian nào do model sinh.
+
+| Class | Dùng khi | Nhịp |
+|---|---|---|
+| `fx-fade-up` | câu mới trượt nhẹ lên | 0,55 giây |
+| `fx-pop` | punchline/sticker bật ra | 0,6 giây |
+| `fx-slide-left` | dòng chữ vào từ bên phải | 0,55 giây |
+| `fx-slide-right` | dòng chữ vào từ bên trái | 0,55 giây |
+| `fx-zoom-in` | ảnh/khối phóng nhẹ vào | 0,6 giây |
+| `fx-pan` | ảnh pan chậm khi xuất hiện | 0,6 giây |
+| `fx-line-reveal` | dòng chữ mở dần như wipe | 0,6 giây |
+| `fx-highlight` | nhấn chữ bằng dải màu nền | 0,6 giây |
+
+- Cả 8 class dùng `animation-delay: var(--beat, 0s)` và `animation-fill-mode: both`;
+  keyframe 0% đặt `opacity: 0` nên phần tử **ẩn từ đầu cảnh cho tới beat** của nó.
+- `--beat` là giây tính từ đầu cảnh, đúng bằng `animation-delay` mà HyperFrames đã quy
+  đổi về `data-start` của cảnh — **không** cộng thêm `--start`, không đặt lại
+  `animation-delay`/`--beat` bằng tay trong HTML cảnh.
+- Hiệu ứng ngắn (≤ 0,6 giây) để cảnh 2–3 giây vẫn hiện xong; mọi thứ thuần CSS
+  keyframes trong file này, không JavaScript, không tài nguyên ngoài.
+- Khi một phần tử có beat, class `fx-*` thay thế hiệu ứng `delay-N` của kit trên chính
+  phần tử đó (một animation, không chồng hai) — đây là thiết kế của beat, không phải lỗi.
+- `scene_templates.py` kẹp `--beat` còn `duration_s - 0,6` giây (`BEAT_ANIMATION_S`,
+  bằng hiệu ứng dài nhất ở trên) nên beat trên câu cuối ngắn vẫn chạy hết hiệu ứng.
 
 ## Bộ dựng cảnh từ kế hoạch JSON (T052 phase 1)
 

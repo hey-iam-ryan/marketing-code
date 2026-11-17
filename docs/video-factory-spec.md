@@ -65,8 +65,9 @@ không đổi.
    Worker chạy cổng kịch bản, TTS từng câu, đo **độ dài WAV thật**, lưu `voice/sentence-NN.wav` +
    `voice.json`, rồi ghi `voice.done` (hoặc `voice.failed`). Worker xử lý yêu cầu giọng trước yêu cầu dựng.
 2. **Lượt motion (Ops, có mạng):** khi có `voice.done`, Ops kiểm tra `voice.json` khớp digest, gọi vai trò
-   LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`) với thời lượng
-   thật trong `voice.json`; code của Video Factory (`scene_templates.py`) dựng `composition.html`, rồi Ops
+   LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`, kèm `beats`
+   tùy chọn) với thời lượng thật và danh sách câu (số, chữ, mốc) của `voice.json`; code của Video Factory
+   (`scene_templates.py`) dựng `composition.html` và cộng dồn thời lượng câu cho mốc `--beat`, rồi Ops
    ghi `render.request` ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
    `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest kịch bản + digest `voice.json` → **preset cho mọi
    cảnh** (D4, 0 USD), lý do ghi ở `render.request.motion.reason`.
@@ -115,7 +116,8 @@ không đổi.
   "scene_durations": {"s1": 4.0},
   "motion": {"role": "motion", "model": "<model>:free", "requests": 1,
              "tokens": 1200, "tokens_estimated": true,
-             "template_scenes": ["s1", "s3"], "custom_scenes": []},
+             "template_scenes": ["s1", "s3"], "custom_scenes": [],
+             "beat_scenes": ["s1"]},
   "repairs": 0,
   "preset_scenes": []
 }
@@ -138,7 +140,7 @@ không đổi.
 `ai_disclosure` (`synthetic_voice`, `synthetic_images`, `label`), `assets[]` (`source`, `license`,
 `scene_id`), `scenes[]` (`id`, `duration_s`), `video.file = "video.mp4"`,
 `subtitles.file = "captions.srt"`, thời lượng/drift, `repairs`, `preset_scenes`,
-`motion.requests/tokens`, `motion.template_scenes`/`motion.custom_scenes`, tỷ lệ nội dung bên thứ ba và
+`motion.requests/tokens`, `motion.template_scenes`/`motion.custom_scenes`/`motion.beat_scenes`, tỷ lệ nội dung bên thứ ba và
 cảnh `fair-use-claim`.
 `kit_assets[]` ghi nguồn, giấy phép, phiên bản, hash nguồn và `shipped_sha256` của tài
 nguyên kit mà composition dùng (nhân vật Open Peeps, animation Lottie, runner). Worker đọc
@@ -177,10 +179,12 @@ với `too_long`.
 2. **Giọng đọc (⑤, lượt giọng của worker):** `tts` từng câu, lưu WAV; worker đo `wav_duration` (không tin
    số engine tự báo), từ chối `nan`/`inf`/`<= 0`, ghi `voice.json`.
 3. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh **từ
-   `voice.json`**, danh sách asset local và danh mục template (`scene_templates.catalog()`, không dump
-   toàn bộ kit) dưới dạng dữ liệu JSON-escape; trả **một kế hoạch cảnh JSON** (template + biến thể +
-   slot, hoặc cảnh `custom` HTML). Code của Video Factory dựng `composition.html` từ kế hoạch, ghi lại
-   `data-start`/`data-duration`/`--start`/`--d` theo đúng thời lượng giọng.
+   `voice.json`**, danh sách câu của từng cảnh (số, chữ, mốc bắt đầu trong cảnh), danh sách asset local
+   và danh mục template (`scene_templates.catalog()`, không dump toàn bộ kit) dưới dạng dữ liệu
+   JSON-escape; trả **một kế hoạch cảnh JSON** (template + biến thể +
+   slot, hoặc cảnh `custom` HTML, kèm `beats` tùy chọn theo câu). Code của Video Factory dựng
+   `composition.html` từ kế hoạch, ghi lại `data-start`/`data-duration`/`--start`/`--d` theo đúng thời
+   lượng giọng và mốc `--beat` của từng beat từ thời lượng câu trong `voice.json`.
 4. **Kiểm tra tĩnh (Ops + worker):** allowlist thẻ/thuộc tính của kit; chặn thuộc tính lặp và `on*`,
    không inline `<script>` (chỉ `<script src>` trong kit), không `<meta>`/`<form>`/`<base>`/SVG/
    iframe/object/embed, `url()`/`src`/`href`/`srcset` ngoài kit/gói sau HTML-unescape và percent-decode

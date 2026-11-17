@@ -502,6 +502,7 @@ class HappyPathTest(unittest.TestCase):
                     "tokens": 500,
                     "template_scenes": ["s1"],
                     "custom_scenes": [],
+                    "beat_scenes": ["s1"],
                 },
             },
         )
@@ -513,6 +514,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["motion"]["requests"], 3)
         self.assertEqual(report["motion"]["template_scenes"], ["s1"])
         self.assertEqual(report["motion"]["custom_scenes"], [])
+        self.assertEqual(report["motion"]["beat_scenes"], ["s1"])
 
 
 class FailureTest(unittest.TestCase):

@@ -50,7 +50,7 @@ Tiến độ: 20/26
 | T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | #290 |
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | xong | — | #294 |
 | T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | dang-lam | — | #311 |
-| T070 | Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động | inbox | T052, T063 | — |
+| T070 | Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động | dang-lam | — | #364 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 

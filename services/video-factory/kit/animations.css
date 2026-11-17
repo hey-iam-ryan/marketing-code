@@ -274,3 +274,117 @@
   background: linear-gradient(110deg, rgba(17, 28, 49, 0.96), rgba(17, 28, 49, 0.42));
   text-align: left;
 }
+
+/* --- Bộ từ vựng beat theo câu (T070 slice 1) -------------------------------
+   Model chỉ chọn tên hiệu ứng; code ghi mốc vào biến --beat (giây, tính từ đầu
+   cảnh) nên animation-delay ở đây KHÔNG cộng --start. `both` giữ trạng thái 0%
+   trước khi beat tới, nhờ vậy phần tử ẩn cho tới đúng câu của nó. Mọi hiệu ứng
+   ngắn (≤ 0,6 giây) để cảnh 2–3 giây vẫn kịp hiện xong. */
+
+@keyframes beat-fade-up {
+  0% { opacity: 0; transform: translateY(40px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes beat-pop {
+  0% { opacity: 0; transform: scale(0.42) rotate(-8deg); }
+  70% { opacity: 1; transform: scale(1.06) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@keyframes beat-slide-left {
+  0% { opacity: 0; transform: translateX(-72px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes beat-slide-right {
+  0% { opacity: 0; transform: translateX(72px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes beat-zoom-in {
+  0% { opacity: 0; transform: scale(0.86); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes beat-pan {
+  0% { opacity: 0; transform: translateX(-2.5%) scale(1.06); }
+  100% { opacity: 1; transform: translateX(2.5%) scale(1.03); }
+}
+
+@keyframes beat-line-reveal {
+  0% { opacity: 0; clip-path: inset(0 100% 0 0); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0); }
+}
+
+@keyframes beat-highlight {
+  0% { opacity: 0; background-size: 0% 100%; }
+  100% { opacity: 1; background-size: 100% 100%; }
+}
+
+.fx-fade-up {
+  animation-name: beat-fade-up;
+  animation-duration: 0.55s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-pop {
+  animation-name: beat-pop;
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-slide-left {
+  animation-name: beat-slide-left;
+  animation-duration: 0.55s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-slide-right {
+  animation-name: beat-slide-right;
+  animation-duration: 0.55s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-zoom-in {
+  animation-name: beat-zoom-in;
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-pan {
+  animation-name: beat-pan;
+  animation-duration: 0.6s;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-line-reveal {
+  animation-name: beat-line-reveal;
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}
+
+.fx-highlight {
+  background-image: linear-gradient(180deg, transparent 58%, var(--brand-accent) 58%);
+  background-position: 0 0;
+  background-repeat: no-repeat;
+  animation-name: beat-highlight;
+  animation-duration: 0.6s;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+  animation-delay: var(--beat, 0s);
+}

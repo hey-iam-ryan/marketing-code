@@ -855,5 +855,304 @@ class ValidatePlanTest(unittest.TestCase):
         self.assertEqual(scene["slots"], slots)
 
 
+# --------------------------------------------------------------------------- #
+# Beat theo câu (T070 slice 1)
+# --------------------------------------------------------------------------- #
+
+
+class BeatCatalogTest(unittest.TestCase):
+    def test_catalog_exposes_the_effect_vocabulary_and_beat_schema(self):
+        beats = scene_templates.catalog()["beats"]
+        self.assertEqual(beats["max_per_scene"], scene_templates.MAX_BEATS_PER_SCENE)
+        self.assertGreaterEqual(beats["max_per_scene"], 1)
+        self.assertEqual(beats["effects"], dict(scene_templates.MOTION_EFFECTS))
+        self.assertEqual(set(beats["fields"]), {"slot", "sentence", "effect"})
+        self.assertEqual(len(scene_templates.MOTION_EFFECTS), 8)
+        self.assertEqual(
+            len(set(scene_templates.MOTION_EFFECTS.values())), 8,
+            "mỗi hiệu ứng phải có một class CSS riêng",
+        )
+
+    def test_beat_animation_budget_covers_the_longest_fx_animation(self):
+        """Code kẹp beat theo độ dài hiệu ứng dài nhất trong kit, không theo 1 ms."""
+        durations = [
+            float(value)
+            for value in re.findall(
+                r"\.fx-[a-z-]+\s*\{[^}]*?animation-duration:\s*([\d.]+)s", ANIMATIONS
+            )
+        ]
+        self.assertEqual(len(durations), len(scene_templates.MOTION_EFFECTS))
+        self.assertGreaterEqual(scene_templates.BEAT_ANIMATION_S, max(durations))
+
+    def test_every_effect_class_is_a_css_only_beat_animation(self):
+        for name, class_name in scene_templates.MOTION_EFFECTS.items():
+            with self.subTest(effect=name):
+                block = css_block("." + class_name)
+                self.assertIn("animation-delay: var(--beat, 0s)", block)
+                self.assertIn("animation-fill-mode: both", block)
+                duration = re.search(r"animation-duration:\s*([\d.]+)s", block)
+                self.assertIsNotNone(duration, f"{class_name} thiếu animation-duration")
+                assert duration is not None
+                self.assertLessEqual(float(duration.group(1)), 0.6)
+                keyframes = re.search(
+                    r"@keyframes\s+"
+                    + re.escape(f"beat-{name}")
+                    + r"\s*\{(.*?)\n\}",
+                    ANIMATIONS,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(keyframes, f"thiếu @keyframes beat-{name}")
+                assert keyframes is not None
+                self.assertRegex(keyframes.group(1), r"0%\s*\{[^}]*opacity:\s*0")
+
+
+class BeatValidateTest(unittest.TestCase):
+    def validate(self, payload: dict[str, object], counts: dict[str, int] | None = None):
+        return scene_templates.validate_scene_plan(
+            {"scenes": [payload]}, ["s1"], ASSETS, sentence_counts=counts
+        )
+
+    def beats_entry(self, *beats: object) -> dict[str, object]:
+        payload = entry("kinetic-quote")
+        payload["beats"] = list(beats)
+        return payload
+
+    def test_valid_beats_are_normalized_next_to_the_slots(self):
+        payload = self.beats_entry(
+            {"slot": "lines", "sentence": 2, "effect": "line-reveal"},
+            {"slot": "support", "sentence": 1, "effect": "fade-up"},
+        )
+        scenes, errors = self.validate(payload, {"s1": 3})
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            scenes[0]["beats"],
+            [
+                {"slot": "lines", "sentence": 2, "effect": "line-reveal"},
+                {"slot": "support", "sentence": 1, "effect": "fade-up"},
+            ],
+        )
+        self.assertEqual(scenes[0]["slots"]["lines"], SAMPLE_LINES["lines"])
+
+    def test_empty_or_missing_beats_keep_the_scene_shape(self):
+        for beats in (None, []):
+            with self.subTest(beats=beats):
+                payload = entry("kinetic-quote")
+                if beats is not None:
+                    payload["beats"] = beats
+                scenes, errors = self.validate(payload, {"s1": 2})
+                self.assertEqual(errors, [])
+                self.assertNotIn("beats", scenes[0])
+
+    def test_beat_shape_and_vocabulary_errors(self):
+        cases = (
+            ("không phải danh sách", "lines", "fade-up", 1),
+            ("quá trần", "lines", "fade-up", 1),
+            ("slot lạ", "colour", "fade-up", 1),
+            ("câu không phải số", "lines", "fade-up", "1"),
+            ("câu 0", "lines", "fade-up", 0),
+            ("câu quá số câu", "lines", "fade-up", 4),
+            ("câu bool", "lines", "fade-up", True),
+            ("hiệu ứng lạ", "lines", "explode", 1),
+            ("hiệu ứng không phải chuỗi", "lines", 5, 1),
+        )
+        for label, slot, effect, sentence in cases:
+            with self.subTest(case=label):
+                payload = self.beats_entry(
+                    {"slot": slot, "sentence": sentence, "effect": effect}
+                )
+                if label == "không phải danh sách":
+                    payload["beats"] = {"slot": slot, "sentence": sentence, "effect": effect}
+                if label == "quá trần":
+                    payload["beats"] = [
+                        {"slot": slot, "sentence": 1, "effect": effect}
+                    ] * (scene_templates.MAX_BEATS_PER_SCENE + 1)
+                scenes, errors = self.validate(payload, {"s1": 3})
+                self.assertEqual(scenes, [])
+                self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+
+    def test_duplicate_slot_and_emphasis_slot_are_rejected(self):
+        cases = (
+            [
+                {"slot": "left_value", "sentence": 1, "effect": "fade-up"},
+                {"slot": "left_value", "sentence": 2, "effect": "pop"},
+            ],
+            [{"slot": "emphasis", "sentence": 1, "effect": "pop"}],
+        )
+        for beats in cases:
+            with self.subTest(beats=beats):
+                payload = entry("split-compare")
+                payload["beats"] = beats
+                scenes, errors = self.validate(payload, {"s1": 3})
+                self.assertEqual(scenes, [])
+                self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+
+    def test_missing_sentence_says_it_is_missing(self):
+        payload = self.beats_entry({"slot": "lines", "effect": "fade-up"})
+        scenes, errors = self.validate(payload, {"s1": 3})
+        self.assertEqual(scenes, [])
+        self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+        message = errors[0]["message"]
+        self.assertIn("thiếu", message)
+        self.assertNotIn("số nguyên", message)
+
+    def test_present_but_invalid_sentence_names_the_integer_range(self):
+        """Câu sai kiểu/ngoài khoảng phải nói rõ 1..số câu, khác thông điệp 'thiếu'."""
+        for sentence in (True, 1.5, "1", 0, 4):
+            with self.subTest(sentence=sentence):
+                payload = self.beats_entry(
+                    {"slot": "lines", "sentence": sentence, "effect": "fade-up"}
+                )
+                scenes, errors = self.validate(payload, {"s1": 3})
+                self.assertEqual(scenes, [])
+                self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+                message = errors[0]["message"]
+                self.assertIn("số nguyên 1..3", message)
+                self.assertNotIn("thiếu", message)
+
+    def test_beats_without_sentence_timing_are_rejected(self):
+        payload = self.beats_entry(
+            {"slot": "lines", "sentence": 1, "effect": "fade-up"}
+        )
+        scenes, errors = self.validate(payload, None)
+        self.assertEqual(scenes, [])
+        self.assertEqual(codes(errors), [("s1", "beat_no_timing")])
+        self.assertEqual(set(errors[0]), {"scene_id", "code", "message"})
+
+    def test_beats_are_rejected_on_custom_scenes(self):
+        payload = {
+            "id": "s1",
+            "template": "custom",
+            "html": support.scene_section("s1", 4, 0),
+            "beats": [{"slot": "caption", "sentence": 1, "effect": "fade-up"}],
+        }
+        scenes, errors = self.validate(payload, {"s1": 1})
+        self.assertEqual(scenes, [])
+        self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+
+
+class BeatRenderTest(unittest.TestCase):
+    def render(self, payload: dict[str, object], **kwargs):
+        return scene_templates.render_scene(
+            payload,
+            scene_id="s1",
+            start_s=0,
+            duration_s=6,
+            assets=ASSETS,
+            **kwargs,
+        )
+
+    def test_beats_render_the_class_and_offset_from_the_parameter(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [
+            {"slot": "lines", "sentence": 2, "effect": "slide-left", "offset": "99"},
+            {"slot": "support", "sentence": 3, "effect": "fade-up"},
+        ]
+        section = self.render(payload, sentence_offsets=[0.0, 1.5, 3.5])
+        self.assertIn('class="headline fx-slide-left" style="--beat: 1.500s"', section)
+        self.assertIn('class="tpl-support fx-fade-up" style="--beat: 3.500s"', section)
+        self.assertNotIn("99", section)
+
+    def test_beat_offset_is_clamped_below_the_scene_duration(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 2, "effect": "pop"}]
+        section = scene_templates.render_scene(
+            payload,
+            scene_id="s1",
+            start_s=0,
+            duration_s=4,
+            assets=ASSETS,
+            sentence_offsets=[0.0, 12.0],
+        )
+        self.assertIn('class="headline fx-pop" style="--beat: 3.400s"', section)
+        self.assertNotIn("--beat: 12", section)
+
+    def test_short_final_sentence_leaves_room_for_the_whole_effect(self):
+        """Beat trên câu cuối ngắn không bị cắt giữa animation 0,6 giây."""
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 2, "effect": "pop"}]
+        duration = 2.0
+        section = scene_templates.render_scene(
+            payload,
+            scene_id="s1",
+            start_s=0,
+            duration_s=duration,
+            assets=ASSETS,
+            sentence_offsets=[0.0, 1.9],
+        )
+        match = re.search(r'--beat: ([\d.]+)s', section)
+        self.assertIsNotNone(match)
+        assert match is not None
+        offset = float(match.group(1))
+        self.assertAlmostEqual(offset, duration - scene_templates.BEAT_ANIMATION_S)
+        self.assertLessEqual(offset + scene_templates.BEAT_ANIMATION_S, duration)
+
+    def test_nested_caption_waits_for_the_asset_beat_that_hides_it(self):
+        """``tpl-caption`` nằm trong khối ảnh: cha còn ẩn thì con cũng chưa được hiện."""
+        payload = entry("news-image-zoom")
+        payload["beats"] = [
+            {"slot": "caption", "sentence": 1, "effect": "fade-up"},
+            {"slot": "asset", "sentence": 2, "effect": "zoom-in"},
+        ]
+        section = self.render(payload, sentence_offsets=[0.0, 2.0])
+        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 2.000s"', section)
+        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+
+    def test_nested_caption_keeps_its_own_later_offset(self):
+        payload = entry("news-image-zoom")
+        payload["beats"] = [
+            {"slot": "asset", "sentence": 1, "effect": "zoom-in"},
+            {"slot": "caption", "sentence": 2, "effect": "fade-up"},
+        ]
+        section = self.render(payload, sentence_offsets=[0.0, 2.0])
+        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 0.000s"', section)
+        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+
+    def test_every_effect_renders_html_that_passes_the_checker(self):
+        for name in scene_templates.MOTION_EFFECTS:
+            with self.subTest(effect=name):
+                payload = entry("news-image-zoom")
+                payload["beats"] = [
+                    {"slot": "asset", "sentence": 1, "effect": name},
+                    {"slot": "caption", "sentence": 2, "effect": name},
+                ]
+                section = self.render(payload, sentence_offsets=[0.0, 2.0])
+                self.assertIn(f"fx-{name}", section)
+                self.assertIn("--beat: 2.000s", section)
+                html = scene_templates.build_document([section], 6)
+                self.assertEqual(static_check.check_html(html, [("s1", 6.0)]), [])
+
+    def test_beats_without_offsets_raise_instead_of_dropping_them(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 1, "effect": "fade-up"}]
+        for offsets in (None, []):
+            with self.subTest(offsets=offsets):
+                with self.assertRaises(scene_templates.SceneTemplateError) as caught:
+                    self.render(payload, sentence_offsets=offsets)
+                self.assertIn("sentence_offsets", str(caught.exception))
+
+    def test_beats_beyond_the_offsets_raise_instead_of_moving_to_zero(self):
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 3, "effect": "fade-up"}]
+        with self.assertRaises(scene_templates.SceneTemplateError) as caught:
+            self.render(payload, sentence_offsets=[0.0, 1.0])
+        message = str(caught.exception)
+        self.assertIn("câu 3", message)
+        self.assertIn("2 mốc câu", message)
+
+    def test_scenes_without_beats_render_the_same_html(self):
+        """Tương thích T052: không có beats, hoặc beats rỗng ⇒ HTML y như trước."""
+        for name, item in TEMPLATES.items():
+            for variant in item["variants"]:
+                with self.subTest(template=name, variant=variant):
+                    payload = entry(name, variant)
+                    plain = self.render(payload)
+                    self.assertNotIn("--beat", plain)
+                    self.assertNotIn("fx-", plain)
+
+                    empty = entry(name, variant)
+                    empty["beats"] = []
+                    self.assertEqual(self.render(empty, sentence_offsets=[0.0]), plain)
+
+
 if __name__ == "__main__":
     unittest.main()
