@@ -46,6 +46,32 @@ tail = argv[3:] if len(argv) > 3 and argv[1] == "--board" else argv[1:]
 verb = tail[0] if tail else ""
 
 
+def board_entry():
+    board = state.get("board")
+    if not isinstance(board, dict):
+        return None
+    return board
+
+
+def parse_options(items):
+    options = {}
+    flags = set()
+    positional = []
+    index = 0
+    while index < len(items):
+        item = items[index]
+        if item in ("--json", "--triage", "--force", "--switch"):
+            flags.add(item)
+            index += 1
+        elif item.startswith("--"):
+            options[item] = items[index + 1]
+            index += 2
+        else:
+            positional.append(item)
+            index += 1
+    return options, flags, positional
+
+
 def take_failure(name):
     try:
         with open(fail_path, encoding="utf-8") as handle:
@@ -67,37 +93,61 @@ if take_failure(verb):
 if verb == "boards":
     action = tail[1] if len(tail) > 1 else "list"
     if action == "list":
-        boards = [] if not state.get("board") else [
-            {"slug": "phong-marketing", "name": "Phòng Marketing"}
-        ]
-        print(json.dumps(boards, ensure_ascii=False))
+        board = board_entry()
+        entries = []
+        if board is not None:
+            entries.append({
+                "slug": board.get("slug", "phong-marketing"),
+                "name": board.get("name", ""),
+                "description": board.get("description", ""),
+                "icon": board.get("icon", ""),
+                "is_current": board.get("slug") == state.get("current"),
+            })
+        print(json.dumps(entries, ensure_ascii=False))
         sys.exit(0)
     if action == "create":
-        state["board"] = True
+        options, flags, positional = parse_options(tail[2:])
+        slug = positional[0] if positional else "phong-marketing"
+        state["board"] = {
+            "slug": slug,
+            "name": options.get("--name", ""),
+            "description": options.get("--description", ""),
+            "icon": options.get("--icon", ""),
+        }
+        if "--switch" in flags:
+            state["current"] = slug
         save()
         print("Created board")
+        sys.exit(0)
+    if action == "rename":
+        options, flags, positional = parse_options(tail[2:])
+        board = board_entry()
+        if board is None or not positional:
+            print("no such board", file=sys.stderr)
+            sys.exit(1)
+        board["name"] = positional[-1]
+        if "--description" in options:
+            board["description"] = options["--description"]
+        if "--icon" in options:
+            board["icon"] = options["--icon"]
+        save()
+        print("Renamed board")
+        sys.exit(0)
+    if action == "switch":
+        slug = tail[2] if len(tail) > 2 else ""
+        if board_entry() is None:
+            print("no such board", file=sys.stderr)
+            sys.exit(1)
+        state["current"] = slug
+        save()
+        print("Switched board")
         sys.exit(0)
     print("unsupported boards action", file=sys.stderr)
     sys.exit(2)
 
 if verb == "create":
-    options = {}
-    triage = False
-    index = 1
-    positional = []
-    while index < len(tail):
-        item = tail[index]
-        if item == "--triage":
-            triage = True
-            index += 1
-        elif item in ("--json",):
-            index += 1
-        elif item.startswith("--"):
-            options[item] = tail[index + 1]
-            index += 2
-        else:
-            positional.append(item)
-            index += 1
+    options, flags, positional = parse_options(tail[1:])
+    triage = "--triage" in flags
     key = options.get("--idempotency-key")
     existing = None
     for tid, task in state["tasks"].items():
@@ -127,6 +177,7 @@ if verb == "create":
         "status": status,
         "idempotency": key,
         "assignee": options.get("--assignee"),
+        "priority": options.get("--priority"),
         "title": positional[-1] if positional else "",
         "body": options.get("--body", ""),
         "comments": [],
@@ -137,17 +188,7 @@ if verb == "create":
     sys.exit(0)
 
 if verb == "edit":
-    options = {}
-    index = 1
-    positional = []
-    while index < len(tail):
-        item = tail[index]
-        if item.startswith("--"):
-            options[item] = tail[index + 1]
-            index += 2
-        else:
-            positional.append(item)
-            index += 1
+    options, flags, positional = parse_options(tail[1:])
     tid = positional[-1]
     task = state["tasks"].get(tid)
     if task is None:
@@ -156,6 +197,8 @@ if verb == "edit":
         task["title"] = options["--title"]
     if "--body" in options:
         task["body"] = options["--body"]
+    if "--priority" in options:
+        task["priority"] = options["--priority"]
     save()
     print("Edited %s" % tid)
     sys.exit(0)
@@ -196,13 +239,13 @@ if verb == "comment":
     sys.exit(0)
 
 if verb == "request-review":
-    forced = "--force" in tail
     tid = tail[-1]
     task = state["tasks"].get(tid)
     if task is None:
         sys.exit(1)
-    if not forced and task["status"] != "running":
-        print("cannot request review", file=sys.stderr)
+    # v0.22.5 chỉ cho running/ready; --force chỉ gỡ live claim, không mở guard.
+    if task["status"] not in ("running", "ready"):
+        print("task is not in running/ready", file=sys.stderr)
         sys.exit(1)
     task["status"] = "review"
     save()
@@ -214,8 +257,10 @@ if verb == "block":
     task = state["tasks"].get(tid)
     if task is None:
         sys.exit(1)
-    if task["status"] in ("triage", "running", "ready", "review"):
+    # v0.22.5 thật chỉ nhận running/ready (review tuỳ bản); từ triage phải lỗi.
+    if task["status"] in ("running", "ready"):
         task["status"] = "blocked"
+        task["block_kind"] = tail[2] if len(tail) > 2 else None
         save()
         print("Blocked %s" % tid)
         sys.exit(0)
@@ -229,7 +274,7 @@ if verb == "complete":
     tid = tail[-1]
     task = state["tasks"].get(tid)
     if task is None or task["status"] not in (
-        "triage", "running", "ready", "review", "blocked"
+        "running", "ready", "blocked", "review"
     ):
         print("cannot complete", file=sys.stderr)
         sys.exit(1)
@@ -340,11 +385,51 @@ class MirrorTest(unittest.TestCase):
             "board": "phong-marketing",
             "interval_seconds": 30,
             "activity_file": str(self.feed),
+            "bottleneck_file": str(self.root / "bottleneck.json"),
             "hermes_home": str(self.home),
+            "timezone": "Asia/Ho_Chi_Minh",
+            "switch_current": True,
             "state_path": str(self.home / "kanban-mirror" / "state.json"),
         }
         values.update(overrides)
         return mirror.MirrorSettings(**values)
+
+    def write_bottleneck(self, section):
+        payload = {
+            "version": 1,
+            "generated_at": NOW,
+            "timezone": "Asia/Ho_Chi_Minh",
+            "window": {"seconds": 604800, "from": NOW - 604800, "to": NOW},
+            "steps": [
+                {
+                    "from_state": "rendering",
+                    "to_state": "rendered",
+                    "count": 3,
+                    "median_seconds": 600,
+                    "p90_seconds": 840,
+                }
+            ],
+            "problem_step": {"state": "render", "retries": 9, "errors": 4, "total": 13},
+            "errors": [{"message": "render lỗi mạng", "count": 2}],
+            "approval_waits": {
+                "script": {
+                    "count": 3,
+                    "median_seconds": 120,
+                    "p90_seconds": 264,
+                },
+                "package": {
+                    "count": 2,
+                    "median_seconds": 900,
+                    "p90_seconds": 1140,
+                },
+            },
+            "step_counts": {"new": 9, "rendering": 9, "queued": 3},
+            "published": 3,
+        }
+        payload.update(section)
+        (self.root / "bottleneck.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
 
     def write_feed(self, jobs):
         self.feed.write_text(
@@ -401,7 +486,7 @@ class MirrorTest(unittest.TestCase):
         task = self.task_for()
         self.assertIsNotNone(task)
         self.assertEqual(task["status"], "triage")
-        self.assertEqual(task["assignee"], "Copywriter")
+        self.assertEqual(task["assignee"], "✍️ Copywriter")
         self.assertIn("boards create", self.verbs())
         create = next(
             argv
@@ -415,6 +500,148 @@ class MirrorTest(unittest.TestCase):
             [item["status"] for item in self.cli_state()["tasks"].values()],
             ["triage"],
         )
+        self.assertEqual(task["priority"], str(mirror.PRIORITY_PROGRESS))
+        self.assertTrue(
+            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+        )
+
+    def test_first_sight_terminal_jobs_get_the_right_safe_column(self):
+        self.write_feed(
+            [
+                job(content_id="vn-0001", state="queued", card_number=1),
+                job(content_id="vn-0002", state="rejected", card_number=2),
+                job(content_id="vn-0003", state="package_review", card_number=3),
+            ]
+        )
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        by_content = {
+            content_id: self.task_for(content_id)
+            for content_id in ("vn-0001", "vn-0002", "vn-0003")
+        }
+        self.assertEqual(by_content["vn-0001"]["status"], "done")
+        self.assertEqual(by_content["vn-0002"]["status"], "blocked")
+        self.assertEqual(by_content["vn-0003"]["status"], "blocked")
+        self.assertTrue(
+            by_content["vn-0001"]["title"].startswith("📌 Chờ đăng · vn-0001")
+        )
+        self.assertTrue(
+            by_content["vn-0002"]["title"].startswith("⛔ Bị từ chối · vn-0002")
+        )
+        self.assertTrue(
+            by_content["vn-0003"]["title"].startswith(
+                "⏳ Chờ duyệt gói · vn-0003"
+            )
+        )
+        creates = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "create"]
+        self.assertTrue(creates)
+        for argv in creates:
+            status = argv[argv.index("--initial-status") + 1] if "--initial-status" in argv else "triage"
+            self.assertIn(status, ("blocked", "triage"))
+            self.assertNotIn("running", argv)
+        statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
+        self.assertNotIn("ready", statuses)
+
+    def test_review_waits_are_blocked_with_needs_input_title_and_top_priority(self):
+        self.write_feed(
+            [
+                job(
+                    content_id="vn-0004",
+                    state="script_review",
+                    card_number=4,
+                    events=[
+                        event(1, "new"),
+                        event(2, "script_review", from_state="new", seconds=10),
+                    ],
+                )
+            ]
+        )
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        task = self.task_for("vn-0004")
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["assignee"], "👔 Giám đốc")
+        self.assertEqual(task["priority"], str(mirror.PRIORITY_REVIEW))
+        self.assertTrue(
+            task["title"].startswith("⏳ Chờ duyệt kịch bản · vn-0004 · ")
+        )
+        self.assertNotIn("request-review", self.verbs())
+
+
+    def test_board_identity_is_applied_once_and_is_idempotent(self):
+        self.write_feed([job()])
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+        mirror_service.tick()
+
+        board = self.cli_state()["board"]
+        self.assertEqual(board["name"], mirror.BOARD_DISPLAY_NAME)
+        self.assertEqual(board["description"], mirror.BOARD_DESCRIPTION)
+        self.assertEqual(board["icon"], mirror.BOARD_ICON)
+        creates = [argv for argv in self.commands() if "boards" in argv and "create" in argv]
+        self.assertEqual(len(creates), 1)
+        create = creates[0]
+        self.assertIn("--name", create)
+        self.assertIn("--description", create)
+        self.assertIn("--icon", create)
+
+    def test_existing_board_with_wrong_identity_is_renamed_once(self):
+        self.fake_state.write_text(
+            json.dumps(
+                {
+                    "board": {
+                        "slug": "phong-marketing",
+                        "name": "Sai tên",
+                        "description": "",
+                        "icon": "",
+                    },
+                    "current": None,
+                    "tasks": {},
+                    "next": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.write_feed([job()])
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+        mirror_service.tick()
+
+        self.assertEqual(self.cli_state()["board"]["name"], mirror.BOARD_DISPLAY_NAME)
+        renames = [argv for argv in self.commands() if "boards" in argv and "rename" in argv]
+        self.assertEqual(len(renames), 1)
+        self.assertIn(mirror.BOARD_DESCRIPTION, renames[0])
+        self.assertIn(mirror.BOARD_ICON, renames[0])
+
+    def test_board_becomes_current_only_when_another_board_is_current(self):
+        self.write_feed([job()])
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+        self.assertEqual(self.cli_state()["current"], "phong-marketing")
+        switches = [argv for argv in self.commands() if "boards" in argv and "switch" in argv]
+        self.assertEqual(len(switches), 1)
+
+        mirror_service.tick()
+        switches = [argv for argv in self.commands() if "boards" in argv and "switch" in argv]
+        self.assertEqual(len(switches), 1)
+
+    def test_switching_can_be_disabled(self):
+        self.write_feed([job()])
+        mirror_service = mirror.KanbanMirror(
+            self.settings(switch_current=False)
+        )
+
+        mirror_service.tick()
+
+        self.assertIsNone(self.cli_state().get("current"))
+        self.assertNotIn("boards switch", self.verbs())
 
     def test_full_lifecycle_maps_columns_and_recreates_when_needed(self):
         mirror_service = mirror.KanbanMirror(self.settings())
@@ -423,13 +650,13 @@ class MirrorTest(unittest.TestCase):
         self.write_feed([job(state="new", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Mới nhận", self.task_for()["title"])
+        self.assertIn("Đang viết", self.task_for()["title"])
 
         events.append(event(2, "text_done", from_state="new", seconds=10))
         self.write_feed([job(state="text_done", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Đã viết kịch bản", self.task_for()["title"])
+        self.assertIn("Chấm Brand Guard", self.task_for()["title"])
         self.assertIn(CONTENT_ID, self.task_for()["title"])
         self.assertNotIn("archive", self.verbs())
 
@@ -438,7 +665,10 @@ class MirrorTest(unittest.TestCase):
         )
         self.write_feed([job(state="script_review", events=list(events))])
         mirror_service.tick()
-        self.assertEqual(self.task_for()["status"], "review")
+        self.assertEqual(self.task_for()["status"], "blocked")
+        self.assertTrue(
+            self.task_for()["title"].startswith("⏳ Chờ duyệt kịch bản · ")
+        )
 
         events.append(event(4, "rendering", from_state="script_review", seconds=30))
         self.write_feed([job(state="rendering", events=list(events))])
@@ -453,7 +683,7 @@ class MirrorTest(unittest.TestCase):
         self.write_feed([job(state="rendered", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Đã dựng xong", self.task_for()["title"])
+        self.assertIn("Đóng gói", self.task_for()["title"])
 
         events.append(event(6, "packaged", from_state="rendered", seconds=50))
         events.append(
@@ -461,7 +691,10 @@ class MirrorTest(unittest.TestCase):
         )
         self.write_feed([job(state="package_review", events=list(events))])
         mirror_service.tick()
-        self.assertEqual(self.task_for()["status"], "review")
+        self.assertEqual(self.task_for()["status"], "blocked")
+        self.assertTrue(
+            self.task_for()["title"].startswith("⏳ Chờ duyệt gói · ")
+        )
 
         events.append(event(8, "queued", from_state="package_review", seconds=70))
         self.write_feed([job(state="queued", events=list(events))])
@@ -474,14 +707,17 @@ class MirrorTest(unittest.TestCase):
             [item["status"] for item in self.cli_state()["tasks"].values()].count(
                 "archived"
             ),
-            1,
+            3,
         )
         self.assertNotIn(
             "ready",
             [item["status"] for item in self.cli_state()["tasks"].values()],
         )
         for argv in self.commands():
-            self.assertNotIn("--initial-status", argv)
+            if "--initial-status" in argv:
+                self.assertEqual(
+                    argv[argv.index("--initial-status") + 1], "blocked"
+                )
             if "unblock" in argv or "promote" in argv or "reopen-review" in argv:
                 self.fail(f"lệnh nguy hiểm: {argv}")
 
@@ -503,8 +739,12 @@ class MirrorTest(unittest.TestCase):
         statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
         self.assertNotIn("ready", statuses)
         for argv in self.commands():
-            self.assertNotIn("--initial-status", argv)
-        creates = [argv for argv in self.commands() if "--triage" in argv]
+            if "--initial-status" in argv:
+                self.assertIn(
+                    argv[argv.index("--initial-status") + 1], ("blocked",)
+                )
+            self.assertNotIn("running", argv)
+        creates = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "create"]
         self.assertGreaterEqual(len(creates), 2)
 
     def test_recreate_happens_once_per_transition_without_new_events(self):
@@ -515,7 +755,7 @@ class MirrorTest(unittest.TestCase):
         ]
         self.write_feed([job(state="script_review", events=events)])
         mirror_service.tick()
-        self.assertEqual(self.task_for()["status"], "review")
+        self.assertEqual(self.task_for()["status"], "blocked")
         keys = [task["idempotency"] for task in self.active_tasks()]
         self.assertEqual(keys, [f"ops:{CONTENT_ID}:g1"])
 
@@ -545,6 +785,61 @@ class MirrorTest(unittest.TestCase):
         ]
         self.assertEqual(writes, [])
 
+
+    def test_triage_to_done_recreates_blocked_then_completes(self):
+        mirror_service = mirror.KanbanMirror(self.settings())
+        self.write_feed([job(state="new")])
+        mirror_service.tick()
+        self.assertEqual(self.task_for()["status"], "triage")
+
+        self.write_feed(
+            [
+                job(
+                    state="queued",
+                    events=[
+                        event(1, "new"),
+                        event(2, "queued", from_state="new", seconds=30),
+                    ],
+                )
+            ]
+        )
+        mirror_service.tick()
+
+        task = self.task_for()
+        self.assertEqual(task["status"], "done")
+        self.assertEqual(len(self.active_tasks()), 1)
+        self.assertEqual(
+            [item["status"] for item in self.cli_state()["tasks"].values()].count(
+                "archived"
+            ),
+            1,
+        )
+        statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
+        self.assertNotIn("ready", statuses)
+
+    def test_triage_to_rejected_recreates_blocked_card(self):
+        mirror_service = mirror.KanbanMirror(self.settings())
+        self.write_feed([job(state="new")])
+        mirror_service.tick()
+        self.assertEqual(self.task_for()["status"], "triage")
+
+        self.write_feed(
+            [
+                job(
+                    state="rejected",
+                    events=[event(1, "new"), event(2, "rejected", from_state="new")],
+                )
+            ]
+        )
+        mirror_service.tick()
+
+        self.assertEqual(self.task_for()["status"], "blocked")
+        self.assertTrue(
+            self.task_for()["title"].startswith("⛔ Bị từ chối · vn-0001 · ")
+        )
+        self.assertEqual(len(self.active_tasks()), 1)
+        self.assertNotIn("block", self.verbs())
+
     def test_already_archived_is_treated_as_success(self):
         mirror_service = mirror.KanbanMirror(self.settings())
         events = [
@@ -573,11 +868,25 @@ class MirrorTest(unittest.TestCase):
             def __init__(self):
                 self.comments = []
 
-            def board_slugs(self):
-                return ["phong-marketing"]
+            def list_boards(self):
+                return [
+                    {
+                        "slug": "phong-marketing",
+                        "name": mirror.BOARD_DISPLAY_NAME,
+                        "description": mirror.BOARD_DESCRIPTION,
+                        "icon": mirror.BOARD_ICON,
+                        "is_current": True,
+                    }
+                ]
 
             def create_task(self, **_kwargs):
                 return {"id": "t_ready", "status": "ready"}
+
+            def assign_task(self, task_id, assignee):
+                return True
+
+            def edit_task(self, task_id, *, title, body, priority=None):
+                return True, priority is not None
 
             def comment(self, task_id, *, author, text):
                 self.comments.append((task_id, author, text))
@@ -624,8 +933,17 @@ class MirrorTest(unittest.TestCase):
 
         task = self.task_for()
         self.assertEqual(task["status"], "blocked")
-        block = next(argv for argv in self.commands() if "block" in argv)
-        self.assertIn("capability", block)
+        self.assertTrue(task["title"].startswith("⛔ Bị từ chối · vn-0001 · "))
+        self.assertEqual(task["priority"], str(mirror.PRIORITY_BLOCKED))
+        self.assertNotIn("block", self.verbs())
+        create = next(
+            argv
+            for argv in self.commands()
+            if len(argv) > 3 and argv[3] == "create"
+        )
+        self.assertEqual(
+            create[create.index("--initial-status") + 1], "blocked"
+        )
 
     def test_restart_repeats_no_create_edit_or_comment(self):
         events = [event(1, "new", note="tạo job")]
@@ -670,7 +988,7 @@ class MirrorTest(unittest.TestCase):
         task = self.task_for()
         self.assertEqual(len(task["comments"]), 1)
         comment = task["comments"][0]
-        self.assertEqual(comment["author"], "Copywriter")
+        self.assertEqual(comment["author"], "✍️ Copywriter")
         self.assertEqual(comment["max_len"], str(mirror.MAX_COMMENT_CHARS))
         self.assertIn("[url]", comment["text"])
         self.assertIn("[path]", comment["text"])
@@ -772,6 +1090,184 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(mirror_service.tick(), [])
         self.assertEqual(self.commands(), [])
 
+
+    def test_title_is_short_and_states_have_fixed_labels_and_personas(self):
+        long_title = "Một tiêu đề rất dài " * 20
+        cases = {
+            "new": ("✍️ Đang viết", "✍️ Copywriter", mirror.PRIORITY_PROGRESS),
+            "text_done": ("🛡️ Chấm Brand Guard", "🛡️ Brand Guard", mirror.PRIORITY_PROGRESS),
+            "script_review": ("⏳ Chờ duyệt kịch bản", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
+            "rendering": ("🎬 Đang dựng", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
+            "rendered": ("📦 Đóng gói", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
+            "packaged": ("⏳ Chờ duyệt gói", "📦 Đóng gói", mirror.PRIORITY_PROGRESS),
+            "package_review": ("⏳ Chờ duyệt gói", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
+            "queued": ("📌 Chờ đăng", "📌 Publisher", mirror.PRIORITY_DONE),
+        }
+        for state, (prefix, persona, priority) in cases.items():
+            with self.subTest(state=state):
+                data = mirror._normalize_job(job(state=state, title=long_title))
+                title = mirror._task_title(data)
+                self.assertTrue(title.startswith(f"{prefix} · {CONTENT_ID} · "))
+                self.assertLessEqual(len(title), 80)
+                self.assertEqual(mirror.persona_for(state), persona)
+                self.assertEqual(mirror.priority_for(data), priority)
+                for profile in (
+                    "Copywriter", "Brand Guard", "Dung video", "Dong goi", "Publisher"
+                ):
+                    self.assertNotEqual(mirror.persona_for(state), profile)
+
+        blocked = mirror._normalize_job(job(state="rejected"))
+        self.assertTrue(
+            mirror._task_title(blocked).startswith("⛔ Bị từ chối · vn-0001 · ")
+        )
+        stopped = mirror._normalize_job(job(state="rendering", stopped=True))
+        self.assertTrue(
+            mirror._task_title(stopped).startswith("🔴 Cần xử lý · vn-0001 · ")
+        )
+
+    def test_body_has_issue_link_step_table_and_clean_content(self):
+        data = mirror._normalize_job(
+            job(
+                state="rendering",
+                brand_guard={"score": 4, "threshold": 4, "passed": True},
+                approvals=[
+                    {
+                        "kind": "script",
+                        "state": "pending",
+                        "sent_at": NOW - 300,
+                        "decided_at": NOW - 120,
+                        "wait_seconds": 180,
+                    }
+                ],
+                last_error="lỗi tại /srv/ops/x.db token=abcdefghijklmnopqrstuvwxyz0123456789",
+                publish_link="https://example.test/video/1",
+                events=[
+                    event(1, "new", at=NOW - 100),
+                    event(
+                        2,
+                        "rendering",
+                        from_state="new",
+                        at=NOW,
+                        seconds=100,
+                    ),
+                ],
+            )
+        )
+
+        body = mirror.build_body(data, timezone="Asia/Ho_Chi_Minh")
+
+        self.assertIn("**Thẻ #7**", body)
+        self.assertIn(
+            "[Issue #7](https://github.com/hey-iam-ryan/marketing-code/issues/7)",
+            body,
+        )
+        self.assertIn("| Bước | Bắt đầu | Giây | Lần thử |", body)
+        self.assertIn("✍️ Đang viết → 🎬 Đang dựng", body)
+        self.assertIn("| 100 |", body)
+        self.assertIn("Brand Guard:** 4/5", body)
+        self.assertIn("đang chờ", body.lower())
+        self.assertIn("Link đăng:** https://example.test/video/1", body)
+        self.assertIn("[path]", body)
+        self.assertIn("[token]", body)
+        self.assertNotIn("/srv/", body)
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz", body)
+        self.assertRegex(body, r"\d{2}:\d{2} \d{2}/\d{2}")
+        self.assertLessEqual(len(body), mirror.MAX_BODY_CHARS)
+
+    def test_comment_format_author_and_note(self):
+        data = mirror._normalize_job(
+            job(
+                state="script_review",
+                events=[
+                    event(1, "new"),
+                    event(
+                        2,
+                        "script_review",
+                        from_state="new",
+                        at=NOW,
+                        seconds=42,
+                        note="xem https://example.test/a tại /srv/ops/x.db",
+                    ),
+                ],
+            )
+        )
+
+        text = mirror.build_comment(data, data["events"][1])
+
+        self.assertEqual(
+            text.splitlines()[0],
+            "⏳ Đang viết → Chờ duyệt kịch bản (42s)",
+        )
+        self.assertIn("[url]", text)
+        self.assertIn("[path]", text)
+        self.assertEqual(mirror.persona_for("script_review"), "👔 Giám đốc")
+
+    def test_summary_card_is_created_triage_and_updated_only_on_change(self):
+        self.write_bottleneck({})
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+        mirror_service.tick()
+
+        summary = self.active_tasks("summary:bottleneck")
+        self.assertEqual(len(summary), 1)
+        card = summary[0]
+        self.assertEqual(card["status"], "triage")
+        self.assertEqual(card["title"], mirror.SUMMARY_TITLE)
+        self.assertEqual(card["assignee"], mirror.SUMMARY_ASSIGNEE)
+        self.assertEqual(card["priority"], str(mirror.PRIORITY_REVIEW))
+        self.assertIn("Nút thắt 7 ngày", card["body"])
+        self.assertIn("Đang dựng → 📦 Đóng gói", card["body"])
+        self.assertIn("render lỗi mạng", card["body"])
+        self.assertNotIn("generated_at", card["body"])
+        edits = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"]
+        self.assertEqual(edits, [])
+        creates = [
+            argv for argv in self.commands() if len(argv) > 3 and argv[3] == "create"
+        ]
+        self.assertEqual(len(creates), 1)
+        self.assertIn("--triage", creates[0])
+        statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
+        self.assertNotIn("ready", statuses)
+
+        payload = json.loads(
+            (self.root / "bottleneck.json").read_text(encoding="utf-8")
+        )
+        payload["generated_at"] = NOW + 900
+        (self.root / "bottleneck.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        mirror_service.tick()
+        edits = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"]
+        self.assertEqual(edits, [])
+
+        payload["errors"] = [{"message": "lỗi mới", "count": 5}]
+        (self.root / "bottleneck.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        mirror_service.tick()
+        edits = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"]
+        self.assertEqual(len(edits), 1)
+        self.assertIn("lỗi mới", self.active_tasks("summary:bottleneck")[0]["body"])
+
+    def test_summary_card_works_without_activity_jobs(self):
+        self.write_bottleneck({})
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        self.assertEqual(len(self.active_tasks("summary:bottleneck")), 1)
+
+    def test_bottleneck_file_missing_or_broken_is_ignored(self):
+        (self.root / "bottleneck.json").write_text("{not json", encoding="utf-8")
+        self.write_feed([job()])
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+
+        self.assertEqual(self.active_tasks("summary:bottleneck"), [])
+        self.assertIsNotNone(self.task_for())
+
     def test_settings_fall_back_safely(self):
         settings = mirror.settings_from_env(
             {
@@ -785,9 +1281,19 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(settings.board, mirror.DEFAULT_BOARD)
         self.assertEqual(settings.interval_seconds, mirror.MIN_INTERVAL_SECONDS)
         self.assertEqual(settings.state_path, mirror.DEFAULT_STATE_PATH)
+        self.assertEqual(settings.bottleneck_file, mirror.DEFAULT_BOTTLENECK_FILE)
+        self.assertEqual(settings.timezone, mirror.DEFAULT_TIMEZONE)
+        self.assertTrue(settings.switch_current)
 
         off = mirror.settings_from_env({})
         self.assertFalse(off.enabled)
+        self.assertTrue(off.switch_current)
+        disabled = mirror.settings_from_env({"KANBAN_MIRROR_SWITCH_CURRENT": "0"})
+        self.assertFalse(disabled.switch_current)
+        zone = mirror.settings_from_env({"REPORT_TIMEZONE": "Asia/Ho_Chi_Minh"})
+        self.assertEqual(zone.timezone, "Asia/Ho_Chi_Minh")
+        bad_zone = mirror.settings_from_env({"REPORT_TIMEZONE": "Not/AZone"})
+        self.assertEqual(bad_zone.timezone, mirror.DEFAULT_TIMEZONE)
 
 
 if __name__ == "__main__":
