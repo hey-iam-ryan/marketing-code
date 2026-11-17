@@ -22,12 +22,39 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         tools = {tool.name: tool for tool in await server.list_tools()}
-        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
         self.assertTrue(tools['list_briefs'].annotations.read_only_hint)
         self.assertTrue(tools['list_script_drafts'].annotations.read_only_hint)
         self.assertTrue(tools['get_bot_info'].annotations.read_only_hint)
         result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
         self.assertIn('x', str(result))
+
+    async def test_dispatcher_status_tool_is_read_only(self):
+        from mcp_server import make_server
+        calls = []
+
+        def status():
+            calls.append(True)
+            return {'present': True, 'jobs': [
+                {'content_id': 'vn-0204', 'state': 'rendering',
+                 'minutes_in_state': 12, 'step_attempts': 0,
+                 'last_error': None, 'stopped': False},
+            ]}
+
+        class Fake:
+            def list_briefs(self): return {'briefs': []}
+            def list_script_drafts(self): return {'drafts': []}
+            def create_script_draft(self, brief_id): return {'content_id': brief_id}
+            def send_script_draft(self, content_id): return {'content_id': content_id}
+            def resend_approval(self, content_id): return {'content_id': content_id}
+            def get_bot_info(self): return {'review_chat_status': 'member'}
+        server = make_server(Fake(), dispatcher_jobs=status)
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertTrue(tools['list_dispatcher_jobs'].annotations.read_only_hint)
+        result = await server.call_tool('list_dispatcher_jobs', {})
+        self.assertIn('vn-0204', str(result))
+        self.assertIn('rendering', str(result))
+        self.assertEqual(calls, [True])
 
     async def test_draft_error_response_keeps_error_and_adds_safe_fields(self):
         from mcp_server import make_server
@@ -108,7 +135,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         result = await client.list_tools()
-                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
                         response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
                         self.assertIn('Thiếu cấu hình', str(response))
                         self.assertIsNone(process.poll())

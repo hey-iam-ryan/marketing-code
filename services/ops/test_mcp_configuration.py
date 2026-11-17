@@ -110,6 +110,15 @@ class MCPConfigurationTest(unittest.TestCase):
             self.assertTrue(mounts[0].endswith(':ro'), target)
             self.assertTrue((ROOT / 'infra' / mounts[0].split(':')[0]).is_file(), target)
         self.assertNotIn('ops-data:/data', service['volumes'])
+        self.assertIn('ops-data:/ops-data:ro', service['volumes'])
+        self.assertEqual(
+            service['environment']['DISPATCHER_STATE_DB'],
+            '/ops-data/ops-dispatcher.db',
+        )
+        self.assertEqual(
+            service['environment']['DISPATCHER_MAX_STEP_ATTEMPTS'],
+            '${DISPATCHER_MAX_STEP_ATTEMPTS:-5}',
+        )
         self.assertIn('script-drafts-data:/data', service['volumes'])
         self.assertIn('script-drafts-data', compose['volumes'])
         self.assertEqual(service['env_file'], [{'path': './secrets/ops-mcp.env', 'required': False}])
@@ -123,5 +132,5 @@ class MCPConfigurationTest(unittest.TestCase):
         ops = hermes['mcp_servers']['ops']
         self.assertEqual(ops['url'], 'http://ops-mcp:8765/mcp')
         self.assertEqual(ops['timeout'], 900)
-        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
         self.assertIn('mcp-ops', hermes['platform_toolsets']['telegram'])

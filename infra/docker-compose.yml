@@ -290,9 +290,14 @@ services:
       # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
       # không có quyền ghi vào ops-data/DB duyệt.
       APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
+      # Tool list_dispatcher_jobs chỉ đọc DB Dispatcher trên volume ops-data, mount
+      # chỉ đọc tại /ops-data; ops-mcp không ghi được DB duyệt hay hàng đợi đăng.
+      DISPATCHER_STATE_DB: /ops-data/ops-dispatcher.db
+      DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
     volumes:
       - script-drafts-data:/data
       - approval-requests-data:/approval-requests
+      - ops-data:/ops-data:ro
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
       # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.

@@ -88,7 +88,10 @@ class StatusTest(unittest.TestCase):
             state = next_state
 
     def build_dispatcher(self):
-        store = DispatcherStore(self.dispatcher_db)
+        clock = {"now": NOW - 7200}
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: clock["now"]
+        )
         try:
             # Job đang lỗi và đã dừng sau 5 lần thử.
             store.create(content_id="vn-0001", card_number=11, now=NOW - 7200)
@@ -107,6 +110,7 @@ class StatusTest(unittest.TestCase):
             self.advance(store, "vn-0002")
             # Job đang chạy bình thường.
             store.create(content_id="vn-0003", card_number=13, now=NOW - 7200)
+            clock["now"] = NOW - 1800
             self.assertTrue(
                 store.update(
                     "vn-0003",
@@ -330,6 +334,65 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(failed["next_attempt_at"], NOW - 100)
         self.assertIn("[url]", failed["last_error"])
         self.assertNotIn("https://", json.dumps(data))
+
+    def test_dispatcher_jobs_reader_reports_state_age_and_safe_error(self):
+        self.build_all()
+        before = self.fingerprint(self.dispatcher_db)
+
+        data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["present"], True)
+        self.assertEqual(data["generated_at"], NOW)
+        self.assertEqual(data["max_step_attempts"], 5)
+        jobs = {job["content_id"]: job for job in data["jobs"]}
+        failing = jobs["vn-0001"]
+        self.assertEqual(failing["state"], "new")
+        self.assertIs(failing["active"], True)
+        self.assertEqual(failing["minutes_in_state"], 120)
+        self.assertEqual(failing["step_attempts"], 5)
+        self.assertIs(failing["stopped"], True)
+        self.assertEqual(
+            failing["last_error"], "gọi [url] lỗi tại [path] [token]"
+        )
+        running = jobs["vn-0003"]
+        self.assertEqual(running["state"], "text_done")
+        self.assertEqual(running["minutes_in_state"], 30)
+        self.assertIsNone(running["last_error"])
+        self.assertEqual(self.fingerprint(self.dispatcher_db), before)
+
+    def test_dispatcher_jobs_reader_reports_missing_database(self):
+        self.env["DISPATCHER_STATE_DB"] = str(self.root / "missing.db")
+
+        data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["present"], False)
+        self.assertEqual(data["jobs"], [])
+        self.assertEqual(data["counts"][dispatcher.NEW], 0)
+        self.assertFalse((self.root / "missing.db").exists())
+
+    def test_dispatcher_jobs_reader_falls_back_when_events_are_missing(self):
+        conn = sqlite3.connect(self.dispatcher_db)
+        try:
+            conn.execute(
+                "CREATE TABLE dispatcher_jobs ("
+                " content_id TEXT PRIMARY KEY, card_number INTEGER NOT NULL,"
+                " state TEXT NOT NULL, last_error TEXT,"
+                " step_attempts INTEGER NOT NULL DEFAULT 0,"
+                " updated_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO dispatcher_jobs VALUES (?, ?, ?, ?, ?, ?)",
+                ("vn-0001", 11, "new", None, 0, NOW - 300),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["present"], True)
+        self.assertEqual(data["jobs"][0]["minutes_in_state"], 5)
+        self.assertIs(data["jobs"][0]["active"], True)
 
     def test_approval_target_queues_are_used_when_report_queues_are_unset(self):
         self.build_queue(paused=False)

@@ -133,10 +133,11 @@ class FakeCardUpdater:
 
 
 class FakeTextStep:
-    def __init__(self, *, fail_times=0, script_hash=None):
+    def __init__(self, *, fail_times=0, script_hash=None, error=None):
         self.calls = 0
         self.fail_times = fail_times
         self.script_hash = script_hash or "sha256:" + "a" * 64
+        self.error = error
         self.briefs = []
         self.revision_hints = []
 
@@ -146,7 +147,7 @@ class FakeTextStep:
         self.revision_hints.append(revision_hint)
         if self.fail_times:
             self.fail_times -= 1
-            raise RuntimeError("model tạm lỗi")
+            raise self.error or RuntimeError("model tạm lỗi")
         return TextResult(
             script_hash=self.script_hash,
             summary="Duyệt kịch bản vn-0001\n\nBrand Guard: 4/5 (ngưỡng 4) — đạt",
@@ -925,6 +926,120 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(job.step_attempts, 0)
         self.assertIsNone(job.step_key)
         self.assertIsNone(job.next_attempt_at)
+
+    def test_step_logs_start_finish_and_error_with_safe_detail(self):
+        secret = (
+            "gọi https://api.example.test/x lỗi tại /srv/ops/secret.db"
+            " token=abcdefghijklmnopqrstuvwxyz0123456789"
+        )
+        self.text.fail_times = 1
+        self.text.error = RuntimeError(secret)
+        dispatcher = self.dispatcher()
+
+        with self.assertLogs("dispatcher", level="INFO") as logs:
+            self.tick(dispatcher, 0)
+        first = "\n".join(logs.output)
+        self.assertIn(
+            "vn-0001 bắt đầu bước chữ (trạng thái new)", first
+        )
+        self.assertIn("vn-0001 bước chữ lỗi lần 1/5", first)
+        self.assertNotIn("xong bước chữ", first)
+        self.assertIn("[url]", first)
+        self.assertIn("[path]", first)
+        self.assertIn("[token]", first)
+        self.assertNotIn("https://", first)
+        self.assertNotIn("/srv/", first)
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", first)
+
+        with self.assertLogs("dispatcher", level="INFO") as logs:
+            self.tick(dispatcher, 60)
+        second = "\n".join(logs.output)
+        self.assertIn(
+            "vn-0001 bắt đầu bước chữ (trạng thái new)", second
+        )
+        self.assertIn("vn-0001 xong bước chữ", second)
+        self.assertIn("(new → text_done)", second)
+
+    def test_stopped_step_logs_the_needs_human_warning(self):
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-code",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=1,
+        )
+        self.text.fail_times = 1
+        dispatcher = self.dispatcher()
+
+        with self.assertLogs("dispatcher", level="WARNING") as logs:
+            self.tick(dispatcher, 0)
+
+        text = "\n".join(logs.output)
+        self.assertIn("đã thử 1 lần; cần người xử lý", text)
+
+    def test_render_finish_is_logged_once(self):
+        self.seed(RENDERING)
+        self.render.state = "done"
+        dispatcher = self.dispatcher()
+
+        with self.assertLogs("dispatcher", level="INFO") as logs:
+            self.tick(dispatcher, 0)
+
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("dựng video xong"), 1)
+
+    def test_long_step_comments_are_idempotent_per_attempt(self):
+        self.seed(RENDERED)
+        dispatcher = self.dispatcher()
+        job = self.store.get(CONTENT_ID)
+
+        dispatcher._comment_step_once(
+            job,
+            step="package",
+            message="📦 Bắt đầu đóng gói",
+            now=NOW,
+        )
+        marker = self.store.get(CONTENT_ID).step_comment
+        self.assertIsNotNone(marker)
+
+        dispatcher._comment_step_once(
+            self.store.get(CONTENT_ID),
+            step="package",
+            message="📦 Bắt đầu đóng gói",
+            now=NOW + 30,
+        )
+
+        self.assertEqual(
+            self.updater.comments().count("📦 Bắt đầu đóng gói"), 1
+        )
+
+    def test_package_start_comments_the_job_card_once_on_retry_tick(self):
+        self.package_step.fail_times = 1
+        self.seed(RENDERED)
+        dispatcher = self.dispatcher()
+
+        with self.assertLogs("dispatcher", level="INFO"):
+            self.tick(dispatcher, 0)
+        self.assertEqual(
+            self.updater.comments().count("📦 Bắt đầu đóng gói"), 1
+        )
+
+        self.tick(dispatcher, 30)
+
+        self.assertEqual(
+            self.updater.comments().count("📦 Bắt đầu đóng gói"), 1
+        )
+
+    def test_render_start_comments_the_job_card(self):
+        self.seed(SCRIPT_REVIEW)
+        self.approvals.decide("script", CONTENT_ID, "approved")
+        dispatcher = self.dispatcher()
+
+        with self.assertLogs("dispatcher", level="INFO"):
+            self.tick(dispatcher, 0)
+
+        self.assertIn("🎬 Bắt đầu dựng video", self.updater.comments())
+        self.assertEqual(self.render.start_calls, 1)
 
     def test_backoff_survives_a_restart(self):
         self.text.fail_times = 100
@@ -3840,6 +3955,7 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(job.step_key)
         self.assertIsNone(job.next_attempt_at)
         self.assertIsNone(job.package_fingerprint)
+        self.assertIsNone(job.step_comment)
         self.assertTrue(
             store.update(
                 CONTENT_ID,

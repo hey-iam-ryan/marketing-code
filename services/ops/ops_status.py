@@ -228,6 +228,28 @@ def _age_seconds(now: float, value: object) -> float | None:
     return max(0.0, now - timestamp)
 
 
+def _state_entered_at(
+    conn: sqlite3.Connection,
+    content_id: str,
+    state: str,
+    fallback: object,
+) -> object:
+    """Mốc vào trạng thái hiện tại từ ``job_events``; DB cũ thì dùng ``updated_at``."""
+    try:
+        if not _require_columns(conn, "job_events", _TIMELINE_EVENT_COLUMNS):
+            return fallback
+        row = conn.execute(
+            "SELECT at, to_state FROM job_events WHERE content_id = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (content_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return fallback
+    if row is None or str(row["to_state"]) != state:
+        return fallback
+    return row["at"]
+
+
 def _read_dispatcher(
     conn: sqlite3.Connection | None, now: float, max_step_attempts: int
 ) -> dict[str, Any]:
@@ -258,12 +280,19 @@ def _read_dispatcher(
     ).fetchall()
     for row in rows:
         attempts = int(row["step_attempts"] or 0)
+        state = str(row["state"])
+        in_state = _age_seconds(
+            now,
+            _state_entered_at(conn, str(row["content_id"]), state, row["updated_at"]),
+        )
         result["jobs"].append(
             {
                 "content_id": str(row["content_id"]),
                 "card_number": int(row["card_number"]),
-                "state": str(row["state"]),
+                "state": state,
+                "active": state not in dispatcher.TERMINAL_STATES,
                 "age_seconds": _age_seconds(now, row["updated_at"]),
+                "minutes_in_state": None if in_state is None else int(in_state // 60),
                 "step_attempts": attempts,
                 "stopped": attempts >= max_step_attempts,
                 "last_error": _clean_error(row["last_error"]),
@@ -360,6 +389,28 @@ def _read_queue(conn: sqlite3.Connection | None) -> dict[str, Any]:
                 "last_error": _clean_error(row["last_error"]),
             }
         )
+    return result
+
+
+def collect_dispatcher_jobs(
+    env: Mapping[str, str], now: float
+) -> dict[str, Any]:
+    """Trạng thái job Dispatcher cho tool MCP chỉ đọc của Hermes.
+
+    Chỉ mở ``DISPATCHER_STATE_DB`` bằng URI ``mode=ro``; không đọc DB duyệt/hàng đợi,
+    không dựng store và không ghi tệp. DB chưa có trả ``present: false`` thay vì lỗi.
+    """
+    now = _require_epoch("now", now)
+    max_attempts = _max_step_attempts(env)
+    path = _env_text(env, DISPATCHER_DB_ENV) or dispatcher.DEFAULT_STATE_DB
+    conn = open_readonly(path)
+    try:
+        result = _read_dispatcher(conn, now, max_attempts)
+    finally:
+        if conn is not None:
+            conn.close()
+    result["generated_at"] = now
+    result["max_step_attempts"] = max_attempts
     return result
 
 
