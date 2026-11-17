@@ -2,6 +2,7 @@
 id: T067
 title: "[Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes"
 stream: S4
+issue: 327
 status: dang-lam
 wait: []
 ---
