@@ -2,6 +2,7 @@
 id: T064
 title: "[Ryan] Nâng giới hạn Shorts lên 3 phút"
 stream: S4
+issue: 315
 status: xong
 wait: []
 ---

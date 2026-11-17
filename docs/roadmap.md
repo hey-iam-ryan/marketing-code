@@ -91,10 +91,10 @@ Tiến độ: 14/23
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
-| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | — |
+| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | #289 |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
-| T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | — |
-| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | — |
-| T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | cho-duyet | — | — |
-| T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | — |
-| T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | — |
+| T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | #315 |
+| T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | #325 |
+| T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | cho-duyet | — | #321 |
+| T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | #327 |
+| T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | #328 |
