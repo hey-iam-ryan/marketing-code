@@ -1279,6 +1279,7 @@ def build_department_narrator(
             max_attempts=settings.max_attempts,
             backoff_base_seconds=settings.backoff_base_seconds,
             backoff_max_seconds=settings.backoff_max_seconds,
+            backfill_window_seconds=settings.backfill_window_seconds,
         )
 
     store: NarratorStore | None = None

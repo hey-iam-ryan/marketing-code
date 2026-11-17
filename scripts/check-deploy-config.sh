@@ -109,6 +109,7 @@ DEPARTMENT_CHAT_ENABLED|Phòng ban sống|0|T054, mặc định tắt
 DEPARTMENT_CHAT_TELEGRAM_CHAT_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
 DEPARTMENT_CHAT_TELEGRAM_THREAD_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
 DEPARTMENT_CHAT_STATE_DB|Phòng ban sống|0|SQLite riêng của người kể chuyện
+DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS|Phòng ban sống|0|bỏ qua sự kiện cũ hơn số giây này khi bật lại; mặc định 7200
 OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
 MODEL_CHEAP|Model|0|
 MODEL_WRITER_VN|Model|0|

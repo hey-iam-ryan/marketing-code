@@ -149,7 +149,7 @@ nguyên dòng đang có trên server.
 | Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` |
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
-| Phòng ban sống | `DEPARTMENT_CHAT_ENABLED`, `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID`, `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID`, `DEPARTMENT_CHAT_STATE_DB` |
+| Phòng ban sống | `DEPARTMENT_CHAT_ENABLED`, `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID`, `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID`, `DEPARTMENT_CHAT_STATE_DB`, `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS` |
 | Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
 | Image Factory / Compose | `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` |
 | Analyst | `ANALYST_ENABLED`, `ANALYST_DB`, `ANALYST_QUEUES`, `ANALYST_PROPOSALS_DIR`, `ANALYST_MONETARY_REVENUE` |
@@ -219,6 +219,7 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID` (Variable) | Phòng ban sống | Không (cần khi bật) | Chat/group chứa topic phòng ban | Cùng cách lấy như `REPORT_TELEGRAM_CHAT_ID`; bot Ops phải ở trong group |
 | `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID` (Variable) | Phòng ban sống | Không (cần khi bật) | Topic phòng ban nhận lời kể chuyện | Số nguyên dương từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
 | `DEPARTMENT_CHAT_STATE_DB` (Variable) | Phòng ban sống | Không (mặc định `/data/ops-department-narrator.db`) | SQLite riêng: sự kiện đã kể + tin gốc mỗi `content_id` | Để trống dùng mặc định; phải nằm trên volume `ops-data` để bền qua khởi động lại |
+| `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS` (Variable) | Phòng ban sống | Không (mặc định `7200`) | Bật lại sau thời gian dài: bỏ qua sự kiện Dispatcher cũ hơn số giây này, chỉ gửi một dòng tổng | Số giây `>= 0`; `0` để kể cả tồn đọng cũ. Để trống dùng 2 giờ |
 | `OPS_DB_ENCRYPTION_KEY` (Secret) | Ops DB | Không (chưa dùng) | Khóa mã hóa refresh token OAuth trong database của Ops (theo thiết kế) | Chưa có code đọc trong repo (T013 ghi chưa có mã hóa token) nên chưa có định dạng cố định; tạo khóa ngẫu nhiên 32 byte, ví dụ `openssl rand -base64 32`. Giữ cố định; đổi khóa cần mã hóa lại dữ liệu cũ |
 
 `REPORT_MORNING_TIME` là khuyến nghị (Giám đốc muốn báo cáo sáng ở phase này) nhưng không

@@ -1514,28 +1514,40 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | rendered → packaged | 📦 Đóng gói | `Gói đủ 12 file, caption 3 nền tảng.` |
 | packaged → package_review | 📌 Publisher | `Gói "…" đang chờ anh duyệt.` |
 | package_review → queued | 📌 Publisher | `Đã xếp hàng đăng: youtube-main, telegram-channel.` |
-| hàng đợi `sent` | 📌 Publisher | `Đã đăng: YouTube https://youtu.be/…` (hoặc `Telegram tin #…`) |
+| hàng đợi `sent` | 📌 Publisher | `Đã đăng: YouTube https://youtu.be/…` (Telegram chỉ link `t.me/<username>/…` khi có `@username`; nếu không: `Đã đăng lên kênh Telegram.`) |
 | lỗi / bị chặn | người phụ trách bước | `Kẹt ở dựng video: …; đã báo Trưởng phòng.` / `Bị chặn — …` |
 
 - Tiêu đề chuyện chỉ lấy từ `script.yaml` và **đã lọc**: bỏ ký tự điều khiển, link,
   markdown/HTML; cắt còn tối đa 80 ký tự. Không đưa nội dung Internet thô, token hay
   đường dẫn vào tin; lỗi được lọc lại bằng `dispatcher._sanitize_error_detail`.
 - Link đăng chỉ dựng từ `remote_id` đã kiểm dạng (YouTube 11 ký tự, Telegram message id);
-  không chèn chuỗi thô của nền tảng.
+  không chèn chuỗi thô của nền tảng. Với Telegram, link chỉ dựng từ `@username` công khai;
+  chat id số (kể cả `-100…`) không bao giờ vào tin — khi đó chỉ báo "đã đăng lên kênh Telegram".
+- Lý do bị chặn cũng đi qua `_sanitize_error_detail` như `last_error`: URL, đường dẫn
+  tuyệt đối và chuỗi giống token được thay bằng `[url]`, `[path]`, `[token]`.
 - Mỗi `content_id` một chuỗi: tin đầu tiên là gốc, các tin sau `reply_to_message_id` vào
   gốc. Tin gốc bị xóa không làm kẹt chuỗi (`allow_sending_without_reply`).
 
 ### Chống trùng, thử lại và khởi động lại
 
-- Khóa theo **id sự kiện** (`dispatcher:<id>`), theo lỗi (`error:<content>:<hash>`) và
-  theo lượt đăng (`sent:<content>:<tài khoản>`); đã ghi `sent_at`/`skipped_at` thì không
-  gửi lại sau khởi động lại.
+- Khóa theo **id sự kiện** (`dispatcher:<id>`), theo **lỗi của đúng lần xảy ra**
+  (`error:<content>:<bước>:<updated_at>:<hash>`) và theo lượt đăng
+  (`sent:<content>:<tài khoản>`); đã ghi `sent_at`/`skipped_at` thì không gửi lại sau
+  khởi động lại. Lỗi lặp lại sau khi đã khỏi được kể lại vì khóa đổi theo lần lỗi.
+- Con trỏ lỗi và con trỏ hàng đợi đọc tăng dần, không dùng cửa sổ `LIMIT` cố định nên
+  lỗi cũ đã kể không chặn lỗi mới.
 - Lần chạy **đầu tiên** ghi con trỏ bằng mốc hiện tại: không kể lại lịch sử cũ (tránh
   đổ cả tháng sự kiện vào topic khi mới bật). Từ đó chỉ kể sự kiện mới.
+- Bật lại sau thời gian dài: sự kiện cũ hơn `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS`
+  (mặc định 2 giờ) được bỏ qua và chỉ gửi **một** dòng tổng; sự kiện trong cửa sổ vẫn kể.
+- DB Dispatcher bị tạo lại/khôi phục (con trỏ vượt quá id lớn nhất, hoặc danh tính tệp
+  đổi) thì gieo lại mốc thay vì im lặng: bỏ qua lịch sử hiện có, kể tiếp sự kiện mới.
 - Gửi lỗi: giữ sự kiện, gửi tối đa 4 lần (chờ 30 → 60 → 120 giây, trần 15 phút), sau đó
   bỏ qua và ghi một dòng cảnh báo **không kèm chi tiết lỗi**. Thread riêng (15 giây/lượt)
-  nên lời gọi Telegram chậm không giữ nhịp đăng bài hay Dispatcher.
-- Sự kiện trước còn chờ gửi thì chưa kể sự kiện sau, để chuỗi trả lời đúng thứ tự.
+  nên lời gọi Telegram chậm không giữ nhịp đăng bài hay Dispatcher; việc gieo mốc cũng
+  chạy trong thread này, không làm chậm lúc Ops khởi động.
+- Giữ thứ tự theo từng `content_id`: tin bước trước còn chờ gửi/backoff thì lỗi và tin
+  "Đã đăng" của chính content đó chưa được kể.
 
 ### Cấu hình (biến môi trường)
 
@@ -1545,6 +1557,7 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID` | — | Chat/group chứa topic phòng ban (bắt buộc khi bật) |
 | `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID` | — | Topic phòng ban, số nguyên > 0 (bắt buộc khi bật) |
 | `DEPARTMENT_CHAT_STATE_DB` | `/data/ops-department-narrator.db` | SQLite riêng của người kể chuyện |
+| `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS` | `7200` | Bỏ qua sự kiện cũ hơn số giây này khi bật lại; `0` để không bỏ qua |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher đọc chỉ đọc |
 | `PACKAGES_ROOT` | `/packages` | Nơi đọc gói để lấy số liệu/tiêu đề |
 | `OPS_REPORT_QUEUES`, `APPROVAL_TARGET_QUEUES` | như báo cáo/duyệt | Các DB hàng đợi để báo link khi `sent` |
@@ -1564,8 +1577,10 @@ dùng mặc định), thêm bot Ops vào group và quyền gửi vào topic, r�
 `services/ops/test_department_narrator.py` phủ: cấu hình mặc định tắt/thiếu biến, lọc tiêu
 đề, trọn vòng đời job `new → … → queued → sent` với hàm gửi giả (đúng 9 tin, một chuỗi trả
 lời), sự kiện lỗi/bị chặn, không gửi lại sau khởi động lại, transport lỗi chỉ thử lại có
-giới hạn và **không đổi byte nào** của DB Dispatcher. `test_telegram_channel.py` phủ
-`reply_to_message_id`/`allow_sending_without_reply`.
+giới hạn và **không đổi byte nào** của DB Dispatcher; link Telegram chỉ dùng `@username`;
+bỏ qua tồn đọng cũ khi bật lại và gieo lại khi DB nguồn bị tạo lại; thứ tự theo
+`content_id`; quét lỗi bằng con trỏ và kể lại lỗi lặp; lọc lý do bị chặn; gieo mốc chạy
+trong thread. `test_telegram_channel.py` phủ `reply_to_message_id`/`allow_sending_without_reply`.
 
 ### Giới hạn
 

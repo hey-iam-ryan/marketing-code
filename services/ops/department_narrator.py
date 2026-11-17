@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -36,6 +37,7 @@ ENABLED_ENV = "DEPARTMENT_CHAT_ENABLED"
 CHAT_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID"
 THREAD_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID"
 STATE_DB_ENV = "DEPARTMENT_CHAT_STATE_DB"
+BACKFILL_WINDOW_ENV = "DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS"
 DEFAULT_STATE_DB = "/data/ops-department-narrator.db"
 DISPATCHER_DB_ENV = "DISPATCHER_STATE_DB"
 DEFAULT_DISPATCHER_DB = "/data/ops-dispatcher.db"
@@ -50,6 +52,8 @@ DEPARTMENT_CHAT_INTERVAL_SECONDS = 15.0
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_MAX_SECONDS = 900.0
+# Bật lại sau thời gian dài: bỏ qua sự kiện cũ hơn cửa sổ này, chỉ kể một dòng tổng.
+DEFAULT_BACKFILL_WINDOW_SECONDS = 2 * 60 * 60.0
 # Số sự kiện tối đa xử lý mỗi lượt để một DB lớn không giữ thread quá lâu.
 EVENT_BATCH = 50
 MAX_TITLE_CHARS = 80
@@ -102,6 +106,21 @@ def _env_text(env: Mapping[str, str], name: str) -> str:
     return value.strip()
 
 
+def _optional_seconds(
+    env: Mapping[str, str], name: str, default: float
+) -> float:
+    raw = _env_text(env, name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise NarratorError(f"{name} phải là số giây >= 0") from exc
+    if not math.isfinite(value) or value < 0:
+        raise NarratorError(f"{name} phải là số giây >= 0")
+    return value
+
+
 def _queue_map(env: Mapping[str, str]) -> dict[str, str]:
     raw = _env_text(env, QUEUES_ENV)
     queues = parse_queue_map(QUEUES_ENV, raw or DEFAULT_QUEUES)
@@ -130,6 +149,7 @@ class NarratorSettings:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS
     backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS
+    backfill_window_seconds: float = DEFAULT_BACKFILL_WINDOW_SECONDS
 
 
 def department_narrator_settings_from_env(
@@ -166,6 +186,9 @@ def department_narrator_settings_from_env(
         packages_root=_env_text(env, PACKAGES_ROOT_ENV) or None,
         queues=_queue_map(env),
         telegram_chat_id=_env_text(env, TELEGRAM_CHAT_ID_ENV),
+        backfill_window_seconds=_optional_seconds(
+            env, BACKFILL_WINDOW_ENV, DEFAULT_BACKFILL_WINDOW_SECONDS
+        ),
     )
 
 
@@ -264,6 +287,15 @@ def _open_readonly(path: str) -> sqlite3.Connection | None:
         return None
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _db_identity(path: str) -> str:
+    """Danh tính tệp DB để phát hiện bản sao/khôi phục đè lên đường dẫn cũ."""
+    try:
+        stat = os.stat(str(path).strip())
+    except (OSError, ValueError):
+        return ""
+    return f"{stat.st_dev}:{stat.st_ino}"
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -516,8 +548,12 @@ def _render_event(
         # "Người phụ trách bước": thẻ mới/bước chữ thuộc Copywriter, không phải Trưởng phòng.
         role_state = "text_done" if source in ("", "new") else source
         persona = _persona(role_state) if source else _persona("rejected")
+        raw_reason = None if job is None else job.reason
         reason = _plain_text(
-            None if job is None else job.reason, limit=120
+            _sanitize_error_detail(
+                "" if raw_reason is None else raw_reason, limit=120
+            ),
+            limit=120,
         ) or "không rõ lý do"
         return f"{persona}: ❌ Bị chặn — {reason}; đã báo Trưởng phòng."
 
@@ -557,13 +593,14 @@ def _published_link(
     token = str(remote_id).strip()
     if "youtube" in account.casefold() and re.fullmatch(r"[A-Za-z0-9_-]{11}", token):
         return "YouTube", f"https://youtu.be/{token}"
-    if "telegram" in account.casefold() and re.fullmatch(r"\d{1,20}", token):
+    if "telegram" in account.casefold():
+        # Không dựng link từ chat id số (lộ id kênh); chỉ link công khai theo @username.
         chat = telegram_chat_id.strip()
-        if re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{3,}", chat):
+        if re.fullmatch(r"\d{1,20}", token) and re.fullmatch(
+            r"@[A-Za-z][A-Za-z0-9_]{3,}", chat
+        ):
             return "Telegram", f"https://t.me/{chat[1:]}/{token}"
-        if re.fullmatch(r"-100\d{5,}", chat):
-            return "Telegram", f"https://t.me/c/{chat[4:]}/{token}"
-        return "Telegram", f"tin #{token}"
+        return "Telegram", ""
     if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token):
         return name, f"mã {token}"
     return name, ""
@@ -685,6 +722,14 @@ class NarratorStore:
                 (key, content_id, float(skipped_at)),
             )
 
+    def clear_events(self, prefix: str) -> None:
+        """Xóa trạng thái sự kiện theo tiền tố khi DB nguồn bị tạo lại/khôi phục."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM narrator_events WHERE substr(key, 1, ?) = ?",
+                (len(prefix), prefix),
+            )
+
     def root_message_id(self, content_id: str) -> str | None:
         with self._lock:
             row = self._conn.execute(
@@ -764,6 +809,8 @@ class DepartmentNarrator:
         self._thread: threading.Thread | None = None
         self._stop: threading.Event | None = None
         self._facts_cache: dict[str, PackageFacts] = {}
+        # content_id đang chờ một tin bước phía trước: chưa kể lỗi/đã đăng của nó.
+        self._blocked_content: set[str] = set()
 
     def __repr__(self) -> str:
         return f"DepartmentNarrator(chat_id={self.settings.chat_id!r})"
@@ -782,12 +829,7 @@ class DepartmentNarrator:
             raise TypeError("interval phải là số giây")
         if interval <= 0:
             raise ValueError("interval phải > 0")
-        try:
-            # Gieo mốc ngay khi bật: sự kiện trong 15 giây đầu không bị coi là lịch sử.
-            self._seed(self._clock())
-        except Exception:
-            self._log.error("Không gieo được mốc kể chuyện; thử ở lượt đầu")
-            return
+        # Gieo mốc chạy trong thread: mở/đọc DB nguồn chậm không giữ Ops lúc khởi động.
         stop = threading.Event()
         thread = threading.Thread(
             target=self._loop,
@@ -818,57 +860,118 @@ class DepartmentNarrator:
         self._store.close()
 
     def _loop(self, stop: threading.Event, interval: float) -> None:
-        while not stop.wait(interval):
+        while not stop.is_set():
             try:
                 self.tick(self._clock())
             except Exception:
                 # Không ghi chi tiết: lỗi có thể chứa đường dẫn DB nội bộ.
                 self._log.error("Lượt kể chuyện phòng ban thất bại; sẽ thử lại")
+            if stop.wait(interval):
+                return
 
     # ---------------------------------------------------------------- tick
 
     def tick(self, now: float) -> None:
         """Kể các sự kiện mới; nuốt mọi lỗi đọc/gửi để không ảnh hưởng Dispatcher."""
         self._facts_cache = {}
+        self._blocked_content = set()
         try:
             self._seed(now)
         except Exception:
             self._log.error("Không đọc được dữ liệu để kể chuyện; thử lượt sau")
             return
-        if not self._narrate_dispatcher(now):
-            # Giữ đúng thứ tự chuỗi: sự kiện trước còn chờ gửi thì chưa kể bước sau.
-            return
-        if not self._narrate_errors(now):
-            return
+        # Mỗi luồng tự giữ thứ tự theo content_id; content đang chờ tin trước được đánh
+        # dấu để lỗi/tin đã đăng của nó không vượt lên trước.
+        self._narrate_dispatcher(now)
+        self._narrate_errors(now)
         self._narrate_published(now)
 
     def _seed(self, now: float) -> None:
-        """Lần chạy đầu: bỏ qua lịch sử cũ, chỉ kể sự kiện mới từ đây."""
-        if self._store.meta("seeded") == "1":
-            return
+        """Lần chạy đầu: bỏ qua lịch sử cũ; DB nguồn tạo lại thì gieo lại mốc."""
+        seeded = self._store.meta("seeded") == "1"
         conn = _open_readonly(self.settings.dispatcher_db)
         try:
-            if conn is not None and _table_exists(conn, "job_events"):
-                row = conn.execute("SELECT MAX(id) AS max_id FROM job_events").fetchone()
-                self._store.set_meta(
-                    "dispatcher_cursor", str(0 if row is None else row["max_id"] or 0)
+            max_id = self._dispatcher_max_id(conn)
+            identity = _db_identity(self.settings.dispatcher_db)
+            if seeded:
+                cursor = self._cursor("dispatcher_cursor")
+                stored_identity = self._store.meta("dispatcher_identity")
+                replaced = (max_id is not None and cursor > max_id) or (
+                    bool(stored_identity)
+                    and bool(identity)
+                    and stored_identity != identity
                 )
-            else:
-                self._store.set_meta("dispatcher_cursor", "0")
+                if not replaced:
+                    if self._store.meta("error_cursor") is None:
+                        # Nâng cấp từ bản chưa có con trỏ lỗi: không kể lại lỗi cũ.
+                        self._store.set_meta(
+                            "error_cursor", self._error_cursor_of(conn)
+                        )
+                    if self._store.meta("dispatcher_identity") is None and identity:
+                        self._store.set_meta("dispatcher_identity", identity)
+                    return
+                self._store.clear_events("dispatcher:")
+                self._store.clear_events("error:")
+                self._store.clear_events("backlog:")
+            self._store.set_meta(
+                "dispatcher_cursor", str(0 if max_id is None else max_id)
+            )
+            if identity:
+                self._store.set_meta("dispatcher_identity", identity)
+            self._store.set_meta("error_cursor", self._error_cursor_of(conn))
             if conn is not None and _table_exists(conn, "dispatcher_jobs"):
                 for row in conn.execute(
-                    "SELECT content_id, last_error FROM dispatcher_jobs"
+                    "SELECT content_id, last_error, step_key, updated_at"
+                    " FROM dispatcher_jobs"
                     " WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''"
                 ):
-                    key = self._error_key(str(row["content_id"]), row["last_error"])
+                    content_id = str(row["content_id"])
+                    key = self._error_key(
+                        content_id,
+                        row["last_error"],
+                        step_key=row["step_key"],
+                        updated_at=row["updated_at"],
+                    )
                     if self._store.attempt(key) is None:
-                        self._store.mark_skipped(key, str(row["content_id"]), now)
+                        self._store.mark_skipped(key, content_id, now)
         finally:
             if conn is not None:
                 conn.close()
         for name, path in self.settings.queues.items():
             self._seed_queue(name, path)
         self._store.set_meta("seeded", "1")
+
+    @staticmethod
+    def _dispatcher_max_id(conn: sqlite3.Connection | None) -> int | None:
+        """``None`` khi chưa đọc được DB nguồn (không coi là DB bị tạo lại)."""
+        if conn is None:
+            return None
+        if not _table_exists(conn, "job_events"):
+            return 0
+        try:
+            row = conn.execute("SELECT MAX(id) AS max_id FROM job_events").fetchone()
+        except sqlite3.Error:
+            return None
+        return 0 if row is None else int(row["max_id"] or 0)
+
+    @staticmethod
+    def _error_cursor_of(conn: sqlite3.Connection | None) -> str:
+        """Mốc (updated_at, content_id) của lỗi mới nhất đã có khi gieo."""
+        if conn is None or not _table_exists(conn, "dispatcher_jobs"):
+            return ""
+        try:
+            row = conn.execute(
+                "SELECT updated_at, content_id FROM dispatcher_jobs"
+                " WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''"
+                " ORDER BY updated_at DESC, content_id DESC LIMIT 1"
+            ).fetchone()
+        except sqlite3.Error:
+            return ""
+        if row is None:
+            return ""
+        return _encode_cursor(
+            (float(row["updated_at"]), str(row["content_id"]), "")
+        )
 
     def _seed_queue(self, name: str, path: str) -> None:
         if self._store.meta(f"queue_cursor:{name}") is not None:
@@ -924,6 +1027,10 @@ class DepartmentNarrator:
             return True
         cursor = self._cursor("dispatcher_cursor")
         try:
+            skipped = self._skip_stale_events(conn, int(cursor), now)
+            if skipped is None:
+                return False
+            cursor = float(skipped)
             rows = conn.execute(
                 "SELECT id, content_id, at, from_state, to_state FROM job_events"
                 " WHERE id > ? ORDER BY id LIMIT ?",
@@ -942,11 +1049,15 @@ class DepartmentNarrator:
                 if state is not None and state.done:
                     self._store.set_meta("dispatcher_cursor", str(event.event_id))
                     continue
+                if event.content_id in self._blocked_content:
+                    break
                 if state is not None and state.next_attempt_at > now:
+                    self._blocked_content.add(event.content_id)
                     break
                 job = _read_job(conn, event.content_id)
                 text = _render_event(event, job, self._facts(event.content_id))
                 if not self._deliver(key, event.content_id, text, now):
+                    self._blocked_content.add(event.content_id)
                     return False
                 self._store.set_meta("dispatcher_cursor", str(event.event_id))
         except sqlite3.Error:
@@ -955,43 +1066,103 @@ class DepartmentNarrator:
             conn.close()
         return True
 
+    def _skip_stale_events(
+        self, conn: sqlite3.Connection, cursor: int, now: float
+    ) -> int | None:
+        """Bỏ qua tồn đọng cũ hơn cửa sổ backfill và kể tối đa một dòng tổng.
+
+        Trả mốc id mới sau khi bỏ qua; ``None`` nghĩa là dòng tổng chưa gửi được và
+        lượt này nên dừng để thử lại, không kể thêm sự kiện.
+        """
+        cutoff = now - self.settings.backfill_window_seconds
+        row = conn.execute(
+            "SELECT COUNT(*) AS total, MAX(id) AS last_id FROM job_events"
+            " WHERE id > ? AND at < ?",
+            (cursor, cutoff),
+        ).fetchone()
+        if row is None or row["last_id"] is None:
+            return cursor
+        last_id = int(row["last_id"])
+        key = f"backlog:{last_id}"
+        state = self._store.attempt(key)
+        if state is None or not state.done:
+            if state is not None and state.next_attempt_at > now:
+                return None
+            text = self._backfill_text(int(row["total"] or 0))
+            if not self._deliver(key, "", text, now):
+                return None
+        self._store.set_meta("dispatcher_cursor", str(last_id))
+        return last_id
+
+    def _backfill_text(self, count: int) -> str:
+        hours = self.settings.backfill_window_seconds / 3600.0
+        window = str(int(hours)) if hours.is_integer() else f"{hours:.1f}"
+        return (
+            f"Trưởng phòng: Bỏ qua {count} bước cũ hơn {window} giờ"
+            " để topic khỏi ngập; kể tiếp từ bây giờ."
+        )
+
     def _narrate_errors(self, now: float) -> bool:
         conn = _open_readonly(self.settings.dispatcher_db)
         if conn is None or not _table_exists(conn, "dispatcher_jobs"):
             if conn is not None:
                 conn.close()
             return True
+        updated_at, last_content, _ = _decode_cursor(
+            self._store.meta("error_cursor")
+        )
         try:
             rows = conn.execute(
                 "SELECT content_id, state, last_error, step_key,"
                 " updated_at FROM dispatcher_jobs"
                 " WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''"
+                " AND (updated_at > ? OR (updated_at = ? AND content_id > ?))"
                 " ORDER BY updated_at, content_id LIMIT ?",
-                (EVENT_BATCH,),
+                (updated_at, updated_at, last_content, EVENT_BATCH),
             ).fetchall()
             for row in rows:
+                content_id = str(row["content_id"])
+                key = self._error_key(
+                    content_id,
+                    row["last_error"],
+                    step_key=row["step_key"],
+                    updated_at=row["updated_at"],
+                )
+                state = self._store.attempt(key)
+                if state is not None and state.done:
+                    self._advance_error_cursor(row)
+                    continue
+                if content_id in self._blocked_content:
+                    return False
+                if state is not None and state.next_attempt_at > now:
+                    self._blocked_content.add(content_id)
+                    return False
                 job = JobView(
-                    content_id=str(row["content_id"]),
+                    content_id=content_id,
                     card_number=None,
                     state=str(row["state"]),
                     reason=None,
                     last_error=row["last_error"],
                     step_key=row["step_key"],
                 )
-                key = self._error_key(job.content_id, job.last_error)
-                state = self._store.attempt(key)
-                if state is not None and state.done:
-                    continue
-                if state is not None and state.next_attempt_at > now:
-                    continue
                 text = _render_error(job)
-                if not self._deliver(key, job.content_id, text, now):
+                if not self._deliver(key, content_id, text, now):
+                    self._blocked_content.add(content_id)
                     return False
+                self._advance_error_cursor(row)
         except sqlite3.Error:
             self._log.error("Không đọc được lỗi Dispatcher; thử lượt sau")
         finally:
             conn.close()
         return True
+
+    def _advance_error_cursor(self, row: sqlite3.Row) -> None:
+        self._store.set_meta(
+            "error_cursor",
+            _encode_cursor(
+                (float(row["updated_at"]), str(row["content_id"]), "")
+            ),
+        )
 
     def _narrate_published(self, now: float) -> None:
         for name, path in self.settings.queues.items():
@@ -1032,19 +1203,24 @@ class DepartmentNarrator:
                             ),
                         )
                         continue
+                    if content_id in self._blocked_content:
+                        break
                     if state is not None and state.next_attempt_at > now:
+                        self._blocked_content.add(content_id)
                         break
                     platform, link = _published_link(
                         account,
                         "" if row["remote_id"] is None else row["remote_id"],
                         self.settings.telegram_chat_id,
                     )
-                    text = (
-                        f"📌 Publisher: Đã đăng: {platform} {link}."
-                        if link
-                        else f"📌 Publisher: Đã đăng: {platform}."
-                    )
+                    if link:
+                        text = f"📌 Publisher: Đã đăng: {platform} {link}."
+                    elif platform == "Telegram":
+                        text = "📌 Publisher: Đã đăng lên kênh Telegram."
+                    else:
+                        text = f"📌 Publisher: Đã đăng: {platform}."
                     if not self._deliver(key, content_id, text, now):
+                        self._blocked_content.add(content_id)
                         break
                     self._store.set_meta(
                         cursor_key,
@@ -1059,11 +1235,24 @@ class DepartmentNarrator:
 
     # ---------------------------------------------------------------- gửi
 
-    def _error_key(self, content_id: str, message: object) -> str:
+    def _error_key(
+        self,
+        content_id: str,
+        message: object,
+        *,
+        step_key: object = None,
+        updated_at: object = 0.0,
+    ) -> str:
+        """Khóa theo job + bước + lần lỗi: lỗi lặp lại sau khi khỏi sẽ được kể lại."""
         digest = hashlib.sha1(
             ("" if message is None else str(message)).encode("utf-8", "replace")
         ).hexdigest()[:12]
-        return f"error:{content_id}:{digest}"
+        step = "" if step_key is None else str(step_key)
+        try:
+            occurrence = float(updated_at)
+        except (TypeError, ValueError):
+            occurrence = 0.0
+        return f"error:{content_id}:{step}:{occurrence!r}:{digest}"
 
     def _deliver(self, key: str, content_id: str, text: str, now: float) -> bool:
         """Gửi một tin và ghi trạng thái; ``False`` nghĩa là dừng lượt để thử lại sau."""
