@@ -2870,15 +2870,83 @@ def _error_text(error: BaseException) -> str:
 # ---------------------------------------------------------------------- thẻ GitHub
 
 
-_NON_SHORT_FORMATS = frozenset(
-    {"long", "long-form", "longform", "landscape", "horizontal", "16:9", "video dài"}
+_NON_SHORT_FORMAT_MARKERS = (
+    "long-form",
+    "longform",
+    "long form",
+    "video dài",
+    "landscape",
+    "horizontal",
+    "16:9",
 )
+_FORMAT_LINE_RE = re.compile(
+    r"^[ \t]*(?:\*\*)?[ \t]*Định[ \t]+dạng[ \t]*(?:\*\*)?[ \t]*:"
+    r"[ \t]*(?:\*\*)?[ \t]*(.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_DURATION_WITH_UNIT_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(?:[–—\-]\s*(\d+(?:[.,]\d+)?))?\s*"
+    r"(giây|giay|seconds?|secs?|s|phút|phut|minutes?|mins?|m)\b",
+    re.IGNORECASE,
+)
+_DURATION_BARE_RE = re.compile(
+    r"^\s*(\d+(?:[.,]\d+)?)\s*(?:[–—\-]\s*(\d+(?:[.,]\d+)?))?\s*$"
+)
+_MINUTE_UNITS = frozenset({"phút", "phut", "minute", "minutes", "min", "mins", "m"})
 
 
 def _is_non_short_format(name: str) -> bool:
-    """Chỉ chặn định dạng đã biết là không phải Shorts; tên chứa 'short' luôn qua."""
+    """Chặn định dạng chứa dấu hiệu không phải Shorts; có 'short' luôn qua."""
     lowered = name.strip().lower()
-    return "short" not in lowered and lowered in _NON_SHORT_FORMATS
+    if "short" in lowered:
+        return False
+    return any(marker in lowered for marker in _NON_SHORT_FORMAT_MARKERS)
+
+
+def _format_problem(declared: str) -> str:
+    return (
+        f"Thẻ khai định dạng '{declared}'; hệ thống chỉ làm Shorts dọc 9:16."
+        " Hermes hỏi lại Giám đốc phương án trong năng lực."
+    )
+
+
+def _duration_problem(seconds: float, limit: float) -> str:
+    return (
+        f"Thẻ khai thời lượng {seconds:g} giây, vượt giới hạn Shorts"
+        f" {limit:g} giây. Hermes hỏi lại Giám đốc phương án trong năng lực."
+    )
+
+
+def _duration_number(value: str) -> float:
+    return float(value.replace(",", "."))
+
+
+def _duration_seconds(value: Any, default_factor: float | None) -> float | None:
+    """Đọc thời lượng từ số hoặc chuỗi; khoảng lấy cận trên.
+
+    Chuỗi có đơn vị tự quy đổi theo đơn vị ghi trong chuỗi; chuỗi không đơn vị
+    chỉ đọc được khi nơi gọi cho ``default_factor`` (theo khóa YAML).
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) * default_factor if default_factor is not None else float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    if not text:
+        return None
+    match = _DURATION_WITH_UNIT_RE.search(text)
+    if match:
+        upper = _duration_number(match.group(2) or match.group(1))
+        factor = 60.0 if match.group(3) in _MINUTE_UNITS else 1.0
+        return upper * factor
+    if default_factor is None:
+        return None
+    match = _DURATION_BARE_RE.match(text)
+    if match is None:
+        return None
+    return _duration_number(match.group(2) or match.group(1)) * default_factor
 
 
 def card_scope_problem(
@@ -2887,11 +2955,25 @@ def card_scope_problem(
 ) -> str | None:
     """Lý do thẻ khai định dạng/thời lượng ngoài năng lực Shorts; ``None`` nếu ổn.
 
-    Chỉ đọc khóa có cấu trúc trong khối brief: ``format`` (hoặc ``video_format``),
-    ``duration_seconds`` và ``duration_minutes``. Giới hạn thời lượng lấy từ
-    ``scene_script.max_total_seconds`` do nơi gọi truyền vào, không chép số ở đây.
+    Đọc dòng markdown ``Định dạng:`` trong thân thẻ và khóa có cấu trúc trong khối
+    brief: ``format`` (hoặc ``video_format``), ``duration_seconds`` và
+    ``duration_minutes``. Định dạng khớp theo chuỗi con; thời lượng dạng chuỗi lấy
+    cận trên của khoảng. Giới hạn lấy từ ``scene_script.max_total_seconds`` do nơi
+    gọi truyền vào, không chép số ở đây. Giá trị không đọc được thì bỏ qua.
     """
     body = card.body.replace("\r\n", "\n").replace("\r", "\n")
+    limit = max_total_seconds("short") if max_total_seconds else None
+    for match in _FORMAT_LINE_RE.finditer(body):
+        declared = match.group(1).strip()
+        if not declared:
+            continue
+        if _is_non_short_format(declared):
+            return _format_problem(declared)
+        if limit is None:
+            continue
+        seconds = _duration_seconds(declared, None)
+        if seconds is not None and seconds > limit:
+            return _duration_problem(seconds, limit)
     for match in _BRIEF_FENCE_RE.finditer(body):
         text = match.group(1)
         if "content_id" not in text:
@@ -2906,29 +2988,29 @@ def card_scope_problem(
             return None
         declared = data.get("format", data.get("video_format"))
         if isinstance(declared, str) and declared.strip():
+            declared = declared.strip()
             if _is_non_short_format(declared):
-                return (
-                    f"Thẻ khai định dạng '{declared.strip()}'; hệ thống chỉ làm Shorts"
-                    " dọc 9:16. Hermes hỏi lại Giám đốc phương án trong năng lực."
-                )
-        limit = max_total_seconds("short") if max_total_seconds else None
+                return _format_problem(declared)
+            if limit is not None:
+                seconds = _duration_seconds(declared, None)
+                if seconds is not None and seconds > limit:
+                    return _duration_problem(seconds, limit)
         if limit is None:
             return None
         seconds = _declared_seconds(data)
         if seconds is not None and seconds > limit:
-            return (
-                f"Thẻ khai thời lượng {seconds:g} giây, vượt giới hạn Shorts"
-                f" {limit:g} giây. Hermes hỏi lại Giám đốc phương án trong năng lực."
-            )
+            return _duration_problem(seconds, limit)
         return None
     return None
 
 
 def _declared_seconds(data: Mapping[str, Any]) -> float | None:
     for key, factor in (("duration_seconds", 1.0), ("duration_minutes", 60.0)):
-        value = data.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return float(value) * factor
+        if key not in data:
+            continue
+        seconds = _duration_seconds(data.get(key), factor)
+        if seconds is not None:
+            return seconds
     return None
 
 
