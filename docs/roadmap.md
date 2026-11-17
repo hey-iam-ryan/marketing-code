@@ -96,5 +96,5 @@ Tiến độ: 14/23
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | — |
 | T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | cho-duyet | — | — |
 | T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | cho-duyet | — | — |
-| T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | inbox | — | — |
+| T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | — |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | — |

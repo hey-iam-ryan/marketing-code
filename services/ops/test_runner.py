@@ -647,6 +647,58 @@ class BuildDispatcherTest(unittest.TestCase):
         self.assertTrue(Path(built.settings.state_db).is_file())
 
 
+class FeedReaderTest(unittest.TestCase):
+    def test_approval_reader_returns_the_latest_request_times(self):
+        request = mock.Mock(
+            state='approved', created_at=100.0, decided_at=160.0
+        )
+        approvals = mock.Mock(
+            service=mock.Mock(latest_request=mock.Mock(return_value=request))
+        )
+
+        reader = runner_module._approval_feed_reader(approvals)
+
+        self.assertEqual(
+            reader('script', 'vn-0001'),
+            {'state': 'approved', 'sent_at': 100.0, 'decided_at': 160.0},
+        )
+
+    def test_approval_reader_is_none_without_a_service_reader(self):
+        self.assertIsNone(runner_module._approval_feed_reader(None))
+        self.assertIsNone(
+            runner_module._approval_feed_reader(mock.Mock(service=object()))
+        )
+
+    def test_approval_reader_swallows_a_broken_store(self):
+        latest = mock.Mock(side_effect=RuntimeError('boom'))
+        reader = runner_module._approval_feed_reader(
+            mock.Mock(service=mock.Mock(latest_request=latest))
+        )
+
+        self.assertIsNone(reader('script', 'vn-0001'))
+
+    def test_publish_reader_returns_the_first_remote_id(self):
+        empty = mock.Mock()
+        empty.get.return_value = None
+        sent = mock.Mock(remote_id='yt-123')
+        queue = mock.Mock()
+        queue.get.return_value = sent
+        approvals = mock.Mock(
+            account_queues={'telegram-channel': empty, 'youtube-main': queue}
+        )
+
+        reader = runner_module._publish_feed_reader(approvals)
+
+        self.assertEqual(reader('vn-0001'), 'yt-123')
+        queue.get.assert_called_once_with('vn-0001', 'youtube-main')
+
+    def test_publish_reader_is_none_without_queues(self):
+        self.assertIsNone(runner_module._publish_feed_reader(None))
+        self.assertIsNone(
+            runner_module._publish_feed_reader(mock.Mock(account_queues=object()))
+        )
+
+
 class SharedStoreStartupTest(unittest.TestCase):
     def test_main_repairs_shared_store_before_starting_loop(self):
         calls = []

@@ -1,7 +1,7 @@
 ---
 phase: 00
 title: "Kiểm Kanban trên đúng image v0.22.5"
-status: pending
+status: done
 ---
 
 # Phase 00: Kiểm Kanban trên đúng image v0.22.5
@@ -20,3 +20,15 @@ Tài liệu Hermes mô tả bản mới nhất; một số lệnh (`boards`, `re
 ## Kiểm tra
 
 `bash -n`, `shellcheck`; chạy Server check `hermes-kanban` trên server, báo cáo vào Issue của plan.
+
+## Kết quả kiểm trên server (2026-11-17)
+
+Server check `hermes-kanban` (Hermes v0.22.5) xác nhận: `hermes kanban [--board <slug>] <verb>`
+có `init`, `boards {list,create,show,rename,…}`, `create` (kèm `--body`, `--body-file`,
+`--assignee`, `--priority`, `--triage`, `--idempotency-key`, `--created-by`,
+`--initial-status {blocked,running}`, `--json`), `list/ls`, `show`, `assign`, `comment`
+(`--author`, `--max-len`), `complete`, `edit`, `block --kind {capability,dependency,needs_input,transient}`,
+`unblock`, `schedule`, `request-review`, `archive`, `tail`, `stats`. Board `default` tồn tại,
+`kanban.db` ở `/opt/data/kanban.db`, chưa có task. Bộ điều phối Kanban chạy trong gateway và
+quét mọi board; vì vậy compose đặt `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false` và mirror không
+bao giờ đặt thẻ ở `ready`.
