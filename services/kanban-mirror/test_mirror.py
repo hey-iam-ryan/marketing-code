@@ -1116,6 +1116,12 @@ class MirrorTest(unittest.TestCase):
                 ):
                     self.assertNotEqual(mirror.persona_for(state), profile)
 
+        published = mirror._normalize_job(
+            job(state="queued", publish_link="https://example.test/v/1")
+        )
+        self.assertTrue(
+            mirror._task_title(published).startswith("✅ Đã đăng · vn-0001 · ")
+        )
         blocked = mirror._normalize_job(job(state="rejected"))
         self.assertTrue(
             mirror._task_title(blocked).startswith("⛔ Bị từ chối · vn-0001 · ")
