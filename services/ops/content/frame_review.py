@@ -24,12 +24,13 @@ nên một lượt không thể vượt ngân sách thêm cả một lần cắt
 Ảnh và mọi chữ trong ảnh là **dữ liệu**: prompt nói rõ phải bỏ qua chỉ dẫn nằm trong
 ảnh/siêu dữ liệu, và code chỉ giữ nhãn thuộc danh sách cố định. Câu ``suggestion`` do
 model viết được làm sạch (``content.textutil.prompt_safe_text``): bỏ ký tự điều khiển,
-backtick, ngoặc nhọn và dấu nháy trước khi lưu, vì slice 2 sẽ ghép nó vào prompt của
-writer/motion/image. Không in ảnh, bytes hay key ra log hay thông điệp lỗi; ảnh chỉ nằm
+backtick, ngoặc nhọn và dấu nháy trước khi lưu, vì nó được ghép vào prompt của
+writer/motion. Không in ảnh, bytes hay key ra log hay thông điệp lỗi; ảnh chỉ nằm
 trong thư mục tạm và request.
 
 Nhận xét được lưu bởi ``video_reviews.VideoReviewStore`` (một DB SQLite riêng trên volume
-``ops-data``); slice 2 sẽ đọc ``recent_issue_stats`` để đưa vào prompt writer/motion/image.
+``ops-data``); ``video_reviews.prompt_notes_for`` đọc lại theo kênh của ``content_id`` cho
+prompt writer/motion (T063 slice 2, công tắc ``FRAME_REVIEW_NOTES_ENABLED``).
 """
 from __future__ import annotations
 

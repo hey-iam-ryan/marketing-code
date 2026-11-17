@@ -13,37 +13,59 @@ Cột lý do: ``video_reviews.skip_reason`` là lý do **dừng cả lượt** (
 nhận xét của các frame khác.
 
 Câu gợi ý do model viết được làm sạch bằng ``content.textutil.prompt_safe_text`` **trước
-khi ghi**, vì slice 2 sẽ ghép nó vào prompt của agent khác.
+khi ghi**, vì nó được ghép vào prompt của agent khác.
+
+Schema v2 thêm cột ``channel`` để nối hai phía: bước review biết **account** (đích đầu
+tiên trong manifest), còn writer/motion chỉ biết **content_id** (``vn-0001`` → kênh
+``vn``, cùng quy ước ``video.channel`` trong ``content/text_pipeline.py``). Migration v2
+backfill ``channel`` từ tiền tố ``content_id`` và chạy lại được trên file v1.
+
+``prompt_notes_for(content_id)`` là cửa đọc duy nhất cho writer/motion: gated bằng
+``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt), mở DB **read-only** (URI ``mode=ro``) nên
+không ghi nội dung DB, và trả chuỗi rỗng thay vì ném khi DB thiếu/hỏng/đang khoá. Ghi chú
+chỉ có khi DB đã ở schema v2: phải chạy ``FRAME_REVIEW_ENABLED`` ít nhất một lần để tạo
+và nâng DB. Vì DB dùng WAL, một lần đọc ``mode=ro`` vẫn có thể tạo ``-wal``/``-shm`` cạnh
+file; nếu ``/data`` không cho phép tạo/ghi hai file sidecar đó thì lần đọc lỗi và hàm trả
+``""`` (ghi chú **im lặng** tắt), nên volume phải cho phép hai file sidecar đó.
 
 Đường dẫn mặc định ``/data/video-reviews.db`` (env ``VIDEO_REVIEW_STATE_DB``), cùng kiểu
 với ``REPORT_STATE_DB``/``SCRIPT_DRAFT_STATE_DB``. Schema có phiên bản qua
 ``PRAGMA user_version`` và migration chỉ chạy một lần; mở DB của bản mới hơn thì từ chối
 thay vì ghi đè.
 
-Chỉ dùng thư viện chuẩn và ``content.textutil`` (cũng chỉ stdlib); không mạng, không
-đọc key, không gọi LLM. Ví dụ::
+Chỉ dùng thư viện chuẩn và ``content.textutil`` (cũng chỉ stdlib) trên đường ghi; đường
+đọc ghi chú dùng thêm ``ops_status.open_readonly`` (import muộn). Không mạng, không đọc
+key, không gọi LLM. Ví dụ::
 
     store = VideoReviewStore("/data/video-reviews.db")
     store.save_review(content_id="vn-0001", account="youtube-main", ...)
     stats = store.recent_issue_stats("youtube-main", days=7, limit=5)
+    stats = store.recent_issue_stats(channel="vn", days=30, limit=5)
     note = render_issue_notes(stats, max_chars=400)
+    note = prompt_notes_for("vn-0001", {"FRAME_REVIEW_NOTES_ENABLED": "1"})
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from content.textutil import prompt_safe_text
 
 ENV_DB = "VIDEO_REVIEW_STATE_DB"
+ENV_NOTES_ENABLED = "FRAME_REVIEW_NOTES_ENABLED"
 DEFAULT_DB_PATH = "/data/video-reviews.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 STATS_VERSION = 1
+DEFAULT_PROMPT_DAYS = 30
+DEFAULT_PROMPT_LABELS = 5
+READ_BUSY_TIMEOUT_MS = 2000
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 FRAME_STATUSES = frozenset({"reviewed", "unreviewed"})
 REVIEW_STATUSES = frozenset({"reviewed", "partial", "review_skipped"})
 DEFAULT_RECENT_DAYS = 7
@@ -87,8 +109,63 @@ CREATE INDEX IF NOT EXISTS idx_video_frame_reviews_review
     ON video_frame_reviews(review_id);
 """
 
-# Mỗi bản một script; thêm bản mới thì nối vào cuối, không sửa bản đã phát hành.
-_MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1,)
+# Bản v1 là DDL idempotent (mọi câu đều ``IF NOT EXISTS``), nên chạy lại không đổi dữ
+# liệu. Migration chạy **từng câu** thay vì ``executescript``: ``executescript`` tự
+# COMMIT trước khi chạy và sẽ nhả khoá giữa transaction của :meth:`_migrate`.
+_SCHEMA_V1_STATEMENTS: tuple[str, ...] = tuple(
+    statement.strip() for statement in _SCHEMA_V1.split(";") if statement.strip()
+)
+
+
+def _migrate_v1(conn: sqlite3.Connection) -> None:
+    """Tạo schema v1; an toàn khi chạy lại sau một lần migration dở dang."""
+    for statement in _SCHEMA_V1_STATEMENTS:
+        conn.execute(statement)
+
+
+# Mỗi bản một bước; thêm bản mới thì nối vào cuối, không sửa bản đã phát hành.
+# Bước nhận connection đang trong ``BEGIN IMMEDIATE`` của :meth:`_migrate` nên không tự
+# COMMIT; bước phải chạy lại được (kiểm phiên bản/cột) vì bên thua cuộc đua có thể tới đây
+# sau khi bên kia đã áp dụng.
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Thêm ``channel`` rồi backfill từ ``content_id``; chạy lại được trên file v1.
+
+    ``ALTER TABLE`` không có ``IF NOT EXISTS``, nên kiểm cột trước để một file đã có
+    ``channel`` (migration dở dang, hoặc ai đó chạy tay) không làm hỏng lượt mở tiếp theo.
+    Phép kiểm chạy **sau** khi đã có khoá ghi, nên hai tiến trình mở cùng file v1 không
+    cùng thấy thiếu cột rồi cùng ``ALTER``.
+    """
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(video_reviews)")}
+    if "channel" not in columns:
+        conn.execute(
+            "ALTER TABLE video_reviews ADD COLUMN channel TEXT NOT NULL DEFAULT ''"
+        )
+    conn.execute(
+        "UPDATE video_reviews"
+        "   SET channel = CASE"
+        "       WHEN instr(content_id, '-') > 1"
+        "            THEN substr(content_id, 1, instr(content_id, '-') - 1)"
+        "       ELSE content_id"
+        "   END"
+        " WHERE channel = ''"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_video_reviews_channel_created"
+        " ON video_reviews(channel, created_at)"
+    )
+
+
+_MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
+    _migrate_v1,
+    _migrate_v2,
+)
+
+
+def _refuse_newer_schema(path: str, version: int) -> NoReturn:
+    raise ValueError(
+        f"DB {path!r} có schema {version}, bản này chỉ hiểu tới "
+        f"{SCHEMA_VERSION}; nâng Ops thay vì ghi đè"
+    )
 
 
 class VideoReviewStore:
@@ -127,14 +204,24 @@ class VideoReviewStore:
     def _migrate(self) -> None:
         current = self.schema_version
         if current > SCHEMA_VERSION:
-            raise ValueError(
-                f"DB {self._path!r} có schema {current}, bản này chỉ hiểu tới "
-                f"{SCHEMA_VERSION}; nâng Ops thay vì ghi đè"
-            )
+            _refuse_newer_schema(self._path, current)
         while current < SCHEMA_VERSION:
-            self._conn.executescript(_MIGRATIONS[current])
-            current += 1
-            self._conn.execute(f"PRAGMA user_version = {current}")
+            # Lấy khoá ghi **trước** rồi mới đọc lại schema: tiến trình khác mở cùng file
+            # v1 sẽ chờ ở đây, thấy bước đã được bên kia áp dụng và bỏ qua thay vì
+            # ALTER lần hai (lỗi "duplicate column name").
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.schema_version
+                if current > SCHEMA_VERSION:
+                    _refuse_newer_schema(self._path, current)
+                if current < SCHEMA_VERSION:
+                    _MIGRATIONS[current](self._conn)
+                    current += 1
+                    self._conn.execute(f"PRAGMA user_version = {current}")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
 
     # ------------------------------------------------------------- ghi
 
@@ -152,17 +239,25 @@ class VideoReviewStore:
         created_at: float,
         frames: Sequence[Mapping[str, Any]],
         skip_reason: str | None = None,
+        channel: str | None = None,
     ) -> int:
         """Ghi một lượt review + các frame trong **một** transaction; trả ``review_id``.
 
         ``frames`` chứa các hàng đã thử (kể cả ``unreviewed``); ``frames_skipped`` có thể
         lớn hơn số hàng vì frame không thử (hết ngân sách/hạn mức) không có hàng riêng.
         ``skip_reason`` chỉ là lý do dừng cả lượt; lý do của từng frame nằm ở hàng frame.
+        ``channel`` mặc định lấy từ tiền tố ``content_id`` (cùng quy ước với writer/motion);
+        truyền tường minh khi nơi gọi đã biết kênh.
         """
         content = _text(content_id, "content_id", limit=64)
         owner = _text(account, "account", limit=100)
         model_name = _text(model, "model", limit=100)
         prompt = _text(prompt_version, "prompt_version", limit=64)
+        channel_name = (
+            channel_from_content_id(content)
+            if channel is None
+            else _text(channel, "channel", limit=64)
+        )
         if status not in REVIEW_STATUSES:
             raise ValueError(
                 "status phải là một trong: " + ", ".join(sorted(REVIEW_STATUSES))
@@ -183,11 +278,12 @@ class VideoReviewStore:
         try:
             cursor = self._conn.execute(
                 "INSERT INTO video_reviews"
-                " (content_id, account, model, prompt_version, status, skip_reason,"
-                " avg_score, frames_reviewed, frames_skipped, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " (content_id, channel, account, model, prompt_version, status,"
+                " skip_reason, avg_score, frames_reviewed, frames_skipped, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     content,
+                    channel_name,
                     owner,
                     model_name,
                     prompt,
@@ -237,69 +333,114 @@ class VideoReviewStore:
 
     def recent_issue_stats(
         self,
-        account: str,
+        account: str | None = None,
         days: int = DEFAULT_RECENT_DAYS,
         limit: int = DEFAULT_RECENT_LIMIT,
         *,
         now: float | None = None,
+        channel: str | None = None,
     ) -> dict[str, Any]:
-        """Nhãn lỗi lặp nhiều nhất của một tài khoản trong ``days`` ngày gần nhất.
+        """Nhãn lỗi lặp nhiều nhất của một **account** hoặc một **kênh** trong ``days`` ngày.
 
-        Kết quả đã sắp theo số lần giảm dần (rồi tên nhãn) và cắt còn ``limit`` nhãn;
-        mỗi nhãn có tối đa :data:`MAX_EXAMPLES` câu gợi ý gần nhất. ``days``/``limit``
+        Bước review biết ``account`` (đích đầu tiên trong manifest); writer/motion chỉ biết
+        ``content_id`` nên đọc theo ``channel`` (tiền tố ``content_id``). Truyền đúng một
+        trong hai. Kết quả đã sắp theo số lần giảm dần (rồi tên nhãn) và cắt còn ``limit``
+        nhãn; mỗi nhãn có tối đa :data:`MAX_EXAMPLES` câu gợi ý gần nhất. ``days``/``limit``
         vượt trần bị kẹp, giá trị nhỏ hơn 1 bị từ chối.
         """
-        owner = _text(account, "account", limit=100)
+        if account is not None and channel is not None:
+            raise ValueError("chỉ truyền một trong account hoặc channel")
+        if channel is None:
+            owner = _text(account, "account", limit=100)
+            column, value = "account", owner
+            account_label, channel_label = owner, ""
+        else:
+            name = _text(channel, "channel", limit=64)
+            column, value = "channel", name
+            account_label, channel_label = "", name
         window_days = _bounded_int(days, "days", MAX_RECENT_DAYS)
         cap = _bounded_int(limit, "limit", MAX_RECENT_LIMIT)
         moment = time.time() if now is None else _finite(now, "now")
-        cutoff = moment - window_days * 86_400
+        return _collect_issue_stats(
+            self._conn,
+            column=column,
+            value=value,
+            window_days=window_days,
+            cap=cap,
+            cutoff=moment - window_days * 86_400,
+            account=account_label,
+            channel=channel_label,
+        )
 
-        rows = self._conn.execute(
-            "SELECT f.issues, f.suggestion"
-            " FROM video_frame_reviews AS f"
-            " JOIN video_reviews AS r ON r.id = f.review_id"
-            " WHERE r.account = ? AND r.created_at >= ? AND f.status = 'reviewed'"
-            " ORDER BY r.created_at DESC, f.id DESC",
-            (owner, cutoff),
-        ).fetchall()
 
-        counts: dict[str, int] = {}
-        examples: dict[str, list[str]] = {}
-        frames = 0
-        for issues_raw, suggestion in rows:
-            frames += 1
-            try:
-                labels = json.loads(issues_raw)
-            except (TypeError, ValueError):
+def _collect_issue_stats(
+    conn: sqlite3.Connection,
+    *,
+    column: str,
+    value: str,
+    window_days: int,
+    cap: int,
+    cutoff: float,
+    account: str = "",
+    channel: str = "",
+) -> dict[str, Any]:
+    """Đếm nhãn lỗi + ví dụ gợi ý trên một kết nối đã mở (dùng cho cả store và đọc RO)."""
+    if column not in ("account", "channel"):
+        raise ValueError("column phải là 'account' hoặc 'channel'")
+    rows = conn.execute(
+        "SELECT f.issues, f.suggestion"
+        " FROM video_frame_reviews AS f"
+        " JOIN video_reviews AS r ON r.id = f.review_id"
+        f" WHERE r.{column} = ? AND r.created_at >= ? AND f.status = 'reviewed'"
+        " ORDER BY r.created_at DESC, f.id DESC",
+        (value, cutoff),
+    ).fetchall()
+
+    counts: dict[str, int] = {}
+    examples: dict[str, list[str]] = {}
+    frames = 0
+    for issues_raw, suggestion in rows:
+        frames += 1
+        try:
+            labels = json.loads(issues_raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(labels, list):
+            continue
+        hint = _flatten(suggestion, MAX_EXAMPLE_CHARS)
+        for label in labels:
+            if not isinstance(label, str) or not label.strip():
                 continue
-            if not isinstance(labels, list):
-                continue
-            hint = _flatten(suggestion, MAX_EXAMPLE_CHARS)
-            for label in labels:
-                if not isinstance(label, str) or not label.strip():
-                    continue
-                name = label.strip()
-                counts[name] = counts.get(name, 0) + 1
-                bucket = examples.setdefault(name, [])
-                if hint and hint not in bucket and len(bucket) < MAX_EXAMPLES:
-                    bucket.append(hint)
+            name = label.strip()
+            counts[name] = counts.get(name, 0) + 1
+            bucket = examples.setdefault(name, [])
+            if hint and hint not in bucket and len(bucket) < MAX_EXAMPLES:
+                bucket.append(hint)
 
-        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:cap]
-        return {
-            "version": STATS_VERSION,
-            "account": owner,
-            "days": window_days,
-            "frames": frames,
-            "issues": [
-                {
-                    "label": label,
-                    "count": count,
-                    "examples": examples.get(label, []),
-                }
-                for label, count in ordered
-            ],
-        }
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:cap]
+    return {
+        "version": STATS_VERSION,
+        "account": account,
+        "channel": channel,
+        "days": window_days,
+        "frames": frames,
+        "issues": [
+            {
+                "label": label,
+                "count": count,
+                "examples": examples.get(label, []),
+            }
+            for label, count in ordered
+        ],
+    }
+
+
+def channel_from_content_id(content_id: str) -> str:
+    """Kênh = tiền tố trước ``-`` của ``content_id`` (cùng quy ước writer/motion dùng)."""
+    text = content_id.strip() if isinstance(content_id, str) else ""
+    if not text:
+        return "unknown"
+    return text.partition("-")[0] or text
 
 
 def db_path_from_env(env: Mapping[str, str]) -> str:
@@ -309,6 +450,96 @@ def db_path_from_env(env: Mapping[str, str]) -> str:
     value = env.get(ENV_DB)
     text = value.strip() if isinstance(value, str) else ""
     return text or DEFAULT_DB_PATH
+
+
+def prompt_notes_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Công tắc ``FRAME_REVIEW_NOTES_ENABLED``; trống/0/false/no/off là tắt (mặc định)."""
+    env = os.environ if environ is None else environ
+    if not isinstance(env, Mapping):
+        return False
+    raw = env.get(ENV_NOTES_ENABLED)
+    text = raw.strip().casefold() if isinstance(raw, str) else ""
+    return bool(text) and text not in _OFF_VALUES
+
+
+def prompt_notes_for(
+    content_id: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    days: int = DEFAULT_PROMPT_DAYS,
+    limit: int = DEFAULT_PROMPT_LABELS,
+    now: float | None = None,
+) -> str:
+    """Ghi chú lỗi hình lặp lại của kênh chứa ``content_id`` để ghép vào prompt writer/motion.
+
+    Gated bằng ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt) và **không bao giờ ném**:
+    trả ``""`` khi công tắc tắt, DB thiếu/chưa có kênh (schema v1)/hỏng/đang khoá, hoặc
+    chưa có nhãn lỗi. Ghi chú cần DB schema v2, nghĩa là ``FRAME_REVIEW_ENABLED`` đã chạy
+    ít nhất một lần. DB mở **read-only** (URI ``mode=ro``, qua
+    ``ops_status.open_readonly``) nên không ghi nội dung DB, nhưng với DB WAL SQLite vẫn
+    có thể tạo ``-wal``/``-shm`` cạnh file; nếu ``/data`` không cho phép tạo/ghi hai file
+    sidecar đó thì lần đọc lỗi và hàm trả ``""``.
+    """
+    try:
+        env = os.environ if environ is None else environ
+        if not prompt_notes_enabled(env):
+            return ""
+        if not isinstance(content_id, str) or not content_id.strip():
+            return ""
+        path = db_path_from_env(env)
+        if path == ":memory:" or not Path(path).expanduser().is_file():
+            return ""
+        stats = _read_only_issue_stats(
+            path,
+            channel_from_content_id(content_id),
+            days=days,
+            limit=limit,
+            now=now,
+        )
+        if stats is None or not stats["issues"]:
+            return ""
+        return render_issue_notes(stats, max_chars=MAX_NOTE_CHARS)
+    except Exception:
+        return ""
+
+
+def _read_only_issue_stats(
+    path: str,
+    channel: str,
+    *,
+    days: int,
+    limit: int,
+    now: float | None,
+) -> dict[str, Any] | None:
+    """Đọc thống kê qua ``ops_status.open_readonly``; ``None`` khi DB chưa có schema v2."""
+    # Import muộn: ``ops_status`` kéo theo approvals/dispatcher/telegram, còn module này
+    # được writer và bước frame-review import. Chỉ đường đọc ghi chú (đã gated bằng
+    # FRAME_REVIEW_NOTES_ENABLED) cần opener dùng chung, nhờ vậy đường writer mặc định
+    # vẫn chỉ nạp thư viện chuẩn + content.textutil.
+    from ops_status import open_readonly  # noqa: PLC0415
+
+    conn = open_readonly(path)
+    if conn is None:
+        return None
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {READ_BUSY_TIMEOUT_MS}")
+        row = conn.execute("PRAGMA user_version").fetchone()
+        if row is None or int(row[0]) < 2:
+            return None
+        window_days = _bounded_int(days, "days", MAX_RECENT_DAYS)
+        cap = _bounded_int(limit, "limit", MAX_RECENT_LIMIT)
+        moment = time.time() if now is None else _finite(now, "now")
+        return _collect_issue_stats(
+            conn,
+            column="channel",
+            value=channel,
+            window_days=window_days,
+            cap=cap,
+            cutoff=moment - window_days * 86_400,
+            channel=channel,
+        )
+    finally:
+        conn.close()
 
 
 def render_issue_notes(

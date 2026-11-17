@@ -649,6 +649,20 @@ class FrameReviewIntegrationTest(PackageFixture):
             stored = conn.execute("SELECT prompt_version FROM video_reviews").fetchone()[0]
         self.assertEqual(stored, frame_review.PROMPT_VERSION)
 
+    def test_channel_is_stored_from_content_id(self):
+        self.make_package()
+        code, _out, err = self.run_cli(
+            env=self.review_env(),
+            review_client=FakeFrameClient(),
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        with contextlib.closing(sqlite3.connect(self.db_path())) as conn:
+            row = conn.execute(
+                "SELECT content_id, channel FROM video_reviews"
+            ).fetchone()
+        self.assertEqual(row, (CONTENT_ID, CONTENT_ID.partition("-")[0]))
+
 
 if __name__ == "__main__":
     unittest.main()
