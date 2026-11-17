@@ -4893,6 +4893,110 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertNotIn("auto_approved", events)
         self.assertEqual(errors, [])
 
+    def test_reject_press_cancels_a_queued_auto_approval(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6300)
+        self.write_auto_package()
+        # Lần sửa thẻ "Tự duyệt" lỗi tạm thời: dòng thông báo còn chờ tới lượt ❌.
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.fake.failures.clear()
+
+        self.now[0] = NOW + 5
+        self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "rejected")
+        self.assertIsNotNone(fresh.delegation_id)
+        self.assertEqual(fresh.decided_at, self.now[0])
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertIn(
+            "Đã từ chối",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+        # Dòng "Tự duyệt" còn chờ bị đóng luôn, không sửa lại thẻ sau đó.
+        self.assertEqual(self.store.pending_notifications(), ())
+        platform = FakePlatform()
+        self.queue.publish_due(
+            self.now[0] + 10,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(platform.published, [])
+
+    def test_reject_press_after_auto_approval_is_published_only_replies(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6301)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+
+        self.now[0] = NOW + 5
+        self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        # Job đã đăng: không từ chối, không tua trạng thái job.
+        self.assertEqual(fresh.state, "approved")
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+        replies = [
+            body.get("text", "")
+            for body in self.fake.bodies("sendMessage")
+            if "reply_parameters" in body and "reply_markup" not in body
+        ]
+        self.assertTrue(
+            any("không thể từ chối" in text for text in replies)
+        )
+
+    def test_reject_press_beats_an_auto_approval_committed_mid_press(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6302)
+        request = self.pending_package("vn-0008", 8)
+        original = self.store.decide
+
+        def auto_first(short_id, state, decided_by, decided_at):
+            if state == "rejected" and short_id == request.short_id:
+                self.service.auto_approve_pending(decided_at)
+            return original(short_id, state, decided_by, decided_at)
+
+        with mock.patch.object(self.store, "decide", side_effect=auto_first):
+            self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "rejected")
+        self.assertIsNotNone(fresh.delegation_id)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertIn(
+            "Đã từ chối",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
     def test_auto_approves_a_script_without_queueing(self):
         self.send("em tự duyệt đi")
         self.write_auto_script()

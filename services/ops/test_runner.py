@@ -408,6 +408,7 @@ class BuildApprovalsTest(unittest.TestCase):
             created_at=2.0,
         )
         queue.approve('vn-0001', 'telegram-main', digest, 2.0)
+        self.assertEqual(len(store.pending_notifications()), 1)
 
         env = {
             'APPROVAL_STATE_DB': state_db,
@@ -422,6 +423,9 @@ class BuildApprovalsTest(unittest.TestCase):
         request = store.get_request('abcdefgh')
         assert request is not None
         self.assertEqual(request.state, 'expired')
+        # Thông báo tự duyệt còn chờ được đóng luôn: bật lại Telegram sau nhiều
+        # giờ không sửa lại thẻ cũ.
+        self.assertEqual(store.pending_notifications(), ())
         self.assertEqual(delegated_jobs_left_without_service(env), ())
 
         # Lần khởi động sau không đọc lại job đã hủy.
@@ -430,6 +434,45 @@ class BuildApprovalsTest(unittest.TestCase):
         self.assertEqual(
             {job.state for job in queue.list_jobs()}, {State.CANCELLED}
         )
+
+    def test_disabled_approval_settles_a_pending_script_notice(self):
+        state_db = str(self.root / 'approvals.db')
+        queue_path = str(self.root / 'telegram.db')
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        store = ApprovalStore(state_db)
+        self.addCleanup(store.close)
+        digest = 'sha256:' + 'b' * 64
+        store.create_request(
+            short_id='script01',
+            kind='script',
+            content_id='vn-0002',
+            created_at=1.0,
+            package_hash=digest,
+        )
+        store.set_message_id('script01', '101', 'Duyệt kịch bản')
+        delegation = store.grant_delegation(
+            granted_at=1.0,
+            expires_at=100.0,
+            max_videos_per_day=3,
+            granted_by=111,
+        )
+        store.decide_auto(
+            'script01', delegation.id, 111, 2.0, notify_accounts=()
+        )
+        self.assertEqual(len(store.pending_notifications()), 1)
+
+        env = {
+            'APPROVAL_STATE_DB': state_db,
+            'APPROVAL_TARGET_QUEUES': f'telegram-main={queue_path}',
+        }
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_approvals(env))
+
+        request = store.get_request('script01')
+        assert request is not None
+        self.assertEqual(request.state, 'expired')
+        self.assertEqual(store.pending_notifications(), ())
 
     def test_sqlite_error_while_building_the_service_keeps_ops_running(self):
         with mock.patch.object(
