@@ -4928,15 +4928,36 @@ class AlertMarkerMigrationTest(unittest.TestCase):
 class VoiceSentenceDurationsTest(unittest.TestCase):
     """T070 slice 1: ``sentences`` của ``voice.json`` → thời lượng câu theo cảnh."""
 
-    def test_sentences_are_grouped_per_scene_in_order(self):
+    def test_sentences_keep_the_text_for_the_prompt(self):
         payload = [
-            {"scene_id": "s1", "duration_s": 1.25},
-            {"scene_id": "s2", "duration_s": 2.0},
-            {"scene_id": "s1", "duration_s": 0.75},
+            {"scene_id": "s1", "text": "Câu một.", "duration_s": 1.25},
+            {"scene_id": "s2", "text": "Câu hai.", "duration_s": 2.0},
+            {"scene_id": "s1", "text": "Câu một tiếp.", "duration_s": 0.75},
         ]
         self.assertEqual(
             _voice_sentence_durations(payload),
-            {"s1": [1.25, 0.75], "s2": [2.0]},
+            {
+                "s1": [
+                    {"duration_s": 1.25, "text": "Câu một."},
+                    {"duration_s": 0.75, "text": "Câu một tiếp."},
+                ],
+                "s2": [{"duration_s": 2.0, "text": "Câu hai."}],
+            },
+        )
+
+    def test_missing_or_non_string_text_keeps_the_duration(self):
+        payload = [
+            {"scene_id": "s1", "duration_s": 1.0},
+            {"scene_id": "s1", "duration_s": 2.0, "text": 5},
+        ]
+        self.assertEqual(
+            _voice_sentence_durations(payload),
+            {
+                "s1": [
+                    {"duration_s": 1.0, "text": ""},
+                    {"duration_s": 2.0, "text": ""},
+                ]
+            },
         )
 
     def test_missing_or_malformed_sentences_become_none(self):
@@ -5005,13 +5026,22 @@ class ComposeBeatTimingTest(unittest.TestCase):
     def test_compose_passes_sentence_durations_grouped_by_scene(self):
         self.write_voice(
             [
-                {"scene_id": "s1", "duration_s": 1.0},
-                {"scene_id": "s2", "duration_s": 5.0},
-                {"scene_id": "s1", "duration_s": 1.0},
+                {"scene_id": "s1", "text": "Câu một.", "duration_s": 1.0},
+                {"scene_id": "s2", "text": "Câu hai.", "duration_s": 5.0},
+                {"scene_id": "s1", "text": "Câu ba.", "duration_s": 1.0},
             ]
         )
         kwargs = self.compose()
-        self.assertEqual(kwargs["sentence_durations"], {"s1": [1.0, 1.0], "s2": [5.0]})
+        self.assertEqual(
+            kwargs["sentence_durations"],
+            {
+                "s1": [
+                    {"duration_s": 1.0, "text": "Câu một."},
+                    {"duration_s": 1.0, "text": "Câu ba."},
+                ],
+                "s2": [{"duration_s": 5.0, "text": "Câu hai."}],
+            },
+        )
         self.assertEqual(kwargs["scene_durations"], {"s1": 2.0, "s2": 5.0})
 
     def test_compose_tolerates_missing_or_malformed_sentences(self):

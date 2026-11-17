@@ -983,6 +983,29 @@ class BeatValidateTest(unittest.TestCase):
                 self.assertEqual(scenes, [])
                 self.assertEqual(codes(errors), [("s1", "beat_invalid")])
 
+    def test_missing_sentence_says_it_is_missing(self):
+        payload = self.beats_entry({"slot": "lines", "effect": "fade-up"})
+        scenes, errors = self.validate(payload, {"s1": 3})
+        self.assertEqual(scenes, [])
+        self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+        message = errors[0]["message"]
+        self.assertIn("thiếu", message)
+        self.assertNotIn("số nguyên", message)
+
+    def test_present_but_invalid_sentence_names_the_integer_range(self):
+        """Câu sai kiểu/ngoài khoảng phải nói rõ 1..số câu, khác thông điệp 'thiếu'."""
+        for sentence in (True, 1.5, "1", 0, 4):
+            with self.subTest(sentence=sentence):
+                payload = self.beats_entry(
+                    {"slot": "lines", "sentence": sentence, "effect": "fade-up"}
+                )
+                scenes, errors = self.validate(payload, {"s1": 3})
+                self.assertEqual(scenes, [])
+                self.assertEqual(codes(errors), [("s1", "beat_invalid")])
+                message = errors[0]["message"]
+                self.assertIn("số nguyên 1..3", message)
+                self.assertNotIn("thiếu", message)
+
     def test_beats_without_sentence_timing_are_rejected(self):
         payload = self.beats_entry(
             {"slot": "lines", "sentence": 1, "effect": "fade-up"}

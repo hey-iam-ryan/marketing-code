@@ -674,7 +674,7 @@ def _validate_beats(
             )
             continue
         raw_sentence = item.get("sentence", _MISSING)
-        if isinstance(raw_sentence, bool) or not isinstance(raw_sentence, int):
+        if raw_sentence is _MISSING or raw_sentence is None:
             errors.append(
                 _error(
                     scene_id,
@@ -683,13 +683,17 @@ def _validate_beats(
                 )
             )
             continue
-        if not 1 <= raw_sentence <= count:
+        if (
+            isinstance(raw_sentence, bool)
+            or not isinstance(raw_sentence, int)
+            or not 1 <= raw_sentence <= count
+        ):
             errors.append(
                 _error(
                     scene_id,
                     "beat_invalid",
-                    f"beat thứ {index} có sentence {raw_sentence} ngoài 1..{count} "
-                    "của cảnh",
+                    f"beat thứ {index} có 'sentence' phải là số nguyên 1..{count} "
+                    f"của cảnh, nhận {raw_sentence!r}",
                 )
             )
             continue

@@ -66,7 +66,8 @@ không đổi.
    `voice.json`, rồi ghi `voice.done` (hoặc `voice.failed`). Worker xử lý yêu cầu giọng trước yêu cầu dựng.
 2. **Lượt motion (Ops, có mạng):** khi có `voice.done`, Ops kiểm tra `voice.json` khớp digest, gọi vai trò
    LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`, kèm `beats`
-   tùy chọn) với thời lượng thật trong `voice.json`; code của Video Factory (`scene_templates.py`) dựng
+   tùy chọn) với thời lượng thật và danh sách câu (số, chữ, mốc) của `voice.json`; code của Video
+   Factory (`scene_templates.py`) dựng
    `composition.html` và cộng dồn thời lượng câu cho mốc `--beat`, rồi Ops
    ghi `render.request` ghim cùng digest. Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi
    `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest kịch bản + digest `voice.json` → **preset cho mọi
@@ -179,7 +180,8 @@ với `too_long`.
 2. **Giọng đọc (⑤, lượt giọng của worker):** `tts` từng câu, lưu WAV; worker đo `wav_duration` (không tin
    số engine tự báo), từ chối `nan`/`inf`/`<= 0`, ghi `voice.json`.
 3. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh **từ
-   `voice.json`**, danh sách asset local và danh mục template (`scene_templates.catalog()`, không dump
+   `voice.json`**, danh sách câu của từng cảnh (số, chữ, mốc bắt đầu trong cảnh), danh sách asset local
+   và danh mục template (`scene_templates.catalog()`, không dump
    toàn bộ kit) dưới dạng dữ liệu JSON-escape; trả **một kế hoạch cảnh JSON** (template + biến thể +
    slot, hoặc cảnh `custom` HTML, kèm `beats` tùy chọn theo câu). Code của Video Factory dựng
    `composition.html` từ kế hoạch, ghi lại `data-start`/`data-duration`/`--start`/`--d` theo đúng thời

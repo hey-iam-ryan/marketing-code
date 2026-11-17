@@ -63,7 +63,9 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   template/variant/slot phải có trong danh mục; asset phải nằm trong danh sách của gói
   và đúng loại ảnh/clip. `beats` là tùy chọn: mỗi beat gắn `slot` (slot chữ/ảnh của
   template, không phải `emphasis`) với `sentence` 1-based trong cảnh và `effect` trong
-  danh mục; tối đa 6 beat, mỗi slot một beat. `sentence_counts` là số câu đo được của
+  danh mục; tối đa 6 beat, mỗi slot một beat. Số câu để chọn nằm trong danh sách
+  `sentences` của từng mục `<thoi-luong>` (số `n`, chữ `text` từ `voice.json`, mốc
+  `start_s` trong cảnh); `sentence_counts` là số câu đo được của
   từng cảnh (từ `voice.json`); thiếu nó thì beats bị từ chối với `beat_no_timing`, và
   mọi beat sai (kể cả beats trên cảnh `custom`) là `beat_invalid`.
 - `render_scene(entry, *, scene_id, start_s, duration_s, assets, sentence_offsets=None)` —

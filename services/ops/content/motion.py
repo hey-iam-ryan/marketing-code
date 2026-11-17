@@ -398,75 +398,126 @@ def _durations(
     return result
 
 
-def scene_timeline(script: Mapping[str, Any], durations: Mapping[str, float]) -> list[dict[str, object]]:
-    """Danh sách cảnh kèm start/end để prompt và preset dùng cùng một mốc."""
+def scene_timeline(
+    script: Mapping[str, Any],
+    durations: Mapping[str, float],
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
+) -> list[dict[str, object]]:
+    """Danh sách cảnh kèm start/end để prompt và preset dùng cùng một mốc.
+
+    ``sentence_durations`` là thời lượng từng câu đo được của ``voice.json``; khi có,
+    mỗi mục mang thêm ``sentences`` (số câu 1-based, chữ của câu và mốc bắt đầu trong
+    cảnh) để model chọn beat mà không phải tự đoán số câu. Thiếu dữ liệu câu thì mục
+    giữ nguyên như trước T070.
+    """
+    scenes = _scene_list(script)
+    scene_ids = [str(scene.get("id") or "").strip() for scene in scenes]
+    beat_offsets, _counts, sentence_texts = _sentence_timing(
+        scene_ids, sentence_durations
+    )
     cursor = 0.0
     timeline: list[dict[str, object]] = []
-    for index, scene in enumerate(_scene_list(script)):
-        scene_id = str(scene.get("id") or "").strip()
+    for index, scene in enumerate(scenes):
+        scene_id = scene_ids[index]
         duration = float(durations[scene_id])
         visual = scene.get("visual") if isinstance(scene.get("visual"), Mapping) else {}
         asset = visual.get("asset") if isinstance(visual.get("asset"), Mapping) else {}
-        timeline.append(
-            {
-                "id": scene_id,
-                "index": index,
-                "duration_s": round(duration, 3),
-                "start_s": round(cursor, 3),
-                "end_s": round(cursor + duration, 3),
-                "visual_type": visual.get("type"),
-                "on_screen_text": visual.get("on_screen_text"),
-                "narration": scene.get("narration"),
-                "asset_source": asset.get("source"),
-                "asset_license": asset.get("license"),
-            }
+        entry: dict[str, object] = {
+            "id": scene_id,
+            "index": index,
+            "duration_s": round(duration, 3),
+            "start_s": round(cursor, 3),
+            "end_s": round(cursor + duration, 3),
+            "visual_type": visual.get("type"),
+            "on_screen_text": visual.get("on_screen_text"),
+            "narration": scene.get("narration"),
+            "asset_source": asset.get("source"),
+            "asset_license": asset.get("license"),
+        }
+        sentences = _timeline_sentences(
+            beat_offsets.get(scene_id), sentence_texts.get(scene_id)
         )
+        if sentences:
+            entry["sentences"] = sentences
+        timeline.append(entry)
         cursor += duration
     return timeline
 
 
+def _sentence_duration_item(item: object) -> tuple[float, str] | None:
+    """Một câu của ``voice.json``: ``(thời lượng, chữ)``; ``None`` nếu hỏng.
+
+    Nhận cả mục kiểu mới ``{"duration_s": <giây>, "text": "<câu>"}`` và số giây trần
+    (hợp đồng cũ); ``text`` thiếu/không phải chuỗi thành ``""``.
+    """
+    text = ""
+    if isinstance(item, Mapping):
+        text = item.get("text") if isinstance(item.get("text"), str) else ""
+        item = item.get("duration_s")
+    if isinstance(item, bool):
+        return None
+    try:
+        value = float(item)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return value, text
+
+
 def _sentence_timing(
     scene_ids: Sequence[str],
-    sentence_durations: Mapping[str, Sequence[float]] | None,
-) -> tuple[dict[str, list[float]], dict[str, int]]:
-    """Mốc bắt đầu từng câu + số câu mỗi cảnh từ thời lượng câu của ``voice.json``.
+    sentence_durations: Mapping[str, Sequence[object]] | None,
+) -> tuple[dict[str, list[float]], dict[str, int], dict[str, list[str]]]:
+    """Mốc bắt đầu, số câu và chữ từng câu mỗi cảnh từ dữ liệu câu của ``voice.json``.
 
     Chỉ cảnh có dãy thời lượng câu dương, hữu hạn mới có mốc; cảnh thiếu hoặc dữ liệu
-    hỏng bị bỏ khỏi cả hai map, nên beat của cảnh đó bị ``beat_no_timing`` thay vì
+    hỏng bị bỏ khỏi cả ba map, nên beat của cảnh đó bị ``beat_no_timing`` thay vì
     dựng với mốc đoán. Hàm không bao giờ ném.
     """
     offsets: dict[str, list[float]] = {}
+    texts: dict[str, list[str]] = {}
     if not isinstance(sentence_durations, Mapping):
-        return offsets, {}
+        return offsets, {}, texts
     for scene_id in scene_ids:
         raw = sentence_durations.get(scene_id)
         if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
             continue
-        durations: list[float] = []
-        valid = True
-        for item in raw:
-            if isinstance(item, bool):
-                valid = False
-                break
-            try:
-                value = float(item)
-            except (TypeError, ValueError):
-                valid = False
-                break
-            if not math.isfinite(value) or value <= 0:
-                valid = False
-                break
-            durations.append(value)
-        if not valid or not durations:
-            continue
         starts: list[float] = []
+        scene_texts: list[str] = []
         cursor = 0.0
-        for duration in durations:
+        for item in raw:
+            parsed = _sentence_duration_item(item)
+            if parsed is None:
+                starts = []
+                break
+            duration, text = parsed
             starts.append(cursor)
+            scene_texts.append(text)
             cursor += duration
+        if not starts:
+            continue
         offsets[scene_id] = starts
+        texts[scene_id] = scene_texts
     counts = {scene_id: len(values) for scene_id, values in offsets.items()}
-    return offsets, counts
+    return offsets, counts, texts
+
+
+def _timeline_sentences(
+    offsets: Sequence[float] | None, texts: Sequence[str] | None
+) -> list[dict[str, object]]:
+    """Danh sách câu của một cảnh cho ``<thoi-luong>``: số, chữ, mốc trong cảnh."""
+    if not offsets:
+        return []
+    labels = list(texts or ())
+    return [
+        {
+            "n": index,
+            "text": str(labels[index - 1]) if index <= len(labels) else "",
+            "start_s": round(float(offset), 3),
+        }
+        for index, offset in enumerate(offsets, start=1)
+    ]
 
 
 MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "B52 Blast".
@@ -494,9 +545,11 @@ QUY TẮC BẢO MẬT (bắt buộc):
 - `beats` là **tùy chọn**: chỉ thêm khi cảnh nên có phần tử hiện đúng lúc một câu được
   đọc. Mỗi beat gắn một slot của template với số câu `sentence` (1-based trong cảnh,
   theo timeline câu của voice.json) và một `effect` trong `effects` của <danh-muc>;
-  tối đa 6 beat mỗi cảnh, mỗi slot tối đa một beat. Code tự tính mốc `--beat` (animation
-  delay) từ thời lượng câu đo được, tương đối với đầu cảnh — KHÔNG ghi giây, không dùng
-  `beats` cho cảnh `custom`. Bỏ trống `beats` thì cảnh dựng như cũ.
+  tối đa 6 beat mỗi cảnh, mỗi slot tối đa một beat. Danh sách `sentences` trong mỗi mục
+  <thoi-luong> cho biết số câu (`n`), chữ của câu (`text`) và mốc bắt đầu trong cảnh
+  (`start_s`); chọn `sentence` đúng số đó thay vì tự đoán. Code tự tính mốc `--beat`
+  (animation delay) từ thời lượng câu đo được, tương đối với đầu cảnh — KHÔNG ghi giây,
+  không dùng `beats` cho cảnh `custom`. Bỏ trống `beats` thì cảnh dựng như cũ.
 - Mỗi cảnh dùng một template + variant có trong <danh-muc> và chỉ các slot template đó
   khai báo; slot bắt buộc phải có; tôn trọng max_chars; slot `asset` phải là đường dẫn
   trong <tai-nguyen>. Bỏ `variant` thì dùng biến thể mặc định. Không thêm slot mà template
@@ -573,9 +626,12 @@ def _frame_notes(content_id: str) -> str:
 
 
 def _timeline_with_images(
-    script: Mapping[str, Any], durations: Mapping[str, float], assets: Sequence[str]
+    script: Mapping[str, Any],
+    durations: Mapping[str, float],
+    assets: Sequence[str],
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
 ) -> list[dict[str, object]]:
-    timeline = scene_timeline(script, durations)
+    timeline = scene_timeline(script, durations, sentence_durations)
     available = set(assets)
     for scene in timeline:
         image = f"assets/ai-{scene['id']}.png"
@@ -590,9 +646,10 @@ def build_motion_messages(
     catalog: Mapping[str, Any],
     *,
     frame_notes: str = "",
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
 ) -> list[dict[str, str]]:
     """Prompt kế hoạch: kịch bản + timeline + tài nguyên + danh mục, không dump kit."""
-    timeline = _timeline_with_images(script, durations, assets)
+    timeline = _timeline_with_images(script, durations, assets, sentence_durations)
     lines = [
         "Lập kế hoạch cảnh JSON cho video dưới đây.",
         f"<kich-ban>\n{json_data_text(script)}\n</kich-ban>",
@@ -626,13 +683,14 @@ def build_plan_repair_messages(
     entries: Sequence[object],
     errors: Sequence[Mapping[str, object]],
     complete: bool = False,
+    sentence_durations: Mapping[str, Sequence[object]] | None = None,
 ) -> list[dict[str, str]]:
     """Sửa kế hoạch: chỉ gửi các entry lỗi và lỗi của chúng, không gửi cả kịch bản dựng lại.
 
     ``complete=True`` khi kế hoạch trước không đọc được (JSON hỏng): khi đó model phải
     trả lại cả kế hoạch, còn bình thường chỉ trả các cảnh lỗi.
     """
-    timeline = _timeline_with_images(script, durations, assets)
+    timeline = _timeline_with_images(script, durations, assets, sentence_durations)
     failing = [entry for entry in entries if isinstance(entry, Mapping)]
     if complete or not failing:
         instruction = (
@@ -1236,14 +1294,21 @@ def compose_scene_plan(
     total_s = sum(measured.values())
     expected = [(scene_id, measured[scene_id]) for scene_id in scene_ids]
     script_scenes = {str(scene.get("id")): scene for scene in _scene_list(script)}
-    beat_offsets, sentence_counts = _sentence_timing(scene_ids, sentence_durations)
+    beat_offsets, sentence_counts, _sentence_texts = _sentence_timing(
+        scene_ids, sentence_durations
+    )
 
     requests_before = int(getattr(client, "requests_used", 0))
     chars = 0
     repairs = 0
 
     messages = build_motion_messages(
-        script, durations, asset_list, catalog, frame_notes=_frame_notes(content_id)
+        script,
+        durations,
+        asset_list,
+        catalog,
+        frame_notes=_frame_notes(content_id),
+        sentence_durations=sentence_durations,
     )
     chars += _chars(messages)
     raw = client.reply(
@@ -1292,6 +1357,7 @@ def compose_scene_plan(
             entries=failing_entries,
             errors=errors,
             complete=plan_level,
+            sentence_durations=sentence_durations,
         )
         chars += _chars(messages)
         try:

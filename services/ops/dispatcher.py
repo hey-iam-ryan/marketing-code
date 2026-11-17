@@ -4587,15 +4587,17 @@ def _request_voice_digest(path: Path) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _voice_sentence_durations(payload: object) -> dict[str, list[float]] | None:
-    """Thời lượng từng câu theo cảnh từ ``sentences`` của ``voice.json``.
+def _voice_sentence_durations(payload: object) -> dict[str, list[dict[str, object]]] | None:
+    """Thời lượng và chữ từng câu theo cảnh từ ``sentences`` của ``voice.json``.
 
-    Giữ đúng thứ tự câu trong file; ``None`` khi thiếu, rỗng hoặc có phần tử hỏng —
-    motion khi đó từ chối ``beats`` và dựng như trước T070. Không bao giờ ném.
+    Mỗi câu giữ ``duration_s`` và ``text`` để prompt motion chỉ đúng số câu cho model;
+    ``text`` thiếu hoặc không phải chuỗi thành ``""`` (chỉ là gợi ý, không phải mốc thời
+    gian). Giữ đúng thứ tự câu trong file; ``None`` khi thiếu, rỗng hoặc có phần tử
+    hỏng — motion khi đó từ chối ``beats`` và dựng như trước T070. Không bao giờ ném.
     """
     if not isinstance(payload, (list, tuple)) or not payload:
         return None
-    grouped: dict[str, list[float]] = {}
+    grouped: dict[str, list[dict[str, object]]] = {}
     for item in payload:
         if not isinstance(item, Mapping):
             return None
@@ -4611,7 +4613,10 @@ def _voice_sentence_durations(payload: object) -> dict[str, list[float]] | None:
             return None
         if not math.isfinite(value) or value <= 0:
             return None
-        grouped.setdefault(scene_id.strip(), []).append(value)
+        text = item.get("text")
+        grouped.setdefault(scene_id.strip(), []).append(
+            {"duration_s": value, "text": text if isinstance(text, str) else ""}
+        )
     return grouped or None
 
 

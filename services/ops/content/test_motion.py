@@ -85,11 +85,30 @@ def valid_plan() -> str:
     return plan_json(hook_entry(), news_entry(), cta_entry())
 
 
-# T070 slice 1: cảnh s1 có ba câu để kiểm mốc cộng dồn của beat.
+# T070 slice 1: cảnh s1 có ba câu để kiểm mốc cộng dồn của beat. Mỗi câu giữ ``text``
+# như ``voice.json`` để prompt <thoi-luong> chỉ đúng số câu cho model.
 BEAT_SCRIPT = json.loads(json.dumps(SCRIPT))
 BEAT_SCRIPT["scenes"][0]["narration"] = "Câu một. Câu hai. Câu ba."
 BEAT_SCENE_DURATIONS = {"s1": 4.0, "s2": 5.0, "s3": 4.0}
-BEAT_SENTENCES = {"s1": [1.0, 1.5, 1.5], "s2": [5.0], "s3": [4.0]}
+BEAT_SENTENCES = {
+    "s1": [
+        {"duration_s": 1.0, "text": "Câu một."},
+        {"duration_s": 1.5, "text": "Câu hai."},
+        {"duration_s": 1.5, "text": "Câu ba."},
+    ],
+    "s2": [{"duration_s": 5.0, "text": "Ảnh tin tức cho thấy sự việc."}],
+    "s3": [{"duration_s": 4.0, "text": "Bản đồ cho thấy vị trí."}],
+}
+BEAT_SENTENCE_STARTS = [0.0, 1.0, 2.5]
+
+
+def timeline_block(messages: list[dict[str, str]]) -> list[dict]:
+    """Khối <thoi-luong> của prompt dưới dạng JSON đã parse."""
+    user = messages[1]["content"]
+    return json.loads(
+        user.split("<thoi-luong>\n", 1)[1].split("\n</thoi-luong>", 1)[0]
+    )
+
 
 
 def beat_plan(effect: str = "slide-left") -> str:
@@ -488,6 +507,11 @@ class MotionPromptTest(unittest.TestCase):
         ):
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, prompt)
+
+    def test_plan_prompt_points_at_the_sentence_list_of_the_timeline(self):
+        prompt = " ".join(MOTION_SYSTEM_PROMPT.split())
+        self.assertIn("sentences", prompt)
+        self.assertIn("<thoi-luong>", prompt)
 
     def test_plan_prompt_carries_the_catalog_and_not_the_kit_files(self):
         user = self.user_payload()
@@ -1563,6 +1587,57 @@ class BeatMotionTest(PackageCase):
         ]
         self.assertEqual(static_check.check_html(html, expected), [])
         self.assertEqual(self.request()["motion"]["beat_scenes"], ["s1", "s2"])
+
+    def test_plain_duration_lists_still_give_the_same_offsets(self):
+        """Hợp đồng cũ (mỗi câu chỉ là số giây) vẫn dùng được, chỉ không có chữ câu."""
+        client = FakeMotionClient([beat_plan()])
+        plain = {"s1": [1.0, 1.5, 1.5], "s2": [5.0], "s3": [4.0]}
+        result = self.run_beats(client, sentence_durations=plain)
+
+        self.assertEqual(result.beat_scenes, ("s1", "s2"))
+        self.assertIn(
+            'class="headline fx-slide-left" style="--beat: 1.000s"', result.html
+        )
+
+    def test_the_beat_prompt_lists_sentence_numbers_texts_and_offsets(self):
+        client = FakeMotionClient([beat_plan()])
+        self.run_beats(client, sentence_durations=BEAT_SENTENCES)
+
+        timeline = timeline_block(client.calls[0]["messages"])
+        self.assertEqual(
+            timeline[0]["sentences"],
+            [
+                {"n": 1, "text": "Câu một.", "start_s": BEAT_SENTENCE_STARTS[0]},
+                {"n": 2, "text": "Câu hai.", "start_s": BEAT_SENTENCE_STARTS[1]},
+                {"n": 3, "text": "Câu ba.", "start_s": BEAT_SENTENCE_STARTS[2]},
+            ],
+        )
+        self.assertEqual(
+            timeline[1]["sentences"],
+            [{"n": 1, "text": "Ảnh tin tức cho thấy sự việc.", "start_s": 0.0}],
+        )
+
+    def test_the_plan_repair_prompt_keeps_the_sentence_list(self):
+        messages = build_plan_repair_messages(
+            BEAT_SCRIPT,
+            BEAT_SCENE_DURATIONS,
+            ASSETS,
+            CATALOG,
+            entries=[hook_entry()],
+            errors=[{"scene_id": "s1", "code": "beat_invalid", "message": "x"}],
+            sentence_durations=BEAT_SENTENCES,
+        )
+        timeline = timeline_block(messages)
+        self.assertEqual([item["n"] for item in timeline[0]["sentences"]], [1, 2, 3])
+        self.assertEqual(
+            [item["start_s"] for item in timeline[0]["sentences"]], BEAT_SENTENCE_STARTS
+        )
+
+    def test_the_timeline_has_no_sentence_list_without_timing(self):
+        messages = build_motion_messages(BEAT_SCRIPT, BEAT_SCENE_DURATIONS, ASSETS, CATALOG)
+        for item in timeline_block(messages):
+            with self.subTest(scene=item["id"]):
+                self.assertNotIn("sentences", item)
 
     def test_beats_without_sentence_timing_are_repaired_then_preset(self):
         client = FakeMotionClient([beat_plan(), beat_plan()])
