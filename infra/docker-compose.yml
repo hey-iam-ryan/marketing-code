@@ -133,6 +133,12 @@ services:
       REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
       REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
       OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
+      # Người kể chuyện phòng ban (T054); mặc định tắt. Chỉ gửi bằng bot Ops.
+      DEPARTMENT_CHAT_ENABLED: ${DEPARTMENT_CHAT_ENABLED:-}
+      DEPARTMENT_CHAT_TELEGRAM_CHAT_ID: ${DEPARTMENT_CHAT_TELEGRAM_CHAT_ID:-}
+      DEPARTMENT_CHAT_TELEGRAM_THREAD_ID: ${DEPARTMENT_CHAT_TELEGRAM_THREAD_ID:-}
+      DEPARTMENT_CHAT_STATE_DB: ${DEPARTMENT_CHAT_STATE_DB:-/data/ops-department-narrator.db}
+      DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS: ${DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS:-7200}
       # Phần "Việc dev" đọc tasks/*.md mount chỉ đọc bên dưới (không đọc docs/roadmap.md).
       REPORT_TASKS_DIR: ${REPORT_TASKS_DIR:-/app/tasks}
       # Phần đường ống trong báo cáo; mặc định bật, đặt 0/false/no/off để tắt.

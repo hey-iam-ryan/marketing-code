@@ -371,8 +371,13 @@ class TelegramSender:
             f" message_thread_id={self._thread_id!r})"
         )
 
-    def send(self, text: str) -> str:
-        """Gửi ``text`` và trả ``message_id`` dạng chuỗi."""
+    def send(self, text: str, *, reply_to_message_id: int | str | None = None) -> str:
+        """Gửi ``text`` và trả ``message_id`` dạng chuỗi.
+
+        ``reply_to_message_id`` nối tin vào một tin gốc trong cùng topic (chuỗi kể
+        chuyện); ``allow_sending_without_reply`` để tin gốc bị xóa không làm kẹt cả
+        chuỗi. Không đổi hành vi khi tham số bỏ trống.
+        """
         if not isinstance(text, str):
             raise ValueError("text phải là chuỗi")
         if not text.strip():
@@ -382,6 +387,18 @@ class TelegramSender:
                 f"text dài {utf16_length(text)} đơn vị UTF-16,"
                 f" vượt giới hạn Telegram {MAX_TEXT_LENGTH}"
             )
+        reply_to: int | None = None
+        if reply_to_message_id is not None:
+            if isinstance(reply_to_message_id, bool):
+                raise ValueError("reply_to_message_id phải là số nguyên > 0")
+            try:
+                reply_to = int(str(reply_to_message_id))
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "reply_to_message_id phải là số nguyên > 0"
+                ) from None
+            if reply_to <= 0 or str(reply_to) != str(reply_to_message_id).strip():
+                raise ValueError("reply_to_message_id phải là số nguyên > 0")
 
         params: dict[str, object] = {
             "chat_id": self._chat_id,
@@ -390,6 +407,9 @@ class TelegramSender:
         }
         if self._thread_id is not None:
             params["message_thread_id"] = self._thread_id
+        if reply_to is not None:
+            params["reply_to_message_id"] = reply_to
+            params["allow_sending_without_reply"] = True
 
         data = _post_bot_api(
             self._api_base, self._token, "sendMessage", params, self._timeout, self._transport
