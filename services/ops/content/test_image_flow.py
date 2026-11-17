@@ -165,6 +165,24 @@ class ImageFlowTest(unittest.TestCase):
         self.assertEqual(report["ai_images"][0]["model"], "fake/solid-color")
         self.assertTrue(report["ai_disclosure"]["synthetic_images"])
 
+    def test_generated_image_is_used_when_motion_omits_it(self):
+        step = self.step(images_enabled=True)
+        video, _ = self.video_worker()
+        original_reply = self.client.reply
+        def omit_image(*args, **kwargs):
+            plan = json.loads(original_reply(*args, **kwargs))
+            plan["scenes"][0] = {"id": "s1", "template": "transition", "variant": "cta", "slots": {"headline": "Theo dõi nhé"}}
+            return json.dumps(plan, ensure_ascii=False)
+        self.client.reply = omit_image
+        token = step.start(self.content_id, self.digest, NOW)
+        self.assertEqual(video.run_once().reason, "voice_done")
+        self.assertEqual(self.images.run_once().reason, "images_done")
+        self.assertEqual(step.status(self.content_id, token).state, "pending")
+        self.assertIn('src="assets/ai-s1.png"', (self.package / protocol.COMPOSITION_NAME).read_text())
+        self.assertEqual(self.read(protocol.REQUEST_NAME)["motion"]["image_overrides"], ["s1"])
+        self.assertTrue(video.run_once().ok)
+        self.assertEqual(step.status(self.content_id, token).state, "done")
+
     def test_many_image_jobs_and_invalid_budget(self):
         for count in (8, 12, 24, 25):
             script = ai_script()

@@ -83,7 +83,7 @@ class RunTextCliTest(unittest.TestCase):
         self.assertIn("writer-vn=1", output)
         self.assertIn("reviewer=1", output)
         self.assertIn("Brand Guard: 4/5", output)
-        self.assertIn("1.1 (chính thức)", output)
+        self.assertIn("1.2 (chính thức)", output)
         self.assertNotIn("OPENROUTER_API_KEY", output + self.err.getvalue())
 
     def test_cli_reports_request_counts_as_json(self):

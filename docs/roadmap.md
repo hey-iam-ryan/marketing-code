@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 49/64 task xong.
+Tiến độ chung: 49/65 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -49,7 +49,7 @@ Tiến độ: 19/25
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
 | T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | #290 |
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | dang-lam | — | #294 |
-| T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | inbox | T052 | #311 |
+| T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | dang-lam | — | #311 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
@@ -71,7 +71,7 @@ Tiến độ: 9/11
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 12/19
+Tiến độ: 12/20
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -94,3 +94,4 @@ Tiến độ: 12/19
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | inbox | T056 | — |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | cho-duyet | — | — |
+| T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | ready | — | — |
