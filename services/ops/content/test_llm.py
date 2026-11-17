@@ -109,6 +109,14 @@ class QuotaTest(unittest.TestCase):
 
 
 class KeyTest(unittest.TestCase):
+    def test_role_timeouts_match_output_size(self):
+        for role, model, timeout in (("writer-vn", WRITER, 600), ("motion", WRITER, 600), ("reviewer", REVIEWER, 180)):
+            with self.subTest(role=role):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                client = role_client_from_env(role, transport, environ={ENV_API_KEY: API_KEY, ROLE_MODEL_ENVS[role]: model})
+                client.reply([{"role": "user", "content": "hello"}])
+                self.assertEqual(transport.calls[0]["timeout"], timeout)
+
     def test_text_roles_do_not_request_json_mode(self):
         for role, model in (("writer-vn", WRITER), ("reviewer", REVIEWER)):
             with self.subTest(role=role):
@@ -146,6 +154,19 @@ class KeyTest(unittest.TestCase):
         self.assertEqual(body["messages"][0]["content"], "hệ thống")
         self.assertEqual(body["messages"][1]["content"], "người dùng")
         self.assertTrue(body["model"].endswith(":free"))
+
+
+class OutputTokenBudgetTest(unittest.TestCase):
+    def test_none_omits_max_tokens_and_explicit_value_is_preserved(self):
+        for value in (None, 1234):
+            with self.subTest(value=value):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                make_client(transport).reply([{"role": "user", "content": "hello"}], max_tokens=value)
+                body = json.loads(transport.calls[0]["body"])
+                if value is None:
+                    self.assertNotIn("max_tokens", body)
+                else:
+                    self.assertEqual(body["max_tokens"], value)
 
 
 class ReasoningTest(unittest.TestCase):
@@ -190,6 +211,14 @@ class ReasoningTest(unittest.TestCase):
                         self.assertIn("4001", message)
                     else:
                         self.assertNotIn("reasoning_tokens", message)
+
+    def test_empty_length_without_token_limit_reports_provider_limit(self):
+        payload = {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}
+        transport = FakeTransport().add(API_URL, 200, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).reply([{"role": "user", "content": "hello"}], max_tokens=None)
+        self.assertIn("provider", str(ctx.exception))
+        self.assertNotIn("tăng ngân sách", str(ctx.exception))
 
     def test_null_without_length_keeps_original_error(self):
         payload = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}

@@ -66,8 +66,7 @@ Dừng cả hai profile `image` và `image-gpu1` trước khi chạy benchmark.
 
 - Mọi prompt được ghép sau tiền tố phong cách hoạt hình phẳng (màu Channel Bible, không chữ); negative prompt chặn
   ảnh chụp, mặt người như thật, chữ, logo khi chế độ hỗ trợ; Lightning không truyền negative prompt.
-- Prompt có từ chỉ ảnh thật (`photo`, `photorealistic`, `realistic`, `ảnh chụp`, `người thật`, …) bị từ chối riêng cảnh đó (`prompt_rejected`); các cảnh khác vẫn được tạo. Ops (phase 03) viết prompt nhân vật chung chung, không tên
-  người thật; Brand Guard vẫn chấm an toàn người thật của kịch bản.
+- Từ chỉ ảnh thật (`photo`, `photorealistic`, `realistic`, `ảnh chụp`, `người thật`, …) ở dạng khẳng định bị từ chối riêng cảnh đó (`prompt_rejected`); các cảnh khác vẫn được tạo. Chỉ cho phép phủ định đứng ngay trước từ cấm hoặc cách bởi các từ đệm cố định `giống`, `mặt`, `như`, `phải`, `like`, `a`, `an`, `any`, `looking` (ví dụ `không giống mặt người thật`, `no photo`); cũng hỗ trợ `non-photorealistic`. Các từ khác và dấu câu ngăn phủ định lan sang từ cấm. Writer được dặn tránh các từ này cả ở dạng phủ định; Brand Guard vẫn chấm an toàn người thật của kịch bản.
 
 ## Chạy và test
 

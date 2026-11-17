@@ -2,9 +2,10 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.14 |
+| Phiên bản | 0.15 |
 | Ngày | 17/11/2026 |
-| Thay đổi ở 0.14 | **Nhiều người duyệt trong nhóm:** theo quyết định của Giám đốc ngày 17/11/2026, topic `#duyệt` nhận danh sách người duyệt `APPROVAL_APPROVER_IDS` (ID số, cách nhau dấu phẩy) cộng `TELEGRAM_OWNER_ID`; **một người bất kỳ** trong danh sách bấm ✅/❌ là đủ cho cả duyệt kịch bản và duyệt gói, người bấm trước có hiệu lực và dòng trạng thái ghi tên người bấm. Hermes vẫn không bao giờ duyệt; chat text "duyệt" vẫn không có hiệu lực |
+| Thay đổi ở 0.15 | **Nhiều người duyệt trong nhóm:** theo quyết định của Giám đốc ngày 17/11/2026, topic `#duyệt` nhận danh sách người duyệt `APPROVAL_APPROVER_IDS` (ID số, cách nhau dấu phẩy) cộng `TELEGRAM_OWNER_ID`; **một người bất kỳ** trong danh sách bấm ✅/❌ là đủ cho cả duyệt kịch bản và duyệt gói, người bấm trước có hiệu lực và dòng trạng thái ghi tên người bấm. Hermes vẫn không bao giờ duyệt; chat text "duyệt" vẫn không có hiệu lực |
+| Thay đổi ở 0.14 | Writer nhắm 90–120 giây trong giới hạn Shorts 3 phút; writer/motion không gửi trần token (timeout HTTP 600 giây), renderer dừng sau 2700 giây; bộ lọc hình chỉ chấp nhận phủ định đứng sát từ cấm; motion buộc dùng hình AI đã sinh (Issue #294) |
 | Thay đổi ở 0.13 | **Thời lượng Shorts:** theo quyết định của Giám đốc ngày 17/11/2026, video Shorts được dài tối đa **3 phút** (180 giây) thay cho 60 giây; ưu tiên 60–120 giây, chỉ dài hơn khi câu chuyện cần. Áp dụng cho QA gói, cổng kịch bản, lượt giọng của Video Factory, prompt/checklist thẻ và Channel Bible |
 | Thay đổi ở 0.12 | **Đổi tên kênh:** kênh YouTube VN đổi tên thành **B52 Blast** ([@B52Blast](https://www.youtube.com/@B52Blast)), thay cho Biết Thêm ([@bietthem.x](https://www.youtube.com/@bietthem.x)) theo quyết định của Giám đốc ngày 15/11/2026. Chỉ đổi tên và handle; kênh vẫn tiếng Việt, cùng định dạng Shorts 60 giây, nhân vật dẫn, giọng điệu, trụ cột và quy tắc (D8, Q3) |
 | Thay đổi ở 0.11 | **Trạng thái vận hành:** Phase 1–3 chạy trên server, Phase 2–4 đang chạy thật (T035, T036, T019). Video dựng theo **giọng trước** (giọng VieNeu → LLM `motion` → HyperFrames, plan `261114-1022`). **Hình hoạt hình AI** do container `image-factory` tạo trên GPU của server (SDXL/FLUX, giới hạn 12 GB VRAM, tắt cho tới khi đo đạt; T045). **CD tạo lại mọi container** mỗi lần deploy để mount theo đúng release (#250). Kiểm tra trên server qua workflow **Server check**, không cần SSH |
