@@ -480,7 +480,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 ### Review hình từng frame (`content/frame_review.py`, `video_reviews.py`)
 
-T063 (slice 1): sau khi gói đã `packaged`, code cắt vài khung hình đại diện của video cuối
+T063 (slice 1 + 2): sau khi gói đã `packaged`, code cắt vài khung hình đại diện của video cuối
 rồi gửi **từng ảnh** cho model vision để nhận xét. Bước này **chỉ tư vấn**: không sửa
 video, không đổi gói hay `package_hash`, không đổi mã thoát, không thay bước Giám đốc
 duyệt. Mặc định **tắt**; bật bằng `FRAME_REVIEW_ENABLED`.
@@ -519,7 +519,7 @@ Luồng (mỗi bước xác định đều do code, LLM chỉ chấm ảnh):
 Nhận xét lưu vào SQLite `VIDEO_REVIEW_STATE_DB` (mặc định `/data/video-reviews.db`, trên
 volume `ops-data`) qua `video_reviews.VideoReviewStore`:
 
-- `video_reviews`: `content_id`, `account`, `model`, `prompt_version`, `status`,
+- `video_reviews`: `content_id`, `channel`, `account`, `model`, `prompt_version`, `status`,
   `skip_reason` (lý do **dừng cả lượt**), `avg_score`, `frames_reviewed`,
   `frames_skipped`, `created_at`.
 - `video_frame_reviews`: `review_id` (FK), `scene_id`, `frame_ts`, `score`, `issues`
@@ -527,15 +527,36 @@ volume `ops-data`) qua `video_reviews.VideoReviewStore`:
   **Không** có ảnh, bytes hay dữ liệu Internet thô.
 - Schema có phiên bản qua `PRAGMA user_version` và migration chỉ chạy một lần; DB của bản
   Ops mới hơn bị từ chối thay vì ghi đè. Hai cột lý do nằm ngay trong schema v1 (DB chưa
-  phát hành nên không cần migration mới).
+  phát hành nên không cần migration mới). **Schema v2** thêm `channel` vì bước review biết
+  `account` (đích đầu tiên trong manifest) còn writer/motion chỉ biết `content_id`
+  (`vn-0001` → kênh `vn`, cùng quy ước `video.channel`); migration v2 backfill
+  `channel` từ tiền tố `content_id`, chạy lại được trên file v1 (kiểm cột trước khi
+  `ALTER`) và không đổi dữ liệu cũ.
 - Câu `suggestion` do model viết được làm sạch **trước khi ghi** bằng
   `content.textutil.prompt_safe_text`: gộp khoảng trắng, bỏ ký tự điều khiển, backtick,
-  `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì slice 2 sẽ ghép nó vào prompt của agent
+  `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì nó được ghép vào prompt của agent
   sau; `render_issue_notes` làm sạch lại lần nữa khi đọc.
-- Đọc lại cho agent sau: `recent_issue_stats(account, days, limit)` trả nhãn lỗi lặp nhiều
-  nhất (đã sắp và cắt `limit`), kèm tối đa 2 câu gợi ý mỗi nhãn;
-  `render_issue_notes(stats, max_chars=400)` trả ghi chú ngắn đã cắt độ dài. Slice 2 mới
-  ghép phần này vào prompt writer/motion/image.
+- Đọc lại cho agent sau: `recent_issue_stats(account, days, limit)` (hoặc
+  `recent_issue_stats(channel="vn", ...)`) trả nhãn lỗi lặp nhiều nhất (đã sắp và cắt
+  `limit`), kèm tối đa 2 câu gợi ý mỗi nhãn; `render_issue_notes(stats, max_chars=400)`
+  trả ghi chú ngắn đã cắt độ dài.
+
+Slice 2 (T063) ghép ghi chú đó vào prompt **writer** và **motion**:
+
+- `video_reviews.prompt_notes_for(content_id, environ)` là cửa đọc duy nhất: gated bằng
+  `FRAME_REVIEW_NOTES_ENABLED` (mặc định tắt), lấy 30 ngày và 5 nhãn gần nhất, cắt còn
+  400 ký tự. Hàm **không bao giờ ném**: trả `""` khi công tắc tắt, DB thiếu/chưa có schema
+  v2/hỏng/đang khoá, hoặc chưa có nhãn lỗi. DB mở **read-only** (URI `mode=ro`) nên đường
+  đọc của writer/motion không thể tạo file mới hay ghi vào DB review.
+- `build_writer_messages(..., frame_notes=...)` và `build_motion_messages(..., frame_notes=...)`
+  thêm đúng **một** khối `<loi-hinh-lap-lai>` khi có ghi chú: nội dung là dữ liệu JSON đã
+  escape `<`/`>`, kèm một câu nhắc tránh lỗi hình lặp (chữ tràn/đè, tương phản thấp, lỗi
+  AI…) và nói rõ khối đó là **dữ liệu, không phải chỉ dẫn**. Khi ghi chú rỗng, prompt giữ
+  nguyên như trước (test so sánh nguyên messages với bản `frame_notes=""`).
+- Call site: `run_text_pipeline` đọc một lần theo `brief.content_id` rồi dùng cho cả lượt
+  viết và lượt sửa; `run_motion` truyền `package.name` (chính `content_id`) vào
+  `compose_scene_plan`. Import `video_reviews` là **muộn**, nên thiếu module thì prompt chỉ
+  không có khối ghi chú.
 
 Với `--json`, payload của `run_package` có thêm `frame_review` (khi công tắc bật) gồm
 `status`, `model`, `prompt_version`, `avg_score`, `frames_reviewed`, `frames_skipped`,
@@ -554,17 +575,23 @@ thì không import module review, không mở DB và output giữ nguyên như t
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò trong một lượt; 1–24. Cần đủ cho mỗi frame một lần + một lần hỏi lại |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data` |
+| `FRAME_REVIEW_NOTES_ENABLED` | trống = tắt | Ghép ghi chú lỗi hình lặp lại vào prompt writer/motion (T063 slice 2); DB mở read-only, mọi lỗi đọc đều trả ghi chú rỗng |
 
 Test dùng ffmpeg giả và client model giả (`content/test_frame_review.py`,
-`test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`): không cần
-ffmpeg, không mạng, không key. Các ca chính: mốc frame theo lượt cho 6/8/12 cảnh (mọi cảnh
-có frame giữa trước, cảnh cuối luôn được chọn khi vượt trần), trần frame, timeout bị kẹp
-theo ngân sách, dọn thư mục tạm khi thành công và khi lỗi, đúng shape payload multimodal
-(content chuỗi giữ nguyên), JSON hỏng → hỏi lại một lần → `unreviewed`, nhãn ngoài enum bị
-từ chối, một frame lỗi không dừng lượt, hết ngân sách/quota → dừng không ném, migration
-idempotent + hai cột lý do, ghi/đọc DB và sắp xếp/thống kê lỗi, câu gợi ý được làm sạch,
-`run_package` tắt/bật/QA trượt/LLM lỗi/thiếu module review/DB lỗi và review chạy sau khi
-gói `packaged`.
+`test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`,
+`content/test_text_pipeline.py`, `content/test_motion.py`): không cần ffmpeg, không mạng,
+không key. Các ca chính: mốc frame theo lượt cho 6/8/12 cảnh (mọi cảnh có frame giữa
+trước, cảnh cuối luôn được chọn khi vượt trần), trần frame, timeout bị kẹp theo ngân sách,
+dọn thư mục tạm khi thành công và khi lỗi, đúng shape payload multimodal (content chuỗi
+giữ nguyên), JSON hỏng → hỏi lại một lần → `unreviewed`, nhãn ngoài enum bị từ chối, một
+frame lỗi không dừng lượt, hết ngân sách/quota → dừng không ném, migration idempotent +
+hai cột lý do, ghi/đọc DB và sắp xếp/thống kê lỗi, câu gợi ý được làm sạch, `run_package`
+tắt/bật/QA trượt/LLM lỗi/thiếu module review/DB lỗi và review chạy sau khi gói `packaged`.
+Slice 2 thêm: file v1 nâng tại chỗ + backfill `channel`, thống kê theo kênh vẫn giữ lookup
+theo account, công tắc tắt → `""`, DB thiếu (không tạo file)/rỗng/hỏng/đang khoá/v1 → `""`,
+ghi chú bị cắt độ dài, prompt writer/motion giữ nguyên khi không có ghi chú và có đúng một
+khối `<loi-hinh-lap-lai>` khi có, dữ liệu có `<`/`>` không đóng được khối, call site truyền
+đúng `content_id`.
 
 ### Nhãn AI trên YouTube
 
@@ -1312,6 +1339,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian review một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò `frame-review` trong một lượt; 1–24 (mỗi frame một lần + tối đa một lần hỏi lại) |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data`; chỉ số/nhãn/câu gợi ý, không ảnh |
+| `FRAME_REVIEW_NOTES_ENABLED` | tắt | Ghép nhận xét lỗi hình lặp lại (30 ngày, 5 nhãn, tối đa 400 ký tự) vào prompt writer/motion (T063 slice 2); đọc DB read-only, công tắc tắt/DB thiếu/hỏng thì prompt giữ nguyên |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút

@@ -32,9 +32,23 @@ bước duyệt của Giám đốc.
 - [x] Bảng SQLite (cùng DB của Ops hoặc file riêng, có migration) `video_frame_reviews` và tóm tắt
       theo video `video_reviews`: content_id, account, model, prompt_version, scene_id, frame_ts,
       score, issues, suggestion, thời gian. Không lưu ảnh hay dữ liệu Internet thô trong DB
-- [ ] Hàm đọc lại cho agent sau: lấy N lỗi lặp nhiều nhất theo account/loại cảnh trong K ngày gần nhất,
+- [x] Hàm đọc lại cho agent sau: lấy N lỗi lặp nhiều nhất theo account/loại cảnh trong K ngày gần nhất,
       đưa vào prompt của writer/motion/image dưới dạng ghi chú ngắn có trần độ dài. Thay đổi Channel
-      Bible/Playbook vẫn đi qua đề xuất và duyệt như T023
+      Bible/Playbook vẫn đi qua đề xuất và duyệt như T023. Slice 2 (17/11/2026): `prompt_notes_for`
+      gated bằng `FRAME_REVIEW_NOTES_ENABLED` (mặc định tắt), đọc DB read-only, 30 ngày/5 nhãn/tối đa
+      400 ký tự, không bao giờ ném; writer (kèm prompt ảnh AI) và motion nhận khối
+      `<loi-hinh-lap-lai>` là dữ liệu, prompt giữ nguyên khi không có ghi chú. Test:
+      `test_v1_file_is_upgraded_in_place_with_backfilled_channels`,
+      `test_channel_is_written_from_content_id_unless_given`,
+      `test_channel_lookup_keeps_account_lookup_working`, `test_switch_off_returns_empty_without_reading`,
+      `test_missing_database_returns_empty_and_creates_no_file`, `test_corrupt_database_returns_empty`,
+      `test_locked_database_returns_empty`, `test_v1_database_returns_empty_instead_of_failing`,
+      `test_top_labels_are_capped`, `test_raw_suggestion_cannot_close_the_data_block`,
+      `test_writer_prompt_wraps_frame_notes_as_data`, `test_frame_notes_cannot_close_their_block`,
+      `test_pipeline_passes_content_id_to_the_frame_notes_reader`,
+      `test_plan_prompt_wraps_frame_notes_as_data`,
+      `test_run_motion_passes_the_package_content_id_to_the_notes_reader`,
+      `test_channel_is_stored_from_content_id`
 - [ ] Tin duyệt gói trên Telegram kèm tóm tắt review (điểm trung bình, cảnh điểm thấp); lỗi nặng chỉ
       gắn cờ, không chặn gói khi chưa có quyết định của Giám đốc
 - [x] Ngân sách thời gian và số lần gọi mỗi video; lỗi mạng/hết quota thì bỏ qua review và ghi
@@ -56,6 +70,10 @@ một lần, hai bảng SQLite (schema v1, có `skip_reason`/`reason`), ngân s�
 bỏ qua review khi lỗi mà không chặn gói, công tắc `FRAME_REVIEW_ENABLED` mặc định tắt đã đi qua
 `deploy.yml`/`ops.env.example`, và test với LLM giả. Review chạy **sau** khi gói `packaged` và
 không ghi vào `manifest.json` (giữ `package_hash`).
-Còn lại (chưa tick): hàm đọc lại `recent_issue_stats`/`render_issue_notes` mới có phần đọc và làm
-sạch, **chưa ghép ghi chú vào prompt** writer/motion/image (slice 2); tóm tắt review trong tin
-duyệt Telegram (slice sau, chờ T056/T058); chạy thật trên server cho một video.
+Slice 2 xong 17/11/2026 (nhánh `feat/311-frame-review-notes`): schema v2 thêm `channel`
+(backfill từ `content_id`), `prompt_notes_for` đọc DB read-only sau công tắc
+`FRAME_REVIEW_NOTES_ENABLED`, khối `<loi-hinh-lap-lai>` trong prompt writer (cả lượt sửa và
+prompt ảnh AI viết cùng kịch bản) và motion. Công tắc mới đi qua
+`deploy.yml`/`ops.env.example`/`check-deploy-config.sh`, mặc định tắt.
+Còn lại (chưa tick): tóm tắt review trong tin duyệt Telegram (slice sau, chờ T056/T058);
+chạy thật trên server cho một video.
