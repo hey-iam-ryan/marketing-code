@@ -207,6 +207,7 @@ services:
       # duy nhất có token Issue, nên nó đọc tệp yêu cầu của mirror và ghi kết quả lại.
       KANBAN_INTAKE_ENABLED: ${KANBAN_INTAKE_ENABLED:-}
       KANBAN_INTAKE_DIR: ${KANBAN_INTAKE_DIR:-/kanban-intake}
+      KANBAN_INTAKE_MAX_PER_HOUR: ${KANBAN_INTAKE_MAX_PER_HOUR:-}
     volumes:
       - ops-data:/data
       # Bản trạng thái JSON nhỏ cho ops-mcp; Ops là người ghi duy nhất vào volume này.

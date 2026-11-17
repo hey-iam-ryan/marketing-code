@@ -1882,8 +1882,9 @@ ký tự sau khi lọc ký tự điều khiển; `body` có thể chứa khối 
 ```
 
 `status` là `created`, `cancelled`, `rejected` hoặc `error`; `issue_number`/`content_id`
-là `null` khi chưa biết. Ops xóa tệp yêu cầu sau khi ghi kết quả. Kết quả bị ghi đè khi
-cùng `task_id` có yêu cầu mới (ví dụ `create` rồi `cancel`).
+là `null` khi chưa biết. Ops xóa tệp yêu cầu sau khi xử lý xong; riêng hủy thẻ lỗi giữ
+tệp lại để nhịp sau thử lại. Kết quả bị ghi đè khi cùng `task_id` có yêu cầu mới (ví dụ
+`create` rồi `cancel`).
 
 ### Hành vi
 
@@ -1891,11 +1892,16 @@ cùng `task_id` có yêu cầu mới (ví dụ `create` rồi `cancel`).
   marker ẩn `<!-- kanban:<task_id> -->` và giữ khối brief YAML nếu thẻ có. Issue mang
   label `loai:noi-dung`, `tt:ready`, `kenh:vn`, `nv:copywriter-vn` để Dispatcher nhận
   ngay nhịp sau.
+- **Giới hạn tốc độ**: mỗi nhịp chỉ gọi `create` tối đa 3 lần; mỗi giờ tối đa
+  `KANBAN_INTAKE_MAX_PER_HOUR` thẻ (mặc định 10). Yêu cầu vượt trần nhận kết quả
+  `rejected` kèm lý do và **không** gọi `create`; yêu cầu trùng `task_id` vẫn trả kết
+  quả cũ mà không tốn lượt.
 - **Cấp `content_id`**: khối brief chưa có `content_id` được cấp số kế tiếp bằng đúng
   `content.cards.next_free_content_id` trên toàn bộ Issue `loai:noi-dung` (kể cả đã
-  đóng), rồi ghi vào khối YAML. Brief đã có `content_id` hợp lệ được giữ nguyên. Thẻ
-  không có khối brief thì không cấp số (Dispatcher sẽ đặt `tt:bi-chan` như mọi thẻ thiếu
-  brief). `content_id` đã biết được trả trong tệp kết quả.
+  đóng), rồi ghi vào khối YAML. Brief đã có `content_id` hợp lệ được giữ nguyên, nhưng
+  bị **từ chối** nếu số đó đã có trên Issue nội dung khác (Dispatcher sẽ bỏ qua thẻ
+  trùng số). Thẻ không có khối brief thì không cấp số (Dispatcher sẽ đặt `tt:bi-chan`
+  như mọi thẻ thiếu brief). `content_id` đã biết được trả trong tệp kết quả.
 - **Chống trùng**: mỗi `task_id` tạo đúng một Issue. Ops ghi `task_id → issue_number`
   vào SQLite (`/data/ops-kanban-intake.db` trên volume `ops-data`) ngay sau khi GitHub
   trả số, **và** trước khi tạo còn quét marker trong mọi Issue nội dung (kể cả đã đóng).
@@ -1904,9 +1910,16 @@ cùng `task_id` có yêu cầu mới (ví dụ `create` rồi `cancel`).
 - **Hủy**: yêu cầu `cancel` đóng Issue đã ánh xạ và thêm bình luận
   "Giám đốc lưu trữ thẻ trên board Kanban". Dispatcher đã coi thẻ đóng là dừng job
   (job chuyển `rejected`, lý do "Thẻ đã đóng"). Hủy lần hai không đóng/bình luận lặp.
-- **Dữ liệu, không phải chỉ dẫn**: tiêu đề/thân thẻ chỉ được đọc như trường dữ liệu, lọc
-  ký tự điều khiển và ghép vào thân Issue; Ops không chạy lệnh, không gọi LLM. Log chỉ
-  có `task_id` và lý do do code sinh, không có tiêu đề/thân thẻ hay token.
+  Hủy lỗi (GitHub/DB) ghi kết quả `error` và **giữ tệp yêu cầu** để nhịp sau thử lại,
+  không báo nhầm `created`.
+- **Dữ liệu, không phải chỉ dẫn**: tiêu đề/mô tả thẻ nằm trong khối mã `text` có hàng
+  rào đúng mẫu `content.cards`; mention `@`, từ khoá `Closes/Fixes/Resolves #N` và tham
+  chiếu `#N`/`owner/repo#N` bị vô hiệu hoá (chèn ký tự vô hình) nên không ping hay đóng
+  được gì; tiêu đề Issue cũng được khử mention. Brief nằm trong khối YAML/JSON riêng ở
+  cuối Issue để Dispatcher đọc như cũ. Ops không chạy lệnh, không gọi LLM. Log chỉ có
+  `task_id` và lý do do code sinh, không có tiêu đề/thân thẻ hay token.
+- **Tệp hỏng**: một tệp sai UTF-8/JSON/giá trị chỉ sinh kết quả `rejected` cho chính nó;
+  các yêu cầu khác trong cùng nhịp vẫn được xử lý.
 
 ### Cấu hình (biến môi trường)
 
@@ -1914,6 +1927,7 @@ cùng `task_id` có yêu cầu mới (ví dụ `create` rồi `cancel`).
 |---|---|---|
 | `KANBAN_INTAKE_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
 | `KANBAN_INTAKE_DIR` | `/kanban-intake` | Gốc hợp đồng tệp (`requests/`, `results/`) trên volume `kanban-intake` |
+| `KANBAN_INTAKE_MAX_PER_HOUR` | `10` | Trần tạo thẻ mỗi giờ; trống hoặc không hợp lệ dùng 10, mỗi nhịp vẫn tối đa 3 |
 | `PLANNER_GITHUB_TOKEN` | — | Token Issues dùng chung Planner/Dispatcher (bí mật, trong `ops.env`) |
 | `DISPATCHER_GITHUB_REPO` | `hey-iam-ryan/marketing-code` | Repo nội dung nhận Issue, đọc như Dispatcher |
 
