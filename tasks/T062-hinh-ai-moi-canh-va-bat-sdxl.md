@@ -12,14 +12,14 @@ SDXL (image-factory) đã chạy trên server và lượt hình đã có trong D
 `plans/261115-1130-214-ai-cartoon-images/phase-05-every-scene-and-enable.md`.
 
 ## Tiêu chí nghiệm thu
-- [ ] Số giây mỗi hình SDXL Lightning 1080x1920 trên GPU0 ghi vào #214 (Server check `image-bench`)
-- [ ] `ai-generated` có trong `LICENSES` của `scripts/scene_script.py` và `docs/scene-script.md`
-- [ ] Nâng `MAX_IMAGES_PER_REQUEST` (hiện 6, chỉ là hằng số an toàn) cho khớp số cảnh tối đa của kịch bản; test 8 và 12 cảnh không còn lỗi
-- [ ] Nếu mỗi hình mất trên ~60 giây: đề xuất bật GPU1 (`image-gpu1`) để Hậu quyết
-- [ ] Ngân sách thời gian lượt hình; cảnh vượt ngân sách hoặc lỗi rơi về preset; `report.json` ghi `ai_images` và `ai_image_fallbacks`
-- [ ] Prompt writer mặc định `ai_image` trừ cảnh số liệu, bản đồ, timeline; không vẽ người thật giống mặt
-- [ ] `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` được deploy quản lý và có trong `check-deploy-config.sh`
-- [ ] Bật trên server; một video thật dựng ≤ 15 phút (phase 04 của plan, cùng Vuong)
+- [x] Số giây mỗi hình SDXL Lightning 1080x1920 trên GPU0 ghi vào #214 (Server check `image-bench`)
+- [x] `ai-generated` có trong `LICENSES` của `scripts/scene_script.py` và `docs/scene-script.md`
+- [x] Nâng `MAX_IMAGES_PER_REQUEST` (hiện 6, chỉ là hằng số an toàn) cho khớp số cảnh tối đa của kịch bản; test 8 và 12 cảnh không còn lỗi
+- [x] Nếu mỗi hình mất trên ~60 giây: đề xuất bật GPU1 (`image-gpu1`) để Hậu quyết
+- [x] Ngân sách thời gian lượt hình; cảnh vượt ngân sách hoặc lỗi rơi về preset; `report.json` ghi `ai_images` và `ai_image_fallbacks`
+- [x] Prompt writer mặc định `ai_image` trừ cảnh số liệu, bản đồ, timeline; không vẽ người thật giống mặt
+- [x] `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` được deploy quản lý và có trong `check-deploy-config.sh`
+- [x] Bật trên server; một video thật dựng ≤ 15 phút (phase 04 của plan, cùng Vuong)
 
 ## Ghi chú
 Làm cùng T045 (Vuong); T045 đóng khi Giám đốc chấm hình qua bước duyệt gói. Không sửa `services/ops/approvals.py`
