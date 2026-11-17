@@ -4665,6 +4665,67 @@ class ApprovalDelegationTest(unittest.TestCase):
             self.store.get_request(request.short_id).state, "pending"
         )
 
+    def test_daily_cap_is_checked_before_hashing_videos_and_scripts(self):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 1 video/ngày",
+            update_id=1,
+            message_id=6130,
+        )
+        self.write_auto_package("vn-0001")
+        self.service.post_request("vn-0001")
+        self.write_auto_script("vn-0002")
+        self.service.post_request(
+            "vn-0002",
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        self.write_auto_package("vn-0003")
+        second = self.service.post_request("vn-0003")
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "pending"
+        )
+        self.write_auto_script("vn-0004")
+        script = self.service.post_request(
+            "vn-0004",
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        self.assertEqual(
+            self.store.get_request(script.short_id).state, "pending"
+        )
+
+        hashes = []
+        original_hash = approvals.package.current_hash_of
+
+        def counting_hash(*args, **kwargs):
+            hashes.append(args)
+            return original_hash(*args, **kwargs)
+
+        script_hashes = []
+        original_digest = approvals._script_digest
+
+        def counting_digest(*args, **kwargs):
+            script_hashes.append(args)
+            return original_digest(*args, **kwargs)
+
+        with mock.patch.object(
+            approvals.package, "current_hash_of", side_effect=counting_hash
+        ), mock.patch.object(
+            approvals, "_script_digest", side_effect=counting_digest
+        ):
+            self.service.auto_approve_pending(self.now[0])
+
+        self.assertEqual(hashes, [])
+        self.assertEqual(script_hashes, [])
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "pending"
+        )
+        self.assertEqual(
+            self.store.get_request(script.short_id).state, "pending"
+        )
+
     def test_daily_video_limit_falls_back_to_buttons(self):
         self.send("tự duyệt 2 ngày, tối đa 2 video/ngày")
         requests = []

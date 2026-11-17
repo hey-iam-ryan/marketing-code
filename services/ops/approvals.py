@@ -3825,6 +3825,16 @@ class ApprovalService:
         if request.message_id is None:
             # Thẻ chưa gửi: tự duyệt bây giờ sẽ không có tin để sửa trạng thái.
             return "card_not_sent"
+        if request.kind not in (KIND_PACKAGE, KIND_SCRIPT):
+            return "unknown_kind"
+        pinned = request.pinned_hash
+        if not isinstance(pinned, str) or not pinned:
+            return "missing_hash"
+        # Chốt rẻ trước: đã đủ suất ngày thì không đọc manifest hay hash video/
+        # kịch bản mỗi nhịp chỉ để rồi từ chối.
+        limit_blocker = self._daily_limit_blocker(request, delegation, now)
+        if limit_blocker is not None:
+            return limit_blocker
         if self._request_requires_video(request):
             # Yêu cầu gói tạo trước bản có video: Giám đốc chưa xem video, không tự duyệt.
             return "needs_video"
@@ -3843,17 +3853,12 @@ class ApprovalService:
             return "targets_changed"
         if any(target not in self._queues for target in targets):
             return "unmapped_targets"
-        pinned = request.pinned_hash
-        if not isinstance(pinned, str) or not pinned:
-            return "missing_hash"
         if request.kind == KIND_SCRIPT:
             if _script_digest(self._root, request.content_id) != pinned:
                 return "hash_changed"
             if not _ai_label_ok(manifest, {}):
                 return "ai_label"
-            return self._daily_limit_blocker(request, delegation, now)
-        if request.kind != KIND_PACKAGE:
-            return "unknown_kind"
+            return None
         if manifest.get("state") != "packaged":
             return "state"
         if package.current_hash_of(request.content_id, self._root) != pinned:
@@ -3867,7 +3872,7 @@ class ApprovalService:
             return "ai_label"
         if not _asset_licences_ok(report):
             return "licences"
-        return self._daily_limit_blocker(request, delegation, now)
+        return None
 
     def _daily_limit_blocker(
         self,
