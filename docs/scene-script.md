@@ -57,6 +57,9 @@ Mười giá trị `frame` gồm năm khung số liệu cũ và năm khung kể 
 Loại hình ảnh `news_image` và `news_clip` dùng ảnh/clip tin tức thật, bắt buộc có `asset`.
 `map_code` và `timeline_code` dựng bằng code nên không cần `asset`.
 
+Với cảnh `ai_image`, `visual.description` là prompt gửi image-factory nên Writer viết bằng tiếng Anh;
+SDXL hiểu tiếng Anh tốt hơn hẳn và bám đúng chủ thể của cảnh. `narration` và các trường khác vẫn là tiếng Việt.
+
 ### Danh mục giấy phép
 
 `asset.license` phải là một trong: `public-domain`, `cc-by`, `cc-by-sa`, `licensed`,

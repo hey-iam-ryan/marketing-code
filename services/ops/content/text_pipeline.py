@@ -163,9 +163,12 @@ scenes:
 HÌNH MINH HỌA:
 - Mặc định dùng visual.type: ai_image cho mọi cảnh có thể; ngoại lệ số liệu dùng chart_code,
   bản đồ dùng map_code, timeline dùng timeline_code.
-- visual.description tả hình hoạt hình phẳng theo màu Channel Bible, không chữ; không dùng
-  tên người thật. Trong visual.description không dùng "người thật", "ảnh thật", "chân thực",
-  "photorealistic", kể cả dạng phủ định; dùng "nhân vật hoạt hình, không giống ai cụ thể"
+- Với cảnh ai_image, visual.description là prompt tạo hình nên viết bằng TIẾNG ANH (model hình
+  hiểu tiếng Anh tốt hơn hẳn tiếng Việt); narration và mọi trường khác vẫn viết tiếng Việt.
+  Mô tả cụ thể chủ thể, hành động và bối cảnh của cảnh, hình hoạt hình phẳng theo màu Channel Bible
+  (giữ mã màu hex), kết thúc bằng "no text"; không dùng tên người thật.
+  Trong visual.description không dùng "photo", "photorealistic", "realistic", "real person",
+  "lifelike", kể cả dạng phủ định; dùng "cartoon character, not resembling any specific person"
   để tránh tạo người giống mặt. asset: {source: "sdxl-base-1.0 · CreativeML Open RAIL++-M", license: ai-generated}.
 - Khi có hình AI, đặt ai_disclosure.synthetic_images: true.
 

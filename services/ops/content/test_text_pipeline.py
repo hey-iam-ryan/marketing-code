@@ -244,7 +244,8 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("90-120 giây", prompt)
         self.assertIn("kể cả dạng phủ định", prompt)
         for text in ("mọi cảnh có thể", "chart_code", "map_code", "timeline_code", "Channel Bible",
-                     "không chữ", "không giống ai cụ thể", "tên người thật", "photorealistic", "ai-generated",
+                     "TIẾNG ANH", "no text", "not resembling any specific person", "tên người thật",
+                     "photorealistic", "real person", "ai-generated",
                      "sdxl-base-1.0", "synthetic_images: true"):
             self.assertIn(text, prompt)
 
