@@ -3,8 +3,8 @@ id: T063
 title: "Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite"
 stream: S2
 issue: 311
-status: inbox
-wait: [T052]
+status: dang-lam
+wait: []
 ---
 ## Mục tiêu và đầu ra
 Sau khi Video Factory dựng xong và QA bằng code (`services/ops/content/package_qa.py`) đạt, thêm một
@@ -17,8 +17,10 @@ LLM chỉ làm phần chấm ảnh. Bước review chỉ tư vấn: không tự 
 bước duyệt của Giám đốc.
 
 ## Tiêu chí nghiệm thu
-- [ ] POC xác nhận `deepseek-v4.1-flash` qua OpenCode Go nhận ảnh đầu vào (vision). Nếu không nhận
-      được thì dừng, ghi kết quả vào Issue và chờ Giám đốc chọn model khác (không tự đổi model)
+- [x] POC xác nhận `deepseek-v4.1-flash` qua OpenCode Go nhận ảnh đầu vào (vision). Nếu không nhận
+      được thì dừng, ghi kết quả vào Issue và chờ Giám đốc chọn model khác (không tự đổi model).
+      Đã xác nhận 16/11/2026: `opencode run -m opencode-go/deepseek-v4.1-flash -f test.png` với
+      PNG tổng hợp trả đúng "Blue background; a red rectangle in the middle."
 - [ ] Cắt frame xác định bằng ffmpeg theo mốc cảnh trong `report.json` (mặc định 3 frame/cảnh: đầu,
       giữa, cuối; có trần số frame mỗi video). Frame chỉ nằm trong thư mục tạm của job, không commit
 - [ ] Model trả JSON theo schema cố định cho mỗi frame: `scene_id`, `frame_ts`, `score` (1–5),
@@ -40,6 +42,7 @@ bước duyệt của Giám đốc.
 - [ ] Chạy thật trên server cho một video, Giám đốc xem nhận xét thấy hữu ích
 
 ## Ghi chú
-Chờ T052 vì T052 thêm provider `opencode-go` cho Ops. Không sửa `services/ops/approvals.py` khi
-T056/T058 còn mở; phối hợp nếu cần chèn tóm tắt vào tin duyệt. Đây là thay đổi chạm luồng duyệt
-nên cần reviewer thứ hai theo `AGENTS.md`.
+Đã bỏ chờ T052 (16/11/2026): provider `opencode-go` đã vào `main` qua PR #264, nên điều kiện
+của T063 đã đủ; T052 chỉ còn bài kiểm dựng trên server và không chặn slice này.
+Không sửa `services/ops/approvals.py` khi T056/T058 còn mở; phối hợp nếu cần chèn tóm tắt review
+vào tin duyệt (slice sau). Đây là thay đổi chạm luồng duyệt nên cần reviewer thứ hai theo `AGENTS.md`.
