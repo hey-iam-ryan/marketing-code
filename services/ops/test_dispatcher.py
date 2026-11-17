@@ -5253,6 +5253,25 @@ class RenderDirectorStepTest(unittest.TestCase):
         request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
         self.assertNotIn("director", request)
 
+    def test_a_composition_with_crlf_still_matches_its_plan_digest(self):
+        # Text-mode reads turn CRLF into LF; the digest is over the written bytes, so a
+        # CR in the composition (e.g. from a custom scene) must not make it plan_stale.
+        composition = self.package / "composition.html"
+        html = composition.read_bytes().decode("utf-8").replace("\n", "\r\n", 1)
+        self.assertIn("\r\n", html)
+        composition.write_bytes(html.encode("utf-8"))
+        plan_path = self.package / "scene_plan.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan["composition_sha256"] = composition_digest(html)
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        changed = [{"slot": "lines", "sentence": 2, "effect": "line-reveal"}]
+        step = self.make_step(client=_FakeDirectorClient([_director_reply(changed)]))
+
+        status = step.status(CONTENT_ID, self.token)
+
+        self.assertEqual(self._director()["status"], "changed")
+        self.assertEqual(status.state, "pending")
+
     def test_a_second_status_call_does_not_review_again(self):
         self.step.status(CONTENT_ID, self.token)
         self.step.status(CONTENT_ID, self.token)

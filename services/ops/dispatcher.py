@@ -4824,11 +4824,16 @@ def _json_bytes(payload: Mapping[str, Any]) -> bytes:
 
 
 def _read_text_quietly(path: Path) -> str | None:
-    """Đọc UTF-8 của một file gói; ``None`` nếu thiếu, là symlink hoặc hỏng."""
+    """Đọc UTF-8 của một file gói; ``None`` nếu thiếu, là symlink hoặc hỏng.
+
+    Giải mã từ byte thay vì ``read_text``: chế độ text đổi CRLF thành LF, khi đó digest
+    ``composition_sha256`` (tính trên byte đã ghi) không bao giờ khớp và Đạo diễn âm
+    thầm bỏ qua với ``plan_stale``.
+    """
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
 
