@@ -314,6 +314,106 @@ def _read_dispatcher(
     return result
 
 
+def _read_delegation(
+    conn: sqlite3.Connection | None,
+    now: float,
+    day_start: float,
+    day_end: float,
+) -> dict[str, Any]:
+    """Tình trạng ủy quyền tự duyệt (T058); bảng chưa có thì coi như tắt."""
+    result: dict[str, Any] = {
+        "present": False,
+        "active": None,
+        "last": None,
+        "videos_today": 0,
+        "scripts_today": 0,
+        "events": [],
+    }
+    if conn is None:
+        return result
+    columns = _columns(conn, "approval_delegations")
+    if not columns:
+        return result
+    result["present"] = True
+    row = conn.execute(
+        "SELECT * FROM approval_delegations ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is not None:
+        last = {
+            "id": int(row["id"]),
+            "granted_at": float(row["granted_at"]),
+            "expires_at": float(row["expires_at"]),
+            "max_videos_per_day": int(row["max_videos_per_day"]),
+            "granted_by": int(row["granted_by"]),
+            "revoked_at": (
+                float(row["revoked_at"]) if row["revoked_at"] is not None else None
+            ),
+            "revoke_reason": row["revoke_reason"],
+        }
+        result["last"] = last
+        activated = (
+            "activated_at" not in columns
+            or row["activated_at"] is not None
+        )
+        if (
+            last["revoked_at"] is None
+            and activated
+            and last["expires_at"] > now
+        ):
+            result["active"] = {
+                key: last[key]
+                for key in (
+                    "id",
+                    "granted_at",
+                    "expires_at",
+                    "max_videos_per_day",
+                    "granted_by",
+                )
+            }
+
+    request_columns = _columns(conn, "approval_requests")
+    decision_columns = _columns(conn, "approval_auto_decisions")
+    if decision_columns:
+        for kind, key in (("package", "videos_today"), ("script", "scripts_today")):
+            result[key] = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM approval_auto_decisions"
+                    " WHERE kind = ? AND decided_at >= ? AND decided_at < ?",
+                    (kind, day_start, day_end),
+                ).fetchone()[0]
+            )
+    elif "delegation_id" in request_columns:
+        # DB cũ chưa có sổ chỉ-thêm: đọc tạm từ yêu cầu đã duyệt.
+        for kind, key in (("package", "videos_today"), ("script", "scripts_today")):
+            result[key] = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM approval_requests"
+                    " WHERE kind = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL AND decided_at IS NOT NULL"
+                    " AND decided_at >= ? AND decided_at < ?",
+                    (kind, day_start, day_end),
+                ).fetchone()[0]
+            )
+
+    if _columns(conn, "approval_delegation_events"):
+        rows = conn.execute(
+            "SELECT at, event, content_id, kind, actor_id, detail"
+            " FROM approval_delegation_events ORDER BY id DESC LIMIT 5"
+        ).fetchall()
+        result["events"] = [
+            {
+                "at": float(event["at"]),
+                "event": str(event["event"]),
+                "content_id": event["content_id"],
+                "kind": event["kind"],
+                "actor_id": event["actor_id"],
+                "detail": _clean_error(event["detail"]),
+            }
+            for event in rows
+        ]
+    return result
+
+
 def _read_approvals(
     conn: sqlite3.Connection | None, now: float, day_start: float, day_end: float
 ) -> dict[str, Any]:
@@ -322,6 +422,7 @@ def _read_approvals(
         "pending": [],
         "expired": 0,
         "decided_today": 0,
+        "delegation": _read_delegation(conn, now, day_start, day_end),
     }
     if conn is None:
         return result
@@ -1174,6 +1275,23 @@ def format_human(status: Mapping[str, Any]) -> str:
             f"  Hết hiệu lực: {data['expired']} (tổng)"
             f" · đã quyết định hôm nay: {data['decided_today']}"
         )
+        delegation = data.get("delegation") or {}
+        if (
+            isinstance(delegation, Mapping)
+            and delegation.get("present")
+            and delegation.get("last")
+        ):
+            active = delegation.get("active")
+            if isinstance(active, Mapping):
+                lines.append(
+                    "  Ủy quyền tự duyệt: đến "
+                    + _format_time(float(active["expires_at"]), tz)
+                    + f" · tối đa {active['max_videos_per_day']} video/ngày"
+                    + f" · hôm nay: {delegation.get('videos_today', 0)} video,"
+                    f" {delegation.get('scripts_today', 0)} kịch bản"
+                )
+            else:
+                lines.append("  Ủy quyền tự duyệt: đang tắt")
 
     lines.append("")
     lines.append("Hàng đợi đăng:")

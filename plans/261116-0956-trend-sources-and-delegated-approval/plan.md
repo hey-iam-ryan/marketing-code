@@ -34,7 +34,7 @@ Kế hoạch giữ các chốt an toàn ở phase 02 để giảm rủi ro mà k
 | # | Phase | Phụ thuộc | Trạng thái |
 |---|---|---|---|
 | 01 | [Nguồn xu hướng toàn cầu](phase-01-trend-sources.md) | — | in-progress (PR #280, T059) |
-| 02 | [AI tự duyệt khi được ủy quyền](phase-02-delegated-approval.md) | T056 / PR #284 merge (cùng `approvals.py`) | pending (T058) |
+| 02 | [AI tự duyệt khi được ủy quyền](phase-02-delegated-approval.md) | T056 / PR #284 merge (cùng `approvals.py`) | in-progress (T058) |
 
 ## Tiêu chí hoàn thành
 

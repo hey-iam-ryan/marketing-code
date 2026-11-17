@@ -1166,6 +1166,76 @@ class PipelineReportTest(unittest.TestCase):
         )
 
 
+class DelegationReportTest(unittest.TestCase):
+    """Ủy quyền tự duyệt hiện trong phần đường ống của báo cáo sáng (T058)."""
+
+    def test_active_delegation_line_shows_limit_and_today_counts(self):
+        section = build_pipeline_section(
+            {
+                "dispatcher": {"present": False, "counts": {}, "jobs": []},
+                "approvals": {
+                    "present": True,
+                    "pending": [],
+                    "delegation": {
+                        "present": True,
+                        "active": {
+                            "id": 1,
+                            "granted_at": NOW - 3600,
+                            "expires_at": NOW + 3600,
+                            "max_videos_per_day": 3,
+                            "granted_by": 111,
+                        },
+                        "last": {
+                            "revoked_at": None,
+                            "revoke_reason": None,
+                        },
+                        "videos_today": 2,
+                        "scripts_today": 1,
+                        "events": [],
+                    },
+                },
+                "queues": {},
+            }
+        )
+
+        message = format_message(
+            build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
+        )
+
+        self.assertIn("Ủy quyền tự duyệt: đang bật", message)
+        self.assertIn("tối đa 3 video/ngày", message)
+        self.assertIn("hôm nay 2 video, 1 kịch bản", message)
+
+    def test_revoked_delegation_is_reported_as_off(self):
+        section = build_pipeline_section(
+            {
+                "dispatcher": {"present": False, "counts": {}, "jobs": []},
+                "approvals": {
+                    "present": True,
+                    "pending": [],
+                    "delegation": {
+                        "present": True,
+                        "active": None,
+                        "last": {
+                            "revoked_at": NOW - 60,
+                            "revoke_reason": "revoked",
+                        },
+                        "videos_today": 1,
+                        "scripts_today": 0,
+                        "events": [],
+                    },
+                },
+                "queues": {},
+            }
+        )
+
+        message = format_message(
+            build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
+        )
+
+        self.assertIn("Ủy quyền tự duyệt: đang tắt", message)
+
+
 class DevProgressReportTest(unittest.TestCase):
     """Phần "Việc dev" trong báo cáo sáng, đọc tasks/*.md trong thư mục tạm."""
 

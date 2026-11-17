@@ -146,7 +146,7 @@ nguyên dòng đang có trên server.
 | Nhóm | GitHub Variable (cùng tên key trong `settings.env`) |
 |---|---|
 | Kênh Telegram | `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET` |
-| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_APPROVER_IDS`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` |
+| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_APPROVER_IDS`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`, `APPROVAL_DELEGATION_ENABLED` |
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
 | Phòng ban sống | `DEPARTMENT_CHAT_ENABLED`, `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID`, `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID`, `DEPARTMENT_CHAT_STATE_DB`, `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS` |
@@ -210,6 +210,7 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
 | `APPROVAL_APPROVER_IDS` (Variable) | Telegram duyệt | Không (mặc định chỉ `TELEGRAM_OWNER_ID`) | Danh sách ID số người được bấm ✅/❌ trong `#duyệt`, cách nhau bằng dấu phẩy; một người bất kỳ bấm là đủ, người bấm trước có hiệu lực | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; chỉ ID số dương, không `*`/username/tên |
 | `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db`; phải chứa mọi đích mặc định của brief và tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
+| `APPROVAL_DELEGATION_ENABLED` (Variable) | Telegram duyệt | Không (mặc định tắt) | Bật ủy quyền tự duyệt bằng tin nhắn của `TELEGRAM_OWNER_ID` trong `#duyệt` (T058) | Đặt `1` để bật; bot Ops phải tắt privacy mode hoặc tin nhắn phải nhắc bot |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Có | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
 | `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
 | `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-channel`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-channel`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |

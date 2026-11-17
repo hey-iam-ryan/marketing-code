@@ -34,6 +34,14 @@ của `README.md`. Không triển khai thành phần ngoài phạm vi nếu nhi�
 
 - Chỉ Publisher (code) được đăng nội dung sau khi Giám đốc duyệt. Hermes và coding
   agent không tự đăng bài. Phase 2 vẫn đăng thủ công; giữ cơ chế duyệt khi xây phase sau.
+- Giám đốc có thể **ủy quyền tự duyệt** bằng tin nhắn tự nhiên trong `#duyệt`; chỉ tin của
+  `TELEGRAM_OWNER_ID` trong đúng chat/topic mới cấp hoặc thu hồi được (code kiểm, không phải
+  AI). Trong thời hạn, Ops chỉ tự duyệt kịch bản/gói đạt đủ Brand Guard, QA, nhãn AI, giấy
+  phép, hash ghim và ánh xạ đích, tối đa 3 video/ngày (trần 7 ngày, 10 video/ngày); thiếu
+  điều kiện thì vẫn gửi nút. Hermes **không bao giờ tự cấp quyền**, chỉ giải thích cách ủy
+  quyền/thu hồi. Công tắc `APPROVAL_DELEGATION_ENABLED` mặc định tắt; thu hồi có hiệu lực
+  ngay, hết hạn tự quay về duyệt bằng nút. Mọi lần cấp/thu hồi/tự duyệt được ghi sổ và hiện
+  trong `ops_status`, báo cáo sáng.
 - Kanban là nguồn sự thật về công việc. Từ quyết định D4 ngày 2026-11-15, **mọi thẻ là Issue của
   `hey-iam-ryan/marketing-code`**: thẻ nội dung có label `loai:noi-dung`, dùng label trên GitHub Issue
   làm trạng thái chính, GitHub Projects để xem. **Việc dev ở repo này** dùng `streams/` (epic) và

@@ -37,6 +37,8 @@ from approvals import (
     ApprovalService,
     ApprovalStore,
     approval_settings_from_env,
+    cancel_delegated_jobs_without_service,
+    delegated_jobs_left_without_service,
     dispatcher_job_reader,
 )
 from dispatcher import (
@@ -322,14 +324,27 @@ def build_approvals(
         settings = approval_settings_from_env(env)
     except ValueError as exc:
         logging.error('Cấu hình duyệt Telegram không hợp lệ: %s', exc)
+        cancel_delegated_jobs_without_service(env, clock=clock)
         return None
     if settings is None:
-        logging.info('Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật')
+        cancel_delegated_jobs_without_service(env, clock=clock)
+        pending = delegated_jobs_left_without_service(env)
+        if pending:
+            logging.warning(
+                'APPROVAL_ENABLED đang tắt nhưng còn %d job tự duyệt chờ đăng'
+                ' (%s); không có dịch vụ duyệt nào chạy nên không thể quét/hủy.'
+                ' Bật lại APPROVAL_ENABLED hoặc hủy các job này.',
+                len(pending),
+                ', '.join(pending),
+            )
+        else:
+            logging.info('Duyệt Telegram tắt: APPROVAL_ENABLED chưa bật')
         return None
 
     token = env.get('TELEGRAM_CHANNEL_BOT_TOKEN', '')
     if not isinstance(token, str) or not token.strip():
         logging.warning('Duyệt Telegram tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN')
+        cancel_delegated_jobs_without_service(env, clock=clock)
         return None
 
     configured_root = packages_root if packages_root is not None else env.get('PACKAGES_ROOT')
@@ -357,19 +372,33 @@ def build_approvals(
         )
         return None
 
-    service = ApprovalService(
-        settings,
-        store,
-        account_queues,
-        bot_token=token.strip(),
-        transport=transport,
-        packages_root=root,
-        clock=clock,
-        resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
-        job_state_reader=dispatcher_job_reader(
-            (env.get('DISPATCHER_STATE_DB') or '').strip() or None
-        ),
-    )
+    try:
+        service = ApprovalService(
+            settings,
+            store,
+            account_queues,
+            bot_token=token.strip(),
+            transport=transport,
+            packages_root=root,
+            clock=clock,
+            resend_dir=(env.get('APPROVAL_RESEND_DIR') or '').strip() or None,
+            job_state_reader=dispatcher_job_reader(
+                (env.get('DISPATCHER_STATE_DB') or '').strip() or None
+            ),
+            telegram_username=(env.get('TELEGRAM_CHANNEL_CHAT_ID') or '').strip()
+            or None,
+        )
+    except (OSError, sqlite3.Error):
+        # Quét khởi động lỗi DB không được làm Ops chết; tắt phần duyệt và để
+        # vòng lặp chính tiếp tục chạy (các job còn lại không tự đăng qua đây).
+        store.close()
+        for queue in by_path.values():
+            queue.close()
+        logging.error(
+            'Duyệt Telegram tắt: không dựng được dịch vụ duyệt do lỗi DB'
+        )
+        cancel_delegated_jobs_without_service(env, clock=clock)
+        return None
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues
     )

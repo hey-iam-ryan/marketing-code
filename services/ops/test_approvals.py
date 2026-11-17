@@ -13,7 +13,9 @@ import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
+import unicodedata
 import unittest
 from dataclasses import replace
 from datetime import datetime
@@ -28,6 +30,7 @@ import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
     ACTION_REJECT,
+    KIND_PACKAGE,
     KIND_SCRIPT,
     MAX_CALLBACK_BYTES,
     MAX_UPDATES_PER_TICK,
@@ -42,9 +45,15 @@ from approvals import (  # noqa: E402
     approval_settings_from_env,
     callback_data,
     parse_callback_data,
+    parse_delegation_intent,
     video_upload_timeout,
 )
-from ops_queue import OpsQueue, State, TransientError  # noqa: E402
+from ops_queue import (  # noqa: E402
+    OpsQueue,
+    PermanentError,
+    State,
+    TransientError,
+)
 from telegram_channel import MAX_TEXT_LENGTH, utf16_length  # noqa: E402
 
 TOKEN = "123456:fake-token-for-test"
@@ -177,6 +186,20 @@ class FakePlatform:
         return f"remote-{len(self.published)}"
 
 
+class NumericPlatform:
+    """Nền tảng trả ``remote_id`` dạng số như Telegram Channel thật."""
+
+    def __init__(self):
+        self.published = []
+
+    def find_by_key(self, key):
+        return None
+
+    def publish(self, key, payload):
+        self.published.append((key, payload))
+        return str(1000 + len(self.published))
+
+
 def callback_update(
     update_id,
     data,
@@ -208,6 +231,33 @@ def callback_update(
     }
 
 
+def message_update(
+    update_id,
+    text,
+    *,
+    from_id=OWNER,
+    chat_id=CHAT_ID,
+    thread_id=THREAD_ID,
+    message_id=None,
+    is_bot=False,
+    date=None,
+    **extra,
+):
+    sender = {"id": from_id}
+    if is_bot:
+        sender["is_bot"] = True
+    message = {
+        "message_id": int(700 + update_id if message_id is None else message_id),
+        "date": int(NOW if date is None else date),
+        "text": text,
+        "from": sender,
+        "chat": {"id": int(chat_id)},
+        "message_thread_id": thread_id,
+    }
+    message.update(extra)
+    return {"update_id": update_id, "message": message}
+
+
 DEFAULT_VIDEO = b"fake-video-bytes"
 DEFAULT_CAPTIONS = {
     "captions/youtube.txt": "Caption YouTube mẫu",
@@ -231,6 +281,12 @@ def write_package(
     video=DEFAULT_VIDEO,
     captions=None,
     include_video=True,
+    script=None,
+    report=None,
+    qa=None,
+    disclosure=None,
+    brand_guard=None,
+    state="packaged",
 ):
     directory = pathlib.Path(root) / content_id
     directory.mkdir(parents=True, exist_ok=True)
@@ -244,22 +300,34 @@ def write_package(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(caption, encoding="utf-8")
         files[name] = digest_of(caption)
-    package.write_manifest(
-        root,
-        content_id,
-        {
-            "version": 1,
-            "content_id": content_id,
-            "channel": content_id.partition("-")[0],
-            "format": "short",
-            "state": "packaged",
-            "files": files,
-            "ai_disclosure": {"synthetic_voice": False, "synthetic_images": False},
-            "brand_guard": {"score": 4, "passed": True},
-            "targets": list(targets or ("telegram-main", "telegram-channel")),
-            "package_hash": "",
-        },
-    )
+    if script is not None:
+        (directory / "script.yaml").write_text(script, encoding="utf-8")
+        files["script.yaml"] = digest_of(script)
+    if report is not None:
+        encoded = json.dumps(report, ensure_ascii=False, indent=2)
+        (directory / "report.json").write_text(encoded, encoding="utf-8")
+        files["report.json"] = digest_of(encoded)
+    manifest = {
+        "version": 1,
+        "content_id": content_id,
+        "channel": content_id.partition("-")[0],
+        "format": "short",
+        "state": state,
+        "files": files,
+        "ai_disclosure": (
+            disclosure
+            if disclosure is not None
+            else {"synthetic_voice": False, "synthetic_images": False}
+        ),
+        "brand_guard": (
+            brand_guard if brand_guard is not None else {"score": 4, "passed": True}
+        ),
+        "targets": list(targets or ("telegram-main", "telegram-channel")),
+        "package_hash": "",
+    }
+    if qa is not None:
+        manifest["qa"] = qa
+    package.write_manifest(root, content_id, manifest)
     return directory
 
 
@@ -1431,7 +1499,12 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(len(self.queue.list_jobs()), 2)
         for job in self.queue.list_jobs():
             self.assertEqual(job.approved_hash, posted_hash)
-        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        # Bấm ✅ lần nữa trên yêu cầu đã duyệt là no-op: chỉ trả lời callback,
+        # không xếp hàng lại và không đụng hash/run_at của job đã có.
+        self.assertIn(
+            "đã được duyệt trước đó",
+            [body.get("text", "") for body in self.fake.answers][-1],
+        )
         self.assertNotIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
@@ -1475,22 +1548,22 @@ class ApprovalFlowTest(unittest.TestCase):
     def test_expire_racing_with_approve_creates_no_publish_job(self):
         write_package(self.root, targets=("telegram-main",))
         request = self.service.post_request(CONTENT_ID)
-        original = self.queue.approve
+        original = self.service._current_targets_and_hash
 
-        def expire_then_approve(content_id, account, approved_hash, now):
+        def expire_then_read(*args, **kwargs):
             self.store.expire(request.short_id)
-            return original(content_id, account, approved_hash, now)
+            return original(*args, **kwargs)
 
         with mock.patch.object(
-            self.queue, "approve", side_effect=expire_then_approve
+            self.service,
+            "_current_targets_and_hash",
+            side_effect=expire_then_read,
         ):
             outcomes = self.press(request)
 
         self.assertEqual(outcomes[0].accounts, ())
         self.assertEqual(self.store.get_request(request.short_id).state, "expired")
-        jobs = self.queue.list_jobs()
-        self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0].state, State.CANCELLED)
+        self.assertEqual(self.queue.list_jobs(), [])
         self.assertIn("Đang xử lý", self.fake.answers[-1]["text"])
         self.assertIn(INFO_REPLACED, self.replies()[-1]["text"])
         platform = FakePlatform()
@@ -1508,14 +1581,16 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs()[0].state, State.QUEUED)
 
         newer = self.service.post_request(CONTENT_ID)
-        original = self.queue.approve
+        original = self.service._current_targets_and_hash
 
-        def expire_then_approve(content_id, account, approved_hash, now):
+        def expire_then_read(*args, **kwargs):
             self.store.expire(newer.short_id)
-            return original(content_id, account, approved_hash, now)
+            return original(*args, **kwargs)
 
         with mock.patch.object(
-            self.queue, "approve", side_effect=expire_then_approve
+            self.service,
+            "_current_targets_and_hash",
+            side_effect=expire_then_read,
         ):
             outcomes = self.press(newer, update_id=2, now=NOW + 10)
 
@@ -2707,6 +2782,2980 @@ class ScriptApprovalTest(unittest.TestCase):
         )
 
 
+QA_RULES_OK = (
+    "duration",
+    "aspect",
+    "audio",
+    "subtitles",
+    "third_party",
+    "clip_length",
+    "assets",
+    "captions",
+    "ai_disclosure",
+)
+AUTO_DISCLOSURE = {
+    "synthetic_voice": True,
+    "synthetic_images": False,
+    "label": "Giọng đọc tạo bằng AI",
+}
+AUTO_REPORT = {
+    "video": {"file": "video.mp4"},
+    "assets": [
+        {
+            "file": "assets/anh.jpg",
+            "source": "https://example.com/anh",
+            "license": "cc-by",
+        }
+    ],
+    "audio": {
+        "files": [
+            {
+                "file": "music/nhac.wav",
+                "source": "https://example.com/nhac",
+                "license": "cc0",
+            }
+        ]
+    },
+    "ai_disclosure": dict(AUTO_DISCLOSURE),
+}
+SCRIPT_YAML = (
+    "version: 1\n"
+    "video:\n"
+    "  title: Chuyện lạ hôm nay\n"
+    "  ai_disclosure:\n"
+    "    synthetic_voice: true\n"
+    "    synthetic_images: false\n"
+    "    label: Giọng đọc tạo bằng AI\n"
+)
+
+
+class ApprovalDelegationTest(unittest.TestCase):
+    """Ủy quyền tự duyệt bằng tin nhắn tự nhiên của Giám đốc (T058)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+        self.queue_path = str(pathlib.Path(self.tmp.name) / "ops.db")
+        self.queue = OpsQueue(self.queue_path)
+        self.addCleanup(self.queue.close)
+        self.store = ApprovalStore(
+            str(pathlib.Path(self.tmp.name) / "approvals.db")
+        )
+        self.addCleanup(self.store.close)
+        self.fake = FakeTelegram()
+        self.now = [NOW]
+        self.settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues={
+                "telegram-main": self.queue_path,
+                "telegram-channel": self.queue_path,
+            },
+            state_db=str(pathlib.Path(self.tmp.name) / "approvals.db"),
+            delegation_enabled=True,
+        )
+        self.service = self.make_service()
+        self.addCleanup(self.service.close)
+
+    def make_service(
+        self,
+        settings=None,
+        store=None,
+        queues=None,
+        reader=None,
+        telegram_username=None,
+    ):
+        return ApprovalService(
+            settings or self.settings,
+            store or self.store,
+            queues
+            or {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+            job_state_reader=reader,
+            telegram_username=telegram_username,
+        )
+
+    def disabled_service(self):
+        return self.make_service(
+            replace(self.settings, delegation_enabled=False)
+        )
+
+    def send(self, text, *, update_id=1, **kwargs):
+        kwargs.setdefault("date", int(self.now[0]))
+        self.fake.updates.append(
+            message_update(update_id, text, **kwargs)
+        )
+        return self.service.tick(self.now[0])
+
+    def texts(self):
+        return [body.get("text", "") for body in self.fake.bodies("sendMessage")]
+
+    def confirmations(self):
+        return [
+            text
+            for text in self.texts()
+            if text.startswith(("Đã ủy quyền", "Đã thu hồi", "Em chưa rõ"))
+        ]
+
+    def auto_edits(self):
+        return [
+            body["text"]
+            for body in self.fake.bodies("editMessageText")
+            if "Tự duyệt theo ủy quyền" in body.get("text", "")
+        ]
+
+    def write_auto_package(self, content_id=CONTENT_ID, **overrides):
+        report = json.loads(json.dumps(AUTO_REPORT))
+        report.update(overrides.pop("report", {}))
+        disclosure = overrides.pop("disclosure", dict(AUTO_DISCLOSURE))
+        qa = overrides.pop("qa", {"version": 1, "passed": True, "rules": list(QA_RULES_OK)})
+        brand_guard = overrides.pop("brand_guard", {"score": 4, "passed": True})
+        return write_package(
+            self.root,
+            content_id=content_id,
+            qa=qa,
+            report=report,
+            disclosure=disclosure,
+            brand_guard=brand_guard,
+            **overrides,
+        )
+
+    def write_auto_script(self, content_id=CONTENT_ID, **overrides):
+        disclosure = overrides.pop("disclosure", dict(AUTO_DISCLOSURE))
+        return write_package(
+            self.root,
+            content_id=content_id,
+            script=SCRIPT_YAML,
+            state="draft",
+            disclosure=disclosure,
+            brand_guard=overrides.pop(
+                "brand_guard", {"score": 4, "passed": True}
+            ),
+            **overrides,
+        )
+
+    # ------------------------------------------------------------- người gửi
+
+    def test_only_the_owner_in_the_approval_chat_can_grant(self):
+        for update_id, kwargs in enumerate(
+            (
+                {"from_id": STRANGER},
+                {"chat_id": "-1009999999999"},
+                {"thread_id": THREAD_ID + 1},
+            ),
+            start=1,
+        ):
+            with self.subTest(**kwargs):
+                self.send("em tự duyệt đi", update_id=update_id, **kwargs)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    def test_a_bot_message_never_grants(self):
+        self.send("em tự duyệt đi", is_bot=True)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    def test_card_text_mentioning_delegation_cannot_grant(self):
+        write_package(self.root)
+        request = self.disabled_service().post_request(CONTENT_ID)
+        self.fake.updates.append(
+            {
+                "update_id": 1,
+                "callback_query": {
+                    "id": "callback-text",
+                    "from": {"id": OWNER},
+                    "data": self.reject_data(request),
+                    "message": {
+                        "message_id": int(request.message_id),
+                        "chat": {"id": int(CHAT_ID)},
+                        "message_thread_id": THREAD_ID,
+                        "text": "ủy quyền tự duyệt 2 ngày",
+                    },
+                },
+            }
+        )
+
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    @staticmethod
+    def reject_data(request):
+        return callback_data(ACTION_REJECT, request.kind, request.short_id)
+
+    # ---------------------------------------------------------------- ý định
+
+    def test_defaults_are_24_hours_and_3_videos(self):
+        self.send("em tự duyệt đi")
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 24 * 3600)
+        self.assertEqual(delegation.max_videos_per_day, 3)
+        confirmation = self.confirmations()[-1]
+        expected = datetime.fromtimestamp(
+            NOW + 24 * 3600, SAIGON
+        ).strftime("%H:%M ngày %d/%m")
+        self.assertIn(expected, confirmation)
+        self.assertIn("tối đa 3 video/ngày", confirmation)
+        self.assertIn("dừng tự duyệt", confirmation)
+
+    def test_parses_duration_and_video_limit(self):
+        self.send("ủy quyền tự duyệt trong 2 ngày, tối đa 5 video/ngày")
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+        self.assertEqual(delegation.max_videos_per_day, 5)
+
+    def test_caps_duration_and_daily_videos(self):
+        self.send("ủy quyền 30 ngày, 50 video mỗi ngày")
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertEqual(delegation.expires_at, NOW + 7 * 24 * 3600)
+        self.assertEqual(delegation.max_videos_per_day, 10)
+
+    def test_ambiguous_question_gets_one_clarifying_reply(self):
+        self.send("ủy quyền không?")
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(len(self.confirmations()), 1)
+        self.assertIn("chưa rõ", self.confirmations()[0])
+
+    def test_mixed_grant_and_revoke_words_never_grant(self):
+        self.send("thu hồi hay ủy quyền?")
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(len(self.confirmations()), 1)
+
+    def test_failed_confirmation_means_no_delegation(self):
+        self.fake.failures["sendMessage"] = (
+            500,
+            json.dumps({"ok": False, "description": "lỗi máy chủ"}).encode(),
+        )
+
+        self.send("em tự duyệt đi")
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_second_grant_replaces_the_first(self):
+        self.send("tự duyệt 1 ngày", update_id=1)
+        self.send("tự duyệt 2 ngày", update_id=2)
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertIn("superseded", events)
+        self.assertEqual(events.count("granted"), 2)
+
+    def pending_package(
+        self,
+        content_id,
+        index,
+        *,
+        message_id="777",
+        video_message_id="778",
+    ):
+        self.write_auto_package(content_id=content_id)
+        digest = package.current_hash_of(content_id, str(self.root))
+        short_id = f"pending{index:02d}"
+        self.store.create_request(
+            short_id=short_id,
+            kind=KIND_PACKAGE,
+            content_id=content_id,
+            created_at=self.now[0],
+            package_hash=digest,
+            targets=("telegram-main", "telegram-channel"),
+        )
+        if message_id is not None:
+            self.store.set_message_id(short_id, str(message_id), "Duyệt gói")
+            self.store.set_video_message_id(short_id, str(video_message_id))
+        request = self.store.get_request(short_id)
+        assert request is not None
+        return request
+
+    def test_stop_phrases_revoke_instead_of_granting(self):
+        phrases = (
+            "ngưng tự duyệt",
+            "ngừng tự duyệt",
+            "hủy tự duyệt",
+            "huỷ tự duyệt",
+            "bỏ tự duyệt",
+            "thôi tự duyệt",
+            "tạm dừng tự duyệt",
+            "dừng tự quyết",
+            "đừng ủy quyền",
+            "đừng tự quyết",
+            "dừng uỷ quyền",
+            "không ủy quyền",
+            "tắt tự duyệt",
+        )
+        for index, phrase in enumerate(phrases, start=1):
+            with self.subTest(phrase=phrase):
+                self.send(
+                    "tự duyệt trong 1 giờ",
+                    update_id=index * 10,
+                    message_id=1000 + index * 10,
+                )
+                self.assertIsNotNone(
+                    self.store.active_delegation(self.now[0])
+                )
+
+                self.send(
+                    phrase,
+                    update_id=index * 10 + 1,
+                    message_id=1000 + index * 10 + 1,
+                )
+
+                self.assertIsNone(self.store.active_delegation(self.now[0]))
+                self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_old_and_new_tone_mark_spellings_match(self):
+        self.send("uỷ quyền tự duyệt trong 2 ngày", update_id=1)
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+
+        self.send("huỷ uỷ quyền", update_id=2)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_nfd_input_is_normalized_before_matching(self):
+        grant = unicodedata.normalize(
+            "NFD", "ủy quyền tự duyệt trong 2 ngày"
+        )
+        self.send(grant, update_id=1)
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+
+        revoke = unicodedata.normalize("NFD", "dừng tự duyệt")
+        self.send(revoke, update_id=2)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_forwarded_via_bot_and_reply_messages_never_grant(self):
+        sources = (
+            {"forward_origin": {"type": "user"}},
+            {"forward_date": int(NOW) - 10},
+            {"forward_from": {"id": OWNER}},
+            {"forward_from_chat": {"id": int(CHAT_ID)}},
+            {"forward_sender_name": "Ai đó"},
+            {"via_bot": {"id": 999}},
+            {"reply_to_message": {"message_id": 55, "text": "ủy quyền đi"}},
+        )
+        for index, extra in enumerate(sources, start=1):
+            with self.subTest(source=tuple(extra)):
+                self.send(
+                    "em tự duyệt đi",
+                    update_id=index,
+                    message_id=2000 + index,
+                    **extra,
+                )
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    def test_plain_tu_quyet_about_a_task_asks_instead_of_granting(self):
+        for index, text in enumerate(
+            ("Hermes tự quyết tiêu đề đi", "tự quyết"), start=1
+        ):
+            with self.subTest(text=text):
+                self.send(text, update_id=index, message_id=3000 + index)
+                self.assertIsNone(
+                    self.store.active_delegation(self.now[0])
+                )
+                self.assertIn("chưa rõ", self.confirmations()[-1])
+
+    def test_decimal_durations_round_to_whole_hours(self):
+        cases = (
+            ("ủy quyền 0,5 ngày", 12 * 3600),
+            ("ủy quyền 1.5 giờ", 2 * 3600),
+            ("ủy quyền 1,5 ngày", 36 * 3600),
+        )
+        for index, (text, expected) in enumerate(cases, start=1):
+            with self.subTest(text=text):
+                self.send(
+                    text,
+                    update_id=index * 2,
+                    message_id=4000 + index,
+                )
+                delegation = self.store.active_delegation(self.now[0])
+                self.assertIsNotNone(delegation)
+                self.assertEqual(
+                    delegation.expires_at, NOW + expected
+                )
+                self.send(
+                    "dừng tự duyệt",
+                    update_id=index * 2 + 1,
+                    message_id=4100 + index,
+                )
+
+    def test_unparsed_or_partial_durations_ask_instead_of_defaulting(self):
+        cases = (
+            "tự duyệt 30 phút",
+            "tự duyệt 3h30",
+            "tự duyệt 1 gio",
+            "tự duyệt đến 5pm",
+            "tự duyệt 2 tiếng rưỡi",
+            "tự duyệt 0 giờ",
+            "tự duyệt 0,1 giờ",
+            "tự duyệt 0 ngày",
+            "tự duyệt 0h",
+            "tự duyệt 0,1h",
+            "tự duyệt 0,25 giờ",
+        )
+        for index, text in enumerate(cases, start=1):
+            with self.subTest(text=text):
+                self.send(text, update_id=index, message_id=4200 + index)
+                self.assertIsNone(
+                    self.store.active_delegation(self.now[0])
+                )
+                self.assertIn("chưa rõ", self.confirmations()[-1])
+
+    def test_grant_allowlist_matches_accented_words_not_folded_tones(self):
+        cases = {
+            "em tự duyệt 2 ngày 3 video nhé": "grant",
+            "ủy quyền tự duyệt 24h": "grant",
+            "uỷ quyền tự duyệt trong 2 ngày": "grant",
+            "từ giờ em tự duyệt nhé": "grant",
+            "cho phép tự duyệt 1 ngày 5 video": "grant",
+            "em tự duyệt đi": "grant",
+            "tự duyệt trong 1 giờ": "grant",
+            "ủy quyền 0,5 ngày": "grant",
+            "ngưng tự duyệt": "revoke",
+            "ngừng tự duyệt": "revoke",
+            "hủy tự duyệt": "revoke",
+            "huỷ tự duyệt": "revoke",
+            "bỏ tự duyệt": "revoke",
+            "thôi tự duyệt": "revoke",
+            "tạm dừng tự duyệt": "revoke",
+            "dừng tự quyết": "revoke",
+            "đừng ủy quyền": "revoke",
+            "đừng tự quyết": "revoke",
+            "dừng uỷ quyền": "revoke",
+            "không ủy quyền": "revoke",
+            "tắt tự duyệt": "revoke",
+            "cấm tự duyệt": "revoke",
+            "stop tự duyệt": "revoke",
+            "ko tự duyệt": "revoke",
+            "k tự duyệt": "revoke",
+            "sử dụng bộ tự duyệt": "revoke",
+            "tất cả tự duyệt": "revoke",
+            "thời hạn tự duyệt": "revoke",
+            "chớ tự duyệt": "revoke",
+            "chớ ủy quyền nhé": "revoke",
+            "chớ cho tự duyệt": "revoke",
+            "tự duyệt thì sao": "clarify",
+            "có nên ủy quyền tự duyệt": "clarify",
+            "tôi đâu có ủy quyền tự duyệt": "clarify",
+            "hổng ủy quyền tự duyệt": "clarify",
+            "chẳng tự duyệt": "clarify",
+            "ủy quyền tự duyệt tối đa bao nhiêu video": "clarify",
+            "khi nào tự duyệt": "clarify",
+            "tôi sẽ ủy quyền tự duyệt sau": "clarify",
+            "Hermes tự quyết tiêu đề đi": "clarify",
+            "tự quyết": "clarify",
+            "tự duyệt là gì": "clarify",
+            "tự duyệt?": "clarify",
+            "ủy quyền không?": "clarify",
+            "thu hồi hay ủy quyền?": "clarify",
+            "chờ ủy quyền": "clarify",
+            "chờ tự duyệt": "clarify",
+            "chợ tự duyệt": "clarify",
+            "dì tự duyệt": "clarify",
+            "nhà tự duyệt": "clarify",
+            "nhẹ tự duyệt": "clarify",
+            "ánh tự duyệt": "clarify",
+            "êm tự duyệt": "clarify",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(
+                    parse_delegation_intent(text).action, expected
+                )
+
+    def test_allowlisted_imperative_grants_are_parsed(self):
+        cases = {
+            "em tự duyệt 2 ngày 3 video nhé": (48.0, 3),
+            "ủy quyền tự duyệt 24h": (24.0, None),
+            "từ giờ em tự duyệt nhé": (None, None),
+            "cho phép tự duyệt 1 ngày 5 video": (24.0, 5),
+        }
+        for text, (hours, videos) in cases.items():
+            with self.subTest(text=text):
+                intent = parse_delegation_intent(text)
+                self.assertEqual(intent.action, "grant")
+                self.assertEqual(intent.hours, hours)
+                self.assertEqual(intent.videos, videos)
+
+        self.send(
+            "em tự duyệt 2 ngày 3 video nhé",
+            update_id=1,
+            message_id=4501,
+        )
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 48 * 3600)
+        self.assertEqual(delegation.max_videos_per_day, 3)
+
+    def test_non_imperative_delegation_mentions_never_grant(self):
+        cases = (
+            "tự duyệt thì sao",
+            "có nên ủy quyền tự duyệt",
+            "tôi đâu có ủy quyền tự duyệt",
+            "hổng ủy quyền tự duyệt",
+            "chẳng tự duyệt",
+            "ủy quyền tự duyệt tối đa bao nhiêu video",
+            "khi nào tự duyệt",
+            "tôi sẽ ủy quyền tự duyệt sau",
+        )
+        for index, text in enumerate(cases, start=1):
+            with self.subTest(text=text):
+                intent = parse_delegation_intent(text)
+                self.assertNotEqual(intent.action, "grant")
+                self.assertEqual(intent.action, "clarify")
+                self.send(text, update_id=index, message_id=4600 + index)
+                self.assertIsNone(
+                    self.store.active_delegation(self.now[0])
+                )
+                self.assertIn("chưa rõ", self.confirmations()[-1])
+        self.assertFalse(
+            any(text.startswith("Đã ủy quyền") for text in self.texts())
+        )
+
+    def test_gap_phrases_never_grant(self):
+        cases = {
+            "stop tự duyệt": "revoke",
+            "cấm tự duyệt": "revoke",
+            "ko tự duyệt": "revoke",
+            "k tự duyệt": "revoke",
+            "không tự duyệt": "revoke",
+            "tự duyệt là gì": "clarify",
+            "tự duyệt?": "clarify",
+            "sử dụng bộ tự duyệt": "revoke",
+            "tất cả tự duyệt": "revoke",
+            "thời hạn tự duyệt": "revoke",
+        }
+        for index, (text, expected) in enumerate(cases.items(), start=1):
+            with self.subTest(text=text):
+                intent = parse_delegation_intent(text)
+                self.assertNotEqual(intent.action, "grant")
+                self.assertEqual(intent.action, expected)
+                self.send(text, update_id=index, message_id=4300 + index)
+                self.assertIsNone(
+                    self.store.active_delegation(self.now[0])
+                )
+
+    def test_topic_root_reply_does_not_block_a_delegation_message(self):
+        cases = (
+            {"reply_to_message": {"message_id": THREAD_ID}},
+            {
+                "reply_to_message": {"message_id": THREAD_ID},
+                "is_topic_message": True,
+            },
+        )
+        for index, extra in enumerate(cases, start=1):
+            with self.subTest(extra=tuple(extra)):
+                self.send(
+                    "em tự duyệt đi",
+                    update_id=index * 20,
+                    message_id=4400 + index,
+                    **extra,
+                )
+                self.assertIsNotNone(
+                    self.store.active_delegation(self.now[0])
+                )
+                self.send(
+                    "dừng tự duyệt",
+                    update_id=index * 20 + 1,
+                    message_id=4410 + index,
+                )
+
+    def test_topic_reply_quoting_other_content_still_blocks(self):
+        self.send(
+            "em tự duyệt đi",
+            update_id=1,
+            message_id=4420,
+            is_topic_message=True,
+            reply_to_message={"message_id": 55, "text": "ủy quyền đi"},
+        )
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    def test_messages_older_than_two_minutes_are_ignored(self):
+        self.send(
+            "em tự duyệt đi",
+            update_id=1,
+            message_id=5001,
+            date=int(NOW) - 121,
+        )
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+
+    def test_stale_revoke_is_still_honoured(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5003)
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+
+        self.send(
+            "dừng tự duyệt",
+            update_id=2,
+            message_id=5004,
+            date=int(NOW) - 3600,
+        )
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_reply_and_forwarded_revoke_are_still_honoured(self):
+        for index, extra in enumerate(
+            (
+                {"reply_to_message": {"message_id": 55, "text": "tin khác"}},
+                {"forward_origin": {"type": "user"}},
+                {"via_bot": {"id": 999}},
+            ),
+            start=1,
+        ):
+            with self.subTest(source=tuple(extra)):
+                self.send(
+                    "tự duyệt 1 giờ",
+                    update_id=index * 10,
+                    message_id=5100 + index * 10,
+                )
+                self.assertIsNotNone(
+                    self.store.active_delegation(self.now[0])
+                )
+
+                self.send(
+                    "dừng tự duyệt",
+                    update_id=index * 10 + 1,
+                    message_id=5101 + index * 10,
+                    **extra,
+                )
+
+                self.assertIsNone(self.store.active_delegation(self.now[0]))
+                self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_a_crash_before_the_revoke_does_not_mark_the_message_seen(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5005)
+        message = message_update(
+            2, "dừng tự duyệt", message_id=5006
+        )["message"]
+        original = self.store.revoke_delegation
+
+        def crashing(*args, **kwargs):
+            raise RuntimeError("tiến trình chết trước khi thu hồi")
+
+        self.store.revoke_delegation = crashing
+        self.addCleanup(setattr, self.store, "revoke_delegation", original)
+        with self.assertRaises(RuntimeError):
+            self.service._handle_owner_message(message, self.now[0])
+
+        self.store.revoke_delegation = original
+        self.service._handle_owner_message(message, self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_crash_after_the_revoke_never_loses_the_revoke(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5007)
+        message = message_update(
+            2, "dừng tự duyệt", message_id=5008
+        )["message"]
+        original = self.store.mark_delegation_message_seen
+
+        def crashing(*args, **kwargs):
+            raise RuntimeError("tiến trình chết sau khi thu hồi")
+
+        self.store.mark_delegation_message_seen = crashing
+        self.addCleanup(
+            setattr, self.store, "mark_delegation_message_seen", original
+        )
+        with self.assertRaises(RuntimeError):
+            self.service._handle_owner_message(message, self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_failed_revoke_is_redelivered_on_the_next_tick(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5009)
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=5010)
+        )
+        original = self.store.revoke_delegation
+        calls = {"count": 0}
+
+        def flaky_revoke(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original(*args, **kwargs)
+
+        self.store.revoke_delegation = flaky_revoke
+        self.addCleanup(setattr, self.store, "revoke_delegation", original)
+
+        self.service.tick(self.now[0])
+
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+        # Offset dừng tại chính update lỗi để getUpdates trả lại lần sau.
+        self.assertEqual(self.store.offset(), 2)
+
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_expiry_is_measured_from_the_message_date(self):
+        self.send(
+            "tự duyệt 1 giờ",
+            update_id=1,
+            message_id=5002,
+            date=int(NOW) - 60,
+        )
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW - 60 + 3600)
+
+    def test_stale_and_forwarded_owner_messages_get_one_short_reply(self):
+        stale = message_update(
+            1,
+            "em tự duyệt đi",
+            message_id=6400,
+            date=int(NOW) - 3600,
+        )
+        self.fake.updates.append(stale)
+        self.fake.updates.append(
+            dict(stale, update_id=2)
+        )
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        stale_replies = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "quá cũ" in body.get("text", "")
+        ]
+        self.assertEqual(len(stale_replies), 1)
+        self.assertEqual(stale_replies[0]["message_thread_id"], THREAD_ID)
+        self.assertEqual(
+            stale_replies[0]["reply_parameters"]["message_id"], 6400
+        )
+
+        forwarded = message_update(
+            3,
+            "em tự duyệt đi",
+            message_id=6401,
+            forward_origin={"type": "user"},
+        )
+        self.fake.updates.append(forwarded)
+        self.fake.updates.append(dict(forwarded, update_id=4))
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        forward_replies = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "chuyển tiếp" in body.get("text", "")
+        ]
+        self.assertEqual(len(forward_replies), 1)
+        self.assertEqual(forward_replies[0]["message_thread_id"], THREAD_ID)
+        self.assertEqual(
+            forward_replies[0]["reply_parameters"]["message_id"], 6401
+        )
+
+    def test_replayed_owner_message_is_applied_once(self):
+        self.send(
+            "tự duyệt 1 giờ", update_id=1, message_id=6001
+        )
+        first = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(first)
+
+        self.fake.updates.append(
+            message_update(
+                2,
+                "tự duyệt 5 giờ",
+                message_id=6001,
+                date=int(self.now[0]),
+            )
+        )
+        self.service.tick(self.now[0])
+
+        current = self.store.active_delegation(self.now[0])
+        self.assertEqual(current.id, first.id)
+        self.assertEqual(current.expires_at, first.expires_at)
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertEqual(events.count("granted"), 1)
+
+    def test_dedupe_survives_a_restart(self):
+        self.send(
+            "tự duyệt 1 giờ", update_id=1, message_id=6002
+        )
+        first = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(first)
+
+        restarted = self.make_service()
+        self.fake.updates.append(
+            message_update(
+                2,
+                "tự duyệt 5 giờ",
+                message_id=6002,
+                date=int(self.now[0]),
+            )
+        )
+        restarted.tick(self.now[0])
+
+        current = self.store.active_delegation(self.now[0])
+        self.assertEqual(current.id, first.id)
+        self.assertEqual(current.expires_at, first.expires_at)
+
+    def test_activation_happens_only_after_the_confirmation_is_sent(self):
+        request = self.pending_package(CONTENT_ID, 1)
+        states = []
+        service = self.service
+
+        def inspect(method):
+            if method == "sendMessage" and not states:
+                states.append(self.store.get_request(request.short_id).state)
+                service.auto_approve_pending(self.now[0])
+
+        self.fake.before_call = inspect
+
+        self.send(
+            "tự duyệt 1 ngày, tối đa 3 video/ngày",
+            update_id=1,
+            message_id=6003,
+        )
+
+        self.assertEqual(states, ["pending"])
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+    def test_null_message_id_is_never_auto_approved(self):
+        request = self.pending_package(
+            CONTENT_ID, 1, message_id=None, video_message_id=None
+        )
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6004
+        )
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+        self.store.set_message_id(request.short_id, "904", "Duyệt gói")
+        self.store.set_video_message_id(request.short_id, "905")
+        self.service.auto_approve_pending(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+    def test_scripts_also_have_a_daily_cap(self):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 1 video/ngày",
+            update_id=1,
+            message_id=6005,
+        )
+        requests = []
+        for index in (1, 2):
+            content_id = f"vn-{index:04d}"
+            self.write_auto_script(content_id=content_id)
+            requests.append(
+                self.service.post_request(
+                    content_id,
+                    kind=KIND_SCRIPT,
+                    summary="Duyệt kịch bản",
+                    pinned_hash=digest_of(SCRIPT_YAML),
+                )
+            )
+
+        self.assertEqual(
+            self.store.get_request(requests[0].short_id).state, "approved"
+        )
+        self.assertEqual(
+            self.store.get_request(requests[1].short_id).state, "pending"
+        )
+
+    def test_disabled_switch_revokes_active_delegation_on_startup(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6006
+        )
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+
+        self.disabled_service()
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        revocations = [
+            event
+            for event in self.store.delegation_events()
+            if event.event == "revoked"
+        ]
+        self.assertTrue(revocations)
+        delegation = self.store.get_delegation(revocations[0].delegation_id)
+        self.assertEqual(delegation.revoke_reason, "disabled")
+
+        self.make_service()
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_simultaneous_auto_approvals_respect_one_remaining_slot(self):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 2 video/ngày",
+            update_id=1,
+            message_id=6007,
+        )
+        already = self.pending_package("vn-0001", 1)
+        self.service.auto_approve_pending(self.now[0])
+        self.assertEqual(
+            self.store.get_request(already.short_id).state, "approved"
+        )
+
+        waiting = [
+            self.pending_package("vn-0002", 2),
+            self.pending_package("vn-0003", 3),
+        ]
+        original = self.store.count_auto_approved
+        barrier = threading.Barrier(2)
+
+        def counting(*args):
+            try:
+                barrier.wait(timeout=0.3)
+            except threading.BrokenBarrierError:
+                pass
+            return original(*args)
+
+        self.store.count_auto_approved = counting
+        self.addCleanup(
+            lambda: setattr(
+                self.store, "count_auto_approved", original
+            )
+        )
+        threads = [
+            threading.Thread(
+                target=self.service.auto_approve_pending,
+                args=(self.now[0],),
+            )
+            for _ in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        states = [
+            self.store.get_request(request.short_id).state
+            for request in waiting
+        ]
+        self.assertEqual(states.count("approved"), 1)
+        self.assertEqual(states.count("pending"), 1)
+
+    def test_revocation_cancels_queued_and_failed_delegated_jobs(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6008
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        class Broken:
+            def find_by_key(self, key):
+                return None
+
+            def publish(self, key, payload):
+                raise PermanentError("nền tảng từ chối")
+
+        self.queue.publish_due(
+            NOW,
+            Broken(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.FAILED}
+        )
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6009
+        )
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        comments = [
+            body.get("text", "")
+            for body in self.fake.bodies("sendMessage")
+            if "reply_parameters" in body
+        ]
+        self.assertTrue(any("Đã hủy" in text for text in comments))
+
+    def test_expiry_cancels_queued_delegated_jobs(self):
+        self.send(
+            "tự duyệt 1 giờ", update_id=1, message_id=6013
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.now[0] = NOW + 3601
+        self.service.auto_approve_pending(self.now[0])
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        # Hạn mức ngày đếm từ sổ quyết định tự duyệt, không bị thu hồi xóa.
+        self.assertEqual(
+            self.store.count_auto_approved(
+                "package", NOW - 3600, NOW + 3600
+            ),
+            1,
+        )
+
+    def test_revocation_never_rewinds_a_published_job(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6010
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6011
+        )
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+        # Job đã đăng không bao giờ bị tua lại/đăng lại; yêu cầu giữ nguyên
+        # "approved" để Dispatcher không coi là hết hiệu lực rồi gửi thẻ mới.
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+    def test_quota_ledger_counts_a_reapproved_request_again(self):
+        short_id = "ledger01"
+        digest = "sha256:" + "d" * 64
+        self.store.create_request(
+            short_id=short_id,
+            kind=KIND_PACKAGE,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+            package_hash=digest,
+            targets=("telegram-main",),
+        )
+        self.store.set_message_id(short_id, "999", "Duyệt gói")
+        delegation = self.store.grant_delegation(
+            granted_at=NOW,
+            expires_at=NOW + 3 * 24 * 3600,
+            max_videos_per_day=1,
+            granted_by=OWNER,
+        )
+        day_a = datetime(2027, 1, 2, 12, 0, tzinfo=SAIGON).timestamp()
+        day_b = datetime(2027, 1, 3, 12, 0, tzinfo=SAIGON).timestamp()
+
+        assert self.store.decide_auto(
+            short_id, delegation.id, OWNER, day_a
+        )[1]
+        self.assertIsNotNone(self.store.reopen_auto_approval(short_id))
+        assert self.store.decide_auto(
+            short_id, delegation.id, OWNER, day_b
+        )[1]
+
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_a - 1, day_a + 1
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_b - 1, day_b + 1
+            ),
+            1,
+        )
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            rows = connection.execute(
+                "SELECT COUNT(*) FROM approval_auto_decisions"
+                " WHERE short_id = ?",
+                (short_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(rows[0], 2)
+
+    def test_regrant_does_not_reset_the_daily_cap(self):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 3 video/ngày",
+            update_id=1,
+            message_id=6014,
+        )
+        requests = []
+        for index in range(3):
+            content_id = f"vn-{index + 1:04d}"
+            self.write_auto_package(content_id=content_id)
+            requests.append(self.service.post_request(content_id))
+        self.queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6015
+        )
+        for request in requests:
+            self.assertEqual(
+                self.store.get_request(request.short_id).state, "approved"
+            )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+
+        self.send(
+            "tự duyệt 1 ngày, tối đa 3 video/ngày",
+            update_id=3,
+            message_id=6016,
+        )
+        self.write_auto_package(content_id="vn-0004")
+        fourth = self.service.post_request("vn-0004")
+
+        self.assertEqual(
+            self.store.get_request(fourth.short_id).state, "pending"
+        )
+        self.assertEqual(len(self.queue.list_jobs()), 6)
+
+    def test_withdraw_retries_a_failed_cancel_on_the_next_tick(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6017
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        original = self.queue.cancel
+        calls = []
+
+        failing = [True]
+
+        def flaky(content_id, account):
+            calls.append((content_id, account))
+            if failing[0]:
+                raise RuntimeError("mạng chập chờn")
+            return original(content_id, account)
+
+        self.queue.cancel = flaky
+        self.addCleanup(setattr, self.queue, "cancel", original)
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6018
+        )
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        failing[0] = False
+        self.service.tick(self.now[0])
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
+    def test_restart_sweeps_a_crash_between_revoke_and_withdraw(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6019
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.store.revoke_delegation(
+            self.now[0], reason="revoked", actor_id=OWNER
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.make_service()
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
+    def test_sweep_cancels_a_job_left_queued_by_an_old_withdraw(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6030
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        # Bản cũ đánh dấu yêu cầu hết hiệu lực trước khi hủy job (lỗi đã sửa),
+        # trong khi ủy quyền đã bị thu hồi và commit xong.
+        self.store.revoke_delegation(
+            self.now[0], reason="revoked", actor_id=OWNER
+        )
+        self.store.withdraw_auto_approval(
+            request.short_id, reason="delegation_revoked"
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.service.tick(self.now[0])
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+
+    def test_revocation_cancels_a_queued_job_reapproved_under_a_new_short_id(
+        self,
+    ):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 3 video/ngày",
+            update_id=1,
+            message_id=6020,
+        )
+        self.write_auto_package()
+        first = self.service.post_request(CONTENT_ID)
+        self.now[0] = NOW + 10
+        digest = package.current_hash_of(CONTENT_ID, str(self.root))
+        self.store.create_request(
+            short_id="again001",
+            kind=KIND_PACKAGE,
+            content_id=CONTENT_ID,
+            created_at=self.now[0],
+            package_hash=digest,
+            targets=("telegram-main", "telegram-channel"),
+        )
+        self.store.set_message_id("again001", "881", "Duyệt gói")
+        self.store.set_video_message_id("again001", "882")
+        self.service.auto_approve_pending(self.now[0])
+        self.assertEqual(
+            self.store.get_request("again001").state, "approved"
+        )
+
+        self.now[0] = NOW + 20
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6021
+        )
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(first.short_id).state, "expired"
+        )
+        self.assertEqual(
+            self.store.get_request("again001").state, "expired"
+        )
+
+    def test_disabled_switch_cancels_queued_delegated_jobs(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6022
+        )
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.disabled_service()
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
+    def test_cancelled_delegated_jobs_are_not_read_forever(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6023
+        )
+        self.write_auto_package()
+        self.service.post_request(CONTENT_ID)
+        self.send(
+            "dừng tự duyệt", update_id=2, message_id=6024
+        )
+
+        # Nhịp vừa hủy job cũng đánh dấu xong, không đọc lại dòng hủy mỗi tick.
+        self.assertEqual(self.store.unnotified_delegated_jobs(), ())
+        self.service.report_published(self.now[0])
+        self.assertEqual(self.store.unnotified_delegated_jobs(), ())
+
+    def test_published_auto_approved_package_posts_links(self):
+        queue_path = str(pathlib.Path(self.tmp.name) / "youtube.db")
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        settings = replace(
+            self.settings,
+            target_queues={"youtube-main": queue_path},
+        )
+        service = self.make_service(settings, queues={"youtube-main": queue})
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 1 ngày",
+                date=int(self.now[0]),
+                message_id=6012,
+            )
+        )
+        service.tick(self.now[0])
+        self.write_auto_package(targets=("youtube-main",))
+        request = service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+
+        service.report_published(self.now[0])
+        service.report_published(self.now[0])
+
+        links = [
+            body.get("text", "")
+            for body in self.fake.bodies("sendMessage")
+            if "youtu.be" in body.get("text", "")
+        ]
+        self.assertEqual(len(links), 1)
+        self.assertIn("https://youtu.be/remote-1", links[0])
+        self.assertIn("youtube-main", links[0])
+
+    def test_published_link_reply_retries_after_a_transient_failure(self):
+        queue_path = str(pathlib.Path(self.tmp.name) / "youtube.db")
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        settings = replace(
+            self.settings,
+            target_queues={"youtube-main": queue_path},
+        )
+        service = self.make_service(settings, queues={"youtube-main": queue})
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 1 ngày",
+                date=int(self.now[0]),
+                message_id=6030,
+            )
+        )
+        service.tick(self.now[0])
+        self.write_auto_package(targets=("youtube-main",))
+        request = service.post_request(CONTENT_ID)
+        queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.fake.failures["sendMessage"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        service.report_published(self.now[0])
+
+        self.assertEqual(
+            len(self.store.unnotified_delegated_jobs()), 1
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        before = len(self.fake.bodies("sendMessage"))
+
+        self.fake.failures.clear()
+        self.now[0] += 2
+        service.report_published(self.now[0])
+
+        self.assertEqual(self.store.unnotified_delegated_jobs(), ())
+        self.assertEqual(self.store.pending_notifications(), ())
+        after = self.fake.bodies("sendMessage")
+        self.assertEqual(len(after), before + 1)
+        self.assertIn("https://youtu.be/remote-1", after[-1].get("text", ""))
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertIsNotNone(fresh.settled_at)
+
+    def test_telegram_channel_notice_uses_the_public_link(self):
+        queue_path = str(pathlib.Path(self.tmp.name) / "telegram.db")
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        settings = replace(
+            self.settings,
+            target_queues={"telegram-channel": queue_path},
+        )
+        service = self.make_service(
+            settings,
+            queues={"telegram-channel": queue},
+            telegram_username="@kenh_thu",
+        )
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 1 ngày",
+                date=int(self.now[0]),
+                message_id=6025,
+            )
+        )
+        service.tick(self.now[0])
+        self.write_auto_package(targets=("telegram-channel",))
+        request = service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        queue.publish_due(
+            NOW,
+            NumericPlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+
+        service.report_published(self.now[0])
+
+        texts = [body.get("text", "") for body in self.fake.bodies("sendMessage")]
+        self.assertTrue(
+            any("https://t.me/kenh_thu/1001" in text for text in texts)
+        )
+
+    def test_telegram_channel_without_a_username_never_shows_the_raw_id(self):
+        queue_path = str(pathlib.Path(self.tmp.name) / "telegram.db")
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        settings = replace(
+            self.settings,
+            target_queues={"telegram-channel": queue_path},
+        )
+        service = self.make_service(settings, queues={"telegram-channel": queue})
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 1 ngày",
+                date=int(self.now[0]),
+                message_id=6026,
+            )
+        )
+        service.tick(self.now[0])
+        self.write_auto_package(targets=("telegram-channel",))
+        request = service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        queue.publish_due(
+            NOW,
+            NumericPlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+
+        service.report_published(self.now[0])
+
+        notices = [
+            body.get("text", "")
+            for body in self.fake.bodies("sendMessage")
+            if "Đã đăng video theo ủy quyền" in body.get("text", "")
+        ]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("đã đăng lên kênh Telegram", notices[0])
+        self.assertNotIn("1001", notices[0])
+
+    def test_slow_telegram_does_not_block_a_concurrent_request(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6027
+        )
+        self.pending_package(CONTENT_ID, 1)
+        gate = threading.Event()
+        entered = threading.Event()
+        original_before = self.fake.before_call
+
+        def before_call(method):
+            if method == "editMessageText" and not entered.is_set():
+                entered.set()
+                gate.wait(timeout=5)
+            if original_before is not None:
+                original_before(method)
+
+        self.fake.before_call = before_call
+        errors = []
+
+        def auto_approve():
+            try:
+                self.service.auto_approve_pending(self.now[0])
+            except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                errors.append(exc)
+
+        slow = threading.Thread(target=auto_approve)
+        slow.start()
+        self.assertTrue(entered.wait(2))
+        self.write_auto_package(
+            content_id="vn-0002",
+            brand_guard={"score": 3, "passed": False},
+        )
+        created = {}
+
+        def create():
+            created["request"] = self.service.post_request("vn-0002")
+
+        writer = threading.Thread(target=create)
+        writer.start()
+        writer.join(timeout=1.0)
+        blocked = writer.is_alive()
+        gate.set()
+        slow.join(timeout=5)
+        writer.join(timeout=5)
+
+        self.assertFalse(blocked, "post_request bị chặn bởi Telegram chậm")
+        self.assertEqual(errors, [])
+        self.assertIn("request", created)
+        self.assertEqual(
+            self.store.get_request(created["request"].short_id).state, "pending"
+        )
+
+    def test_slow_telegram_during_revoke_does_not_block_auto_approval(self):
+        self.send(
+            "tự duyệt 1 ngày", update_id=1, message_id=6028
+        )
+        self.write_auto_package()
+        self.service.post_request(CONTENT_ID)
+        gate = threading.Event()
+        entered = threading.Event()
+        original_before = self.fake.before_call
+
+        def before_call(method):
+            if method == "editMessageText" and not entered.is_set():
+                entered.set()
+                gate.wait(timeout=5)
+            if original_before is not None:
+                original_before(method)
+
+        self.fake.before_call = before_call
+        errors = []
+
+        def revoke():
+            try:
+                self.send(
+                    "dừng tự duyệt", update_id=2, message_id=6029
+                )
+            except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                errors.append(exc)
+
+        slow = threading.Thread(target=revoke)
+        slow.start()
+        self.assertTrue(entered.wait(2))
+        finished = threading.Event()
+
+        def approve():
+            self.service.auto_approve_pending(self.now[0])
+            finished.set()
+
+        other = threading.Thread(target=approve)
+        other.start()
+        other.join(timeout=1.0)
+        blocked = other.is_alive()
+        gate.set()
+        slow.join(timeout=5)
+        other.join(timeout=5)
+
+        self.assertFalse(blocked, "auto_approve_pending bị chặn khi thu hồi chậm")
+        self.assertEqual(errors, [])
+        self.assertTrue(finished.is_set())
+
+    def test_slow_callback_answer_does_not_hold_the_delegation_lock(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6030)
+        rejected = self.pending_package("vn-0001", 1)
+        waiting = self.pending_package("vn-0002", 2)
+        gate = threading.Event()
+        entered = threading.Event()
+        original_before = self.fake.before_call
+
+        def before_call(method):
+            if method == "answerCallbackQuery" and not entered.is_set():
+                entered.set()
+                gate.wait(timeout=5)
+            if original_before is not None:
+                original_before(method)
+
+        self.fake.before_call = before_call
+        self.fake.updates.append(
+            callback_update(
+                2,
+                self.reject_data(rejected),
+                message_id=rejected.message_id,
+            )
+        )
+        errors = []
+
+        def press_reject():
+            try:
+                self.service.tick(self.now[0])
+            except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                errors.append(exc)
+
+        slow = threading.Thread(target=press_reject)
+        slow.start()
+        self.assertTrue(entered.wait(2))
+        finished = threading.Event()
+
+        def approve():
+            self.service.auto_approve_pending(self.now[0])
+            finished.set()
+
+        other = threading.Thread(target=approve)
+        other.start()
+        other.join(timeout=1.0)
+        blocked = other.is_alive()
+        gate.set()
+        slow.join(timeout=5)
+        other.join(timeout=5)
+
+        self.assertFalse(
+            blocked, "auto_approve_pending bị chặn khi trả lời callback chậm"
+        )
+        self.assertEqual(errors, [])
+        self.assertTrue(finished.is_set())
+        self.assertEqual(
+            self.store.get_request(waiting.short_id).state, "approved"
+        )
+        self.assertEqual(
+            self.store.get_request(rejected.short_id).state, "rejected"
+        )
+
+    # ------------------------------------------------------------ tự duyệt
+
+    def press(self, request, *, action=ACTION_APPROVE, update_id=90):
+        self.fake.updates.append(
+            callback_update(
+                update_id,
+                callback_data(action, request.kind, request.short_id),
+                message_id=request.message_id,
+            )
+        )
+        return self.service.tick(self.now[0])
+
+    def test_second_approve_click_on_an_auto_approved_card_is_a_noop(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6100)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        before = self.queue.get(CONTENT_ID, "telegram-main")
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+        self.now[0] = NOW + 5
+        self.press(request, update_id=2)
+
+        after = self.queue.get(CONTENT_ID, "telegram-main")
+        self.assertEqual(after.run_at, before.run_at)
+        self.assertTrue(
+            any("đã được duyệt trước đó" in body.get("text", "") for body in self.fake.answers)
+        )
+
+        self.send("dừng tự duyệt", update_id=3, message_id=6101)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.queue.publish_due(
+            self.now[0] + 10,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+
+    def test_sweep_cancels_a_queued_job_with_no_ownership_row(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6102)
+        request = self.pending_package("vn-0006", 6)
+        delegation = self.store.active_delegation(self.now[0])
+        assert delegation is not None
+        self.store.decide_auto(
+            request.short_id, delegation.id, OWNER, self.now[0]
+        )
+        digest = package.current_hash_of("vn-0006", str(self.root))
+        self.queue.approve("vn-0006", "telegram-main", digest, self.now[0])
+        self.assertEqual(self.store.jobs_for(request.short_id), ())
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6103)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
+    def test_restart_enqueues_a_decision_that_crashed_before_queueing(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6104)
+        self.write_auto_package()
+        original = self.queue.approve
+
+        def crashing(*args, **kwargs):
+            raise KeyboardInterrupt("tiến trình chết trước khi xếp hàng")
+
+        self.queue.approve = crashing
+        self.addCleanup(setattr, self.queue, "approve", original)
+        with self.assertRaises(KeyboardInterrupt):
+            self.service.post_request(CONTENT_ID)
+        request = self.store.latest_request(KIND_PACKAGE, CONTENT_ID)
+        assert request is not None
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+        self.queue.approve = original
+        self.make_service()
+
+        jobs = self.queue.list_jobs()
+        self.assertEqual(
+            {(job.content_id, job.account) for job in jobs},
+            {
+                (CONTENT_ID, "telegram-main"),
+                (CONTENT_ID, "telegram-channel"),
+            },
+        )
+        self.assertEqual(len(self.store.jobs_for(request.short_id)), 2)
+
+    def test_failure_to_queue_and_cancel_keeps_the_request_approved(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6105)
+        self.write_auto_package()
+        original_approve = self.queue.approve
+        original_cancel = self.queue.cancel
+
+        def approve_then_fail(content_id, account, approved_hash, run_at):
+            original_approve(content_id, account, approved_hash, run_at)
+            raise RuntimeError("xếp hàng lỗi")
+
+        def cancel_fails(content_id, account):
+            raise RuntimeError("hủy job lỗi")
+
+        self.queue.approve = approve_then_fail
+        self.queue.cancel = cancel_fails
+        self.addCleanup(setattr, self.queue, "approve", original_approve)
+        self.addCleanup(setattr, self.queue, "cancel", original_cancel)
+
+        request = self.service.post_request(CONTENT_ID)
+
+        fresh = self.store.get_request(request.short_id)
+        self.assertEqual(fresh.state, "approved")
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.queue.approve = original_approve
+        self.queue.cancel = original_cancel
+        self.send("dừng tự duyệt", update_id=2, message_id=6106)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+
+    def test_notification_survives_a_crash_before_the_telegram_call(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6107)
+        self.write_auto_package()
+        original = self.service._flush_pending_notifications
+
+        def crashing(*args, **kwargs):
+            raise KeyboardInterrupt("tiến trình chết trước khi gửi thông báo")
+
+        self.service._flush_pending_notifications = crashing
+        with self.assertRaises(KeyboardInterrupt):
+            self.service.post_request(CONTENT_ID)
+        self.service._flush_pending_notifications = original
+        self.assertEqual(self.auto_edits(), [])
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.assertEqual(
+            self.store.latest_request(KIND_PACKAGE, CONTENT_ID).state,
+            "approved",
+        )
+
+        self.make_service()
+
+        self.assertEqual(len(self.auto_edits()), 1)
+        self.assertEqual(self.store.pending_notifications(), ())
+        self.service.tick(self.now[0])
+        self.assertEqual(len(self.auto_edits()), 1)
+
+    def test_withdraw_notice_retries_after_a_telegram_failure(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6108)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6109)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.fake.failures.clear()
+        before = len(
+            [
+                body
+                for body in self.fake.bodies("editMessageText")
+                if "thu hồi hoặc hết hạn" in body.get("text", "")
+            ]
+        )
+
+        self.now[0] += 2
+        self.service.tick(self.now[0])
+
+        self.assertEqual(self.store.pending_notifications(), ())
+        after = len(
+            [
+                body
+                for body in self.fake.bodies("editMessageText")
+                if "thu hồi hoặc hết hạn" in body.get("text", "")
+            ]
+        )
+        self.assertEqual(after, before + 1)
+        self.service.tick(self.now[0])
+        self.assertEqual(
+            len(
+                [
+                    body
+                    for body in self.fake.bodies("editMessageText")
+                    if "thu hồi hoặc hết hạn" in body.get("text", "")
+                ]
+            ),
+            after,
+        )
+
+    def pending_auto_notification(self, *, update_id=7000, message_id=7200):
+        self.send(
+            "tự duyệt 1 ngày",
+            update_id=update_id,
+            message_id=message_id,
+        )
+        self.write_auto_package()
+        original = self.service._flush_pending_notifications
+
+        def skip(now):
+            return []
+
+        self.service._flush_pending_notifications = skip
+        try:
+            request = self.service.post_request(CONTENT_ID)
+        finally:
+            self.service._flush_pending_notifications = original
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        return request
+
+    def test_a_permanent_notification_error_stops_retrying(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            400,
+            b'{"ok": false, "description": "Bad Request: message to edit not found"}',
+        )
+
+        with self.assertLogs(level=logging.WARNING):
+            self.service._flush_pending_notifications(self.now[0])
+
+        self.assertEqual(self.store.pending_notifications(), ())
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            row = connection.execute(
+                "SELECT failed_at, attempts FROM approval_notifications"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(row[0])
+        self.assertEqual(row[1], 0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0])
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+    def test_a_transient_notification_error_retries_with_backoff(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        self.service._flush_pending_notifications(self.now[0])
+
+        rows = self.store.pending_notifications()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].attempts, 1)
+        self.assertEqual(rows[0].next_attempt_at, self.now[0] + 1.0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 0.5)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0] + 1.1)
+        self.assertEqual(self.store.pending_notifications(), ())
+        self.assertEqual(
+            len(self.fake.bodies("editMessageText")), before + 1
+        )
+
+    def test_a_429_retry_after_delays_the_notification_retry(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            429,
+            b'{"ok": false, "description": "Too Many Requests",'
+            b' "parameters": {"retry_after": 30}}',
+        )
+        self.service._flush_pending_notifications(self.now[0])
+
+        rows = self.store.pending_notifications()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].next_attempt_at, self.now[0] + 30.0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 5)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0] + 30.1)
+        self.assertEqual(self.store.pending_notifications(), ())
+
+    def test_a_transient_notification_stops_after_the_attempt_cap(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        for attempt in range(1, 6):
+            self.service._flush_pending_notifications(
+                self.now[0] + attempt * 100
+            )
+        self.assertEqual(self.store.pending_notifications(), ())
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            row = connection.execute(
+                "SELECT failed_at, attempts FROM approval_notifications"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(row[0])
+        self.assertEqual(row[1], 5)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 1000)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+    def test_two_flush_threads_never_send_the_same_notification(self):
+        self.pending_auto_notification()
+        entered = threading.Event()
+
+        def before_call(method):
+            if method == "editMessageText":
+                entered.set()
+                time.sleep(0.05)
+
+        self.fake.before_call = before_call
+        threads = [
+            threading.Thread(
+                target=self.service._flush_pending_notifications,
+                args=(self.now[0],),
+            )
+            for _ in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        self.assertTrue(entered.is_set())
+        self.assertEqual(len(self.fake.bodies("editMessageText")), 1)
+        edits = [
+            body
+            for body in self.fake.bodies("editMessageText")
+            if "Tự duyệt theo ủy quyền" in body.get("text", "")
+        ]
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(self.store.pending_notifications(), ())
+
+    def test_slow_upload_checks_the_delegation_at_decision_time(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=6110)
+        self.write_auto_package()
+        original = self.fake.before_call
+
+        def slow(method):
+            if method == "sendVideo":
+                self.now[0] = NOW + 3601
+            if original is not None:
+                original(method)
+
+        self.fake.before_call = slow
+        self.addCleanup(setattr, self.fake, "before_call", original)
+
+        request = self.service.post_request(CONTENT_ID, now=NOW)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_daily_quota_uses_the_decision_day_not_creation_day(self):
+        day_a = datetime(2027, 1, 2, 23, 59, 50, tzinfo=SAIGON).timestamp()
+        day_b = datetime(2027, 1, 3, 0, 0, 10, tzinfo=SAIGON).timestamp()
+        self.now[0] = day_a - 3600
+        self.send(
+            "tự duyệt 2 ngày, tối đa 1 video/ngày",
+            update_id=1,
+            message_id=6111,
+        )
+        self.write_auto_package(content_id="vn-0001")
+        self.now[0] = day_a
+        first = self.service.post_request("vn-0001")
+        self.assertEqual(
+            self.store.get_request(first.short_id).state, "approved"
+        )
+
+        self.write_auto_package(content_id="vn-0002")
+        self.now[0] = day_a
+        original = self.fake.before_call
+
+        def slow(method):
+            if method == "sendVideo":
+                self.now[0] = day_b
+            if original is not None:
+                original(method)
+
+        self.fake.before_call = slow
+        self.addCleanup(setattr, self.fake, "before_call", original)
+        second = self.service.post_request("vn-0002", now=day_a)
+
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "approved"
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_a - 1, day_a + 1
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_b, day_b + 60
+            ),
+            1,
+        )
+
+    def test_sweep_excludes_settled_requests_after_all_jobs_are_reported(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6112)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+
+        self.service.report_published(self.now[0])
+
+        swept = {
+            row.short_id
+            for row in self.store.delegated_requests_for_sweep()
+        }
+        self.assertNotIn(request.short_id, swept)
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6113)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertNotIn(
+            request.short_id,
+            {
+                row.short_id
+                for row in self.store.delegated_requests_for_sweep()
+            },
+        )
+
+    def test_consumed_scripts_are_never_withdrawn_or_edited(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6114)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        service = self.make_service(
+            reader=lambda content_id: DispatcherJobView(
+                "script_packaged", None, None
+            )
+        )
+        edits_before = len(self.fake.bodies("editMessageText"))
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6115)
+        )
+
+        service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+        self.assertNotIn(
+            request.short_id,
+            {row.short_id for row in self.store.delegated_requests_for_sweep()},
+        )
+        self.assertEqual(
+            len(self.fake.bodies("editMessageText")), edits_before
+        )
+        self.assertFalse(
+            any(
+                "Đã hủy 0 job" in body.get("text", "")
+                for body in self.fake.bodies("sendMessage")
+            )
+        )
+
+    def test_unconsumed_script_is_withdrawn_without_a_zero_job_comment(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6116)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        def reader(content_id):
+            latest = self.store.latest_request(KIND_SCRIPT, content_id)
+            return DispatcherJobView(
+                "script_review",
+                latest.short_id if latest is not None else None,
+                None,
+            )
+
+        service = self.make_service(reader=reader)
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6117)
+        )
+
+        service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertTrue(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+        self.assertFalse(
+            any(
+                "Đã hủy 0 job" in body.get("text", "")
+                for body in self.fake.bodies("sendMessage")
+            )
+        )
+
+    def test_script_revoke_waits_until_the_dispatcher_links_the_request(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6310)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        link = {"job": DispatcherJobView("text_done", None, None)}
+        service = self.make_service(reader=lambda content_id: link["job"])
+        self.addCleanup(service.close)
+
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6311)
+        )
+        service.tick(self.now[0])
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.settled_at)
+        self.assertIn(
+            request.short_id,
+            {
+                row.short_id
+                for row in self.store.delegated_requests_for_sweep()
+            },
+        )
+
+        link["job"] = DispatcherJobView(
+            "script_review", request.short_id, None
+        )
+        service.tick(self.now[0] + 1)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "expired")
+        self.assertTrue(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+
+    def test_script_without_a_dispatcher_reader_is_not_withdrawn(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6118)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        self.send("dừng tự duyệt", update_id=2, message_id=6119)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertFalse(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+
+    def test_new_grant_supersedes_old_auto_approvals_immediately(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6120)
+        self.write_auto_package()
+        old = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.QUEUED}
+        )
+
+        self.now[0] = NOW + 10
+        self.send("tự duyệt 2 ngày", update_id=2, message_id=6121)
+
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.CANCELLED}
+        )
+        self.assertEqual(
+            self.store.get_request(old.short_id).state, "expired"
+        )
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.expires_at, NOW + 10 + 48 * 3600)
+
+    def test_auto_approves_a_package_that_passes_every_check(self):
+        self.send("em tự duyệt 24h, 3 video/ngày")
+        self.write_auto_package()
+
+        request = self.service.post_request(CONTENT_ID)
+
+        fresh = self.store.get_request(request.short_id)
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNotNone(fresh.delegation_id)
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        self.assertTrue(self.auto_edits())
+        self.assertIn("Tự duyệt theo ủy quyền", self.auto_edits()[-1])
+        replies = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "reply_parameters" in body and "reply_markup" not in body
+        ]
+        self.assertTrue(replies)
+        self.assertIn("Tự duyệt theo ủy quyền", replies[-1]["text"])
+        self.assertEqual(
+            self.store.count_auto_approved("package", NOW - 3600, NOW + 3600),
+            1,
+        )
+
+    def test_auto_approval_is_recorded_with_who_and_scope(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package()
+
+        request = self.service.post_request(CONTENT_ID)
+
+        events = [
+            event
+            for event in self.store.delegation_events()
+            if event.event == "auto_approved"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].content_id, CONTENT_ID)
+        self.assertEqual(events[0].kind, "package")
+        self.assertEqual(events[0].actor_id, OWNER)
+        self.assertEqual(events[0].short_id, request.short_id)
+        self.assertEqual(events[0].at, NOW)
+
+    def test_director_press_racing_an_auto_decision_writes_no_auto_event(self):
+        self.send("em tự duyệt đi")
+        request = self.pending_package("vn-0005", 5)
+        original = self.store.decide_auto
+
+        def director_wins(
+            short_id, delegation_id, decided_by, decided_at, **kwargs
+        ):
+            self.store.decide(short_id, "approved", OWNER, decided_at)
+            return original(
+                short_id,
+                delegation_id,
+                decided_by,
+                decided_at,
+                **kwargs,
+            )
+
+        with mock.patch.object(
+            self.store, "decide_auto", side_effect=director_wins
+        ):
+            self.service.auto_approve_pending(self.now[0])
+
+        fresh = self.store.get_request(request.short_id)
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.delegation_id)
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertNotIn("auto_approved", events)
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_a_manual_click_wins_over_a_racing_auto_approval(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6200)
+        request = self.pending_package("vn-0005", 5)
+        original = self.queue.approve
+        finished = threading.Event()
+        errors = []
+        workers = []
+
+        def approve_and_auto(content_id, account, approved_hash, run_at):
+            def auto():
+                try:
+                    self.service.auto_approve_pending(self.now[0])
+                except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                    errors.append(exc)
+                finally:
+                    finished.set()
+
+            worker = threading.Thread(target=auto)
+            worker.start()
+            workers.append(worker)
+            time.sleep(0.05)
+            self.assertFalse(
+                finished.is_set(),
+                "tự duyệt chen được vào giữa lúc Giám đốc bấm",
+            )
+            return original(content_id, account, approved_hash, run_at)
+
+        self.queue.approve = approve_and_auto
+        self.addCleanup(setattr, self.queue, "approve", original)
+
+        self.fake.updates.append(
+            callback_update(
+                2,
+                callback_data(ACTION_APPROVE, request.kind, request.short_id),
+                message_id=int(request.message_id),
+            )
+        )
+        self.service.tick(self.now[0])
+        for worker in workers:
+            worker.join(timeout=5)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.delegation_id)
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertNotIn("auto_approved", events)
+        self.assertEqual(errors, [])
+
+    def test_reject_press_cancels_a_queued_auto_approval(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6300)
+        self.write_auto_package()
+        # Lần sửa thẻ "Tự duyệt" lỗi tạm thời: dòng thông báo còn chờ tới lượt ❌.
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        self.fake.failures.clear()
+
+        self.now[0] = NOW + 5
+        self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "rejected")
+        self.assertIsNotNone(fresh.delegation_id)
+        self.assertEqual(fresh.decided_at, self.now[0])
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertIn(
+            "Đã từ chối",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+        # Dòng "Tự duyệt" còn chờ bị đóng luôn, không sửa lại thẻ sau đó.
+        self.assertEqual(self.store.pending_notifications(), ())
+        platform = FakePlatform()
+        self.queue.publish_due(
+            self.now[0] + 10,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(platform.published, [])
+
+    def test_reject_press_after_auto_approval_is_published_only_replies(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6301)
+        self.write_auto_package()
+        request = self.service.post_request(CONTENT_ID)
+        platform = FakePlatform()
+        self.queue.publish_due(
+            NOW,
+            platform,
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+
+        self.now[0] = NOW + 5
+        self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        # Job đã đăng: không từ chối, không tua trạng thái job.
+        self.assertEqual(fresh.state, "approved")
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()}, {State.SENT}
+        )
+        replies = [
+            body.get("text", "")
+            for body in self.fake.bodies("sendMessage")
+            if "reply_parameters" in body and "reply_markup" not in body
+        ]
+        self.assertTrue(
+            any("không thể từ chối" in text for text in replies)
+        )
+
+    def test_reject_press_beats_an_auto_approval_committed_mid_press(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6302)
+        request = self.pending_package("vn-0008", 8)
+        original = self.store.decide
+
+        def auto_first(short_id, state, decided_by, decided_at):
+            if state == "rejected" and short_id == request.short_id:
+                self.service.auto_approve_pending(decided_at)
+            return original(short_id, state, decided_by, decided_at)
+
+        with mock.patch.object(self.store, "decide", side_effect=auto_first):
+            self.press(request, action=ACTION_REJECT, update_id=2)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "rejected")
+        self.assertIsNotNone(fresh.delegation_id)
+        self.assertEqual(
+            {job.state for job in self.queue.list_jobs()},
+            {State.CANCELLED},
+        )
+        self.assertIn(
+            "Đã từ chối",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
+    def test_auto_approves_a_script_without_queueing(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_script()
+
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản vn-0001",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("Tự duyệt theo ủy quyền", self.auto_edits()[-1])
+
+    def test_script_without_ai_label_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_script(
+            disclosure={
+                "synthetic_voice": True,
+                "synthetic_images": False,
+                "label": "",
+            }
+        )
+
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_startup_sweep_sqlite_errors_do_not_stop_ops(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6300)
+        request = self.pending_package("vn-0009", 9)
+        delegation = self.store.active_delegation(self.now[0])
+        assert delegation is not None
+        self.store.decide_auto(
+            request.short_id, delegation.id, OWNER, self.now[0]
+        )
+        digest = package.current_hash_of("vn-0009", str(self.root))
+        self.store.record_job(
+            short_id=request.short_id,
+            content_id="vn-0009",
+            account="telegram-main",
+            approved_hash=digest,
+            run_at=self.now[0],
+            created_at=self.now[0],
+        )
+        self.queue.approve("vn-0009", "telegram-main", digest, self.now[0])
+        self.store.revoke_delegation(
+            self.now[0] + 1, reason="test", actor_id=OWNER
+        )
+        original = self.store.withdraw_auto_approval
+
+        def broken(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        self.store.withdraw_auto_approval = broken
+        self.addCleanup(
+            setattr, self.store, "withdraw_auto_approval", original
+        )
+        with self.assertLogs(level=logging.WARNING):
+            service = self.make_service()
+        self.addCleanup(service.close)
+
+        self.store.withdraw_auto_approval = original
+        service.tick(self.now[0])
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "expired")
+
+    def test_grant_applies_to_a_request_already_waiting(self):
+        self.write_auto_package()
+        request = self.disabled_service().post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+        self.send("em tự duyệt đi")
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+
+    # ------------------------------------------------------- chốt điều kiện
+
+    def test_failed_brand_guard_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package(
+            brand_guard={"score": 3, "passed": False}
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertFalse(self.auto_edits())
+
+    def test_failed_package_qa_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package(
+            qa={"version": 1, "passed": False, "rules": list(QA_RULES_OK)}
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_missing_ai_label_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package(
+            disclosure={
+                "synthetic_voice": True,
+                "synthetic_images": False,
+                "label": "",
+            }
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_missing_asset_licence_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package(
+            report={
+                "assets": [
+                    {
+                        "file": "assets/anh.jpg",
+                        "source": "https://example.com/anh",
+                        "license": "",
+                    }
+                ]
+            }
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_unmapped_target_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package()
+        service = self.make_service(
+            replace(
+                self.settings,
+                target_queues={"telegram-main": self.queue_path},
+            ),
+            queues={"telegram-main": self.queue},
+        )
+
+        request = service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_legacy_package_request_without_video_is_not_auto_approved(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_package()
+        current = package.current_hash_of(CONTENT_ID, str(self.root))
+        request = self.store.create_request(
+            short_id="legacy01",
+            kind="package",
+            content_id=CONTENT_ID,
+            created_at=NOW,
+            package_hash=current,
+            targets=("telegram-main", "telegram-channel"),
+        )
+
+        self.service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_script_digest_mismatch_keeps_the_buttons(self):
+        self.send("em tự duyệt đi")
+        self.write_auto_script()
+
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash="sha256:" + "0" * 64,
+        )
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_daily_cap_is_checked_before_hashing_videos_and_scripts(self):
+        self.send(
+            "tự duyệt 1 ngày, tối đa 1 video/ngày",
+            update_id=1,
+            message_id=6130,
+        )
+        self.write_auto_package("vn-0001")
+        self.service.post_request("vn-0001")
+        self.write_auto_script("vn-0002")
+        self.service.post_request(
+            "vn-0002",
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        self.write_auto_package("vn-0003")
+        second = self.service.post_request("vn-0003")
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "pending"
+        )
+        self.write_auto_script("vn-0004")
+        script = self.service.post_request(
+            "vn-0004",
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        self.assertEqual(
+            self.store.get_request(script.short_id).state, "pending"
+        )
+
+        hashes = []
+        original_hash = approvals.package.current_hash_of
+
+        def counting_hash(*args, **kwargs):
+            hashes.append(args)
+            return original_hash(*args, **kwargs)
+
+        script_hashes = []
+        original_digest = approvals._script_digest
+
+        def counting_digest(*args, **kwargs):
+            script_hashes.append(args)
+            return original_digest(*args, **kwargs)
+
+        with mock.patch.object(
+            approvals.package, "current_hash_of", side_effect=counting_hash
+        ), mock.patch.object(
+            approvals, "_script_digest", side_effect=counting_digest
+        ):
+            self.service.auto_approve_pending(self.now[0])
+
+        self.assertEqual(hashes, [])
+        self.assertEqual(script_hashes, [])
+        self.assertEqual(
+            self.store.get_request(second.short_id).state, "pending"
+        )
+        self.assertEqual(
+            self.store.get_request(script.short_id).state, "pending"
+        )
+
+    def test_daily_video_limit_falls_back_to_buttons(self):
+        self.send("tự duyệt 2 ngày, tối đa 2 video/ngày")
+        requests = []
+        for index in range(3):
+            content_id = f"vn-{index + 1:04d}"
+            self.write_auto_package(content_id=content_id)
+            requests.append(self.service.post_request(content_id))
+
+        state = [
+            self.store.get_request(request.short_id).state
+            for request in requests
+        ]
+        self.assertEqual(state, ["approved", "approved", "pending"])
+        self.assertEqual(len(self.queue.list_jobs()), 4)
+
+        self.now[0] = NOW + 24 * 3600 + 60
+        self.write_auto_package(content_id="vn-0004")
+        next_day = self.service.post_request("vn-0004")
+
+        self.assertEqual(
+            self.store.get_request(next_day.short_id).state, "approved"
+        )
+
+    # -------------------------------------------------------- thu hồi/hết hạn
+
+    def test_revocation_stops_future_auto_approval(self):
+        self.send("em tự duyệt đi", update_id=1)
+        self.send("dừng tự duyệt", update_id=2)
+        self.write_auto_package()
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_revocation_while_a_request_is_waiting_blocks_it(self):
+        self.now[0] = NOW
+        self.send("tự duyệt 2 ngày, tối đa 2 video/ngày")
+        self.write_auto_package(content_id="vn-0001")
+        self.write_auto_package(content_id="vn-0002")
+        self.write_auto_package(content_id="vn-0003")
+        for index in range(2):
+            self.service.post_request(f"vn-{index + 1:04d}")
+        waiting = self.write_auto_package(content_id="vn-0003")
+        self.assertIsNotNone(waiting)
+        request = self.service.post_request("vn-0003")
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+        self.send("thu hồi ủy quyền", update_id=2)
+        self.now[0] = NOW + 24 * 3600 + 60
+        self.service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_revocation_withdraws_an_auto_approved_job_still_waiting(self):
+        def reader(content_id):
+            request = self.store.latest_request("package", content_id)
+            if request is None or request.state != "approved":
+                return None
+            return DispatcherJobView("package_review", None, request.short_id)
+
+        service = self.make_service(reader=reader)
+        self.fake.updates.append(message_update(1, "em tự duyệt đi"))
+        service.tick(self.now[0])
+        self.write_auto_package()
+        request = service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+        self.assertEqual(
+            {job.state.value for job in self.queue.list_jobs()}, {"queued"}
+        )
+
+        self.fake.updates.append(message_update(2, "dừng tự duyệt"))
+        service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "expired"
+        )
+        self.assertEqual(
+            {job.state.value for job in self.queue.list_jobs()}, {"cancelled"}
+        )
+        self.assertIn(
+            "Ủy quyền đã thu hồi hoặc hết hạn",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertIn("withdrawn", events)
+
+    def test_expiry_returns_to_the_buttons(self):
+        self.send("tự duyệt 1 giờ")
+        self.now[0] = NOW + 3600 + 1
+        self.write_auto_package()
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        events = [event.event for event in self.store.delegation_events()]
+        self.assertIn("expired", events)
+
+    # ------------------------------------------------------------ thứ tự đọc
+
+    def test_callbacks_are_processed_before_messages_in_the_same_tick(self):
+        self.write_auto_package()
+        request = self.disabled_service().post_request(CONTENT_ID)
+        self.fake.updates.append(
+            callback_update(
+                1,
+                self.reject_data(request),
+                message_id=request.message_id,
+            )
+        )
+        self.fake.updates.append(message_update(2, "em tự duyệt đi"))
+
+        self.service.tick(self.now[0])
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "rejected"
+        )
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+
+    def test_disabled_switch_ignores_group_messages(self):
+        service = self.disabled_service()
+        self.fake.updates.append(message_update(1, "em tự duyệt đi"))
+
+        service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(self.confirmations(), [])
+        self.assertEqual(
+            self.fake.bodies("getUpdates")[0]["allowed_updates"],
+            ["callback_query"],
+        )
+
+    def test_enabled_switch_reads_messages_and_callbacks(self):
+        self.send("em tự duyệt đi")
+
+        self.assertEqual(
+            self.fake.bodies("getUpdates")[0]["allowed_updates"],
+            ["callback_query", "message"],
+        )
+
+
 HEAD_APPROVAL_SCHEMA = """
 CREATE TABLE approval_requests (
     short_id    TEXT PRIMARY KEY,
@@ -2802,6 +5851,44 @@ class ApprovalStoreMigrationTest(unittest.TestCase):
         finally:
             conn.close()
         self.assertIn("expired", table_sql)
+
+    def test_old_quota_ledger_is_rebuilt_with_event_ids(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE approval_auto_decisions ("
+            " short_id TEXT PRIMARY KEY, kind TEXT NOT NULL,"
+            " delegation_id INTEGER NOT NULL, decided_at REAL NOT NULL,"
+            " decided_by INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO approval_auto_decisions"
+            " (short_id, kind, delegation_id, decided_at, decided_by)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("abcdefgh", "package", 1, 100.0, OWNER),
+        )
+        conn.commit()
+        conn.close()
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+        self.assertEqual(
+            store.count_auto_approved("package", 99.0, 101.0), 1
+        )
+        conn = sqlite3.connect(path)
+        try:
+            columns = {
+                row[1]: row[5]
+                for row in conn.execute(
+                    "PRAGMA table_info(approval_auto_decisions)"
+                )
+            }
+        finally:
+            conn.close()
+        self.assertIn("id", columns)
+        self.assertEqual(columns["id"], 1)
 
     def test_head_schema_rows_survive_the_expired_state_migration(self):
         tmp = tempfile.TemporaryDirectory()
@@ -3131,6 +6218,24 @@ class SettingsTest(unittest.TestCase):
             settings.video_upload_timeout_seconds,
             approvals.DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS,
         )
+        self.assertIs(settings.delegation_enabled, False)
+
+    def test_delegation_switch_is_optional_and_off_by_default(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+
+        self.assertIs(approval_settings_from_env(base).delegation_enabled, False)
+        for value in ("1", "true", "YES", "on"):
+            with self.subTest(value=value):
+                settings = approval_settings_from_env(
+                    {**base, "APPROVAL_DELEGATION_ENABLED": value}
+                )
+                self.assertIs(settings.delegation_enabled, True)
 
     def test_approver_ids_env_is_optional_and_owner_is_always_included(self):
         base = {

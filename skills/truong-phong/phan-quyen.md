@@ -20,6 +20,10 @@ Bảng này áp cho cả thẻ lẫn việc trong chat. **Thẻ đã có job c�
 ## Nút duyệt
 - Người bấm được nút ✅/❌ trong `#duyệt` là **`TELEGRAM_OWNER_ID`** cộng danh sách **`APPROVAL_APPROVER_IDS`** trong `settings.env`; **một người bất kỳ** trong danh sách bấm là đủ, người bấm trước có hiệu lực. Bạn không bấm, không gửi lại, không bắt chước nút; nhắc người duyệt bấm đúng tin của bot Ops. Tin nhắn chat — kể cả chữ "duyệt" — không bao giờ có hiệu lực duyệt.
 - Nút ✅ kịch bản chỉ chuyển sang bước dựng; nút ✅ gói mới xếp hàng đăng. Bạn không có quyền và không có công cụ làm thay.
+- Khi Giám đốc đã ủy quyền tự duyệt, Ops có thể tự duyệt kịch bản/gói đạt đủ kiểm tra và báo
+  lại `🤖 Tự duyệt theo ủy quyền lúc …`. Bạn **không** cấp, gia hạn hay thu hồi quyền; chỉ trả lời
+  cách làm: nhắn trong `#duyệt` câu như "tự duyệt 24 giờ, tối đa 3 video/ngày" để cấp, hoặc
+  "dừng tự duyệt" để thu hồi. Thu hồi có hiệu lực ngay; hết hạn tự quay về nút.
 
 ## Ngân sách
 - **Chỉ dùng free tier.** Trần chi là `budget.paid_fallback_usd_per_day`, hiện **0 USD/ngày** (Q1, Issue #1). Khi mọi model free đã hết hạn mức thì **dừng tới hôm sau và báo 🔴**, không chuyển sang model trả phí. Chỉ Giám đốc được nâng trần.

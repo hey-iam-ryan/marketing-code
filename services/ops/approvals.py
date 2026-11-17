@@ -29,6 +29,68 @@ nhắn nút được sửa để bỏ nút và thêm một dòng ✅/❌/🔁 (g
 làm đổi quyết định. Mỗi callback ghi một dòng INFO ``action/content/short_id/authorized/
 outcome``; lỗi ``getUpdates`` ghi WARNING kèm mã HTTP/description đã che token.
 
+Khi ``APPROVAL_DELEGATION_ENABLED`` bật (T058), cùng một ``getUpdates`` còn nhận tin
+nhắn nhóm; callback vẫn được xử lý trước. Chỉ tin của ``TELEGRAM_OWNER_ID`` trong đúng
+chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Chuỗi được chuẩn hóa NFC và
+``casefold``; allowlist cấp quyền so trên **chữ còn dấu** nên "chớ/chờ/chợ" không lọt
+vào "cho", "dì" không lọt vào "đi"; chỉ các từ khóa thu hồi mới so bỏ dấu, và "ủy/uỷ"
+được liệt kê thành hai biến thể tường minh.
+Quyền chỉ được cấp khi **toàn bộ** câu khớp allowlist mệnh lệnh: tùy chọn địa chỉ/lịch
+sự (``em``, ``hermes``, ``team``, ``anh``, ``cho``, ``nhé``, ``nha``, ``đi``, ``luôn``,
+``từ giờ``) + cụm cấp quyền (``ủy quyền tự duyệt``, ``ủy quyền duyệt``,
+``cho phép tự duyệt``, ``được tự duyệt``, ``tự duyệt``, ``ủy quyền``) + tùy chọn thời
+hạn/hạn mức đọc trọn vẹn, không còn token nào khác. Mọi câu khác có nhắc từ khóa ủy
+quyền chỉ nhận câu hỏi lại; stop word (``đừng``, ``ngưng``, ``hủy``, ``bỏ``, ``thôi``,
+``dừng``, ``tắt``, ``thu hồi``, ``không``, ``stop``, ``cấm``, ``chớ``, ``ko``, ``k``) đi cùng
+từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp. Nhờ allowlist, câu phủ định kiểu
+mới ("chẳng tự duyệt", "hổng ủy quyền") hay câu kể ("tôi sẽ ủy quyền sau") không thể
+thành lệnh cấp quyền. Với **cấp quyền**, tin chuyển tiếp, tin qua bot khác, tin trả lời
+trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa chat + message id lưu
+trong DB) bị bỏ qua; chủ nhận một dòng trả lời ngắn cho tin cũ/chuyển tiếp. Với **thu
+hồi**, chỉ cần đúng chủ + chat + topic: tin cũ, tin trả lời thẻ hay tin chuyển tiếp vẫn
+có hiệu lực, và dấu đã xử lý được ghi **sau** khi thu hồi commit nên chết giữa hai bước
+không làm mất lệnh.
+``reply_to_message`` trỏ đúng tin gốc của topic (``message_id`` bằng
+``message_thread_id``) không bị coi là trích nội dung khác. Thời hạn và số video/kịch
+bản mỗi ngày là tùy chọn (mặc định 24 giờ, 3; trần 7 ngày, 10); số thập phân như "0,5
+ngày" được làm tròn giờ, còn "0 giờ"/"0,1 giờ"/"0 ngày" hỏi lại thay vì thành 1 giờ. Thời hạn/hạn mức có nhắc nhưng chưa đọc trọn
+vẹn ("30 phút", "3h30", "1 gio", "đến 5pm", "2 tiếng rưỡi") nhận câu hỏi lại, không
+bao giờ rơi về mặc định; chỉ tin không nhắc thời hạn nào mới dùng mặc định. Ủy quyền
+được ghi ở trạng thái chờ, chỉ kích hoạt sau khi tin xác nhận gửi thành công; gửi lỗi
+thì không bao giờ có quyền. Trong thời hạn, yêu cầu ``pending`` có thẻ đã gửi chỉ được
+tự duyệt khi Brand Guard đạt, QA gói đạt đủ luật, có nhãn AI, mọi tài nguyên có
+nguồn/giấy phép, không có cờ đỏ, hash đã ghim còn khớp và mọi tài khoản đích có hàng
+đợi; thiếu một điều kiện thì giữ nút như cũ. Kiểm hạn mức, ghi quyết định và xếp hàng
+chạy dưới một khóa chung của service, nên hai nhịp không thể vượt trần. Quyết định và
+quyền sở hữu ``(content, account, hash)`` của job được ghi **cùng một giao dịch** trước
+khi gọi hàng đợi; tiến trình chết giữa hai bước được khôi phục lúc khởi động/mỗi nhịp
+(xếp hàng lại nếu quyền còn, trả về nút nếu quyền đã hết và chưa có job). Hạn mức ngày
+đếm từ sổ quyết định tự duyệt chỉ thêm (``approval_auto_decisions``), nên thu hồi rồi
+cấp lại trong cùng ngày không trả lại suất. Thời hạn và hạn mức dùng đồng hồ **mới tại
+lúc ra quyết định**, không phải mốc tạo yêu cầu trước khi upload video. Mỗi lần tự
+duyệt ghi sổ (ai cấp, khi nào, phạm vi), sửa tin thành "🤖 Tự duyệt theo ủy quyền
+lúc …", và báo link khi hàng đợi đã đăng xong; thông báo được ghi cùng giao dịch với
+quyết định, gửi sau khi nhả khóa, tuần tự hóa giữa các thread và chỉ đánh dấu xong khi
+Telegram nhận đủ. Lỗi hẳn (400: tin bị xóa/mất quyền) dừng retry ngay; lỗi tạm thời
+thử lại theo backoff, tôn trọng 429 ``retry_after`` và dừng sau 5 lần.
+Telegram Channel dùng ``t.me/<username>/<message_id>`` khi biết username công khai,
+không thì nói đã đăng lên kênh, không bao giờ in ``remote_id`` thô. Thu hồi/hết hạn có
+hiệu lực ngay và được quét lại mỗi nhịp lẫn lúc khởi động: job ``queued``/``failed``
+của các lần tự duyệt bị hủy, chỉ khi hủy xong mới đánh dấu yêu cầu ``expired``; job
+``sending``/``sent`` không bị đụng và yêu cầu giữ ``approved`` để Dispatcher không gửi
+thẻ mới/tua lại job đã đăng. Không chứng minh được job chưa gửi thuộc yêu cầu khác còn
+hiệu lực thì hủy nó, không bao giờ rút yêu cầu khi còn job có thể đăng. Kịch bản chỉ bị
+rút khi job Dispatcher còn đúng ``script_review`` của yêu cầu đó; job chưa có/ chưa
+liên kết mã yêu cầu thì giữ chưa đóng để nhịp sau còn rút được, còn kịch bản đã được
+dùng được đánh dấu xong và không bị sửa thẻ cũ. Yêu cầu đã xong (mọi job gửi/hủy và báo
+link đủ, hoặc kịch bản đã dùng) được ``settled_at`` để bước quét không đọc lại mãi.
+Tắt công tắc lúc khởi động thu hồi mọi ủy quyền cũ và cùng bước quét hủy job đã xếp,
+nên bật lại không làm sống lại quyền trước đó; cấp quyền mới thay quyền cũ cũng quét
+ngay. Khi ``APPROVAL_ENABLED`` tắt, ``runner`` mở đường quét tối thiểu (chỉ state DB + hàng
+đợi, không Telegram) để hủy job ``queued``/``failed`` của các lần tự duyệt cũ; phần còn
+sót mới được ghi WARNING. Lời gọi
+Telegram được gửi sau khi nhả khóa quyết định, không chặn Dispatcher/callback khác.
+
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
 
@@ -53,9 +115,10 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any
@@ -97,11 +160,141 @@ APPROVER_IDS_ENV = "APPROVAL_APPROVER_IDS"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
 TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
 VIDEO_UPLOAD_TIMEOUT_ENV = "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS"
+DELEGATION_ENABLED_ENV = "APPROVAL_DELEGATION_ENABLED"
 DEFAULT_STATE_DB = "/data/ops-approvals.db"
 REPORT_TIMEZONE_ENV = "REPORT_TIMEZONE"
 DEFAULT_TIMEZONE = "Asia/Saigon"
 APPROVAL_POLL_INTERVAL_SECONDS = 1.0
 PROCESSING_TEXT = "Đang xử lý…"
+DEFAULT_DELEGATION_HOURS = 24.0
+DEFAULT_DELEGATION_VIDEOS = 3
+MAX_DELEGATION_HOURS = 7 * 24.0
+MAX_DELEGATION_VIDEOS = 10
+DELEGATION_GRANTED = "granted"
+DELEGATION_REVOKED = "revoked"
+DELEGATION_EXPIRED = "expired"
+DELEGATION_SUPERSEDED = "superseded"
+DELEGATION_CONFIRM_FAILED = "confirm_failed"
+DELEGATION_AUTO_APPROVED = "auto_approved"
+DELEGATION_WITHDRAWN = "withdrawn"
+DELEGATION_DISABLED = "disabled"
+NOTICE_AUTO_APPROVED = "auto_approved"
+NOTICE_WITHDRAWN = "withdrawn"
+_NOTIFICATION_PARTS = frozenset({"edited", "replied", "extra"})
+EXPIRE_REASON_DELEGATION = "delegation_revoked"
+DELEGATION_WITHDRAWN_STATUS = (
+    "🔁 Ủy quyền đã thu hồi hoặc hết hạn; chờ Giám đốc duyệt bằng nút."
+)
+DELEGATION_MESSAGE_MAX_AGE_SECONDS = 120.0
+_DELEGATION_EVENT_CHOICES = frozenset(
+    {
+        DELEGATION_GRANTED,
+        DELEGATION_REVOKED,
+        DELEGATION_EXPIRED,
+        DELEGATION_SUPERSEDED,
+        DELEGATION_CONFIRM_FAILED,
+        DELEGATION_AUTO_APPROVED,
+        DELEGATION_WITHDRAWN,
+    }
+)
+# Khóa so khớp đã bỏ dấu: "ủy/uỷ" và "hủy/huỷ" cùng một dạng, nên mọi biến thể
+# dấu thanh cũ/mới đều khớp mà không phải liệt kê từng cặp.
+_DELEGATION_PHRASES = ("uy quyen", "tu duyet", "tu quyet")
+# Chỉ các dạng mệnh lệnh rõ ràng dưới đây mới được cấp quyền. Địa chỉ/lịch sự chỉ
+# được phép ở dạng nguyên token; mọi token lạ đều làm câu thành "hỏi lại" thay vì
+# đoán ý, nên không phải chạy theo từng cách phủ định mới.
+# So khớp trên chữ NFC còn dấu: "chớ/chờ/chợ" không được lọt vào "cho",
+# "dì" không lọt vào "đi", "nhà" không lọt vào "nha", "nhẹ" không lọt vào "nhé",
+# "ánh"/"êm" không lọt vào "anh"/"em". Chỉ giữ đúng các biến thể dấu thanh cũ/mới
+# của "ủy/uỷ" bằng cách liệt kê tường minh.
+_ADDRESS_PHRASES = (
+    ("từ", "bây", "giờ"),
+    ("từ", "giờ"),
+    ("em",),
+    ("hermes",),
+    ("team",),
+    ("anh",),
+    ("cho",),
+    ("nhé",),
+    ("nha",),
+    ("đi",),
+    ("luôn",),
+)
+_GRANT_TOKEN_PHRASES = (
+    ("ủy", "quyền", "tự", "duyệt"),
+    ("uỷ", "quyền", "tự", "duyệt"),
+    ("cho", "phép", "tự", "duyệt"),
+    ("được", "tự", "duyệt"),
+    ("ủy", "quyền", "duyệt"),
+    ("uỷ", "quyền", "duyệt"),
+    ("tự", "duyệt"),
+    ("ủy", "quyền"),
+    ("uỷ", "quyền"),
+)
+_DURATION_UNITS = {
+    "giờ": 1.0,
+    "tiếng": 1.0,
+    "ngày": 24.0,
+    "tuần": 24.0 * 7,
+}
+_DURATION_NUMBER_RE = re.compile(r"^\d{1,3}(?:[.,]\d{1,2})?$", re.ASCII)
+_VIDEO_UNIT_RE = re.compile(r"^(?:video|vid)/ngay$", re.ASCII)
+_STOP_WORDS = (
+    "dung",
+    "ngung",
+    "huy",
+    "bo",
+    "thoi",
+    "tat",
+    "thu hoi",
+    "khong",
+    "stop",
+    "cam",
+    "ko",
+    "k",
+)
+# Phủ định phải so trên chữ còn dấu vì "chớ" bỏ dấu trùng "cho" (địa chỉ hợp lệ).
+_ACCENTED_STOP_WORDS = ("chớ",)
+_QUESTION_MARKERS = (
+    "?",
+    "？",
+    "khong",
+    "chua",
+    "ha",
+    "nhi",
+    "the nao",
+    "gi",
+)
+# Tin chuyển tiếp, tin qua bot khác hoặc tin trả lời trích nội dung khác chỉ là dữ
+# liệu: không bao giờ là nguồn ý định cấp/thu hồi quyền.
+_UNTRUSTED_MESSAGE_KEYS = (
+    "forward_origin",
+    "forward_date",
+    "forward_from",
+    "forward_from_chat",
+    "forward_from_message_id",
+    "forward_signature",
+    "forward_sender_name",
+    "via_bot",
+    "reply_to_message",
+)
+_DELEGATION_GRANT_HINT = (
+    'Nhắn "tự duyệt trong 24 giờ, tối đa 3 video/ngày" để ủy quyền,'
+    ' hoặc "dừng tự duyệt" để thu hồi.'
+)
+_PACKAGE_QA_REQUIRED_RULES = frozenset(
+    {
+        "duration",
+        "aspect",
+        "audio",
+        "subtitles",
+        "third_party",
+        "clip_length",
+        "assets",
+        "captions",
+        "ai_disclosure",
+    }
+)
 REPLACED_STATUS = (
     "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi);"
     " duyệt ở tin mới nhất."
@@ -123,6 +316,7 @@ RESEND_JOB_MISMATCH_TEXT = (
     "Job của {content_id} không còn ở bước duyệt tương ứng (hoặc đã có yêu cầu"
     " khác); chưa gửi lại. Kiểm tra trạng thái trên thẻ rồi thử lại."
 )
+JOB_STATE_TEXT_DONE = "text_done"
 JOB_STATE_SCRIPT_REVIEW = "script_review"
 JOB_STATE_PACKAGE_REVIEW = "package_review"
 
@@ -141,6 +335,19 @@ MAX_UPDATES_PER_TICK = 10
 UNPIN_RETRY_MAX_ATTEMPTS = 5
 UNPIN_RETRY_BASE_SECONDS = 1.0
 UNPIN_RETRY_MAX_SECONDS = 60.0
+# Thông báo ủy quyền: lỗi tạm thời thử lại theo backoff (tôn trọng 429 retry_after),
+# lỗi hẳn dừng ngay; tối đa 5 lần để một lỗi kéo dài không gọi Telegram mỗi nhịp.
+NOTIFICATION_RETRY_MAX_ATTEMPTS = 5
+NOTIFICATION_RETRY_BASE_SECONDS = 1.0
+NOTIFICATION_RETRY_MAX_SECONDS = 60.0
+NOTICE_PUBLISHED = "published"
+
+
+def _is_published_notice(kind: object) -> bool:
+    """Thông báo link đăng bài (``published`` hoặc ``published:<nhóm>``)."""
+    return isinstance(kind, str) and (
+        kind == NOTICE_PUBLISHED or kind.startswith(NOTICE_PUBLISHED + ":")
+    )
 ORPHAN_PENDING_SECONDS = 300.0
 # Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
@@ -195,6 +402,7 @@ class ApprovalSettings:
     state_db: str = DEFAULT_STATE_DB
     video_upload_timeout_seconds: float = DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
     approver_ids: frozenset[int] = frozenset()
+    delegation_enabled: bool = False
 
     @property
     def approvers(self) -> frozenset[int]:
@@ -226,11 +434,18 @@ class ApprovalRequest:
     message_text: str | None = None
     status_text: str | None = None
     expire_reason: str | None = None
+    delegation_id: int | None = None
+    settled_at: float | None = None
 
     @property
     def pinned_hash(self) -> str | None:
         """Hash/digest đã chốt khi gửi yêu cầu, dùng chung cột với ``package_hash``."""
         return self.package_hash
+
+    @property
+    def auto_approved(self) -> bool:
+        """Yêu cầu được duyệt bởi ủy quyền, không phải do Giám đốc bấm nút."""
+        return self.delegation_id is not None
 
 
 @dataclass(frozen=True)
@@ -255,6 +470,93 @@ class RequestJob:
     account: str
     approved_hash: str
     run_at: float
+    notified_at: float | None = None
+
+
+@dataclass(frozen=True)
+class JobClaim:
+    """Quyền sở hữu job đã ghi **cùng giao dịch** với quyết định tự duyệt.
+
+    Dòng này tồn tại từ lúc quyết định commit tới khi job thật được ghi vào
+    ``approval_jobs``; nhờ vậy tiến trình chết giữa hai bước vẫn biết job nào thuộc
+    yêu cầu nào để xếp hàng lại hoặc hủy.
+    """
+
+    short_id: str
+    content_id: str
+    account: str
+    approved_hash: str
+    created_at: float
+
+
+@dataclass(frozen=True)
+class PendingNotification:
+    """Thông báo ủy quyền đã ghi cùng quyết định, chờ gửi Telegram đúng một lần."""
+
+    id: int
+    short_id: str
+    kind: str
+    accounts: tuple[str, ...] | None
+    detail: str | None
+    created_at: float
+    edited_at: float | None = None
+    replied_at: float | None = None
+    extra_replied_at: float | None = None
+    sent_at: float | None = None
+    attempts: int = 0
+    next_attempt_at: float = 0.0
+    failed_at: float | None = None
+
+
+@dataclass(frozen=True)
+class PublishNotice:
+    """Một job do ủy quyền tự duyệt đã đăng, chờ báo link trong topic."""
+
+    short_id: str
+    content_id: str
+    account: str
+    approved_hash: str
+    run_at: float
+
+
+@dataclass(frozen=True)
+class Delegation:
+    """Một lần Giám đốc ủy quyền tự duyệt; chỉ dòng chưa thu hồi mới còn hiệu lực."""
+
+    id: int
+    granted_at: float
+    expires_at: float
+    max_videos_per_day: int
+    granted_by: int
+    source_message_id: str | None = None
+    activated_at: float | None = None
+    revoked_at: float | None = None
+    revoke_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class DelegationEvent:
+    """Dòng sổ của ủy quyền: ai cấp/thu hồi, khi nào, phạm vi nào."""
+
+    id: int
+    at: float
+    event: str
+    delegation_id: int | None = None
+    content_id: str | None = None
+    short_id: str | None = None
+    kind: str | None = None
+    actor_id: int | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class DelegationIntent:
+    """Ý định đọc bằng code từ tin nhắn tự nhiên của Giám đốc."""
+
+    action: str
+    hours: float | None = None
+    videos: int | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -322,6 +624,247 @@ def dispatcher_job_reader(
         )
 
     return read
+
+
+def delegated_jobs_left_without_service(
+    env: Mapping[str, str], *, limit: int = 10
+) -> tuple[str, ...]:
+    """Job tự duyệt còn ``queued``/``failed`` khi phần duyệt Telegram đang tắt.
+
+    Không có ``ApprovalService`` thì không ai quét/hủy các job đã xếp theo ủy quyền
+    cũ; hàm này chỉ **đọc** DB trạng thái và các DB hàng đợi để nơi khởi động cảnh
+    báo rõ. DB thiếu/bảng cũ/không mở được đều trả rỗng, không bao giờ ném.
+    """
+    if not isinstance(env, Mapping):
+        return ()
+    state_db = _env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB
+    rows: list[tuple[str, str]] = []
+    try:
+        connection = sqlite3.connect(
+            f"file:{quote(state_db, safe='/')}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return ()
+    try:
+        connection.row_factory = sqlite3.Row
+        try:
+            found = connection.execute(
+                "SELECT j.content_id, j.account FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE r.delegation_id IS NOT NULL AND r.settled_at IS NULL"
+                " AND j.notified_at IS NULL ORDER BY j.created_at"
+            ).fetchall()
+        except sqlite3.Error:
+            try:
+                found = connection.execute(
+                    "SELECT j.content_id, j.account FROM approval_jobs j"
+                    " JOIN approval_requests r ON r.short_id = j.short_id"
+                    " WHERE r.delegation_id IS NOT NULL"
+                    " AND j.notified_at IS NULL ORDER BY j.created_at"
+                ).fetchall()
+            except sqlite3.Error:
+                return ()
+        rows = [(str(row["content_id"]), str(row["account"])) for row in found]
+    finally:
+        connection.close()
+    if not rows:
+        return ()
+    targets_raw = _env_text(env, TARGET_QUEUES_ENV)
+    if not targets_raw:
+        return ()
+    try:
+        queues = parse_queue_map(TARGET_QUEUES_ENV, targets_raw)
+    except ValueError:
+        return ()
+    pending: list[str] = []
+    for content_id, account in rows:
+        path = queues.get(account)
+        if path is None:
+            continue
+        if not _queue_has_pending_job(path, content_id, account):
+            continue
+        pending.append(f"{content_id}/{account}")
+        if len(pending) >= max(1, int(limit)):
+            break
+    return tuple(pending)
+
+
+def cancel_delegated_jobs_without_service(
+    env: Mapping[str, str], *, clock: Callable[[], float] = time.time
+) -> tuple[str, ...]:
+    """Đường quét tối thiểu khi không có ``ApprovalService``: chỉ DB + hàng đợi.
+
+    ``APPROVAL_ENABLED`` tắt thì không có vòng Telegram nào chạy, nhưng job đã xếp
+    theo một lần tự duyệt cũ vẫn có thể đăng. Hàm này mở đúng state DB và các hàng
+    đợi đã cấu hình, hủy mọi job ``queued``/``failed`` thuộc yêu cầu do ủy quyền
+    duyệt và rút yêu cầu/kịch bản tương ứng — không gọi Telegram, không bật polling.
+    Job ``sending``/``sent`` không bị đụng; lỗi DB/hàng đợi được log và lần khởi
+    động sau thử lại. Trả các ``short_id`` đã xử lý xong.
+    """
+    logger = logging.getLogger(__name__)
+    if not isinstance(env, Mapping):
+        return ()
+    try:
+        state_db = _env_text(env, STATE_DB_ENV)
+        targets_raw = _env_text(env, TARGET_QUEUES_ENV)
+    except TypeError:
+        return ()
+    # Chỉ chạy khi cấu hình đã chỉ rõ DB; không tự tạo DB mặc định lúc tắt tính năng.
+    if not state_db or not targets_raw or not os.path.exists(state_db):
+        return ()
+    try:
+        target_queues = parse_queue_map(TARGET_QUEUES_ENV, targets_raw)
+    except ValueError:
+        return ()
+    paths = sorted(
+        {path for path in target_queues.values() if os.path.exists(path)}
+    )
+    if not paths:
+        return ()
+    store: ApprovalStore | None = None
+    queues: dict[str, OpsQueue] = {}
+    done: list[str] = []
+    try:
+        store = ApprovalStore(state_db)
+        for path in paths:
+            queues[path] = OpsQueue(path)
+        requests = store.delegated_requests_for_sweep()
+    except (OSError, sqlite3.Error):
+        logger.warning(
+            "Không mở được DB để hủy job tự duyệt khi duyệt Telegram tắt; bỏ qua"
+        )
+        if store is not None:
+            store.close()
+        for queue in queues.values():
+            queue.close()
+        return ()
+    try:
+        now = float(clock())
+        for request in requests:
+            try:
+                if request.kind == KIND_SCRIPT:
+                    if request.state == "approved":
+                        store.withdraw_auto_approval(
+                            request.short_id,
+                            reason=DELEGATION_DISABLED,
+                            at=now,
+                            notify=False,
+                        )
+                    settled = store.settle_script_request(
+                        request.short_id,
+                        now,
+                        settle_notifications=True,
+                    )
+                    if not settled:
+                        # Đóng không trọn giao dịch (ví dụ còn job lạ): vẫn dọn
+                        # thông báo để dịch vụ bật lại không sửa thẻ cũ.
+                        store.settle_notifications(request.short_id, now)
+                    done.append(request.short_id)
+                    continue
+                recorded = {
+                    job.account: job
+                    for job in store.jobs_for(request.short_id)
+                }
+                accounts = set(recorded)
+                accounts.update(request.targets or ())
+                cancelled: list[str] = []
+                published = False
+                unresolved = False
+                for account in sorted(accounts):
+                    path = target_queues.get(account)
+                    queue = queues.get(path) if path is not None else None
+                    if queue is None:
+                        continue
+                    current = queue.get(request.content_id, account)
+                    if current is None:
+                        continue
+                    if current.state in (State.SENDING, State.SENT):
+                        published = True
+                        continue
+                    if current.state not in (State.QUEUED, State.FAILED):
+                        continue
+                    try:
+                        cancelled_job = queue.cancel(
+                            request.content_id, account
+                        )
+                    except Exception:
+                        unresolved = True
+                        continue
+                    if cancelled_job is not None:
+                        cancelled.append(account)
+                        continue
+                    after = queue.get(request.content_id, account)
+                    if after is not None and after.state in (
+                        State.SENDING,
+                        State.SENT,
+                    ):
+                        published = True
+                    elif after is not None and after.state in (
+                        State.QUEUED,
+                        State.FAILED,
+                    ):
+                        unresolved = True
+                for account in cancelled:
+                    store.mark_job_notified(
+                        request.short_id, account, now
+                    )
+                if published or unresolved:
+                    # Còn job đã gửi hoặc chưa hủy được: giữ yêu cầu để lần sau
+                    # quét tiếp, không bao giờ rút khi còn job có thể đăng. Thông
+                    # báo cũ vẫn phải đóng: bật lại Telegram sau nhiều giờ không
+                    # được sửa lại thẻ của lần tự duyệt đã cũ.
+                    store.settle_notifications(request.short_id, now)
+                    continue
+                store.withdraw_auto_approval(
+                    request.short_id,
+                    reason=DELEGATION_DISABLED,
+                    at=now,
+                    notify=False,
+                )
+                settled = store.settle_delegated_request(
+                    request.short_id,
+                    now,
+                    settle_notifications=True,
+                )
+                if not settled:
+                    store.settle_notifications(request.short_id, now)
+                done.append(request.short_id)
+            except (OSError, sqlite3.Error):
+                logger.warning(
+                    "Không hủy được job tự duyệt %s khi duyệt Telegram tắt;"
+                    " thử lại lần khởi động sau",
+                    request.short_id,
+                )
+    finally:
+        for queue in queues.values():
+            queue.close()
+        store.close()
+    if done:
+        logger.warning(
+            "APPROVAL_ENABLED đang tắt: đã hủy %d yêu cầu tự duyệt còn chờ đăng",
+            len(done),
+        )
+    return tuple(done)
+
+
+def _queue_has_pending_job(db_path: str, content_id: str, account: str) -> bool:
+    """Job trong hàng đợi còn ``queued``/``failed`` (đọc chỉ, lỗi coi như không)."""
+    try:
+        connection = sqlite3.connect(
+            f"file:{quote(db_path, safe='/')}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return False
+    try:
+        row = connection.execute(
+            "SELECT state FROM jobs WHERE content_id = ? AND account = ?",
+            (content_id, account),
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        connection.close()
+    return row is not None and str(row[0]) in ("queued", "failed")
 
 
 def _enabled(value: object) -> bool:
@@ -393,9 +936,10 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
     Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
     ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
     ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`` và
-    ``APPROVAL_APPROVER_IDS`` là tùy chọn; bỏ trống dùng mặc định (chỉ
-    ``TELEGRAM_OWNER_ID`` được duyệt).
+    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``,
+    ``APPROVAL_APPROVER_IDS`` và ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ
+    trống dùng mặc định (chỉ ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền
+    tự duyệt tắt).
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -435,6 +979,7 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
             if upload_timeout_raw
             else DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
         ),
+        delegation_enabled=_enabled(env.get(DELEGATION_ENABLED_ENV)),
     )
 
 
@@ -467,6 +1012,299 @@ def parse_callback_data(value: object) -> tuple[str, str, str] | None:
     return action, kind, short_id
 
 
+def parse_delegation_intent(text: object) -> DelegationIntent:
+    """Đọc ý định ủy quyền bằng allowlist mệnh lệnh rõ ràng; không bao giờ đoán.
+
+    Chỉ nhận chuỗi tin nhắn của ``TELEGRAM_OWNER_ID`` trong topic ``#duyệt``. Chuỗi
+    được chuẩn hóa NFC, ``casefold`` và gộp khoảng trắng; địa chỉ, cụm cấp quyền và
+    lịch sự so trên **chữ còn dấu** (chỉ "ủy/uỷ" được liệt kê thành hai biến thể),
+    còn stop word thu hồi so bỏ dấu. Quyền **chỉ**
+    được cấp khi toàn bộ câu khớp đúng dạng mệnh lệnh: tùy chọn địa chỉ/lịch sự
+    ("em", "hermes", "team", "anh", "cho", "nhé", "nha", "đi", "luôn", "từ giờ") +
+    cụm cấp quyền ("ủy quyền tự duyệt", "ủy quyền duyệt", "cho phép tự duyệt",
+    "được tự duyệt", "tự duyệt", "ủy quyền") + tùy chọn thời hạn/hạn mức đọc trọn
+    vẹn, không còn token nào khác. Mọi câu khác có nhắc từ khóa ủy quyền chỉ nhận
+    ``clarify``; stop word đi cùng từ khóa ủy quyền là ``revoke``. Nhờ vậy câu phủ
+    định, câu hỏi hay câu kể ("tôi sẽ ủy quyền sau", "chẳng tự duyệt") không bao
+    giờ cấp quyền, kể cả khi có cách nói phủ định mới.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return DelegationIntent("ignore")
+    normalized = _normalized_delegation_text(text)
+    folded = _fold_spelling(normalized)
+    has_stop = any(
+        _contains_phrase(folded, word) for word in _STOP_WORDS
+    ) or any(_contains_phrase(normalized, word) for word in _ACCENTED_STOP_WORDS)
+    has_delegation = any(
+        _contains_phrase(folded, phrase) for phrase in _DELEGATION_PHRASES
+    )
+    has_revoke = _contains_phrase(folded, "thu hoi")
+    hard_question = "?" in normalized or "？" in normalized
+    question = _question_like(folded, hard_question)
+    if has_stop or has_revoke:
+        if not has_delegation and not has_revoke:
+            return DelegationIntent("ignore")
+        # Câu hỏi về việc thu hồi vẫn là mơ hồ: hỏi lại thay vì đoán ý.
+        if question:
+            return DelegationIntent("clarify", reason="question")
+        return DelegationIntent("revoke")
+    if not question:
+        tokens = _delegation_tokens(normalized)
+        raw_tokens = [token[0] for token in tokens]
+        folded_tokens = [token[1] for token in tokens]
+        for start in _address_prefix_ends(raw_tokens):
+            end = _match_grant_tokens(raw_tokens, start)
+            if end is None:
+                continue
+            limits = _parse_grant_limits(tokens, folded_tokens, end)
+            if limits is not None:
+                hours, videos = limits
+                return DelegationIntent("grant", hours=hours, videos=videos)
+    if question:
+        return DelegationIntent("clarify", reason="question")
+    if has_delegation:
+        return DelegationIntent("clarify", reason="ambiguous")
+    return DelegationIntent("ignore")
+
+
+def _normalized_delegation_text(text: str) -> str:
+    """NFC, ``casefold`` và gộp khoảng trắng; giữ dấu để đọc đúng đơn vị thời hạn."""
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
+def _delegation_tokens(normalized: str) -> list[tuple[str, str]]:
+    """Tách token (giữ dấu gốc, kèm dạng bỏ dấu) sau khi bỏ dấu câu ngoài số."""
+    cleaned = re.sub(r"(?<!\d)[.,!?;:…]+|[.,!?;:…]+(?!\d)", " ", normalized)
+    return [(raw, _fold_spelling(raw)) for raw in cleaned.split()]
+
+
+def _match_address(tokens: list[str], start: int) -> int | None:
+    """Khớp một cụm địa chỉ/lịch sự (còn dấu) tại ``start``."""
+    for phrase in _ADDRESS_PHRASES:
+        if tuple(tokens[start : start + len(phrase)]) == phrase:
+            return start + len(phrase)
+    return None
+
+
+def _address_prefix_ends(tokens: list[str]) -> list[int]:
+    """Mọi vị trí kết thúc hợp lệ của phần địa chỉ/lịch sự ở đầu câu."""
+    reachable = {0}
+    for index in range(len(tokens) + 1):
+        if index not in reachable:
+            continue
+        end = _match_address(tokens, index)
+        if end is not None:
+            reachable.add(end)
+    return sorted(reachable)
+
+
+def _match_grant_tokens(tokens: list[str], start: int) -> int | None:
+    """Khớp cụm cấp quyền dài nhất (còn dấu) tại ``start``."""
+    for phrase in _GRANT_TOKEN_PHRASES:
+        if tuple(tokens[start : start + len(phrase)]) == phrase:
+            return start + len(phrase)
+    return None
+
+
+def _parse_grant_limits(
+    tokens: list[tuple[str, str]], folded: list[str], start: int
+) -> tuple[float | None, int | None] | None:
+    """Đọc phần còn lại: tùy chọn thời hạn, hạn mức video và địa chỉ/lịch sự.
+
+    Trả ``None`` nếu còn bất kỳ token nào không thuộc allowlist, nghĩa là câu không
+    phải mệnh lệnh cấp quyền rõ ràng. Thời hạn/hạn mức chỉ nhận dạng đọc trọn vẹn;
+    dạng mơ hồ như "30 phút", "3h30", "1 gio", "2 tiếng rưỡi" rơi khỏi allowlist.
+    """
+    index = start
+    hours: float | None = None
+    videos: int | None = None
+    duration_seen = False
+    quota_seen = False
+    total = len(tokens)
+    raw_tokens = [token[0] for token in tokens]
+    while index < total:
+        address_end = _match_address(raw_tokens, index)
+        if address_end is not None:
+            index = address_end
+            continue
+        if not duration_seen:
+            parsed_duration = _duration_tokens_at(tokens, index)
+            if parsed_duration is not None:
+                hours, index = parsed_duration
+                duration_seen = True
+                continue
+        if not quota_seen:
+            parsed_quota = _quota_tokens_at(tokens, folded, index)
+            if parsed_quota is not None:
+                videos, index = parsed_quota
+                quota_seen = True
+                continue
+        return None
+    return hours, videos
+
+
+def _duration_tokens_at(
+    tokens: list[tuple[str, str]], index: int
+) -> tuple[float, int] | None:
+    """Đọc "trong 2 ngày"/"24h"/"1,5 giờ" tại ``index``; ``None`` nếu không khớp.
+
+    Giá trị làm tròn về 0 giờ (ví dụ "0 giờ", "0,1 giờ", "0 ngày") trả ``None`` để
+    câu thành hỏi lại, không bao giờ bị nâng thành một giờ.
+    """
+    total = len(tokens)
+    if index < total and tokens[index][1] == "trong":
+        index += 1
+    if index >= total:
+        return None
+    original = tokens[index][0]
+    attached = re.fullmatch(r"(\d{1,3}(?:[.,]\d{1,2})?)h", original)
+    if attached is not None:
+        value = float(attached.group(1).replace(",", "."))
+        hours = float(math.floor(value + 0.5))
+        if hours < 1:
+            return None
+        return hours, index + 1
+    if not _DURATION_NUMBER_RE.fullmatch(original):
+        return None
+    if index + 1 >= total:
+        return None
+    unit = tokens[index + 1][0]
+    if unit == "h":
+        factor = 1.0
+    elif unit in _DURATION_UNITS:
+        factor = _DURATION_UNITS[unit]
+    else:
+        return None
+    value = float(original.replace(",", "."))
+    hours = float(math.floor(value * factor + 0.5))
+    if hours < 1:
+        # "0 giờ"/"0,1 giờ"/"0 ngày" không được làm tròn thành 1 giờ.
+        return None
+    return hours, index + 2
+
+
+def _quota_tokens_at(
+    tokens: list[tuple[str, str]], folded: list[str], index: int
+) -> tuple[int, int] | None:
+    """Đọc "tối đa 5 video/ngày"/"3 video"/"3 video mỗi ngày" tại ``index``."""
+    total = len(tokens)
+    if tuple(folded[index : index + 2]) == ("toi", "da"):
+        index += 2
+    elif tuple(folded[index : index + 2]) == ("moi", "ngay"):
+        index += 2
+    if index >= total:
+        return None
+    number = tokens[index][0]
+    if not re.fullmatch(r"\d{1,3}", number, re.ASCII):
+        return None
+    value = int(number)
+    if value <= 0:
+        return None
+    if index + 1 >= total:
+        return None
+    unit_folded = folded[index + 1]
+    if unit_folded in ("video", "vid"):
+        index += 2
+    elif _VIDEO_UNIT_RE.fullmatch(unit_folded):
+        index += 2
+    else:
+        return None
+    if tuple(folded[index : index + 2]) == ("moi", "ngay"):
+        index += 2
+    return value, index
+
+
+def _question_like(folded: str, hard_question: bool) -> bool:
+    """Câu hỏi thật: dấu hỏi, hoặc từ để hỏi; "không" đầu câu là phủ định."""
+    if hard_question:
+        return True
+    for marker in _QUESTION_MARKERS:
+        if marker in ("?", "？"):
+            continue
+        if marker == "khong":
+            # "ủy quyền không" là câu hỏi; "không ủy quyền" là thu hồi.
+            if re.search(r"(?<!\w)khong$", folded) is not None:
+                return True
+            continue
+        if _contains_phrase(folded, marker):
+            return True
+    return False
+
+
+def _fold_spelling(text: str) -> str:
+    """Bỏ dấu tiếng Việt để so khớp; giữ nguyên cấu trúc từ và khoảng trắng."""
+    decomposed = unicodedata.normalize("NFD", text)
+    without_marks = "".join(
+        char for char in decomposed if unicodedata.category(char) != "Mn"
+    )
+    return without_marks.replace("đ", "d")
+
+
+def _contains_phrase(text: str, phrase: str) -> bool:
+    """Khớp nguyên từ/cụm từ đã bỏ dấu, không khớp bên trong một từ khác."""
+    return re.search(
+        r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text
+    ) is not None
+
+
+def _untrusted_delegation_message(message: Mapping[str, Any]) -> bool:
+    """Tin chuyển tiếp/qua bot/trả lời nội dung khác chỉ là dữ liệu.
+
+    Telegram gắn tin tạo topic vào ``reply_to_message`` của mọi tin trong topic;
+    ``reply_to_message.message_id`` bằng ``message_thread_id`` là gốc topic nên
+    không phải trả lời nội dung khác. Trả lời thật vào nội dung khác vẫn bị bỏ.
+    """
+    for key in _UNTRUSTED_MESSAGE_KEYS:
+        if key == "reply_to_message":
+            continue
+        if message.get(key) is not None:
+            return True
+    reply = message.get("reply_to_message")
+    if reply is None:
+        return False
+    return not _reply_is_topic_root(message, reply)
+
+
+def _reply_is_topic_root(
+    message: Mapping[str, Any], reply: object
+) -> bool:
+    """``reply_to_message`` là tin gốc của topic, không phải trích nội dung khác."""
+    if not isinstance(reply, Mapping):
+        return False
+    if message.get("is_topic_message") is True and isinstance(
+        reply.get("forum_topic_created"), Mapping
+    ):
+        return True
+    reply_id = reply.get("message_id")
+    thread_id = message.get("message_thread_id")
+    if isinstance(reply_id, bool) or not isinstance(reply_id, int):
+        return False
+    if isinstance(thread_id, bool) or not isinstance(thread_id, int):
+        return False
+    return reply_id == thread_id
+
+
+def delegation_limits(
+    hours: float | None, videos: int | None
+) -> tuple[float, int]:
+    """Áp mặc định 24 giờ/3 video và trần 7 ngày/10 video mỗi ngày."""
+    chosen_hours = DEFAULT_DELEGATION_HOURS if hours is None else float(hours)
+    chosen_videos = DEFAULT_DELEGATION_VIDEOS if videos is None else int(videos)
+    return (
+        min(max(chosen_hours, 1.0), MAX_DELEGATION_HOURS),
+        min(max(chosen_videos, 1), MAX_DELEGATION_VIDEOS),
+    )
+
+
+_AUTO_DECISIONS_TABLE = """CREATE TABLE IF NOT EXISTS approval_auto_decisions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    short_id      TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    delegation_id INTEGER NOT NULL,
+    decided_at    REAL NOT NULL,
+    decided_by    INTEGER
+);"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS approval_requests (
     short_id    TEXT PRIMARY KEY,
@@ -482,7 +1320,40 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     expire_reason TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
-    decided_by  INTEGER
+    decided_by  INTEGER,
+    delegation_id INTEGER,
+    settled_at  REAL
+);
+
+CREATE TABLE IF NOT EXISTS approval_delegations (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    granted_at        REAL NOT NULL,
+    expires_at        REAL NOT NULL,
+    max_videos_per_day INTEGER NOT NULL,
+    granted_by        INTEGER NOT NULL,
+    source_message_id TEXT,
+    activated_at      REAL,
+    revoked_at        REAL,
+    revoke_reason     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS approval_delegation_messages (
+    chat_id    TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    seen_at    REAL NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+
+CREATE TABLE IF NOT EXISTS approval_delegation_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    delegation_id INTEGER,
+    at            REAL NOT NULL,
+    event         TEXT NOT NULL,
+    content_id    TEXT,
+    short_id      TEXT,
+    kind          TEXT,
+    actor_id      INTEGER,
+    detail        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS approval_meta (
@@ -497,7 +1368,37 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
     approved_hash TEXT NOT NULL,
     run_at        REAL NOT NULL,
     created_at    REAL NOT NULL,
+    notified_at   REAL,
     PRIMARY KEY (short_id, account)
+);
+
+""" + _AUTO_DECISIONS_TABLE + """
+
+CREATE TABLE IF NOT EXISTS approval_job_claims (
+    short_id      TEXT NOT NULL,
+    content_id    TEXT NOT NULL,
+    account       TEXT NOT NULL,
+    approved_hash TEXT NOT NULL,
+    created_at    REAL NOT NULL,
+    PRIMARY KEY (short_id, account)
+);
+
+CREATE TABLE IF NOT EXISTS approval_notifications (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    short_id         TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    accounts         TEXT,
+    detail           TEXT,
+    created_at       REAL NOT NULL,
+    edited_at        REAL,
+    replied_at       REAL,
+    extra_replied_at REAL,
+    sent_at          REAL,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at  REAL NOT NULL DEFAULT 0,
+    failed_at        REAL,
+    last_error       TEXT,
+    UNIQUE (short_id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS approval_unpins (
@@ -524,18 +1425,20 @@ CREATE TABLE approval_requests (
     expire_reason TEXT,
     created_at  REAL NOT NULL,
     decided_at  REAL,
-    decided_by  INTEGER
+    decided_by  INTEGER,
+    delegation_id INTEGER,
+    settled_at  REAL
 )
 """,
     """
 INSERT INTO approval_requests
     (rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
      video_message_id, message_text, status_text, expire_reason, created_at,
-     decided_at, decided_by)
+     decided_at, decided_by, delegation_id, settled_at)
 SELECT
     rowid, short_id, kind, content_id, state, message_id, package_hash, targets,
     video_message_id, message_text, status_text, expire_reason, created_at,
-    decided_at, decided_by
+    decided_at, decided_by, delegation_id, settled_at
 FROM approval_requests_old
 """,
     "DROP TABLE approval_requests_old",
@@ -622,6 +1525,82 @@ class ApprovalStore:
                 self._conn.execute(
                     "ALTER TABLE approval_requests ADD COLUMN expire_reason TEXT"
                 )
+            if "delegation_id" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN delegation_id INTEGER"
+                )
+            if "settled_at" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_requests ADD COLUMN settled_at REAL"
+                )
+            delegation_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_delegations)"
+                )
+            }
+            if "activated_at" not in delegation_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_delegations ADD COLUMN activated_at REAL"
+                )
+                # Dòng cũ đã có hiệu lực từ lúc cấp; chỉ dòng mới chờ xác nhận.
+                self._conn.execute(
+                    "UPDATE approval_delegations SET activated_at = granted_at"
+                    " WHERE revoked_at IS NULL"
+                )
+            job_columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(approval_jobs)")
+            }
+            if "notified_at" not in job_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_jobs ADD COLUMN notified_at REAL"
+                )
+            notification_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_notifications)"
+                )
+            }
+            if "attempts" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN"
+                    " attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "next_attempt_at" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN"
+                    " next_attempt_at REAL NOT NULL DEFAULT 0"
+                )
+            if "failed_at" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN failed_at REAL"
+                )
+            if "last_error" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN last_error TEXT"
+                )
+            auto_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_auto_decisions)"
+                )
+            }
+            if "id" not in auto_columns:
+                # Sổ cũ khóa theo short_id nên tự duyệt lại cùng yêu cầu không
+                # tính thêm suất ngày. Dựng lại với khóa tự tăng, giữ nguyên dòng.
+                self._conn.execute(
+                    "ALTER TABLE approval_auto_decisions"
+                    " RENAME TO approval_auto_decisions_old"
+                )
+                self._conn.execute(_AUTO_DECISIONS_TABLE)
+                self._conn.execute(
+                    "INSERT INTO approval_auto_decisions"
+                    " (short_id, kind, delegation_id, decided_at, decided_by)"
+                    " SELECT short_id, kind, delegation_id, decided_at,"
+                    " decided_by FROM approval_auto_decisions_old ORDER BY rowid"
+                )
+                self._conn.execute("DROP TABLE approval_auto_decisions_old")
             unpin_columns = {
                 row["name"]
                 for row in self._conn.execute(
@@ -647,6 +1626,19 @@ class ApprovalStore:
                 # SQLite không sửa được CHECK; dựng lại bảng để nhận 'expired'.
                 for statement in _REBUILD_REQUESTS_STATEMENTS:
                     self._conn.execute(statement)
+            # Sổ quyết định tự duyệt chỉ thêm, không xóa khi thu hồi. Nạp một lần
+            # cho DB tạo trước bảng này để hạn mức ngày không bị reset.
+            self._conn.execute(
+                "INSERT INTO approval_auto_decisions"
+                " (short_id, kind, delegation_id, decided_at, decided_by)"
+                " SELECT r.short_id, r.kind, r.delegation_id, r.decided_at,"
+                " r.decided_by FROM approval_requests r"
+                " WHERE r.state = 'approved' AND r.delegation_id IS NOT NULL"
+                " AND r.decided_at IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM approval_auto_decisions d"
+                "  WHERE d.short_id = r.short_id"
+                "  AND d.decided_at = r.decided_at)"
+            )
         except BaseException:
             if self._conn.in_transaction:
                 self._conn.execute("ROLLBACK")
@@ -884,6 +1876,385 @@ class ApprovalStore:
                 (key, str(float(when))),
             )
 
+    def grant_delegation(
+        self,
+        *,
+        granted_at: float,
+        expires_at: float,
+        max_videos_per_day: int,
+        granted_by: int,
+        source_message_id: str | None = None,
+        active: bool = True,
+    ) -> Delegation:
+        """Ghi một lần ủy quyền mới; dòng mới nhất đã kích hoạt mới có hiệu lực.
+
+        Ops đặt ``active=False`` để chờ gửi tin xác nhận rồi mới gọi
+        ``activate_delegation``; mặc định ``True`` giữ tương thích cho nơi gọi trực
+        tiếp đã xác nhận trước khi ghi.
+        """
+        if expires_at <= granted_at:
+            raise ValueError("expires_at phải sau granted_at")
+        if not 1 <= int(max_videos_per_day) <= MAX_DELEGATION_VIDEOS:
+            raise ValueError("max_videos_per_day ngoài giới hạn")
+        activated_at = float(granted_at) if active else None
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO approval_delegations"
+                " (granted_at, expires_at, max_videos_per_day, granted_by,"
+                " source_message_id, activated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    float(granted_at),
+                    float(expires_at),
+                    int(max_videos_per_day),
+                    int(granted_by),
+                    source_message_id,
+                    activated_at,
+                ),
+            )
+            delegation_id = int(cursor.lastrowid)
+        delegation = self.get_delegation(delegation_id)
+        assert delegation is not None
+        return delegation
+
+    def activate_delegation(
+        self, delegation_id: int, activated_at: float
+    ) -> Delegation | None:
+        """Kích hoạt dòng ủy quyền sau khi tin xác nhận đã gửi thành công.
+
+        Chỉ đổi dòng chưa bị thu hồi và chưa kích hoạt; trả ``None`` nếu dòng đã đổi
+        trạng thái trong lúc gửi xác nhận.
+        """
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_delegations SET activated_at = ?"
+                " WHERE id = ? AND revoked_at IS NULL AND activated_at IS NULL",
+                (float(activated_at), int(delegation_id)),
+            )
+        return self.get_delegation(int(delegation_id))
+
+    def get_delegation(self, delegation_id: int) -> Delegation | None:
+        """Đọc một dòng ủy quyền theo khóa; ``None`` nếu không có."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM approval_delegations WHERE id = ?",
+                (int(delegation_id),),
+            ).fetchone()
+        return None if row is None else self._delegation_from_row(row)
+
+    def active_delegation(self, now: float) -> Delegation | None:
+        """Ủy quyền còn hiệu lực tại ``now``; dòng mới nhất thắng."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM approval_delegations ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        delegation = self._delegation_from_row(row)
+        if delegation.revoked_at is not None:
+            return None
+        if delegation.activated_at is None:
+            return None
+        if delegation.expires_at <= float(now):
+            return None
+        return delegation
+
+    def revoke_delegation(
+        self, now: float, *, reason: str, actor_id: int | None = None
+    ) -> Delegation | None:
+        """Thu hồi dòng ủy quyền mới nhất chưa thu hồi; trả dòng vừa đổi."""
+        del actor_id  # người thu hồi ghi trong sổ sự kiện, không phải cột này
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason phải là chuỗi không rỗng")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM approval_delegations"
+                " WHERE revoked_at IS NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            self._conn.execute(
+                "UPDATE approval_delegations SET revoked_at = ?, revoke_reason = ?"
+                " WHERE id = ? AND revoked_at IS NULL",
+                (float(now), reason.strip(), int(row["id"])),
+            )
+        return self.get_delegation(int(row["id"]))
+
+    def revoke_disabled_delegations(self, now: float) -> tuple[Delegation, ...]:
+        """Thu hồi mọi dòng chưa thu hồi khi công tắc ủy quyền tắt lúc khởi động.
+
+        Kể cả dòng đã hết hạn hoặc chưa kích hoạt: bật lại công tắc sau này không bao
+        giờ làm sống lại quyền cũ.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_delegations WHERE revoked_at IS NULL"
+            ).fetchall()
+            if not rows:
+                return ()
+            self._conn.execute(
+                "UPDATE approval_delegations SET revoked_at = ?, revoke_reason = ?"
+                " WHERE revoked_at IS NULL",
+                (float(now), DELEGATION_DISABLED),
+            )
+        return tuple(self._delegation_from_row(row) for row in rows)
+
+    def expire_delegations(self, now: float) -> tuple[Delegation, ...]:
+        """Đánh dấu hết hạn các dòng đã quá ``expires_at``; trả các dòng vừa đổi."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_delegations"
+                " WHERE revoked_at IS NULL AND expires_at <= ?",
+                (float(now),),
+            ).fetchall()
+            if not rows:
+                return ()
+            self._conn.execute(
+                "UPDATE approval_delegations SET revoked_at = expires_at,"
+                " revoke_reason = ? WHERE revoked_at IS NULL AND expires_at <= ?",
+                (DELEGATION_EXPIRED, float(now)),
+            )
+        return tuple(self._delegation_from_row(row) for row in rows)
+
+    def record_delegation_event(
+        self,
+        *,
+        at: float,
+        event: str,
+        delegation_id: int | None = None,
+        content_id: str | None = None,
+        short_id: str | None = None,
+        kind: str | None = None,
+        actor_id: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Ghi sổ cấp/thu hồi/tự duyệt; ``event`` là mã máy đọc cố định."""
+        if event not in _DELEGATION_EVENT_CHOICES:
+            raise ValueError(f"event phải là {sorted(_DELEGATION_EVENT_CHOICES)}")
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO approval_delegation_events"
+                " (delegation_id, at, event, content_id, short_id, kind, actor_id,"
+                " detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    delegation_id,
+                    float(at),
+                    event,
+                    content_id,
+                    short_id,
+                    kind,
+                    actor_id,
+                    detail,
+                ),
+            )
+
+    def delegation_events(self, *, limit: int = 50) -> tuple[DelegationEvent, ...]:
+        """Sổ ủy quyền mới nhất trước; dùng cho ops_status/báo cáo và test."""
+        if limit <= 0:
+            return ()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_delegation_events"
+                " ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return tuple(
+            DelegationEvent(
+                id=int(row["id"]),
+                at=float(row["at"]),
+                event=str(row["event"]),
+                delegation_id=row["delegation_id"],
+                content_id=row["content_id"],
+                short_id=row["short_id"],
+                kind=row["kind"],
+                actor_id=row["actor_id"],
+                detail=row["detail"],
+            )
+            for row in rows
+        )
+
+    def count_auto_approved(
+        self, kind: str, day_start: float, day_end: float
+    ) -> int:
+        """Số quyết định tự duyệt ``kind`` trong khoảng nửa mở ``[start, end)``.
+
+        Đếm từ sổ ``approval_auto_decisions`` chỉ thêm: thu hồi/hết hạn đổi trạng
+        thái yêu cầu nhưng không trả lại hạn mức trong ngày.
+        """
+        if not isinstance(kind, str) or not _KIND_RE.fullmatch(kind):
+            raise ValueError("kind không hợp lệ")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM approval_auto_decisions"
+                " WHERE kind = ? AND decided_at >= ? AND decided_at < ?",
+                (kind, float(day_start), float(day_end)),
+            ).fetchone()
+        return int(row[0])
+
+    def delegation_is_active(self, delegation_id: int, now: float) -> bool:
+        """Dòng ủy quyền còn hiệu lực tại ``now``; thiếu dòng coi như hết hiệu lực."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT activated_at, revoked_at, expires_at"
+                " FROM approval_delegations WHERE id = ?",
+                (int(delegation_id),),
+            ).fetchone()
+        if row is None:
+            return False
+        return (
+            row["revoked_at"] is None
+            and row["activated_at"] is not None
+            and float(row["expires_at"]) > float(now)
+        )
+
+    def pending_requests(self) -> tuple[ApprovalRequest, ...]:
+        """Mọi yêu cầu ``pending`` theo thứ tự gửi; dùng cho nhịp tự duyệt."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_requests WHERE state = 'pending'"
+                " ORDER BY created_at, rowid"
+            ).fetchall()
+        return tuple(self._request_from_row(row) for row in rows)
+
+    def auto_approved_requests(self) -> tuple[ApprovalRequest, ...]:
+        """Yêu cầu đã ``approved`` bởi ủy quyền; dùng khi cần thu hồi trước khi đăng."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_requests"
+                " WHERE state = 'approved' AND delegation_id IS NOT NULL"
+                " ORDER BY created_at, rowid"
+            ).fetchall()
+        return tuple(self._request_from_row(row) for row in rows)
+
+    def delegated_requests_for_sweep(self) -> tuple[ApprovalRequest, ...]:
+        """Yêu cầu tự duyệt cần quét: còn ``approved`` hoặc đã ``expired`` mà job
+        còn chờ báo link (dấu vết bản cũ đánh dấu hết hiệu lực trước khi hủy job).
+
+        Yêu cầu đã ``settled_at`` bị loại để bước quét không đọc lại mãi các dòng đã
+        xong (job gửi/hủy và báo link đủ).
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_requests r"
+                " WHERE r.delegation_id IS NOT NULL AND r.settled_at IS NULL"
+                " AND (r.state = 'approved'"
+                " OR (r.state = 'expired' AND EXISTS ("
+                " SELECT 1 FROM approval_jobs j WHERE j.short_id = r.short_id"
+                " AND j.notified_at IS NULL)))"
+                " ORDER BY r.created_at, r.rowid"
+            ).fetchall()
+        return tuple(self._request_from_row(row) for row in rows)
+
+    def settle_script_request(
+        self,
+        short_id: str,
+        at: float,
+        *,
+        settle_notifications: bool = False,
+    ) -> bool:
+        """Đóng yêu cầu kịch bản tự duyệt đã được Dispatcher dùng hoặc đã rút.
+
+        Kịch bản không có job đăng, nên điều kiện "đã có job" của
+        ``settle_delegated_request`` không áp dụng. Chỉ nhận trạng thái ``approved``
+        (Dispatcher đã lấy kịch bản) hoặc ``expired`` (đã rút trước khi dùng).
+        ``settle_notifications`` đánh dấu các thông báo còn chờ là đã xử lý trong
+        cùng giao dịch, dùng khi đường gọi đã chốt yêu cầu mà không có Telegram.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET settled_at = ?"
+                    " WHERE short_id = ? AND delegation_id IS NOT NULL"
+                    " AND settled_at IS NULL AND kind = 'script'"
+                    " AND state IN ('approved','expired')"
+                    " AND NOT EXISTS (SELECT 1 FROM approval_job_claims"
+                    "                 WHERE short_id = ?)",
+                    (float(at), short_id, short_id),
+                )
+                settled = cursor.rowcount == 1
+                if settled and settle_notifications:
+                    self._settle_notifications_locked(short_id, at)
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            return settled
+
+    def settle_delegated_request(
+        self,
+        short_id: str,
+        at: float,
+        *,
+        settle_notifications: bool = False,
+    ) -> bool:
+        """Đánh dấu yêu cầu tự duyệt đã xong; ``True`` đúng lần đầu chuyển.
+
+        Chỉ đóng khi không còn quyền sở hữu job chờ ghi và mọi job đã báo xong, và
+        yêu cầu đã ``expired`` hoặc đã từng có job. Yêu cầu ``approved`` chưa có job
+        nào không bị đóng: đó là quyết định còn dở, cần khôi phục/quét tiếp.
+        ``settle_notifications`` đi kèm giao dịch đóng để yêu cầu đã chốt không còn
+        dòng thông báo nào sửa lại thẻ cũ khi dịch vụ chạy lại.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET settled_at = ?"
+                    " WHERE short_id = ? AND delegation_id IS NOT NULL"
+                    " AND settled_at IS NULL"
+                    " AND NOT EXISTS (SELECT 1 FROM approval_job_claims"
+                    "                 WHERE short_id = ?)"
+                    " AND NOT EXISTS (SELECT 1 FROM approval_jobs"
+                    "                 WHERE short_id = ? AND notified_at IS NULL)"
+                    " AND (state = 'expired' OR EXISTS ("
+                    "      SELECT 1 FROM approval_jobs WHERE short_id = ?))",
+                    (
+                        float(at),
+                        short_id,
+                        short_id,
+                        short_id,
+                        short_id,
+                    ),
+                )
+                settled = cursor.rowcount == 1
+                if settled and settle_notifications:
+                    self._settle_notifications_locked(short_id, at)
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            return settled
+
+    def settle_notifications(self, short_id: str, at: float) -> int:
+        """Đánh dấu mọi thông báo còn chờ của yêu cầu là đã xử lý, không gửi.
+
+        Đường không có Telegram (ví dụ quét lúc ``APPROVAL_ENABLED`` tắt) vẫn chốt
+        xong yêu cầu; dòng còn chờ không được sửa lại thẻ cũ khi dịch vụ bật lại
+        sau nhiều giờ. Trả số dòng đã đổi.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return 0
+        with self._lock:
+            return self._settle_notifications_locked(short_id, at)
+
+    def _settle_notifications_locked(self, short_id: str, at: float) -> int:
+        """Phần SQL chung của ``settle_notifications``, gọi khi đã giữ khóa."""
+        cursor = self._conn.execute(
+            "UPDATE approval_notifications SET sent_at = ?,"
+            " edited_at = COALESCE(edited_at, ?),"
+            " replied_at = COALESCE(replied_at, ?),"
+            " extra_replied_at = COALESCE(extra_replied_at, ?)"
+            " WHERE short_id = ? AND sent_at IS NULL AND failed_at IS NULL",
+            (float(at), float(at), float(at), float(at), short_id),
+        )
+        return cursor.rowcount
+
     def add_pending_unpin(self, message_id: str, *, retry_at: float = 0.0) -> None:
         """Ghi tin cần bỏ ghim lại để nhịp sau thử tiếp; lỗi mạng không làm mất.
 
@@ -965,6 +2336,109 @@ class ApprovalStore:
             except KeyError:
                 return None
 
+    def decide_auto(
+        self,
+        short_id: str,
+        delegation_id: int,
+        decided_by: int,
+        decided_at: float,
+        *,
+        claims: Iterable[tuple[str, str]] | None = None,
+        notify_accounts: Iterable[str] | None = None,
+    ) -> tuple[ApprovalRequest | None, bool]:
+        """Ghi ✅ tự duyệt **chỉ khi** ủy quyền vẫn còn hiệu lực tại lúc ghi.
+
+        Điều kiện ủy quyền nằm trong cùng câu UPDATE, nên một tin thu hồi đến sau
+        bước kiểm nhưng trước bước ghi sẽ thắng: yêu cầu vẫn ``pending`` và job đã
+        xếp (nếu có) bị ``_apply_approval`` hủy. Cùng giao dịch ghi một dòng sổ
+        ``approval_auto_decisions`` chỉ thêm, để hạn mức ngày không reset khi thu hồi,
+        và ghi trước quyền sở hữu ``(content, account, hash)`` của các job sắp xếp:
+        tiến trình chết trước khi gọi hàng đợi vẫn khôi phục được ở lần khởi động sau.
+        Trả ``(yêu cầu, đã_ghi)``; ``đã_ghi`` là ``False`` khi một quyết định khác
+        (ví dụ Giám đốc bấm nút) đến trước.
+        """
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'approved', decided_at = ?,"
+                    " decided_by = ?, delegation_id = ?"
+                    " WHERE short_id = ? AND state = 'pending' AND EXISTS ("
+                    " SELECT 1 FROM approval_delegations"
+                    " WHERE id = ? AND revoked_at IS NULL"
+                    " AND activated_at IS NOT NULL AND expires_at > ?)",
+                    (
+                        float(decided_at),
+                        int(decided_by),
+                        int(delegation_id),
+                        short_id,
+                        int(delegation_id),
+                        float(decided_at),
+                    ),
+                )
+                applied = cursor.rowcount == 1
+                if applied:
+                    # Chỉ thêm: một yêu cầu đã từng được tự duyệt không ghi đè
+                    # lịch sử, nên quét/thu hồi không thể làm hạn mức ngày tăng lại.
+                    self._conn.execute(
+                        "INSERT INTO approval_auto_decisions"
+                        " (short_id, kind, delegation_id, decided_at, decided_by)"
+                        " SELECT short_id, kind, delegation_id, decided_at,"
+                        " decided_by FROM approval_requests WHERE short_id = ?",
+                        (short_id,),
+                    )
+                    for account, approved_hash in claims or ():
+                        if (
+                            not isinstance(account, str)
+                            or not account.strip()
+                            or not isinstance(approved_hash, str)
+                            or not approved_hash.strip()
+                        ):
+                            raise ValueError("claim job không hợp lệ")
+                        self._conn.execute(
+                            "INSERT INTO approval_job_claims"
+                            " (short_id, content_id, account, approved_hash,"
+                            " created_at)"
+                            " SELECT short_id, content_id, ?, ?, ?"
+                            " FROM approval_requests WHERE short_id = ?"
+                            " ON CONFLICT(short_id, account) DO UPDATE SET"
+                            " approved_hash = excluded.approved_hash,"
+                            " created_at = excluded.created_at",
+                            (
+                                account,
+                                approved_hash,
+                                float(decided_at),
+                                short_id,
+                            ),
+                        )
+                    # Thông báo nằm cùng giao dịch với quyết định: tiến trình chết
+                    # trước khi gọi Telegram vẫn gửi lại được ở nhịp/khởi động sau.
+                    accounts_json = (
+                        json.dumps(list(notify_accounts), ensure_ascii=False)
+                        if notify_accounts is not None
+                        else None
+                    )
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO approval_notifications"
+                        " (short_id, kind, accounts, detail, created_at)"
+                        " VALUES (?, ?, ?, NULL, ?)",
+                        (
+                            short_id,
+                            NOTICE_AUTO_APPROVED,
+                            accounts_json,
+                            float(decided_at),
+                        ),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            try:
+                return self._get(short_id), applied
+            except KeyError:
+                return None, False
+
     def expire(
         self, short_id: str, *, reason: str | None = None
     ) -> ApprovalRequest | None:
@@ -984,6 +2458,156 @@ class ApprovalStore:
                 " WHERE short_id = ? AND state = 'pending'",
                 (reason, short_id),
             )
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
+
+    def withdraw_auto_approval(
+        self,
+        short_id: str,
+        *,
+        reason: str,
+        cancelled: int = 0,
+        at: float | None = None,
+        notify: bool = True,
+    ) -> ApprovalRequest | None:
+        """Rút một lần tự duyệt đã ghi, chỉ khi yêu cầu đang ``approved``.
+
+        Khác ``expire`` (chỉ đổi ``pending``): dùng khi thu hồi/hết hạn ủy quyền và
+        Dispatcher vẫn đang chờ duyệt, để nó quay về gửi yêu cầu mới có nút. Cùng
+        giao dịch ghi thông báo chờ gửi (số job đã hủy) để tiến trình chết trước khi
+        gọi Telegram vẫn báo lại được ở nhịp sau.
+        """
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason phải là chuỗi không rỗng")
+        if isinstance(cancelled, bool) or not isinstance(cancelled, int):
+            raise TypeError("cancelled phải là số nguyên")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'expired',"
+                    " expire_reason = ?, status_text = NULL"
+                    " WHERE short_id = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL",
+                    (reason.strip(), short_id),
+                )
+                if cursor.rowcount == 1:
+                    # Yêu cầu không còn ``approved``: quyền sở hữu job chưa ghi
+                    # không bao giờ được dùng để xếp hàng lại nữa.
+                    self._conn.execute(
+                        "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
+                if cursor.rowcount == 1 and notify:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO approval_notifications"
+                        " (short_id, kind, accounts, detail, created_at)"
+                        " VALUES (?, ?, NULL, ?, ?)",
+                        (
+                            short_id,
+                            NOTICE_WITHDRAWN,
+                            str(int(cancelled)),
+                            float(at) if at is not None else 0.0,
+                        ),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
+
+    def reopen_manual_approval(self, short_id: str) -> bool:
+        """Trả quyết định của Giám đốc về ``pending`` khi xếp hàng lỗi.
+
+        Chỉ đụng yêu cầu ``approved`` không do ủy quyền; nhờ vậy lỗi hàng đợi
+        không để lại một quyết định đã duyệt nhưng không có job nào.
+        """
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE approval_requests SET state = 'pending',"
+                " decided_at = NULL, decided_by = NULL, status_text = NULL"
+                " WHERE short_id = ? AND state = 'approved'"
+                " AND delegation_id IS NULL",
+                (short_id,),
+            )
+            return cursor.rowcount == 1
+
+    def reopen_auto_approval(self, short_id: str) -> ApprovalRequest | None:
+        """Trả một lần tự duyệt về ``pending`` khi xếp hàng lỗi trước khi kịp ghi job.
+
+        Chỉ đổi yêu cầu ``approved`` bởi ủy quyền, không đụng quyết định của Giám đốc.
+        Quyền sở hữu đã ghi cùng quyết định bị xóa trong cùng giao dịch, để bước quét
+        sau không tưởng nhầm là còn job của yêu cầu đã quay về chờ.
+        """
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'pending',"
+                    " decided_at = NULL, decided_by = NULL, delegation_id = NULL,"
+                    " status_text = NULL"
+                    " WHERE short_id = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL",
+                    (short_id,),
+                )
+                if cursor.rowcount == 1:
+                    self._conn.execute(
+                        "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM approval_notifications WHERE short_id = ?",
+                        (short_id,),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+            try:
+                return self._get(short_id)
+            except KeyError:
+                return None
+
+    def reject_auto_approval(
+        self, short_id: str, decided_by: int, decided_at: float
+    ) -> ApprovalRequest | None:
+        """Giám đốc bấm ❌ lên thẻ đã tự duyệt: hạ quyết định thành từ chối.
+
+        Chỉ đổi yêu cầu ``approved`` do ủy quyền; nơi gọi phải hủy job chưa gửi
+        trước. Cùng giao dịch xóa quyền sở hữu tạm và đánh dấu các thông báo còn
+        chờ là đã xử lý, để chúng không sửa lại thẻ sau khi dịch vụ chạy lại.
+        """
+        if not isinstance(short_id, str) or not short_id:
+            return None
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE approval_requests SET state = 'rejected',"
+                    " decided_at = ?, decided_by = ?, expire_reason = NULL,"
+                    " status_text = NULL"
+                    " WHERE short_id = ? AND state = 'approved'"
+                    " AND delegation_id IS NOT NULL",
+                    (float(decided_at), int(decided_by), short_id),
+                )
+                if cursor.rowcount == 1:
+                    self._conn.execute(
+                        "DELETE FROM approval_job_claims WHERE short_id = ?",
+                        (short_id,),
+                    )
+                    self._settle_notifications_locked(short_id, decided_at)
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
             try:
                 return self._get(short_id)
             except KeyError:
@@ -1014,22 +2638,149 @@ class ApprovalStore:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} phải là chuỗi không rỗng")
         with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "INSERT INTO approval_jobs"
+                    " (short_id, content_id, account, approved_hash, run_at,"
+                    " created_at, notified_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, NULL)"
+                    " ON CONFLICT(short_id, account) DO UPDATE SET"
+                    " content_id = excluded.content_id,"
+                    " approved_hash = excluded.approved_hash,"
+                    " run_at = excluded.run_at, created_at = excluded.created_at,"
+                    " notified_at = NULL",
+                    (
+                        short_id,
+                        content_id,
+                        account,
+                        approved_hash,
+                        float(run_at),
+                        float(created_at),
+                    ),
+                )
+                # Đã ghi danh tính thật của job thì quyền sở hữu tạm không cần nữa.
+                self._conn.execute(
+                    "DELETE FROM approval_job_claims"
+                    " WHERE short_id = ? AND account = ?",
+                    (short_id, account),
+                )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def job_claims_for(self, short_id: str) -> tuple[JobClaim, ...]:
+        """Quyền sở hữu job đã ghi cùng quyết định nhưng chưa ghi job thật."""
+        if not isinstance(short_id, str) or not short_id:
+            return ()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT short_id, content_id, account, approved_hash, created_at"
+                " FROM approval_job_claims WHERE short_id = ? ORDER BY account",
+                (short_id,),
+            ).fetchall()
+        return tuple(self._claim_from_row(row) for row in rows)
+
+    def pending_job_claims(self) -> tuple[JobClaim, ...]:
+        """Mọi quyền sở hữu job chưa được ghi thật; dùng khi khởi động lại."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT short_id, content_id, account, approved_hash, created_at"
+                " FROM approval_job_claims ORDER BY created_at, short_id, account"
+            ).fetchall()
+        return tuple(self._claim_from_row(row) for row in rows)
+
+    def release_job_claim(self, short_id: str, account: str) -> None:
+        """Bỏ một quyền sở hữu tạm khi job đã do yêu cầu khác sở hữu."""
+        if not isinstance(short_id, str) or not short_id:
+            return
+        if not isinstance(account, str) or not account:
+            return
+        with self._lock:
             self._conn.execute(
-                "INSERT INTO approval_jobs"
-                " (short_id, content_id, account, approved_hash, run_at, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(short_id, account) DO UPDATE SET"
-                " content_id = excluded.content_id, approved_hash = excluded.approved_hash,"
-                " run_at = excluded.run_at, created_at = excluded.created_at",
+                "DELETE FROM approval_job_claims"
+                " WHERE short_id = ? AND account = ?",
+                (short_id, account),
+            )
+
+    def release_job_claims(self, short_id: str) -> None:
+        """Bỏ mọi quyền sở hữu tạm của một yêu cầu."""
+        if not isinstance(short_id, str) or not short_id:
+            return
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM approval_job_claims WHERE short_id = ?",
+                (short_id,),
+            )
+
+    @staticmethod
+    def _claim_from_row(row: sqlite3.Row) -> JobClaim:
+        return JobClaim(
+            short_id=str(row["short_id"]),
+            content_id=str(row["content_id"]),
+            account=str(row["account"]),
+            approved_hash=str(row["approved_hash"]),
+            created_at=float(row["created_at"]),
+        )
+
+    def job_ownership_is_other_valid(
+        self,
+        short_id: str,
+        content_id: str,
+        account: str,
+        approved_hash: str,
+        run_at: float,
+        now: float,
+    ) -> bool:
+        """Job đang có thuộc một yêu cầu khác còn hiệu lực (không phải yêu cầu này).
+
+        Dùng khi quét thu hồi: chỉ bỏ qua một job lạ khi chứng minh được nó thuộc
+        yêu cầu khác đã duyệt và ủy quyền của yêu cầu đó vẫn còn hiệu lực tại ``now``.
+        Không chứng minh được thì nơi gọi phải hủy job thay vì để nó đăng.
+        """
+        if not isinstance(content_id, str) or not content_id:
+            return False
+        if not isinstance(account, str) or not account:
+            return False
+        active_delegation = (
+            " EXISTS (SELECT 1 FROM approval_delegations d"
+            " WHERE d.id = r.delegation_id AND d.revoked_at IS NULL"
+            " AND d.activated_at IS NOT NULL AND d.expires_at > ?)"
+        )
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE j.content_id = ? AND j.account = ? AND j.short_id != ?"
+                " AND j.approved_hash = ? AND j.run_at = ?"
+                " AND r.state = 'approved' AND (r.delegation_id IS NULL OR"
+                + active_delegation
+                + ")"
+                " UNION ALL SELECT 1 FROM approval_job_claims c"
+                " JOIN approval_requests r ON r.short_id = c.short_id"
+                " WHERE c.content_id = ? AND c.account = ? AND c.short_id != ?"
+                " AND c.approved_hash = ? AND r.state = 'approved'"
+                " AND (r.delegation_id IS NULL OR"
+                + active_delegation
+                + ") AND ? >= c.created_at",
                 (
-                    short_id,
                     content_id,
                     account,
+                    short_id,
                     approved_hash,
                     float(run_at),
-                    float(created_at),
+                    float(now),
+                    content_id,
+                    account,
+                    short_id,
+                    approved_hash,
+                    float(now),
+                    float(run_at),
                 ),
-            )
+            ).fetchone()
+        return row is not None
 
     def jobs_for(self, short_id: str) -> tuple[RequestJob, ...]:
         """Các job do yêu cầu này xếp hàng, theo thứ tự tài khoản; rỗng nếu không có."""
@@ -1037,8 +2788,8 @@ class ApprovalStore:
             return ()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT content_id, account, approved_hash, run_at FROM approval_jobs"
-                " WHERE short_id = ? ORDER BY account",
+                "SELECT content_id, account, approved_hash, run_at, notified_at"
+                " FROM approval_jobs WHERE short_id = ? ORDER BY account",
                 (short_id,),
             ).fetchall()
         return tuple(
@@ -1047,8 +2798,212 @@ class ApprovalStore:
                 account=row["account"],
                 approved_hash=row["approved_hash"],
                 run_at=float(row["run_at"]),
+                notified_at=row["notified_at"],
             )
             for row in rows
+        )
+
+    def unnotified_delegated_jobs(self) -> tuple[PublishNotice, ...]:
+        """Job của yêu cầu tự duyệt chưa báo link; đọc một lần mỗi nhịp."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT j.short_id, j.content_id, j.account, j.approved_hash,"
+                " j.run_at FROM approval_jobs j"
+                " JOIN approval_requests r ON r.short_id = j.short_id"
+                " WHERE j.notified_at IS NULL AND r.delegation_id IS NOT NULL"
+                " ORDER BY j.created_at, j.short_id, j.account"
+            ).fetchall()
+        return tuple(
+            PublishNotice(
+                short_id=row["short_id"],
+                content_id=row["content_id"],
+                account=row["account"],
+                approved_hash=row["approved_hash"],
+                run_at=float(row["run_at"]),
+            )
+            for row in rows
+        )
+
+    def mark_job_notified(self, short_id: str, account: str, at: float) -> None:
+        """Ghi đã báo link một job để nhịp sau không gửi lặp."""
+        if not isinstance(short_id, str) or not short_id:
+            raise ValueError("short_id phải là chuỗi không rỗng")
+        if not isinstance(account, str) or not account:
+            raise ValueError("account phải là chuỗi không rỗng")
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_jobs SET notified_at = ?"
+                " WHERE short_id = ? AND account = ?",
+                (float(at), short_id, account),
+            )
+
+    def pending_notifications(self) -> tuple[PendingNotification, ...]:
+        """Thông báo ủy quyền chưa gửi xong, theo thứ tự đã ghi.
+
+        Dòng lỗi hẳn (``failed_at``) bị loại để không bao giờ thử lại.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM approval_notifications"
+                " WHERE sent_at IS NULL AND failed_at IS NULL ORDER BY id"
+            ).fetchall()
+        return tuple(self._notification_from_row(row) for row in rows)
+
+    def record_notification_retry(
+        self, notification_id: int, attempts: int, next_attempt_at: float
+    ) -> None:
+        """Ghi số lần lỗi tạm thời và mốc được gọi Telegram lại."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET attempts = ?,"
+                " next_attempt_at = ? WHERE id = ?",
+                (int(attempts), float(next_attempt_at), int(notification_id)),
+            )
+
+    def fail_notification(
+        self, notification_id: int, at: float, error: str
+    ) -> None:
+        """Đánh dấu lỗi hẳn: dòng rời hàng chờ vĩnh viễn, lỗi lưu để chẩn đoán."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET failed_at = ?,"
+                " last_error = ?, sent_at = NULL WHERE id = ?",
+                (float(at), str(error)[:200], int(notification_id)),
+            )
+
+    def queue_publish_notice(
+        self,
+        short_id: str,
+        lines: Iterable[str],
+        accounts: Iterable[str],
+        at: float,
+    ) -> None:
+        """Ghi bền thông báo link theo nhóm tài khoản; gọi lặp không nhân đôi.
+
+        ``kind`` suy ra từ đúng tập tài khoản, nên mỗi nhịp quét lại cùng một nhóm
+        chỉ chạm dòng cũ (kể cả khi đang chờ thử lại), còn nhóm mới có dòng riêng.
+        """
+        account_list = tuple(sorted({a for a in accounts if isinstance(a, str) and a}))
+        line_list = [str(line) for line in lines if isinstance(line, str) and line]
+        if not account_list or not line_list:
+            return
+        digest = hashlib.sha256(
+            ",".join(account_list).encode("utf-8")
+        ).hexdigest()[:16]
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO approval_notifications"
+                " (short_id, kind, accounts, detail, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    short_id,
+                    f"{NOTICE_PUBLISHED}:{digest}",
+                    json.dumps(account_list, ensure_ascii=False),
+                    json.dumps(line_list, ensure_ascii=False),
+                    float(at),
+                ),
+            )
+
+    def complete_publish_notification(
+        self,
+        notification_id: int,
+        short_id: str,
+        accounts: Iterable[str],
+        at: float,
+    ) -> None:
+        """Đánh dấu xong thông báo link và các job nó báo, trong một giao dịch."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "UPDATE approval_notifications SET sent_at = ?, edited_at ="
+                    " COALESCE(edited_at, ?), replied_at = COALESCE(replied_at, ?),"
+                    " extra_replied_at = COALESCE(extra_replied_at, ?)"
+                    " WHERE id = ?",
+                    (
+                        float(at),
+                        float(at),
+                        float(at),
+                        float(at),
+                        int(notification_id),
+                    ),
+                )
+                for account in accounts:
+                    if not isinstance(account, str) or not account:
+                        continue
+                    self._conn.execute(
+                        "UPDATE approval_jobs SET notified_at = ?"
+                        " WHERE short_id = ? AND account = ?"
+                        " AND notified_at IS NULL",
+                        (float(at), short_id, account),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def mark_notification_part(
+        self, notification_id: int, part: str, at: float
+    ) -> None:
+        """Ghi một phần thông báo đã gửi (sửa thẻ, dòng trả lời, dòng phụ)."""
+        if part not in _NOTIFICATION_PARTS:
+            raise ValueError(f"part phải là {sorted(_NOTIFICATION_PARTS)}")
+        column = {
+            "edited": "edited_at",
+            "replied": "replied_at",
+            "extra": "extra_replied_at",
+        }[part]
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE approval_notifications SET {column} = ? WHERE id = ?",
+                (float(at), int(notification_id)),
+            )
+
+    def mark_notification_sent(self, notification_id: int, at: float) -> None:
+        """Đánh dấu thông báo đã gửi đủ; nhịp sau không đọc lại dòng này."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET sent_at = ?, edited_at ="
+                " COALESCE(edited_at, ?), replied_at = COALESCE(replied_at, ?),"
+                " extra_replied_at = COALESCE(extra_replied_at, ?)"
+                " WHERE id = ?",
+                (
+                    float(at),
+                    float(at),
+                    float(at),
+                    float(at),
+                    int(notification_id),
+                ),
+            )
+
+    @staticmethod
+    def _notification_from_row(row: sqlite3.Row) -> PendingNotification:
+        accounts: tuple[str, ...] | None = None
+        raw = row["accounts"]
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list) and all(
+                isinstance(item, str) for item in parsed
+            ):
+                accounts = tuple(parsed)
+        return PendingNotification(
+            id=int(row["id"]),
+            short_id=str(row["short_id"]),
+            kind=str(row["kind"]),
+            accounts=accounts,
+            detail=row["detail"],
+            created_at=float(row["created_at"]),
+            edited_at=row["edited_at"],
+            replied_at=row["replied_at"],
+            extra_replied_at=row["extra_replied_at"],
+            sent_at=row["sent_at"],
+            attempts=int(row["attempts"] or 0),
+            next_attempt_at=float(row["next_attempt_at"] or 0.0),
+            failed_at=row["failed_at"],
         )
 
     def offset(self) -> int | None:
@@ -1071,6 +3026,36 @@ class ApprovalStore:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (_OFFSET_KEY, str(int(update_id))),
             )
+
+    def delegation_message_seen(self, chat_id: str, message_id: int) -> bool:
+        """Tin ủy quyền đã xử lý trước đó hay chưa; dùng cho thu hồi."""
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("chat_id phải là chuỗi không rỗng")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM approval_delegation_messages"
+                " WHERE chat_id = ? AND message_id = ?",
+                (chat_id, int(message_id)),
+            ).fetchone()
+        return row is not None
+
+    def mark_delegation_message_seen(
+        self, chat_id: str, message_id: int, seen_at: float
+    ) -> bool:
+        """Ghi nhận tin nhắn ủy quyền đã xử lý; ``False`` nếu đã thấy trước đó.
+
+        Khóa ``(chat_id, message_id)`` sống qua khởi động lại, nên Telegram phát lại
+        update cũ hoặc offset bị tua lại không thể áp lại một lần cấp quyền cũ.
+        """
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("chat_id phải là chuỗi không rỗng")
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO approval_delegation_messages"
+                " (chat_id, message_id, seen_at) VALUES (?, ?, ?)",
+                (chat_id, int(message_id), float(seen_at)),
+            )
+            return cursor.rowcount == 1
 
     def close(self) -> None:
         with self._lock:
@@ -1108,6 +3093,30 @@ class ApprovalStore:
             message_text=row["message_text"],
             status_text=row["status_text"],
             expire_reason=row["expire_reason"],
+            delegation_id=row["delegation_id"],
+            settled_at=(
+                float(row["settled_at"]) if row["settled_at"] is not None else None
+            ),
+        )
+
+    @staticmethod
+    def _delegation_from_row(row: sqlite3.Row) -> Delegation:
+        return Delegation(
+            id=int(row["id"]),
+            granted_at=float(row["granted_at"]),
+            expires_at=float(row["expires_at"]),
+            max_videos_per_day=int(row["max_videos_per_day"]),
+            granted_by=int(row["granted_by"]),
+            source_message_id=row["source_message_id"],
+            activated_at=(
+                float(row["activated_at"])
+                if row["activated_at"] is not None
+                else None
+            ),
+            revoked_at=(
+                float(row["revoked_at"]) if row["revoked_at"] is not None else None
+            ),
+            revoke_reason=row["revoke_reason"],
         )
 
 
@@ -1141,6 +3150,7 @@ class ApprovalService:
         resend_dir: str | None = None,
         resend_min_interval_seconds: float = RESEND_MIN_INTERVAL_SECONDS,
         job_state_reader: Callable[[str], DispatcherJobView | None] | None = None,
+        telegram_username: str | None = None,
     ) -> None:
         if not isinstance(settings, ApprovalSettings):
             raise TypeError("settings phải là ApprovalSettings")
@@ -1167,6 +3177,10 @@ class ApprovalService:
             raise ValueError("resend_min_interval_seconds phải > 0")
         if job_state_reader is not None and not callable(job_state_reader):
             raise TypeError("job_state_reader phải là hàm gọi được hoặc None")
+        if telegram_username is not None and not isinstance(
+            telegram_username, str
+        ):
+            raise TypeError("telegram_username phải là chuỗi hoặc None")
 
         self._settings = settings
         self._store = store
@@ -1181,15 +3195,47 @@ class ApprovalService:
         self._resend_dir = resend_dir.strip() if resend_dir is not None else None
         self._resend_min_interval = float(resend_min_interval_seconds)
         self._job_state_reader = job_state_reader
+        self._telegram_username = _parse_telegram_username(telegram_username)
         self._notify_lock = threading.Lock()
+        # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
+        # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
+        self._delegation_lock = threading.RLock()
+        # Chỉ log một lần mỗi yêu cầu kịch bản khi chưa xác định được Dispatcher
+        # đã dùng nó hay chưa, tránh một dòng log mỗi nhịp.
+        self._script_unknown_logged: set[str] = set()
         self._poll_thread: threading.Thread | None = None
         self._poll_stop: threading.Event | None = None
+        if not settings.delegation_enabled:
+            # Tắt công tắc thì quyền cũ không bao giờ sống lại khi bật lại.
+            for delegation in self._store.revoke_disabled_delegations(self._clock()):
+                self._record_delegation_event(
+                    self._clock(),
+                    DELEGATION_REVOKED,
+                    delegation.id,
+                    actor_id=None,
+                    detail=f"{DELEGATION_DISABLED}: APPROVAL_DELEGATION_ENABLED tắt",
+                )
         # Bản ghi mồ côi do tiến trình chết giữa lúc tạo yêu cầu và gửi tin; xóa
         # luôn tin video đã biết để không để lại video không có nút duyệt.
         for video_message_id in self._store.delete_orphan_pending(
             self._clock() - ORPHAN_PENDING_SECONDS
         ):
             self._delete_message(video_message_id)
+        # Khôi phục quyết định tự duyệt đã commit nhưng tiến trình chết trước khi
+        # xếp hàng, rồi quét thu hồi/hết hạn và tắt công tắc.
+        try:
+            self.reconcile_delegated_jobs(self._clock())
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không khôi phục được job tự duyệt lúc khởi động; bỏ qua"
+            )
+        try:
+            self.sweep_withdrawn_delegations(self._clock())
+        except Exception:
+            # Lỗi SQLite lúc khởi động không được làm Ops chết: nhịp sau quét lại.
+            logging.getLogger(__name__).warning(
+                "Quét thu hồi ủy quyền lúc khởi động thất bại; thử lại ở nhịp sau"
+            )
 
     def __repr__(self) -> str:
         return (
@@ -1348,6 +3394,11 @@ class ApprovalService:
         logging.getLogger(__name__).info(
             "Đã gửi yêu cầu duyệt %s (%s)", content_id, kind
         )
+        if self._settings.delegation_enabled:
+            # Quyết định tự duyệt ngay sau khi tin đi, với đồng hồ **mới**: upload
+            # video có thể chậm hơn thời hạn ủy quyền hoặc qua ngày mới, và hạn
+            # mức ngày phải tính theo ngày ra quyết định chứ không phải lúc tạo.
+            self.auto_approve_pending(self._clock())
         request = self._store.get_request(short_id)
         assert request is not None
         return request
@@ -1627,6 +3678,22 @@ class ApprovalService:
         now_value = self._clock() if now is None else _require_epoch("now", now)
         outcomes: list[CallbackOutcome] = []
         try:
+            # Mức-trigger mỗi nhịp: quyết định đã ghi nhưng chưa xếp hàng được vẫn
+            # được thử lại, và thu hồi/hết hạn/tắt công tắc phải chặn job đăng.
+            self.reconcile_delegated_jobs(now_value)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Khôi phục job tự duyệt thất bại; tiếp tục nhận callback"
+            )
+        try:
+            # Mức-trigger mỗi nhịp: thu hồi/hết hạn/tắt công tắc đã ghi ở lần trước
+            # nhưng job chưa hủy được (mạng/DB lỗi) vẫn phải bị chặn đăng.
+            self.sweep_withdrawn_delegations(now_value)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Quét thu hồi ủy quyền thất bại; tiếp tục nhận callback"
+            )
+        try:
             updates = self._get_updates()
         except (TransientError, PermanentError) as exc:
             # Nêu mã HTTP/description đã che token để chẩn đoán 409 do webhook hoặc
@@ -1646,10 +3713,52 @@ class ApprovalService:
             callback = update.get("callback_query")
             if isinstance(callback, Mapping):
                 outcomes.append(self._handle_callback(callback, now_value))
-        if last_update_id is not None:
+        failed_revoke_update_id: int | None = None
+        if self._settings.delegation_enabled:
+            for update in updates:
+                if not isinstance(update, Mapping):
+                    continue
+                message = update.get("message")
+                if isinstance(message, Mapping):
+                    try:
+                        self._handle_owner_message(message, now_value)
+                    except Exception:
+                        # Một tin lỗi không được chặn callback/hết hạn của nhịp này.
+                        logging.getLogger(__name__).warning(
+                            "Không xử lý được tin nhắn ủy quyền; bỏ qua tin này"
+                        )
+                        # Riêng lệnh thu hồi lỗi (ví dụ SQLite bận) phải được nhận
+                        # lại thay vì trôi qua offset: dừng batch tại chính update
+                        # này để nhịp sau đọc lại và thu hồi, không mất tới hạn.
+                        if parse_delegation_intent(
+                            message.get("text")
+                        ).action == "revoke":
+                            update_id = update.get("update_id")
+                            if isinstance(update_id, int) and not isinstance(
+                                update_id, bool
+                            ):
+                                failed_revoke_update_id = update_id
+                            break
+            try:
+                self.auto_approve_pending(now_value)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Tự duyệt theo ủy quyền thất bại; tiếp tục nhận callback"
+                )
+        if failed_revoke_update_id is not None:
+            # Offset là update đầu tiên ``getUpdates`` trả lại: giữ nguyên tại
+            # update lỗi để lệnh thu hồi được phát lại ở nhịp sau.
+            self._store.set_offset(failed_revoke_update_id)
+        elif last_update_id is not None:
             self._store.set_offset(last_update_id + 1)
 
         self._retry_pending_unpins(now_value)
+        try:
+            self.report_published(now_value)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Báo link video đã đăng thất bại; tiếp tục nhận callback"
+            )
         try:
             self.process_resend_requests(now_value)
         except Exception:
@@ -1769,10 +3878,14 @@ class ApprovalService:
                 )
 
     def _get_updates(self) -> list[Any]:
+        allowed = ["callback_query"]
+        if self._settings.delegation_enabled:
+            # Tin nhắn nhóm chỉ đến được khi bot tắt privacy mode (hoặc tin nhắc bot).
+            allowed.append("message")
         params: dict[str, object] = {
             "timeout": 0,
             "limit": MAX_UPDATES_PER_TICK,
-            "allowed_updates": ["callback_query"],
+            "allowed_updates": allowed,
         }
         offset = self._store.offset()
         if offset is not None:
@@ -1780,6 +3893,1235 @@ class ApprovalService:
         data = self._call("getUpdates", params)
         result = data.get("result")
         return result if isinstance(result, list) else []
+
+    # ------------------------------------------------------------ ủy quyền
+
+    def _handle_owner_message(
+        self, message: Mapping[str, Any], now: float
+    ) -> None:
+        """Đọc tin nhắn tự nhiên trong ``#duyệt``; chỉ tin của chủ mới có hiệu lực.
+
+        Kiểm người gửi bằng code (không phải AI): đúng ``TELEGRAM_OWNER_ID``, đúng
+        chat và đúng topic đã cấu hình. Tin của người khác, bot khác, nội dung
+        thẻ/tool không đi qua đường này nên không bao giờ cấp quyền. Bộ lọc
+        chuyển tiếp/trả lời/tuổi tin **chỉ** áp cho cấp quyền; lệnh thu hồi của chủ
+        trong đúng chat/topic luôn có hiệu lực, và tin đã xử lý được ghi sau khi
+        thu hồi commit.
+        """
+        logger = logging.getLogger(__name__)
+        sender = message.get("from")
+        from_id = sender.get("id") if isinstance(sender, Mapping) else None
+        is_bot = bool(sender.get("is_bot")) if isinstance(sender, Mapping) else False
+        chat = message.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, Mapping) else None
+        thread_id = message.get("message_thread_id")
+        text = message.get("text")
+        authorized = (
+            isinstance(from_id, int)
+            and not isinstance(from_id, bool)
+            and not is_bot
+            and from_id == self._settings.owner_id
+            and chat_id is not None
+            and str(chat_id) == self._settings.chat_id
+            and isinstance(thread_id, int)
+            and not isinstance(thread_id, bool)
+            and thread_id == self._settings.message_thread_id
+        )
+        intent = parse_delegation_intent(text)
+        if not authorized:
+            if intent.action != "ignore":
+                logger.warning(
+                    "Bỏ qua tin nhắn ủy quyền từ user id %s",
+                    from_id if from_id is not None else "không rõ",
+                )
+            return
+        if intent.action == "ignore":
+            return
+        message_date = message.get("date")
+        message_id = message.get("message_id")
+        valid_date = (
+            isinstance(message_date, int) and not isinstance(message_date, bool)
+        )
+        valid_id = (
+            isinstance(message_id, int) and not isinstance(message_id, bool)
+        )
+        effective_now = float(message_date) if valid_date else float(now)
+
+        if intent.action == "revoke":
+            # Thu hồi phải luôn đến được: chỉ kiểm chủ + đúng chat/topic ở trên,
+            # không áp bộ lọc cũ/chuyển tiếp/trả lời (chỉ dành cho cấp quyền).
+            # Tin đã xử lý trước đó thì không áp lại để không thu hồi quyền mới.
+            if valid_id and self._store.delegation_message_seen(
+                str(chat_id), message_id
+            ):
+                logger.info("Bỏ qua tin thu hồi đã xử lý trước đó")
+                return
+            with self._delegation_lock:
+                revoked = self._store.revoke_delegation(
+                    effective_now, reason=DELEGATION_REVOKED, actor_id=from_id
+                )
+                if revoked is not None:
+                    self._record_delegation_event(
+                        effective_now,
+                        DELEGATION_REVOKED,
+                        revoked.id,
+                        actor_id=from_id,
+                        detail="Giám đốc nhắn thu hồi",
+                    )
+            # Chỉ đánh dấu đã xử lý **sau** khi thu hồi đã commit: chết giữa hai
+            # bước chỉ làm tin được xử lý lại (thu hồi lần nữa là vô hại), không
+            # bao giờ làm mất lệnh thu hồi.
+            if valid_id:
+                self._store.mark_delegation_message_seen(
+                    str(chat_id), message_id, float(now)
+                )
+            if revoked is None:
+                self._send_topic_message(
+                    "Hiện chưa có ủy quyền tự duyệt nào để thu hồi.",
+                    reply_to=message_id if valid_id else None,
+                )
+                return
+            # Quyết định đã ghi xong; hủy job và báo link làm ngoài khóa để không
+            # chặn Dispatcher/callback khi Telegram chậm.
+            self._withdraw_auto_approved(effective_now, DELEGATION_REVOKED)
+            self._send_topic_message(
+                "Đã thu hồi ủy quyền tự duyệt. Từ giờ mọi yêu cầu duyệt dùng nút"
+                " như cũ.",
+                reply_to=message_id if valid_id else None,
+            )
+            logger.info("Đã thu hồi ủy quyền tự duyệt delegation=%s", revoked.id)
+            return
+
+        if _untrusted_delegation_message(message):
+            logger.info(
+                "Bỏ qua tin nhắn ủy quyền chuyển tiếp/qua bot/trả lời nội dung khác"
+            )
+            if valid_id:
+                self._reply_ignored_once(
+                    str(chat_id),
+                    message_id,
+                    now,
+                    "Tin chuyển tiếp không được dùng để ủy quyền;"
+                    " anh nhắn lại nhé.",
+                )
+            return
+        if not valid_date or not valid_id:
+            logger.info("Bỏ qua tin nhắn ủy quyền thiếu ngày hoặc mã tin")
+            if valid_id:
+                self._reply_ignored_once(
+                    str(chat_id),
+                    message_id,
+                    now,
+                    "Em chưa dùng được tin này để ủy quyền; anh nhắn lại nhé.",
+                )
+            return
+        if (
+            float(now) - float(message_date)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+            or float(message_date) - float(now)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền quá cũ hoặc sai giờ")
+            self._reply_ignored_once(
+                str(chat_id),
+                message_id,
+                now,
+                "Tin quá cũ, anh nhắn lại nhé.",
+            )
+            return
+        if not self._store.mark_delegation_message_seen(
+            str(chat_id), message_id, float(now)
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền đã xử lý trước đó")
+            return
+        reply_to = message_id
+        if intent.action == "clarify":
+            self._send_topic_message(
+                "Em chưa rõ ý anh/chị. " + _DELEGATION_GRANT_HINT,
+                reply_to=reply_to,
+            )
+            logger.info("Tin nhắn ủy quyền mơ hồ; đã hỏi lại và không cấp quyền")
+            return
+        hours, videos = delegation_limits(intent.hours, intent.videos)
+        expires_at = effective_now + hours * 3600.0
+        superseded_previous = False
+        with self._delegation_lock:
+            previous = self._store.active_delegation(effective_now)
+            superseded_previous = previous is not None
+            if previous is not None:
+                superseded = self._store.revoke_delegation(
+                    effective_now,
+                    reason=DELEGATION_SUPERSEDED,
+                    actor_id=from_id,
+                )
+                if superseded is not None:
+                    self._record_delegation_event(
+                        effective_now,
+                        DELEGATION_SUPERSEDED,
+                        superseded.id,
+                        actor_id=from_id,
+                        detail="Giám đốc cấp ủy quyền mới",
+                    )
+            delegation = self._store.grant_delegation(
+                granted_at=effective_now,
+                expires_at=expires_at,
+                max_videos_per_day=videos,
+                granted_by=from_id,
+                source_message_id=str(reply_to),
+                active=False,
+            )
+        confirmation = (
+            "Đã ủy quyền tự duyệt đến "
+            + datetime.fromtimestamp(expires_at, self._timezone).strftime(
+                "%H:%M ngày %d/%m"
+            )
+            + f", tối đa {videos} video/ngày."
+            + ' Nhắn "dừng tự duyệt" để thu hồi.'
+        )
+        if not self._send_topic_message(confirmation, reply_to=reply_to):
+            # Không có tin xác nhận nghĩa là chưa có quyền (chốt an toàn của phase).
+            failed = self._store.revoke_delegation(
+                effective_now,
+                reason=DELEGATION_CONFIRM_FAILED,
+                actor_id=from_id,
+            )
+            if failed is not None:
+                self._record_delegation_event(
+                    effective_now,
+                    DELEGATION_CONFIRM_FAILED,
+                    failed.id,
+                    actor_id=from_id,
+                    detail="Không gửi được tin xác nhận",
+                )
+            logger.warning(
+                "Không gửi được tin xác nhận ủy quyền; đã hủy ủy quyền"
+            )
+            if superseded_previous:
+                # Quyền cũ đã bị thay thế nhưng quyền mới không thành: rút ngay
+                # các job đã xếp theo quyền cũ, không chờ nhịp quét sau.
+                self._withdraw_auto_approved(
+                    effective_now, DELEGATION_SUPERSEDED
+                )
+            return
+        activated = self._store.activate_delegation(delegation.id, effective_now)
+        if activated is None or activated.revoked_at is not None:
+            logger.warning(
+                "Ủy quyền vừa bị thu hồi trước khi kích hoạt; không cấp quyền"
+            )
+            if superseded_previous:
+                self._withdraw_auto_approved(
+                    effective_now, DELEGATION_SUPERSEDED
+                )
+            return
+        self._record_delegation_event(
+            effective_now,
+            DELEGATION_GRANTED,
+            delegation.id,
+            actor_id=from_id,
+            detail=f"hours={hours:g},videos={videos}",
+        )
+        logger.info(
+            "Đã cấp ủy quyền tự duyệt delegation=%s hours=%s videos=%s",
+            delegation.id,
+            hours,
+            videos,
+        )
+        if superseded_previous:
+            # Quyền mới đã kích hoạt: các tự duyệt của quyền cũ hết hiệu lực ngay,
+            # kể cả job đang chờ, không đợi nhịp quét kế tiếp.
+            self._withdraw_auto_approved(effective_now, DELEGATION_SUPERSEDED)
+
+    def auto_approve_pending(self, now: float) -> list[str]:
+        """Tự duyệt mọi yêu cầu đang chờ khi ủy quyền còn hiệu lực và đủ điều kiện.
+
+        Trả mã ngắn của các yêu cầu vừa được tự duyệt. Yêu cầu thiếu bất kỳ chốt
+        nào vẫn giữ nguyên nút để Giám đốc quyết định. Hết hạn/thu hồi được đánh
+        dấu trong sổ ở đây, nên nhịp sau tự quay về duyệt bằng nút. Toàn bộ lượt
+        chạy dưới ``_delegation_lock`` để thread callback và thread Dispatcher không
+        cùng vượt hạn mức ngày.
+        """
+        if not self._settings.delegation_enabled:
+            return []
+        notifications: list[Callable[[], None]] = []
+        try:
+            with self._delegation_lock:
+                return self._auto_approve_pending_locked(now, notifications)
+        finally:
+            # Gọi Telegram sau khi nhả khóa: Dispatcher/callback khác không phải
+            # chờ mạng trong lúc quyết định đã ghi xong.
+            self._flush_notifications(notifications)
+
+    def _auto_approve_pending_locked(
+        self, now: float, notifications: list[Callable[[], None]]
+    ) -> list[str]:
+        expired_rows = self._store.expire_delegations(now)
+        for expired in expired_rows:
+            self._record_delegation_event(
+                now,
+                DELEGATION_EXPIRED,
+                expired.id,
+                detail="Hết thời hạn ủy quyền",
+            )
+            logging.getLogger(__name__).info(
+                "Ủy quyền tự duyệt delegation=%s đã hết hạn", expired.id
+            )
+        if expired_rows:
+            self._sweep_withdrawn_locked(now, notifications)
+        delegation = self._store.active_delegation(now)
+        if delegation is None:
+            return []
+        approved: list[str] = []
+        for request in self._store.pending_requests():
+            try:
+                blocker = self._auto_approval_blocker(request, delegation, now)
+                if blocker is not None:
+                    continue
+                outcome = self._apply_approval(
+                    request,
+                    delegation.granted_by,
+                    now,
+                    delegated=delegation,
+                    notifications=notifications,
+                )
+                if outcome.accounts or request.kind == KIND_SCRIPT:
+                    fresh = self._store.get_request(request.short_id)
+                    if fresh is not None and fresh.state == "approved":
+                        approved.append(request.short_id)
+            except Exception:
+                # Một yêu cầu lỗi không được chặn các yêu cầu khác trong cùng nhịp.
+                logging.getLogger(__name__).warning(
+                    "Không tự duyệt được yêu cầu %s; giữ nút cho Giám đốc",
+                    request.short_id,
+                )
+        return approved
+
+    def _auto_approval_blocker(
+        self,
+        request: ApprovalRequest,
+        delegation: Delegation,
+        now: float,
+    ) -> str | None:
+        """Lý do chưa được tự duyệt; ``None`` nghĩa là đạt mọi chốt của phase 02."""
+        if request.state != "pending":
+            return "not_pending"
+        if request.message_id is None:
+            # Thẻ chưa gửi: tự duyệt bây giờ sẽ không có tin để sửa trạng thái.
+            return "card_not_sent"
+        if request.kind not in (KIND_PACKAGE, KIND_SCRIPT):
+            return "unknown_kind"
+        pinned = request.pinned_hash
+        if not isinstance(pinned, str) or not pinned:
+            return "missing_hash"
+        # Chốt rẻ trước: đã đủ suất ngày thì không đọc manifest hay hash video/
+        # kịch bản mỗi nhịp chỉ để rồi từ chối.
+        limit_blocker = self._daily_limit_blocker(request, delegation, now)
+        if limit_blocker is not None:
+            return limit_blocker
+        if self._request_requires_video(request):
+            # Yêu cầu gói tạo trước bản có video: Giám đốc chưa xem video, không tự duyệt.
+            return "needs_video"
+        try:
+            manifest = package.read_manifest(self._root, request.content_id)
+        except package.PackageError:
+            return "manifest"
+        if not _brand_guard_ok(manifest):
+            return "brand_guard"
+        if _manifest_red_flag(manifest):
+            return "red_flag"
+        targets = _manifest_targets(manifest)
+        if not targets:
+            return "targets"
+        if request.kind == KIND_PACKAGE and request.targets != targets:
+            return "targets_changed"
+        if any(target not in self._queues for target in targets):
+            return "unmapped_targets"
+        if request.kind == KIND_SCRIPT:
+            if _script_digest(self._root, request.content_id) != pinned:
+                return "hash_changed"
+            if not _ai_label_ok(manifest, {}):
+                return "ai_label"
+            return None
+        if manifest.get("state") != "packaged":
+            return "state"
+        if package.current_hash_of(request.content_id, self._root) != pinned:
+            return "hash_changed"
+        if not _package_qa_passed(manifest):
+            return "qa"
+        report = _read_report(self._root, request.content_id)
+        if report is None:
+            return "report"
+        if not _ai_label_ok(manifest, report):
+            return "ai_label"
+        if not _asset_licences_ok(report):
+            return "licences"
+        return None
+
+    def _daily_limit_blocker(
+        self,
+        request: ApprovalRequest,
+        delegation: Delegation,
+        now: float,
+    ) -> str | None:
+        """Hạn mức ngày dùng chung số với video, tính riêng theo loại nội dung."""
+        day_start, day_end = _day_bounds(now, self._timezone)
+        if (
+            self._store.count_auto_approved(
+                request.kind, day_start, day_end
+            )
+            >= delegation.max_videos_per_day
+        ):
+            return "daily_limit"
+        return None
+
+    def report_published(self, now: float | None = None) -> list[str]:
+        """Báo link video đã đăng cho các gói tự duyệt, mỗi job đúng một lần.
+
+        Đọc ``remote_id`` mà hàng đợi đã lưu sau khi ``publish_due`` thành công;
+        không gọi lại nền tảng. Trả các ``short_id`` có lời báo link gửi xong
+        trong lượt này; link lỗi tạm thời nằm lại hàng chờ bền để nhịp sau gửi.
+        """
+        now_value = self._clock() if now is None else _require_epoch("now", now)
+        grouped: dict[str, list[str]] = {}
+        accounts_by_short: dict[str, list[str]] = {}
+        notified: list[tuple[str, str]] = []
+        for notice in self._store.unnotified_delegated_jobs():
+            queue = self._queues.get(notice.account)
+            if queue is None:
+                continue
+            job = queue.get(notice.content_id, notice.account)
+            if job is None or job.state is State.CANCELLED:
+                # Job đã hủy/biến mất thì không bao giờ có link để báo; đánh dấu
+                # xong để nhịp sau không đọc lại dòng này mãi mãi.
+                notified.append((notice.short_id, notice.account))
+                continue
+            if job.state is not State.SENT:
+                continue
+            if job.approved_hash != notice.approved_hash or not job.remote_id:
+                # Job đã gửi nhưng không phải bản đã duyệt/không có mã bài: không
+                # có link để báo, đánh dấu xong thay vì quét lại mỗi nhịp.
+                notified.append((notice.short_id, notice.account))
+                continue
+            grouped.setdefault(notice.short_id, []).append(
+                f"{notice.account}: "
+                + _publish_link(
+                    notice.account, job.remote_id, self._telegram_username
+                )
+            )
+            accounts_by_short.setdefault(notice.short_id, []).append(
+                notice.account
+            )
+        queued: set[str] = set()
+        for short_id, lines in grouped.items():
+            request = self._store.get_request(short_id)
+            if request is None or not lines:
+                notified.extend(
+                    (short_id, account)
+                    for account in accounts_by_short.get(short_id, [])
+                )
+                continue
+            try:
+                # Ghi bền trước khi gọi Telegram: lỗi tạm thời không làm mất link,
+                # và job chỉ được đánh dấu đã báo khi lời trả lời đã gửi xong.
+                self._store.queue_publish_notice(
+                    short_id, lines, accounts_by_short[short_id], now_value
+                )
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được thông báo link của %s; thử lại sau", short_id
+                )
+                continue
+            queued.add(short_id)
+        for short_id, account in notified:
+            try:
+                self._store.mark_job_notified(short_id, account, now_value)
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được mốc báo link của %s; bỏ qua", short_id
+                )
+        for short_id in {short_id for short_id, _ in notified}:
+            self._settle_if_done(short_id, now_value)
+        delivered: list[str] = []
+        if queued:
+            delivered = self._flush_pending_notifications(now_value)
+        return sorted(set(delivered) & queued)
+
+    def _settle_if_done(self, short_id: str, now: float) -> bool:
+        """Đóng yêu cầu tự duyệt khi không còn job/link nào phải quét; log một lần."""
+        try:
+            settled = self._store.settle_delegated_request(short_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đóng được yêu cầu tự duyệt %s; thử lại sau", short_id
+            )
+            return False
+        if settled:
+            logging.getLogger(__name__).info(
+                "Đã đóng tự duyệt %s; không còn job nào cần quét", short_id
+            )
+        return settled
+
+    def _settle_script_if_done(self, short_id: str, now: float) -> bool:
+        """Đóng yêu cầu kịch bản đã dùng/đã rút và log một lần."""
+        try:
+            settled = self._store.settle_script_request(short_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đóng được yêu cầu kịch bản tự duyệt %s; thử lại sau",
+                short_id,
+            )
+            return False
+        if settled:
+            logging.getLogger(__name__).info(
+                "Đã đóng tự duyệt kịch bản %s; không còn gì để quét", short_id
+            )
+        return settled
+
+    def _script_awaiting_review(self, request: ApprovalRequest) -> bool | None:
+        """Dispatcher còn chờ đúng yêu cầu này ở bước ``script_review`` hay không.
+
+        ``None`` nghĩa là chưa xác định được (không có reader, đọc lỗi, job chưa
+        có, hoặc job chưa liên kết đúng mã yêu cầu này): giữ yêu cầu chưa đóng và
+        thử lại nhịp sau. ``False`` nghĩa là Dispatcher đã dùng hoặc không còn job
+        cho nội dung.
+        """
+        reader = self._job_state_reader
+        if reader is None:
+            return None
+        try:
+            job = reader(request.content_id)
+        except Exception:
+            return None
+        if job is None:
+            # Job chưa có hoặc đã biến mất: chưa chứng minh được kịch bản đã dùng.
+            return None
+        if job.state not in (JOB_STATE_TEXT_DONE, JOB_STATE_SCRIPT_REVIEW):
+            # Đã qua bước duyệt: Dispatcher đã dùng kịch bản, không rút nữa.
+            return False
+        if (
+            job.state == JOB_STATE_SCRIPT_REVIEW
+            and job.script_request == request.short_id
+        ):
+            return True
+        # Còn ở text_done (chưa kịp ghi mã yêu cầu) hoặc đang chờ một yêu cầu
+        # khác: giữ yêu cầu tự duyệt chưa đóng để nhịp sau còn rút được khi job
+        # được liên kết đúng mã này.
+        return None
+
+    def _log_unknown_script_once(self, short_id: str) -> None:
+        if short_id in self._script_unknown_logged:
+            return
+        self._script_unknown_logged.add(short_id)
+        logging.getLogger(__name__).info(
+            "Chưa xác định được kịch bản %s đã được Dispatcher dùng;"
+            " giữ tự duyệt, không sửa thẻ",
+            short_id,
+        )
+
+    def reconcile_delegated_jobs(self, now: float) -> list[str]:
+        """Khôi phục các job tự duyệt bị kẹt giữa quyết định và xếp hàng.
+
+        Quyết định tự duyệt ghi quyền sở hữu ``(content, account, hash)`` cùng giao
+        dịch, nên sau khi tiến trình chết vẫn biết phải làm gì: nếu ủy quyền còn hiệu
+        lực thì xếp hàng (và ghi danh tính job thật), nếu không thì trả yêu cầu về
+        ``pending`` khi chưa có job nào. Không bao giờ mở lại ``pending`` khi job
+        đang còn trong hàng đợi; trường hợp đó để bước quét hủy rồi mới rút.
+        """
+        if not self._settings.delegation_enabled:
+            return []
+        logger = logging.getLogger(__name__)
+        reconciled: list[str] = []
+        with self._delegation_lock:
+            try:
+                claims = self._store.pending_job_claims()
+                approved = self._store.auto_approved_requests()
+            except sqlite3.Error:
+                logger.warning(
+                    "Không đọc được quyền sở hữu job tự duyệt; bỏ lượt này"
+                )
+                return []
+            grouped: dict[str, list[JobClaim]] = {}
+            for claim in claims:
+                grouped.setdefault(claim.short_id, []).append(claim)
+            requests = {request.short_id: request for request in approved}
+            for short_id in sorted(set(grouped) | set(requests)):
+                request = requests.get(short_id)
+                if request is None:
+                    request = self._store.get_request(short_id)
+                if (
+                    request is None
+                    or request.state != "approved"
+                    or request.delegation_id is None
+                ):
+                    try:
+                        self._store.release_job_claims(short_id)
+                    except sqlite3.Error:
+                        pass
+                    continue
+                try:
+                    self._reconcile_request(
+                        request, grouped.get(short_id, []), now, reconciled
+                    )
+                except sqlite3.Error:
+                    logger.warning(
+                        "Không khôi phục được job tự duyệt %s; thử lại sau",
+                        short_id,
+                    )
+        return sorted(set(reconciled))
+
+    def _reconcile_request(
+        self,
+        request: ApprovalRequest,
+        claims: list[JobClaim],
+        now: float,
+        reconciled: list[str],
+    ) -> None:
+        logger = logging.getLogger(__name__)
+        active = self._store.delegation_is_active(request.delegation_id, now)
+        has_job = False
+        unresolved = False
+        for claim in claims:
+            queue = self._queues.get(claim.account)
+            if queue is None:
+                unresolved = True
+                continue
+            try:
+                current = queue.get(claim.content_id, claim.account)
+            except Exception:
+                unresolved = True
+                continue
+            if current is not None:
+                has_job = True
+                if current.approved_hash == claim.approved_hash:
+                    self._record_reconciled_job(
+                        request.short_id, claim.account, current, now, reconciled
+                    )
+                else:
+                    # Job đã bị quyết định khác ghi đè; quyền sở hữu này cũ hơn.
+                    self._store.release_job_claim(
+                        request.short_id, claim.account
+                    )
+                continue
+            if not active:
+                continue
+            try:
+                job = queue.approve(
+                    claim.content_id, claim.account, claim.approved_hash, now
+                )
+            except Exception:
+                logger.warning(
+                    "Chưa xếp lại được job %s/%s; thử lại sau",
+                    claim.content_id,
+                    claim.account,
+                )
+                unresolved = True
+                continue
+            self._record_reconciled_job(
+                request.short_id, claim.account, job, now, reconciled
+            )
+        for recorded in self._store.jobs_for(request.short_id):
+            queue = self._queues.get(recorded.account)
+            if queue is None:
+                continue
+            try:
+                current = queue.get(recorded.content_id, recorded.account)
+            except Exception:
+                unresolved = True
+                continue
+            if current is not None:
+                has_job = True
+        if claims:
+            if not active and not unresolved and not has_job:
+                # Quyết định đã ghi nhưng chưa từng xếp hàng, và quyền đã hết:
+                # không có job nào để hủy nên trả về nút duyệt là an toàn.
+                if self._store.reopen_auto_approval(request.short_id) is not None:
+                    logger.info(
+                        "Trả tự duyệt %s về chờ duyệt vì không còn job nào",
+                        request.short_id,
+                    )
+            return
+        if self._store.jobs_for(request.short_id):
+            return
+        if request.kind != KIND_PACKAGE:
+            return
+        pinned = request.pinned_hash
+        targets = request.targets
+        if not isinstance(pinned, str) or not pinned or not targets:
+            return
+        if not active:
+            if self._store.reopen_auto_approval(request.short_id) is not None:
+                logger.info(
+                    "Trả tự duyệt %s về chờ duyệt vì quyền đã hết trước khi xếp hàng",
+                    request.short_id,
+                )
+            return
+        for account in targets:
+            queue = self._queues.get(account)
+            if queue is None:
+                return
+            try:
+                current = queue.get(request.content_id, account)
+            except Exception:
+                return
+            if current is not None:
+                if current.approved_hash == pinned:
+                    self._record_reconciled_job(
+                        request.short_id, account, current, now, reconciled
+                    )
+                continue
+            try:
+                job = queue.approve(request.content_id, account, pinned, now)
+            except Exception:
+                logger.warning(
+                    "Chưa xếp lại được job %s/%s; thử lại sau",
+                    request.content_id,
+                    account,
+                )
+                return
+            self._record_reconciled_job(
+                request.short_id, account, job, now, reconciled
+            )
+
+    def _record_reconciled_job(
+        self,
+        short_id: str,
+        account: str,
+        job: Job,
+        now: float,
+        reconciled: list[str],
+    ) -> None:
+        self._store.record_job(
+            short_id=short_id,
+            content_id=job.content_id,
+            account=account,
+            approved_hash=job.approved_hash,
+            run_at=job.run_at,
+            created_at=now,
+        )
+        reconciled.append(short_id)
+
+    def sweep_withdrawn_delegations(self, now: float) -> list[str]:
+        """Quét mức-trigger: rút mọi tự duyệt có ủy quyền không còn hiệu lực.
+
+        Chạy lúc khởi động và mỗi nhịp, nên một lần thu hồi/hết hạn đã ghi mà job
+        chưa hủy được (crash, mạng/DB lỗi) vẫn được xử lý tiếp thay vì để job
+        ``queued``/``failed`` đăng sau khi quyền đã hết. Chỉ gọi Telegram sau khi
+        nhả ``_delegation_lock``.
+        """
+        notifications: list[Callable[[], None]] = []
+        try:
+            with self._delegation_lock:
+                return self._sweep_withdrawn_locked(now, notifications)
+        finally:
+            self._flush_notifications(notifications)
+
+    def _withdraw_auto_approved(self, now: float, reason: str) -> list[str]:
+        """Tương thích nội bộ: tin thu hồi/hết hạn gọi cùng bước quét mức-trigger."""
+        del reason  # lý do đọc từ dòng ủy quyền đã bị thu hồi/hết hạn
+        return self.sweep_withdrawn_delegations(now)
+
+    def _sweep_withdrawn_locked(
+        self, now: float, notifications: list[Callable[[], None]]
+    ) -> list[str]:
+        """Phần DB/hàng đợi của bước quét; không gọi mạng khi đang giữ khóa."""
+        withdrawn: list[str] = []
+        try:
+            requests = self._store.delegated_requests_for_sweep()
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đọc được yêu cầu tự duyệt để quét thu hồi; bỏ lượt này"
+            )
+            return withdrawn
+        logger = logging.getLogger(__name__)
+        for request in requests:
+            try:
+                if request.delegation_id is None:
+                    continue
+                if request.kind == KIND_SCRIPT:
+                    if request.state == "expired":
+                        self._settle_script_if_done(request.short_id, now)
+                        continue
+                    awaiting = self._script_awaiting_review(request)
+                    if awaiting is None:
+                        # Chưa xác định được Dispatcher đã dùng kịch bản hay chưa:
+                        # không rút để khỏi sửa thẻ đã dùng; thử lại khi đọc được.
+                        self._log_unknown_script_once(request.short_id)
+                        continue
+                    if not awaiting:
+                        self._settle_script_if_done(request.short_id, now)
+                        continue
+                elif self._settle_if_done(request.short_id, now):
+                    continue
+                try:
+                    active = self._store.delegation_is_active(
+                        request.delegation_id, now
+                    )
+                except sqlite3.Error:
+                    continue
+                if active:
+                    continue
+                if self._withdraw_request_locked(
+                    request, now, notifications
+                ):
+                    withdrawn.append(request.short_id)
+                    self._settle_if_done(request.short_id, now)
+            except sqlite3.Error:
+                # Một dòng lỗi DB không được làm dừng nhịp; lượt sau thử lại.
+                logger.warning(
+                    "Không quét được yêu cầu tự duyệt %s; thử lại sau",
+                    request.short_id,
+                )
+                continue
+        return withdrawn
+
+    def _cancel_unsent_jobs_locked(
+        self, request: ApprovalRequest, now: float
+    ) -> tuple[list[str], list[str], bool]:
+        """Hủy job ``queued``/``failed`` của yêu cầu; không đụng job đã gửi.
+
+        Trả ``(đã hủy, đã đăng, lỗi)``: ``đã hủy`` là tài khoản vừa chuyển sang
+        ``cancelled``; ``đã đăng`` là job ``sending``/``sent``; ``lỗi`` bật khi
+        chưa chứng minh được mọi job chưa gửi đã hủy xong (thử lại nhịp sau).
+        """
+        logger = logging.getLogger(__name__)
+        recorded_jobs = {
+            job.account: job for job in self._store.jobs_for(request.short_id)
+        }
+        # Cả tài khoản đã ghi nhận lẫn tài khoản đã ghim trên yêu cầu: bản cũ có
+        # thể đã xếp hàng nhưng chưa kịp ghi ``approval_jobs`` (crash giữa hai bước),
+        # nên phải kiểm cả job chưa chứng minh được chủ sở hữu.
+        accounts = set(recorded_jobs)
+        if request.kind == KIND_PACKAGE:
+            # Kịch bản không xếp hàng đăng; không đụng job cùng nội dung của loại khác.
+            accounts.update(request.targets or ())
+        cancelled: list[str] = []
+        published: list[str] = []
+        unresolved = False
+        for account in sorted(accounts):
+            queue = self._queues.get(account)
+            if queue is None:
+                continue
+            recorded = recorded_jobs.get(account)
+            try:
+                current = queue.get(request.content_id, account)
+            except Exception:
+                unresolved = True
+                continue
+            if current is None:
+                continue
+            owns_current = recorded is not None and _is_recorded_job(
+                current, recorded
+            )
+            if current.state in (State.SENDING, State.SENT):
+                if (
+                    recorded is None
+                    or current.approved_hash == recorded.approved_hash
+                ):
+                    # Không có dòng sở hữu thì vẫn coi là của yêu cầu tự duyệt này:
+                    # nó đã được ghi duyệt trước khi xếp hàng, nên tuyệt đối không
+                    # rút trạng thái khi job đang gửi/đã gửi.
+                    published.append(
+                        f"{account} ({current.remote_id or current.state.value})"
+                    )
+                continue
+            if current.state not in (State.QUEUED, State.FAILED):
+                continue
+            if not owns_current:
+                try:
+                    other_valid = self._store.job_ownership_is_other_valid(
+                        request.short_id,
+                        request.content_id,
+                        account,
+                        current.approved_hash,
+                        current.run_at,
+                        now,
+                    )
+                except sqlite3.Error:
+                    unresolved = True
+                    continue
+                if other_valid:
+                    # Chứng minh được job của một yêu cầu khác còn hiệu lực.
+                    continue
+                # Job chưa gửi cho đúng nội dung/tài khoản này mà không chứng minh
+                # được chủ khác: hủy để không bao giờ đăng sau khi quyền đã hết.
+            try:
+                cancelled_job = queue.cancel(request.content_id, account)
+            except Exception:
+                logger.error(
+                    "Không hủy được job %s/%s khi thu hồi ủy quyền; thử lại sau",
+                    request.content_id,
+                    account,
+                )
+                unresolved = True
+                continue
+            if cancelled_job is not None:
+                cancelled.append(account)
+                continue
+            # Job vừa đổi trạng thái giữa get và cancel (sending/sent).
+            try:
+                after = queue.get(request.content_id, account)
+            except Exception:
+                unresolved = True
+                continue
+            if after is not None and after.state in (State.SENDING, State.SENT):
+                if recorded is None or after.approved_hash == recorded.approved_hash:
+                    published.append(
+                        f"{account} ({after.remote_id or after.state.value})"
+                    )
+            elif after is not None and after.state in (State.QUEUED, State.FAILED):
+                unresolved = True
+        return cancelled, published, unresolved
+
+    def _withdraw_request_locked(
+        self,
+        request: ApprovalRequest,
+        now: float,
+        notifications: list[Callable[[], None]],
+    ) -> bool:
+        """Hủy job chưa gửi rồi mới đánh dấu yêu cầu ``expired``.
+
+        Job ``sending``/``sent`` không bao giờ bị đụng và giữ yêu cầu ở ``approved``
+        để Dispatcher không tua job đã đăng về ``packaged``. Nếu chưa hủy được job
+        ``queued``/``failed`` (lỗi tạm thời), trả ``False`` để nhịp sau thử lại và
+        **không** đổi trạng thái yêu cầu — không bao giờ fail open.
+        """
+        logger = logging.getLogger(__name__)
+        already_withdrawn = request.state == "expired"
+        cancelled, published, unresolved = self._cancel_unsent_jobs_locked(
+            request, now
+        )
+        if unresolved:
+            return False
+        if published:
+            # Đã đăng/đang gửi: giữ nguyên quyết định và trạng thái yêu cầu.
+            logger.info(
+                "Giữ tự duyệt %s vì job đã đăng/đang gửi: %s",
+                request.short_id,
+                ", ".join(published),
+            )
+            return False
+        if already_withdrawn:
+            # Bản cũ đã đánh dấu hết hiệu lực trước khi hủy job: chỉ dọn job còn
+            # sót, không báo lại/ghi sổ lần nữa.
+            logger.info(
+                "Đã hủy nốt %s job còn sót của yêu cầu %s đã rút",
+                len(cancelled),
+                request.short_id,
+            )
+            return False
+        expired = self._store.withdraw_auto_approval(
+            request.short_id,
+            reason=EXPIRE_REASON_DELEGATION,
+            cancelled=len(cancelled),
+            at=now,
+        )
+        if expired is None or expired.state != "expired":
+            return False
+        delegation = self._store.get_delegation(request.delegation_id)
+        reason = (
+            delegation.revoke_reason
+            if delegation is not None and delegation.revoke_reason
+            else DELEGATION_WITHDRAWN
+        )
+        self._record_delegation_event(
+            now,
+            DELEGATION_WITHDRAWN,
+            request.delegation_id,
+            actor_id=None,
+            content_id=request.content_id,
+            short_id=request.short_id,
+            kind=request.kind,
+            detail=(
+                f"{reason};cancelled={len(cancelled)};published={len(published)}"
+            ),
+        )
+        logger.info(
+            "Đã rút tự duyệt %s content=%s (%s)",
+            request.kind,
+            request.content_id,
+            reason,
+        )
+        return True
+
+    def _flush_notifications(
+        self, notifications: Iterable[Callable[[], None]]
+    ) -> None:
+        """Gửi thông báo đã gom và các thông báo bền còn chờ sau khi nhả khóa.
+
+        Lỗi một mục không chặn mục sau; thông báo bền chỉ được đánh dấu xong sau
+        khi mọi lời gọi Telegram của nó thành công, nên nhịp/khởi động sau còn thử lại.
+        """
+        for action in notifications:
+            try:
+                action()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Không gửi được thông báo ủy quyền sau khóa; bỏ qua"
+                )
+        try:
+            self._flush_pending_notifications(self._clock())
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Không gửi được thông báo ủy quyền còn chờ; thử lại sau"
+            )
+
+    def _flush_pending_notifications(self, now: float) -> list[str]:
+        """Gửi thông báo bền còn chờ; tuần tự hóa để hai thread không gửi trùng.
+
+        Lỗi hẳn (ví dụ HTTP 400 vì tin đã bị xóa/mất quyền) đánh dấu
+        ``failed_at`` và không bao giờ thử lại; lỗi tạm thời ghi số lần + mốc thử
+        lại theo backoff (tôn trọng ``retry_after`` của 429) và dừng sau trần.
+        """
+        logger = logging.getLogger(__name__)
+        # Nếu một thread khác đang gửi thì trả về ngay: dòng còn lại do thread đó
+        # hoặc nhịp sau xử lý. Không chặn `post_request`/`tick` sau một lời gọi
+        # Telegram chậm, nhưng hai thread không bao giờ cùng gửi một thông báo.
+        if not self._notify_lock.acquire(blocking=False):
+            return []
+        try:
+            try:
+                rows = self._store.pending_notifications()
+            except sqlite3.Error:
+                logger.warning(
+                    "Không đọc được thông báo ủy quyền còn chờ; bỏ qua"
+                )
+                return []
+            delivered: list[str] = []
+            for row in rows:
+                if row.next_attempt_at > float(now):
+                    continue
+                request = self._store.get_request(row.short_id)
+                if request is None:
+                    self._mark_notification_sent(row.id, now)
+                    continue
+                try:
+                    complete = self._deliver_notification(request, row, now)
+                except PermanentError as exc:
+                    self._store.fail_notification(
+                        row.id, now, _safe_reason(exc)
+                    )
+                    if _is_published_notice(row.kind):
+                        # Không còn đường báo link (tin bị xóa/mất quyền); đánh
+                        # dấu job xong để nhịp sau không quét lại mãi.
+                        self._complete_publish_notification(row, now)
+                    logger.warning(
+                        "Thông báo ủy quyền %s lỗi hẳn; không thử lại: %s",
+                        row.short_id,
+                        _safe_reason(exc),
+                    )
+                    continue
+                except TransientError as exc:
+                    self._retry_notification(row, now, exc)
+                    continue
+                except Exception:
+                    self._retry_notification(row, now, None)
+                    continue
+                if complete:
+                    if _is_published_notice(row.kind):
+                        self._complete_publish_notification(row, now)
+                    else:
+                        self._mark_notification_sent(row.id, now)
+                    delivered.append(row.short_id)
+            return delivered
+        finally:
+            self._notify_lock.release()
+
+    def _retry_notification(
+        self,
+        row: PendingNotification,
+        now: float,
+        error: TransientError | None,
+    ) -> None:
+        """Ghi lần lỗi tạm thời; quá trần thì dừng hẳn và log một lần."""
+        logger = logging.getLogger(__name__)
+        attempts = row.attempts + 1
+        if attempts >= NOTIFICATION_RETRY_MAX_ATTEMPTS:
+            reason = _safe_reason(error) if error is not None else "lỗi không rõ"
+            self._store.record_notification_retry(row.id, attempts, 0.0)
+            self._store.fail_notification(row.id, now, reason)
+            logger.warning(
+                "Không gửi được thông báo ủy quyền %s sau %s lần thử;"
+                " dừng thử lại: %s",
+                row.short_id,
+                attempts,
+                reason,
+            )
+            return
+        delay = min(
+            NOTIFICATION_RETRY_BASE_SECONDS * 2 ** (attempts - 1),
+            NOTIFICATION_RETRY_MAX_SECONDS,
+        )
+        if error is not None and error.retry_after is not None:
+            delay = max(delay, float(error.retry_after))
+        self._store.record_notification_retry(
+            row.id, attempts, float(now) + delay
+        )
+        logger.info(
+            "Thông báo ủy quyền %s lỗi tạm thời; thử lại sau %.0fs",
+            row.short_id,
+            delay,
+        )
+
+    def _complete_publish_notification(
+        self, row: PendingNotification, now: float
+    ) -> None:
+        """Đánh dấu xong thông báo link và mọi job nó đã báo."""
+        try:
+            self._store.complete_publish_notification(
+                row.id, row.short_id, row.accounts or (), now
+            )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đánh dấu xong được thông báo link %s; thử lại sau",
+                row.short_id,
+            )
+            return
+        self._settle_if_done(row.short_id, now)
+
+    def _deliver_notification(
+        self, request: ApprovalRequest, row: PendingNotification, now: float
+    ) -> bool:
+        """Gửi từng phần còn thiếu của một thông báo bền; trả ``True`` khi đủ.
+
+        Lỗi Bot API được để ném ra để nơi gọi phân loại hẳn/tạm thời.
+        """
+        stamp = row.created_at if row.created_at > 0 else now
+        if _is_published_notice(row.kind):
+            lines = _published_lines(row.detail)
+            if request.message_id is None or not lines:
+                return True
+            if row.replied_at is None:
+                text = "🎬 Đã đăng video theo ủy quyền:\n" + "\n".join(lines)
+                if not self._reply_to_request(request, text, strict=True):
+                    return False
+                self._store.mark_notification_part(row.id, "replied", now)
+            return True
+        if request.message_id is None or request.status_text is not None:
+            # Không có thẻ để sửa, hoặc thẻ đã được một đường khác báo xong.
+            return True
+        if row.kind == NOTICE_AUTO_APPROVED:
+            if request.state != "approved" or not request.auto_approved:
+                return True
+            status = self._status_line(
+                request, stamp, accounts=row.accounts
+            )
+        elif row.kind == NOTICE_WITHDRAWN:
+            if request.state != "expired":
+                return True
+            status = self._status_line(request, stamp)
+        else:
+            return True
+        if not status:
+            return True
+        edited = row.edited_at
+        replied = row.replied_at
+        extra = row.extra_replied_at
+        if edited is None:
+            if not self._edit_status(request, status, strict=True):
+                return False
+            self._store.mark_notification_part(row.id, "edited", now)
+            edited = now
+        if replied is None:
+            if not self._reply_to_request(request, status, strict=True):
+                return False
+            self._store.mark_notification_part(row.id, "replied", now)
+            replied = now
+        if (
+            row.kind == NOTICE_WITHDRAWN
+            and request.kind != KIND_SCRIPT
+            and extra is None
+        ):
+            try:
+                cancelled = int(row.detail or "0")
+            except (TypeError, ValueError):
+                cancelled = 0
+            comment = (
+                "🔁 Ủy quyền đã thu hồi hoặc hết hạn."
+                f" Đã hủy {cancelled} job chưa gửi."
+            )
+            if not self._reply_to_request(request, comment, strict=True):
+                return False
+            self._store.mark_notification_part(row.id, "extra", now)
+            extra = now
+        self._store.set_status_text(request.short_id, status)
+        if self._unpin_message(request.message_id) is _PinOutcome.TRANSIENT:
+            try:
+                self._store.add_pending_unpin(
+                    request.message_id,
+                    retry_at=now + UNPIN_RETRY_BASE_SECONDS,
+                )
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được tin duyệt chờ bỏ ghim; bỏ qua"
+                )
+        return True
+
+    def _mark_notification_sent(self, notification_id: int, now: float) -> None:
+        try:
+            self._store.mark_notification_sent(notification_id, now)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đánh dấu xong được thông báo ủy quyền; thử lại sau"
+            )
+
+    def _reply_ignored_once(
+        self, chat_id: str, message_id: int, now: float, reason: str
+    ) -> None:
+        """Trả lời đúng một lần cho tin ủy quyền bị bỏ vì cũ/chuyển tiếp."""
+        if not self._store.mark_delegation_message_seen(
+            chat_id, int(message_id), float(now)
+        ):
+            return
+        self._send_topic_message(reason, reply_to=int(message_id))
+
+    def _send_topic_message(
+        self, text: str, *, reply_to: int | None = None
+    ) -> bool:
+        """Gửi một tin vào đúng topic; lỗi Bot API chỉ ghi log và trả ``False``."""
+        params: dict[str, object] = {
+            "chat_id": self._settings.chat_id,
+            "message_thread_id": self._settings.message_thread_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_to is not None:
+            params["reply_parameters"] = {"message_id": reply_to}
+        try:
+            self._call("sendMessage", params)
+        except (TransientError, PermanentError):
+            logging.getLogger(__name__).warning(
+                "Không gửi được tin nhắn ủy quyền vào topic #duyệt; bỏ qua"
+            )
+            return False
+        return True
+
+    def _record_delegation_event(
+        self,
+        now: float,
+        event: str,
+        delegation_id: int | None,
+        *,
+        actor_id: int | None = None,
+        content_id: str | None = None,
+        short_id: str | None = None,
+        kind: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Ghi sổ ủy quyền; lỗi SQLite không được làm hỏng quyết định đã ghi."""
+        try:
+            self._store.record_delegation_event(
+                at=now,
+                event=event,
+                delegation_id=delegation_id,
+                content_id=content_id,
+                short_id=short_id,
+                kind=kind,
+                actor_id=actor_id,
+                detail=detail,
+            )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không ghi được sổ sự kiện ủy quyền; bỏ qua"
+            )
 
     def _handle_callback(
         self, callback: Mapping[str, Any], now: float
@@ -1829,14 +5171,7 @@ class ApprovalService:
             return CallbackOutcome(action=None, content_id=None, authorized=True)
 
         if request.state == "expired":
-            self._answer(
-                callback_id,
-                (
-                    RESENT_STATUS
-                    if request.expire_reason == EXPIRE_REASON_DIRECTOR_RESEND
-                    else REPLACED_STATUS
-                ),
-            )
+            self._answer(callback_id, self._expired_status(request))
             self._notify_terminal(request, now, fallback_text=fallback_text)
             self._log_callback(
                 action, request.content_id, short_id, True, "replaced"
@@ -1856,16 +5191,6 @@ class ApprovalService:
             return CallbackOutcome(
                 action=action, content_id=request.content_id, authorized=True
             )
-        if request.state == "approved" and action == ACTION_REJECT:
-            self._answer(
-                callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
-            )
-            self._log_callback(
-                action, request.content_id, short_id, True, "already_approved"
-            )
-            return CallbackOutcome(
-                action=ACTION_REJECT, content_id=request.content_id, authorized=True
-            )
         if request.state == "approved" and action == ACTION_APPROVE:
             # Người khác đã duyệt trước: trả lời ngay, không đọc/hash gói hay xếp
             # hàng lần nữa; quyết định và job của lần bấm đầu giữ nguyên.
@@ -1879,6 +5204,98 @@ class ApprovalService:
             return CallbackOutcome(
                 action=action, content_id=request.content_id, authorized=True
             )
+
+        if action == ACTION_REJECT:
+            # ❌ đi cùng khóa với tự duyệt: tự duyệt vừa ghi xong mà job chưa gửi
+            # thì Giám đốc vẫn thắng. Đọc lại trong khóa để không quyết định trên
+            # trạng thái đã cũ. Trả lời callback được gom để gửi sau khi nhả khóa.
+            notifications: list[Callable[[], None]] = []
+            try:
+                with self._delegation_lock:
+                    fresh = self._store.get_request(short_id) or request
+                    if fresh.state == "expired":
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id, self._expired_status(fresh)
+                            ),
+                        )
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._notify_terminal(
+                                fresh, now, fallback_text=fallback_text
+                            ),
+                        )
+                        self._log_callback(
+                            action, fresh.content_id, short_id, True, "replaced"
+                        )
+                        return CallbackOutcome(
+                            action=action,
+                            content_id=fresh.content_id,
+                            authorized=True,
+                        )
+                    if fresh.state == "rejected":
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id,
+                                f"Yêu cầu {fresh.content_id} đã bị từ chối;"
+                                " gửi yêu cầu mới để duyệt lại.",
+                            ),
+                        )
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._notify_terminal(
+                                fresh, now, fallback_text=fallback_text
+                            ),
+                        )
+                        self._log_callback(
+                            action,
+                            fresh.content_id,
+                            short_id,
+                            True,
+                            "already_rejected",
+                        )
+                        return CallbackOutcome(
+                            action=action,
+                            content_id=fresh.content_id,
+                            authorized=True,
+                        )
+                    if fresh.state == "approved" and not fresh.auto_approved:
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id,
+                                f"Yêu cầu {fresh.content_id} đã được duyệt"
+                                " trước đó.",
+                            ),
+                        )
+                        self._log_callback(
+                            action,
+                            fresh.content_id,
+                            short_id,
+                            True,
+                            "already_approved",
+                        )
+                        return CallbackOutcome(
+                            action=action,
+                            content_id=fresh.content_id,
+                            authorized=True,
+                        )
+                    self._defer_notification(
+                        notifications,
+                        lambda: self._answer(callback_id, PROCESSING_TEXT),
+                    )
+                    return self._reject_locked(
+                        fresh,
+                        from_id,
+                        now,
+                        fallback_text=fallback_text,
+                        approver=approver,
+                        notifications=notifications,
+                    )
+            finally:
+                self._flush_notifications(notifications)
 
         # Trả lời trước mọi bước có thể chậm (đọc/hash gói, xếp hàng) để nút không
         # hết cửa sổ callback; kết quả cuối hiện bằng cách sửa tin nhắn + dòng trả lời.
@@ -1910,44 +5327,241 @@ class ApprovalService:
                 authorized=True,
             )
 
-        if action == ACTION_REJECT:
-            decided = self._store.decide(short_id, "rejected", from_id, now)
-            if decided is None or decided.state != "rejected":
-                self._report_raced_decision(
-                    request, decided, now, fallback_text
+        # Quyết định của Giám đốc đi cùng khóa với tự duyệt: quyết định được ghi
+        # trước khi xếp hàng, nên một cú bấm luôn thắng và ở lại đường duyệt tay
+        # (không mang ``delegation_id``, không bị thu hồi rút).
+        notifications: list[Callable[[], None]] = []
+        try:
+            with self._delegation_lock:
+                return self._apply_approval(
+                    request,
+                    from_id,
+                    now,
+                    fallback_text=fallback_text,
+                    approver=approver,
+                    notifications=notifications,
                 )
-                self._log_callback(
-                    ACTION_REJECT,
-                    request.content_id,
-                    short_id,
-                    True,
-                    "expired_race",
-                )
-                return CallbackOutcome(
-                    action=ACTION_REJECT,
-                    content_id=request.content_id,
-                    authorized=True,
-                )
-            # Cập nhật tin nhắn ngay khi quyết định đã ghi; hủy job chỉ là dọn dẹp.
-            self._notify_terminal(
-                decided, now, fallback_text=fallback_text, approver=approver
+        finally:
+            self._flush_notifications(notifications)
+
+    def _reject_locked(
+        self,
+        request: ApprovalRequest,
+        decided_by: int,
+        now: float,
+        *,
+        fallback_text: str | None,
+        approver: str | None,
+        notifications: list[Callable[[], None]],
+    ) -> CallbackOutcome:
+        """Ghi ❌ khi đã giữ ``_delegation_lock``; tự duyệt chen trước vẫn thua.
+
+        ``request`` được đọc lại trong khóa. Nếu nó đã được tự duyệt thì đi qua
+        đường hạ quyết định riêng; nếu vẫn ``pending`` thì ghi từ chối như cũ.
+        """
+        short_id = request.short_id
+        if request.state == "approved":
+            return self._reject_auto_approved_locked(
+                request,
+                decided_by,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
+                notifications=notifications,
             )
-            # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
-            self._cancel_pinned_jobs(request)
+        decided = self._store.decide(short_id, "rejected", decided_by, now)
+        if (
+            decided is not None
+            and decided.state == "approved"
+            and decided.auto_approved
+        ):
+            # Tự duyệt đã ghi trước khi tới lượt quyết định này (ví dụ tiến trình
+            # khác vừa commit): Giám đốc vẫn được quyền hạ quyết định.
+            return self._reject_auto_approved_locked(
+                decided,
+                decided_by,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
+                notifications=notifications,
+            )
+        if decided is None or decided.state != "rejected":
+            self._defer_notification(
+                notifications,
+                lambda: self._report_raced_decision(
+                    request, decided, now, fallback_text
+                ),
+            )
             self._log_callback(
-                ACTION_REJECT, request.content_id, short_id, True, "rejected"
+                ACTION_REJECT,
+                request.content_id,
+                short_id,
+                True,
+                "expired_race",
             )
             return CallbackOutcome(
-                action=ACTION_REJECT, content_id=request.content_id, authorized=True
+                action=ACTION_REJECT,
+                content_id=request.content_id,
+                authorized=True,
             )
+        # Cập nhật tin nhắn ngay khi quyết định đã ghi; hủy job chỉ là dọn dẹp.
+        self._defer_notification(
+            notifications,
+            lambda: self._notify_terminal(
+                decided,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
+            ),
+        )
+        # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
+        self._cancel_pinned_jobs(decided)
+        self._log_callback(
+            ACTION_REJECT, request.content_id, short_id, True, "rejected"
+        )
+        return CallbackOutcome(
+            action=ACTION_REJECT, content_id=request.content_id, authorized=True
+        )
 
+    def _reject_auto_approved_locked(
+        self,
+        request: ApprovalRequest,
+        decided_by: int,
+        now: float,
+        *,
+        fallback_text: str | None,
+        approver: str | None,
+        notifications: list[Callable[[], None]],
+    ) -> CallbackOutcome:
+        """Giám đốc ❌ một thẻ đã tự duyệt: hủy job chưa gửi rồi ghi từ chối.
+
+        Job ``sending``/``sent`` không bao giờ bị đụng: khi đó chỉ trả lời đã đăng.
+        Hủy không được (lỗi hàng đợi) thì giữ nguyên ``approved`` để lần bấm sau
+        thử lại, không bao giờ ghi từ chối khi job vẫn có thể đăng.
+        """
+        logger = logging.getLogger(__name__)
+        short_id = request.short_id
+        cancelled, published, unresolved = self._cancel_unsent_jobs_locked(
+            request, now
+        )
+        if published or unresolved:
+            if published:
+                text = (
+                    f"Yêu cầu {request.content_id} đã được đăng hoặc đang gửi;"
+                    " không thể từ chối nữa."
+                )
+                outcome = "already_published"
+            else:
+                text = (
+                    f"Chưa hủy được job chờ đăng của {request.content_id};"
+                    " bấm ❌ lại sau."
+                )
+                outcome = "cancel_failed"
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(request, text),
+            )
+            self._log_callback(
+                ACTION_REJECT, request.content_id, short_id, True, outcome
+            )
+            return CallbackOutcome(
+                action=ACTION_REJECT,
+                content_id=request.content_id,
+                authorized=True,
+            )
+        rejected = self._store.reject_auto_approval(
+            short_id, decided_by, now
+        )
+        if rejected is None or rejected.state != "rejected":
+            self._defer_notification(
+                notifications,
+                lambda: self._report_raced_decision(
+                    request, rejected, now, fallback_text
+                ),
+            )
+            self._log_callback(
+                ACTION_REJECT, request.content_id, short_id, True, "expired_race"
+            )
+            return CallbackOutcome(
+                action=ACTION_REJECT,
+                content_id=request.content_id,
+                authorized=True,
+            )
+        for account in cancelled:
+            try:
+                self._store.mark_job_notified(short_id, account, now)
+            except sqlite3.Error:
+                logger.warning(
+                    "Không ghi được mốc báo link của %s; bỏ qua", short_id
+                )
+        self._settle_if_done(short_id, now)
+        # Ghi đè cả dòng "Tự duyệt" đã có: quyết định sau cùng là của Giám đốc.
+        self._defer_notification(
+            notifications,
+            lambda: self._notify_terminal(
+                rejected,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
+                force=True,
+            ),
+        )
+        logger.info(
+            "Giám đốc từ chối tự duyệt %s content=%s; đã hủy %d job",
+            request.kind,
+            request.content_id,
+            len(cancelled),
+        )
+        self._log_callback(
+            ACTION_REJECT, request.content_id, short_id, True, "rejected"
+        )
+        return CallbackOutcome(
+            action=ACTION_REJECT, content_id=request.content_id, authorized=True
+        )
+
+    def _apply_approval(
+        self,
+        request: ApprovalRequest,
+        approved_by: int,
+        now: float,
+        *,
+        fallback_text: str | None = None,
+        approver: str | None = None,
+        delegated: Delegation | None = None,
+        notifications: list[Callable[[], None]] | None = None,
+    ) -> CallbackOutcome:
+        """Ghi quyết định ✅ và xếp hàng gói; dùng chung cho nút bấm và tự duyệt.
+
+        Tự duyệt đi qua đúng các chốt của nút bấm: kiểm hash gói tại thời điểm
+        duyệt, so danh sách ``targets`` đã ghim, đòi mọi tài khoản có hàng đợi, rồi
+        mới ghi quyết định và xếp hàng. Khác biệt duy nhất là gắn ``delegation_id``
+        và ghi sổ trước khi sửa tin nhắn, để dòng trạng thái ghi rõ "Tự duyệt".
+        Khi ``notifications`` được truyền (đường tự duyệt đang giữ khóa), các lời
+        gọi Telegram được gom lại để gửi sau khi nhả khóa.
+        """
+        logger = logging.getLogger(__name__)
+        short_id = request.short_id
         if request.kind == KIND_SCRIPT:
             # T033: duyệt kịch bản chỉ ghi quyết định; Dispatcher đọc rồi chuyển sang
             # bước dựng. Không xếp hàng đăng, không gọi publisher.
-            decided = self._store.decide(short_id, "approved", from_id, now)
-            if decided is None or decided.state != "approved":
-                self._report_raced_decision(
-                    request, decided, now, fallback_text
+            decided, applied = self._decide_approval(
+                short_id,
+                approved_by,
+                now,
+                delegated,
+                claims=(),
+                notify_accounts=(),
+            )
+            if (
+                decided is None
+                or decided.state != "approved"
+                or (delegated is not None and not applied)
+            ):
+                self._defer_notification(
+                    notifications,
+                    lambda: self._report_raced_decision(
+                        request, decided, now, fallback_text
+                    ),
                 )
                 self._log_callback(
                     ACTION_APPROVE,
@@ -1961,9 +5575,17 @@ class ApprovalService:
                     content_id=request.content_id,
                     authorized=True,
                 )
-            self._notify_terminal(
-                decided, now, fallback_text=fallback_text, approver=approver
-            )
+            decided = self._mark_delegated(decided, delegated, now)
+            if delegated is None:
+                self._defer_notification(
+                    notifications,
+                    lambda: self._notify_terminal(
+                        decided,
+                        now,
+                        fallback_text=fallback_text,
+                        approver=approver,
+                    ),
+                )
             self._log_callback(
                 ACTION_APPROVE,
                 request.content_id,
@@ -1986,10 +5608,13 @@ class ApprovalService:
                 "Hash gói %s đã đổi sau khi gửi yêu cầu duyệt; chưa xếp hàng",
                 request.content_id,
             )
-            self._reply_to_request(
-                request,
-                f"Gói {request.content_id} đã thay đổi sau khi gửi yêu cầu duyệt;"
-                " chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    request,
+                    f"Gói {request.content_id} đã thay đổi sau khi gửi yêu cầu"
+                    " duyệt; chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+                ),
             )
             self._log_callback(
                 ACTION_APPROVE, request.content_id, short_id, True, "hash_changed"
@@ -2005,10 +5630,14 @@ class ApprovalService:
                 " chưa xếp hàng",
                 request.content_id,
             )
-            self._reply_to_request(
-                request,
-                f"Danh sách tài khoản đăng của {request.content_id} đã thay đổi sau"
-                " khi gửi yêu cầu duyệt; chưa xếp hàng. Hãy gửi yêu cầu duyệt mới.",
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    request,
+                    f"Danh sách tài khoản đăng của {request.content_id} đã thay đổi"
+                    " sau khi gửi yêu cầu duyệt; chưa xếp hàng."
+                    " Hãy gửi yêu cầu duyệt mới.",
+                ),
             )
             self._log_callback(
                 ACTION_APPROVE,
@@ -2026,12 +5655,21 @@ class ApprovalService:
         if current.state == "approved":
             # Đua thật: request còn ``pending`` lúc đọc nhưng người khác vừa duyệt
             # trong lúc kiểm hash/targets. Giữ quyết định đầu tiên, không xếp hàng
-            # lại và không đổi ``run_at`` của job đã có.
-            self._reply_to_request(
-                current,
-                f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
+            # lại và không đổi ``run_at`` của job đã có. Gọi Telegram sau khi nhả
+            # khóa như các thông báo khác của đường tự duyệt.
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    current,
+                    f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
+                ),
             )
-            self._notify_terminal(current, now, fallback_text=fallback_text)
+            self._defer_notification(
+                notifications,
+                lambda: self._notify_terminal(
+                    current, now, fallback_text=fallback_text
+                ),
+            )
             self._log_callback(
                 ACTION_APPROVE,
                 current.content_id,
@@ -2049,11 +5687,14 @@ class ApprovalService:
             logger.error(
                 "Chưa cấu hình hàng đợi cho tài khoản đích: %s", ", ".join(unmapped)
             )
-            self._reply_to_request(
-                request,
-                "Chưa cấu hình hàng đợi cho tài khoản đích: "
-                + ", ".join(unmapped)
-                + "; chưa xếp hàng.",
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    request,
+                    "Chưa cấu hình hàng đợi cho tài khoản đích: "
+                    + ", ".join(unmapped)
+                    + "; chưa xếp hàng.",
+                ),
             )
             self._log_callback(
                 ACTION_APPROVE,
@@ -2068,16 +5709,65 @@ class ApprovalService:
                 authorized=True,
             )
 
+        claims = tuple((account, current_hash) for account in accounts)
         approved: list[tuple[OpsQueue, str, Job | None]] = []
+        decided: ApprovalRequest | None = None
+        # Luôn ghi quyết định trước khi chạm hàng đợi. Với nút của Giám đốc, quyết
+        # định này không có ``delegation_id``, nên tự duyệt chen ngang không thể
+        # biến nó thành quyết định bị thu hồi rút; với tự duyệt, quyền sở hữu job
+        # được ghi cùng giao dịch để khởi động lại vẫn khôi phục/hủy được.
+        decided, applied = self._decide_approval(
+            short_id,
+            approved_by,
+            now,
+            delegated,
+            claims=claims if delegated is not None else (),
+            notify_accounts=accounts if delegated is not None else None,
+        )
+        if decided is None or decided.state != "approved" or (
+            delegated is not None and not applied
+        ):
+            self._defer_notification(
+                notifications,
+                lambda: self._report_raced_decision(
+                    request, decided, now, fallback_text
+                ),
+            )
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "expired_race",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
         try:
             for account in accounts:
                 queue = self._queues[account]
                 before = queue.get(request.content_id, account)
-                job = queue.approve(request.content_id, account, current_hash, now)
+                try:
+                    job = queue.approve(
+                        request.content_id, account, current_hash, now
+                    )
+                except Exception:
+                    # Hàng đợi có thể đã ghi job rồi mới lỗi; đưa vào danh sách
+                    # hoàn tác để không để lại job đăng sau khi xếp hàng thất bại.
+                    approved.append((queue, account, before))
+                    raise
                 approved.append((queue, account, before))
-                if _click_creates_job(before):
-                    # Chỉ job do lần bấm này tạo mới thuộc yêu cầu này; ❌ sau đó sẽ
-                    # hủy đúng nó, không đụng job mà yêu cầu khác đã xếp trước.
+                if (
+                    delegated is not None
+                    or request.delegation_id is not None
+                    or _click_creates_job(before)
+                ):
+                    # Quyết định tự duyệt sở hữu job nó vừa chạm, kể cả khi job đã
+                    # có sẵn: lượt quét thu hồi sau đó phải tìm thấy đúng job này.
+                    # Nút của Giám đốc chỉ nhận job do lần bấm này tạo, để ❌ không
+                    # hủy job mà yêu cầu khác đã xếp trước.
                     self._store.record_job(
                         short_id=short_id,
                         content_id=request.content_id,
@@ -2087,26 +5777,67 @@ class ApprovalService:
                         created_at=now,
                     )
         except Exception:
-            # Hoàn tác các job do lượt này tạo để ❌ sau đó không còn gì để đăng. Job đã
-            # có sẵn từ trước (kể cả job của yêu cầu khác) được giữ nguyên.
+            # Hoàn tác các job do lượt này chạm để ❌ sau đó không còn gì để đăng.
+            # Nút của Giám đốc chỉ hủy job do lần bấm này tạo (job đã có sẵn của
+            # yêu cầu khác được giữ); đường tự duyệt đã ghi quyền sở hữu nên hủy
+            # mọi job chưa gửi mà lượt này vừa đặt hash/run_at.
+            cancel_failed = False
             for queue, account, before in approved:
-                if not _click_creates_job(before):
+                if delegated is None:
+                    if not _click_creates_job(before):
+                        continue
+                elif before is not None and before.state in (
+                    State.SENDING,
+                    State.SENT,
+                ):
                     continue
                 try:
-                    queue.cancel(request.content_id, account)
+                    cancelled_job = queue.cancel(request.content_id, account)
                 except Exception:
+                    cancel_failed = True
                     logger.error(
                         "Không hủy được job %s/%s sau lỗi xếp hàng",
                         request.content_id,
                         account,
                     )
+                    continue
+                if cancelled_job is None:
+                    # Job vừa đổi trạng thái giữa approve và cancel: còn
+                    # queued/failed nghĩa là chưa dọn được, không được mở lại.
+                    try:
+                        after = queue.get(request.content_id, account)
+                    except Exception:
+                        cancel_failed = True
+                        continue
+                    if after is not None and after.state in (
+                        State.QUEUED,
+                        State.FAILED,
+                    ):
+                        cancel_failed = True
+            if delegated is not None:
+                if cancel_failed:
+                    # Còn job chưa hủy được: giữ yêu cầu ``approved`` để bước quét
+                    # tiếp tục hủy, tuyệt đối không mở lại ``pending`` khi job vẫn
+                    # còn trong hàng đợi.
+                    logger.error(
+                        "Giữ tự duyệt %s vì chưa hủy hết job; bước quét sẽ thử lại",
+                        short_id,
+                    )
+                else:
+                    self._store.reopen_auto_approval(short_id)
+            else:
+                self._store.reopen_manual_approval(short_id)
             # Không log chi tiết: lỗi SQLite có thể chứa đường dẫn nội bộ.
             logger.error(
                 "Không xếp hàng được %s; đã hủy các job vừa tạo", request.content_id
             )
-            self._reply_to_request(
-                request, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
-            )
+            if delegated is None:
+                self._defer_notification(
+                    notifications,
+                    lambda: self._reply_to_request(
+                        request, "Lỗi khi xếp hàng đăng; thử bấm lại sau."
+                    ),
+                )
             self._log_callback(
                 ACTION_APPROVE, request.content_id, short_id, True, "queue_error"
             )
@@ -2116,7 +5847,6 @@ class ApprovalService:
                 authorized=True,
             )
 
-        decided = self._store.decide(short_id, "approved", from_id, now)
         if decided is None or decided.state != "approved":
             # Yêu cầu vừa bị Dispatcher đánh dấu hết hiệu lực trong lúc xếp hàng:
             # hủy các job do lượt này tạo, không để lại job đăng nào. Job đã có sẵn
@@ -2132,7 +5862,12 @@ class ApprovalService:
                         request.content_id,
                         account,
                     )
-            self._report_raced_decision(request, decided, now, fallback_text)
+            self._defer_notification(
+                notifications,
+                lambda: self._report_raced_decision(
+                    request, decided, now, fallback_text
+                ),
+            )
             self._log_callback(
                 ACTION_APPROVE,
                 request.content_id,
@@ -2145,13 +5880,18 @@ class ApprovalService:
                 content_id=request.content_id,
                 authorized=True,
             )
-        self._notify_terminal(
-            decided,
-            now,
-            accounts=accounts,
-            fallback_text=fallback_text,
-            approver=approver,
-        )
+        decided = self._mark_delegated(decided, delegated, now)
+        if delegated is None:
+            self._defer_notification(
+                notifications,
+                lambda: self._notify_terminal(
+                    decided,
+                    now,
+                    accounts=accounts,
+                    fallback_text=fallback_text,
+                    approver=approver,
+                ),
+            )
         self._log_callback(
             ACTION_APPROVE, request.content_id, short_id, True, "approved"
         )
@@ -2162,6 +5902,82 @@ class ApprovalService:
             accounts=accounts,
         )
 
+    def _decide_approval(
+        self,
+        short_id: str,
+        approved_by: int,
+        now: float,
+        delegation: Delegation | None,
+        *,
+        claims: Iterable[tuple[str, str]] = (),
+        notify_accounts: Iterable[str] | None = None,
+    ) -> tuple[ApprovalRequest | None, bool]:
+        """Ghi ✅ và cho biết quyết định có thực sự được ghi bởi lượt này không.
+
+        Khi tự duyệt, điều kiện ủy quyền còn hiệu lực nằm trong cùng UPDATE; một
+        cú bấm của Giám đốc chen trước làm UPDATE không đổi dòng nào, nên không
+        được ghi sổ ``auto_approved`` cho quyết định của người khác. ``claims`` là
+        quyền sở hữu job được ghi cùng giao dịch với quyết định.
+        """
+        if delegation is None:
+            decided = self._store.decide(
+                short_id, "approved", approved_by, now
+            )
+            return decided, decided is not None and decided.state == "approved"
+        return self._store.decide_auto(
+            short_id,
+            delegation.id,
+            approved_by,
+            now,
+            claims=claims,
+            notify_accounts=notify_accounts,
+        )
+
+    @staticmethod
+    def _defer_notification(
+        notifications: list[Callable[[], None]] | None,
+        action: Callable[[], None],
+    ) -> None:
+        """Chạy ngay khi không giữ khóa, hoặc gom lại để gửi sau khi nhả khóa."""
+        if notifications is None:
+            action()
+        else:
+            notifications.append(action)
+
+    def _mark_delegated(
+        self,
+        decided: ApprovalRequest,
+        delegation: Delegation | None,
+        now: float,
+    ) -> ApprovalRequest:
+        """Gắn dấu tự duyệt và ghi sổ ngay sau khi quyết định đã ghi thành công."""
+        if delegation is None:
+            return decided
+        try:
+            self._store.record_delegation_event(
+                at=now,
+                event=DELEGATION_AUTO_APPROVED,
+                delegation_id=delegation.id,
+                content_id=decided.content_id,
+                short_id=decided.short_id,
+                kind=decided.kind,
+                actor_id=delegation.granted_by,
+                detail=f"limit={delegation.max_videos_per_day}/ngày",
+            )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không ghi được sổ tự duyệt của %s; quyết định vẫn được giữ",
+                decided.short_id,
+            )
+            return decided
+        logging.getLogger(__name__).info(
+            "Tự duyệt %s content=%s delegation=%s",
+            decided.kind,
+            decided.content_id,
+            delegation.id,
+        )
+        return self._store.get_request(decided.short_id) or decided
+
     def _notify_terminal(
         self,
         request: ApprovalRequest,
@@ -2170,26 +5986,32 @@ class ApprovalService:
         accounts: Iterable[str] | None = None,
         fallback_text: str | None = None,
         approver: str | None = None,
-    ) -> None:
+        force: bool = False,
+    ) -> bool:
         """Sửa tin nhắn nút thành trạng thái cuối và trả lời trong đúng topic.
 
         Mỗi yêu cầu chỉ nhận một dòng trạng thái (``status_text``); bấm lại hoặc
-        Dispatcher expire lần nữa không sửa/gửi lặp. Lỗi Bot API chỉ ghi log, không
-        bao giờ làm hỏng quyết định đã ghi trong SQLite.
+        Dispatcher expire lần nữa không sửa/gửi lặp. ``force`` ghi đè dòng trạng
+        thái đã có, dùng khi quyết định sau cùng của Giám đốc phải thay dòng cũ
+        (ví dụ ❌ lên thẻ vừa được tự duyệt). Lỗi Bot API chỉ ghi log, không bao
+        giờ làm hỏng quyết định đã ghi trong SQLite. Trả ``True`` khi không còn
+        việc phải làm (đã báo xong hoặc không có thẻ), ``False`` khi còn lỗi.
         """
         with self._notify_lock:
             fresh = self._store.get_request(request.short_id) or request
-            if fresh.message_id is None or fresh.status_text is not None:
-                return
+            if fresh.message_id is None or (
+                fresh.status_text is not None and not force
+            ):
+                return True
             status = self._status_line(
                 fresh, now, accounts=accounts, approver=approver
             )
             if not status:
-                return
-            self._edit_status(
+                return True
+            edited = self._edit_status(
                 fresh, status, fallback_text=fallback_text
             )
-            self._reply_to_request(fresh, status)
+            replied = self._reply_to_request(fresh, status)
             self._store.set_status_text(fresh.short_id, status)
             if self._unpin_message(fresh.message_id) is _PinOutcome.TRANSIENT:
                 try:
@@ -2201,6 +6023,7 @@ class ApprovalService:
                     logging.getLogger(__name__).warning(
                         "Không ghi được tin duyệt chờ bỏ ghim; bỏ qua"
                     )
+            return edited and replied
 
     def _report_raced_decision(
         self,
@@ -2224,6 +6047,15 @@ class ApprovalService:
             )
         self._notify_terminal(decided, now, fallback_text=fallback_text)
 
+    @staticmethod
+    def _expired_status(request: ApprovalRequest) -> str:
+        """Câu trả lời cho yêu cầu đã hết hiệu lực, theo đúng lý do."""
+        if request.expire_reason == EXPIRE_REASON_DIRECTOR_RESEND:
+            return RESENT_STATUS
+        if request.expire_reason == EXPIRE_REASON_DELEGATION:
+            return DELEGATION_WITHDRAWN_STATUS
+        return REPLACED_STATUS
+
     def _status_line(
         self,
         request: ApprovalRequest,
@@ -2233,13 +6065,26 @@ class ApprovalService:
         approver: str | None = None,
     ) -> str:
         if request.state == "expired":
-            if request.expire_reason == EXPIRE_REASON_DIRECTOR_RESEND:
-                return REPLACED_RESEND_STATUS
-            return REPLACED_STATUS
+            return self._expired_status(request)
         stamp = datetime.fromtimestamp(
             request.decided_at if request.decided_at is not None else now,
             self._timezone,
         ).strftime("%H:%M")
+        if request.state == "approved" and request.auto_approved:
+            if request.kind == KIND_SCRIPT:
+                return (
+                    f"🤖 Tự duyệt theo ủy quyền lúc {stamp}"
+                    " — kịch bản (Giám đốc đã ủy quyền)"
+                )
+            count = (
+                len(tuple(accounts))
+                if accounts is not None
+                else len(request.targets or ())
+            )
+            return (
+                f"🤖 Tự duyệt theo ủy quyền lúc {stamp}"
+                f" — {count} tài khoản xếp hàng (Giám đốc đã ủy quyền)"
+            )
         actor = approver or _decided_by_label(request)
         suffix = f" ({actor})" if actor else ""
         if request.state == "approved":
@@ -2261,14 +6106,15 @@ class ApprovalService:
         status: str,
         *,
         fallback_text: str | None = None,
-    ) -> None:
+        strict: bool = False,
+    ) -> bool:
         """Thay tin nhắn nút bằng nội dung cũ + dòng trạng thái, bỏ inline keyboard."""
         if request.message_id is None:
-            return
+            return False
         try:
             message_id = int(request.message_id)
         except (TypeError, ValueError):
-            return
+            return False
         base_text = request.message_text or fallback_text
         params: dict[str, object] = {
             "chat_id": self._settings.chat_id,
@@ -2283,20 +6129,26 @@ class ApprovalService:
         try:
             self._call(method, params)
         except (TransientError, PermanentError):
+            if strict:
+                raise
             # Không log chat id/message id/nội dung: chỉ đủ để lần theo yêu cầu.
             logging.getLogger(__name__).warning(
                 "Không sửa được tin nhắn duyệt %s; quyết định vẫn được ghi",
                 request.short_id,
             )
+            return False
+        return True
 
-    def _reply_to_request(self, request: ApprovalRequest, text: str) -> None:
+    def _reply_to_request(
+        self, request: ApprovalRequest, text: str, *, strict: bool = False
+    ) -> bool:
         """Gửi một dòng ngắn vào đúng topic, trả lời tin nhắn duyệt (best effort)."""
         if request.message_id is None:
-            return
+            return False
         try:
             message_id = int(request.message_id)
         except (TypeError, ValueError):
-            return
+            return False
         try:
             self._call(
                 "sendMessage",
@@ -2309,10 +6161,14 @@ class ApprovalService:
                 },
             )
         except (TransientError, PermanentError):
+            if strict:
+                raise
             logging.getLogger(__name__).warning(
                 "Không gửi được dòng trạng thái duyệt %s; bỏ qua",
                 request.short_id,
             )
+            return False
+        return True
 
     def _log_callback(
         self,
@@ -2612,10 +6468,195 @@ def _process_timezone(name: str | None) -> ZoneInfo:
         return ZoneInfo(DEFAULT_TIMEZONE)
 
 
+def _published_lines(detail: object) -> list[str]:
+    """Đọc các dòng link đã ghi trong ``detail`` của thông báo link."""
+    if not isinstance(detail, str) or not detail:
+        return []
+    try:
+        parsed = json.loads(detail)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if isinstance(item, str) and item]
+
+
 def _safe_reason(exc: BaseException, limit: int = 200) -> str:
     """Lý do lỗi Bot API một dòng, đã che token, cắt ngắn để log an toàn."""
     text = " ".join(str(exc).split())
     return text[:limit]
+
+
+def _brand_guard_ok(manifest: Mapping[str, Any]) -> bool:
+    """Brand Guard đạt: cờ ``passed`` thật và điểm không dưới ngưỡng.
+
+    Thiếu ``threshold`` (manifest cũ) dùng ngưỡng 4 của dự án; điểm sai kiểu hoặc
+    ngoài 1–5 là không đạt để fail closed.
+    """
+    guard = manifest.get("brand_guard")
+    if not isinstance(guard, Mapping) or guard.get("passed") is not True:
+        return False
+    score = guard.get("score")
+    if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5:
+        return False
+    threshold = guard.get("threshold", 4)
+    if isinstance(threshold, bool) or not isinstance(threshold, int):
+        threshold = 4
+    return score >= max(1, min(5, threshold))
+
+
+def _manifest_red_flag(manifest: Mapping[str, Any]) -> bool:
+    """Có cờ đỏ rõ ràng trong manifest thì không tự duyệt.
+
+    Ngoài các khóa ``flags``/``red_flags``/``errors``, tiêu chí an toàn cho người thật
+    bị model chấm không đạt cũng là cờ đỏ dù điểm tổng đủ ngưỡng.
+    """
+    for key in ("red_flags", "errors"):
+        value = manifest.get(key)
+        if isinstance(value, Mapping):
+            if any(value.values()):
+                return True
+        elif isinstance(value, (list, tuple)) and value:
+            return True
+    flags = manifest.get("flags")
+    if flags is True:
+        return True
+    if isinstance(flags, Mapping) and any(flags.values()):
+        return True
+    guard = manifest.get("brand_guard")
+    if isinstance(guard, Mapping):
+        reasons = guard.get("reasons")
+        if isinstance(reasons, list):
+            for reason in reasons:
+                if (
+                    isinstance(reason, Mapping)
+                    and reason.get("criterion") == "an-toan-nguoi-that"
+                    and reason.get("ok") is False
+                ):
+                    return True
+    return False
+
+
+def _package_qa_passed(manifest: Mapping[str, Any]) -> bool:
+    """QA gói đạt và đã chạy đủ bộ luật hiện hành (fail closed nếu thiếu)."""
+    qa = manifest.get("qa")
+    if not isinstance(qa, Mapping) or qa.get("passed") is not True:
+        return False
+    rules = qa.get("rules")
+    if not isinstance(rules, (list, tuple)):
+        return False
+    present = {rule for rule in rules if isinstance(rule, str)}
+    return _PACKAGE_QA_REQUIRED_RULES <= present
+
+
+def _read_report(
+    root: str | None, content_id: str
+) -> Mapping[str, Any] | None:
+    """Đọc ``report.json`` đã khai trong gói; thiếu/hỏng thì không tự duyệt."""
+    try:
+        raw = package.read_declared_file(
+            root, content_id, "report.json", max_bytes=4 * 1024 * 1024
+        )
+        report = json.loads(raw.decode("utf-8"))
+    except (package.PackageError, OSError, UnicodeDecodeError, ValueError):
+        return None
+    return report if isinstance(report, Mapping) else None
+
+
+def _ai_label_ok(
+    manifest: Mapping[str, Any], report: Mapping[str, Any]
+) -> bool:
+    """Có giọng/hình tổng hợp thì phải có nhãn AI trong manifest và report."""
+    used = False
+    for disclosure in (manifest.get("ai_disclosure"), report.get("ai_disclosure")):
+        if not isinstance(disclosure, Mapping):
+            continue
+        for key in ("synthetic_voice", "synthetic_images"):
+            if disclosure.get(key) is True:
+                used = True
+    if not used:
+        return True
+    disclosure = manifest.get("ai_disclosure")
+    if not isinstance(disclosure, Mapping):
+        return False
+    label = disclosure.get("label")
+    return isinstance(label, str) and bool(label.strip())
+
+
+def _asset_licences_ok(report: Mapping[str, Any]) -> bool:
+    """Mọi tài nguyên đã khai có ``source`` và ``license`` không rỗng.
+
+    QA gói đã kiểm danh mục giấy phép; chốt này chỉ đọc lại ``report.json`` để tự
+    duyệt không dựa vào một cờ ``qa.passed`` đơn lẻ.
+    """
+    entries: list[object] = []
+    assets = report.get("assets")
+    if isinstance(assets, list):
+        entries.extend(assets)
+    audio = report.get("audio")
+    if isinstance(audio, Mapping) and isinstance(audio.get("files"), list):
+        entries.extend(audio["files"])
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            return False
+        for key in ("source", "license"):
+            value = entry.get(key)
+            if not isinstance(value, str) or not value.strip():
+                return False
+    return True
+
+
+def _script_digest(root: str | None, content_id: str) -> str | None:
+    """Digest ``script.yaml`` hiện tại; ``None`` khi thiếu/không đọc được."""
+    try:
+        files = package.collect_file_hashes(root, content_id, ["script.yaml"])
+    except package.PackageError:
+        return None
+    return files.get("script.yaml")
+
+
+def _day_bounds(now: float, tz: ZoneInfo) -> tuple[float, float]:
+    """Nửa mở ``[đầu ngày, đầu ngày kế)`` theo múi giờ báo cáo."""
+    local = datetime.fromtimestamp(now, tz)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.timestamp(), (start + timedelta(days=1)).timestamp()
+
+
+_TELEGRAM_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{2,31}$")
+
+
+def _parse_telegram_username(value: object) -> str | None:
+    """Tên kênh Telegram công khai từ ``@tên_kênh``/``tên_kênh``; ID số trả ``None``."""
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if candidate.startswith("@"):
+        candidate = candidate[1:]
+    if not candidate or not _TELEGRAM_USERNAME_RE.fullmatch(candidate):
+        return None
+    return candidate
+
+
+def _publish_link(
+    account: str, remote_id: str, telegram_username: str | None = None
+) -> str:
+    """Link thật của bài đã đăng; không bao giờ trả ``remote_id`` thô.
+
+    Telegram Channel chỉ có link ``t.me`` khi biết username công khai của kênh;
+    không biết thì nói rõ đã đăng lên kênh Telegram. Nền tảng khác không dựng được
+    link từ ``remote_id`` thì cũng chỉ nêu tên tài khoản.
+    """
+    value = remote_id.strip()
+    if "://" in value:
+        return value
+    prefix = account.split("-", 1)[0].casefold()
+    if prefix in ("youtube", "yt"):
+        return f"https://youtu.be/{value}"
+    if prefix in ("telegram", "tg"):
+        if telegram_username is not None and value.isdigit():
+            return f"https://t.me/{telegram_username}/{value}"
+        return "đã đăng lên kênh Telegram"
+    return f"đã đăng lên {account}"
 
 
 def _callback_message_text(callback: Mapping[str, Any]) -> str | None:
