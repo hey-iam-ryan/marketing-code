@@ -1,10 +1,9 @@
-# CI: chạy ở HAI nơi, chọn theo sự kiện:
-#   - pull_request  -> ubuntu-latest (máy của GitHub): mã trong PR (kể cả PR từ fork) KHÔNG bao giờ
-#     chạy trên host production;
-#   - push lên main, workflow_dispatch, workflow_call (deploy.yml gọi lại) -> runner self-hosted
-#     (nhãn self-hosted,linux,x64,marketing-code) ngay trên server production.
-# Mọi bước phải chạy được ở cả hai: không sudo/apt (runner không có sudo không mật khẩu), shellcheck
-# được tải bản ghim vào $RUNNER_TEMP (xem bước bên dưới), docker/compose có sẵn ở cả hai.
+# CI: mọi job chạy trên runner self-hosted (nhãn self-hosted,linux,x64,marketing-code) ngay trên
+# server production, cho cả pull_request, push lên main và workflow_call (deploy.yml gọi lại).
+# Mã trong PR vì vậy chạy trên host production trước khi được review: repo private, chỉ người có
+# quyền mới mở PR được; xem mục «Bảo mật» trong docs/self-hosted-runner.md.
+# Không sudo/apt (runner không có sudo không mật khẩu); shellcheck và gitleaks được tải bản ghim vào
+# $RUNNER_TEMP (xem các bước bên dưới); docker/compose có sẵn trên host.
 # Chỉ ghi trong workspace của job và $RUNNER_TEMP; setup-python ghi tool cache của runner (mặc định của
 # runner, không phải thư mục hệ thống) và pip cài vào chính interpreter đó.
 # deploy.yml gọi lại workflow này (workflow_call) để chạy toàn bộ guard một lần nữa trước khi deploy.
@@ -36,7 +35,7 @@ concurrency:
 jobs:
   kiem-tra:
     name: Kiểm tra repo
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -120,9 +119,9 @@ jobs:
 
   quet-bi-mat:
     name: Quét bí mật (toàn bộ lịch sử)
-    # Luôn chạy trên runner GitHub: chỉ quét lịch sử repo, không cần host production; gitleaks-action
-    # khôi phục binary từ cache không chạy được trên runner self-hosted ("Unable to locate executable").
-    runs-on: ubuntu-latest
+    # Không dùng gitleaks-action: binary nó khôi phục từ cache không chạy được trên runner self-hosted
+    # ("Unable to locate executable"). Tải bản phát hành ghim + sha256 vào $RUNNER_TEMP như shellcheck.
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -130,6 +129,23 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@v2
+      - name: Cài gitleaks (bản ghim, kiểm tra sha256)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          command -v curl >/dev/null || { echo "❌ runner thiếu curl (cần để tải gitleaks)"; exit 1; }
+          tarball="$RUNNER_TEMP/gitleaks.tar.gz"
+          dir="$RUNNER_TEMP/gitleaks-$GITLEAKS_VERSION"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "$tarball" | sha256sum -c -
+          mkdir -p "$dir"
+          tar -xzf "$tarball" -C "$dir" gitleaks
+          rm -f "$tarball"
+          "$dir/gitleaks" version
+          echo "$dir" >>"$GITHUB_PATH"
+
+      - name: Quét bí mật toàn bộ lịch sử
+        run: gitleaks git --redact --no-banner --verbose .

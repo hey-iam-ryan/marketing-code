@@ -3,9 +3,9 @@
 # permission Projects = Read and write). GITHUB_TOKEN không truy cập được Project của tài khoản
 # cá nhân nên không dùng được. Tắt mặc định: chỉ chạy khi biến repo ADD_TO_PROJECT_ENABLED=true.
 # workflow_dispatch: đưa toàn bộ Issue hiện có vào Project (bỏ qua Issue đã có).
-# Giữ runner GitHub (ubuntu-latest), KHÔNG dùng self-hosted: workflow này do sự kiện Issue kích hoạt,
-# mà PLANNER_GITHUB_TOKEN (Issues: RW, xem AGENTS.md "ba ranh giới") tạo Issue được; nó chỉ gọi API
-# GitHub, nên chạy trên host production chỉ tăng blast radius mà không có lợi ích gì.
+# Chạy trên runner self-hosted như mọi workflow. Workflow do sự kiện Issue kích hoạt, mà
+# PLANNER_GITHUB_TOKEN (Issues: RW, xem AGENTS.md "ba ranh giới") tạo Issue được: không bao giờ đưa
+# tiêu đề/mô tả Issue vào lệnh shell; job chỉ gọi API GitHub.
 name: Thêm Issue vào Project
 
 on:
@@ -23,8 +23,7 @@ jobs:
   add:
     name: Thêm Issue mới vào Project
     if: ${{ vars.ADD_TO_PROJECT_ENABLED == 'true' && github.event_name == 'issues' }}
-    # Runner GitHub: chỉ gọi API GitHub, không chạm host production; xem lý do ở đầu file.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 5
     steps:
       - uses: actions/add-to-project@v1.0.2
@@ -35,8 +34,7 @@ jobs:
   backfill:
     name: Đưa Issue hiện có vào Project
     if: ${{ vars.ADD_TO_PROJECT_ENABLED == 'true' && github.event_name == 'workflow_dispatch' }}
-    # Runner GitHub: chỉ gọi API GitHub, không chạm host production; xem lý do ở đầu file.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}

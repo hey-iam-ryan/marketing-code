@@ -3,9 +3,9 @@
 # và chỉ kéo đúng trường sự kiện đã đổi. Chỉ phản ứng theo sự kiện của người dùng thật; bỏ qua
 # sự kiện do bot gây ra (kể cả label do chính roadmap-sync ghi) nên không bao giờ lặp vòng.
 # Tắt mặc định: chỉ chạy khi biến repo ROADMAP_SYNC_ENABLED=true.
-# Giữ runner GitHub (ubuntu-latest), KHÔNG dùng self-hosted: workflow do sự kiện Issue kích hoạt,
-# mà PLANNER_GITHUB_TOKEN (Issues: RW) tạo/sửa Issue được; nó chỉ đọc Issue rồi mở PR bằng API
-# GitHub, nên chạy trên host production chỉ tăng blast radius mà không có lợi ích gì.
+# Chạy trên runner self-hosted như mọi workflow. Workflow do sự kiện Issue kích hoạt, mà
+# PLANNER_GITHUB_TOKEN (Issues: RW) tạo/sửa Issue được: nội dung Issue chỉ là dữ liệu, không bao giờ
+# đưa vào lệnh shell. Đọc payload bằng python3 (host không chắc có jq).
 name: Cập nhật roadmap từ Issue
 
 on:
@@ -25,8 +25,7 @@ jobs:
   cap-nhat-file:
     name: Đưa trạng thái Issue vào file
     if: ${{ vars.ROADMAP_SYNC_ENABLED == 'true' && github.event.sender.type != 'Bot' }}
-    # Runner GitHub: chỉ đọc Issue + mở PR bằng API; xem lý do ở đầu file.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -41,8 +40,9 @@ jobs:
         env:
           ROADMAP_PR_TITLE_FILE: ${{ runner.temp }}/roadmap-pr-title.txt
         run: |
-          if [ "$GITHUB_EVENT_NAME" = issues ] && [ "$(jq -r .action "$GITHUB_EVENT_PATH")" = edited ]; then
-            fields="$(jq -r '[.changes // {} | keys[] | select(. == "title" or . == "body")] | join(",")' "$GITHUB_EVENT_PATH")"
+          action="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("action", ""))' "$GITHUB_EVENT_PATH")"
+          if [ "$GITHUB_EVENT_NAME" = issues ] && [ "$action" = edited ]; then
+            fields="$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])).get("changes") or {}; print(",".join(k for k in sorted(c) if k in ("body", "title")))' "$GITHUB_EVENT_PATH")"
             [ -n "$fields" ] || { echo "Sự kiện edited không đổi tiêu đề/mô tả."; exit 0; }
           else
             fields=status
