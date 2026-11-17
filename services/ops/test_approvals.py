@@ -1066,6 +1066,26 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertLessEqual(len(label), 64)
         self.assertTrue(label.startswith("Tên rất dài"))
 
+    def test_listed_approver_rejection_status_shows_the_name(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        self.press(
+            request,
+            action=ACTION_REJECT,
+            from_id=APPROVER,
+            service=service,
+            username="alice",
+        )
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            f"❌ Đã từ chối lúc {self.status_time()} (@alice)",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
     def test_two_approvers_first_click_wins_and_queues_each_target_once(self):
         write_package(self.root)
         request = self.service.post_request(CONTENT_ID)
@@ -1073,17 +1093,21 @@ class ApprovalFlowTest(unittest.TestCase):
             approver_ids=frozenset({APPROVER, SECOND_APPROVER})
         )
 
-        first = self.press(
-            request, from_id=APPROVER, service=service, username="alice"
-        )
-        second = self.press(
-            request,
-            update_id=2,
-            from_id=SECOND_APPROVER,
-            service=service,
-            username="bob",
-        )
+        with mock.patch.object(
+            self.queue, "approve", wraps=self.queue.approve
+        ) as approve:
+            first = self.press(
+                request, from_id=APPROVER, service=service, username="alice"
+            )
+            second = self.press(
+                request,
+                update_id=2,
+                from_id=SECOND_APPROVER,
+                service=service,
+                username="bob",
+            )
 
+        self.assertEqual(approve.call_count, 2)
         self.assertTrue(first[0].authorized)
         self.assertEqual(first[0].accounts, ("telegram-main", "telegram-channel"))
         self.assertTrue(second[0].authorized)
