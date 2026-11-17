@@ -222,6 +222,13 @@ for entry in proc_entries:
 db_path = os.environ.get("APPROVAL_STATE_DB", "").strip() or "/data/ops-approvals.db"
 owner_raw = os.environ.get("TELEGRAM_OWNER_ID", "").strip()
 owner_id = int(owner_raw) if owner_raw.isdigit() else None
+approver_ids = {owner_id} if owner_id is not None else set()
+approvers_raw = os.environ.get("APPROVAL_APPROVER_IDS", "").strip()
+if approvers_raw:
+    for part in approvers_raw.split(","):
+        part = part.strip()
+        if part.isascii() and part.isdigit() and int(part) > 0:
+            approver_ids.add(int(part))
 store = result["store"]
 store["path"] = db_path
 store["present"] = os.path.exists(db_path)
@@ -258,8 +265,8 @@ if store["present"]:
                     "content_id": str(row["content_id"]),
                     "authorized": (
                         None
-                        if decided_by is None or owner_id is None
-                        else int(decided_by) == owner_id
+                        if decided_by is None or not approver_ids
+                        else int(decided_by) in approver_ids
                     ),
                 }
             )

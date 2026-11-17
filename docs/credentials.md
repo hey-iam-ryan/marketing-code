@@ -196,13 +196,14 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Không | Chỉ để chạy tay `deploy-ssh.sh` với `DEPLOY_TRANSPORT=ssh`; CI chạy tại chỗ trên runner | IP/hostname server, tài khoản thuộc nhóm `docker`, mật khẩu trong trình quản lý mật khẩu, `ssh-keyscan` đối chiếu fingerprint; không dán vào repo/chat |
 | `DEPLOY_ENABLED` (Variable) | Deploy/SSH | Có | Công tắc CD | Đặt `true` để bật deploy khi push `main`; để trống/tắt thì không deploy |
 | `TELEGRAM_BOT_TOKEN` (Secret) | Hermes | Có | Bot của Hermes | BotFather (`/newbot` hoặc `/token`) |
-| `TELEGRAM_OWNER_ID` (Secret) | Hermes | Có | ID số của Giám đốc; nhận thông báo deploy, là người duy nhất bấm ✅ duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
+| `TELEGRAM_OWNER_ID` (Secret) | Hermes | Có | ID số của Giám đốc; nhận thông báo deploy, luôn nằm trong danh sách người duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
 | `TELEGRAM_ALLOWED_USERS` (Secret) | Hermes | Có | Allowlist ID số được ra lệnh, cách nhau dấu phẩy; phải chứa `TELEGRAM_OWNER_ID` | Như trên, lấy ID của từng thành viên |
 | `OPENROUTER_API_KEY` (Secret) | Hermes | Có | Model cho Hermes, chấm ứng viên chuyện và dây chuyền chữ | openrouter.ai → Keys; đặt trần chi tiêu, chỉ dùng model `:free` |
 | `HERMES_GITHUB_TOKEN` (Secret) | Hermes | Có | Token GitHub cho Hermes (ghi vào `GITHUB_TOKEN` của `hermes.env`) | Fine-grained token, chỉ repo `marketing-code`, Issues read/write, Contents read |
 | `APPROVAL_ENABLED` (Variable) | Telegram duyệt | Có | Bật nút ✅ duyệt | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) |
 | `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Có | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
 | `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
+| `APPROVAL_APPROVER_IDS` (Variable) | Telegram duyệt | Không (mặc định chỉ `TELEGRAM_OWNER_ID`) | Danh sách ID số người được bấm ✅/❌ trong `#duyệt`, cách nhau bằng dấu phẩy; một người bất kỳ bấm là đủ, người bấm trước có hiệu lực | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; chỉ ID số dương, không `*`/username/tên |
 | `APPROVAL_TARGET_QUEUES` (Variable) | Telegram duyệt | Có | Hàng đợi đích dạng `tài_khoản=đường_dẫn_db` | Mặc định `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db`; phải chứa mọi đích mặc định của brief và tài khoản phải khớp `TELEGRAM_CHANNEL_TARGET` |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` (Secret) | Telegram Channel | Có | Bot Ops đăng Channel, gửi báo cáo, nhận nút duyệt | BotFather tạo bot riêng; thêm bot làm admin channel và group duyệt/báo cáo |
 | `TELEGRAM_CHANNEL_CHAT_ID` (Variable) | Telegram Channel | Có | Kênh đích để đăng gói đã duyệt | `@tên_kênh` hoặc ID số `-100...` của kênh |
@@ -259,7 +260,7 @@ Cột "Project" là project Bitwarden (chế độ `bitwarden`). Ở chế độ
 | `META_APP_ID`, `META_APP_SECRET` | `mkt-ops` | Facebook Page (+ IG/Threads sau Phase 4) | Quyền đăng Page tối thiểu | Khi nghi lộ | Meta for Developers |
 | `FB_PAGE_ID`, `FB_PAGE_TOKEN` | `mkt-ops` | Đăng bài chữ lên Facebook Page (`facebook_page.py`, T015) | Page access token: `pages_manage_posts` (+ `pages_read_engagement` cho `find_by_key`) | Khi nghi lộ; token dài hạn nếu chạy thật | Meta for Developers → Graph API Explorer / Page token |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | `mkt-ops` | Đăng Telegram Channel, gửi báo cáo định kỳ (T022), nhận nút duyệt (T021) và gửi kịch bản nháp của `ops-mcp` vào topic duyệt | Bot riêng, chỉ là admin channel + group báo cáo/duyệt | Khi nghi lộ | BotFather |
-| `TELEGRAM_OWNER_ID` | `mkt-ops` | **ID số** (không phải key/token) của Giám đốc — người duy nhất bấm ✅ duyệt (T021); Ops đọc từ env nên đặt cùng `ops.env` quyền 600 | Một ID số, không dùng `TELEGRAM_ALLOWED_USERS` của Hermes | Khi đổi Giám đốc | Cập nhật `ops.env` rồi deploy |
+| `TELEGRAM_OWNER_ID` | `mkt-ops` | **ID số** (không phải key/token) của Giám đốc — luôn nằm trong danh sách người duyệt (T021, cùng `APPROVAL_APPROVER_IDS`); Ops đọc từ env nên đặt cùng `ops.env` quyền 600 | Một ID số, không dùng `TELEGRAM_ALLOWED_USERS` của Hermes | Khi đổi Giám đốc | Cập nhật `ops.env` rồi deploy |
 | `OPS_DB_ENCRYPTION_KEY` | `mkt-ops` | Mã hóa **refresh token** OAuth trong database của Ops | — | Không xoay tùy tiện (cần mã hóa lại) | — |
 
 T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không phải bí mật) từ
@@ -288,9 +289,9 @@ khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo c�
 (tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-channel`) cũng là cấu
 hình không bí mật trong `settings.env`; bot token vẫn là `TELEGRAM_CHANNEL_BOT_TOKEN` trong
 `ops.env`. Ngược lại, `TELEGRAM_OWNER_ID` là **ID số**
-(không phải key/token) của Giám đốc — người duy nhất được bấm ✅ — nằm trong `ops.env` quyền 600
-vì Ops đọc từ env; không thêm vào `settings.env`, không dùng chung `TELEGRAM_ALLOWED_USERS` của
-Hermes.
+(không phải key/token) của Giám đốc — luôn thuộc danh sách người duyệt (thêm người bằng
+`APPROVAL_APPROVER_IDS` trong `settings.env`) — nằm trong `ops.env` quyền 600 vì Ops đọc
+từ env; không dùng chung `TELEGRAM_ALLOWED_USERS` của Hermes.
 
 **Refresh token OAuth** (YouTube, Meta) của Publisher **không** nằm trong Bitwarden: chúng tự đổi mỗi lần làm mới, nên Ops lưu trong database của mình, mã hóa bằng `OPS_DB_ENCRYPTION_KEY`. Analyst (T023) và Publisher (T053) cùng đọc **tên** `YOUTUBE_REFRESH_TOKEN` từ `ops.env`, nên refresh token đó phải được cấp **một lần** với đủ scope cho cả hai: `youtube.upload` (đăng), `youtube.readonly` (tra lại video đã đăng + đọc số liệu) và `yt-analytics.readonly` (Analyst); `youtube.force-ssl` thay được `upload` + `readonly`.
 

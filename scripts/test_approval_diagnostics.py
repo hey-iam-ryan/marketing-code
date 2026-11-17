@@ -25,6 +25,7 @@ NOW = 1_800_000_000.0
 BOT_TOKEN = "123456789:" + "A" * 35
 CHAT_ID = "-1001234567890"
 USER_ID = "987654321"
+APPROVER_ID = "222333444"
 
 
 def probe_clean(text, limit=200):
@@ -510,6 +511,19 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 ("ZzYyXxWv", "package", "vn-0200", NOW - 7200, NOW - 60, int(USER_ID)),
             )
             conn.execute(
+                "INSERT INTO approval_requests"
+                " (short_id, kind, content_id, state, created_at, decided_at,"
+                " decided_by) VALUES (?, ?, ?, 'approved', ?, ?, ?)",
+                (
+                    "AaBbCcDd",
+                    "package",
+                    "vn-0199",
+                    NOW - 7200,
+                    NOW - 30,
+                    int(APPROVER_ID),
+                ),
+            )
+            conn.execute(
                 "INSERT INTO approval_meta (key, value) VALUES ('update_offset', '321')"
             )
             conn.commit()
@@ -534,6 +548,7 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 "APPROVAL_STATE_DB": str(db_path),
                 "APPROVAL_PROBE_PROC_ROOT": str(proc_root),
                 "TELEGRAM_OWNER_ID": USER_ID,
+                "APPROVAL_APPROVER_IDS": APPROVER_ID,
             }
             # Python do actions/setup-python cài trên runner self-hosted là bản shared: tiến trình con
             # cần LD_LIBRARY_PATH để nạp libpython, nên giữ biến này nếu có (không chứa bí mật).
@@ -568,10 +583,21 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 ],
                 [("AbCdEfGh", "package", "vn-0201", 3600)],
             )
-            self.assertEqual(len(store.decisions), 1)
-            self.assertEqual(store.decisions[0].action, "approved")
-            self.assertEqual(store.decisions[0].content_id, "vn-0200")
-            self.assertIs(store.decisions[0].authorized, True)
+            self.assertEqual(len(store.decisions), 2)
+            self.assertEqual(
+                [
+                    (
+                        item.action,
+                        item.content_id,
+                        item.authorized,
+                    )
+                    for item in store.decisions
+                ],
+                [
+                    ("approved", "vn-0199", True),
+                    ("approved", "vn-0200", True),
+                ],
+            )
             self.assertEqual(data["processes"], ["python3 (pid 4242)"])
             self.assertEqual(before, db_path.read_bytes())
 
