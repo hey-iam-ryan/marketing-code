@@ -233,6 +233,46 @@ class LoopTests(unittest.TestCase):
         self.assertNotIn('sensitive value', str(logs.output))
 
 
+
+    def test_bottleneck_tick_uses_the_loop_clock(self):
+        seen = []
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        run_loop(
+            (),
+            stop,
+            self.heartbeat,
+            clock=lambda: 321.0,
+            bottleneck_tick=seen.append,
+        )
+
+        self.assertEqual(seen, [321.0])
+
+    def test_bottleneck_tick_failure_does_not_stop_publishing(self):
+        queue = OpsQueue(':memory:')
+        self.addCleanup(queue.close)
+        queue.approve('content', 'account', 'hash', 99)
+        platform = FakePlatform()
+        stop = threading.Event()
+        stop.wait = lambda _seconds: stop.set()
+
+        def failing_tick(_now):
+            raise RuntimeError('sensitive value')
+
+        with self.assertLogs(level=logging.ERROR) as logs:
+            run_loop(
+                [(queue, platform, lambda _: 'hash')],
+                stop,
+                self.heartbeat,
+                clock=lambda: 100.0,
+                bottleneck_tick=failing_tick,
+            )
+
+        self.assertEqual(queue.get('content', 'account').state, State.SENT)
+        self.assertNotIn('sensitive value', str(logs.output))
+
+
 class FakeTransport:
     def __init__(self):
         self.calls = []

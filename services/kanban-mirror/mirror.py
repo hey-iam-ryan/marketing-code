@@ -9,13 +9,18 @@ An toàn:
 
 * Board chỉ để xem. Bộ điều phối Kanban của Hermes phải tắt
   (``HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`` trong compose) và assignee là
-  tên nhân viên (``Copywriter``, ``Brand Guard``, …), không phải profile Hermes.
+  tên hiển thị của nhân viên (``✍️ Copywriter``, ``🛡️ Brand Guard``, …), không
+  phải profile Hermes.
 * Không bao giờ gọi ``unblock``, ``promote`` hay ``reopen-review`` — các lệnh
   này đưa thẻ về ``ready`` và có thể khiến Hermes khởi chạy agent.
 * Không bao giờ tạo thẻ ở ``ready``: Hermes v0.22.5 biến
   ``create --initial-status running`` thành ``ready`` (``initial_task_state``),
-  nên mọi bước đang chạy đều tạo bằng ``--triage``; chỉ ``blocked`` và ``triage``
-  là trạng thái khởi tạo an toàn.
+  nên bước đang chạy tạo bằng ``--triage``, còn job đã ở bước cuối (đã đăng, từ
+  chối, chờ duyệt) tạo bằng ``--initial-status blocked``; chỉ ``blocked`` và
+  ``triage`` là trạng thái khởi tạo an toàn.
+* ``request-review``/``block`` của v0.22.5 chỉ nhận ``running|ready``, nên thẻ
+  chờ Giám đốc duyệt nằm ở **Blocked** với tiêu đề ``⏳ Chờ duyệt …`` thay vì
+  tạo ``ready`` để vào cột Review. Xem ``README.md``.
 * CLI lỗi chỉ ghi log và thử lại nhịp sau; vòng lặp không chết.
 
 Ánh xạ trạng thái và cách chuyển được ghi trong ``README.md`` cùng thư mục.
@@ -23,6 +28,7 @@ An toàn:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -38,9 +44,10 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     import fcntl
@@ -51,6 +58,8 @@ ENABLED_ENV = "KANBAN_MIRROR_ENABLED"
 BOARD_ENV = "KANBAN_MIRROR_BOARD"
 INTERVAL_ENV = "KANBAN_MIRROR_INTERVAL_SECONDS"
 ACTIVITY_FILE_ENV = "DISPATCHER_ACTIVITY_FILE"
+BOTTLENECK_FILE_ENV = "KANBAN_BOTTLENECK_FILE"
+SWITCH_CURRENT_ENV = "KANBAN_MIRROR_SWITCH_CURRENT"
 HERMES_HOME_ENV = "HERMES_HOME"
 
 DEFAULT_BOARD = "phong-marketing"
@@ -58,23 +67,34 @@ DEFAULT_INTERVAL_SECONDS = 30
 MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 3600
 DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
+DEFAULT_BOTTLENECK_FILE = "/ops-status/kanban-bottleneck.json"
 DEFAULT_HERMES_HOME = "/opt/data"
+DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 BOARD_DISPLAY_NAME = "Phòng Marketing"
+BOARD_DESCRIPTION = (
+    "Dây chuyền video: mỗi thẻ là một video, chỉ để xem; duyệt bằng nút Telegram"
+)
+BOARD_ICON = "🎬"
 DEFAULT_STATE_PATH = "/state/state.json"
 STATE_ENV = "KANBAN_MIRROR_STATE_PATH"
 LOCK_SUFFIX = ".lock"
 STATE_VERSION = 1
 ACTIVITY_VERSION = 1
+BOTTLENECK_VERSION = 1
 MAX_JOBS = 200
 MAX_EVENTS_PER_JOB = 50
-MAX_TITLE_CHARS = 120
-MAX_BODY_CHARS = 4000
+MAX_TITLE_CHARS = 80
+MAX_BODY_CHARS = 2000
 MAX_COMMENT_CHARS = 1200
 MAX_NOTE_CHARS = 200
 MAX_ERROR_CHARS = 600
 MAX_LINK_CHARS = 200
 CLI_TIMEOUT_SECONDS = 30
 MAX_STATE_JOBS = 2000
+CONTENT_REPO_URL = "https://github.com/hey-iam-ryan/marketing-code"
+SUMMARY_TITLE = "📊 Nút thắt 7 ngày"
+SUMMARY_ASSIGNEE = "👔 Giám đốc"
+SUMMARY_IDEMPOTENCY = "ops:summary:bottleneck"
 
 # Trạng thái Dispatcher (``services/ops/dispatcher.py``).
 NEW = "new"
@@ -105,42 +125,54 @@ BLOCKED = "blocked"
 DONE = "done"
 
 PERSONA_BY_STATE: Mapping[str, str] = {
-    NEW: "Copywriter",
-    TEXT_DONE: "Copywriter",
-    SCRIPT_REVIEW: "Brand Guard",
-    RENDERING: "Dung video",
-    RENDERED: "Dung video",
-    PACKAGED: "Dong goi",
-    PACKAGE_REVIEW: "Publisher",
-    QUEUED: "Publisher",
-    REJECTED: "Publisher",
+    NEW: "✍️ Copywriter",
+    TEXT_DONE: "🛡️ Brand Guard",
+    SCRIPT_REVIEW: "👔 Giám đốc",
+    RENDERING: "🎬 Dựng video",
+    RENDERED: "🎬 Dựng video",
+    PACKAGED: "📦 Đóng gói",
+    PACKAGE_REVIEW: "👔 Giám đốc",
+    QUEUED: "📌 Publisher",
+    REJECTED: "📌 Publisher",
 }
 
+# Nhãn cố định của từng bước; tiêu đề thẻ dùng "<emoji> <nhãn> · <content_id> · …".
+# Bước đang chạy vẫn ở cột Triage nên nhãn phải nói rõ đang làm gì.
 STATE_LABELS: Mapping[str, str] = {
-    NEW: "Mới nhận",
-    TEXT_DONE: "Đã viết kịch bản",
+    NEW: "Đang viết",
+    TEXT_DONE: "Chấm Brand Guard",
     SCRIPT_REVIEW: "Chờ duyệt kịch bản",
-    RENDERING: "Đang dựng video",
-    RENDERED: "Đã dựng xong",
-    PACKAGED: "Đã đóng gói",
+    RENDERING: "Đang dựng",
+    RENDERED: "Đóng gói",
+    PACKAGED: "Chờ duyệt gói",
     PACKAGE_REVIEW: "Chờ duyệt gói",
-    QUEUED: "Đã xếp hàng đăng",
-    REJECTED: "Bị từ chối",
+    QUEUED: "Chờ đăng",
 }
 
-# Tiền tố tiêu đề thẻ cho từng bước; bước đang chạy vẫn ở cột Triage nên tiêu đề
-# phải nói rõ đang làm gì (ví dụ "🎬 Đang dựng · vn-0204 · …").
-STEP_PREFIX: Mapping[str, str] = {
-    NEW: "🆕 Mới nhận",
-    TEXT_DONE: "✍️ Đã viết kịch bản",
-    SCRIPT_REVIEW: "🔎 Chờ duyệt kịch bản",
-    RENDERING: "🎬 Đang dựng",
-    RENDERED: "🎬 Đã dựng xong",
-    PACKAGED: "📦 Đã đóng gói",
-    PACKAGE_REVIEW: "🔎 Chờ duyệt gói",
-    QUEUED: "✅ Đã đăng",
+STATE_EMOJI: Mapping[str, str] = {
+    NEW: "✍️",
+    TEXT_DONE: "🛡️",
+    SCRIPT_REVIEW: "⏳",
+    RENDERING: "🎬",
+    RENDERED: "📦",
+    PACKAGED: "⏳",
+    PACKAGE_REVIEW: "⏳",
+    QUEUED: "📌",
 }
-BLOCKED_PREFIX = "⛔ Cần người xử lý"
+
+BLOCKED_EMOJI = "🔴"
+BLOCKED_LABEL = "Cần xử lý"
+REJECTED_EMOJI = "⛔"
+REJECTED_LABEL = "Bị từ chối"
+PUBLISHED_EMOJI = "✅"
+PUBLISHED_LABEL = "Đã đăng"
+
+# Ưu tiên Hermes sắp xếp giảm dần: chờ Giám đốc cao nhất, rồi bị chặn, đang chạy,
+# cuối cùng là đã xong — để việc cần chú ý nằm trên cùng.
+PRIORITY_REVIEW = 3
+PRIORITY_BLOCKED = 2
+PRIORITY_PROGRESS = 1
+PRIORITY_DONE = 0
 
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 _BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.ASCII)
@@ -153,6 +185,7 @@ _HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
+_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 
 _LOG = logging.getLogger("kanban-mirror")
 
@@ -165,7 +198,10 @@ class MirrorSettings:
     board: str = DEFAULT_BOARD
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     activity_file: str = DEFAULT_ACTIVITY_FILE
+    bottleneck_file: str = DEFAULT_BOTTLENECK_FILE
     hermes_home: str = DEFAULT_HERMES_HOME
+    timezone: str = DEFAULT_TIMEZONE
+    switch_current: bool = True
     # State của mirror nằm ngoài HERMES_HOME (volume riêng), không lẫn dữ liệu Hermes.
     state_path: str = DEFAULT_STATE_PATH
 
@@ -177,6 +213,21 @@ def _env_text(env: Mapping[str, str], name: str) -> str:
 
 def _enabled(value: object) -> bool:
     return isinstance(value, str) and value.strip().casefold() in _ENABLED_VALUES
+
+
+def _flag(value: object, *, default: bool = True) -> bool:
+    """Cờ mặc định bật; chỉ các giá trị tắt rõ ràng mới tắt."""
+    if not isinstance(value, str) or not value.strip():
+        return default
+    return value.strip().casefold() not in _DISABLED_VALUES
+
+
+@functools.lru_cache(maxsize=8)
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"timezone không hợp lệ: {name!r}") from exc
 
 
 def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
@@ -206,6 +257,14 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
             )
     home = _env_text(env, HERMES_HOME_ENV) or DEFAULT_HERMES_HOME
     state_path = _env_text(env, STATE_ENV) or DEFAULT_STATE_PATH
+    timezone = _env_text(env, "REPORT_TIMEZONE") or DEFAULT_TIMEZONE
+    try:
+        _zone(timezone)
+    except ValueError:
+        _LOG.warning(
+            "REPORT_TIMEZONE=%r không hợp lệ; dùng %s", timezone, DEFAULT_TIMEZONE
+        )
+        timezone = DEFAULT_TIMEZONE
     return MirrorSettings(
         enabled=_enabled(env.get(ENABLED_ENV)),
         board=board,
@@ -213,7 +272,12 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
         activity_file=(
             _env_text(env, ACTIVITY_FILE_ENV) or DEFAULT_ACTIVITY_FILE
         ),
+        bottleneck_file=(
+            _env_text(env, BOTTLENECK_FILE_ENV) or DEFAULT_BOTTLENECK_FILE
+        ),
         hermes_home=home,
+        timezone=timezone,
+        switch_current=_flag(env.get(SWITCH_CURRENT_ENV), default=True),
         state_path=state_path,
     )
 
@@ -286,12 +350,26 @@ def _format_seconds(value: object) -> str:
     return f"{hours} giờ {minutes} phút"
 
 
-def _format_time(epoch: object) -> str:
+def _format_time(epoch: object, timezone: str = DEFAULT_TIMEZONE) -> str:
     number = _as_float(epoch)
     if number is None:
         return "…"
-    moment = datetime.fromtimestamp(number, tz=timezone.utc)
-    return moment.strftime("%d/%m %H:%M UTC")
+    moment = datetime.fromtimestamp(number, tz=_zone(timezone))
+    return moment.strftime("%H:%M %d/%m")
+
+
+def _seconds_label(value: object) -> str:
+    number = _as_float(value)
+    if number is None or number < 0:
+        return "…"
+    return f"{int(round(number))}s"
+
+
+def _seconds_number(value: object) -> str:
+    number = _as_float(value)
+    if number is None or number < 0:
+        return "…"
+    return str(int(round(number)))
 
 
 def _hash(text: str) -> str:
@@ -324,6 +402,26 @@ def _read_activity(path: str) -> list[dict[str, Any]]:
         _LOG.warning("dòng thời gian %s thiếu danh sách jobs; bỏ nhịp này", path)
         return []
     return [job for job in jobs[:MAX_JOBS] if isinstance(job, Mapping)]
+
+
+def _read_bottleneck(path: str) -> dict[str, Any] | None:
+    """Đọc số liệu nút thắt Ops ghi; thiếu/hỏng thì bỏ qua, không ném."""
+    try:
+        raw_text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        _LOG.warning("không đọc được nút thắt %s (%s)", path, type(exc).__name__)
+        return None
+    try:
+        data = json.loads(raw_text)
+    except ValueError:
+        _LOG.warning("nút thắt %s không phải JSON hợp lệ; bỏ nhịp này", path)
+        return None
+    if not isinstance(data, Mapping) or data.get("version") != BOTTLENECK_VERSION:
+        _LOG.warning("nút thắt %s sai phiên bản; bỏ nhịp này", path)
+        return None
+    return dict(data)
 
 
 def _normalize_event(raw: object) -> dict[str, Any] | None:
@@ -393,6 +491,7 @@ def _normalize_job(raw: Mapping[str, Any]) -> dict[str, Any] | None:
             if isinstance(last_error, str) and last_error.strip()
             else None
         ),
+        "state_since": _as_float(raw.get("state_since")),
         "updated_at": _as_float(raw.get("updated_at")),
         "brand_guard": (
             _normalize_brand_guard(brand_guard)
@@ -496,7 +595,7 @@ class HermesCli:
             return CliResult(False, stdout, stderr)
         return CliResult(True, stdout, stderr)
 
-    def board_slugs(self) -> list[str] | None:
+    def list_boards(self) -> list[dict[str, Any]] | None:
         result = self._run(["boards", "list", "--json"])
         if not result.ok:
             return None
@@ -506,20 +605,77 @@ class HermesCli:
             return None
         if isinstance(data, Mapping) and isinstance(data.get("boards"), list):
             data = data["boards"]
-        slugs: list[str] = []
+        boards: list[dict[str, Any]] = []
         if isinstance(data, list):
             for item in data:
-                if isinstance(item, Mapping) and isinstance(item.get("slug"), str):
-                    slugs.append(item["slug"])
+                if isinstance(item, Mapping):
+                    boards.append(dict(item))
                 elif isinstance(item, str):
-                    slugs.append(item)
-        return slugs
+                    boards.append({"slug": item})
+        return boards
+
+    def board_slugs(self) -> list[str] | None:
+        boards = self.list_boards()
+        if boards is None:
+            return None
+        return [
+            item["slug"]
+            for item in boards
+            if isinstance(item.get("slug"), str)
+        ]
 
     def create_board(self) -> bool:
+        """Tạo board kèm nhận diện; cờ mới thiếu thì lùi về tạo tối thiểu."""
         result = self._run(
-            ["boards", "create", self._board, "--name", BOARD_DISPLAY_NAME]
+            [
+                "boards",
+                "create",
+                self._board,
+                "--name",
+                BOARD_DISPLAY_NAME,
+                "--description",
+                BOARD_DESCRIPTION,
+                "--icon",
+                BOARD_ICON,
+            ]
         )
-        return result.ok
+        if result.ok:
+            return True
+        _LOG.warning(
+            "hermes kanban boards create không nhận --description/--icon;"
+            " tạo board với tên tối thiểu"
+        )
+        return self._run(
+            ["boards", "create", self._board, "--name", BOARD_DISPLAY_NAME]
+        ).ok
+
+    def rename_board(
+        self,
+        name: str,
+        *,
+        description: str | None = None,
+        icon: str | None = None,
+    ) -> bool:
+        """Đổi nhận diện board; CLI cũ thiếu cờ chỉ ghi cảnh báo rồi đổi tên."""
+        args = ["boards", "rename", self._board, name]
+        if description is not None:
+            args.extend(["--description", description])
+        if icon is not None:
+            args.extend(["--icon", icon])
+        result = self._run(args)
+        if result.ok:
+            return True
+        if description is not None or icon is not None:
+            _LOG.warning(
+                "hermes kanban boards rename không nhận --description/--icon;"
+                " chỉ đổi tên hiển thị"
+            )
+        fallback = self._run(["boards", "rename", self._board, name])
+        return fallback.ok
+
+    def switch_board(self) -> bool:
+        """Đặt board làm board hiện tại trong dashboard Hermes."""
+        return self._run(["boards", "switch", self._board]).ok
 
     def create_task(
         self,
@@ -528,28 +684,67 @@ class HermesCli:
         title: str,
         body: str,
         assignee: str,
+        priority: int,
         cycle: int,
+        initial_status: str = TRIAGE,
     ) -> dict[str, Any] | None:
-        """Tạo thẻ ở Triage; không bao giờ dùng ``--initial-status running``.
+        """Tạo thẻ ở Triage hoặc Blocked; không bao giờ dùng ``running``.
 
         Hermes v0.22.5 ánh xạ ``running`` khi tạo thành ``ready`` — trạng thái mà
-        bộ điều phối có thể nhận và khởi chạy agent. Khóa idempotency kèm thế hệ
-        ``g<cycle>`` để lần tạo lại sau archive không gặp thẻ đã archive.
+        bộ điều phối có thể nhận và khởi chạy agent. Chỉ ``triage`` và ``blocked``
+        là trạng thái khởi tạo an toàn. Khóa idempotency kèm thế hệ ``g<cycle>``
+        để lần tạo lại sau archive không gặp thẻ đã archive.
         """
+        return self._create_card(
+            idempotency_key=f"ops:{content_id}:g{max(1, int(cycle))}",
+            title=title,
+            body=body,
+            assignee=assignee,
+            priority=priority,
+            initial_status=initial_status,
+        )
+
+    def create_summary(
+        self, *, title: str, body: str, assignee: str, priority: int, cycle: int
+    ) -> dict[str, Any] | None:
+        return self._create_card(
+            idempotency_key=f"{SUMMARY_IDEMPOTENCY}:g{max(1, int(cycle))}",
+            title=title,
+            body=body,
+            assignee=assignee,
+            priority=priority,
+            initial_status=TRIAGE,
+        )
+
+    def _create_card(
+        self,
+        *,
+        idempotency_key: str,
+        title: str,
+        body: str,
+        assignee: str,
+        priority: int,
+        initial_status: str,
+    ) -> dict[str, Any] | None:
         args = [
             "create",
             "--json",
             "--idempotency-key",
-            f"ops:{content_id}:g{max(1, int(cycle))}",
+            idempotency_key,
             "--created-by",
             "ops",
             "--assignee",
             assignee,
+            "--priority",
+            str(int(priority)),
             "--body",
             _truncate(body, MAX_BODY_CHARS),
-            "--triage",
-            _truncate(title, MAX_TITLE_CHARS),
         ]
+        if initial_status == BLOCKED:
+            args.extend(["--initial-status", "blocked"])
+        else:
+            args.append("--triage")
+        args.append(_truncate(title, MAX_TITLE_CHARS))
         result = self._run(args)
         if not result.ok:
             return None
@@ -560,18 +755,43 @@ class HermesCli:
             return None
         return payload if isinstance(payload, Mapping) else None
 
-    def edit_task(self, task_id: str, *, title: str, body: str) -> bool:
-        result = self._run(
-            [
-                "edit",
-                "--title",
-                _truncate(title, MAX_TITLE_CHARS),
-                "--body",
-                _truncate(body, MAX_BODY_CHARS),
-                task_id,
-            ]
-        )
-        return result.ok
+    def edit_task(
+        self, task_id: str, *, title: str, body: str, priority: int | None = None
+    ) -> tuple[bool, bool]:
+        """Sửa thẻ; trả ``(thành công, đã đặt được ưu tiên)``.
+
+        ``--priority`` có thể thiếu ở CLI cũ: khi đó lùi về sửa tiêu đề/thân và chỉ
+        ghi cảnh báo, không làm hỏng cả lần cập nhật.
+        """
+        args = [
+            "edit",
+            "--title",
+            _truncate(title, MAX_TITLE_CHARS),
+            "--body",
+            _truncate(body, MAX_BODY_CHARS),
+        ]
+        if priority is not None:
+            args.extend(["--priority", str(int(priority))])
+        args.append(task_id)
+        result = self._run(args)
+        if result.ok:
+            return True, priority is not None
+        if priority is not None and _unsupported_priority(result):
+            _LOG.warning(
+                "hermes kanban edit không nhận --priority; chỉ sửa tiêu đề/thân"
+            )
+            fallback = self._run(
+                [
+                    "edit",
+                    "--title",
+                    _truncate(title, MAX_TITLE_CHARS),
+                    "--body",
+                    _truncate(body, MAX_BODY_CHARS),
+                    task_id,
+                ]
+            )
+            return fallback.ok, False
+        return False, False
 
     def assign_task(self, task_id: str, assignee: str) -> bool:
         return self._run(["assign", task_id, assignee]).ok
@@ -590,14 +810,6 @@ class HermesCli:
         )
         return result.ok
 
-    def request_review(self, task_id: str) -> bool:
-        return self._run(["request-review", "--force", task_id]).ok
-
-    def block_task(self, task_id: str, reason: str) -> bool:
-        return self._run(
-            ["block", "--kind", "capability", task_id, _truncate(reason, 400)]
-        ).ok
-
     def complete_task(self, task_id: str, result: str) -> bool:
         return self._run(
             ["complete", "--result", _truncate(result, 400), task_id]
@@ -613,6 +825,17 @@ def _archive_ok(result: CliResult) -> bool:
         return True
     message = f"{result.stdout}\n{result.stderr}".casefold()
     return "already archived" in message or "đã archive" in message
+
+
+def _unsupported_priority(result: CliResult) -> bool:
+    """CLI cũ báo cờ ``--priority`` không tồn tại; lỗi khác thì không lùi."""
+    message = f"{result.stdout}\n{result.stderr}".casefold()
+    return "--priority" in message and (
+        "unrecognized argument" in message
+        or "no such option" in message
+        or "invalid" in message
+        or "unknown" in message
+    )
 
 
 def _task_id_of(payload: Mapping[str, Any]) -> str | None:
@@ -642,34 +865,78 @@ def _last_event_id(job: Mapping[str, Any]) -> int:
 
 
 def desired_status(job: Mapping[str, Any]) -> str:
-    """Cột đích theo trạng thái Ops, chỉ dùng các chuyển an toàn của v0.22.5.
+    """Trạng thái **vật lý** của thẻ, chỉ dùng các chuyển an toàn của v0.22.5.
 
     Mọi bước đang chạy (kể cả mới nhận, đã viết, đang/đã dựng, đang/đã đóng gói)
-    đều ở Triage; tên bước nằm ở tiêu đề thẻ. Chỉ hai bước chờ duyệt sang Review,
-    job dừng/từ chối sang Blocked và đã đăng sang Done.
+    đều ở Triage; tên bước nằm ở tiêu đề thẻ. Chờ Giám đốc duyệt và job lỗi/từ chối
+    đều nằm ở Blocked (Hermes không có lệnh chuyển an toàn sang ``review``), đã đăng
+    sang Done.
     """
     state = job["state"]
     if job.get("stopped") or state == REJECTED:
         return BLOCKED
+    if state in (SCRIPT_REVIEW, PACKAGE_REVIEW):
+        # v0.22.5 chỉ cho request-review từ running/ready; tạo ready là cấm, nên
+        # thẻ chờ duyệt nằm ở Blocked với tiêu đề "⏳ Chờ duyệt …".
+        return BLOCKED
     if state == QUEUED:
         return DONE
-    if state in (SCRIPT_REVIEW, PACKAGE_REVIEW):
-        return REVIEW
     return TRIAGE
 
 
 def persona_for(state: str) -> str:
-    return PERSONA_BY_STATE.get(state, "Publisher")
+    return PERSONA_BY_STATE.get(state, "📌 Publisher")
+
+
+def priority_for(job: Mapping[str, Any]) -> int:
+    """Ưu tiên: chờ Giám đốc > lỗi/bị chặn > đang chạy > đã xong."""
+    state = job["state"]
+    if job.get("stopped") or state == REJECTED:
+        return PRIORITY_BLOCKED
+    if state in (SCRIPT_REVIEW, PACKAGE_REVIEW):
+        return PRIORITY_REVIEW
+    if state == QUEUED:
+        return PRIORITY_DONE
+    return PRIORITY_PROGRESS
+
+
+def _state_label(state: object) -> str:
+    if not isinstance(state, str):
+        return "mới"
+    return STATE_LABELS.get(state) or _sanitize_text(state, limit=40)
+
+
+def _state_text(state: object) -> str:
+    """Nhãn đầy đủ của một bước, dùng trong bảng và bình luận."""
+    if not isinstance(state, str):
+        return "mới"
+    emoji = STATE_EMOJI.get(state)
+    label = _state_label(state)
+    return f"{emoji} {label}" if emoji else label
+
+
+def _step_visual(job: Mapping[str, Any]) -> tuple[str, str]:
+    """Cặp (emoji, nhãn) của bước hiện tại, kể cả bị chặn/từ chối/đã đăng."""
+    if job.get("stopped"):
+        return BLOCKED_EMOJI, BLOCKED_LABEL
+    state = job["state"]
+    if state == REJECTED:
+        return REJECTED_EMOJI, REJECTED_LABEL
+    if state == QUEUED and job.get("publish_link"):
+        return PUBLISHED_EMOJI, PUBLISHED_LABEL
+    return (
+        STATE_EMOJI.get(state, "🔄"),
+        STATE_LABELS.get(state, _sanitize_text(state, limit=40)),
+    )
 
 
 def _task_title(job: Mapping[str, Any]) -> str:
-    """Tiêu đề thẻ: bước hiện tại · content_id · tiêu đề đã lọc."""
-    if job.get("stopped") or job["state"] == REJECTED:
-        prefix = BLOCKED_PREFIX
-    else:
-        prefix = STEP_PREFIX.get(job["state"], "🔄 Đang xử lý")
-    title = _plain_title(job["title"])
-    return _truncate(f"{prefix} · {job['content_id']} · {title}", MAX_TITLE_CHARS)
+    """Tiêu đề: "<emoji> <nhãn bước> · <content_id> · <tiêu đề ngắn>" (≤ 80 ký tự)."""
+    emoji, label = _step_visual(job)
+    title = _plain_title(job["title"], limit=MAX_TITLE_CHARS)
+    return _truncate(
+        f"{emoji} {label} · {job['content_id']} · {title}", MAX_TITLE_CHARS
+    )
 
 
 def _approval_line(item: Mapping[str, Any]) -> str:
@@ -691,13 +958,22 @@ def _approval_line(item: Mapping[str, Any]) -> str:
     return f"{kind}: {decision}{waited}"
 
 
-def build_body(job: Mapping[str, Any]) -> str:
-    """Bảng chi tiết ngắn trên thân thẻ; mọi chuỗi đã được làm sạch."""
+def build_body(
+    job: Mapping[str, Any], *, timezone: str = DEFAULT_TIMEZONE
+) -> str:
+    """Bảng chi tiết ngắn trên thân thẻ; mọi chuỗi đã được làm sạch.
+
+    Thân thẻ tối đa 2000 ký tự: đầu thẻ là số thẻ và link Issue, sau đó là điểm
+    Brand Guard, lỗi cuối, chờ duyệt, link đăng và bảng bước kèm giờ bắt đầu
+    theo ``REPORT_TIMEZONE``.
+    """
+    emoji, label = _step_visual(job)
+    issue = f"{CONTENT_REPO_URL}/issues/{job['card_number']}"
     lines = [
+        f"**Thẻ #{job['card_number']}** · [Issue #{job['card_number']}]({issue})",
         f"**Video:** {job['title']}",
-        f"**Mã nội dung:** `{job['content_id']}` · thẻ #{job['card_number']}",
-        f"**Bước hiện tại:** {STATE_LABELS.get(job['state'], job['state'])}",
-        f"**Số lần thử:** {job['step_attempts']}",
+        f"**Mã nội dung:** `{job['content_id']}`",
+        f"**Bước hiện tại:** {emoji} {label}",
     ]
     guard = job.get("brand_guard") or {}
     if guard.get("score") is not None:
@@ -712,43 +988,169 @@ def build_body(job: Mapping[str, Any]) -> str:
         lines.append("**Brand Guard:** chưa có điểm")
     for item in job.get("approvals") or []:
         lines.append(f"**Duyệt:** {_approval_line(item)}")
-    lines.append(
-        f"**Lỗi cuối:** {job['last_error'] or 'không có'}"
-    )
+    if job.get("stopped") or job["state"] == REJECTED:
+        lines.append("**Lý do chặn:** capability (cần người xử lý)")
+    elif job["state"] in (SCRIPT_REVIEW, PACKAGE_REVIEW):
+        lines.append("**Lý do chặn:** needs_input (chờ Giám đốc duyệt)")
+    lines.append(f"**Lỗi cuối:** {job['last_error'] or 'không có'}")
     if job.get("publish_link"):
         lines.append(f"**Link đăng:** {job['publish_link']}")
-    lines.append(f"**Cập nhật:** {_format_time(job.get('updated_at'))}")
-    steps = [event for event in job.get("events") or [] if event.get("seconds") is not None]
+    lines.append(f"**Cập nhật:** {_format_time(job.get('updated_at'), timezone)}")
+
+    steps = [
+        event for event in job.get("events") or [] if event.get("seconds") is not None
+    ]
     if steps:
-        lines.extend(["", "| Bước | Thời gian |", "| --- | --- |"])
+        lines.extend(
+            [
+                "",
+                "| Bước | Bắt đầu | Giây | Lần thử |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        attempts: dict[str, int] = {}
         for event in steps[-10:]:
-            start = STATE_LABELS.get(event["from"], event["from"] or "mới")
-            end = STATE_LABELS.get(event["to"], event["to"])
-            lines.append(f"| {start} → {end} | {_format_seconds(event['seconds'])} |")
+            target = event["to"]
+            attempts[target] = attempts.get(target, 0) + 1
+            start = event["at"] - float(event["seconds"] or 0.0)
+            lines.append(
+                f"| {_state_text(event.get('from'))} → {_state_text(target)}"
+                f" | {_format_time(start, timezone)}"
+                f" | {_seconds_number(event['seconds'])}"
+                f" | {attempts[target]} |"
+            )
     return _truncate("\n".join(lines), MAX_BODY_CHARS)
 
 
-def build_comment(job: Mapping[str, Any], event: Mapping[str, Any]) -> str:
-    start = STATE_LABELS.get(event["from"], event["from"] or "mới")
-    end = STATE_LABELS.get(event["to"], event["to"])
-    parts = [f"🔄 {start} → {end}"]
-    if event.get("seconds") is not None:
-        parts.append(f"⏱ {_format_seconds(event['seconds'])}")
-    if job.get("step_attempts"):
-        parts.append(f"lần thử {job['step_attempts']}")
-    parts.append(_format_time(event["at"]))
-    line = " · ".join(parts)
+def build_comment(
+    job: Mapping[str, Any], event: Mapping[str, Any]
+) -> str:
+    """Một bình luận cho mỗi sự kiện: "<emoji> <từ> → <đến> (<giây>s)" + ghi chú."""
+    emoji = STATE_EMOJI.get(event["to"], "🔄")
+    seconds = event.get("seconds")
+    duration = (
+        f" ({_seconds_label(seconds)})" if seconds is not None else ""
+    )
+    line = f"{emoji} {_state_label(event.get('from'))} → {_state_label(event['to'])}{duration}"
     note = event.get("note")
     if note:
         line = f"{line}\n{note}"
     return _truncate(line, MAX_COMMENT_CHARS)
 
 
+def _summary_line_steps(section: Mapping[str, Any]) -> list[str]:
+    lines: list[str] = []
+    steps = section.get("steps")
+    if not isinstance(steps, (list, tuple)):
+        return lines
+    shown = 0
+    for item in steps:
+        if shown >= 3 or not isinstance(item, Mapping):
+            continue
+        to_state = item.get("to_state")
+        if not isinstance(to_state, str):
+            continue
+        median = _as_float(item.get("median_seconds"))
+        p90 = _as_float(item.get("p90_seconds"))
+        count = _as_int(item.get("count")) or 0
+        if median is None or p90 is None:
+            continue
+        lines.append(
+            f"- {_state_text(item.get('from_state'))} → {_state_text(to_state)}:"
+            f" trung vị {_format_seconds(median)}, p90 {_format_seconds(p90)}"
+            f" ({count} lượt)"
+        )
+        shown += 1
+    return lines
+
+
+def _summary_line_waits(section: Mapping[str, Any]) -> str:
+    waits = section.get("approval_waits")
+    parts: list[str] = []
+    if isinstance(waits, Mapping):
+        for kind, label in (("script", "kịch bản"), ("package", "gói")):
+            data = waits.get(kind)
+            if not isinstance(data, Mapping):
+                continue
+            count = _as_int(data.get("count")) or 0
+            median = _as_float(data.get("median_seconds"))
+            p90 = _as_float(data.get("p90_seconds"))
+            if not count or median is None or p90 is None:
+                continue
+            parts.append(
+                f"{label} trung vị {_format_seconds(median)},"
+                f" p90 {_format_seconds(p90)} ({count})"
+            )
+    return "; ".join(parts) if parts else "chưa có số liệu"
+
+
+def _summary_line_counts(section: Mapping[str, Any]) -> str:
+    counts = section.get("step_counts")
+    published = _as_int(section.get("published")) or 0
+    if not isinstance(counts, Mapping):
+        return f"chưa có · bàn giao đăng {published}"
+    parts: list[str] = []
+    for state, value in counts.items():
+        if not isinstance(state, str):
+            continue
+        count = _as_int(value)
+        if count:
+            parts.append(f"{_state_text(state)} {count}")
+    joined = " · ".join(parts) if parts else "chưa có"
+    return f"{joined} · bàn giao đăng {published}"
+
+
+def build_summary_body(section: Mapping[str, Any]) -> str:
+    """Thân thẻ ghim "Nút thắt 7 ngày"; chỉ chứa số liệu, không có mốc thời gian."""
+    lines = ["**Nút thắt 7 ngày** (cửa sổ báo cáo tuần)"]
+    steps = _summary_line_steps(section)
+    if steps:
+        lines.extend(["", "**Bước chậm:**", *steps])
+    problem = section.get("problem_step")
+    if isinstance(problem, Mapping):
+        state = problem.get("state")
+        retries = _as_int(problem.get("retries")) or 0
+        errors = _as_int(problem.get("errors")) or 0
+        if isinstance(state, str) and (retries or errors):
+            details: list[str] = []
+            if retries:
+                details.append(f"{retries} lần thử lại")
+            if errors:
+                details.append(f"{errors} lỗi")
+            lines.append(
+                f"**Nhiều lần thử/lỗi:** {_sanitize_text(state, limit=40)} · "
+                + " · ".join(details)
+            )
+    errors_list = section.get("errors")
+    messages: list[str] = []
+    if isinstance(errors_list, (list, tuple)):
+        for item in errors_list:
+            if len(messages) >= 3 or not isinstance(item, Mapping):
+                continue
+            message = item.get("message")
+            if isinstance(message, str) and message.strip():
+                count = _as_int(item.get("count")) or 0
+                messages.append(
+                    f"- {_sanitize_text(message, limit=160)}"
+                    + (f" ({count})" if count else "")
+                )
+    if messages:
+        lines.extend(["", "**Lỗi hay gặp:**", *messages])
+    lines.extend(
+        [
+            "",
+            f"**Chờ duyệt:** {_summary_line_waits(section)}",
+            f"**Video qua bước:** {_summary_line_counts(section)}",
+        ]
+    )
+    return _truncate("\n".join(lines), MAX_BODY_CHARS)
+
+
 # ------------------------------------------------------------------ trạng thái
 
 
 def _load_state(path: str, board: str) -> dict[str, Any]:
-    empty = {"version": STATE_VERSION, "board": board, "jobs": {}}
+    empty = {"version": STATE_VERSION, "board": board, "jobs": {}, "summary": {}}
     try:
         text = Path(path).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -767,7 +1169,13 @@ def _load_state(path: str, board: str) -> dict[str, Any]:
         or not isinstance(data.get("jobs"), Mapping)
     ):
         return empty
-    return {"version": STATE_VERSION, "board": board, "jobs": dict(data["jobs"])}
+    summary = data.get("summary")
+    return {
+        "version": STATE_VERSION,
+        "board": board,
+        "jobs": dict(data["jobs"]),
+        "summary": dict(summary) if isinstance(summary, Mapping) else {},
+    }
 
 
 def _write_state(path: str, state: Mapping[str, Any]) -> None:
@@ -847,6 +1255,8 @@ class KanbanMirror:
         self._clock = clock
         self._sleep = sleep
         self._stop = threading.Event()
+        self._board_identity_checked = False
+        self._current_board_checked = False
 
     def stop(self) -> None:
         self._stop.set()
@@ -891,18 +1301,22 @@ class KanbanMirror:
         if not self._settings.enabled:
             return []
         raw_jobs = _read_activity(self._settings.activity_file)
-        if not raw_jobs:
-            return []
         jobs = [
             job
             for job in (_normalize_job(raw) for raw in raw_jobs)
             if job is not None
         ]
-        if not jobs:
+        summary = _read_bottleneck(self._settings.bottleneck_file)
+        if not jobs and summary is None:
             return []
         if not self._ensure_board():
             return []
         state = _load_state(self._settings.state_path, self._settings.board)
+        if summary is not None:
+            try:
+                self._mirror_summary(summary, state)
+            except Exception as exc:  # noqa: BLE001 - thẻ ghim không được làm chết nhịp
+                _LOG.error("thẻ nút thắt lỗi %s; bỏ qua nhịp này", type(exc).__name__)
         touched: list[str] = []
         for job in jobs:
             try:
@@ -919,14 +1333,93 @@ class KanbanMirror:
         return touched
 
     def _ensure_board(self) -> bool:
-        slugs = self._cli.board_slugs()
-        if slugs is not None and self._settings.board in slugs:
+        boards = self._cli.list_boards()
+        if boards is None:
+            return False
+        current = next(
+            (item for item in boards if item.get("slug") == self._settings.board),
+            None,
+        )
+        if current is None:
+            if not self._cli.create_board():
+                boards = self._cli.list_boards()
+                if boards is None:
+                    return False
+                current = next(
+                    (
+                        item
+                        for item in boards
+                        if item.get("slug") == self._settings.board
+                    ),
+                    None,
+                )
+                if current is None:
+                    return False
+            else:
+                _LOG.info("đã tạo board %s", self._settings.board)
+                boards = self._cli.list_boards() or []
+                current = next(
+                    (
+                        item
+                        for item in boards
+                        if item.get("slug") == self._settings.board
+                    ),
+                    None,
+                )
+        if not self._board_identity_checked:
+            self._board_identity_checked = True
+            if current is not None and not self._apply_board_identity(current):
+                _LOG.warning(
+                    "chưa áp được đủ nhận diện board %s; thử lại khi khởi động lại",
+                    self._settings.board,
+                )
+        if self._settings.switch_current:
+            self._ensure_current_board(boards, current)
+        return True
+
+    def _apply_board_identity(self, board: Mapping[str, Any]) -> bool:
+        """Đặt tên/mô tả/icon khi còn thiếu hoặc khác; chỉ ghi một lần mỗi khởi động."""
+        want_name = board.get("name") != BOARD_DISPLAY_NAME
+        want_description = board.get("description") != BOARD_DESCRIPTION
+        want_icon = board.get("icon") != BOARD_ICON
+        if not (want_name or want_description or want_icon):
             return True
-        if self._cli.create_board():
-            _LOG.info("đã tạo board %s", self._settings.board)
-            return True
-        slugs = self._cli.board_slugs()
-        return slugs is not None and self._settings.board in slugs
+        return self._cli.rename_board(
+            BOARD_DISPLAY_NAME,
+            description=BOARD_DESCRIPTION,
+            icon=BOARD_ICON,
+        )
+
+    def _ensure_current_board(
+        self,
+        boards: Sequence[Mapping[str, Any]],
+        current: Mapping[str, Any] | None,
+    ) -> None:
+        """Đặt board làm board hiện tại khi dashboard đang mở board khác."""
+        if self._current_board_checked:
+            return
+        target = current
+        if target is None:
+            target = next(
+                (
+                    item
+                    for item in boards
+                    if item.get("slug") == self._settings.board
+                ),
+                None,
+            )
+        if target is None:
+            return
+        if target.get("is_current") is True:
+            self._current_board_checked = True
+            return
+        if self._cli.switch_board():
+            self._current_board_checked = True
+            return
+        _LOG.warning(
+            "không đặt được board %s làm board hiện tại; thử nhịp sau",
+            self._settings.board,
+        )
 
     def _prune_state(
         self, state: dict[str, Any], jobs: Sequence[Mapping[str, Any]]
@@ -947,6 +1440,58 @@ class KanbanMirror:
         )
         for content_id, _ in ordered[: len(records) - MAX_STATE_JOBS]:
             records.pop(content_id, None)
+
+    def _mirror_summary(
+        self, section: Mapping[str, Any], state: dict[str, Any]
+    ) -> bool:
+        """Thẻ ghim "📊 Nút thắt 7 ngày"; chỉ sửa khi số liệu đổi."""
+        body = build_summary_body(section)
+        body_hash = _hash(body)
+        record = state.get("summary")
+        if not isinstance(record, dict):
+            record = {}
+            state["summary"] = record
+        if not record.get("task_id"):
+            cycle = _as_int(record.get("cycle"))
+            if cycle is None or cycle < 1:
+                cycle = 1
+            payload = self._cli.create_summary(
+                title=SUMMARY_TITLE,
+                body=body,
+                assignee=SUMMARY_ASSIGNEE,
+                priority=PRIORITY_REVIEW,
+                cycle=cycle,
+            )
+            if payload is None:
+                return False
+            task_id = _task_id_of(payload)
+            if task_id is None:
+                _LOG.warning("create --json thiếu id thẻ nút thắt")
+                return False
+            record.update(
+                {
+                    "task_id": task_id,
+                    "body_hash": body_hash,
+                    "cycle": cycle,
+                    "priority": PRIORITY_REVIEW,
+                }
+            )
+            _write_state(self._settings.state_path, state)
+            return True
+        if record.get("body_hash") == body_hash:
+            return True
+        ok, _ = self._cli.edit_task(
+            record["task_id"],
+            title=SUMMARY_TITLE,
+            body=body,
+            priority=PRIORITY_REVIEW,
+        )
+        if not ok:
+            return False
+        record["body_hash"] = body_hash
+        record["priority"] = PRIORITY_REVIEW
+        _write_state(self._settings.state_path, state)
+        return True
 
     def _mirror_job(self, job: Mapping[str, Any], state: dict[str, Any]) -> bool:
         content_id = job["content_id"]
@@ -977,15 +1522,29 @@ class KanbanMirror:
                 return False
 
         title = _task_title(job)
-        body = build_body(job)
+        body = build_body(job, timezone=self._settings.timezone)
         body_hash = _hash(body)
-        if record.get("body_hash") != body_hash or record.get("title_hash") != _hash(title):
-            if self._cli.edit_task(record["task_id"], title=title, body=body):
-                record["title_hash"] = _hash(title)
-                record["body_hash"] = body_hash
-                _write_state(self._settings.state_path, state)
-            else:
+        priority = priority_for(job)
+        priority_supported = record.get("priority_supported", True)
+        if (
+            record.get("body_hash") != body_hash
+            or record.get("title_hash") != _hash(title)
+            or (priority_supported and _as_int(record.get("priority")) != priority)
+        ):
+            ok, priority_applied = self._cli.edit_task(
+                record["task_id"],
+                title=title,
+                body=body,
+                priority=priority if priority_supported else None,
+            )
+            if not ok:
                 return False
+            record["title_hash"] = _hash(title)
+            record["body_hash"] = body_hash
+            record["priority"] = priority
+            if priority_supported and not priority_applied:
+                record["priority_supported"] = False
+            _write_state(self._settings.state_path, state)
 
         last_event_id = _as_int(record.get("last_event_id")) or 0
         for event in job["events"]:
@@ -1006,23 +1565,28 @@ class KanbanMirror:
         record: dict[str, Any],
         state: dict[str, Any],
     ) -> bool:
-        """Tạo thẻ Triage rồi áp bước đích nếu cần.
+        """Tạo thẻ ở trạng thái đích an toàn và áp ưu tiên.
 
-        Luôn ghi trạng thái **mirror muốn** (Triage/Review/Blocked/Done), không lấy
-        trạng thái CLI trả về: v0.22.5 có thể trả ``ready`` cho ``running``, và tin
-        vào nó sẽ làm mirror archive/tạo lại mỗi nhịp.
+        Job đã ở bước cuối (đã đăng, bị từ chối/chặn, chờ duyệt) được tạo thẳng
+        bằng ``--initial-status blocked``: ``block``/``request-review`` của
+        v0.22.5 chỉ nhận ``running|ready`` nên không thể chuyển từ Triage, còn
+        ``complete`` nhận ``blocked`` nên job đã đăng vẫn sang Done ngay trong
+        nhịp đầu. Không bao giờ dùng ``--initial-status running`` (thành ``ready``).
         """
         desired = desired_status(job)
         cycle = _as_int(record.get("cycle"))
         if cycle is None or cycle < 1:
             cycle = 1
         record["cycle"] = cycle
+        initial = BLOCKED if desired in (BLOCKED, DONE) else TRIAGE
         payload = self._cli.create_task(
             content_id=job["content_id"],
             title=_task_title(job),
-            body=build_body(job),
+            body=build_body(job, timezone=self._settings.timezone),
             assignee=persona_for(job["state"]),
+            priority=priority_for(job),
             cycle=cycle,
+            initial_status=initial,
         )
         if payload is None:
             return False
@@ -1033,17 +1597,20 @@ class KanbanMirror:
         record.update(
             {
                 "task_id": task_id,
-                "status": TRIAGE,
+                "status": initial,
                 "assignee": persona_for(job["state"]),
+                "priority": priority_for(job),
                 "last_event_id": 0,
-                "body_hash": _hash(build_body(job)),
+                "body_hash": _hash(
+                    build_body(job, timezone=self._settings.timezone)
+                ),
                 "title_hash": _hash(_task_title(job)),
             }
         )
         _write_state(self._settings.state_path, state)
-        if desired == TRIAGE:
+        if desired == initial:
             return True
-        return self._transition(job, desired, TRIAGE, record, state)
+        return self._transition(job, desired, initial, record, state)
 
     def _transition(
         self,
@@ -1058,25 +1625,15 @@ class KanbanMirror:
             return True
         if desired == TRIAGE:
             return self._recreate_guarded(job, record, state)
-        if desired == REVIEW:
-            if current == TRIAGE:
-                if not self._cli.request_review(task_id):
-                    return False
-                record["status"] = REVIEW
-                _write_state(self._settings.state_path, state)
-                return True
-            return self._recreate_guarded(job, record, state)
         if desired == BLOCKED:
-            if current in (TRIAGE, REVIEW):
-                reason = job.get("last_error") or "Cần người xử lý"
-                if not self._cli.block_task(task_id, reason):
-                    return False
-                record["status"] = BLOCKED
-                _write_state(self._settings.state_path, state)
+            # Blocked không chuyển được từ Triage bằng ``block`` (v0.22.5 chỉ
+            # nhận running/ready), nên archive rồi tạo thẳng ở blocked. Thẻ đã
+            # blocked sẵn (kể cả review cũ) chỉ cần cập nhật tiêu đề/ưu tiên.
+            if current == BLOCKED:
                 return True
             return self._recreate_guarded(job, record, state)
         if desired == DONE:
-            if current in (TRIAGE, REVIEW, BLOCKED):
+            if current in (BLOCKED, REVIEW):
                 if not self._cli.complete_task(
                     task_id, "Đã đăng theo dây chuyền Ops"
                 ):
@@ -1084,6 +1641,7 @@ class KanbanMirror:
                 record["status"] = DONE
                 _write_state(self._settings.state_path, state)
                 return True
+            # Triage không complete được; tạo lại ở blocked rồi complete.
             return self._recreate_guarded(job, record, state)
         return False
 

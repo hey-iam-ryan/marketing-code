@@ -481,8 +481,9 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
 | `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
 | `scripts/dashboard_config.py` | Kiểm tra cấu hình dashboard trước deploy và trong verify: flag/profile, IPv4 Tailscale, 1–4 IP riêng biệt, credentials, quyền file |
-| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, `docker compose up --force-recreate` (mount qua `current` chỉ phân giải lúc tạo container), healthcheck, giữ 5 bản, tự rollback |
-| `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`). Không có thì GitHub vẫn gửi email khi deploy lỗi |
+| `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, chuẩn bị image, `docker compose up --force-recreate` (mount qua `current` chỉ phân giải lúc tạo container), healthcheck, giữ 5 bản, tự rollback |
+| `scripts/deploy-docker.sh` | Kéo image còn thiếu có thử lại/fallback mirror, kéo image nền trong `FROM`, đăng nhập Docker Hub tùy chọn, build bằng docker driver mặc định, thử lại build một lần khi lỗi mạng |
+| `scripts/notify.sh` | Gửi kết quả deploy qua Telegram: bot token lấy từ `secrets/hermes.env` (chế độ `file`) hoặc qua `bws run` (chế độ `bitwarden`) và thử lại 2 lần. Không có thì GitHub vẫn gửi email khi deploy lỗi |
 | `scripts/init-secrets.sh` | Khai báo key **một lần** cho từng service: hỏi từng key, nhập ẩn, tự đặt quyền 600 |
 | `infra/docker-compose.yml` | Hermes (+ Ops từ Phase 3, Caddy khi bật profile `dashboard`). Skill gốc **mount chỉ đọc**. Không mount Docker socket. Giới hạn RAM/CPU |
 | `infra/caddy/Caddyfile` | Cổng vào duy nhất của dashboard: allowlist 1–4 peer IPv4, fallback 403, không tin X-Forwarded-For của client |
@@ -610,6 +611,36 @@ COMPOSE_PROFILES=
 - Không xoá volume `hermes-home`, `ops-data` hay `content-data` khi rollback dashboard.
 - Nếu nghi lộ credentials: đổi mật khẩu và `..._SECRET` bằng `init-secrets.sh dashboard`,
   deploy lại, rồi thu hồi bản cũ trong trình quản lý mật khẩu.
+
+### 12.7 Registry chậm hoặc bị chặn (Docker Hub)
+
+`scripts/deploy-docker.sh` chạy trước mỗi lần `up`:
+
+- **Chỉ kéo image còn thiếu.** Image ghim tag đã có trên máy thì bỏ qua (`docker image inspect`);
+  tag mới hoặc image bị xoá mới kéo. Mỗi image thử tối đa 3 lượt, chờ 10 s rồi 30 s. Kéo hỏng
+  nhưng đúng image/tag đã có trên máy thì tiếp tục kèm cảnh báo; chỉ dừng khi image vắng mặt.
+- **Kéo trước image nền của build.** Mọi `FROM` ghim tag cụ thể trong Dockerfile mà Compose build
+  dùng được kéo theo cùng đường (bỏ qua alias stage và `scratch`). Compose khai báo `build.pull: false`,
+  nên `compose up --build` dùng image đã có trong local store thay vì hỏi registry cho từng base.
+  `FROM` thiếu tag, dùng `:latest`, dùng `ARG`, hoặc Dockerfile không đọc được làm deploy dừng với lỗi
+  rõ: image cũ sẽ không bị đóng băng âm thầm.
+- **Build bằng docker driver mặc định.** Deploy đặt `BUILDX_BUILDER=default`, không dùng builder
+  `docker-container` `video-factory-ci` của `video-factory-image.yml`: builder đó có image store
+  riêng nên luôn phải hỏi registry cho base image, còn nó chỉ cần cho cache `type=gha` của CI.
+  Build gặp lỗi mạng (TLS timeout, không phân giải được host, ...) được thử lại đúng một lần.
+- **Mirror fallback:** đặt Variable `REGISTRY_MIRROR=mirror.gcr.io` (không kèm `https://`). Khi kéo
+  Docker Hub hỏng sau các lần thử, deploy kéo `<mirror>/<namespace>/<repo>:<tag>` rồi `docker tag`
+  về tên gốc, kể cả image nền `library/*`. Image ngoài Docker Hub không dùng mirror.
+- **Đăng nhập Docker Hub (tùy chọn):** đặt Secrets `DOCKERHUB_USERNAME` và `DOCKERHUB_TOKEN`
+  (token chỉ đọc). Deploy đăng nhập trước lần kéo đầu tiên; token chỉ vào stdin của
+  `docker login --password-stdin`, không vào argv hay log. Docker dùng `DOCKER_CONFIG` tạm (0700) dưới
+  thư mục temp của deploy và thư mục đó bị xoá khi kết thúc, nên token không nằm lại trên host dùng
+  chung. Thiếu một trong hai thì bỏ qua đăng nhập kèm cảnh báo; đăng nhập hỏng cũng không chặn deploy.
+- **Rollback tối thiểu:** nhánh rollback của `deploy.sh` chỉ chạy `docker compose up` với release
+  trước, không đọc Compose JSON, không kéo image và không cần `python3`, nên rollback vẫn chạy khi
+  bước chuẩn bị image của deploy mới hỏng.
+- **Thông báo Telegram:** lỗi mạng được thử lại 2 lần (chờ 2 s, 5 s), chỉ in mã HTTP, không in token;
+  lỗi 4xx vĩnh viễn (trừ 429) không thử lại; gửi hỏng không làm deploy lỗi.
 
 
 ---

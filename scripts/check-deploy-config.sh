@@ -60,6 +60,9 @@ SSH_KNOWN_HOSTS|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
 SSH_PORT|Deploy/SSH|0|chỉ khi chạy tay với DEPLOY_TRANSPORT=ssh
 DEPLOY_DIR|Deploy/SSH|0|mặc định $HOME/marketing-deploy của user chạy runner
 DEPLOY_ENABLED|Deploy/SSH|1|
+DOCKERHUB_USERNAME|Deploy/SSH|0|tùy chọn; đăng nhập Docker Hub trước khi kéo image
+DOCKERHUB_TOKEN|Deploy/SSH|0|tùy chọn; token chỉ đọc, chỉ vào stdin của docker login
+REGISTRY_MIRROR|Deploy/SSH|0|tùy chọn; mirror Docker Hub, ví dụ mirror.gcr.io
 TS_OAUTH_CLIENT_ID|Deploy/SSH|0|đã bỏ: runner self-hosted không dùng Tailscale
 TS_OAUTH_SECRET|Deploy/SSH|0|đã bỏ: runner self-hosted không dùng Tailscale
 TELEGRAM_BOT_TOKEN|Hermes|1|

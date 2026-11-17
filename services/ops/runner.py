@@ -60,6 +60,7 @@ from dispatcher import (
 from kanban_intake import build_kanban_intake
 from package import ensure_shared_store
 from reports import (
+    BottleneckSnapshotWriter,
     ReportRunner,
     ReportSettings,
     ReportStateStore,
@@ -162,12 +163,14 @@ def run_loop(
     approval_tick: Callable[[float], object] | None = None,
     dispatcher_tick: Callable[[float], object] | None = None,
     kanban_intake_tick: Callable[[float], object] | None = None,
+    bottleneck_tick: Callable[[float], object] | None = None,
 ) -> None:
     """Mỗi hàng đợi chỉ gắn một nền tảng: publish_due chưa lọc theo tài khoản.
 
-    ``report_tick``, ``approval_tick``, ``dispatcher_tick`` và ``kanban_intake_tick``
-    (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi từng phần không dừng
-    vòng lặp đăng bài; Dispatcher tự chặn nhịp 60–120 giây và chạy bước trong thread nền.
+    ``report_tick``, ``approval_tick``, ``dispatcher_tick``, ``kanban_intake_tick`` và
+    ``bottleneck_tick`` (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi
+    từng phần không dừng vòng lặp đăng bài; Dispatcher tự chặn nhịp 60–120 giây và chạy
+    bước trong thread nền. ``bottleneck_tick`` tự giới hạn 15 phút/lần ghi.
     """
     bindings = tuple(bindings)
     while not stop.is_set():
@@ -205,6 +208,12 @@ def run_loop(
             except Exception:
                 # Không ghi chi tiết: thông điệp mạng có thể chứa URL nội bộ.
                 logging.error('Lượt Dispatcher thất bại; sẽ thử lại')
+        if bottleneck_tick is not None and not stop.is_set():
+            try:
+                bottleneck_tick(now)
+            except Exception:
+                # Không ghi chi tiết: DB có thể chứa đường dẫn nội bộ.
+                logging.error('Lượt ghi nút thắt Kanban thất bại; sẽ thử lại')
         stop.wait(interval)
 
 
@@ -287,6 +296,19 @@ def build_reports(
         return None
 
     return _Reports(settings=settings, runner=report_runner, queues=queues)
+
+
+def build_bottleneck_writer(
+    env: Mapping[str, str],
+) -> BottleneckSnapshotWriter | None:
+    """Dựng bộ ghi nút thắt cho Kanban; cấu hình sai chỉ ghi log và tắt phần này."""
+    try:
+        return BottleneckSnapshotWriter(env)
+    except (TypeError, ValueError):
+        logging.error(
+            'Tắt phần ghi nút thắt Kanban: cấu hình KANBAN_BOTTLENECK_FILE không hợp lệ'
+        )
+        return None
 
 
 @dataclass
@@ -1628,6 +1650,7 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     )
     dispatcher = build_dispatcher(settings_env, approvals=approvals)
     kanban_intake = build_kanban_intake(settings_env)
+    bottleneck_writer = build_bottleneck_writer(settings_env)
     narrator = build_department_narrator(settings_env)
     if narrator is not None:
         # Thread riêng: lời gọi Telegram chậm không giữ nhịp đăng bài/Dispatcher.
@@ -1660,6 +1683,9 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
             # Nhận thẻ board trước để Dispatcher thấy thẻ Ready mới trong cùng nhịp.
             kanban_intake_tick=None if kanban_intake is None else kanban_intake.tick,
             dispatcher_tick=None if dispatcher is None else dispatcher.tick,
+            bottleneck_tick=(
+                None if bottleneck_writer is None else bottleneck_writer.tick
+            ),
         )
     finally:
         if narrator is not None:

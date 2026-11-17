@@ -8,8 +8,10 @@
 #         không cần sshpass; lệnh chạy bằng bash tại chỗ, stdin giữ nguyên, rsync chép $SRC/ vào
 #         $DEPLOY_DIR/src. DEPLOY_DIR mặc định $HOME/marketing-deploy của user đang chạy.
 #         Mọi lệnh chạy qua rsh đi qua `env -i` + allowlist ngắn (HOME, PATH, USER, LOGNAME, SHELL,
-#         TMPDIR, LANG/LANGUAGE, LC_*), giống một phiên SSH: env của job (secret, biến settings.env
-#         rỗng, PACKAGES_ROOT, APPROVAL_*, ...) KHÔNG được lọt vào deploy.sh hay docker compose.
+#         TMPDIR, LANG/LANGUAGE, LC_*, và tùy chọn DOCKERHUB_USERNAME/REGISTRY_MIRROR), giống một
+#         phiên SSH: env của job (secret, biến settings.env rỗng, PACKAGES_ROOT, APPROVAL_*, ...)
+#         KHÔNG được lọt vào deploy.sh hay docker compose. DOCKERHUB_TOKEN không nằm trên argv của
+#         lệnh nào: nó đi qua fd 9 từ file 0600 trong thư mục tạm rồi mới được export cho con.
 #         DEPLOY_DIR ở transport local phải nằm DƯỚI $HOME (không phải chính $HOME), không chứa
 #         '..', '.' hay '//', và $DEPLOY_DIR/src không được trùng/chứa/nằm trong $SRC — vì rsync
 #         --delete sẽ xoá sạch đích.
@@ -33,6 +35,8 @@
 #   Key của Hermes       xem scripts/write-hermes-env.sh (không có thì giữ hermes.env đang có)
 #   Key của Ops          xem scripts/write-ops-env.sh (merge vào ops.env đang có)
 #   settings.env         xem scripts/write-settings-env.sh + infra/settings.env.managed (merge + backup)
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, REGISTRY_MIRROR: tùy chọn, chỉ transport local (CI) chuyển
+#                        tiếp sang deploy.sh; token không vào argv và không được in.
 # Không bao giờ in mật khẩu hay giá trị key.
 set -euo pipefail
 
@@ -101,6 +105,13 @@ SHA="${DEPLOY_SHA:-$(git -C "$SRC" rev-parse HEAD)}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Token Docker Hub không được nằm trên argv (ps đọc được argv trên host dùng chung): ghi vào file
+# 0600 trong thư mục tạm, chỉ truyền qua fd 9 cho tiến trình con ở transport local.
+TOKEN_FILE="$WORK/dockerhub-token"
+: >"$TOKEN_FILE"
+chmod 600 "$TOKEN_FILE"
+[ -z "${DOCKERHUB_TOKEN:-}" ] || printf '%s' "$DOCKERHUB_TOKEN" >"$TOKEN_FILE"
+
 if [ "$TRANSPORT" = "ssh" ]; then
   printf '%s\n' "$SSH_KNOWN_HOSTS" >"$WORK/known_hosts"
   chmod 600 "$WORK/known_hosts"
@@ -126,8 +137,21 @@ else
   while IFS= read -r v; do
     [ -z "$v" ] || LOCAL_ENV+=("$v=${!v}")
   done < <(compgen -v | grep -E '^LC_' || true)
+  # Tùy chọn cho deploy-docker.sh: username/mirror không phải bí mật nên đi qua env; token đi qua
+  # fd 9 (file 0600 trong $WORK) rồi mới export, không bao giờ nằm trên dòng lệnh.
+  for v in DOCKERHUB_USERNAME REGISTRY_MIRROR; do
+    [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
+  done
   # Cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để ghi file/patch).
-  rsh() { "${LOCAL_ENV[@]}" bash -c "$*"; }
+  rsh() {
+    "${LOCAL_ENV[@]}" bash -c '
+      token=""
+      IFS= read -r token <&9 || true
+      exec 9<&-
+      [ -z "$token" ] || export DOCKERHUB_TOKEN="$token"
+      exec bash -c "$1"
+    ' _ "$*" 9<"$TOKEN_FILE"
+  }
   echo "▶ Chạy tại chỗ trên máy này (transport local, không SSH, môi trường sạch)"
 fi
 

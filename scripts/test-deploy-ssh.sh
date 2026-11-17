@@ -143,6 +143,15 @@ STUB
   chmod +x "$FORBIDDEN/$c"
 done
 
+# env thật nhưng ghi lại argv: chứng minh DOCKERHUB_TOKEN không nằm trên dòng lệnh của lệnh nào.
+LOCAL_BIN="$TMP/local-bin"; mkdir -p "$LOCAL_BIN"
+cat >"$LOCAL_BIN/env" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_ARGV_LOG"
+exec /usr/bin/env "$@"
+STUB
+chmod +x "$LOCAL_BIN/env"
+
 mode_of() {
   case "$(uname -s)" in
     Darwin) stat -f %Lp "$1" ;;
@@ -161,8 +170,9 @@ prepare_local() {  # thư mục đích có sẵn file do người vận hành t�
 run_local_script() {  # $1 = deploy-ssh.sh cần chạy; còn lại: KEY=VALUE bổ sung
   local script="$1"; shift
   : >"$TMP/forbidden.log"
-  env -i PATH="$FORBIDDEN:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$LOCAL_HOME" \
-    STUB_FORBIDDEN_LOG="$TMP/forbidden.log" \
+  : >"$TMP/argv.log"
+  env -i PATH="$FORBIDDEN:$LOCAL_BIN:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$LOCAL_HOME" \
+    STUB_FORBIDDEN_LOG="$TMP/forbidden.log" STUB_ARGV_LOG="$TMP/argv.log" \
     DEPLOY_TRANSPORT=local DEPLOY_SHA="$SHA" "$@" \
     bash "$script" >"$TMP/out" 2>&1
 }
@@ -172,10 +182,12 @@ run_local() {  # tham số: KEY=VALUE bổ sung; ca gọi tự đặt DEPLOY_DIR
 
 # 10. Local đủ key: không cần SSH_*, không gọi ssh/sshpass; rsync chép mã nguồn (giữ excludes),
 #     ghi env/merge tại chỗ với quyền 600/700, giữ dòng không do CI quản lý, rồi chạy deploy.sh.
-#     Thêm secret/biến settings.env vào env của job để chứng minh chúng KHÔNG tới deploy.sh.
+#     Thêm secret/biến settings.env vào env của job để chứng minh chúng KHÔNG tới deploy.sh;
+#     các biến tùy chọn cho registry thì CÓ tới deploy.sh và token không bị in.
 prepare_local
 if run_local DEPLOY_DIR="$TARGET" "${HERMES[@]}" "${OPS[@]}" "${SETTINGS[@]}" \
      PACKAGES_ROOT=/khong-duoc-lot VIDEO_FACTORY_DIR=/khong-duoc-lot \
+     DOCKERHUB_USERNAME=fake-hub-user DOCKERHUB_TOKEN=fake-hub-token REGISTRY_MIRROR=fake-mirror.example \
    && [ "$(cat "$TARGET/src/scripts/deploy.log")" = "deploy-stub sha=$SHA dir=$TARGET" ] \
    && [ -f "$TARGET/src/scripts/deploy.sh" ] \
    && [ ! -e "$TARGET/src/.git" ] && [ ! -e "$TARGET/src/leak.env" ] \
@@ -190,9 +202,10 @@ if run_local DEPLOY_DIR="$TARGET" "${HERMES[@]}" "${OPS[@]}" "${SETTINGS[@]}" \
    && grep -q "^GIU_NGUYEN=1$" "$TARGET/shared/settings.env" \
    && compgen -G "$TARGET/shared/settings.env.bak-*" >/dev/null \
    && [ ! -s "$TMP/forbidden.log" ] \
+   && [ -s "$TMP/argv.log" ] && ! grep -q "fake-hub-token" "$TMP/argv.log" \
    && grep -q "transport local" "$TMP/out" \
    && ! grep -q "fake-" "$TMP/out"; then
-  ok "local: chép mã nguồn, ghi env tại chỗ, không SSH"; else bad "local: luồng đầy đủ"; fi
+  ok "local: chép mã nguồn, ghi env tại chỗ, không SSH, token không vào argv"; else bad "local: luồng đầy đủ"; fi
 
 # 10b. Môi trường sạch: deploy.sh phải thấy đúng biến hạ tầng, và KHÔNG thấy secret/biến settings.env
 #      của job (nếu lọt, docker compose sẽ nhận secret và biến rỗng ghi đè shared/settings.env).
@@ -201,6 +214,9 @@ if [ -s "$DEPLOY_ENV" ] \
    && grep -q "^GITHUB_SHA=$SHA$" "$DEPLOY_ENV" \
    && grep -q "^DEPLOY_DIR=$TARGET$" "$DEPLOY_ENV" \
    && grep -q "^HOME=$LOCAL_HOME$" "$DEPLOY_ENV" \
+   && grep -q "^DOCKERHUB_USERNAME=fake-hub-user$" "$DEPLOY_ENV" \
+   && grep -q "^DOCKERHUB_TOKEN=fake-hub-token$" "$DEPLOY_ENV" \
+   && grep -q "^REGISTRY_MIRROR=fake-mirror.example$" "$DEPLOY_ENV" \
    && ! grep -qE '^(PACKAGES_ROOT|VIDEO_FACTORY_DIR|TELEGRAM_BOT_TOKEN|OPENROUTER_API_KEY|HERMES_GITHUB_TOKEN|TELEGRAM_CHANNEL_BOT_TOKEN|TELEGRAM_CHANNEL_CHAT_ID|MODEL_CHEAP|APPROVAL_ENABLED)=' "$DEPLOY_ENV"; then
   ok "local: deploy.sh chạy trong môi trường sạch (không lộ secret/biến settings.env)"; else bad "local: môi trường sạch"; fi
 
