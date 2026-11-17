@@ -24,6 +24,10 @@ send() {  # $1 token, $2 chat id
         echo "✅ Đã gửi Telegram (HTTP $code)"
         return 0
         ;;
+      4[0-9][0-9])
+        # 4xx là lỗi vĩnh viễn (token sai, chat không tồn tại, bị chặn); chỉ 429 là tạm thời.
+        [ "$code" = "429" ] || break
+        ;;
     esac
     if [ "$attempt" -gt "${#DELAYS[@]}" ]; then
       break
@@ -62,6 +66,7 @@ else
         --data-urlencode "chat_id=${TELEGRAM_OWNER_ID}" --data-urlencode "text=${NOTIFY_MSG}" 2>/dev/null || true)"
       case "$code" in
         2[0-9][0-9]) echo "✅ Đã gửi Telegram (HTTP $code)"; exit 0 ;;
+        4[0-9][0-9]) [ "$code" = "429" ] || break ;;
       esac
       if [ "$attempt" -gt "${#delays[@]}" ]; then break; fi
       index=$((attempt - 1))

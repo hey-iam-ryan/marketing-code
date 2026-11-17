@@ -23,6 +23,12 @@ export DEPLOY_DIR
 
 mkdir -p "$DEPLOY_DIR/releases" "$SHARED"
 
+# Thư mục tạm riêng của lần deploy (DOCKER_CONFIG tạm cho docker login, log build). Dọn khi thoát
+# để token/tệp tạm không nằm lại trên host dùng chung.
+DEPLOY_TMP_DIR="$(mktemp -d "$DEPLOY_DIR/.deploy-tmp.XXXXXX")"
+trap 'rm -rf "$DEPLOY_TMP_DIR"' EXIT
+export DEPLOY_TMP_DIR
+
 # ---- Cấu hình không bí mật ----
 if [ ! -f "$SHARED/settings.env" ]; then
   echo "❌ Thiếu $SHARED/settings.env. Chép từ infra/settings.env.example (không chứa bí mật)."; exit 1
@@ -133,6 +139,15 @@ up() {
   )
 }
 
+# Rollback chỉ cần đưa container về release trước: không đọc Compose JSON, không kéo image, không
+# phụ thuộc python3. Nhờ vậy rollback vẫn chạy khi bước chuẩn bị image của deploy mới hỏng.
+up_minimal() {
+  (
+    cd "$DEPLOY_DIR/current/infra" || exit 1
+    BUILDX_BUILDER=default docker compose up -d --build --force-recreate --remove-orphans
+  )
+}
+
 echo "▶ Khởi chạy"
 if up && "$DEPLOY_DIR/current/infra/healthcheck.sh"; then
   echo "$SHA" > "$DEPLOY_DIR/last_good"
@@ -147,7 +162,7 @@ else
   if [ -n "$PREV" ] && [ -d "$PREV" ]; then
     echo "↩ Rollback về $(basename "$PREV" | cut -c1-7)"
     ln -sfn "$PREV" "$DEPLOY_DIR/current"
-    up || true
+    up_minimal || true
     "$NOTIFY" "🔴 Deploy $SHORT lỗi, đã rollback về $(basename "$PREV" | cut -c1-7). Xem log GitHub Actions."
   else
     "$NOTIFY" "🔴 Deploy $SHORT lỗi, không có bản trước để rollback."

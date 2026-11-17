@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Kiểm thử scripts/deploy-docker.sh (kéo image thiếu, thử lại, fallback mirror, đăng nhập Docker Hub,
-# build bằng docker driver mặc định) và scripts/notify.sh (thử lại Telegram) bằng docker/curl/bws giả
-# trên PATH. Không gọi mạng, không dùng docker thật, không có token thật.
+# Kiểm thử scripts/deploy-docker.sh (kéo image thiếu, thử lại, fallback mirror, đăng nhập Docker Hub
+# vào DOCKER_CONFIG tạm, FROM phải ghim tag, build bằng docker driver mặc định), scripts/notify.sh
+# (thử lại Telegram, không thử lại 4xx vĩnh viễn) và nhánh rollback tối thiểu của scripts/deploy.sh
+# bằng docker/curl/bws giả trên PATH. Không gọi mạng, không dùng docker thật, không có token thật.
 # Dùng: bash scripts/test-deploy-registry.sh   (thoát mã 1 nếu có ca lỗi)
 set -euo pipefail
 
@@ -16,6 +17,13 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0
 FAIL=0
+
+# Trên runner self-hosted, setup-python cần LD_LIBRARY_PATH/PYTHONHOME để python3 chạy dù env -i.
+# Chuyển tiếp đúng các biến đó, không mở toang môi trường của job.
+ENV_EXTRA=()
+for v in LD_LIBRARY_PATH PYTHONHOME; do
+  [ -z "${!v:-}" ] || ENV_EXTRA+=("$v=${!v}")
+done
 
 ok()  { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; sed 's/^/    /' "$TMP/out" 2>/dev/null || true; }
@@ -47,6 +55,17 @@ fail_count() {  # $1 = image; in "số lần hỏng|đánh dấu có image sau k
 case "${1:-}" in
   login)
     cat >"$dir/login-stdin"
+    # Docker phải dùng DOCKER_CONFIG tạm (0700) do deploy tạo, không ghi token vào ~/.docker.
+    if [ -z "${DOCKER_CONFIG:-}" ] || [ ! -d "$DOCKER_CONFIG" ]; then
+      echo "login: thiếu DOCKER_CONFIG tạm" >&2
+      exit 91
+    fi
+    printf '%s' "$DOCKER_CONFIG" >"$dir/login-config-path"
+    case "$(uname -s)" in
+      Darwin) stat -f %Lp "$DOCKER_CONFIG" >"$dir/login-config-mode" ;;
+      *) stat -c %a "$DOCKER_CONFIG" >"$dir/login-config-mode" ;;
+    esac
+    printf '%s' "${HOME:-}" >"$dir/login-home"
     user=""
     shift
     while [ "$#" -gt 0 ]; do
@@ -93,11 +112,24 @@ case "${1:-}" in
     exit 0
     ;;
   compose)
-    if [ "${2:-}" = "config" ] && [ "${3:-}" = "--format" ] && [ "${4:-}" = "json" ]; then
-      cat "$dir/compose.json"
-      exit 0
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -f) shift 2 ;;
+        *) break ;;
+      esac
+    done
+    if [ "${1:-}" = "config" ]; then
+      if [ "${2:-}" = "--format" ] && [ "${3:-}" = "json" ]; then
+        cat "$dir/compose.json"
+        exit 0
+      fi
+      if [ "${2:-}" = "-q" ]; then
+        exit 0
+      fi
+      exit 90
     fi
-    if [ "${2:-}" = "up" ]; then
+    if [ "${1:-}" = "up" ]; then
       printf 'compose-up BUILDX_BUILDER=%s\n' "${BUILDX_BUILDER:-}" >>"$dir/log"
       n=0
       [ -f "$dir/up-count" ] && n="$(cat "$dir/up-count")"
@@ -129,7 +161,7 @@ n=$((n + 1))
 printf '%s' "$n" >"$dir/count"
 printf '%s\n' "$*" >>"$dir/log"
 [ "$n" -le "${FAKE_CURL_FAILS:-0}" ] && exit 7
-printf '200'
+printf '%s' "${FAKE_CURL_CODE:-200}"
 exit 0
 FAKE
 
@@ -164,7 +196,7 @@ chmod +x "$BIN"/*
 new_case() {  # $1 = tên; đặt C = thư mục ca, tạo compose + Dockerfile giả
   C="$TMP/$1"
   mkdir -p "$C/repo/infra" "$C/repo/services/ops" "$C/repo/services/video-factory" \
-    "$C/repo/services/image-factory" "$C/state"
+    "$C/repo/services/image-factory" "$C/state/deploy-tmp"
   printf 'FROM python:3.12.8-slim\n' >"$C/repo/services/ops/Dockerfile"
   printf 'FROM node:22.20.0-bookworm-slim AS base\nFROM base AS build\n' \
     >"$C/repo/services/video-factory/Dockerfile"
@@ -189,6 +221,8 @@ run_helper() {  # $1 = thư mục ca; còn lại là KEY=VALUE
   shift
   : >"$TMP/out"
   ( cd "$c/repo/infra" && env -i PATH="$BIN:$PATH" HOME="$TMP" FAKE_DOCKER_DIR="$c/state" \
+      DEPLOY_TMP_DIR="$c/state/deploy-tmp" \
+      ${ENV_EXTRA[@]+"${ENV_EXTRA[@]}"} \
       DEPLOY_PULL_DELAYS="0 0" "$@" bash "$HELPER" pull ) >"$TMP/out" 2>&1
 }
 
@@ -198,7 +232,8 @@ run_up() {  # $1 = thư mục ca; còn lại là KEY=VALUE
   shift
   : >"$TMP/out"
   ( cd "$c/repo/infra" && env -i PATH="$BIN:$PATH" HOME="$TMP" FAKE_DOCKER_DIR="$c/state" \
-      DEPLOY_BUILD_LOG="$c/state/build.log" DEPLOY_BUILD_RETRY_DELAY=0 "$@" \
+      DEPLOY_BUILD_LOG="$c/state/build.log" DEPLOY_BUILD_RETRY_DELAY=0 \
+      ${ENV_EXTRA[@]+"${ENV_EXTRA[@]}"} "$@" \
       bash "$HELPER" up ) >"$TMP/out" 2>&1
 }
 
@@ -283,14 +318,20 @@ if ! run_helper "$C" REGISTRY_MIRROR=mirror.example \
    && has "$TMP/out" "Không có image ghcr.io/example/app:1"; then
   ok "mirror: không fallback cho image ngoài Docker Hub"; else bad "image ngoài Docker Hub"; fi
 
-# 9. Đăng nhập Docker Hub: chỉ khi thiếu image, token chỉ vào stdin, không lộ ra output/log.
+# 9. Đăng nhập Docker Hub: chỉ khi thiếu image, token chỉ vào stdin, DOCKER_CONFIG tạm (0700) dưới
+#    thư mục temp của deploy và bị xoá sau khi kéo xong; token không lộ ra argv/log/output.
 new_case login
-for image in "$OPS_BASE" "$NODE" "$IMAGE_BASE"; do mark_present "$C" "$image"; done
+for image in "$HERMES" "$OPS_BASE" "$NODE" "$IMAGE_BASE"; do
+  [ "$image" = "$HERMES" ] || mark_present "$C" "$image"
+done
 if run_helper "$C" DOCKERHUB_USERNAME=fake-user DOCKERHUB_TOKEN=fake-token-123 \
    && [ "$(cat "$C/state/login-user")" = "fake-user" ] \
    && [ "$(cat "$C/state/login-stdin")" = "fake-token-123" ] \
+   && [ "$(cat "$C/state/login-config-mode")" = "700" ] \
+   && case "$(cat "$C/state/login-config-path")" in "$C/state/deploy-tmp"/deploy-docker-config.*) true ;; *) false ;; esac \
+   && [ ! -e "$(cat "$C/state/login-config-path")" ] \
    && ! has "$TMP/out" "fake-token-123" && ! has "$C/state/log" "fake-token-123"; then
-  ok "login: token qua stdin, không vào argv/log"; else bad "login"; fi
+  ok "login: token qua stdin, DOCKER_CONFIG tạm 0700 dưới temp deploy, xoá sau khi kéo"; else bad "login"; fi
 
 new_case login-skip
 for image in "$HERMES" "$OPS_BASE" "$NODE" "$IMAGE_BASE"; do mark_present "$C" "$image"; done
@@ -310,6 +351,34 @@ if run_helper "$C" DOCKERHUB_USERNAME=fake-user DOCKERHUB_TOKEN=fake-token-123 F
    && has "$TMP/out" 'Đăng nhập Docker Hub thất bại' \
    && ! has "$TMP/out" "fake-token-123" && ! has "$C/state/log" "fake-token-123"; then
   ok "login hỏng: cảnh báo, vẫn kéo tiếp, không lộ token"; else bad "login hỏng"; fi
+
+# 9b. Kéo hỏng hẳn: DOCKER_CONFIG tạm vẫn bị xoá (trap EXIT), không để token nằm lại trên host.
+new_case login-cleanup-fail
+for image in "$OPS_BASE" "$NODE" "$IMAGE_BASE"; do mark_present "$C" "$image"; done
+set_failures "$C" "$HERMES" 3 0
+if ! run_helper "$C" DOCKERHUB_USERNAME=fake-user DOCKERHUB_TOKEN=fake-token-123 \
+   && [ -s "$C/state/login-config-path" ] \
+   && [ ! -e "$(cat "$C/state/login-config-path")" ] \
+   && ! has "$TMP/out" "fake-token-123" && ! has "$C/state/log" "fake-token-123"; then
+  ok "login: DOCKER_CONFIG tạm vẫn bị xoá khi kéo thất bại, không lộ token"; else bad "login cleanup khi lỗi"; fi
+
+# 9c. FROM không ghim tag (thiếu tag, :latest, hoặc ARG) làm deploy dừng thay vì đóng băng image cũ.
+for unpinned in 'FROM python' 'FROM node:latest' 'FROM ${BASE_IMAGE}'; do
+  name="unpinned-$(printf '%s' "$unpinned" | tr -c 'a-z0-9' '-')"
+  new_case "$name"
+  printf '%s\n' "$unpinned" >"$C/repo/services/ops/Dockerfile"
+  if ! run_helper "$C" && has "$TMP/out" 'không ghim'; then
+    ok "FROM không ghim: dừng deploy ($unpinned)"; else bad "FROM không ghim: $unpinned"; fi
+done
+
+# 9d. Dockerfile không đọc được: báo rõ và dừng, không bỏ qua im lặng.
+new_case unreadable
+cat >"$C/state/compose.json" <<'JSON'
+{"services":{"ops":{"build":{"context":"..","dockerfile":"services/ops/Missing.Dockerfile"}}}}
+JSON
+if ! run_helper "$C" && has "$TMP/out" 'Không đọc được Dockerfile' \
+   && has "$TMP/out" 'Missing.Dockerfile'; then
+  ok "Dockerfile không đọc được: báo rõ và dừng"; else bad "Dockerfile không đọc được"; fi
 
 # 10. Build dùng docker driver mặc định; lỗi mạng thử lại đúng một lần.
 new_case build-retry
@@ -359,12 +428,67 @@ if run_notify FAKE_CURL_FAILS=3 && [ "$(cat "$CURL_STATE/count")" = "3" ] \
    && ! has "$TMP/out" 'fake-tg-token'; then
   ok "Telegram: bỏ cuộc sau 3 lượt, deploy vẫn thành công"; else bad "Telegram bỏ cuộc"; fi
 
+# 11b. 4xx vĩnh viễn (400/401/403/404) không thử lại; 429 vẫn thử lại vì là giới hạn tạm thời.
+for permanent in 400 403; do
+  if run_notify FAKE_CURL_CODE="$permanent" && [ "$(cat "$CURL_STATE/count")" = "1" ] \
+     && has "$TMP/out" "HTTP $permanent" && ! has "$TMP/out" 'thử lại sau'; then
+    ok "Telegram: HTTP $permanent không thử lại"; else bad "Telegram HTTP $permanent thử lại"; fi
+done
+if run_notify FAKE_CURL_CODE=429 && [ "$(cat "$CURL_STATE/count")" = "3" ] \
+   && has "$TMP/out" 'thử lại sau 0 s'; then
+  ok "Telegram: HTTP 429 vẫn thử lại"; else bad "Telegram HTTP 429"; fi
+
 
 printf 'BWS_ACCESS_TOKEN=fake\n' >"$NOTIFY_DIR/shared/deploy-bootstrap.env"
 if run_notify SECRETS_MODE=bitwarden && [ "$(cat "$CURL_STATE/count")" = "1" ] \
    && has "$TMP/out" 'HTTP 200' && ! has "$TMP/out" 'fake-bw-token'; then
   ok "Telegram bitwarden: gửi qua bws, không in token"; else bad "Telegram bitwarden"; fi
 rm -f "$NOTIFY_DIR/shared/deploy-bootstrap.env"
+
+# 11c. Rollback của deploy.sh chỉ chạy compose up tối thiểu: không đọc Compose JSON, không kéo image,
+#      nên rollback vẫn chạy dù python3/compose json hỏng. Dựng repo tối thiểu + docker giả.
+DEPLOY2="$TMP/deploy-rollback"
+mkdir -p "$DEPLOY2/repo/scripts" "$DEPLOY2/repo/infra/secrets" "$DEPLOY2/dep/shared/secrets" \
+  "$DEPLOY2/dep/releases/old/infra" "$DEPLOY2/state"
+cp "$DEPLOY" "$DEPLOY2/repo/scripts/deploy.sh"
+cp "$HELPER" "$DEPLOY2/repo/scripts/deploy-docker.sh"
+cp "$ROOT/scripts/dashboard_config.py" "$DEPLOY2/repo/scripts/dashboard_config.py"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DEPLOY2/repo/scripts/notify.sh"
+printf 'services: {}\n' >"$DEPLOY2/repo/infra/docker-compose.yml"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$DEPLOY2/repo/infra/healthcheck.sh"
+chmod +x "$DEPLOY2/repo/scripts/notify.sh" "$DEPLOY2/repo/infra/healthcheck.sh"
+printf 'HERMES_INFERENCE_MODEL=fake\nSECRETS_MODE=file\n' >"$DEPLOY2/dep/shared/settings.env"
+cat >"$DEPLOY2/dep/shared/secrets/hermes.env" <<'ENV'
+TELEGRAM_BOT_TOKEN=fake-tg
+TELEGRAM_OWNER_ID=111
+TELEGRAM_ALLOWED_USERS=111
+OPENROUTER_API_KEY=fake-or
+GITHUB_TOKEN=fake-gh
+ENV
+chmod 700 "$DEPLOY2/dep/shared/secrets"
+chmod 600 "$DEPLOY2/dep/shared/secrets/hermes.env"
+ln -s "$DEPLOY2/dep/releases/old" "$DEPLOY2/dep/current"
+printf 'không phải JSON\n' >"$DEPLOY2/state/compose.json"
+: >"$TMP/out"
+if ( cd "$DEPLOY2/repo" && env -i PATH="$BIN:$PATH" HOME="$TMP" FAKE_DOCKER_DIR="$DEPLOY2/state" \
+       ${ENV_EXTRA[@]+"${ENV_EXTRA[@]}"} \
+       GITHUB_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef DEPLOY_DIR="$DEPLOY2/dep" \
+       DEPLOY_PULL_DELAYS="0 0" DEPLOY_BUILD_RETRY_DELAY=0 \
+       bash "$DEPLOY2/repo/scripts/deploy.sh" ) >"$TMP/out" 2>&1; then
+  bad "rollback: deploy lỗi phải thoát khác 0"
+elif ! has "$TMP/out" 'Rollback về' || ! has "$TMP/out" 'Deploy deadbee lỗi'; then
+  bad "rollback: không báo rollback"
+elif [ "$(count_in "$DEPLOY2/state/log" 'config --format json')" != "1" ] \
+   || [ "$(count_in "$DEPLOY2/state/log" 'pull ')" != "0" ] \
+   || [ "$(count_in "$DEPLOY2/state/log" 'compose-up ')" != "1" ]; then
+  bad "rollback: còn gọi pull/listing (config=$(count_in "$DEPLOY2/state/log" 'config --format json'), pull=$(count_in "$DEPLOY2/state/log" 'pull '), up=$(count_in "$DEPLOY2/state/log" 'compose-up '))"
+elif [ "$(readlink "$DEPLOY2/dep/current")" != "$DEPLOY2/dep/releases/old" ]; then
+  bad "rollback: current chưa trỏ lại bản trước"
+elif compgen -G "$DEPLOY2/dep/.deploy-tmp.*" >/dev/null; then
+  bad "rollback: thư mục temp của deploy chưa được dọn"
+else
+  ok "rollback: chỉ compose up tối thiểu, không pull/listing, dọn temp"
+fi
 
 # 12. Hợp đồng tĩnh: deploy dùng helper + builder default; builder CI chỉ còn ở workflow CI.
 if has "$DEPLOY" 'scripts/deploy-docker.sh' && has "$HELPER" 'BUILDX_BUILDER=default' \

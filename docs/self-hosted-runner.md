@@ -61,6 +61,9 @@ Năm runner nhận job độc lập, nên tối đa 5 job self-hosted chạy cù
 - Deploy **không** dùng builder `video-factory-ci` của workflow đó: `scripts/deploy-docker.sh` đặt
   `BUILDX_BUILDER=default` (docker driver dùng chung local image store), nên base image đã cache
   không cần registry. Chỉ job CI build image mới dùng builder `docker-container`.
+- Deploy cũng không ghi đăng nhập Docker Hub vào `~/.docker` của user runner dùng chung: nếu có
+  `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`, `docker login` dùng `DOCKER_CONFIG` tạm (0700) dưới thư mục
+  temp của lần deploy, và thư mục đó bị xoá khi deploy kết thúc.
 - Khi cả 5 runner bận (ví dụ một `server-check` `image-bench` tới 150 phút cùng nhiều PR), job mới vẫn
   chờ. Rollback gấp: huỷ bớt job đang chạy rồi chạy lại Deploy.
 - Job song song dùng chung CPU, RAM, GPU và đĩa với production; build image song song tốn đĩa nhiều.

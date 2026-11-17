@@ -619,9 +619,11 @@ COMPOSE_PROFILES=
 - **Chỉ kéo image còn thiếu.** Image ghim tag đã có trên máy thì bỏ qua (`docker image inspect`);
   tag mới hoặc image bị xoá mới kéo. Mỗi image thử tối đa 3 lượt, chờ 10 s rồi 30 s. Kéo hỏng
   nhưng đúng image/tag đã có trên máy thì tiếp tục kèm cảnh báo; chỉ dừng khi image vắng mặt.
-- **Kéo trước image nền của build.** Mọi `FROM` trong Dockerfile mà Compose build dùng được kéo
-  theo cùng đường (bỏ qua alias stage và `scratch`). Compose khai báo `build.pull: false`, nên
-  `compose up --build` dùng image đã có trong local store thay vì hỏi registry cho từng base.
+- **Kéo trước image nền của build.** Mọi `FROM` ghim tag cụ thể trong Dockerfile mà Compose build
+  dùng được kéo theo cùng đường (bỏ qua alias stage và `scratch`). Compose khai báo `build.pull: false`,
+  nên `compose up --build` dùng image đã có trong local store thay vì hỏi registry cho từng base.
+  `FROM` thiếu tag, dùng `:latest`, dùng `ARG`, hoặc Dockerfile không đọc được làm deploy dừng với lỗi
+  rõ: image cũ sẽ không bị đóng băng âm thầm.
 - **Build bằng docker driver mặc định.** Deploy đặt `BUILDX_BUILDER=default`, không dùng builder
   `docker-container` `video-factory-ci` của `video-factory-image.yml`: builder đó có image store
   riêng nên luôn phải hỏi registry cho base image, còn nó chỉ cần cho cache `type=gha` của CI.
@@ -631,10 +633,14 @@ COMPOSE_PROFILES=
   về tên gốc, kể cả image nền `library/*`. Image ngoài Docker Hub không dùng mirror.
 - **Đăng nhập Docker Hub (tùy chọn):** đặt Secrets `DOCKERHUB_USERNAME` và `DOCKERHUB_TOKEN`
   (token chỉ đọc). Deploy đăng nhập trước lần kéo đầu tiên; token chỉ vào stdin của
-  `docker login --password-stdin`, không vào argv hay log. Thiếu một trong hai thì bỏ qua đăng nhập
-  kèm cảnh báo; đăng nhập hỏng cũng không chặn deploy.
+  `docker login --password-stdin`, không vào argv hay log. Docker dùng `DOCKER_CONFIG` tạm (0700) dưới
+  thư mục temp của deploy và thư mục đó bị xoá khi kết thúc, nên token không nằm lại trên host dùng
+  chung. Thiếu một trong hai thì bỏ qua đăng nhập kèm cảnh báo; đăng nhập hỏng cũng không chặn deploy.
+- **Rollback tối thiểu:** nhánh rollback của `deploy.sh` chỉ chạy `docker compose up` với release
+  trước, không đọc Compose JSON, không kéo image và không cần `python3`, nên rollback vẫn chạy khi
+  bước chuẩn bị image của deploy mới hỏng.
 - **Thông báo Telegram:** lỗi mạng được thử lại 2 lần (chờ 2 s, 5 s), chỉ in mã HTTP, không in token;
-  gửi hỏng không làm deploy lỗi.
+  lỗi 4xx vĩnh viễn (trừ 429) không thử lại; gửi hỏng không làm deploy lỗi.
 
 
 ---

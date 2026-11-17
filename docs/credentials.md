@@ -59,9 +59,12 @@ Server cần sẵn: Docker Compose, `rsync`, và `$DEPLOY_DIR/shared/settings.en
 Deploy chỉ kéo image còn thiếu, thử lại 3 lượt (chờ 10 s, 30 s), rồi mới dừng; kéo hỏng nhưng image
 đúng tag đã có trên máy thì tiếp tục kèm cảnh báo. Bật fallback mirror bằng
 Variable `REGISTRY_MIRROR=mirror.gcr.io`: deploy kéo `<mirror>/<namespace>/<repo>:<tag>` rồi tag về
-tên gốc, kể cả image nền trong `FROM` của Dockerfile. Nếu Docker Hub cần tài khoản, đặt Secrets
+tên gốc, kể cả image nền trong `FROM` của Dockerfile. Chỉ những `FROM` đã ghim tag cụ thể mới được kéo
+trước; `FROM` thiếu tag, dùng `:latest`, dùng `ARG`, hoặc Dockerfile không đọc được thì deploy dừng với
+lỗi rõ thay vì đóng băng image cũ trong local store. Nếu Docker Hub cần tài khoản, đặt Secrets
 `DOCKERHUB_USERNAME` và `DOCKERHUB_TOKEN` (token chỉ đọc); token chỉ đi qua stdin của
-`docker login --password-stdin`, không vào argv hay log. Cả hai đều tùy chọn, thiếu thì deploy vẫn chạy.
+`docker login --password-stdin`, không vào argv hay log, và Docker dùng `DOCKER_CONFIG` tạm (0700) bị xoá
+khi kéo xong nên token không nằm lại trên host. Cả hai đều tùy chọn, thiếu thì deploy vẫn chạy.
 
 ### Tailscale
 
