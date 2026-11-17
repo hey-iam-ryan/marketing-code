@@ -651,6 +651,147 @@ def delegated_jobs_left_without_service(
     return tuple(pending)
 
 
+def cancel_delegated_jobs_without_service(
+    env: Mapping[str, str], *, clock: Callable[[], float] = time.time
+) -> tuple[str, ...]:
+    """Đường quét tối thiểu khi không có ``ApprovalService``: chỉ DB + hàng đợi.
+
+    ``APPROVAL_ENABLED`` tắt thì không có vòng Telegram nào chạy, nhưng job đã xếp
+    theo một lần tự duyệt cũ vẫn có thể đăng. Hàm này mở đúng state DB và các hàng
+    đợi đã cấu hình, hủy mọi job ``queued``/``failed`` thuộc yêu cầu do ủy quyền
+    duyệt và rút yêu cầu/kịch bản tương ứng — không gọi Telegram, không bật polling.
+    Job ``sending``/``sent`` không bị đụng; lỗi DB/hàng đợi được log và lần khởi
+    động sau thử lại. Trả các ``short_id`` đã xử lý xong.
+    """
+    logger = logging.getLogger(__name__)
+    if not isinstance(env, Mapping):
+        return ()
+    try:
+        state_db = _env_text(env, STATE_DB_ENV)
+        targets_raw = _env_text(env, TARGET_QUEUES_ENV)
+    except TypeError:
+        return ()
+    # Chỉ chạy khi cấu hình đã chỉ rõ DB; không tự tạo DB mặc định lúc tắt tính năng.
+    if not state_db or not targets_raw or not os.path.exists(state_db):
+        return ()
+    try:
+        target_queues = parse_queue_map(TARGET_QUEUES_ENV, targets_raw)
+    except ValueError:
+        return ()
+    paths = sorted(
+        {path for path in target_queues.values() if os.path.exists(path)}
+    )
+    if not paths:
+        return ()
+    store: ApprovalStore | None = None
+    queues: dict[str, OpsQueue] = {}
+    done: list[str] = []
+    try:
+        store = ApprovalStore(state_db)
+        for path in paths:
+            queues[path] = OpsQueue(path)
+        requests = store.delegated_requests_for_sweep()
+    except (OSError, sqlite3.Error):
+        logger.warning(
+            "Không mở được DB để hủy job tự duyệt khi duyệt Telegram tắt; bỏ qua"
+        )
+        if store is not None:
+            store.close()
+        for queue in queues.values():
+            queue.close()
+        return ()
+    try:
+        now = float(clock())
+        for request in requests:
+            try:
+                if request.kind == KIND_SCRIPT:
+                    if request.state == "approved":
+                        store.withdraw_auto_approval(
+                            request.short_id,
+                            reason=DELEGATION_DISABLED,
+                            at=now,
+                            notify=False,
+                        )
+                    store.settle_script_request(request.short_id, now)
+                    done.append(request.short_id)
+                    continue
+                recorded = {
+                    job.account: job
+                    for job in store.jobs_for(request.short_id)
+                }
+                accounts = set(recorded)
+                accounts.update(request.targets or ())
+                cancelled: list[str] = []
+                published = False
+                unresolved = False
+                for account in sorted(accounts):
+                    path = target_queues.get(account)
+                    queue = queues.get(path) if path is not None else None
+                    if queue is None:
+                        continue
+                    current = queue.get(request.content_id, account)
+                    if current is None:
+                        continue
+                    if current.state in (State.SENDING, State.SENT):
+                        published = True
+                        continue
+                    if current.state not in (State.QUEUED, State.FAILED):
+                        continue
+                    try:
+                        cancelled_job = queue.cancel(
+                            request.content_id, account
+                        )
+                    except Exception:
+                        unresolved = True
+                        continue
+                    if cancelled_job is not None:
+                        cancelled.append(account)
+                        continue
+                    after = queue.get(request.content_id, account)
+                    if after is not None and after.state in (
+                        State.SENDING,
+                        State.SENT,
+                    ):
+                        published = True
+                    elif after is not None and after.state in (
+                        State.QUEUED,
+                        State.FAILED,
+                    ):
+                        unresolved = True
+                for account in cancelled:
+                    store.mark_job_notified(
+                        request.short_id, account, now
+                    )
+                if published or unresolved:
+                    # Còn job đã gửi hoặc chưa hủy được: giữ yêu cầu để lần sau
+                    # quét tiếp, không bao giờ rút khi còn job có thể đăng.
+                    continue
+                store.withdraw_auto_approval(
+                    request.short_id,
+                    reason=DELEGATION_DISABLED,
+                    at=now,
+                    notify=False,
+                )
+                store.settle_delegated_request(request.short_id, now)
+                done.append(request.short_id)
+            except (OSError, sqlite3.Error):
+                logger.warning(
+                    "Không hủy được job tự duyệt %s khi duyệt Telegram tắt;"
+                    " thử lại lần khởi động sau",
+                    request.short_id,
+                )
+    finally:
+        for queue in queues.values():
+            queue.close()
+        store.close()
+    if done:
+        logger.warning(
+            "APPROVAL_ENABLED đang tắt: đã hủy %d yêu cầu tự duyệt còn chờ đăng",
+            len(done),
+        )
+    return tuple(done)
+
+
 def _queue_has_pending_job(db_path: str, content_id: str, account: str) -> bool:
     """Job trong hàng đợi còn ``queued``/``failed`` (đọc chỉ, lỗi coi như không)."""
     try:

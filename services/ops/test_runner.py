@@ -13,7 +13,10 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from approvals import ApprovalStore
+from approvals import (
+    ApprovalStore,
+    delegated_jobs_left_without_service,
+)
 from dispatcher import DispatcherStore, InlineExecutor
 from ops_queue import OpsQueue, State
 from reports import ReportKind
@@ -371,7 +374,7 @@ class BuildApprovalsTest(unittest.TestCase):
         with self.assertLogs(level=logging.ERROR):
             self.assertIsNone(build_approvals(self.env(APPROVAL_TARGET_QUEUES='')))
 
-    def test_disabled_approval_warns_about_queued_delegated_jobs(self):
+    def test_disabled_approval_cancels_queued_delegated_jobs(self):
         state_db = str(self.root / 'approvals.db')
         queue_path = str(self.root / 'telegram.db')
         queue = OpsQueue(queue_path)
@@ -405,19 +408,27 @@ class BuildApprovalsTest(unittest.TestCase):
         )
         queue.approve('vn-0001', 'telegram-main', digest, 2.0)
 
-        with self.assertLogs(level=logging.WARNING) as logs:
-            self.assertIsNone(
-                build_approvals(
-                    {
-                        'APPROVAL_STATE_DB': state_db,
-                        'APPROVAL_TARGET_QUEUES': (
-                            f'telegram-main={queue_path}'
-                        ),
-                    }
-                )
-            )
+        env = {
+            'APPROVAL_STATE_DB': state_db,
+            'APPROVAL_TARGET_QUEUES': f'telegram-main={queue_path}',
+        }
+        with self.assertLogs(level=logging.WARNING):
+            self.assertIsNone(build_approvals(env))
 
-        self.assertIn('còn 1 job tự duyệt', '\n'.join(logs.output))
+        self.assertEqual(
+            {job.state for job in queue.list_jobs()}, {State.CANCELLED}
+        )
+        request = store.get_request('abcdefgh')
+        assert request is not None
+        self.assertEqual(request.state, 'expired')
+        self.assertEqual(delegated_jobs_left_without_service(env), ())
+
+        # Lần khởi động sau không đọc lại job đã hủy.
+        with self.assertLogs(level=logging.INFO):
+            self.assertIsNone(build_approvals(env))
+        self.assertEqual(
+            {job.state for job in queue.list_jobs()}, {State.CANCELLED}
+        )
 
     def test_complete_config_polls_callbacks_through_fake_transport(self):
         transport = FakeTransport()

@@ -31,6 +31,7 @@ from approvals import (
     ApprovalService,
     ApprovalStore,
     approval_settings_from_env,
+    cancel_delegated_jobs_without_service,
     delegated_jobs_left_without_service,
     dispatcher_job_reader,
 )
@@ -317,6 +318,7 @@ def build_approvals(
         logging.error('Cấu hình duyệt Telegram không hợp lệ: %s', exc)
         return None
     if settings is None:
+        cancel_delegated_jobs_without_service(env, clock=clock)
         pending = delegated_jobs_left_without_service(env)
         if pending:
             logging.warning(
