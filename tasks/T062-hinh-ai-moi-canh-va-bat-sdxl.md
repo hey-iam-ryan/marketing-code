@@ -2,6 +2,7 @@
 id: T062
 title: "[Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng"
 stream: S2
+issue: 294
 status: dang-lam
 wait: []
 ---

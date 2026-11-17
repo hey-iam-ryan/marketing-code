@@ -165,16 +165,25 @@ class VoicePassTest(unittest.TestCase):
 
         self.assertEqual(outcome.reason, "voice_stale")
 
+    def test_voice_under_three_minute_limit_passes_voice_pass(self):
+        outcome = self.run_voice_pass(voice_script(s1=80.0, s2=60.0, s3=30.0))
+
+        self.assertTrue(outcome.ok, outcome.as_dict())
+        self.assertEqual(outcome.reason, "voice_done")
+        self.assertAlmostEqual(
+            sum(self.manifest()["scene_durations"].values()), 170.0, places=3
+        )
+
     def test_voice_over_format_limit_fails_voice_pass(self):
-        # Kế hoạch 13 giây qua cổng, nhưng giọng thật 65 giây vượt giới hạn short 60 giây.
-        outcome = self.run_voice_pass(voice_script(s1=30.0, s2=20.0, s3=15.0))
+        # Kế hoạch 13 giây qua cổng, nhưng giọng thật 181 giây vượt giới hạn short 180 giây.
+        outcome = self.run_voice_pass(voice_script(s1=80.0, s2=61.0, s3=40.0))
 
         self.assertFalse(outcome.ok)
         self.assertEqual(outcome.reason, "too_long")
         failed = json.loads((self.directory / protocol.VOICE_FAILED_NAME).read_text(encoding="utf-8"))
         self.assertEqual(failed["reason"], "too_long")
-        self.assertAlmostEqual(failed["total_s"], 65.0, places=3)
-        self.assertAlmostEqual(failed["limit_s"], 60.0, places=3)
+        self.assertAlmostEqual(failed["total_s"], 181.0, places=3)
+        self.assertAlmostEqual(failed["limit_s"], 180.0, places=3)
         self.assertFalse((self.directory / protocol.VOICE_MANIFEST_NAME).exists())
         self.assertFalse((self.directory / protocol.VOICE_DIR_NAME).exists())
 

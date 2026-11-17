@@ -44,7 +44,7 @@ Thành phần chưa bật ở phase hiện tại thì bỏ qua. Việc định k
 **Điểm dừng:** sau 30 video hoặc 60 ngày, nếu giữ chân trung bình < 30% và < 500 lượt xem/video thì đề xuất đổi sang chủ đề số 2.
 
 ## Hướng kênh (chốt 2026-11-10)
-- **Thể loại:** Shorts kể chuyện lạ có thật, dưới 60 giây: lừa đảo và tội phạm ngớ ngẩn, chuyện mạng xã hội, đổi đời và cảm động, chính trị và lịch sử kỳ lạ. Làm cùng thể loại với các kênh khác nhưng **không sao chép**: không lấy video của kênh khác làm nguồn, kể lại từ nguồn gốc bằng giọng riêng.
+- **Thể loại:** Shorts kể chuyện lạ có thật, tối đa 3 phút (ưu tiên ngắn gọn): lừa đảo và tội phạm ngớ ngẩn, chuyện mạng xã hội, đổi đời và cảm động, chính trị và lịch sử kỳ lạ. Làm cùng thể loại với các kênh khác nhưng **không sao chép**: không lấy video của kênh khác làm nguồn, kể lại từ nguồn gốc bằng giọng riêng.
 - **Sự thật:** mỗi tình tiết cần **≥ 2 nguồn độc lập** (khác tên miền), ghi URL vào thẻ. Không đủ nguồn thì bỏ tình tiết hoặc bỏ chuyện.
 - **Người thật:** người của công chúng và sự kiện đã được báo chí đưa tin thì được kể khi đủ nguồn; **người thường không nêu tên**. Chủ đề nhạy cảm vẫn là 🔴 (xem `phan-quyen.md`).
 - **Hình ảnh:** ảnh/clip tin tức thật kèm đồ họa riêng. Ưu tiên nguồn public domain/Creative Commons; ảnh/clip theo lập luận sử dụng hợp lý (`fair-use-claim`) phải hiện rõ khi gửi duyệt kịch bản. Clip ≤ 5 giây, luôn có lời kể. **Không bao giờ tự tải** từ YouTube, TikTok, Facebook, X.

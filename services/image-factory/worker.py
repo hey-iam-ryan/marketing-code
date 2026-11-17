@@ -77,11 +77,33 @@ class Generator(Protocol):
     def generate(self, prompt: str, negative_prompt: str, seed: int, width: int, height: int) -> bytes: ...
 
 
+# Câu phủ định như "không giống mặt người thật" là yêu cầu an toàn, không phải đòi ảnh thật. Một từ
+# cấm được bỏ qua khi trong cùng mệnh đề, tối đa 3 từ trước nó, có từ phủ định và giữa hai từ không có
+# từ đảo ý ("không hoạt hình mà như thật" vẫn bị từ chối).
+_NEGATION_WORDS = frozenset({
+    "không", "chẳng", "chả", "đừng", "tránh", "no", "not", "non", "never", "without", "avoid",
+})
+_CONTRAST_WORDS = frozenset({"mà", "nhưng", "but", "rather", "instead"})
+_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?()\[\]\"\n—–]")
+_NEGATION_WINDOW = 3
+
+
+def _is_negated(prompt: str, start: int) -> bool:
+    clause = _CLAUSE_SPLIT_RE.split(prompt[:start])[-1]
+    words = clause.lower().replace("-", " ").split()[-(_NEGATION_WINDOW + 1):]
+    for index in range(len(words) - 1, -1, -1):
+        if words[index] in _CONTRAST_WORDS:
+            return False
+        if words[index] in _NEGATION_WORDS:
+            return True
+    return False
+
+
 def check_prompt(prompt: str) -> str | None:
     """Lý do từ chối prompt, hoặc ``None`` nếu được phép."""
-    found = _REALISM_RE.search(prompt)
-    if found:
-        return f"prompt đòi hình như ảnh thật: '{found.group(1)}'"
+    for found in _REALISM_RE.finditer(prompt):
+        if not _is_negated(prompt, found.start()):
+            return f"prompt đòi hình như ảnh thật: '{found.group(1)}'"
     return None
 
 

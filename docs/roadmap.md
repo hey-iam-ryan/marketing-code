@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 49/62 task xong.
+Tiến độ chung: 49/64 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -21,7 +21,7 @@ Tiến độ: 9/9
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 19/24
+Tiến độ: 19/25
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -47,8 +47,9 @@ Tiến độ: 19/24
 | T048 | Nâng trần token mặc định khi chấm chuyện lên 16000 | xong | T030 | #219 |
 | T050 | Prompt viết kịch bản sinh video.mood và scene.audio.effect cho nhạc nền | xong | — | #233 |
 | T052 | Motion: kế hoạch cảnh JSON + HTML tự do, chạy OpenCode Go deepseek-v4.1-flash | dang-lam | — | #265 |
-| T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | — |
-| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | dang-lam | — | — |
+| T059 | [Ryan] Nguồn xu hướng toàn cầu cho chọn chuyện | cho-duyet | — | #290 |
+| T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | dang-lam | — | #294 |
+| T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | inbox | T052 | #311 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
@@ -66,11 +67,11 @@ Tiến độ: 9/11
 | T038 | Nối Telegram Channel vào runner Ops để đăng gói đã duyệt | xong | — | #137 |
 | T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
-| T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | — |
+| T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | #291 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 12/18
+Tiến độ: 12/19
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -85,10 +86,11 @@ Tiến độ: 12/18
 | T041 | MCP Ops tạo và gửi kịch bản nháp | xong | — | #172 |
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
-| T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | — |
-| T054 | [Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | ready | — | — |
-| T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | — |
-| T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | — |
-| T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | — |
+| T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | #274 |
+| T054 | [Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | ready | — | #285 |
+| T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
+| T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
+| T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | — |
-| T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | — |
+| T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
+| T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | cho-duyet | — | — |
