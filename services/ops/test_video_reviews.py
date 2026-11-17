@@ -597,6 +597,13 @@ class PromptNotesTest(unittest.TestCase):
         self.assertIn(str(DEFAULT_PROMPT_DAYS), notes)
         self.assertLessEqual(len(notes), MAX_NOTE_CHARS)
 
+    def test_notes_are_length_capped(self):
+        labels = tuple(f"label_{index}" for index in range(DEFAULT_PROMPT_LABELS))
+        self.seed(issues=labels, suggestion="y" * 160)
+        notes = prompt_notes_for("vn-0001", self.env)
+        self.assertTrue(notes.endswith("…"))
+        self.assertLessEqual(len(notes), MAX_NOTE_CHARS)
+
     def test_top_labels_are_capped(self):
         labels = tuple(f"l{index}" for index in range(10))
         self.seed(issues=labels, suggestion="")
