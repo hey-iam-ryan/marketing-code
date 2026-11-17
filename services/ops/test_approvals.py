@@ -2971,6 +2971,66 @@ class ApprovalDelegationTest(unittest.TestCase):
                 )
                 self.assertIn("chưa rõ", self.confirmations()[-1])
 
+    def test_grant_allowlist_matches_accented_words_not_folded_tones(self):
+        cases = {
+            "em tự duyệt 2 ngày 3 video nhé": "grant",
+            "ủy quyền tự duyệt 24h": "grant",
+            "uỷ quyền tự duyệt trong 2 ngày": "grant",
+            "từ giờ em tự duyệt nhé": "grant",
+            "cho phép tự duyệt 1 ngày 5 video": "grant",
+            "em tự duyệt đi": "grant",
+            "tự duyệt trong 1 giờ": "grant",
+            "ủy quyền 0,5 ngày": "grant",
+            "ngưng tự duyệt": "revoke",
+            "ngừng tự duyệt": "revoke",
+            "hủy tự duyệt": "revoke",
+            "huỷ tự duyệt": "revoke",
+            "bỏ tự duyệt": "revoke",
+            "thôi tự duyệt": "revoke",
+            "tạm dừng tự duyệt": "revoke",
+            "dừng tự quyết": "revoke",
+            "đừng ủy quyền": "revoke",
+            "đừng tự quyết": "revoke",
+            "dừng uỷ quyền": "revoke",
+            "không ủy quyền": "revoke",
+            "tắt tự duyệt": "revoke",
+            "cấm tự duyệt": "revoke",
+            "stop tự duyệt": "revoke",
+            "ko tự duyệt": "revoke",
+            "k tự duyệt": "revoke",
+            "sử dụng bộ tự duyệt": "revoke",
+            "tất cả tự duyệt": "revoke",
+            "thời hạn tự duyệt": "revoke",
+            "chớ tự duyệt": "revoke",
+            "chớ ủy quyền nhé": "revoke",
+            "chớ cho tự duyệt": "revoke",
+            "tự duyệt thì sao": "clarify",
+            "có nên ủy quyền tự duyệt": "clarify",
+            "tôi đâu có ủy quyền tự duyệt": "clarify",
+            "hổng ủy quyền tự duyệt": "clarify",
+            "chẳng tự duyệt": "clarify",
+            "ủy quyền tự duyệt tối đa bao nhiêu video": "clarify",
+            "khi nào tự duyệt": "clarify",
+            "tôi sẽ ủy quyền tự duyệt sau": "clarify",
+            "Hermes tự quyết tiêu đề đi": "clarify",
+            "tự quyết": "clarify",
+            "tự duyệt là gì": "clarify",
+            "tự duyệt?": "clarify",
+            "chờ ủy quyền": "clarify",
+            "chờ tự duyệt": "clarify",
+            "chợ tự duyệt": "clarify",
+            "dì tự duyệt": "clarify",
+            "nhà tự duyệt": "clarify",
+            "nhẹ tự duyệt": "clarify",
+            "ánh tự duyệt": "clarify",
+            "êm tự duyệt": "clarify",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(
+                    parse_delegation_intent(text).action, expected
+                )
+
     def test_allowlisted_imperative_grants_are_parsed(self):
         cases = {
             "em tự duyệt 2 ngày 3 video nhé": (48.0, 3),

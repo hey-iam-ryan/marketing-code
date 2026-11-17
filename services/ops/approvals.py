@@ -192,26 +192,33 @@ _DELEGATION_PHRASES = ("uy quyen", "tu duyet", "tu quyet")
 # Chỉ các dạng mệnh lệnh rõ ràng dưới đây mới được cấp quyền. Địa chỉ/lịch sự chỉ
 # được phép ở dạng nguyên token; mọi token lạ đều làm câu thành "hỏi lại" thay vì
 # đoán ý, nên không phải chạy theo từng cách phủ định mới.
+# So khớp trên chữ NFC còn dấu: "chớ/chờ/chợ" không được lọt vào "cho",
+# "dì" không lọt vào "đi", "nhà" không lọt vào "nha", "nhẹ" không lọt vào "nhé",
+# "ánh"/"êm" không lọt vào "anh"/"em". Chỉ giữ đúng các biến thể dấu thanh cũ/mới
+# của "ủy/uỷ" bằng cách liệt kê tường minh.
 _ADDRESS_PHRASES = (
-    ("tu", "bay", "gio"),
-    ("tu", "gio"),
+    ("từ", "bây", "giờ"),
+    ("từ", "giờ"),
     ("em",),
     ("hermes",),
     ("team",),
     ("anh",),
     ("cho",),
-    ("nhe",),
+    ("nhé",),
     ("nha",),
-    ("di",),
-    ("luon",),
+    ("đi",),
+    ("luôn",),
 )
 _GRANT_TOKEN_PHRASES = (
-    ("uy", "quyen", "tu", "duyet"),
-    ("cho", "phep", "tu", "duyet"),
-    ("duoc", "tu", "duyet"),
-    ("uy", "quyen", "duyet"),
-    ("tu", "duyet"),
-    ("uy", "quyen"),
+    ("ủy", "quyền", "tự", "duyệt"),
+    ("uỷ", "quyền", "tự", "duyệt"),
+    ("cho", "phép", "tự", "duyệt"),
+    ("được", "tự", "duyệt"),
+    ("ủy", "quyền", "duyệt"),
+    ("uỷ", "quyền", "duyệt"),
+    ("tự", "duyệt"),
+    ("ủy", "quyền"),
+    ("uỷ", "quyền"),
 )
 _DURATION_UNITS = {
     "giờ": 1.0,
@@ -235,6 +242,8 @@ _STOP_WORDS = (
     "ko",
     "k",
 )
+# Phủ định phải so trên chữ còn dấu vì "chớ" bỏ dấu trùng "cho" (địa chỉ hợp lệ).
+_ACCENTED_STOP_WORDS = ("chớ",)
 _QUESTION_MARKERS = (
     "?",
     "？",
@@ -800,7 +809,9 @@ def parse_delegation_intent(text: object) -> DelegationIntent:
         return DelegationIntent("ignore")
     normalized = _normalized_delegation_text(text)
     folded = _fold_spelling(normalized)
-    has_stop = any(_contains_phrase(folded, word) for word in _STOP_WORDS)
+    has_stop = any(
+        _contains_phrase(folded, word) for word in _STOP_WORDS
+    ) or any(_contains_phrase(normalized, word) for word in _ACCENTED_STOP_WORDS)
     has_delegation = any(
         _contains_phrase(folded, phrase) for phrase in _DELEGATION_PHRASES
     )
@@ -816,9 +827,10 @@ def parse_delegation_intent(text: object) -> DelegationIntent:
         return DelegationIntent("revoke")
     if not question:
         tokens = _delegation_tokens(normalized)
+        raw_tokens = [token[0] for token in tokens]
         folded_tokens = [token[1] for token in tokens]
-        for start in _address_prefix_ends(folded_tokens):
-            end = _match_grant_tokens(folded_tokens, start)
+        for start in _address_prefix_ends(raw_tokens):
+            end = _match_grant_tokens(raw_tokens, start)
             if end is None:
                 continue
             limits = _parse_grant_limits(tokens, folded_tokens, end)
@@ -843,30 +855,30 @@ def _delegation_tokens(normalized: str) -> list[tuple[str, str]]:
     return [(raw, _fold_spelling(raw)) for raw in cleaned.split()]
 
 
-def _match_address(folded: list[str], start: int) -> int | None:
-    """Khớp một cụm địa chỉ/lịch sự tại ``start``; trả vị trí sau cụm."""
+def _match_address(tokens: list[str], start: int) -> int | None:
+    """Khớp một cụm địa chỉ/lịch sự (còn dấu) tại ``start``."""
     for phrase in _ADDRESS_PHRASES:
-        if tuple(folded[start : start + len(phrase)]) == phrase:
+        if tuple(tokens[start : start + len(phrase)]) == phrase:
             return start + len(phrase)
     return None
 
 
-def _address_prefix_ends(folded: list[str]) -> list[int]:
+def _address_prefix_ends(tokens: list[str]) -> list[int]:
     """Mọi vị trí kết thúc hợp lệ của phần địa chỉ/lịch sự ở đầu câu."""
     reachable = {0}
-    for index in range(len(folded) + 1):
+    for index in range(len(tokens) + 1):
         if index not in reachable:
             continue
-        end = _match_address(folded, index)
+        end = _match_address(tokens, index)
         if end is not None:
             reachable.add(end)
     return sorted(reachable)
 
 
-def _match_grant_tokens(folded: list[str], start: int) -> int | None:
-    """Khớp cụm cấp quyền dài nhất tại ``start``; trả vị trí sau cụm."""
+def _match_grant_tokens(tokens: list[str], start: int) -> int | None:
+    """Khớp cụm cấp quyền dài nhất (còn dấu) tại ``start``."""
     for phrase in _GRANT_TOKEN_PHRASES:
-        if tuple(folded[start : start + len(phrase)]) == phrase:
+        if tuple(tokens[start : start + len(phrase)]) == phrase:
             return start + len(phrase)
     return None
 
@@ -886,8 +898,9 @@ def _parse_grant_limits(
     duration_seen = False
     quota_seen = False
     total = len(tokens)
+    raw_tokens = [token[0] for token in tokens]
     while index < total:
-        address_end = _match_address(folded, index)
+        address_end = _match_address(raw_tokens, index)
         if address_end is not None:
             index = address_end
             continue
