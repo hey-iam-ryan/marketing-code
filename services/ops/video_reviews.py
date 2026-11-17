@@ -6,12 +6,22 @@ danh sách cố định và câu gợi ý ngắn do model viết; **không** ch�
 Internet thô. Nhờ vậy agent sau (writer/motion/image) đọc lại được lỗi lặp mà không cần
 đọc media.
 
+Cột lý do: ``video_reviews.skip_reason`` là lý do **dừng cả lượt** (``quota``,
+``requests``, ``budget``, ``config``, ``import``, ``internal``, ``no_scenes``);
+``video_frame_reviews.reason`` là lý do **một frame** không có điểm (``extract``,
+``format``, ``model_error``, ``internal``). Nhờ vậy một lần ffmpeg lỗi không còn làm mất
+nhận xét của các frame khác.
+
+Câu gợi ý do model viết được làm sạch bằng ``content.textutil.prompt_safe_text`` **trước
+khi ghi**, vì slice 2 sẽ ghép nó vào prompt của agent khác.
+
 Đường dẫn mặc định ``/data/video-reviews.db`` (env ``VIDEO_REVIEW_STATE_DB``), cùng kiểu
 với ``REPORT_STATE_DB``/``SCRIPT_DRAFT_STATE_DB``. Schema có phiên bản qua
 ``PRAGMA user_version`` và migration chỉ chạy một lần; mở DB của bản mới hơn thì từ chối
 thay vì ghi đè.
 
-Chỉ dùng thư viện chuẩn; không mạng, không đọc key, không gọi LLM. Ví dụ::
+Chỉ dùng thư viện chuẩn và ``content.textutil`` (cũng chỉ stdlib); không mạng, không
+đọc key, không gọi LLM. Ví dụ::
 
     store = VideoReviewStore("/data/video-reviews.db")
     store.save_review(content_id="vn-0001", account="youtube-main", ...)
@@ -28,6 +38,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from content.textutil import prompt_safe_text
+
 ENV_DB = "VIDEO_REVIEW_STATE_DB"
 DEFAULT_DB_PATH = "/data/video-reviews.db"
 SCHEMA_VERSION = 1
@@ -40,6 +52,7 @@ DEFAULT_RECENT_LIMIT = 5
 MAX_RECENT_LIMIT = 10
 MAX_EXAMPLES = 2
 MAX_SUGGESTION_CHARS = 200
+MAX_REASON_CHARS = 32
 MAX_EXAMPLE_CHARS = 160
 MAX_NOTE_CHARS = 400
 
@@ -51,6 +64,7 @@ CREATE TABLE IF NOT EXISTS video_reviews (
     model           TEXT NOT NULL,
     prompt_version  TEXT NOT NULL,
     status          TEXT NOT NULL,
+    skip_reason     TEXT,
     avg_score       REAL,
     frames_reviewed INTEGER NOT NULL DEFAULT 0,
     frames_skipped  INTEGER NOT NULL DEFAULT 0,
@@ -66,7 +80,8 @@ CREATE TABLE IF NOT EXISTS video_frame_reviews (
     score       INTEGER,
     issues      TEXT NOT NULL DEFAULT '[]',
     suggestion  TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL
+    status      TEXT NOT NULL,
+    reason      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_video_frame_reviews_review
     ON video_frame_reviews(review_id);
@@ -136,11 +151,13 @@ class VideoReviewStore:
         frames_skipped: int,
         created_at: float,
         frames: Sequence[Mapping[str, Any]],
+        skip_reason: str | None = None,
     ) -> int:
         """Ghi một lượt review + các frame trong **một** transaction; trả ``review_id``.
 
         ``frames`` chứa các hàng đã thử (kể cả ``unreviewed``); ``frames_skipped`` có thể
         lớn hơn số hàng vì frame không thử (hết ngân sách/hạn mức) không có hàng riêng.
+        ``skip_reason`` chỉ là lý do dừng cả lượt; lý do của từng frame nằm ở hàng frame.
         """
         content = _text(content_id, "content_id", limit=64)
         owner = _text(account, "account", limit=100)
@@ -150,6 +167,9 @@ class VideoReviewStore:
             raise ValueError(
                 "status phải là một trong: " + ", ".join(sorted(REVIEW_STATUSES))
             )
+        stopped = _optional_text(
+            skip_reason, "skip_reason", limit=MAX_REASON_CHARS
+        )
         if avg_score is not None:
             avg_score = _finite(avg_score, "avg_score")
             if not 0.0 <= avg_score <= 5.0:
@@ -163,15 +183,16 @@ class VideoReviewStore:
         try:
             cursor = self._conn.execute(
                 "INSERT INTO video_reviews"
-                " (content_id, account, model, prompt_version, status, avg_score,"
-                " frames_reviewed, frames_skipped, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " (content_id, account, model, prompt_version, status, skip_reason,"
+                " avg_score, frames_reviewed, frames_skipped, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     content,
                     owner,
                     model_name,
                     prompt,
                     status,
+                    stopped,
                     avg_score,
                     reviewed,
                     skipped,
@@ -181,8 +202,9 @@ class VideoReviewStore:
             review_id = int(cursor.lastrowid)
             self._conn.executemany(
                 "INSERT INTO video_frame_reviews"
-                " (review_id, scene_id, frame_ts, score, issues, suggestion, status)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " (review_id, scene_id, frame_ts, score, issues, suggestion, status,"
+                " reason)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         review_id,
@@ -192,6 +214,7 @@ class VideoReviewStore:
                         issues_json,
                         suggestion,
                         frame_status,
+                        reason,
                     )
                     for (
                         scene_id,
@@ -200,6 +223,7 @@ class VideoReviewStore:
                         issues_json,
                         suggestion,
                         frame_status,
+                        reason,
                     ) in rows
                 ],
             )
@@ -313,13 +337,13 @@ def render_issue_notes(
     for item in issues:
         if not isinstance(item, Mapping):
             continue
-        label = item.get("label")
+        label = _flatten(item.get("label"), 64)
         count = item.get("count")
-        if not isinstance(label, str) or not label.strip():
+        if not label:
             continue
         if isinstance(count, bool) or not isinstance(count, int) or count < 1:
             continue
-        part = f"{label.strip()} ({count})"
+        part = f"{label} ({count})"
         examples = item.get("examples")
         if isinstance(examples, (list, tuple)):
             hint = next(
@@ -356,13 +380,18 @@ def _text(value: object, name: str, *, limit: int) -> str:
     return text
 
 
-def _flatten(value: object, limit: int) -> str:
+def _optional_text(value: object, name: str, *, limit: int) -> str | None:
+    """Chuỗi tùy chọn: ``None``/chuỗi rỗng thành ``None``; kiểu khác là lỗi."""
+    if value is None:
+        return None
     if not isinstance(value, str):
-        return ""
-    text = " ".join(value.split())
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)].rstrip() + "…"
+        raise ValueError(f"{name} phải là chuỗi hoặc null")
+    return _flatten(value, limit) or None
+
+
+def _flatten(value: object, limit: int) -> str:
+    """Chữ một dòng, đã làm sạch để ghép prompt (bỏ nháy/backtick/ngoặc nhọn)."""
+    return prompt_safe_text(value, limit)
 
 
 def _cap(text: str, limit: int) -> str:
@@ -414,6 +443,11 @@ def _frame_row(raw: Mapping[str, Any], index: int) -> tuple[Any, ...]:
             raise ValueError(f"frames[{index}].score phải là số nguyên 1–5")
     elif score is not None:
         raise ValueError(f"frames[{index}].score phải là null khi chưa review")
+    reason = _optional_text(
+        raw.get("reason"), f"frames[{index}].reason", limit=MAX_REASON_CHARS
+    )
+    if status == "reviewed" and reason is not None:
+        raise ValueError(f"frames[{index}].reason phải là null khi đã review")
     issues = raw.get("issues", ())
     if not isinstance(issues, (list, tuple)):
         raise ValueError(f"frames[{index}].issues phải là danh sách")
@@ -432,4 +466,5 @@ def _frame_row(raw: Mapping[str, Any], index: int) -> tuple[Any, ...]:
         json.dumps(labels, ensure_ascii=False),
         suggestion,
         status,
+        reason,
     )

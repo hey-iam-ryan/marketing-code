@@ -17,6 +17,7 @@ from content.frame_review import (  # noqa: E402
     DEFAULT_BUDGET_SECONDS,
     DEFAULT_FRAMES_PER_SCENE,
     DEFAULT_MAX_FRAMES,
+    FRAME_EXTRACT_TIMEOUT_SECONDS,
     ISSUE_LABELS,
     MAX_BUDGET_SECONDS,
     MAX_FRAMES_LIMIT,
@@ -29,8 +30,9 @@ from content.frame_review import (  # noqa: E402
     frame_targets,
     parse_frame_review,
     review_video,
+    scene_spans,
 )
-from content.llm import ModelError, QuotaExhausted  # noqa: E402
+from content.llm import LLM_TIMEOUT_SECONDS, ModelError, QuotaExhausted  # noqa: E402
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-body\xff\xd9"
 
@@ -45,6 +47,11 @@ def report_doc(scenes=None):
             {"id": "s2", "duration_s": 6.0, "start_s": 4.0, "end_s": 10.0},
         ],
     }
+
+
+def flat_report(count, duration=5.0):
+    """``count`` cảnh đều nhau, chỉ có ``duration_s`` (mốc cộng dồn)."""
+    return report_doc([{"id": f"s{index}", "duration_s": duration} for index in range(1, count + 1)])
 
 
 def review_json(
@@ -74,9 +81,11 @@ class FakeRunner:
         self.fail_at = fail_at
         self.calls = []
         self.parents = []
+        self.timeouts = []
 
     def __call__(self, args, **kwargs):
         self.calls.append(list(args))
+        self.timeouts.append(kwargs.get("timeout"))
         target = pathlib.Path(args[-1])
         self.parents.append(target.parent)
         if self.fail_at is not None and len(self.calls) == self.fail_at:
@@ -90,9 +99,11 @@ class FakeVisionClient:
         self.model = model
         self.replies = list(replies)
         self.calls = []
+        self.kwargs = []
 
     def reply(self, messages, **kwargs):
         self.calls.append(messages)
+        self.kwargs.append(dict(kwargs))
         item = self.replies[min(len(self.calls) - 1, len(self.replies) - 1)]
         if isinstance(item, BaseException):
             raise item
@@ -145,12 +156,18 @@ class SwitchTest(unittest.TestCase):
 
 
 class TargetsTest(unittest.TestCase):
-    def test_three_frames_per_scene_from_report_timeline(self):
+    def test_every_scene_gets_its_middle_frame_first(self):
         targets = frame_targets(report_doc())
         self.assertEqual(len(targets), 6)
-        self.assertEqual([item.scene_id for item in targets], ["s1", "s1", "s1", "s2", "s2", "s2"])
-        self.assertEqual([item.position for item in targets], ["start", "middle", "end"] * 2)
-        expected = [0.4, 2.0, 3.6, 4.6, 7.0, 9.4]
+        # Lượt 1: giữa của MỌI cảnh; lượt 2: đầu; lượt 3: cuối.
+        self.assertEqual(
+            [item.scene_id for item in targets], ["s1", "s2", "s1", "s2", "s1", "s2"]
+        )
+        self.assertEqual(
+            [item.position for item in targets],
+            ["middle", "middle", "start", "start", "end", "end"],
+        )
+        expected = [2.0, 7.0, 0.4, 4.6, 3.6, 9.4]
         for target, value in zip(targets, expected):
             self.assertAlmostEqual(target.frame_ts, value, places=3)
 
@@ -163,14 +180,75 @@ class TargetsTest(unittest.TestCase):
         )
         targets = frame_targets(report)
         self.assertEqual(len(targets), 6)
-        self.assertAlmostEqual(targets[3].frame_ts, 4.6, places=3)
+        middles = [item for item in targets if item.position == "middle"]
+        self.assertEqual([item.scene_id for item in middles], ["s1", "s2"])
+        self.assertAlmostEqual(middles[1].frame_ts, 7.0, places=3)
+        self.assertAlmostEqual(targets[2].frame_ts, 0.4, places=3)
+
+    def test_six_scenes_in_nine_frames_cover_every_scene(self):
+        targets = frame_targets(flat_report(6))
+        self.assertEqual(len(targets), 9)
+        self.assertEqual({item.scene_id for item in targets}, {f"s{index}" for index in range(1, 7)})
+        middles = [item.scene_id for item in targets if item.position == "middle"]
+        self.assertEqual(middles, [f"s{index}" for index in range(1, 7)])
+        self.assertEqual([item.position for item in targets[:6]], ["middle"] * 6)
+        self.assertEqual([item.position for item in targets[6:]], ["start"] * 3)
+
+    def test_eight_scenes_in_nine_frames_keep_one_middle_per_scene(self):
+        targets = frame_targets(flat_report(8))
+        self.assertEqual(len(targets), 9)
+        self.assertEqual([item.position for item in targets[:8]], ["middle"] * 8)
+        self.assertEqual(targets[8].position, "start")
+        self.assertEqual({item.scene_id for item in targets}, {f"s{i}" for i in range(1, 9)})
+
+    def test_twelve_scenes_are_sampled_evenly_and_keep_the_last_scene(self):
+        targets = frame_targets(flat_report(12))
+        self.assertEqual(len(targets), 9)
+        self.assertEqual([item.position for item in targets], ["middle"] * 9)
+        ids = [item.scene_id for item in targets]
+        self.assertEqual(ids[-1], "s12")
+        self.assertEqual(len(set(ids)), len(ids))
+        numbers = [int(scene_id[1:]) for scene_id in ids]
+        self.assertEqual(numbers, sorted(numbers))
+        # Cảnh được rải đều (không dồn 9 cảnh đầu).
+        self.assertGreater(numbers[1] - numbers[0], 0)
+        self.assertGreater(max(numbers), 9)
 
     def test_total_frame_cap_and_frames_per_scene(self):
         capped = frame_targets(report_doc(), max_frames=4)
         self.assertEqual(len(capped), 4)
-        self.assertEqual([item.scene_id for item in capped], ["s1", "s1", "s1", "s2"])
+        self.assertEqual([item.scene_id for item in capped], ["s1", "s2", "s1", "s2"])
+        self.assertEqual(
+            [item.position for item in capped], ["middle", "middle", "start", "start"]
+        )
         two = frame_targets(report_doc(), frames_per_scene=2)
-        self.assertEqual([item.position for item in two], ["start", "end"] * 2)
+        self.assertEqual([item.position for item in two], ["middle", "middle", "start", "start"])
+        one = frame_targets(report_doc(), frames_per_scene=1)
+        self.assertEqual([item.position for item in one], ["middle"] * 2)
+
+    def test_cap_must_cover_every_scene_or_sample_them(self):
+        targets = frame_targets(flat_report(12), max_frames=3)
+        ids = [item.scene_id for item in targets]
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(ids[0], "s1")
+        self.assertEqual(ids[-1], "s12")
+        numbers = [int(scene_id[1:]) for scene_id in ids]
+        self.assertEqual(numbers, sorted(numbers))
+
+    def test_scene_spans_skip_invalid_scenes(self):
+        spans = scene_spans(
+            report_doc(
+                [
+                    {"id": "s1", "duration_s": 4.0},
+                    {"id": "", "duration_s": 4.0},
+                    {"id": "s2", "duration_s": 0},
+                    {"id": "s3", "start_s": 10.0, "end_s": 12.0},
+                ]
+            )
+        )
+        self.assertEqual([item[0] for item in spans], ["s1", "s3"])
+        self.assertEqual(spans[0], ("s1", 0.0, 4.0))
+        self.assertEqual(spans[1], ("s3", 10.0, 12.0))
 
     def test_invalid_values_are_refused(self):
         self.assertEqual(frame_targets({}), [])
@@ -199,6 +277,17 @@ class ExtractTest(unittest.TestCase):
             self.assertAlmostEqual(float(args[args.index("-ss") + 1]), target.frame_ts)
             self.assertIn("scale=540:-2", args[args.index("-vf") + 1])
             self.assertIn("-frames:v", args)
+            self.assertEqual(runner.timeouts[0], FRAME_EXTRACT_TIMEOUT_SECONDS)
+
+    def test_timeout_is_injectable_and_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = make_video(tmp)
+            target = frame_targets(report_doc())[0]
+            runner = FakeRunner()
+            extract_frame(video, target, pathlib.Path(tmp) / "a.jpg", runner=runner, timeout=5)
+            self.assertEqual(runner.timeouts[0], 5.0)
+            with self.assertRaises(ValueError):
+                extract_frame(video, target, pathlib.Path(tmp) / "b.jpg", timeout=0)
 
     def test_missing_video_or_ffmpeg_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +326,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(review.issues, ("text_overflow",))
         self.assertEqual(review.suggestion, "Sửa chữ tràn")
         self.assertEqual(review.status, "reviewed")
+        self.assertIsNone(review.reason)
 
     def test_json_fence_is_accepted(self):
         raw = "```json\n" + review_json() + "\n```"
@@ -266,6 +356,19 @@ class ParseTest(unittest.TestCase):
         )
         self.assertLessEqual(len(review.suggestion), MAX_SUGGESTION_CHARS)
         self.assertTrue(review.suggestion.endswith("…"))
+
+    def test_suggestion_is_sanitised_for_later_prompts(self):
+        review = parse_frame_review(
+            review_json(
+                suggestion='Bỏ "chữ tràn" ở <góc> `phải`\n\tvà  dấu \\ nháy'
+            ),
+            scene_id="s1",
+            frame_ts=1.0,
+        )
+        for forbidden in ('"', "'", "`", "<", ">", "\n", "\t"):
+            self.assertNotIn(forbidden, review.suggestion, forbidden)
+        self.assertIn("chữ tràn", review.suggestion)
+        self.assertIn("góc", review.suggestion)
 
     def test_issue_enum_is_closed(self):
         self.assertIn("text_overflow", ISSUE_LABELS)
@@ -308,6 +411,8 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result.frames_reviewed, 6)
         self.assertEqual(result.frames_skipped, 0)
         self.assertEqual(result.avg_score, 5.0)
+        self.assertEqual(result.scenes_total, 2)
+        self.assertEqual(result.scenes_covered, 2)
         self.assertEqual(len(self.client.calls), 6)
         messages = self.client.calls[0]
         system = messages[0]["content"]
@@ -323,24 +428,44 @@ class ReviewTest(unittest.TestCase):
         prefix = "data:image/jpeg;base64,"
         self.assertTrue(data_uri.startswith(prefix))
         self.assertEqual(base64.b64decode(data_uri[len(prefix) :]), JPEG_BYTES)
-        section = result.as_manifest_section()
-        self.assertEqual(section["status"], "reviewed")
-        self.assertEqual(section["prompt_version"], "frame-review-v1")
-        self.assertEqual(section["frames_reviewed"], 6)
-        self.assertEqual(section["low_score_scenes"], [])
+        summary = result.as_summary()
+        self.assertEqual(summary["status"], "reviewed")
+        self.assertEqual(summary["prompt_version"], "frame-review-v1")
+        self.assertEqual(summary["frames_reviewed"], 6)
+        self.assertEqual(summary["scenes_total"], 2)
+        self.assertEqual(summary["scenes_covered"], 2)
+        self.assertEqual(summary["low_score_scenes"], [])
 
-    def test_low_score_scenes_are_compacted(self):
+    def test_low_score_scenes_are_aggregated_per_scene(self):
         result = self.run_review(
             replies=[review_json(score=2, issues=("ai_artifact",), suggestion="Tay méo")],
             max_frames=4,
         )
-        section = result.as_manifest_section()
-        self.assertEqual(len(section["low_score_scenes"]), 3)
-        first = section["low_score_scenes"][0]
-        self.assertEqual(first["scene_id"], "s1")
+        summary = result.as_summary()
+        low = summary["low_score_scenes"]
+        self.assertEqual(len(low), 2)
+        self.assertEqual([row["scene_id"] for row in low], ["s1", "s2"])
+        first = low[0]
         self.assertEqual(first["score"], 2)
         self.assertEqual(first["issues"], ["ai_artifact"])
-        self.assertAlmostEqual(first["frame_ts"], 0.4, places=3)
+        self.assertAlmostEqual(first["frame_ts"], 2.0, places=3)
+
+    def test_low_score_scene_merges_issues_of_its_frames(self):
+        result = self.run_review(
+            replies=[
+                review_json(score=3, issues=("text_overflow",)),
+                review_json(score=4),
+                review_json(score=2, issues=("ai_artifact",)),
+                review_json(score=3, issues=("empty_scene",)),
+                review_json(score=3, issues=("text_overflow",)),
+                review_json(score=4),
+            ]
+        )
+        low = result.low_score_scenes()
+        self.assertEqual([row["scene_id"] for row in low], ["s1", "s2"])
+        self.assertEqual(low[0]["score"], 2)
+        self.assertEqual(low[0]["issues"], ["text_overflow", "ai_artifact"])
+        self.assertEqual(low[1]["issues"], ["empty_scene"])
 
     def test_invalid_json_is_retried_once_then_unreviewed(self):
         result = self.run_review(replies=["not json", "still not json"], max_frames=1)
@@ -349,7 +474,9 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result.frames_reviewed, 0)
         self.assertEqual(result.frames_skipped, 1)
         self.assertEqual(result.frames[0].status, "unreviewed")
+        self.assertEqual(result.frames[0].reason, "format")
         self.assertIsNone(result.frames[0].score)
+        self.assertIsNone(result.reason)
         # Lượt hỏi lại mang theo đầu ra hỏng của model như dữ liệu.
         repair_parts = self.client.calls[1][-1]["content"]
         self.assertIn("JSON", repair_parts[0]["text"])
@@ -369,6 +496,7 @@ class ReviewTest(unittest.TestCase):
             max_frames=1,
         )
         self.assertEqual(result.frames[0].status, "unreviewed")
+        self.assertEqual(result.frames[0].reason, "format")
         self.assertEqual(len(self.client.calls), 2)
 
     def test_quota_stops_the_run_without_raising(self):
@@ -381,19 +509,36 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result.frames_skipped, 5)
         self.assertEqual(len(self.client.calls), 2)
         self.assertEqual(result.reason, "quota")
+        self.assertEqual(result.frames[1].reason, "quota")
 
-    def test_network_error_stops_without_raising(self):
+    def test_network_error_marks_one_frame_and_continues(self):
         result = self.run_review(
             replies=[ModelError("lỗi mạng khi gọi OpenCode Go")], max_frames=6
         )
+        # Mỗi frame lỗi riêng, không dừng cả lượt: cả 6 frame đều được thử.
+        self.assertEqual(len(self.client.calls), 6)
         self.assertEqual(result.status, "review_skipped")
         self.assertEqual(result.frames_reviewed, 0)
         self.assertEqual(result.frames_skipped, 6)
         self.assertIsNone(result.avg_score)
-        self.assertEqual(result.reason, "model_error")
+        self.assertIsNone(result.reason)
+        self.assertEqual({item.reason for item in result.frames}, {"model_error"})
+
+    def test_model_error_during_retry_keeps_the_run_going(self):
+        result = self.run_review(
+            replies=["not json", ModelError("mất mạng"), review_json(score=5)],
+            max_frames=2,
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.frames_reviewed, 1)
+        self.assertEqual(result.frames[0].status, "unreviewed")
+        self.assertEqual(result.frames[0].reason, "model_error")
+        self.assertEqual(result.frames[1].score, 5)
+        self.assertIsNone(result.reason)
+        self.assertEqual(result.requests_used, 2)
 
     def test_budget_stops_before_next_frame(self):
-        clock = FakeClock([0.0, 0.0, 999.0])
+        clock = FakeClock([0.0, 100.0, 100.0, 130.0])
         result = self.run_review(
             replies=[review_json()], max_frames=6, clock=clock, budget_seconds=120.0
         )
@@ -402,8 +547,22 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result.frames_skipped, 5)
         self.assertEqual(result.reason, "budget")
 
+    def test_budget_clamps_extract_and_model_timeouts(self):
+        clock = FakeClock([0.0, 100.0])
+        self.run_review(
+            replies=[review_json()],
+            max_frames=1,
+            clock=clock,
+            budget_seconds=DEFAULT_BUDGET_SECONDS,
+        )
+        remaining = DEFAULT_BUDGET_SECONDS - 100.0
+        self.assertEqual(self.runner.timeouts[0], remaining)
+        self.assertEqual(self.client.kwargs[0]["timeout"], remaining)
+        self.assertLess(remaining, FRAME_EXTRACT_TIMEOUT_SECONDS)
+        self.assertLess(remaining, LLM_TIMEOUT_SECONDS)
+
     def test_budget_stops_before_retry(self):
-        clock = FakeClock([0.0, 0.0, 999.0])
+        clock = FakeClock([0.0, 0.0, 0.0, 130.0])
         result = self.run_review(
             replies=["not json", review_json()],
             max_frames=1,
@@ -415,19 +574,34 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(result.status, "review_skipped")
         self.assertEqual(result.reason, "budget")
 
-    def test_ffmpeg_failure_is_advisory(self):
+    def test_ffmpeg_failure_skips_only_that_frame(self):
         result = self.run_review(
             replies=[review_json()], runner=FakeRunner(fail_at=2), max_frames=6
         )
         self.assertEqual(result.status, "partial")
-        self.assertEqual(result.frames_reviewed, 1)
-        self.assertEqual(result.frames_skipped, 5)
-        self.assertEqual(result.reason, "extract")
+        self.assertEqual(result.frames_reviewed, 5)
+        self.assertEqual(result.frames_skipped, 1)
+        self.assertEqual(result.frames[1].status, "unreviewed")
+        self.assertEqual(result.frames[1].reason, "extract")
+        self.assertIsNone(result.reason)
+        self.assertEqual(len(self.runner.calls), 6)
+        self.assertEqual(len(self.client.calls), 5)
+
+    def test_scene_coverage_is_reported_when_scenes_exceed_the_cap(self):
+        result = self.run_review(
+            replies=[review_json(score=4)], report=flat_report(12), max_frames=9
+        )
+        self.assertEqual(result.scenes_total, 12)
+        self.assertEqual(result.scenes_covered, 9)
+        summary = result.as_summary()
+        self.assertEqual(summary["scenes_total"], 12)
+        self.assertEqual(summary["scenes_covered"], 9)
 
     def test_no_scenes_skips_without_running_ffmpeg(self):
         result = self.run_review(replies=[review_json()], report={"scenes": []})
         self.assertEqual(result.status, "review_skipped")
         self.assertEqual(result.frames_skipped, 0)
+        self.assertEqual(result.scenes_total, 0)
         self.assertEqual(self.client.calls, [])
         self.assertEqual(self.runner.calls, [])
         self.assertEqual(result.reason, "no_scenes")
@@ -445,6 +619,7 @@ class ReviewTest(unittest.TestCase):
             )
         self.assertEqual(result.status, "review_skipped")
         self.assertEqual(result.reason, "config")
+        self.assertEqual(result.scenes_total, 2)
         self.assertEqual(runner.calls, [])
 
     def test_temp_directory_is_removed_on_success_and_error(self):
@@ -456,7 +631,7 @@ class ReviewTest(unittest.TestCase):
 
         second = FakeRunner(fail_at=2)
         result = self.run_review(replies=[review_json()], runner=second, max_frames=3)
-        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.frames_reviewed, 2)
         for parent in second.parents:
             self.assertFalse(parent.exists(), parent)
 

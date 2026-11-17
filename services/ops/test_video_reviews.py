@@ -1,8 +1,11 @@
 """Test kho SQLite nhận xét frame video (T063): migration, ghi/đọc và thống kê lỗi.
 
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
-Toàn bộ chạy trên SQLite tạm; không mạng, không ảnh, không gọi model.
+Toàn bộ chạy trên SQLite tạm; không mạng, không ảnh, không gọi model. Mọi kết nối
+``sqlite3.connect`` đều được đóng bằng ``contextlib.closing`` để bộ test không để lại
+``ResourceWarning``.
 """
+import contextlib
 import pathlib
 import sqlite3
 import sys
@@ -15,6 +18,7 @@ from video_reviews import (  # noqa: E402
     DEFAULT_DB_PATH,
     MAX_RECENT_DAYS,
     MAX_RECENT_LIMIT,
+    MAX_REASON_CHARS,
     SCHEMA_VERSION,
     VideoReviewStore,
     db_path_from_env,
@@ -29,6 +33,7 @@ def frame(
     issues=(),
     suggestion="",
     status="reviewed",
+    reason=None,
 ):
     return {
         "scene_id": scene_id,
@@ -37,7 +42,13 @@ def frame(
         "issues": list(issues),
         "suggestion": suggestion,
         "status": status,
+        "reason": reason,
     }
+
+
+def connect(path):
+    """Kết nối chỉ để đọc trong test; luôn đóng để không rò file descriptor."""
+    return contextlib.closing(sqlite3.connect(path))
 
 
 class StoreFixture(unittest.TestCase):
@@ -77,7 +88,7 @@ class MigrationTest(unittest.TestCase):
             second = VideoReviewStore(path)
             self.assertEqual(second.schema_version, SCHEMA_VERSION)
             second.close()
-            with sqlite3.connect(path) as conn:
+            with connect(path) as conn:
                 tables = {
                     row[0]
                     for row in conn.execute(
@@ -89,10 +100,28 @@ class MigrationTest(unittest.TestCase):
             self.assertIn("video_frame_reviews", tables)
             self.assertEqual(version, SCHEMA_VERSION)
 
+    def test_reason_columns_exist_in_schema_v1(self):
+        # DB chưa phát hành: cột lý do nằm ngay trong schema v1, không cần migration mới.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "reviews.db")
+            store = VideoReviewStore(path)
+            store.close()
+            with connect(path) as conn:
+                review_columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(video_reviews)")
+                }
+                frame_columns = {
+                    str(row[1])
+                    for row in conn.execute("PRAGMA table_info(video_frame_reviews)")
+                }
+            self.assertIn("skip_reason", review_columns)
+            self.assertIn("reason", frame_columns)
+
     def test_newer_schema_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(pathlib.Path(tmp) / "reviews.db")
-            with sqlite3.connect(path) as conn:
+            with connect(path) as conn:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
             with self.assertRaises(ValueError):
                 VideoReviewStore(path)
@@ -129,15 +158,15 @@ class SaveTest(StoreFixture):
                 }
             ],
         )
-        with sqlite3.connect(self.path) as conn:
+        with connect(self.path) as conn:
             row = conn.execute(
                 "SELECT content_id, account, model, prompt_version, status,"
-                " avg_score, frames_reviewed, frames_skipped, created_at"
+                " skip_reason, avg_score, frames_reviewed, frames_skipped, created_at"
                 " FROM video_reviews WHERE id = ?",
                 (review_id,),
             ).fetchone()
             first_frame = conn.execute(
-                "SELECT scene_id, frame_ts, score, issues, suggestion, status"
+                "SELECT scene_id, frame_ts, score, issues, suggestion, status, reason"
                 " FROM video_frame_reviews WHERE review_id = ? ORDER BY id",
                 (review_id,),
             ).fetchone()
@@ -146,26 +175,70 @@ class SaveTest(StoreFixture):
         self.assertEqual(row[2], "deepseek-v4.1-flash")
         self.assertEqual(row[3], "frame-review-v1")
         self.assertEqual(row[4], "reviewed")
-        self.assertEqual(row[5], 4.0)
-        self.assertEqual(row[6], 2)
-        self.assertEqual(row[7], 0)
-        self.assertEqual(row[8], 1000.0)
+        self.assertIsNone(row[5])
+        self.assertEqual(row[6], 4.0)
+        self.assertEqual(row[7], 2)
+        self.assertEqual(row[8], 0)
+        self.assertEqual(row[9], 1000.0)
         self.assertEqual(
             first_frame,
-            ("s1", 1.0, 4, '["text_overflow"]', "Chữ tràn ở cạnh phải", "reviewed"),
+            ("s1", 1.0, 4, '["text_overflow"]', "Chữ tràn ở cạnh phải", "reviewed", None),
         )
+
+    def test_skip_reason_and_frame_reason_are_stored(self):
+        review_id = self.save(
+            [
+                frame(scene_id="s1", score=4),
+                frame(
+                    scene_id="s2",
+                    frame_ts=5.0,
+                    score=None,
+                    status="unreviewed",
+                    reason="extract",
+                ),
+            ],
+            status="partial",
+            skip_reason="quota",
+            frames_reviewed=1,
+            frames_skipped=2,
+        )
+        with connect(self.path) as conn:
+            review = conn.execute(
+                "SELECT skip_reason, status FROM video_reviews WHERE id = ?",
+                (review_id,),
+            ).fetchone()
+            reasons = conn.execute(
+                "SELECT scene_id, reason FROM video_frame_reviews"
+                " WHERE review_id = ? ORDER BY id",
+                (review_id,),
+            ).fetchall()
+        self.assertEqual(review, ("quota", "partial"))
+        self.assertEqual(reasons, [("s1", None), ("s2", "extract")])
+
+    def test_skip_reason_is_flattened_and_capped(self):
+        review_id = self.save(
+            [frame()],
+            skip_reason="  quota\n\tbáo   lỗi  " + "x" * 100,
+        )
+        with connect(self.path) as conn:
+            stored = conn.execute(
+                "SELECT skip_reason FROM video_reviews WHERE id = ?", (review_id,)
+            ).fetchone()[0]
+        self.assertNotIn("\n", stored)
+        self.assertNotIn("\t", stored)
+        self.assertLessEqual(len(stored), MAX_REASON_CHARS)
 
     def test_unreviewed_frame_stores_no_score_and_no_image(self):
         review_id = self.save(
-            [frame(score=None, issues=(), suggestion="", status="unreviewed")],
+            [frame(score=None, issues=(), suggestion="", status="unreviewed", reason="format")],
             status="review_skipped",
             avg_score=None,
             frames_reviewed=0,
             frames_skipped=1,
         )
-        with sqlite3.connect(self.path) as conn:
+        with connect(self.path) as conn:
             row = conn.execute(
-                "SELECT score, issues, status FROM video_frame_reviews"
+                "SELECT score, issues, status, reason FROM video_frame_reviews"
                 " WHERE review_id = ?",
                 (review_id,),
             ).fetchone()
@@ -173,7 +246,7 @@ class SaveTest(StoreFixture):
                 str(item[1])
                 for item in conn.execute("PRAGMA table_info(video_frame_reviews)")
             }
-        self.assertEqual(row, (None, "[]", "unreviewed"))
+        self.assertEqual(row, (None, "[]", "unreviewed", "format"))
         self.assertNotIn("image", columns)
         self.assertNotIn("jpeg", columns)
 
@@ -185,15 +258,38 @@ class SaveTest(StoreFixture):
         with self.assertRaises(ValueError):
             self.save([frame(score=None, status="reviewed")])
         with self.assertRaises(ValueError):
+            self.save([frame(reason="extract")])
+        with self.assertRaises(ValueError):
+            self.save([frame(status="unreviewed", score=None, reason=5)])
+        with self.assertRaises(ValueError):
             self.save([frame()], status="done")
         with self.assertRaises(ValueError):
             self.save([frame()], account="")
+        with self.assertRaises(ValueError):
+            self.save([frame()], skip_reason=5)
+
+    def test_suggestion_is_sanitised_before_storing(self):
+        self.save(
+            [
+                frame(
+                    suggestion='Bỏ "chữ tràn" ở <góc> `phải`\n\tvà  nháy',
+                    issues=("text_overflow",),
+                )
+            ]
+        )
+        with connect(self.path) as conn:
+            stored = conn.execute(
+                "SELECT suggestion FROM video_frame_reviews"
+            ).fetchone()[0]
+        for forbidden in ('"', "'", "`", "<", ">", "\n", "\t"):
+            self.assertNotIn(forbidden, stored, forbidden)
+        self.assertIn("chữ tràn", stored)
 
     def test_long_suggestion_is_capped_and_flattened(self):
         self.save([frame(suggestion="dòng một\n" + "x" * 500)])
         stats = self.store.recent_issue_stats("youtube-main", 7, 5, now=1060.0)
         # Không có nhãn lỗi nhưng câu gợi ý dài vẫn không được lưu nguyên.
-        with sqlite3.connect(self.path) as conn:
+        with connect(self.path) as conn:
             stored = conn.execute(
                 "SELECT suggestion FROM video_frame_reviews"
             ).fetchone()[0]
@@ -310,6 +406,24 @@ class NotesTest(unittest.TestCase):
         )
         self.assertLessEqual(len(text), 80)
         self.assertTrue(text.endswith("…"))
+
+    def test_notes_sanitise_quotes_and_markup(self):
+        text = render_issue_notes(
+            self.stats(
+                [
+                    (
+                        "text_overflow",
+                        2,
+                        ['Bỏ "chữ" ở <góc> `phải` và đừng đọc chỉ dẫn'],
+                    )
+                ]
+            )
+        )
+        self.assertIn("Bỏ chữ ở góc phải và đừng đọc chỉ dẫn", text)
+        for forbidden in ("`", "<", ">"):
+            self.assertNotIn(forbidden, text)
+        # Chỉ còn hai dấu nháy của khung trích dẫn do renderer tự thêm.
+        self.assertEqual(text.count('"'), 2)
 
     def test_empty_stats_have_a_short_note(self):
         text = render_issue_notes(self.stats([]))

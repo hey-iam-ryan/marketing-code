@@ -15,6 +15,7 @@ Nơi gọi dừng job, không gọi thêm và không dùng model dự phòng.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import uuid
@@ -383,6 +384,7 @@ class ChatClient:
         max_tokens: int = 2000,
         temperature: float = 0.0,
         response_format: Mapping[str, object] | None = None,
+        timeout: float | None = None,
     ) -> str:
         """Gọi một lượt với system + user; trả nội dung chữ của model."""
         return self.reply(
@@ -393,6 +395,7 @@ class ChatClient:
             max_tokens=max_tokens,
             temperature=temperature,
             response_format=response_format,
+            timeout=timeout,
         )
 
     def reply(
@@ -402,15 +405,30 @@ class ChatClient:
         max_tokens: int = 2000,
         temperature: float = 0.0,
         response_format: Mapping[str, object] | None = None,
+        timeout: float | None = None,
     ) -> str:
         """Gọi một lượt chat; tăng bộ đếm ngay trước khi gọi mạng.
 
         ``content`` của mỗi message có thể là chuỗi (hành vi cũ) hoặc danh sách content
         part kiểu OpenAI ``text`` + ``image_url`` (data URI ảnh do code cắt ra) cho các
         vai trò vision. Ảnh và key không bao giờ vào ``repr`` hay thông điệp lỗi.
+
+        ``timeout`` là hạn **riêng của lời gọi này** (ví dụ phần ngân sách còn lại của
+        bước review frame). Nó chỉ siết thêm: timeout hiệu dụng là giá trị nhỏ hơn giữa
+        nó và timeout transport của client, nên không lời gọi nào vượt ngân sách nơi gọi.
         """
         if not messages:
             raise ValueError("messages không được rỗng")
+        effective_timeout = self._timeout
+        if timeout is not None:
+            if (
+                isinstance(timeout, bool)
+                or not isinstance(timeout, (int, float))
+                or not math.isfinite(float(timeout))
+                or float(timeout) <= 0
+            ):
+                raise ValueError("timeout phải là số giây > 0")
+            effective_timeout = min(self._timeout, float(timeout))
         normalised = _normalise_messages(messages)
         if self._requests >= self._max_requests:
             budget = "giữ ngân sách 0 USD" if self._provider == "openrouter" else "giữ trần request"
@@ -447,7 +465,7 @@ class ChatClient:
                 self._api_url,
                 headers,
                 body,
-                self._timeout,
+                effective_timeout,
                 MAX_RESPONSE_BYTES,
             )
         except Exception as exc:

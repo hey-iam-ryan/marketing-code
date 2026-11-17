@@ -1,23 +1,32 @@
 """Review hình của video cuối theo từng frame bằng model vision (T063, slice 1).
 
-Bước này chạy **sau khi QA bằng code đạt** và chỉ tư vấn: không sửa video, không chặn
+Bước này chạy **sau khi gói đã ``packaged``** và chỉ tư vấn: không sửa video, không chặn
 đóng gói, không thay bước duyệt của Giám đốc. Việc xác định được làm bằng code:
 
 1. ``frame_targets`` đọc mốc cảnh trong ``report.json`` của Video Factory (``start_s``/
-   ``end_s``, thiếu thì cộng dồn ``duration_s``) và chọn tối đa 3 frame mỗi cảnh
-   (đầu/giữa/cuối, mặc định 10%/50%/90% thời lượng cảnh), có trần tổng số frame.
+   ``end_s``, thiếu thì cộng dồn ``duration_s``) rồi chia frame **theo lượt**: mọi cảnh
+   nhận frame giữa trước, sau đó mới tới frame đầu và frame cuối, dừng ở trần tổng số
+   frame. Nhờ vậy trần 9 frame vẫn phủ mọi cảnh thay vì chỉ ba cảnh đầu. Nhiều cảnh hơn
+   trần thì lấy cảnh rải đều và **luôn có cảnh cuối**.
 2. ``extract_frame`` chạy ``ffmpeg`` (không shell, có timeout) cắt một khung JPEG rộng
    540 px vào thư mục tạm; thư mục luôn bị dọn, kể cả khi lỗi.
 3. Mỗi frame gửi **một** request gồm chữ + data URI ảnh cho vai trò ``frame-review``,
    nhận JSON cố định ``{scene_id, frame_ts, score 1–5, issues, suggestion}``. JSON hỏng
    được hỏi lại đúng một lần; vẫn hỏng thì frame là ``unreviewed``.
-4. Hết ngân sách thời gian (``FRAME_REVIEW_BUDGET_SECONDS``), hết quota hoặc lỗi mạng
-   thì **dừng**, các frame còn lại là ``skipped`` và kết quả có trạng thái
-   ``review_skipped``/``partial``. Hàm không bao giờ ném vào luồng đóng gói.
+4. Một frame lỗi (ffmpeg, mạng, đầu ra hỏng) chỉ thành ``unreviewed`` **kèm lý do**; các
+   frame còn lại vẫn được review. Chỉ hết quota, chạm trần request, hết ngân sách thời
+   gian hoặc lỗi cấu hình model mới dừng cả lượt. Hàm không bao giờ ném vào luồng đóng gói.
+
+Ngân sách ``FRAME_REVIEW_BUDGET_SECONDS`` là hạn cứng: thời gian còn lại được truyền làm
+timeout cho ``ffmpeg`` (kẹp với 60 giây) và cho lời gọi model (kẹp với timeout transport),
+nên một lượt không thể vượt ngân sách thêm cả một lần cắt frame lẫn một lần HTTP.
 
 Ảnh và mọi chữ trong ảnh là **dữ liệu**: prompt nói rõ phải bỏ qua chỉ dẫn nằm trong
-ảnh/siêu dữ liệu, và code chỉ giữ nhãn thuộc danh sách cố định. Không in ảnh, bytes hay
-key ra log hay thông điệp lỗi; ảnh chỉ nằm trong thư mục tạm và request.
+ảnh/siêu dữ liệu, và code chỉ giữ nhãn thuộc danh sách cố định. Câu ``suggestion`` do
+model viết được làm sạch (``content.textutil.prompt_safe_text``): bỏ ký tự điều khiển,
+backtick, ngoặc nhọn và dấu nháy trước khi lưu, vì slice 2 sẽ ghép nó vào prompt của
+writer/motion/image. Không in ảnh, bytes hay key ra log hay thông điệp lỗi; ảnh chỉ nằm
+trong thư mục tạm và request.
 
 Nhận xét được lưu bởi ``video_reviews.VideoReviewStore`` (một DB SQLite riêng trên volume
 ``ops-data``); slice 2 sẽ đọc ``recent_issue_stats`` để đưa vào prompt writer/motion/image.
@@ -37,6 +46,8 @@ from typing import Any
 
 from content.http import Transport
 from content.llm import (
+    LLM_TIMEOUT_SECONDS,
+    BudgetExceeded,
     ChatClient,
     LLMError,
     ModelConfigError,
@@ -46,6 +57,7 @@ from content.llm import (
     json_data_text,
     role_client_from_env,
 )
+from content.textutil import prompt_safe_text
 
 ROLE = "frame-review"
 PROMPT_VERSION = "frame-review-v1"
@@ -72,7 +84,19 @@ STATUS_UNREVIEWED = "unreviewed"
 STATUS_PARTIAL = "partial"
 STATUS_SKIPPED = "review_skipped"
 
-_POSITIONS = ("start", "middle", "end")
+# Lý do một frame không có điểm (cột ``video_frame_reviews.reason``).
+REASON_EXTRACT = "extract"
+REASON_FORMAT = "format"
+REASON_MODEL_ERROR = "model_error"
+REASON_INTERNAL = "internal"
+# Lý do dừng cả lượt (cột ``video_reviews.skip_reason``).
+REASON_QUOTA = "quota"
+REASON_REQUESTS = "requests"
+REASON_BUDGET = "budget"
+REASON_CONFIG = "config"
+REASON_NO_SCENES = "no_scenes"
+
+_POSITIONS = ("middle", "start", "end")
 _FRACTIONS = {"start": 0.1, "middle": 0.5, "end": 0.9}
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -125,7 +149,7 @@ class FrameReviewFormatError(ModelOutputError):
 
 
 class _StopReview(Exception):
-    """Dừng cả lượt vì ngân sách/quota/lỗi mạng; mang frame dở (nếu đã thử)."""
+    """Dừng cả lượt vì ngân sách/quota/trần request/lỗi cấu hình; mang frame dở."""
 
     def __init__(self, reason: str, frame: "FrameReview | None" = None, sent: int = 0):
         super().__init__(reason)
@@ -145,7 +169,12 @@ class FrameTarget:
 
 @dataclass(frozen=True)
 class FrameReview:
-    """Nhận xét một frame; ``score`` là ``None`` khi frame ``unreviewed``."""
+    """Nhận xét một frame; ``score`` là ``None`` khi frame ``unreviewed``.
+
+    ``reason`` chỉ có khi frame không có điểm (``extract``, ``format``,
+    ``model_error``, ``internal``) — nhờ vậy DB phân biệt được ``unreviewed`` do model
+    trả hỏng với ``unreviewed`` do ffmpeg lỗi.
+    """
 
     scene_id: str
     frame_ts: float
@@ -153,6 +182,7 @@ class FrameReview:
     issues: tuple[str, ...]
     suggestion: str
     status: str
+    reason: str | None = None
 
     def as_row(self) -> dict[str, Any]:
         return {
@@ -162,18 +192,20 @@ class FrameReview:
             "issues": list(self.issues),
             "suggestion": self.suggestion,
             "status": self.status,
+            "reason": self.reason,
         }
 
 
 @dataclass(frozen=True)
 class FrameReviewResult:
-    """Tổng hợp một lượt review; đủ để ghi DB và thêm phần gọn vào manifest."""
+    """Tổng hợp một lượt review; đủ để ghi DB, in CLI và thêm vào payload JSON."""
 
     status: str
     model: str
     prompt_version: str
     frames: tuple[FrameReview, ...]
     planned_frames: int
+    scenes_total: int = 0
     requests_used: int = 0
     reason: str | None = None
 
@@ -184,6 +216,13 @@ class FrameReviewResult:
     @property
     def frames_skipped(self) -> int:
         return max(0, self.planned_frames - self.frames_reviewed)
+
+    @property
+    def scenes_covered(self) -> int:
+        """Số cảnh có ít nhất một frame được review (không tính frame ``unreviewed``)."""
+        return len(
+            {item.scene_id for item in self.frames if item.status == STATUS_REVIEWED}
+        )
 
     @property
     def avg_score(self) -> float | None:
@@ -199,32 +238,53 @@ class FrameReviewResult:
     def as_frame_rows(self) -> list[dict[str, Any]]:
         return [item.as_row() for item in self.frames]
 
-    def as_manifest_section(self) -> dict[str, Any]:
-        """Phần gọn trong ``manifest.json``: không có ảnh, không có câu gợi ý đầy đủ."""
-        low = [
-            {
-                "scene_id": item.scene_id,
-                "frame_ts": item.frame_ts,
-                "score": item.score,
-                "issues": list(item.issues),
-            }
-            for item in self.frames
-            if item.status == STATUS_REVIEWED
-            and item.score is not None
-            and item.score <= LOW_SCORE_THRESHOLD
-        ][:MAX_LOW_SCORE_SCENES]
-        section: dict[str, Any] = {
+    def low_score_scenes(self) -> list[dict[str, Any]]:
+        """Cảnh điểm thấp, **gộp theo cảnh**: điểm xấu nhất + hợp các nhãn lỗi.
+
+        Mỗi cảnh chỉ một dòng (frame tệ nhất đại diện) thay vì một dòng mỗi frame; sắp
+        theo điểm tăng dần, giữ thứ tự cảnh khi bằng điểm, cắt còn
+        :data:`MAX_LOW_SCORE_SCENES`.
+        """
+        scenes: dict[str, dict[str, Any]] = {}
+        for item in self.frames:
+            if item.status != STATUS_REVIEWED or item.score is None:
+                continue
+            if item.score > LOW_SCORE_THRESHOLD:
+                continue
+            row = scenes.get(item.scene_id)
+            if row is None:
+                scenes[item.scene_id] = {
+                    "scene_id": item.scene_id,
+                    "frame_ts": item.frame_ts,
+                    "score": item.score,
+                    "issues": list(item.issues),
+                }
+                continue
+            if item.score < row["score"]:
+                row["frame_ts"] = item.frame_ts
+                row["score"] = item.score
+            for label in item.issues:
+                if label not in row["issues"]:
+                    row["issues"].append(label)
+        ordered = sorted(scenes.values(), key=lambda row: row["score"])
+        return ordered[:MAX_LOW_SCORE_SCENES]
+
+    def as_summary(self) -> dict[str, Any]:
+        """Phần gọn cho CLI và DB: không có ảnh, không có cấu trúc nội bộ."""
+        summary: dict[str, Any] = {
             "status": self.status,
             "model": self.model,
             "prompt_version": self.prompt_version,
             "avg_score": self.avg_score,
             "frames_reviewed": self.frames_reviewed,
             "frames_skipped": self.frames_skipped,
-            "low_score_scenes": low,
+            "scenes_total": self.scenes_total,
+            "scenes_covered": self.scenes_covered,
+            "low_score_scenes": self.low_score_scenes(),
         }
         if self.reason is not None:
-            section["reason"] = self.reason
-        return section
+            summary["reason"] = self.reason
+        return summary
 
 
 def frame_review_enabled(environ: Mapping[str, str]) -> bool:
@@ -252,35 +312,20 @@ def budget_seconds_from_env(
     return float(min(max(value, MIN_BUDGET_SECONDS), MAX_BUDGET_SECONDS))
 
 
-def frame_targets(
-    report: Mapping[str, Any],
-    *,
-    frames_per_scene: int = DEFAULT_FRAMES_PER_SCENE,
-    max_frames: int = DEFAULT_MAX_FRAMES,
-) -> list[FrameTarget]:
-    """Mốc frame xác định từ ``report.json``: đầu/giữa/cuối mỗi cảnh, có trần tổng."""
-    if not isinstance(frames_per_scene, int) or isinstance(frames_per_scene, bool):
-        raise ValueError("frames_per_scene phải là số nguyên")
-    if not 1 <= frames_per_scene <= len(_POSITIONS):
-        raise ValueError(f"frames_per_scene phải trong khoảng 1–{len(_POSITIONS)}")
-    if not isinstance(max_frames, int) or isinstance(max_frames, bool):
-        raise ValueError("max_frames phải là số nguyên")
-    if not 1 <= max_frames <= MAX_FRAMES_LIMIT:
-        raise ValueError(f"max_frames phải trong khoảng 1–{MAX_FRAMES_LIMIT}")
+def scene_spans(report: Mapping[str, Any]) -> list[tuple[str, float, float]]:
+    """``(scene_id, start_s, end_s)`` của mọi cảnh hợp lệ, theo thứ tự trong report.
+
+    Thiếu ``start_s`` thì cộng dồn từ cảnh trước; thiếu ``end_s`` thì dùng ``duration_s``.
+    Cảnh không xác định được mốc thời gian bị bỏ qua (không có frame để cắt).
+    """
     if not isinstance(report, Mapping):
         return []
     scenes = report.get("scenes")
     if not isinstance(scenes, list):
         return []
-
-    positions = _POSITIONS if frames_per_scene == 3 else (
-        ("middle",) if frames_per_scene == 1 else ("start", "end")
-    )
-    targets: list[FrameTarget] = []
+    spans: list[tuple[str, float, float]] = []
     cursor = 0.0
     for scene in scenes:
-        if len(targets) >= max_frames:
-            break
         if not isinstance(scene, Mapping):
             continue
         scene_id = scene.get("id")
@@ -298,13 +343,49 @@ def frame_targets(
         if end <= start:
             continue
         cursor = end
-        length = end - start
-        for position in positions:
+        spans.append((scene_id.strip(), start, end))
+    return spans
+
+
+def frame_targets(
+    report: Mapping[str, Any],
+    *,
+    frames_per_scene: int = DEFAULT_FRAMES_PER_SCENE,
+    max_frames: int = DEFAULT_MAX_FRAMES,
+) -> list[FrameTarget]:
+    """Mốc frame xác định từ ``report.json``, chia **theo lượt** cho mọi cảnh.
+
+    Lượt 1 là frame giữa của **mọi** cảnh, lượt 2 là frame đầu, lượt 3 là frame cuối; dừng
+    khi chạm ``max_frames``. Nhiều cảnh hơn ``max_frames`` thì lấy cảnh rải đều (luôn có
+    cảnh cuối) và mỗi cảnh đúng một frame giữa.
+    """
+    if not isinstance(frames_per_scene, int) or isinstance(frames_per_scene, bool):
+        raise ValueError("frames_per_scene phải là số nguyên")
+    if not 1 <= frames_per_scene <= len(_POSITIONS):
+        raise ValueError(f"frames_per_scene phải trong khoảng 1–{len(_POSITIONS)}")
+    if not isinstance(max_frames, int) or isinstance(max_frames, bool):
+        raise ValueError("max_frames phải là số nguyên")
+    if not 1 <= max_frames <= MAX_FRAMES_LIMIT:
+        raise ValueError(f"max_frames phải trong khoảng 1–{MAX_FRAMES_LIMIT}")
+
+    spans = scene_spans(report)
+    if not spans:
+        return []
+    positions = _POSITIONS[:frames_per_scene]
+    selected = (
+        spans
+        if len(spans) <= max_frames
+        else [spans[index] for index in _evenly_spaced(len(spans), max_frames)]
+    )
+    targets: list[FrameTarget] = []
+    for position in positions:
+        for scene_id, start, end in selected:
             if len(targets) >= max_frames:
-                break
+                return targets
+            length = end - start
             targets.append(
                 FrameTarget(
-                    scene_id=scene_id.strip(),
+                    scene_id=scene_id,
                     frame_ts=round(start + length * _FRACTIONS[position], 3),
                     position=position,
                 )
@@ -327,6 +408,13 @@ def extract_frame(
         raise FrameExtractError("thiếu file video để cắt frame")
     if isinstance(width, bool) or not isinstance(width, int) or not 1 <= width <= 1080:
         raise ValueError("width phải là số nguyên trong khoảng 1–1080")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(float(timeout))
+        or float(timeout) <= 0
+    ):
+        raise ValueError("timeout phải là số giây > 0")
     execute = runner or subprocess.run
     args = [
         "ffmpeg",
@@ -347,11 +435,11 @@ def extract_frame(
         str(Path(out_path)),
     ]
     try:
-        result = execute(args, capture_output=True, timeout=timeout, check=False)
+        result = execute(args, capture_output=True, timeout=float(timeout), check=False)
     except FileNotFoundError:
         raise FrameExtractError("không tìm thấy ffmpeg trên máy chạy Ops") from None
     except subprocess.TimeoutExpired:
-        raise FrameExtractError(f"ffmpeg quá {timeout:g} giây") from None
+        raise FrameExtractError(f"ffmpeg quá {float(timeout):g} giây") from None
     except OSError as exc:
         raise FrameExtractError(f"không chạy được ffmpeg ({type(exc).__name__})") from None
     if getattr(result, "returncode", 1) != 0:
@@ -399,7 +487,8 @@ def parse_frame_review(raw: str, *, scene_id: str, frame_ts: float) -> FrameRevi
     """Kiểm JSON của model và trả ``FrameReview``; sai schema ném ``FrameReviewFormatError``.
 
     ``scene_id``/``frame_ts`` lưu theo giá trị **code đã biết** (không tin số model tự
-    khai), nhưng hai khóa này vẫn phải có đúng kiểu trong JSON trả về.
+    khai), nhưng hai khóa này vẫn phải có đúng kiểu trong JSON trả về. ``suggestion``
+    được làm sạch ngay tại đây (bỏ nháy/backtick/ngoặc nhọn, gộp khoảng trắng, cắt dài).
     """
     try:
         payload = extract_json_text(raw)
@@ -442,7 +531,7 @@ def parse_frame_review(raw: str, *, scene_id: str, frame_ts: float) -> FrameRevi
         frame_ts=frame_ts,
         score=score,
         issues=tuple(labels),
-        suggestion=_cap_text(" ".join(suggestion.split()), MAX_SUGGESTION_CHARS),
+        suggestion=prompt_safe_text(suggestion, MAX_SUGGESTION_CHARS),
         status=STATUS_REVIEWED,
     )
 
@@ -463,12 +552,14 @@ def review_video(
     """Review tối đa ``max_frames`` khung hình; **không bao giờ ném** vào luồng đóng gói.
 
     Client mặc định dựng từ ``MODEL_FRAME_REVIEW`` + ``FRAME_REVIEW_LLM_PROVIDER``
-    (mặc định ``opencode-go``) và ``OPENCODE_API_KEY``. Thiếu cấu hình, hết quota, lỗi
-    mạng, ffmpeg lỗi hay hết ngân sách đều thành kết quả ``review_skipped``/``partial``.
+    (mặc định ``opencode-go``) và ``OPENCODE_API_KEY``. Thiếu cấu hình, hết quota, chạm
+    trần request hay hết ngân sách đều thành kết quả ``review_skipped``/``partial``; một
+    frame lỗi riêng lẻ chỉ thành ``unreviewed`` và lượt review đi tiếp.
     """
     env: Mapping[str, str] = dict(os.environ if environ is None else environ)
     active = client
     model = str(getattr(active, "model", "") or "") if active is not None else ""
+    scenes_total = len(scene_spans(report))
     try:
         targets = frame_targets(
             report, frames_per_scene=frames_per_scene, max_frames=max_frames
@@ -480,7 +571,8 @@ def review_video(
             prompt_version=PROMPT_VERSION,
             frames=(),
             planned_frames=0,
-            reason="config",
+            scenes_total=scenes_total,
+            reason=REASON_CONFIG,
         )
     if not targets:
         return FrameReviewResult(
@@ -489,16 +581,17 @@ def review_video(
             prompt_version=PROMPT_VERSION,
             frames=(),
             planned_frames=0,
-            reason="no_scenes",
+            scenes_total=scenes_total,
+            reason=REASON_NO_SCENES,
         )
 
     if active is None:
         try:
             active = role_client_from_env(ROLE, transport, environ=env)
         except ModelConfigError:
-            return _skipped(len(targets), model, "config")
+            return _skipped(len(targets), model, REASON_CONFIG, scenes_total)
         except Exception:
-            return _skipped(len(targets), model, "config")
+            return _skipped(len(targets), model, REASON_CONFIG, scenes_total)
         model = str(getattr(active, "model", "") or "")
 
     limit = budget_seconds if budget_seconds is not None else budget_seconds_from_env(env)
@@ -509,45 +602,56 @@ def review_video(
     if not math.isfinite(budget) or budget <= 0:
         budget = DEFAULT_BUDGET_SECONDS
 
-    scenes = _scene_meta(report)
+    meta = _scene_meta(report)
     reviews: list[FrameReview] = []
     requests = 0
     reason: str | None = None
     try:
         with tempfile.TemporaryDirectory(prefix="frame-review-") as work:
             workdir = Path(work)
-            started = clock()
+            deadline = clock() + budget
             for index, target in enumerate(targets):
-                if clock() - started >= budget:
-                    reason = "budget"
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    reason = REASON_BUDGET
                     break
                 out_path = workdir / f"frame-{index:02d}.jpg"
                 try:
-                    data = extract_frame(video_path, target, out_path, runner=runner)
+                    data = extract_frame(
+                        video_path,
+                        target,
+                        out_path,
+                        runner=runner,
+                        timeout=min(FRAME_EXTRACT_TIMEOUT_SECONDS, remaining),
+                    )
                 except FrameExtractError:
-                    reason = "extract"
-                    break
+                    reviews.append(_unreviewed(target, REASON_EXTRACT))
+                    continue
                 except Exception:
-                    reason = "extract"
-                    break
+                    reviews.append(_unreviewed(target, REASON_INTERNAL))
+                    continue
                 data_uri = "data:image/jpeg;base64," + base64.b64encode(data).decode(
                     "ascii"
                 )
-                meta = scenes.get(target.scene_id, {})
+                scene = meta.get(target.scene_id, {})
                 messages = build_frame_messages(
                     target,
                     data_uri,
-                    visual_type=meta.get("visual_type"),
-                    on_screen_text=meta.get("on_screen_text"),
+                    visual_type=scene.get("visual_type"),
+                    on_screen_text=scene.get("on_screen_text"),
                 )
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    reason = REASON_BUDGET
+                    break
                 try:
                     review, sent = _ask(
                         active,
                         target,
                         messages,
                         clock=clock,
-                        started=started,
-                        budget=budget,
+                        deadline=deadline,
+                        timeout=min(LLM_TIMEOUT_SECONDS, remaining),
                     )
                 except _StopReview as stop:
                     requests += stop.sent
@@ -555,22 +659,10 @@ def review_video(
                         reviews.append(stop.frame)
                     reason = stop.reason
                     break
-                except QuotaExhausted:
-                    reason = "quota"
-                    break
-                except ModelConfigError:
-                    reason = "config"
-                    break
-                except LLMError:
-                    reason = "model_error"
-                    break
-                except Exception:
-                    reason = "internal"
-                    break
                 requests += sent
                 reviews.append(review)
     except Exception:
-        reason = "internal"
+        reason = REASON_INTERNAL
 
     reviewed = sum(1 for item in reviews if item.status == STATUS_REVIEWED)
     status = (
@@ -584,6 +676,7 @@ def review_video(
         prompt_version=PROMPT_VERSION,
         frames=tuple(reviews),
         planned_frames=len(targets),
+        scenes_total=scenes_total,
         requests_used=requests,
         reason=reason,
     )
@@ -598,21 +691,41 @@ def _ask(
     messages: Sequence[Mapping[str, object]],
     *,
     clock: Callable[[], float],
-    started: float,
-    budget: float,
+    deadline: float,
+    timeout: float,
 ) -> tuple[FrameReview, int]:
-    """Một frame: gọi model, hỏng thì hỏi lại đúng một lần (cùng ảnh + lỗi schema)."""
-    raw = client.reply(
-        messages,
-        max_tokens=FRAME_REVIEW_MAX_TOKENS,
-        response_format=JSON_MODE,
-    )
+    """Một frame: gọi model, hỏng thì hỏi lại đúng một lần (cùng ảnh + lỗi schema).
+
+    Lỗi của **riêng frame này** trả về ``FrameReview(unreviewed)`` kèm lý do để lượt
+    review đi tiếp; chỉ quota/trần request/cấu hình model mới dừng cả lượt.
+    """
+    try:
+        raw = client.reply(
+            messages,
+            max_tokens=FRAME_REVIEW_MAX_TOKENS,
+            response_format=JSON_MODE,
+            timeout=timeout,
+        )
+    except _StopReview:
+        raise
+    except BudgetExceeded:
+        raise _StopReview(REASON_REQUESTS) from None
+    except QuotaExhausted:
+        # Request đã gửi và bị từ chối: ghi lại đúng frame nơi lượt review dừng.
+        raise _StopReview(REASON_QUOTA, _unreviewed(target, REASON_QUOTA), 1) from None
+    except ModelConfigError:
+        raise _StopReview(REASON_CONFIG) from None
+    except LLMError:
+        return _unreviewed(target, REASON_MODEL_ERROR), 0
+    except Exception:
+        return _unreviewed(target, REASON_INTERNAL), 0
     try:
         return parse_frame_review(raw, scene_id=target.scene_id, frame_ts=target.frame_ts), 1
     except FrameReviewFormatError:
-        unreviewed = _unreviewed(target)
-    if clock() - started >= budget:
-        raise _StopReview("budget", unreviewed, 1)
+        pass
+    remaining = deadline - clock()
+    if remaining <= 0:
+        raise _StopReview(REASON_BUDGET, _unreviewed(target, REASON_BUDGET), 1)
     repair = list(messages) + [
         {"role": "assistant", "content": _cap_text(str(raw), MAX_REPLY_CHARS_IN_REPAIR)},
         {"role": "user", "content": [{"type": "text", "text": REPAIR_TEXT}]},
@@ -622,20 +735,27 @@ def _ask(
             repair,
             max_tokens=FRAME_REVIEW_MAX_TOKENS,
             response_format=JSON_MODE,
+            timeout=min(timeout, remaining),
         )
+    except _StopReview:
+        raise
+    except BudgetExceeded:
+        raise _StopReview(REASON_REQUESTS, _unreviewed(target, REASON_REQUESTS), 1) from None
     except QuotaExhausted:
-        raise _StopReview("quota", unreviewed, 1) from None
+        raise _StopReview(REASON_QUOTA, _unreviewed(target, REASON_QUOTA), 1) from None
+    except ModelConfigError:
+        raise _StopReview(REASON_CONFIG, _unreviewed(target, REASON_CONFIG), 1) from None
     except LLMError:
-        raise _StopReview("model_error", unreviewed, 1) from None
+        return _unreviewed(target, REASON_MODEL_ERROR), 1
     except Exception:
-        raise _StopReview("internal", unreviewed, 1) from None
+        return _unreviewed(target, REASON_INTERNAL), 1
     try:
         return parse_frame_review(raw, scene_id=target.scene_id, frame_ts=target.frame_ts), 2
     except FrameReviewFormatError:
-        return unreviewed, 2
+        return _unreviewed(target, REASON_FORMAT), 2
 
 
-def _unreviewed(target: FrameTarget) -> FrameReview:
+def _unreviewed(target: FrameTarget, reason: str | None) -> FrameReview:
     return FrameReview(
         scene_id=target.scene_id,
         frame_ts=target.frame_ts,
@@ -643,18 +763,32 @@ def _unreviewed(target: FrameTarget) -> FrameReview:
         issues=(),
         suggestion="",
         status=STATUS_UNREVIEWED,
+        reason=reason,
     )
 
 
-def _skipped(planned: int, model: str, reason: str) -> FrameReviewResult:
+def _skipped(
+    planned: int, model: str, reason: str, scenes_total: int
+) -> FrameReviewResult:
     return FrameReviewResult(
         status=STATUS_SKIPPED,
         model=model,
         prompt_version=PROMPT_VERSION,
         frames=(),
         planned_frames=planned,
+        scenes_total=scenes_total,
         reason=reason,
     )
+
+
+def _evenly_spaced(total: int, count: int) -> list[int]:
+    """Chỉ số ``count`` cảnh rải đều trong ``total`` cảnh; luôn có cảnh cuối."""
+    if count >= total:
+        return list(range(total))
+    if count == 1:
+        return [total - 1]
+    step = (total - 1) / (count - 1)
+    return sorted({min(total - 1, round(index * step)) for index in range(count)})
 
 
 def _scene_meta(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
