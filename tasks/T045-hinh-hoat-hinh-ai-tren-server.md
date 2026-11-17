@@ -3,7 +3,7 @@ id: T045
 title: "Hình minh họa hoạt hình do AI tạo bằng model mở trên server"
 stream: S2
 issue: 214
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -32,9 +32,10 @@ Stable Diffusion), không tốn tiền, để bổ sung cho ảnh thật có gi�
   (`report.json` có `ai_images` (cảnh, file, seed, model, giấy phép) và `synthetic_images: true` (#240); runner đặt
   `containsSyntheticMedia` khi `ai_disclosure` có giọng hoặc hình tổng hợp (T053, `services/ops/runner.py`);
   cảnh `ai_image` bắt buộc `synthetic_images: true` (`BG-AI-FLAG`))
-- [ ] Giám đốc duyệt hình như mọi tài nguyên khác qua bước duyệt gói
+- [x] Giám đốc duyệt hình như mọi tài nguyên khác qua bước duyệt gói
   (16/11 đã bật: Hậu chốt `lightning`, `COMPOSE_PROFILES` có `image,image-gpu1`, Ops `IMAGE_FACTORY_ENABLED=1`.
-  Còn dựng một video thật có cảnh `ai_image` để Giám đốc duyệt; plan cũ phase 04–05)
+  Bản đầu `vn-0202` (#281) bị trả về vì cốt truyện và cách xếp hình; sau #309 (bộ lọc prompt) và video dài hơn,
+  17/11 Giám đốc duyệt gói `vn-0210` Napoleon (#347) có hình AI trên Telegram, gói được xếp hàng đăng)
 
 ## Ghi chú
 Quyết định của Giám đốc ngày 2026-11-14. Nếu server không có GPU phù hợp, giữ T044 và ảnh thật,
