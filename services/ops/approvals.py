@@ -2512,6 +2512,18 @@ class ApprovalStore:
                 (_OFFSET_KEY, str(int(update_id))),
             )
 
+    def delegation_message_seen(self, chat_id: str, message_id: int) -> bool:
+        """Tin ủy quyền đã xử lý trước đó hay chưa; dùng cho thu hồi."""
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("chat_id phải là chuỗi không rỗng")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM approval_delegation_messages"
+                " WHERE chat_id = ? AND message_id = ?",
+                (chat_id, int(message_id)),
+            ).fetchone()
+        return row is not None
+
     def mark_delegation_message_seen(
         self, chat_id: str, message_id: int, seen_at: float
     ) -> bool:
@@ -3383,44 +3395,25 @@ class ApprovalService:
             return
         if intent.action == "ignore":
             return
-        if _untrusted_delegation_message(message):
-            logger.info(
-                "Bỏ qua tin nhắn ủy quyền chuyển tiếp/qua bot/trả lời nội dung khác"
-            )
-            return
         message_date = message.get("date")
         message_id = message.get("message_id")
-        if (
-            isinstance(message_date, bool)
-            or not isinstance(message_date, int)
-            or isinstance(message_id, bool)
-            or not isinstance(message_id, int)
-        ):
-            logger.info("Bỏ qua tin nhắn ủy quyền thiếu ngày hoặc mã tin")
-            return
-        if (
-            float(now) - float(message_date)
-            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
-            or float(message_date) - float(now)
-            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
-        ):
-            logger.info("Bỏ qua tin nhắn ủy quyền quá cũ hoặc sai giờ")
-            return
-        if not self._store.mark_delegation_message_seen(
-            str(chat_id), message_id, float(now)
-        ):
-            logger.info("Bỏ qua tin nhắn ủy quyền đã xử lý trước đó")
-            return
-        effective_now = float(message_date)
-        reply_to = message_id
-        if intent.action == "clarify":
-            self._send_topic_message(
-                "Em chưa rõ ý anh/chị. " + _DELEGATION_GRANT_HINT,
-                reply_to=reply_to,
-            )
-            logger.info("Tin nhắn ủy quyền mơ hồ; đã hỏi lại và không cấp quyền")
-            return
+        valid_date = (
+            isinstance(message_date, int) and not isinstance(message_date, bool)
+        )
+        valid_id = (
+            isinstance(message_id, int) and not isinstance(message_id, bool)
+        )
+        effective_now = float(message_date) if valid_date else float(now)
+
         if intent.action == "revoke":
+            # Thu hồi phải luôn đến được: chỉ kiểm chủ + đúng chat/topic ở trên,
+            # không áp bộ lọc cũ/chuyển tiếp/trả lời (chỉ dành cho cấp quyền).
+            # Tin đã xử lý trước đó thì không áp lại để không thu hồi quyền mới.
+            if valid_id and self._store.delegation_message_seen(
+                str(chat_id), message_id
+            ):
+                logger.info("Bỏ qua tin thu hồi đã xử lý trước đó")
+                return
             with self._delegation_lock:
                 revoked = self._store.revoke_delegation(
                     effective_now, reason=DELEGATION_REVOKED, actor_id=from_id
@@ -3433,10 +3426,17 @@ class ApprovalService:
                         actor_id=from_id,
                         detail="Giám đốc nhắn thu hồi",
                     )
+            # Chỉ đánh dấu đã xử lý **sau** khi thu hồi đã commit: chết giữa hai
+            # bước chỉ làm tin được xử lý lại (thu hồi lần nữa là vô hại), không
+            # bao giờ làm mất lệnh thu hồi.
+            if valid_id:
+                self._store.mark_delegation_message_seen(
+                    str(chat_id), message_id, float(now)
+                )
             if revoked is None:
                 self._send_topic_message(
                     "Hiện chưa có ủy quyền tự duyệt nào để thu hồi.",
-                    reply_to=reply_to,
+                    reply_to=message_id if valid_id else None,
                 )
                 return
             # Quyết định đã ghi xong; hủy job và báo link làm ngoài khóa để không
@@ -3445,11 +3445,61 @@ class ApprovalService:
             self._send_topic_message(
                 "Đã thu hồi ủy quyền tự duyệt. Từ giờ mọi yêu cầu duyệt dùng nút"
                 " như cũ.",
-                reply_to=reply_to,
+                reply_to=message_id if valid_id else None,
             )
             logger.info("Đã thu hồi ủy quyền tự duyệt delegation=%s", revoked.id)
             return
 
+        if _untrusted_delegation_message(message):
+            logger.info(
+                "Bỏ qua tin nhắn ủy quyền chuyển tiếp/qua bot/trả lời nội dung khác"
+            )
+            if valid_id:
+                self._reply_ignored_once(
+                    str(chat_id),
+                    message_id,
+                    now,
+                    "Tin chuyển tiếp không được dùng để ủy quyền;"
+                    " anh nhắn lại nhé.",
+                )
+            return
+        if not valid_date or not valid_id:
+            logger.info("Bỏ qua tin nhắn ủy quyền thiếu ngày hoặc mã tin")
+            if valid_id:
+                self._reply_ignored_once(
+                    str(chat_id),
+                    message_id,
+                    now,
+                    "Em chưa dùng được tin này để ủy quyền; anh nhắn lại nhé.",
+                )
+            return
+        if (
+            float(now) - float(message_date)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+            or float(message_date) - float(now)
+            > DELEGATION_MESSAGE_MAX_AGE_SECONDS
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền quá cũ hoặc sai giờ")
+            self._reply_ignored_once(
+                str(chat_id),
+                message_id,
+                now,
+                "Tin quá cũ, anh nhắn lại nhé.",
+            )
+            return
+        if not self._store.mark_delegation_message_seen(
+            str(chat_id), message_id, float(now)
+        ):
+            logger.info("Bỏ qua tin nhắn ủy quyền đã xử lý trước đó")
+            return
+        reply_to = message_id
+        if intent.action == "clarify":
+            self._send_topic_message(
+                "Em chưa rõ ý anh/chị. " + _DELEGATION_GRANT_HINT,
+                reply_to=reply_to,
+            )
+            logger.info("Tin nhắn ủy quyền mơ hồ; đã hỏi lại và không cấp quyền")
+            return
         hours, videos = delegation_limits(intent.hours, intent.videos)
         expires_at = effective_now + hours * 3600.0
         superseded_previous = False
@@ -4309,6 +4359,16 @@ class ApprovalService:
             logging.getLogger(__name__).warning(
                 "Không đánh dấu xong được thông báo ủy quyền; thử lại sau"
             )
+
+    def _reply_ignored_once(
+        self, chat_id: str, message_id: int, now: float, reason: str
+    ) -> None:
+        """Trả lời đúng một lần cho tin ủy quyền bị bỏ vì cũ/chuyển tiếp."""
+        if not self._store.mark_delegation_message_seen(
+            chat_id, int(message_id), float(now)
+        ):
+            return
+        self._send_topic_message(reason, reply_to=int(message_id))
 
     def _send_topic_message(
         self, text: str, *, reply_to: int | None = None

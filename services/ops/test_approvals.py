@@ -3091,6 +3091,88 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertIsNone(self.store.active_delegation(self.now[0]))
         self.assertEqual(self.confirmations(), [])
 
+    def test_stale_revoke_is_still_honoured(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5003)
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+
+        self.send(
+            "dừng tự duyệt",
+            update_id=2,
+            message_id=5004,
+            date=int(NOW) - 3600,
+        )
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_reply_and_forwarded_revoke_are_still_honoured(self):
+        for index, extra in enumerate(
+            (
+                {"reply_to_message": {"message_id": 55, "text": "tin khác"}},
+                {"forward_origin": {"type": "user"}},
+                {"via_bot": {"id": 999}},
+            ),
+            start=1,
+        ):
+            with self.subTest(source=tuple(extra)):
+                self.send(
+                    "tự duyệt 1 giờ",
+                    update_id=index * 10,
+                    message_id=5100 + index * 10,
+                )
+                self.assertIsNotNone(
+                    self.store.active_delegation(self.now[0])
+                )
+
+                self.send(
+                    "dừng tự duyệt",
+                    update_id=index * 10 + 1,
+                    message_id=5101 + index * 10,
+                    **extra,
+                )
+
+                self.assertIsNone(self.store.active_delegation(self.now[0]))
+                self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
+    def test_a_crash_before_the_revoke_does_not_mark_the_message_seen(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5005)
+        message = message_update(
+            2, "dừng tự duyệt", message_id=5006
+        )["message"]
+        original = self.store.revoke_delegation
+
+        def crashing(*args, **kwargs):
+            raise RuntimeError("tiến trình chết trước khi thu hồi")
+
+        self.store.revoke_delegation = crashing
+        self.addCleanup(setattr, self.store, "revoke_delegation", original)
+        with self.assertRaises(RuntimeError):
+            self.service._handle_owner_message(message, self.now[0])
+
+        self.store.revoke_delegation = original
+        self.service._handle_owner_message(message, self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_crash_after_the_revoke_never_loses_the_revoke(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5007)
+        message = message_update(
+            2, "dừng tự duyệt", message_id=5008
+        )["message"]
+        original = self.store.mark_delegation_message_seen
+
+        def crashing(*args, **kwargs):
+            raise RuntimeError("tiến trình chết sau khi thu hồi")
+
+        self.store.mark_delegation_message_seen = crashing
+        self.addCleanup(
+            setattr, self.store, "mark_delegation_message_seen", original
+        )
+        with self.assertRaises(RuntimeError):
+            self.service._handle_owner_message(message, self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
     def test_expiry_is_measured_from_the_message_date(self):
         self.send(
             "tự duyệt 1 giờ",
