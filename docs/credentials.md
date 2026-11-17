@@ -48,9 +48,23 @@ env tại chỗ rồi chạy `scripts/deploy.sh` (release theo SHA, healthcheck,
 | `DEPLOY_ENABLED` | Variable | `true` để bật CD |
 | `DEPLOY_DIR` | Variable | Đường dẫn tuyệt đối, phải nằm **dưới** `$HOME` của user chạy runner (`haukun`), không chứa `..`; mặc định `~/marketing-deploy` |
 | `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS`, `SSH_PORT` | Secret/Variable | **Không còn cần cho CI.** Chỉ dùng khi chạy tay `scripts/deploy-ssh.sh` từ máy dev với `DEPLOY_TRANSPORT=ssh` (mặc định); khi đó máy chạy cần `sshpass` |
+| `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Secret | Tùy chọn. Đăng nhập Docker Hub trước khi kéo image; token chỉ đọc, chỉ vào stdin của `docker login --password-stdin`, không vào argv/log. Thiếu thì bỏ qua |
+| `REGISTRY_MIRROR` | Variable | Tùy chọn. Host mirror Docker Hub, ví dụ `mirror.gcr.io` (không kèm `https://`); chỉ dùng khi kéo trực tiếp hỏng |
 | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | Secret | **Không còn dùng**, có thể xóa (CI không vào tailnet nữa) |
 
 Server cần sẵn: Docker Compose, `rsync`, và `$DEPLOY_DIR/shared/settings.env` (chép từ `infra/settings.env.example`, không chứa bí mật).
+
+### Registry chậm hoặc bị chặn
+
+Deploy chỉ kéo image còn thiếu, thử lại 3 lượt (chờ 10 s, 30 s), rồi mới dừng; kéo hỏng nhưng image
+đúng tag đã có trên máy thì tiếp tục kèm cảnh báo. Bật fallback mirror bằng
+Variable `REGISTRY_MIRROR=mirror.gcr.io`: deploy kéo `<mirror>/<namespace>/<repo>:<tag>` rồi tag về
+tên gốc, kể cả image nền trong `FROM` của Dockerfile. Chỉ những `FROM` đã ghim tag cụ thể mới được kéo
+trước; `FROM` thiếu tag, dùng `:latest`, dùng `ARG`, hoặc Dockerfile không đọc được thì deploy dừng với
+lỗi rõ thay vì đóng băng image cũ trong local store. Nếu Docker Hub cần tài khoản, đặt Secrets
+`DOCKERHUB_USERNAME` và `DOCKERHUB_TOKEN` (token chỉ đọc); token chỉ đi qua stdin của
+`docker login --password-stdin`, không vào argv hay log, và Docker dùng `DOCKER_CONFIG` tạm (0700) bị xoá
+khi kéo xong nên token không nằm lại trên host. Cả hai đều tùy chọn, thiếu thì deploy vẫn chạy.
 
 ### Tailscale
 
@@ -201,6 +215,8 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 |---|---|---|---|---|
 | `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`, `SSH_KNOWN_HOSTS` (Secret) | Deploy/SSH | Không | Chỉ để chạy tay `deploy-ssh.sh` với `DEPLOY_TRANSPORT=ssh`; CI chạy tại chỗ trên runner | IP/hostname server, tài khoản thuộc nhóm `docker`, mật khẩu trong trình quản lý mật khẩu, `ssh-keyscan` đối chiếu fingerprint; không dán vào repo/chat |
 | `DEPLOY_ENABLED` (Variable) | Deploy/SSH | Có | Công tắc CD | Đặt `true` để bật deploy khi push `main`; để trống/tắt thì không deploy |
+| `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (Secret) | Deploy/SSH | Không | Đăng nhập Docker Hub khi kéo image; token chỉ đọc | hub.docker.com → Account settings → Personal access tokens (Read-only); token chỉ vào stdin của `docker login` |
+| `REGISTRY_MIRROR` (Variable) | Deploy/SSH | Không | Mirror Docker Hub khi kéo trực tiếp hỏng | Đặt host mirror, ví dụ `mirror.gcr.io` (không kèm `https://`) |
 | `TELEGRAM_BOT_TOKEN` (Secret) | Hermes | Có | Bot của Hermes | BotFather (`/newbot` hoặc `/token`) |
 | `TELEGRAM_OWNER_ID` (Secret) | Hermes | Có | ID số của Giám đốc; nhận thông báo deploy, luôn nằm trong danh sách người duyệt | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; phải là chữ số |
 | `TELEGRAM_ALLOWED_USERS` (Secret) | Hermes | Có | Allowlist ID số được ra lệnh, cách nhau dấu phẩy; phải chứa `TELEGRAM_OWNER_ID` | Như trên, lấy ID của từng thành viên |

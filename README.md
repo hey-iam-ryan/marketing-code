@@ -19,7 +19,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 | `infra/` | Docker Compose, healthcheck, mẫu `settings.env` (không bí mật), mẫu file key `secrets/*.env.example`, cấu hình model |
 | `docs/credentials.md` | Bảng kê credentials (chỉ có tên) và cách quản lý bằng Bitwarden Secrets Manager |
 | `docs/self-hosted-runner.md` | Runner self-hosted trên server: tên, nhãn, cách restart/xem log, workflow nào chạy ở đâu, bảo mật và đĩa |
-| `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `notify.sh` (báo Telegram) |
+| `scripts/` | `check_repo.py` (CI), `init-secrets.sh` (khai báo key một lần), `deploy.sh` (triển khai + rollback), `deploy-docker.sh` (kéo image thiếu + build), `notify.sh` (báo Telegram) |
 | `.github/workflows/` | Mọi job chạy trên runner self-hosted ngay trên server, kể cả PR ([chi tiết](docs/self-hosted-runner.md)): `ci.yml` (kiểm tra mọi PR), `deploy.yml` (CD chạy tại chỗ, tắt mặc định; chạy lại toàn bộ guard của `ci.yml` rồi mới deploy, key Hermes lấy từ GitHub Secrets), `server-check.yml` (chạy tay: `voice`, `brand-guard`, `hardware`, `render`, `image-bench`, `hermes-skills`, `hermes-kanban`, `dispatcher`, `approvals`), `video-factory-image.yml` (build và smoke check image dựng video, dọn image sau khi chạy). `roadmap-sync.yml`, `roadmap-pull.yml`, `add-to-project.yml` (đồng bộ roadmap và Project với Issue) |
 | `.github/ISSUE_TEMPLATE/` | Form Issue: epic (stream), thẻ dev, POC, quyết định |
 | `.githooks/` | Hook git `pre-push`; bật bằng `scripts/install-hooks.sh` |
@@ -38,7 +38,7 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 1. Chạy `scripts/install-hooks.sh` một lần sau khi clone. Tạo nhánh, sửa, mở Pull Request có `Refs: #N`.
 2. CI kiểm tra (skill, YAML, shell, compose, workflow, quét bí mật).
 3. Review + merge vào `main`.
-4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD chạy trên runner self-hosted ngay trên server (deploy tại chỗ, không SSH), tạo lại mọi container để mount đúng bản mới (#250), lỗi thì tự rollback.
+4. Nếu đổi `infra/`, `skills/`, `services/` và đã bật `DEPLOY_ENABLED`, CD chạy trên runner self-hosted ngay trên server (deploy tại chỗ, không SSH), tạo lại mọi container để mount đúng bản mới (#250), lỗi thì tự rollback. Trước khi `up`, deploy chỉ kéo image còn thiếu (thử lại 3 lượt; có thể qua mirror `REGISTRY_MIRROR` hoặc đăng nhập Docker Hub) và build bằng docker driver mặc định, nên base image đã cache không cần registry ([chi tiết mục 12.7](docs/design-phong-marketing-ai.md)).
 5. Cần chứng minh trên server (giọng thật, dựng video, GPU, skill Hermes…): chạy workflow **Server check** ở tab Actions, nhập số Issue để báo cáo tự comment lên Issue.
 
 Chi tiết: mục 12 trong tài liệu thiết kế. Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt):

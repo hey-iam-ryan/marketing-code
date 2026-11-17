@@ -16,6 +16,8 @@ x-image-factory: &image-factory
   build:
     context: ..
     dockerfile: services/image-factory/Dockerfile
+    # Không kéo image nền từ registry khi build: deploy đã chuẩn bị sẵn base image trong local store.
+    pull: false
   restart: on-failure:3
   network_mode: none
   # FLUX nén + CPU offload giữ phần model không trên GPU ở RAM; RAM host dư nhiều (409 GB).
@@ -52,6 +54,8 @@ x-image-factory: &image-factory
 services:
   hermes:
     image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
+    # Chỉ kéo khi image vắng mặt; deploy đã chủ động kéo image thiếu trước khi `up`.
+    pull_policy: missing
     command: ${HERMES_COMMAND:-gateway run}
     restart: unless-stopped
     depends_on:
@@ -119,7 +123,9 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   ops:
-    build: ../services/ops
+    build:
+      context: ../services/ops
+      pull: false
     restart: unless-stopped
     env_file:
       - path: ./secrets/ops.env
@@ -251,6 +257,7 @@ services:
   kanban-mirror:
     profiles: ["kanban"]
     image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
+    pull_policy: missing
     entrypoint: ["python3", "/mirror/mirror.py"]
     restart: on-failure:3
     depends_on:
@@ -295,6 +302,7 @@ services:
   caddy:
     profiles: ["dashboard"]
     image: ${CADDY_IMAGE:-caddy:2.10.2}
+    pull_policy: missing
     restart: unless-stopped
     network_mode: host
     depends_on:
@@ -334,7 +342,9 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   ops-mcp:
-    build: ../services/ops
+    build:
+      context: ../services/ops
+      pull: false
     command: ["python", "-u", "mcp_server.py"]
     restart: unless-stopped
     env_file:
@@ -394,6 +404,8 @@ services:
     build:
       context: ..
       dockerfile: services/video-factory/Dockerfile
+      # Dùng base image đã có trên host (deploy kéo trước), không hỏi registry mỗi lần build.
+      pull: false
     # Worker chạy vòng lặp. on-failure tự chạy lại sau khi server reboot hoặc tiến trình bị
     # kill (exit khác 0), nhưng chỉ thử tối đa 3 lần nên lỗi khởi động lặp lại (ví dụ thiếu
     # scene_script) không chạy vô hạn. Thiếu model VieNeu không làm worker thoát: mỗi request

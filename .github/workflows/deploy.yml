@@ -20,9 +20,11 @@
 #     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
 #     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
 #     Chạy tay từ máy dev với SSH (DEPLOY_TRANSPORT=ssh) vẫn cần SSH_* như cũ.
+#     Tùy chọn khi Docker Hub chậm/bị chặn: DOCKERHUB_USERNAME + DOCKERHUB_TOKEN (token chỉ đọc) để
+#     docker login qua stdin trước khi kéo image; thiếu một trong hai thì bỏ qua đăng nhập.
 # - Variables (Settings → Secrets and variables → Actions → Variables):
 #     DEPLOY_ENABLED=true để bật (tắt mặc định), DEPLOY_DIR (mặc định $HOME/marketing-deploy của user
-#     chạy runner).
+#     chạy runner), REGISTRY_MIRROR (tùy chọn, host mirror Docker Hub, ví dụ mirror.gcr.io).
 #     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION,
 #       TEXT_LLM_PROVIDER (openrouter mặc định hoặc opencode-go), MOTION_LLM_PROVIDER
 #       (openrouter mặc định hoặc opencode-go; riêng vai trò motion, T052),
@@ -55,6 +57,7 @@ on:
       - "skills/**"
       - "services/**"
       - "scripts/deploy.sh"
+      - "scripts/deploy-docker.sh"
       - "scripts/deploy-ssh.sh"
       - "scripts/merge-env-patch.sh"
       - "scripts/write-hermes-env.sh"
@@ -103,13 +106,18 @@ jobs:
           persist-credentials: false
 
       - name: Kiểm tra cú pháp script
-        run: for f in scripts/deploy.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
+        run: for f in scripts/deploy.sh scripts/deploy-docker.sh scripts/deploy-ssh.sh scripts/merge-env-patch.sh scripts/write-hermes-env.sh scripts/write-ops-env.sh scripts/write-settings-env.sh scripts/notify.sh infra/healthcheck.sh; do bash -n "$f"; done
 
       - name: Deploy trên server
         env:
           # Chạy ngay trên máy này (cùng user, cùng $HOME); không SSH, không cần SSH_* hay sshpass.
           DEPLOY_TRANSPORT: local
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          # Tùy chọn khi Docker Hub chậm/bị chặn. Token chỉ đọc, chỉ vào stdin của `docker login`;
+          # REGISTRY_MIRROR là host mirror, ví dụ mirror.gcr.io. Không đặt = bỏ qua.
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          REGISTRY_MIRROR: ${{ vars.REGISTRY_MIRROR }}
           # Hermes (hermes.env) — cùng tên infra/secrets/hermes.env.example
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
