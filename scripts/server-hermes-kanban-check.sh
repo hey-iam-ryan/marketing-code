@@ -155,6 +155,20 @@ DISPATCH_CONFIG="$(printf '%s\n' "$KANBAN_CONFIG" \
 DISPATCH_ENV="$(hx sh -c 'v=${HERMES_KANBAN_DISPATCH_IN_GATEWAY:-}; case "$v" in "") echo "(không đặt)" ;; 0|false|no|off) echo "tắt" ;; *) echo "bật" ;; esac' \
   | tail -n1 | redact)"
 
+
+# Tab Kanban của dashboard là plugin đóng gói sẵn (plugins/kanban/dashboard/manifest.json); chỉ đọc.
+PLUGIN_FILES="$(hx sh -c 'for d in /opt/hermes /usr/local/lib; do [ -d "$d" ] && find "$d" -maxdepth 6 -path "*plugins/kanban*" -name manifest.json 2>/dev/null; done | head -n 5' | redact)"
+[ -n "$PLUGIN_FILES" ] || PLUGIN_FILES="không thấy manifest plugin kanban trong image"
+DASH_CONFIG=""
+if [ "$CONFIG_READABLE" = "yes" ]; then
+  DASH_CONFIG="$(hx sh -c "awk '/^dashboard:/{p=1} p && /^[a-z_]+:/ && !/^dashboard:/{exit} p' \"$HOME_IN/config.yaml\" 2>&1 | head -n 20" | redact)"
+fi
+[ -n "$DASH_CONFIG" ] || DASH_CONFIG="không có mục dashboard: (dùng mặc định)"
+DASH_ENV="$(hx sh -c 'echo "HERMES_DASHBOARD=${HERMES_DASHBOARD:-}"; echo "HERMES_DASHBOARD_PORT=${HERMES_DASHBOARD_PORT:-}"' | redact)"
+DASH_HTTP="$(hx sh -c 'p=${HERMES_DASHBOARD_PORT:-9119}; if command -v curl >/dev/null 2>&1; then for u in / /api/dashboard/plugins /api/plugins/kanban/board; do printf "%s -> " "$u"; curl -s -o /dev/null -m 5 -w "%{http_code}\n" "http://127.0.0.1:$p$u"; done; else echo "không có curl trong container"; fi' | redact)"
+DASH_PROCS="$(hx sh -c 'ps -eo args 2>/dev/null | grep -i dashboard | grep -v grep | cut -c1-120 | head -n 5' | redact)"
+[ -n "$DASH_PROCS" ] || DASH_PROCS="không thấy tiến trình dashboard trong container hermes"
+
 echo "=====REPORT-BEGIN====="
 cat <<EOF
 ### Kiểm Kanban Hermes (T067): ${verdict}
@@ -195,5 +209,29 @@ $COUNTS
 
 $HELP_BLOCKS
 </details>
+EOF
+cat <<EOF
+
+**Dashboard và tab Kanban** (chỉ đọc)
+- Manifest plugin kanban:
+\`\`\`
+$PLUGIN_FILES
+\`\`\`
+- Cấu hình \`dashboard:\` đang mount:
+\`\`\`
+$DASH_CONFIG
+\`\`\`
+- Biến dashboard:
+\`\`\`
+$DASH_ENV
+\`\`\`
+- Tiến trình dashboard:
+\`\`\`
+$DASH_PROCS
+\`\`\`
+- Mã HTTP trong container (không gửi đăng nhập):
+\`\`\`
+$DASH_HTTP
+\`\`\`
 EOF
 echo "=====REPORT-END====="
