@@ -94,6 +94,10 @@ ACTIVITY_FEED_VERSION = 1
 ACTIVITY_WINDOW_SECONDS = 7 * 24 * 60 * 60
 ACTIVITY_MAX_JOBS = 200
 ACTIVITY_MAX_EVENTS_PER_JOB = 50
+# Dòng thời gian chỉ cần đủ tươi để người xem board thấy tiến độ; ghi mỗi nhịp
+# (90 giây) làm đọc manifest và fsync trên volume chậm chặn cả Dispatcher.
+ACTIVITY_MIN_INTERVAL_SECONDS = 30.0
+MAX_MANIFEST_CACHE_ENTRIES = 256
 MAX_CARD_TITLE_CHARS = 200
 MAX_FEED_TITLE_CHARS = 80
 MAX_FEED_NOTE_CHARS = 200
@@ -118,7 +122,7 @@ _BRIEF_FENCE_RE = re.compile(
 _URL_RE = re.compile(r"\b(?:https?|ftp)://[^\s<>'\"]+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_+/=:-]{24,}")
-_CHAT_ID_RE = re.compile(r"(?<!\d)-100\d{6,}")
+_CHAT_ID_RE = re.compile(r"(?<![\d-])(?:-100\d{6,}|[1-9]\d{7,11})(?!\d)")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
 _FEED_SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
@@ -854,16 +858,36 @@ class DispatcherStore:
                 )
             return changed
 
-    def events(self, content_id: str) -> list[JobEvent]:
-        """Sự kiện của một job theo thứ tự ghi (append-only, cũ → mới)."""
+    def events(
+        self, content_id: str, limit: int | None = None
+    ) -> list[JobEvent]:
+        """Sự kiện của một job theo thứ tự ghi (append-only, cũ → mới).
+
+        ``limit`` giới hạn số sự kiện **mới nhất** đọc từ SQLite, để dòng thời gian
+        không quét cả lịch sử của job dài trên volume chậm.
+        """
         if not isinstance(content_id, str) or not content_id:
             return []
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, content_id, at, from_state, to_state, note"
-                " FROM job_events WHERE content_id = ? ORDER BY id",
-                (content_id,),
-            ).fetchall()
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise TypeError("limit phải là số nguyên hoặc None")
+            if limit <= 0:
+                return []
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, content_id, at, from_state, to_state, note"
+                    " FROM job_events WHERE content_id = ?"
+                    " ORDER BY id DESC LIMIT ?",
+                    (content_id, limit),
+                ).fetchall()
+            rows = list(reversed(rows))
+        else:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, content_id, at, from_state, to_state, note"
+                    " FROM job_events WHERE content_id = ? ORDER BY id",
+                    (content_id,),
+                ).fetchall()
         return [
             JobEvent(
                 content_id=row["content_id"],
@@ -1155,12 +1179,33 @@ def _feed_title(value: object) -> str:
 
 
 def _feed_brand_guard(
-    packages_root: str | None, content_id: str
+    packages_root: str | None,
+    content_id: str,
+    cache: dict[str, tuple[tuple[int, int], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any] | None:
-    """Điểm Brand Guard từ ``manifest.json`` của gói; thiếu/hỏng thì bỏ qua."""
+    """Điểm Brand Guard từ ``manifest.json`` của gói; thiếu/hỏng thì bỏ qua.
+
+    Kết quả được cache theo ``(mtime_ns, size)`` để nhịp sau không đọc lại manifest
+    trên volume chậm; tệp đổi thì đọc lại.
+    """
+    try:
+        path = package.packages_root(packages_root) / content_id / package.MANIFEST_NAME
+        stat = path.stat()
+    except (OSError, TypeError, ValueError):
+        return None
+    cache_key = str(path)
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if isinstance(cached, tuple) and cached[0] == stamp:
+            return cached[1]
     try:
         manifest = package.read_manifest(packages_root, content_id)
     except (package.PackageError, OSError, TypeError, ValueError):
+        if cache is not None:
+            if len(cache) >= MAX_MANIFEST_CACHE_ENTRIES:
+                cache.clear()
+            cache[cache_key] = (stamp, None)
         return None
     guard = manifest.get("brand_guard")
     if not isinstance(guard, Mapping):
@@ -1179,8 +1224,14 @@ def _feed_brand_guard(
     if not isinstance(passed, bool):
         passed = None
     if score is None and threshold is None and passed is None:
-        return None
-    return {"score": score, "threshold": threshold, "passed": passed}
+        result = None
+    else:
+        result = {"score": score, "threshold": threshold, "passed": passed}
+    if cache is not None:
+        if len(cache) >= MAX_MANIFEST_CACHE_ENTRIES:
+            cache.clear()
+        cache[cache_key] = (stamp, result)
+    return result
 
 
 def _feed_approvals(
@@ -1252,10 +1303,13 @@ def _activity_job(
     approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None,
     publish_reader: Callable[[str], object] | None,
     packages_root: str | None,
+    manifest_cache: dict[
+        str, tuple[tuple[int, int], dict[str, Any] | None]
+    ] | None,
 ) -> dict[str, Any]:
     has_error = bool((job.last_error or "").strip())
-    events = _feed_events(store.events(job.content_id))
     limit = max(0, int(max_events))
+    events = _feed_events(store.events(job.content_id, limit=limit + 1))
     truncated = len(events) > limit
     events = events[-limit:] if limit else []
     publish_link = None
@@ -1286,7 +1340,9 @@ def _activity_job(
         ),
         "created_at": float(job.created_at),
         "updated_at": float(job.updated_at),
-        "brand_guard": _feed_brand_guard(packages_root, job.content_id),
+        "brand_guard": _feed_brand_guard(
+            packages_root, job.content_id, manifest_cache
+        ),
         "approvals": _feed_approvals(job.content_id, approval_reader),
         "publish_link": publish_link,
         "events": events,
@@ -1305,6 +1361,9 @@ def build_activity_feed(
     approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None = None,
     publish_reader: Callable[[str], object] | None = None,
     packages_root: str | None = None,
+    manifest_cache: dict[
+        str, tuple[tuple[int, int], dict[str, Any] | None]
+    ] | None = None,
 ) -> dict[str, Any]:
     """Dòng thời gian job cho service phản chiếu Kanban (7 ngày, có giới hạn).
 
@@ -1332,6 +1391,7 @@ def build_activity_feed(
             approval_reader=approval_reader,
             publish_reader=publish_reader,
             packages_root=packages_root,
+            manifest_cache=manifest_cache,
         )
         for job in selected[:max_jobs]
     ]
@@ -1459,6 +1519,10 @@ class Dispatcher:
         self._executor = executor
         self._clock = clock
         self._close_timeout = float(close_timeout)
+        self._manifest_cache: dict[
+            str, tuple[tuple[int, int], dict[str, Any] | None]
+        ] = {}
+        self._activity_written_at: float | None = None
         self._lock = threading.RLock()
         self._busy = False
         self._stopping = False
@@ -1582,6 +1646,13 @@ class Dispatcher:
         activity_path = self._settings.activity_file
         if not activity_path:
             return
+        if (
+            self._activity_written_at is not None
+            and 0
+            <= float(now) - self._activity_written_at
+            < ACTIVITY_MIN_INTERVAL_SECONDS
+        ):
+            return
         try:
             feed = build_activity_feed(
                 self._store,
@@ -1590,8 +1661,10 @@ class Dispatcher:
                 approval_reader=self._approval_reader,
                 publish_reader=self._publish_reader,
                 packages_root=self._settings.packages_root,
+                manifest_cache=self._manifest_cache,
             )
             write_activity_feed(activity_path, feed)
+            self._activity_written_at = float(now)
         except Exception:
             self._log.warning(
                 "Dispatcher: không ghi được dòng thời gian %s; thử lượt sau",
@@ -4497,6 +4570,7 @@ __all__ = [
     "ACTIVITY_FILE_ENV",
     "ACTIVITY_MAX_EVENTS_PER_JOB",
     "ACTIVITY_MAX_JOBS",
+    "ACTIVITY_MIN_INTERVAL_SECONDS",
     "ACTIVITY_WINDOW_SECONDS",
     "ALLOWED_TRANSITIONS",
     "CardBrief",

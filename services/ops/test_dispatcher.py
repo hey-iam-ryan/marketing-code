@@ -1220,7 +1220,8 @@ class StateMachineTest(BaseDispatcherTest):
                 script_request="script-1",
                 last_error=(
                     "gọi https://api.example.test/x lỗi tại /srv/ops/secret.db"
-                    " chat -1001234567890 token=abcdefghijklmnopqrstuvwxyz0123456789"
+                    " chat -1001234567890 user 1234567890"
+                    " token=abcdefghijklmnopqrstuvwxyz0123456789"
                 ),
             )
         )
@@ -1247,6 +1248,8 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertIn("[path]", job["last_error"])
         self.assertIn("[chat]", job["last_error"])
         self.assertIn("[token]", job["last_error"])
+        self.assertNotIn("-1001234567890", job["last_error"])
+        self.assertIn("user [chat]", job["last_error"])
         self.assertNotIn("https://", job["last_error"])
         self.assertEqual(
             [event["to"] for event in job["events"]],
@@ -1353,6 +1356,46 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(job["brand_guard"], {"score": 4, "threshold": None, "passed": True})
         self.assertEqual(job["publish_link"], "https://youtu.be/abc123")
 
+    def test_activity_feed_reads_only_bounded_events_per_job(self):
+        self.seed(SCRIPT_REVIEW)
+        calls = []
+        real_events = self.store.events
+
+        def spy(content_id, limit=None):
+            calls.append((content_id, limit))
+            return real_events(content_id, limit=limit)
+
+        self.store.events = spy
+        feed = build_activity_feed(self.store, NOW, max_events=2)
+
+        self.assertEqual(len(feed["jobs"]), 1)
+        self.assertEqual(len(feed["jobs"][0]["events"]), 2)
+        self.assertEqual(calls, [(CONTENT_ID, 3)])
+
+    def test_activity_feed_caches_manifest_reads(self):
+        self.seed(RENDERING)
+        write_package(self.packages, state="packaged")
+        cache = {}
+        with mock.patch.object(
+            package, "read_manifest", wraps=package.read_manifest
+        ) as reader:
+            first = build_activity_feed(
+                self.store,
+                NOW,
+                packages_root=str(self.packages),
+                manifest_cache=cache,
+            )
+            second = build_activity_feed(
+                self.store,
+                NOW + 1,
+                packages_root=str(self.packages),
+                manifest_cache=cache,
+            )
+
+        self.assertEqual(reader.call_count, 1)
+        self.assertEqual(first["jobs"][0]["brand_guard"], {"score": 4, "threshold": None, "passed": True})
+        self.assertEqual(second["jobs"][0]["brand_guard"], first["jobs"][0]["brand_guard"])
+
     def test_activity_feed_writes_atomically(self):
         self.seed(RENDERING)
         feed = build_activity_feed(self.store, NOW, packages_root=str(self.packages))
@@ -1446,6 +1489,23 @@ class StateMachineTest(BaseDispatcherTest):
             [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING],
         )
         self.assertEqual(list(path.parent.glob(".dispatcher-activity-*")), [])
+
+    def test_activity_feed_is_throttled_between_ticks(self):
+        self.seed(RENDERING)
+        dispatcher = self.dispatcher()
+        path = pathlib.Path(self.settings.activity_file)
+
+        dispatcher._write_status_snapshot(NOW)
+        first = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(first["generated_at"], NOW)
+
+        dispatcher._write_status_snapshot(NOW + 5)
+        unchanged = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(unchanged["generated_at"], NOW)
+
+        dispatcher._write_status_snapshot(NOW + 30)
+        refreshed = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(refreshed["generated_at"], NOW + 30)
 
     def test_discovery_stores_the_card_title_without_touching_updated_at(self):
         dispatcher = self.dispatcher()

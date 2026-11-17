@@ -1400,7 +1400,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
 | `DISPATCHER_STATUS_FILE` | `/ops-status/dispatcher-status.json` | Bản JSON trạng thái cho `ops-mcp`, ghi nguyên tử mỗi nhịp trên volume `ops-status`; cùng biến ở service `ops` và `ops-mcp`, ops-mcp mount chỉ đọc |
-| `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Dòng thời gian 7 ngày cho service `kanban-mirror`: tối đa 200 job, 50 sự kiện mỗi job, kèm số giây từng bước, lần thử, lỗi/Brand Guard/duyệt/link đã làm sạch; cùng volume `ops-status`, Ops là người ghi duy nhất |
+| `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Dòng thời gian 7 ngày cho service `kanban-mirror`: tối đa 200 job, 50 sự kiện mỗi job, kèm số giây từng bước, lần thử, lỗi/Brand Guard/duyệt/link đã làm sạch; cùng volume `ops-status`, Ops là người ghi duy nhất. Tệp được làm mới tối đa 30 giây/lần; sự kiện đọc có `LIMIT` và manifest gói được cache theo `(mtime, size)` để volume chậm không chặn nhịp Dispatcher |
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, fine-grained chỉ `marketing-code`, quyền Issues: Read and write, không Contents |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
