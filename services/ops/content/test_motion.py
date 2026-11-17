@@ -443,11 +443,11 @@ class MotionPromptTest(unittest.TestCase):
         prompt = " ".join(MOTION_SYSTEM_PROMPT.split())
         for guidance in (
             "Cảnh đầu là hook",
-            "Cảnh cuối là CTA",
+            "Cảnh cuối không có ảnh AI là CTA",
             "template `transition` với variant `cta`",
-            "Hai cảnh liền nhau phải khác template hoặc khác variant",
+            "Hai cảnh ảnh liền nhau dùng các variant full/split/inset",
             "khác nhịp (tĩnh/động)",
-            "news_image, stock, ai_image → news-image-zoom",
+            "news_image, stock → news-image-zoom",
             "news_clip, ai_video, screen_capture → clip-in-frame",
             "map_code → map",
             "timeline_code → timeline",
@@ -612,12 +612,13 @@ class PackageCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_motion(self, client, **kwargs):
+        assets = kwargs.pop("assets", ASSETS)
         return run_motion(
             package_dir=self.package,
             script=SCRIPT,
             scene_durations=DURATIONS,
             client=client,
-            assets=ASSETS,
+            assets=assets,
             **kwargs,
         )
 
@@ -851,6 +852,82 @@ class CustomSceneConfinementTest(PackageCase):
                 self.assertIn(rule, rules)
 
 
+class ImageOverrideTest(PackageCase):
+    def run_with_images(self, plan, *, assets, script=None):
+        client = FakeMotionClient([plan])
+        result = run_motion(
+            package_dir=self.package, script=script or SCRIPT, scene_durations=DURATIONS,
+            client=client, assets=assets,
+        )
+        return result, client, self.request()
+
+    def test_prompt_maps_assets_to_scenes_and_explains_cta(self):
+        assets = ["assets/ai-s1.png", "assets/ai-s3.png"]
+        messages = build_motion_messages(SCRIPT, DURATIONS, assets, CATALOG)
+        timeline = json.loads(messages[1]["content"].split("<thoi-luong>\n", 1)[1].split("\n</thoi-luong>", 1)[0])
+        self.assertEqual([s["ai_image_asset"] for s in timeline], [assets[0], None, assets[1]])
+        for phrase in ("bắt buộc", "news-image-zoom", "standfirst", "full/split/inset"):
+            self.assertIn(phrase, messages[0]["content"])
+
+    def test_preserves_correct_image_and_overrides_last_cta(self):
+        first = scene_entry("s1", "news-image-zoom", {"asset": "assets/ai-s1.png", "caption": "Đã chọn"}, "inset")
+        plan = plan_json(first, news_entry(), cta_entry())
+        result, client, request = self.run_with_images(plan, assets=[*ASSETS, "assets/ai-s1.png", "assets/ai-s3.png"])
+        self.assertEqual(client.requests_used, 1)
+        self.assertIn('src="assets/ai-s1.png"', result.html)
+        self.assertIn('src="assets/ai-s3.png"', result.html)
+        self.assertIn("Đã chọn", result.html)
+        self.assertIn('<div class="news-standfirst anim-fade-up delay-1">Theo dõi kênh nhé</div>', result.html)
+        self.assertIn('src="assets/s2-news.jpg"', result.html)
+        self.assertEqual(request["motion"]["image_overrides"], ["s3"])
+
+    def test_consecutive_image_overrides_rotate_and_custom_is_replaced(self):
+        custom = {"id": "s2", "template": "custom", "reason": "minh họa", "html": custom_section()}
+        plan = plan_json(hook_entry(), custom, cta_entry())
+        result, _, request = self.run_with_images(plan, assets=["assets/ai-s1.png", "assets/ai-s2.png"])
+        self.assertEqual(request["motion"]["image_overrides"], ["s1", "s2"])
+        self.assertIn('src="assets/ai-s1.png"', result.html)
+        self.assertIn('src="assets/ai-s2.png"', result.html)
+        self.assertIn("tpl-news-image-zoom--full", result.html)
+        self.assertIn("tpl-news-image-zoom--split", result.html)
+        self.assertEqual(request["motion"]["custom_scenes"], [])
+        self.assertIn("Theo dõi kênh nhé", result.html)
+
+    def test_override_caption_uses_screen_text_or_first_sentence_with_limit(self):
+        script = json.loads(json.dumps(SCRIPT))
+        script["scenes"][0]["visual"]["on_screen_text"] = "N" * 100
+        script["scenes"][1]["visual"].pop("on_screen_text", None)
+        script["scenes"][1]["narration"] = "Câu đầu tiên. Câu sau không dùng."
+        result, _, _ = self.run_with_images(
+            plan_json(hook_entry(), news_entry(), cta_entry()),
+            script=script, assets=[*ASSETS, "assets/ai-s1.png", "assets/ai-s2.png"],
+        )
+        self.assertIn('alt="' + 'N' * 90 + '"', result.html)
+        self.assertIn('alt="Câu đầu tiên."', result.html)
+        self.assertNotIn("Câu sau không dùng", result.html)
+
+    def test_seven_scene_plan_uses_images_missing_from_fifth_and_last_scenes(self):
+        script = json.loads(json.dumps(SCRIPT))
+        script["scenes"] = [dict(script["scenes"][0], id=f"s{i}") for i in range(1, 8)]
+        durations = {f"s{i}": 4.0 for i in range(1, 8)}
+        assets = [f"assets/ai-s{i}.png" for i in (1, 4, 5, 7)]
+        image = lambda i: scene_entry(f"s{i}", "news-image-zoom", {"asset": f"assets/ai-s{i}.png", "caption": "Ảnh"}, "full")
+        plan = plan_json(image(1), hook_entry("s2"), hook_entry("s3"), image(4), hook_entry("s5"), hook_entry("s6"), cta_entry("s7"))
+        client = FakeMotionClient([plan])
+        result = run_motion(package_dir=self.package, script=script, scene_durations=durations, client=client, assets=assets)
+        self.assertEqual(self.request()["motion"]["image_overrides"], ["s5", "s7"])
+        for asset in assets:
+            self.assertIn(f'src="{asset}"', result.html)
+        self.assertEqual(client.requests_used, 1)
+
+    def test_overrides_apply_after_plan_repair(self):
+        client = FakeMotionClient(["bad json", plan_json(hook_entry(), news_entry(), cta_entry())])
+        result = self.run_motion(client, assets=[*ASSETS, "assets/ai-s3.png"])
+        self.assertEqual(client.requests_used, 2)
+        self.assertIn('src="assets/ai-s3.png"', result.html)
+        self.assertEqual(self.request()["motion"]["image_overrides"], ["s3"])
+
+
 class MotionTest(PackageCase):
     def test_all_template_plan_writes_the_composition_and_request(self):
         client = FakeMotionClient([valid_plan()])
@@ -862,6 +939,7 @@ class MotionTest(PackageCase):
         self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
         self.assertEqual(result.custom_scenes, ())
         self.assertEqual(client.requests_used, 1)
+        self.assertIsNone(client.calls[0]["max_tokens"])
         self.assertEqual(client.calls[0]["response_format"], JSON_MODE)
         html = (self.package / "composition.html").read_text(encoding="utf-8")
         self.assertEqual(static_check.check_html(html, self.expected()), [])
@@ -905,7 +983,9 @@ class MotionTest(PackageCase):
         self.assertEqual(result.repairs, 1)
         self.assertEqual(result.preset_scenes, ())
         self.assertEqual(len(client.calls), 2)
+        self.assertIsNone(client.calls[0]["max_tokens"])
         self.assertEqual(client.calls[0]["response_format"], JSON_MODE)
+        self.assertIsNone(client.calls[1]["max_tokens"])
         self.assertEqual(client.calls[1]["response_format"], JSON_MODE)
         self.assertIn("TẤT CẢ cảnh", client.calls[1]["messages"][1]["content"])
         self.assertEqual(static_check.check_html(result.html, self.expected()), [])
@@ -1018,6 +1098,7 @@ class MotionTest(PackageCase):
         self.assertIn("s2", scene_block)
         self.assertNotIn("s1", scene_block)
         self.assertIn("EXTERNAL_URL", repair_user)
+        self.assertIsNone(client.calls[1]["max_tokens"])
         self.assertIsNone(client.calls[1]["response_format"])
 
     def test_custom_scene_still_failing_falls_back_to_preset(self):

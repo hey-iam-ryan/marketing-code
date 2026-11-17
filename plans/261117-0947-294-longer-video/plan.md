@@ -1,6 +1,6 @@
 ---
 title: "Video dài tới 120 giây, bỏ trần token, sửa bộ lọc prompt hình AI"
-status: in-progress
+status: completed
 issue: 294
 branch: feat/294-longer-video
 ---

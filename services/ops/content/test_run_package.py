@@ -278,7 +278,7 @@ class StateGuardTest(PackageFixture):
 class QaGateTest(PackageFixture):
     def test_qa_failure_keeps_state_and_skips_captions(self):
         self.make_package()
-        self.probe = fake_probe(duration=61.0)
+        self.probe = fake_probe(duration=121.0)
         code, out, err = self.run_cli()
         self.assertEqual(code, EXIT_QA_FAILED, err)
         self.assertIn("QA-DURATION", out)

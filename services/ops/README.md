@@ -337,7 +337,8 @@ python3 -m content.run_text \
   Chỉ nhận model có hậu tố `:free`; không có chuỗi dự phòng trả phí. `writer-vn` và
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
 - Request OpenRouter mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
-  mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model.
+  mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model. Writer và motion
+  không gửi `max_tokens` (provider vẫn có thể áp trần riêng); reviewer, caption và scoring giữ trần.
 - Có thể chọn OpenCode Go cho riêng dây chuyền chữ, dùng key từ file `ops.env` ngoài repo
   quyền 600. Tắt **Extra Usage** trong tài khoản OpenCode để tránh phát sinh phí ngoài gói:
 
@@ -350,9 +351,8 @@ python3 -m content.run_text \
 
   OpenCode Go chỉ nhận model trong allowlist của client, không gửi tham số `reasoning`;
   writer và reviewer vẫn phải khác hãng (chuỗi chữ cái đầu của model).
-- **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản nháp 0.1 của T027,
-  chưa chốt). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
-  để so sánh các lượt chạy sau khi T027 hoàn tất.
+- **Bible:** `--bible` mặc định `templates/channel-bible.vn.md` (bản chính thức, hiện phiên bản 1.2). `report.json` và `manifest.json` ghi `version`, `draft`, `sha256` của Bible
+  để so sánh các lượt chạy theo phiên bản.
 - **Brief:** `--card` nhận thẻ JSON/YAML (`title`, `description`, `suggested_frame`,
   `claims` với `sources`) hoặc đầu ra `python3 -m content stories --json` (lấy ứng viên
   hạng 1). `--content-id`/`--frame` ghi đè; `--history` bật kiểm lặp khung/hook. v1
@@ -396,8 +396,7 @@ Brand Guard, hạn mức giữ nguyên gói cũ, writer/reviewer cùng hãng b�
 
 ### Giới hạn
 
-- Bible vẫn là **bản nháp 0.1** (T027 chưa chốt); mọi điểm số hiện tại chỉ so sánh được
-  giữa các lượt dùng cùng phiên bản.
+- Điểm số chỉ so sánh được giữa các lượt dùng cùng phiên bản Bible.
 - Đã chạy thật trên server ngày 2026-11-12 với OpenCode Go (`deepseek-v4.1-flash` viết,
   `glm-5.3-flash` chấm): Brand Guard 4/5, 2 request. Model reasoning `:free` của OpenRouter
   (Ernie 5.5) dùng hết `max_tokens` cho reasoning dù gửi `effort: low`; chi tiết ở Issue #86.
@@ -436,7 +435,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 
 | Mã | Luật |
 |---|---|
-| `QA-DURATION` | Video Shorts dài 0–60 giây |
+| `QA-DURATION` | Video Shorts dài 0–120 giây |
 | `QA-ASPECT` | Đúng 1080×1920 (9:16) |
 | `QA-AUDIO` | Có ít nhất một luồng âm thanh |
 | `QA-SUBTITLES` | `captions.srt` có cue và phủ tới cuối video, sai số 3 giây |
@@ -1267,7 +1266,10 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   `voice.request`; worker tạo giọng, lưu `voice/` + `voice.json` (thời lượng đo từ WAV).
   Khi có `voice.done`, Ops gọi vai trò `motion` lập **kế hoạch cảnh JSON** (template + biến
   thể + slot, hoặc cảnh `custom` HTML) theo đúng thời lượng đó; code của Video Factory dựng
-  `composition.html` và Ops ghi `render.request`. Kế hoạch hỏng được sửa một lần, cảnh còn
+  `composition.html` và Ops ghi `render.request`. Với ảnh `assets/ai-<scene_id>.png` có sẵn,
+  Ops gắn asset vào dữ liệu cảnh và thay entry hợp lệ không dùng ảnh đó bằng `news-image-zoom`;
+  `render.request.motion.image_overrides` ghi các cảnh được thay, không thêm request model.
+  Kế hoạch hỏng được sửa một lần, cảnh còn
   lỗi (kể cả cảnh `custom` trượt `static_check`) dùng preset; model lỗi, hết hạn mức hoặc
   thiếu key/model thì dùng preset cho mọi cảnh (D4, 0 USD) và ghi lý do trong
   `render.request.motion.reason`. Worker dựng
@@ -1731,7 +1733,7 @@ Nội dung bên ngoài là **dữ liệu, không phải chỉ dẫn**:
   — cùng file Hermes đọc, không còn bản sao trong repo nội dung cũ. Đường dẫn mặc định tính
   theo thư mục làm việc (`/app/templates/channel-bible.vn.md` trong container có mount) và
   tự thử thêm gốc repo khi chạy từ `services/ops`.
-- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.1`), mã khung ở mục 6
+- `load_bible_profile` lấy `Phiên bản` ở bảng đầu file (hiện `1.2`), mã khung ở mục 6
   (xoay vòng theo đúng thứ tự trong bảng) và mục định kỳ ở mục 7. Từ khóa ghép trend không
   có trong Bible nên ở lại code (`FRAME_KEYWORDS`), được
   `scripts/test_bible_single_source.py` ràng buộc với file.

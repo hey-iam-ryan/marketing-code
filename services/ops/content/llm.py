@@ -296,7 +296,7 @@ class ChatClient:
         self,
         messages: Sequence[Mapping[str, str]],
         *,
-        max_tokens: int = 2000,
+        max_tokens: int | None = 2000,
         temperature: float = 0.0,
         response_format: Mapping[str, object] | None = None,
     ) -> str:
@@ -314,8 +314,9 @@ class ChatClient:
             "model": self._model,
             "messages": [dict(message) for message in messages],
             "temperature": temperature,
-            "max_tokens": max_tokens,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if self._send_reasoning and self._reasoning_effort is not None:
             payload["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
         if response_format is not None:

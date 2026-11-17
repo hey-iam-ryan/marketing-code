@@ -147,6 +147,19 @@ class KeyTest(unittest.TestCase):
         self.assertTrue(body["model"].endswith(":free"))
 
 
+class OutputTokenBudgetTest(unittest.TestCase):
+    def test_none_omits_max_tokens_and_explicit_value_is_preserved(self):
+        for value in (None, 1234):
+            with self.subTest(value=value):
+                transport = FakeTransport().add(API_URL, 200, openrouter_envelope("ok"))
+                make_client(transport).reply([{"role": "user", "content": "hello"}], max_tokens=value)
+                body = json.loads(transport.calls[0]["body"])
+                if value is None:
+                    self.assertNotIn("max_tokens", body)
+                else:
+                    self.assertEqual(body["max_tokens"], value)
+
+
 class ReasoningTest(unittest.TestCase):
     def test_reasoning_effort_is_sent_or_omitted(self):
         for effort in ("low", "medium", "high", None):

@@ -178,17 +178,19 @@ class ValidateTest(unittest.TestCase):
 
     def test_short_total_length_limit(self):
         doc = load_example()
-        durations = [11.25, 10, 5, 11.25, 11.25, 11.25]  # tổng đúng 60 giây; news_clip s3 giữ 5 giây
+        durations = [21, 20, 5, 22, 21, 21]  # tổng 110 giây, clip tin 5 giây
         for scene, duration in zip(doc["scenes"], durations):
             scene["duration_s"] = duration
         self.assertEqual(scene_script.validate(doc), [])
-        doc["scenes"][0]["duration_s"] = 11.75  # 60,5 giây
+        doc["scenes"][0]["duration_s"] += 10  # đúng 120 giây
+        self.assertEqual(scene_script.validate(doc), [])
+        doc["scenes"][0]["duration_s"] += 1
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-LENGTH"])
-        doc["video"]["format"] = "long"  # định dạng dài không có giới hạn này
+        doc["video"]["format"] = "long"
         self.assertEqual(scene_script.validate(doc), [])
 
     def test_max_total_seconds_by_format(self):
-        self.assertEqual(scene_script.max_total_seconds("short"), 60.0)
+        self.assertEqual(scene_script.max_total_seconds("short"), 120.0)
         self.assertIsNone(scene_script.max_total_seconds("long"))
         self.assertIsNone(scene_script.max_total_seconds(None))
 

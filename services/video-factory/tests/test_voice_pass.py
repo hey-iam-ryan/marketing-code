@@ -166,15 +166,15 @@ class VoicePassTest(unittest.TestCase):
         self.assertEqual(outcome.reason, "voice_stale")
 
     def test_voice_over_format_limit_fails_voice_pass(self):
-        # Kế hoạch 13 giây qua cổng, nhưng giọng thật 65 giây vượt giới hạn short 60 giây.
-        outcome = self.run_voice_pass(voice_script(s1=30.0, s2=20.0, s3=15.0))
+        # Kế hoạch 13 giây qua cổng, nhưng giọng thật 121 giây vượt giới hạn short 120 giây.
+        outcome = self.run_voice_pass(voice_script(s1=50.0, s2=40.0, s3=31.0))
 
         self.assertFalse(outcome.ok)
         self.assertEqual(outcome.reason, "too_long")
         failed = json.loads((self.directory / protocol.VOICE_FAILED_NAME).read_text(encoding="utf-8"))
         self.assertEqual(failed["reason"], "too_long")
-        self.assertAlmostEqual(failed["total_s"], 65.0, places=3)
-        self.assertAlmostEqual(failed["limit_s"], 60.0, places=3)
+        self.assertAlmostEqual(failed["total_s"], 121.0, places=3)
+        self.assertAlmostEqual(failed["limit_s"], 120.0, places=3)
         self.assertFalse((self.directory / protocol.VOICE_MANIFEST_NAME).exists())
         self.assertFalse((self.directory / protocol.VOICE_DIR_NAME).exists())
 

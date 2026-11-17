@@ -77,7 +77,7 @@ QA_RULES = (
     RULE_AI_DISCLOSURE,
 )
 
-MAX_SHORT_SECONDS = 60.0
+MAX_SHORT_SECONDS = 120.0
 TARGET_WIDTH = 1080
 TARGET_HEIGHT = 1920
 SUBTITLE_COVERAGE_TOLERANCE_SECONDS = 3.0
@@ -272,7 +272,7 @@ def ffprobe_video(
 def check_duration(
     facts: VideoFacts | None, *, probe_error: str | None = None
 ) -> list[QaFinding]:
-    """Luật: video Shorts dài từ 0 đến 60 giây."""
+    """Luật: video Shorts dài từ 0 đến 120 giây."""
     if facts is None:
         return [
             QaFinding(

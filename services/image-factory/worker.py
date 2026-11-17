@@ -79,11 +79,11 @@ class Generator(Protocol):
 
 # Câu phủ định như "không giống mặt người thật" là yêu cầu an toàn, không phải đòi ảnh thật. Một từ
 # cấm được bỏ qua khi trong cùng mệnh đề, tối đa 3 từ trước nó, có từ phủ định và giữa hai từ không có
-# từ đảo ý ("không hoạt hình mà như thật" vẫn bị từ chối).
+# từ đảo ý hay nối mệnh đề ("không hoạt hình mà như thật", "no photo and realistic" bị từ chối).
 _NEGATION_WORDS = frozenset({
     "không", "chẳng", "chả", "đừng", "tránh", "no", "not", "non", "never", "without", "avoid",
 })
-_CONTRAST_WORDS = frozenset({"mà", "nhưng", "but", "rather", "instead"})
+_CONTRAST_WORDS = frozenset({"mà", "nhưng", "và", "but", "and", "rather", "instead"})
 _CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?()\[\]\"\n—–]")
 _NEGATION_WINDOW = 3
 

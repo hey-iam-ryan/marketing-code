@@ -233,7 +233,7 @@ class VoiceFirstFlowTest(unittest.TestCase):
         self.assertIn("không có client motion", request["motion"]["reason"])
 
     def test_failed_voice_pass_is_reported_to_the_dispatcher(self):
-        worker, _, renderer = self.worker(voice_script(s1=30.0, s2=20.0, s3=15.0))
+        worker, _, renderer = self.worker(voice_script(s1=50.0, s2=40.0, s3=31.0))
         step = self.step(environ={})
         token = step.start(self.content_id, self.digest, NOW)
 
