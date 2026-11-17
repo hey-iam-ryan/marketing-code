@@ -18,6 +18,11 @@
 #   trên server, báo thời gian và VRAM theo giới hạn mỗi GPU. timeout_seconds áp cho mỗi lượt.
 #   Kiểm tra "hermes-skills": chỉ đọc mount, /opt/skills, skill riêng, `hermes skills list` và log skill
 #   của container hermes để tìm vì sao mất skill truong-phong (T043, #201); không in bí mật.
+#   Kiểm tra "hermes-kanban": chỉ đọc `hermes --version`, `hermes kanban --help` và help từng lệnh
+#   (boards, create, edit, comment, block, unblock, complete, request-review, list, show, runs, assign,
+#   archive), board hiện có, đếm task theo trạng thái bằng `list --json` (không in thân task), phần
+#   `kanban:` của config.yaml và việc bộ điều phối trong gateway có bật; không tạo board/task, không
+#   dispatch, không ghi gì, không in bí mật (T067, phase 00).
 #   Kiểm tra "dispatcher": chỉ đọc cấu hình không bí mật, log Dispatcher 24 giờ, một lượt đọc thẻ Ready
 #   qua đúng code Dispatcher và mã HTTP của API GitHub trong container ops, để biết vì sao thẻ nội dung
 #   `tt:ready` không được nhận; token chỉ báo có/không và loại, không in giá trị.
@@ -35,7 +40,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, dispatcher, approvals]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
