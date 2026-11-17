@@ -224,6 +224,7 @@ _JOB_FIELDS = frozenset(
         "card_status",
         "card_comment",
         "step_comment",
+        "alert_marker",
         "step_attempts",
         "step_key",
         "next_attempt_at",
@@ -531,6 +532,7 @@ class DispatcherJob:
     card_status: str | None = None
     card_comment: str | None = None
     step_comment: str | None = None
+    alert_marker: str | None = None
     step_attempts: int = 0
     step_key: str | None = None
     next_attempt_at: float | None = None
@@ -539,6 +541,7 @@ class DispatcherJob:
     card_title: str | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
+
 
 
 _SCHEMA = """
@@ -558,6 +561,7 @@ CREATE TABLE IF NOT EXISTS dispatcher_jobs (
     card_status     TEXT,
     card_comment    TEXT,
     step_comment    TEXT,
+    alert_marker    TEXT,
     step_attempts   INTEGER NOT NULL DEFAULT 0,
     step_key        TEXT,
     next_attempt_at REAL,
@@ -608,13 +612,18 @@ class DispatcherStore:
     """SQLite bền cho job và thẻ đã xử lý; một tiến trình ghi (giả định Phase 3)."""
 
     def __init__(
-        self, db_path: str, *, clock: Callable[[], float] = time.time
+        self,
+        db_path: str,
+        *,
+        clock: Callable[[], float] = time.time,
+        max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
     ) -> None:
         if not isinstance(db_path, str) or not db_path.strip():
             raise ValueError("db_path phải là chuỗi không rỗng")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
         self._path = db_path
+        self._max_step_attempts = max_step_attempts
         self._closed = False
         self._lock = threading.RLock()
         # Sự kiện bước ghi lúc chuyển trạng thái thật, không dùng mốc đầu nhịp.
@@ -633,41 +642,58 @@ class DispatcherStore:
         self._migrate()
 
     def _migrate(self) -> None:
-        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có."""
+        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có.
+
+        Toàn bộ chạy trong một giao dịch: lỗi giữa chừng hoàn tác cả cột ``alert_marker``
+        lẫn bước điền mốc, nên lần mở sau không bao giờ thấy cột trống rồi báo bù hàng loạt.
+        """
         with self._lock:
-            columns = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
-            }
-            if "render_requested_at" not in columns:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._add_missing_columns()
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _add_missing_columns(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
+        }
+        for name, ddl in (
+            ("render_requested_at", "REAL"),
+            ("step_comment", "TEXT"),
+            ("step_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("step_key", "TEXT"),
+            ("next_attempt_at", "REAL"),
+            ("package_fingerprint", "TEXT"),
+        ):
+            if name not in columns:
                 self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN render_requested_at REAL"
+                    f"ALTER TABLE dispatcher_jobs ADD COLUMN {name} {ddl}"
                 )
-            if "step_comment" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN step_comment TEXT"
-                )
-            if "step_attempts" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN"
-                    " step_attempts INTEGER NOT NULL DEFAULT 0"
-                )
-            if "step_key" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN step_key TEXT"
-                )
-            if "next_attempt_at" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN next_attempt_at REAL"
-                )
-            if "package_fingerprint" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN package_fingerprint TEXT"
-                )
-            if "card_title" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN card_title TEXT"
-                )
+        if "card_title" not in columns:
+            self._conn.execute(
+                "ALTER TABLE dispatcher_jobs ADD COLUMN card_title TEXT"
+            )
+        if "alert_marker" not in columns:
+            self._conn.execute("ALTER TABLE dispatcher_jobs ADD COLUMN alert_marker TEXT")
+            self._backfill_alert_markers()
+
+    def _backfill_alert_markers(self) -> None:
+        """Đặt mốc theo tình trạng hiện tại để sự cố đã báo không báo lại.
+
+        Job đang chạy chưa kẹt để mốc trống, nên nếu sau này kẹt hay bị từ chối vẫn được báo.
+        """
+        self._conn.execute(
+            "UPDATE dispatcher_jobs SET alert_marker = CASE"
+            " WHEN state = ? THEN 'rejected'"
+            " WHEN step_key IS NOT NULL AND step_attempts >= ?"
+            " THEN 'stopped:' || step_key"
+            " ELSE NULL END",
+            (REJECTED, self._max_step_attempts),
+        )
 
     def __repr__(self) -> str:
         return f"DispatcherStore(path={self._path!r})"
@@ -1027,6 +1053,7 @@ def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
         card_status=row["card_status"],
         card_comment=row["card_comment"],
         step_comment=row["step_comment"],
+        alert_marker=row["alert_marker"],
         step_attempts=int(row["step_attempts"] or 0),
         step_key=row["step_key"],
         next_attempt_at=row["next_attempt_at"],
@@ -1401,6 +1428,8 @@ class Dispatcher:
         approval_reader: Callable[[str, str], Mapping[str, Any] | None]
         | None = None,
         publish_reader: Callable[[str], object] | None = None,
+        max_total_seconds: Callable[[str], float | None] | None = None,
+        notifier: Callable[[str], object] | None = None,
         executor: object | None = None,
         clock: Callable[[], float] = time.time,
         close_timeout: float = 60.0,
@@ -1425,6 +1454,8 @@ class Dispatcher:
         self._script_digest_of = script_digest_of
         self._approval_reader = approval_reader
         self._publish_reader = publish_reader
+        self._max_total_seconds = max_total_seconds
+        self._notifier = notifier
         self._executor = executor
         self._clock = clock
         self._close_timeout = float(close_timeout)
@@ -1526,6 +1557,7 @@ class Dispatcher:
             if self._stopping:
                 return events
             self._sync_cards(now)
+            self._alert_blocked(now)
             return events
         finally:
             # Bản trạng thái cho ops-mcp được làm mới mỗi nhịp, kể cả khi một bước lỗi;
@@ -1579,8 +1611,15 @@ class Dispatcher:
                 if self._report_card_problem(card, problem, now):
                     events.append(f"card {card.number}: brief lỗi")
                 continue
-            self._store.clear_card_problem(card.number)
             existing = self._store.get_by_card(card.number)
+            if existing is None:
+                scope = card_scope_problem(card, self._max_total_seconds)
+                if scope:
+                    # Chặn trước khi tạo job: không có bước chữ/LLM nào được chạy.
+                    if self._report_card_problem(card, f"🔴 {scope}", now):
+                        events.append(f"card {card.number}: ngoài năng lực")
+                    continue
+            self._store.clear_card_problem(card.number)
             job = existing or self._store.create(
                 content_id=parsed.content_id,
                 card_number=card.number,
@@ -1622,6 +1661,7 @@ class Dispatcher:
             expected_state=job.state,
             now=now,
             last_error=None,
+            alert_marker=None,
             step_attempts=0,
             step_key=None,
             next_attempt_at=None,
@@ -2927,6 +2967,59 @@ class Dispatcher:
                 "Dispatcher: không ghi được lỗi của %s; thử lượt sau", job.content_id
             )
 
+    def _alert_blocked(self, now: float) -> None:
+        """Báo Giám đốc đúng một lần mỗi sự cố: bước hết lượt thử hoặc job bị từ chối.
+
+        Mốc ``alert_marker`` chỉ được lưu sau khi gửi thành công, nên gửi lỗi sẽ được
+        thử lại ở nhịp sau (at-least-once, không bao giờ mất tin).
+        """
+        if self._notifier is None:
+            return
+        try:
+            jobs = self._store.list_jobs()
+        except Exception:
+            return
+        for job in jobs:
+            if job.state == REJECTED:
+                marker = "rejected"
+                text = (
+                    f"🔴 {job.content_id} (thẻ #{job.card_number}) bị từ chối/dừng:"
+                    f" {_truncate(job.reason or 'không rõ lý do', 300)}"
+                )
+            elif (
+                job.step_key
+                and job.step_attempts >= self._settings.max_step_attempts
+            ):
+                marker = f"stopped:{job.step_key}"
+                text = (
+                    f"🔴 {job.content_id} (thẻ #{job.card_number}) kẹt ở bước"
+                    f" {job.step_key}: đã thử {job.step_attempts} lần; cần người xử lý."
+                    " Đánh dấu thẻ tt:ready lại sau khi xử lý."
+                )
+            else:
+                continue
+            if job.alert_marker == marker:
+                continue
+            try:
+                self._notifier(text)
+            except Exception:
+                self._log.warning(
+                    "Dispatcher: không gửi được tin báo kẹt của %s; thử lượt sau",
+                    job.content_id,
+                )
+                return  # Telegram đang lỗi: không thử tiếp các job còn lại trong nhịp này
+            try:
+                self._store.update(
+                    job.content_id,
+                    expected_state=job.state,
+                    now=now,
+                    alert_marker=marker,
+                )
+            except Exception:
+                self._log.warning(
+                    "Dispatcher: không lưu được mốc tin báo kẹt của %s", job.content_id
+                )
+
     def _hold_message(self, job: DispatcherJob, message: str, now: float) -> None:
         try:
             self._store.set_error(job.content_id, message, now)
@@ -3099,6 +3192,68 @@ def _error_text(error: BaseException) -> str:
 
 
 # ---------------------------------------------------------------------- thẻ GitHub
+
+
+_NON_SHORT_FORMATS = frozenset(
+    {"long", "long-form", "longform", "landscape", "horizontal", "16:9", "video dài"}
+)
+
+
+def _is_non_short_format(name: str) -> bool:
+    """Chỉ chặn định dạng đã biết là không phải Shorts; tên chứa 'short' luôn qua."""
+    lowered = name.strip().lower()
+    return "short" not in lowered and lowered in _NON_SHORT_FORMATS
+
+
+def card_scope_problem(
+    card: ContentCard,
+    max_total_seconds: Callable[[str], float | None] | None,
+) -> str | None:
+    """Lý do thẻ khai định dạng/thời lượng ngoài năng lực Shorts; ``None`` nếu ổn.
+
+    Chỉ đọc khóa có cấu trúc trong khối brief: ``format`` (hoặc ``video_format``),
+    ``duration_seconds`` và ``duration_minutes``. Giới hạn thời lượng lấy từ
+    ``scene_script.max_total_seconds`` do nơi gọi truyền vào, không chép số ở đây.
+    """
+    body = card.body.replace("\r\n", "\n").replace("\r", "\n")
+    for match in _BRIEF_FENCE_RE.finditer(body):
+        text = match.group(1)
+        if "content_id" not in text:
+            continue
+        try:
+            import yaml
+
+            data = yaml.safe_load(text)
+        except Exception:
+            return None  # lỗi brief do parse_card_brief báo
+        if not isinstance(data, Mapping):
+            return None
+        declared = data.get("format", data.get("video_format"))
+        if isinstance(declared, str) and declared.strip():
+            if _is_non_short_format(declared):
+                return (
+                    f"Thẻ khai định dạng '{declared.strip()}'; hệ thống chỉ làm Shorts"
+                    " dọc 9:16. Hermes hỏi lại Giám đốc phương án trong năng lực."
+                )
+        limit = max_total_seconds("short") if max_total_seconds else None
+        if limit is None:
+            return None
+        seconds = _declared_seconds(data)
+        if seconds is not None and seconds > limit:
+            return (
+                f"Thẻ khai thời lượng {seconds:g} giây, vượt giới hạn Shorts"
+                f" {limit:g} giây. Hermes hỏi lại Giám đốc phương án trong năng lực."
+            )
+        return None
+    return None
+
+
+def _declared_seconds(data: Mapping[str, Any]) -> float | None:
+    for key, factor in (("duration_seconds", 1.0), ("duration_minutes", 60.0)):
+        value = data.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value) * factor
+    return None
 
 
 def parse_card_brief(card: ContentCard) -> CardBrief:
