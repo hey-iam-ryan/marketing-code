@@ -3713,6 +3713,7 @@ class ApprovalService:
             callback = update.get("callback_query")
             if isinstance(callback, Mapping):
                 outcomes.append(self._handle_callback(callback, now_value))
+        failed_revoke_update_id: int | None = None
         if self._settings.delegation_enabled:
             for update in updates:
                 if not isinstance(update, Mapping):
@@ -3726,13 +3727,29 @@ class ApprovalService:
                         logging.getLogger(__name__).warning(
                             "Không xử lý được tin nhắn ủy quyền; bỏ qua tin này"
                         )
+                        # Riêng lệnh thu hồi lỗi (ví dụ SQLite bận) phải được nhận
+                        # lại thay vì trôi qua offset: dừng batch tại chính update
+                        # này để nhịp sau đọc lại và thu hồi, không mất tới hạn.
+                        if parse_delegation_intent(
+                            message.get("text")
+                        ).action == "revoke":
+                            update_id = update.get("update_id")
+                            if isinstance(update_id, int) and not isinstance(
+                                update_id, bool
+                            ):
+                                failed_revoke_update_id = update_id
+                            break
             try:
                 self.auto_approve_pending(now_value)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "Tự duyệt theo ủy quyền thất bại; tiếp tục nhận callback"
                 )
-        if last_update_id is not None:
+        if failed_revoke_update_id is not None:
+            # Offset là update đầu tiên ``getUpdates`` trả lại: giữ nguyên tại
+            # update lỗi để lệnh thu hồi được phát lại ở nhịp sau.
+            self._store.set_offset(failed_revoke_update_id)
+        elif last_update_id is not None:
             self._store.set_offset(last_update_id + 1)
 
         self._retry_pending_unpins(now_value)
@@ -5191,13 +5208,18 @@ class ApprovalService:
         if action == ACTION_REJECT:
             # ❌ đi cùng khóa với tự duyệt: tự duyệt vừa ghi xong mà job chưa gửi
             # thì Giám đốc vẫn thắng. Đọc lại trong khóa để không quyết định trên
-            # trạng thái đã cũ.
+            # trạng thái đã cũ. Trả lời callback được gom để gửi sau khi nhả khóa.
             notifications: list[Callable[[], None]] = []
             try:
                 with self._delegation_lock:
                     fresh = self._store.get_request(short_id) or request
                     if fresh.state == "expired":
-                        self._answer(callback_id, self._expired_status(fresh))
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id, self._expired_status(fresh)
+                            ),
+                        )
                         self._defer_notification(
                             notifications,
                             lambda: self._notify_terminal(
@@ -5213,10 +5235,13 @@ class ApprovalService:
                             authorized=True,
                         )
                     if fresh.state == "rejected":
-                        self._answer(
-                            callback_id,
-                            f"Yêu cầu {fresh.content_id} đã bị từ chối;"
-                            " gửi yêu cầu mới để duyệt lại.",
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id,
+                                f"Yêu cầu {fresh.content_id} đã bị từ chối;"
+                                " gửi yêu cầu mới để duyệt lại.",
+                            ),
                         )
                         self._defer_notification(
                             notifications,
@@ -5237,9 +5262,13 @@ class ApprovalService:
                             authorized=True,
                         )
                     if fresh.state == "approved" and not fresh.auto_approved:
-                        self._answer(
-                            callback_id,
-                            f"Yêu cầu {fresh.content_id} đã được duyệt trước đó.",
+                        self._defer_notification(
+                            notifications,
+                            lambda: self._answer(
+                                callback_id,
+                                f"Yêu cầu {fresh.content_id} đã được duyệt"
+                                " trước đó.",
+                            ),
                         )
                         self._log_callback(
                             action,
@@ -5253,7 +5282,10 @@ class ApprovalService:
                             content_id=fresh.content_id,
                             authorized=True,
                         )
-                    self._answer(callback_id, PROCESSING_TEXT)
+                    self._defer_notification(
+                        notifications,
+                        lambda: self._answer(callback_id, PROCESSING_TEXT),
+                    )
                     return self._reject_locked(
                         fresh,
                         from_id,
@@ -5623,12 +5655,21 @@ class ApprovalService:
         if current.state == "approved":
             # Đua thật: request còn ``pending`` lúc đọc nhưng người khác vừa duyệt
             # trong lúc kiểm hash/targets. Giữ quyết định đầu tiên, không xếp hàng
-            # lại và không đổi ``run_at`` của job đã có.
-            self._reply_to_request(
-                current,
-                f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
+            # lại và không đổi ``run_at`` của job đã có. Gọi Telegram sau khi nhả
+            # khóa như các thông báo khác của đường tự duyệt.
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    current,
+                    f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
+                ),
             )
-            self._notify_terminal(current, now, fallback_text=fallback_text)
+            self._defer_notification(
+                notifications,
+                lambda: self._notify_terminal(
+                    current, now, fallback_text=fallback_text
+                ),
+            )
             self._log_callback(
                 ACTION_APPROVE,
                 current.content_id,

@@ -3486,6 +3486,34 @@ class ApprovalDelegationTest(unittest.TestCase):
 
         self.assertIsNone(self.store.active_delegation(self.now[0]))
 
+    def test_a_failed_revoke_is_redelivered_on_the_next_tick(self):
+        self.send("tự duyệt 1 giờ", update_id=1, message_id=5009)
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=5010)
+        )
+        original = self.store.revoke_delegation
+        calls = {"count": 0}
+
+        def flaky_revoke(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return original(*args, **kwargs)
+
+        self.store.revoke_delegation = flaky_revoke
+        self.addCleanup(setattr, self.store, "revoke_delegation", original)
+
+        self.service.tick(self.now[0])
+
+        self.assertIsNotNone(self.store.active_delegation(self.now[0]))
+        # Offset dừng tại chính update lỗi để getUpdates trả lại lần sau.
+        self.assertEqual(self.store.offset(), 2)
+
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertIn("Đã thu hồi", self.confirmations()[-1])
+
     def test_expiry_is_measured_from_the_message_date(self):
         self.send(
             "tự duyệt 1 giờ",
@@ -4376,6 +4404,66 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertFalse(blocked, "auto_approve_pending bị chặn khi thu hồi chậm")
         self.assertEqual(errors, [])
         self.assertTrue(finished.is_set())
+
+    def test_slow_callback_answer_does_not_hold_the_delegation_lock(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6030)
+        rejected = self.pending_package("vn-0001", 1)
+        waiting = self.pending_package("vn-0002", 2)
+        gate = threading.Event()
+        entered = threading.Event()
+        original_before = self.fake.before_call
+
+        def before_call(method):
+            if method == "answerCallbackQuery" and not entered.is_set():
+                entered.set()
+                gate.wait(timeout=5)
+            if original_before is not None:
+                original_before(method)
+
+        self.fake.before_call = before_call
+        self.fake.updates.append(
+            callback_update(
+                2,
+                self.reject_data(rejected),
+                message_id=rejected.message_id,
+            )
+        )
+        errors = []
+
+        def press_reject():
+            try:
+                self.service.tick(self.now[0])
+            except Exception as exc:  # pragma: no cover - chỉ để lộ lỗi
+                errors.append(exc)
+
+        slow = threading.Thread(target=press_reject)
+        slow.start()
+        self.assertTrue(entered.wait(2))
+        finished = threading.Event()
+
+        def approve():
+            self.service.auto_approve_pending(self.now[0])
+            finished.set()
+
+        other = threading.Thread(target=approve)
+        other.start()
+        other.join(timeout=1.0)
+        blocked = other.is_alive()
+        gate.set()
+        slow.join(timeout=5)
+        other.join(timeout=5)
+
+        self.assertFalse(
+            blocked, "auto_approve_pending bị chặn khi trả lời callback chậm"
+        )
+        self.assertEqual(errors, [])
+        self.assertTrue(finished.is_set())
+        self.assertEqual(
+            self.store.get_request(waiting.short_id).state, "approved"
+        )
+        self.assertEqual(
+            self.store.get_request(rejected.short_id).state, "rejected"
+        )
 
     # ------------------------------------------------------------ tự duyệt
 
