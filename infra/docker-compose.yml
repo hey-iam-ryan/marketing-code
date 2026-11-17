@@ -257,11 +257,12 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Phản chiếu dây chuyền Ops lên board Kanban của Hermes (T067). Chỉ chạy khi
-  # COMPOSE_PROFILES có "kanban" và KANBAN_MIRROR_ENABLED=1. Dùng chính image Hermes
-  # nhưng GHI ĐÈ entrypoint để không chạy hook cấu hình/migration của image trên home
-  # dùng chung; service chỉ gọi CLI `hermes kanban …`. Chỉ đọc volume ops-status,
-  # state riêng nằm ngoài HERMES_HOME trên volume kanban-mirror-state.
+  # Phản chiếu dây chuyền Ops lên board Kanban của Hermes (T067) và nhận thẻ người
+  # tạo ở Ready để Ops tạo video (T069). Chỉ chạy khi COMPOSE_PROFILES có "kanban" và
+  # KANBAN_MIRROR_ENABLED=1. Dùng chính image Hermes nhưng GHI ĐÈ entrypoint để không
+  # chạy hook cấu hình/migration của image trên home dùng chung; service chỉ gọi CLI
+  # `hermes kanban …`. Đọc volume ops-status, ghi requests/ và đọc results/ trên volume
+  # kanban-intake; state riêng nằm ngoài HERMES_HOME trên volume kanban-mirror-state.
   # Không token, không mạng, không Docker socket; bộ điều phối Kanban của Hermes tắt
   # nên không thẻ phản chiếu nào bị nhận hay khởi chạy agent.
   kanban-mirror:
@@ -285,6 +286,8 @@ services:
       DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
       # Số liệu nút thắt Ops ghi trên cùng volume (mirror chỉ đọc).
       KANBAN_BOTTLENECK_FILE: ${KANBAN_BOTTLENECK_FILE:-/ops-status/kanban-bottleneck.json}
+      # Hợp đồng tệp với Ops (T069): mirror ghi requests/, đọc results/.
+      KANBAN_INTAKE_DIR: ${KANBAN_INTAKE_DIR:-/kanban-intake}
       # Board phong-marketing thành board hiện tại trong dashboard; mặc định bật.
       KANBAN_MIRROR_SWITCH_CURRENT: ${KANBAN_MIRROR_SWITCH_CURRENT:-1}
       # Múi giờ hiển thị giờ trên thẻ; mặc định Asia/Ho_Chi_Minh.
@@ -298,6 +301,9 @@ services:
       - kanban-mirror-state:/state
       # Chỉ đọc dòng thời gian Ops ghi; mirror không có quyền ghi volume này.
       - ops-status:/ops-status:ro
+      # Hàng đợi yêu cầu tạo/hủy thẻ; mirror ghi requests/ và Ops ghi results/.
+      # Không chứa token: quyền tạo/đóng Issue chỉ nằm ở Ops.
+      - kanban-intake:/kanban-intake
       - ../services/kanban-mirror:/mirror:ro
     # Không cần mạng: chỉ đọc tệp và chạy CLI cục bộ.
     network_mode: none
