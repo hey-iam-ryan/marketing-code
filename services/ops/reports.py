@@ -406,17 +406,21 @@ def build_bottleneck_section(
 
     - ``events``: ``content_id``, ``at``, ``from_state``, ``to_state`` (``note`` tuỳ chọn)
       từ ``job_events`` của Dispatcher.
-    - ``jobs``: ``state``, ``last_error``, ``updated_at`` từ ``dispatcher_jobs``.
+    - ``jobs``: ``state``, ``last_error``, ``updated_at``, ``step_attempts``, ``step_key``
+      từ ``dispatcher_jobs``; đây là ảnh chụp hiện tại của các job cập nhật trong cửa sổ.
     - ``approvals_data``: ``kind``, ``state``, ``created_at``, ``decided_at`` từ
       ``approval_requests``.
 
     Thời gian mỗi bước chỉ tính khi cả sự kiện trước và sự kiện chuyển tiếp đều nằm
     trong cửa sổ và nối tiếp trạng thái (``previous.to_state == event.from_state``),
-    nên số liệu không bị kéo dài bởi job cũ. Trả dict JSON-able gồm ``steps`` (trung vị
-    và p90 từng cặp ``from_state → to_state``), ``problem_step`` (bước nhiều lần thử
-    lại/lỗi nhất), ``errors`` (tối đa 3 lỗi đã làm sạch), ``approval_waits`` (script và
-    package riêng), ``step_counts`` (số video phân biệt qua mỗi bước) và ``published``
-    (số video đã sang ``queued``, tức đã duyệt gói và bàn giao Publisher).
+    nên số liệu không bị kéo dài bởi job cũ. ``problem_step`` chọn bước có nhiều lần
+    thử nhất từ ``step_attempts``/``step_key`` (lần thử lại cùng trạng thái không ghi
+    ``job_events``) cộng số lần chuyển lùi; lỗi lấy từ ảnh chụp ``last_error`` hiện tại.
+    Trả dict JSON-able gồm ``steps`` (trung vị và p90 từng cặp ``from_state → to_state``),
+    ``problem_step`` (bước nhiều lần thử/lỗi nhất), ``errors`` (tối đa 3 lỗi đã làm sạch),
+    ``approval_waits`` (script và package riêng), ``step_counts`` (số video phân biệt qua
+    mỗi bước) và ``published`` (số video đã sang ``queued``, tức đã duyệt gói và bàn giao
+    đăng, không phải xác nhận đã đăng trên nền tảng).
     """
     now_value = _require_epoch("now", now)
     tz = _require_timezone(timezone)
@@ -463,8 +467,11 @@ def build_bottleneck_section(
         row = _bottleneck_job(raw)
         if row is None or not window_start <= row["updated_at"] <= now_value:
             continue
+        step = row["step_key"] or row["state"]
+        if row["step_attempts"]:
+            retries[step] = retries.get(step, 0) + row["step_attempts"]
         if row["last_error"]:
-            error_counts[row["state"]] = error_counts.get(row["state"], 0) + 1
+            error_counts[step] = error_counts.get(step, 0) + 1
             _count_bottleneck_error(messages, row["last_error"])
 
     waits: dict[str, list[float]] = {}
@@ -1444,7 +1451,9 @@ _BOTTLENECK_STATE_ORDER = {
 _BOTTLENECK_EVENT_COLUMNS = frozenset(
     {"content_id", "at", "from_state", "to_state", "note"}
 )
-_BOTTLENECK_JOB_COLUMNS = frozenset({"state", "last_error", "updated_at"})
+_BOTTLENECK_JOB_COLUMNS = frozenset(
+    {"state", "last_error", "updated_at", "step_attempts", "step_key"}
+)
 _BOTTLENECK_APPROVAL_COLUMNS = frozenset(
     {"kind", "state", "created_at", "decided_at"}
 )
@@ -1499,10 +1508,16 @@ def _bottleneck_job(raw: object) -> dict[str, Any] | None:
     if not isinstance(state, str) or not state or updated_at is None:
         return None
     last_error = raw.get("last_error")
+    attempts = raw.get("step_attempts")
+    if isinstance(attempts, bool) or not isinstance(attempts, (int, float)):
+        attempts = 0
+    step_key = raw.get("step_key")
     return {
         "state": state,
         "last_error": last_error if isinstance(last_error, str) else None,
         "updated_at": updated_at,
+        "step_attempts": max(0, int(attempts)),
+        "step_key": step_key if isinstance(step_key, str) and step_key else None,
     }
 
 
@@ -1548,29 +1563,29 @@ def _count_bottleneck_error(messages: dict[str, int], text: str) -> None:
 def _bottleneck_problem_step(
     retries: Mapping[str, int], errors: Mapping[str, int]
 ) -> dict[str, Any] | None:
+    """Bước có nhiều lần thử nhất; hoà thì xét số lỗi rồi thứ tự trạng thái."""
     candidates = []
     for state in set(retries) | set(errors):
         retry_count = retries.get(state, 0)
         error_count = errors.get(state, 0)
-        total = retry_count + error_count
-        if total:
-            candidates.append((total, retry_count, error_count, state))
+        if retry_count or error_count:
+            candidates.append((retry_count, error_count, state))
     if not candidates:
         return None
-    total, retry_count, error_count, state = max(
+    retry_count, error_count, state = max(
         candidates,
         key=lambda item: (
             item[0],
             item[1],
-            -_bottleneck_state_key(item[3])[0],
-            item[3],
+            -_bottleneck_state_key(item[2])[0],
+            item[2],
         ),
     )
     return {
         "state": state,
         "retries": retry_count,
         "errors": error_count,
-        "total": total,
+        "total": retry_count + error_count,
     }
 
 
@@ -1607,7 +1622,7 @@ def _duration_stats(values: Sequence[float]) -> dict[str, Any]:
 def _read_bottleneck_sources(
     env: Mapping[str, str], window_start: float, now: float
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Đọc job_events, lỗi hiện tại và yêu cầu duyệt trong cửa sổ, chỉ đọc.
+    """Đọc job_events, ảnh chụp job (lỗi, số lần thử bước) và duyệt trong cửa sổ.
 
     DB/bảng chưa có thì trả danh sách rỗng; thiếu cột thì ``_require_columns`` ném
     ``ValueError`` để nơi gọi bỏ phần này. Không ghi, không migrate, không gọi mạng.
@@ -1650,9 +1665,11 @@ def _read_bottleneck_sources(
                         "state": str(row["state"]),
                         "last_error": row["last_error"],
                         "updated_at": float(row["updated_at"]),
+                        "step_attempts": row["step_attempts"],
+                        "step_key": row["step_key"],
                     }
                     for row in conn.execute(
-                        "SELECT state, last_error, updated_at"
+                        "SELECT state, last_error, updated_at, step_attempts, step_key"
                         " FROM dispatcher_jobs"
                         " WHERE updated_at >= ? AND updated_at <= ?",
                         (window_start, now),
@@ -1789,7 +1806,7 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
         lines.append(
             "- Video qua bước: "
             + (" · ".join(parts) if parts else "chưa có")
-            + f" · đã đăng {published}"
+            + f" · đã duyệt gói, bàn giao đăng {published}"
         )
 
     return lines[:MAX_BOTTLENECK_LINES]

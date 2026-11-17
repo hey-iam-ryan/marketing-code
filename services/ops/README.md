@@ -948,12 +948,13 @@ thì tăng `version`.
   dừng), `pending_approvals` (yêu cầu chờ duyệt) và `failed_jobs` (job đăng lỗi theo nền
   tảng). Không có DB đọc được thì trường này vắng mặt và tin nhắn giữ nguyên như trước.
 - Trường `bottleneck` tuỳ chọn (chỉ báo cáo tuần) do `bottleneck_section_from_env` dựng từ
-  `job_events` của Dispatcher và DB duyệt (chỉ đọc): `steps` (trung vị/p90 giây từng cặp
-  `from_state → to_state`), `problem_step` (bước nhiều lần thử lại/lỗi nhất), `errors`
-  (tối đa 3 lỗi đã làm sạch), `approval_waits` (chờ duyệt `script`/`package` riêng),
-  `step_counts` và `published`. Hàm trả dict này để phase sau ghi vào volume trạng thái;
-  hiện **không** ghi tệp. Thiếu DB, DB rỗng hoặc không có số liệu trong 7 ngày thì trường
-  này vắng mặt.
+  `job_events` và ảnh chụp `dispatcher_jobs` của Dispatcher cùng DB duyệt (chỉ đọc):
+  `steps` (trung vị/p90 giây từng cặp `from_state → to_state`), `problem_step` (bước nhiều
+  lần thử nhất theo `step_attempts`/`step_key` cộng số lần chuyển lùi), `errors` (tối đa 3
+  lỗi đã làm sạch từ `last_error` hiện tại của job cập nhật trong cửa sổ),
+  `approval_waits` (chờ duyệt `script`/`package` riêng), `step_counts` và `published`.
+  Hàm trả dict này để phase sau ghi vào volume trạng thái; hiện **không** ghi tệp. Thiếu
+  DB, DB rỗng hoặc không có số liệu trong 7 ngày thì trường này vắng mặt.
 
 ### Phần đường ống trong tin nhắn
 
@@ -977,22 +978,26 @@ không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bì
 ### Phần "Nút thắt" trong tin nhắn (chỉ báo cáo tuần)
 
 Báo cáo tuần có thêm khối `Nút thắt (7 ngày):` tính **hoàn toàn bằng code, không gọi LLM**
-từ hai nguồn chỉ đọc: bảng append-only `job_events` của Dispatcher và bảng
-`approval_requests` của DB duyệt. Cửa sổ là 7 ngày theo lịch địa phương của
-`REPORT_TIMEZONE` tính đến lúc dựng báo cáo (qua DST vẫn đúng ngày trên lịch). Khối gồm:
+từ hai DB chỉ đọc: bảng append-only `job_events` cùng ảnh chụp hiện tại của bảng
+`dispatcher_jobs` trong DB Dispatcher, và bảng `approval_requests` của DB duyệt. Cửa sổ là
+7 ngày theo lịch địa phương của `REPORT_TIMEZONE` tính đến lúc dựng báo cáo (qua DST vẫn
+đúng ngày trên lịch). Khối gồm:
 
 - tối đa 3 bước chậm nhất, mỗi dòng `from_state → to_state · trung vị … · p90 … (N lượt)`;
   thời gian mỗi bước chỉ tính khi sự kiện trước và sự kiện chuyển tiếp đều trong cửa sổ và
   nối tiếp trạng thái;
-- `Nhiều lần thử/lỗi nhất:` bước có tổng số lần chuyển lùi (không tính `rejected`) và số
-  job đang lỗi nhiều nhất;
-- `Lỗi hay gặp:` tối đa 3 thông điệp lỗi lặp nhiều nhất từ `dispatcher_jobs.last_error`
-  (và ghi chú lỗi trong `job_events.note` nếu có), đã đi qua
+- `Nhiều lần thử/lỗi nhất:` bước có nhiều lần thử nhất theo `step_attempts`/`step_key`
+  của các job cập nhật trong cửa sổ (lần thử lại cùng trạng thái không ghi `job_events`),
+  cộng số lần chuyển lùi (không tính `rejected`); hoà thì xét số job đang lỗi;
+- `Lỗi hay gặp:` tối đa 3 thông điệp lỗi lặp nhiều nhất trong **ảnh chụp hiện tại** của
+  `dispatcher_jobs.last_error` cho các job có `updated_at` trong cửa sổ — không phải lịch
+  sử 7 ngày — cùng ghi chú lỗi trong `job_events.note` nếu có, đã đi qua
   `dispatcher._sanitize_error_detail`;
 - `Chờ duyệt:` trung vị/p90 thời gian từ lúc gửi yêu cầu đến lúc quyết định, tách riêng
   `script` (kịch bản) và `package` (gói); yêu cầu còn `pending`/`expired` không được tính;
-- `Video qua bước:` số video phân biệt đã qua mỗi trạng thái Dispatcher và `đã đăng` (số
-  video sang `queued`, tức đã duyệt gói và bàn giao Publisher).
+- `Video qua bước:` số video phân biệt đã qua mỗi trạng thái Dispatcher và `đã duyệt gói,
+  bàn giao đăng` (số video sang `queued`, tức đã duyệt gói và bàn giao Publisher; không
+  phải xác nhận đã đăng thành công trên nền tảng).
 
 Khối tối đa **14 dòng** (3 bước + 3 lỗi + các dòng tổng); tin nhắn vẫn được cắt theo giới
 hạn 4096 đơn vị UTF-16. Số liệu đọc bằng SQLite `mode=ro`, không ghi DB, không gọi mạng.

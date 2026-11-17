@@ -1457,7 +1457,7 @@ BOTTLENECK_CLEAN_ERROR = (
 
 
 class BottleneckReportTest(unittest.TestCase):
-    """Phần "Nút thắt" của báo cáo tuần, đọc job_events và yêu cầu duyệt giả."""
+    """Phần "Nút thắt" của báo cáo tuần, đọc job_events, ảnh chụp job và duyệt giả."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1487,8 +1487,9 @@ class BottleneckReportTest(unittest.TestCase):
             )
             conn.executemany(
                 "INSERT INTO dispatcher_jobs"
-                " (content_id, card_number, state, last_error, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                " (content_id, card_number, state, last_error, created_at, updated_at,"
+                " step_attempts, step_key)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 jobs,
             )
             conn.commit()
@@ -1508,7 +1509,16 @@ class BottleneckReportTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def timeline(self, content_id, card_number, start, transitions, last_error=None):
+    def timeline(
+        self,
+        content_id,
+        card_number,
+        start,
+        transitions,
+        last_error=None,
+        step_attempts=0,
+        step_key=None,
+    ):
         events = [(content_id, start, None, dispatcher.NEW, "tạo job")]
         state = dispatcher.NEW
         at = start
@@ -1516,11 +1526,20 @@ class BottleneckReportTest(unittest.TestCase):
             at += seconds
             events.append((content_id, at, state, to_state, None))
             state = to_state
-        job = (content_id, card_number, state, last_error, start, at)
+        job = (
+            content_id,
+            card_number,
+            state,
+            last_error,
+            start,
+            at,
+            step_attempts,
+            step_key,
+        )
         return events, job
 
     def build_fixture(self):
-        """DB giả có nút thắt rõ: bước dựng chậm, hai lần thử lại, lỗi lặp lại."""
+        """DB giả có nút thắt rõ: bước dựng chậm, thử lại cùng bước, lỗi lặp lại."""
         self.create_schema()
         start = NOW - 2 * 86_400
         finish = [
@@ -1561,20 +1580,26 @@ class BottleneckReportTest(unittest.TestCase):
         ]
 
         plans = [
-            ("vn-0001", 1, finish, None),
-            ("vn-0002", 2, slow_finish, None),
-            ("vn-0003", 3, retry_finish, None),
-            ("vn-0004", 4, retry_open, None),
-            ("vn-0005", 5, stopped, BOTTLENECK_RAW_ERROR),
-            ("vn-0006", 6, stopped, BOTTLENECK_RAW_ERROR),
-            ("vn-0007", 7, stopped, "Lỗi mạng tạm thời"),
-            ("vn-0008", 8, stopped, "Lỗi gói không hợp lệ"),
-            ("vn-0009", 9, stopped, "Lỗi token hết hạn"),
+            ("vn-0001", 1, finish, None, 0, None),
+            ("vn-0002", 2, slow_finish, None, 0, None),
+            ("vn-0003", 3, retry_finish, None, 0, None),
+            ("vn-0004", 4, retry_open, None, 0, None),
+            ("vn-0005", 5, stopped, BOTTLENECK_RAW_ERROR, 3, "render"),
+            ("vn-0006", 6, stopped, BOTTLENECK_RAW_ERROR, 3, "render"),
+            ("vn-0007", 7, stopped, "Lỗi mạng tạm thời", 2, "render"),
+            ("vn-0008", 8, stopped, "Lỗi gói không hợp lệ", 1, "render"),
+            ("vn-0009", 9, stopped, "Lỗi token hết hạn", 0, None),
         ]
         events, jobs = [], []
-        for content_id, card_number, transitions, error in plans:
+        for content_id, card_number, transitions, error, attempts, step_key in plans:
             item_events, item_job = self.timeline(
-                content_id, card_number, start, transitions, error
+                content_id,
+                card_number,
+                start,
+                transitions,
+                error,
+                attempts,
+                step_key,
             )
             events.extend(item_events)
             jobs.append(item_job)
@@ -1648,7 +1673,7 @@ class BottleneckReportTest(unittest.TestCase):
         self.assertEqual(rendered["p90_seconds"], 840)
         self.assertEqual(
             section["problem_step"],
-            {"state": "rendering", "retries": 2, "errors": 5, "total": 7},
+            {"state": "render", "retries": 9, "errors": 4, "total": 13},
         )
         self.assertEqual(len(section["errors"]), 3)
         self.assertEqual(section["errors"][0]["message"], BOTTLENECK_CLEAN_ERROR)
@@ -1680,7 +1705,7 @@ class BottleneckReportTest(unittest.TestCase):
             message,
         )
         self.assertIn(
-            "Nhiều lần thử/lỗi nhất: rendering · 2 lần thử lại · 5 lỗi",
+            "Nhiều lần thử/lỗi nhất: render · 9 lần thử lại · 4 lỗi",
             message,
         )
         self.assertIn("Lỗi hay gặp:", message)
@@ -1690,7 +1715,8 @@ class BottleneckReportTest(unittest.TestCase):
             " gói trung vị 15 phút · p90 19 phút (2)",
             message,
         )
-        self.assertIn("đã đăng 3", message)
+        self.assertIn("đã duyệt gói, bàn giao đăng 3", message)
+        self.assertNotIn("đã đăng", message)
         self.assertEqual(
             sum(
                 1
@@ -1704,6 +1730,156 @@ class BottleneckReportTest(unittest.TestCase):
         )
         for secret in ("https://", "/srv/", "abcdefghijklmnopqrstuvwxyz0123456789"):
             self.assertNotIn(secret, message)
+
+    def test_same_state_retries_come_from_step_attempts(self):
+        self.create_schema()
+        start = NOW - 3_600
+        self.insert_dispatcher(
+            [
+                ("vn-0100", start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0101", start, None, dispatcher.NEW, "tạo job"),
+            ],
+            [
+                (
+                    "vn-0100",
+                    21,
+                    dispatcher.RENDERING,
+                    "Lỗi dựng video",
+                    start,
+                    NOW - 60,
+                    4,
+                    "render",
+                ),
+                (
+                    "vn-0101",
+                    22,
+                    dispatcher.RENDERING,
+                    None,
+                    start,
+                    NOW - 60,
+                    0,
+                    None,
+                ),
+            ],
+        )
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertEqual(
+            section["problem_step"],
+            {"state": "render", "retries": 4, "errors": 1, "total": 5},
+        )
+
+    def test_problem_step_uses_the_step_with_most_attempts(self):
+        self.create_schema()
+        start = NOW - 3_600
+        self.insert_dispatcher(
+            [
+                ("vn-0200", start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0201", start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0202", start, None, dispatcher.NEW, "tạo job"),
+                ("vn-0202", start + 100, dispatcher.NEW, dispatcher.TEXT_DONE, None),
+                (
+                    "vn-0202",
+                    start + 200,
+                    dispatcher.TEXT_DONE,
+                    dispatcher.SCRIPT_REVIEW,
+                    None,
+                ),
+                (
+                    "vn-0202",
+                    start + 300,
+                    dispatcher.SCRIPT_REVIEW,
+                    dispatcher.RENDERING,
+                    None,
+                ),
+                (
+                    "vn-0202",
+                    start + 400,
+                    dispatcher.RENDERING,
+                    dispatcher.TEXT_DONE,
+                    None,
+                ),
+            ],
+            [
+                (
+                    "vn-0200",
+                    20,
+                    dispatcher.RENDERING,
+                    "Lỗi dựng video",
+                    start,
+                    NOW - 60,
+                    2,
+                    "render",
+                ),
+                (
+                    "vn-0201",
+                    21,
+                    dispatcher.SCRIPT_REVIEW,
+                    "Lỗi duyệt kịch bản",
+                    start,
+                    NOW - 60,
+                    5,
+                    "script:check",
+                ),
+                ("vn-0202", 22, dispatcher.TEXT_DONE, None, start, NOW - 300, 0, None),
+            ],
+        )
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertEqual(
+            section["problem_step"],
+            {"state": "script:check", "retries": 5, "errors": 1, "total": 6},
+        )
+
+    def test_backward_transitions_still_count_as_retries(self):
+        self.create_schema()
+        start = NOW - 3_600
+        events, _job = self.timeline(
+            "vn-0300",
+            30,
+            start,
+            [
+                (dispatcher.TEXT_DONE, 100),
+                (dispatcher.SCRIPT_REVIEW, 100),
+                (dispatcher.RENDERING, 100),
+                (dispatcher.TEXT_DONE, 50),
+            ],
+        )
+        self.insert_dispatcher(events)
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertEqual(
+            section["problem_step"],
+            {"state": "rendering", "retries": 1, "errors": 0, "total": 1},
+        )
+
+    def test_errors_come_from_the_current_snapshot_inside_the_window(self):
+        self.create_schema()
+        window_start = NOW - WEEKLY_WINDOW_SECONDS
+        self.insert_dispatcher(
+            [("vn-0400", NOW - 120, None, dispatcher.NEW, "tạo job")],
+            [
+                ("vn-0400", 40, dispatcher.NEW, None, window_start, NOW - 120, 0, None),
+                (
+                    "vn-0401",
+                    41,
+                    dispatcher.RENDERING,
+                    "Lỗi cũ ngoài cửa sổ",
+                    window_start - 3_600,
+                    window_start - 1,
+                    5,
+                    "render",
+                ),
+            ],
+        )
+
+        section = bottleneck_section_from_env(self.env, NOW)
+
+        self.assertEqual(section["errors"], [])
+        self.assertIsNone(section["problem_step"])
 
     def test_morning_report_does_not_include_the_bottleneck_block(self):
         self.build_fixture()
@@ -1806,8 +1982,26 @@ class BottleneckReportTest(unittest.TestCase):
                 ("vn-0002", window_start - 1, None, dispatcher.NEW, "tạo job"),
             ],
             [
-                ("vn-0001", 1, dispatcher.NEW, None, window_start, window_start),
-                ("vn-0002", 2, dispatcher.NEW, None, window_start, window_start),
+                (
+                    "vn-0001",
+                    1,
+                    dispatcher.NEW,
+                    None,
+                    window_start,
+                    window_start,
+                    0,
+                    None,
+                ),
+                (
+                    "vn-0002",
+                    2,
+                    dispatcher.NEW,
+                    None,
+                    window_start,
+                    window_start,
+                    0,
+                    None,
+                ),
             ],
         )
         self.insert_approvals(
