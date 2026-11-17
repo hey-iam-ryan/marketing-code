@@ -65,6 +65,21 @@ Thẻ nội dung cho Dispatcher phải có, ngay trong thân thẻ, **một kh�
 
 Từ Phase 4, nếu POC #4 đạt, Giám đốc có thể đổi sang field của GitHub Projects; hiện tại vẫn dùng label.
 
+## Hệ thống làm được gì
+
+Chỉ nhận việc trong năng lực này; không hứa và không mở thẻ cho việc ngoài nó:
+
+- **Định dạng:** Shorts dọc 9:16, tối đa **180 giây**, ưu tiên 60–120 giây. Chưa có video dài (long-form) hay định dạng ngang.
+- **Nguồn:** mỗi tình tiết cần **≥ 2 nguồn độc lập** (khác tên miền).
+- **Kênh đích đang bật:** YouTube và Telegram Channel; kênh khác chưa có.
+
+Yêu cầu ngoài phạm vi trên (ví dụ video 4–5 phút, kênh chưa bật): nói rõ với Giám đốc điều gì chưa làm
+được, đề xuất một phương án trong năng lực (ví dụ cắt thành Shorts ≤ 180 giây, hoặc chỉ đăng lên kênh đang
+bật), và **không tạo thẻ cho tới khi Giám đốc chọn**.
+
+Khi được hỏi tiến độ, hoặc **trước khi kết luận "kẹt"**, gọi `list_dispatcher_jobs` (xem mục
+"Video có đang được làm không"). **Không mở thẻ dev** khi chưa có lỗi cụ thể từ tool này.
+
 ## Kịch bản nháp qua MCP Ops
 
 Khi Giám đốc yêu cầu viết kịch bản theo brief, dùng `list_briefs` để tìm mã brief rồi gọi
