@@ -316,6 +316,7 @@ def build_approvals(
         settings = approval_settings_from_env(env)
     except ValueError as exc:
         logging.error('Cấu hình duyệt Telegram không hợp lệ: %s', exc)
+        cancel_delegated_jobs_without_service(env, clock=clock)
         return None
     if settings is None:
         cancel_delegated_jobs_without_service(env, clock=clock)
@@ -335,6 +336,7 @@ def build_approvals(
     token = env.get('TELEGRAM_CHANNEL_BOT_TOKEN', '')
     if not isinstance(token, str) or not token.strip():
         logging.warning('Duyệt Telegram tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN')
+        cancel_delegated_jobs_without_service(env, clock=clock)
         return None
 
     configured_root = packages_root if packages_root is not None else env.get('PACKAGES_ROOT')
@@ -387,6 +389,7 @@ def build_approvals(
         logging.error(
             'Duyệt Telegram tắt: không dựng được dịch vụ duyệt do lỗi DB'
         )
+        cancel_delegated_jobs_without_service(env, clock=clock)
         return None
     return _Approvals(
         service=service, queues=tuple(by_path.values()), account_queues=account_queues
