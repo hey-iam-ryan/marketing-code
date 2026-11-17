@@ -323,6 +323,12 @@ MAX_UPDATES_PER_TICK = 10
 UNPIN_RETRY_MAX_ATTEMPTS = 5
 UNPIN_RETRY_BASE_SECONDS = 1.0
 UNPIN_RETRY_MAX_SECONDS = 60.0
+# Thông báo ủy quyền: lỗi tạm thời thử lại theo backoff (tôn trọng 429 retry_after),
+# lỗi hẳn dừng ngay; tối đa 5 lần để một lỗi kéo dài không gọi Telegram mỗi nhịp.
+NOTIFICATION_RETRY_MAX_ATTEMPTS = 5
+NOTIFICATION_RETRY_BASE_SECONDS = 1.0
+NOTIFICATION_RETRY_MAX_SECONDS = 60.0
+NOTICE_PUBLISHED = "published"
 ORPHAN_PENDING_SECONDS = 300.0
 # Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
@@ -468,6 +474,9 @@ class PendingNotification:
     replied_at: float | None = None
     extra_replied_at: float | None = None
     sent_at: float | None = None
+    attempts: int = 0
+    next_attempt_at: float = 0.0
+    failed_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1305,6 +1314,10 @@ CREATE TABLE IF NOT EXISTS approval_notifications (
     replied_at       REAL,
     extra_replied_at REAL,
     sent_at          REAL,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at  REAL NOT NULL DEFAULT 0,
+    failed_at        REAL,
+    last_error       TEXT,
     UNIQUE (short_id, kind)
 );
 
@@ -1462,6 +1475,30 @@ class ApprovalStore:
             if "notified_at" not in job_columns:
                 self._conn.execute(
                     "ALTER TABLE approval_jobs ADD COLUMN notified_at REAL"
+                )
+            notification_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_notifications)"
+                )
+            }
+            if "attempts" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN"
+                    " attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "next_attempt_at" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN"
+                    " next_attempt_at REAL NOT NULL DEFAULT 0"
+                )
+            if "failed_at" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN failed_at REAL"
+                )
+            if "last_error" not in notification_columns:
+                self._conn.execute(
+                    "ALTER TABLE approval_notifications ADD COLUMN last_error TEXT"
                 )
             unpin_columns = {
                 row["name"]
@@ -2583,13 +2620,77 @@ class ApprovalStore:
             )
 
     def pending_notifications(self) -> tuple[PendingNotification, ...]:
-        """Thông báo ủy quyền chưa gửi xong, theo thứ tự đã ghi."""
+        """Thông báo ủy quyền chưa gửi xong, theo thứ tự đã ghi.
+
+        Dòng lỗi hẳn (``failed_at``) bị loại để không bao giờ thử lại.
+        """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM approval_notifications WHERE sent_at IS NULL"
-                " ORDER BY id"
+                "SELECT * FROM approval_notifications"
+                " WHERE sent_at IS NULL AND failed_at IS NULL ORDER BY id"
             ).fetchall()
         return tuple(self._notification_from_row(row) for row in rows)
+
+    def record_notification_retry(
+        self, notification_id: int, attempts: int, next_attempt_at: float
+    ) -> None:
+        """Ghi số lần lỗi tạm thời và mốc được gọi Telegram lại."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET attempts = ?,"
+                " next_attempt_at = ? WHERE id = ?",
+                (int(attempts), float(next_attempt_at), int(notification_id)),
+            )
+
+    def fail_notification(
+        self, notification_id: int, at: float, error: str
+    ) -> None:
+        """Đánh dấu lỗi hẳn: dòng rời hàng chờ vĩnh viễn, lỗi lưu để chẩn đoán."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approval_notifications SET failed_at = ?,"
+                " last_error = ?, sent_at = NULL WHERE id = ?",
+                (float(at), str(error)[:200], int(notification_id)),
+            )
+
+    def complete_publish_notification(
+        self,
+        notification_id: int,
+        short_id: str,
+        accounts: Iterable[str],
+        at: float,
+    ) -> None:
+        """Đánh dấu xong thông báo link và các job nó báo, trong một giao dịch."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "UPDATE approval_notifications SET sent_at = ?, edited_at ="
+                    " COALESCE(edited_at, ?), replied_at = COALESCE(replied_at, ?),"
+                    " extra_replied_at = COALESCE(extra_replied_at, ?)"
+                    " WHERE id = ?",
+                    (
+                        float(at),
+                        float(at),
+                        float(at),
+                        float(at),
+                        int(notification_id),
+                    ),
+                )
+                for account in accounts:
+                    if not isinstance(account, str) or not account:
+                        continue
+                    self._conn.execute(
+                        "UPDATE approval_jobs SET notified_at = ?"
+                        " WHERE short_id = ? AND account = ?"
+                        " AND notified_at IS NULL",
+                        (float(at), short_id, account),
+                    )
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
 
     def mark_notification_part(
         self, notification_id: int, part: str, at: float
@@ -2649,6 +2750,9 @@ class ApprovalStore:
             replied_at=row["replied_at"],
             extra_replied_at=row["extra_replied_at"],
             sent_at=row["sent_at"],
+            attempts=int(row["attempts"] or 0),
+            next_attempt_at=float(row["next_attempt_at"] or 0.0),
+            failed_at=row["failed_at"],
         )
 
     def offset(self) -> int | None:
@@ -4426,37 +4530,132 @@ class ApprovalService:
             )
 
     def _flush_pending_notifications(self, now: float) -> list[str]:
-        """Gửi thông báo đã ghi cùng quyết định; xong hẳn mới xóa dấu chờ."""
+        """Gửi thông báo bền còn chờ; tuần tự hóa để hai thread không gửi trùng.
+
+        Lỗi hẳn (ví dụ HTTP 400 vì tin đã bị xóa/mất quyền) đánh dấu
+        ``failed_at`` và không bao giờ thử lại; lỗi tạm thời ghi số lần + mốc thử
+        lại theo backoff (tôn trọng ``retry_after`` của 429) và dừng sau trần.
+        """
         logger = logging.getLogger(__name__)
-        try:
-            rows = self._store.pending_notifications()
-        except sqlite3.Error:
-            logger.warning("Không đọc được thông báo ủy quyền còn chờ; bỏ qua")
+        # Nếu một thread khác đang gửi thì trả về ngay: dòng còn lại do thread đó
+        # hoặc nhịp sau xử lý. Không chặn `post_request`/`tick` sau một lời gọi
+        # Telegram chậm, nhưng hai thread không bao giờ cùng gửi một thông báo.
+        if not self._notify_lock.acquire(blocking=False):
             return []
-        delivered: list[str] = []
-        for row in rows:
-            request = self._store.get_request(row.short_id)
-            if request is None:
-                self._mark_notification_sent(row.id, now)
-                continue
+        try:
             try:
-                complete = self._deliver_notification(request, row, now)
-            except Exception:
+                rows = self._store.pending_notifications()
+            except sqlite3.Error:
                 logger.warning(
-                    "Không gửi được thông báo ủy quyền %s; thử lại sau",
-                    row.short_id,
+                    "Không đọc được thông báo ủy quyền còn chờ; bỏ qua"
                 )
-                continue
-            if complete:
-                self._mark_notification_sent(row.id, now)
-                delivered.append(row.short_id)
-        return delivered
+                return []
+            delivered: list[str] = []
+            for row in rows:
+                if row.next_attempt_at > float(now):
+                    continue
+                request = self._store.get_request(row.short_id)
+                if request is None:
+                    self._mark_notification_sent(row.id, now)
+                    continue
+                try:
+                    complete = self._deliver_notification(request, row, now)
+                except PermanentError as exc:
+                    self._store.fail_notification(
+                        row.id, now, _safe_reason(exc)
+                    )
+                    logger.warning(
+                        "Thông báo ủy quyền %s lỗi hẳn; không thử lại: %s",
+                        row.short_id,
+                        _safe_reason(exc),
+                    )
+                    continue
+                except TransientError as exc:
+                    self._retry_notification(row, now, exc)
+                    continue
+                except Exception:
+                    self._retry_notification(row, now, None)
+                    continue
+                if complete:
+                    if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+                        self._complete_publish_notification(row, now)
+                    else:
+                        self._mark_notification_sent(row.id, now)
+                    delivered.append(row.short_id)
+            return delivered
+        finally:
+            self._notify_lock.release()
+
+    def _retry_notification(
+        self,
+        row: PendingNotification,
+        now: float,
+        error: TransientError | None,
+    ) -> None:
+        """Ghi lần lỗi tạm thời; quá trần thì dừng hẳn và log một lần."""
+        logger = logging.getLogger(__name__)
+        attempts = row.attempts + 1
+        if attempts >= NOTIFICATION_RETRY_MAX_ATTEMPTS:
+            reason = _safe_reason(error) if error is not None else "lỗi không rõ"
+            self._store.record_notification_retry(row.id, attempts, 0.0)
+            self._store.fail_notification(row.id, now, reason)
+            logger.warning(
+                "Không gửi được thông báo ủy quyền %s sau %s lần thử;"
+                " dừng thử lại: %s",
+                row.short_id,
+                attempts,
+                reason,
+            )
+            return
+        delay = min(
+            NOTIFICATION_RETRY_BASE_SECONDS * 2 ** (attempts - 1),
+            NOTIFICATION_RETRY_MAX_SECONDS,
+        )
+        if error is not None and error.retry_after is not None:
+            delay = max(delay, float(error.retry_after))
+        self._store.record_notification_retry(
+            row.id, attempts, float(now) + delay
+        )
+        logger.info(
+            "Thông báo ủy quyền %s lỗi tạm thời; thử lại sau %.0fs",
+            row.short_id,
+            delay,
+        )
+
+    def _complete_publish_notification(
+        self, row: PendingNotification, now: float
+    ) -> None:
+        """Đánh dấu xong thông báo link và mọi job nó đã báo."""
+        try:
+            self._store.complete_publish_notification(
+                row.id, row.short_id, row.accounts or (), now
+            )
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "Không đánh dấu xong được thông báo link %s; thử lại sau",
+                row.short_id,
+            )
+            return
+        self._settle_if_done(row.short_id, now)
 
     def _deliver_notification(
         self, request: ApprovalRequest, row: PendingNotification, now: float
     ) -> bool:
-        """Gửi từng phần còn thiếu của một thông báo bền; trả ``True`` khi đủ."""
+        """Gửi từng phần còn thiếu của một thông báo bền; trả ``True`` khi đủ.
+
+        Lỗi Bot API được để ném ra để nơi gọi phân loại hẳn/tạm thời.
+        """
         stamp = row.created_at if row.created_at > 0 else now
+        if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+            lines = _published_lines(row.detail)
+            if request.message_id is None or not lines:
+                return True
+            if row.replied_at is None:
+                text = "🎬 Đã đăng video theo ủy quyền:\n" + "\n".join(lines)
+                if not self._reply_to_request(request, text, strict=True):
+                    return False
+                self._store.mark_notification_part(row.id, "replied", now)
+            return True
         if request.message_id is None or request.status_text is not None:
             # Không có thẻ để sửa, hoặc thẻ đã được một đường khác báo xong.
             return True
@@ -4478,12 +4677,12 @@ class ApprovalService:
         replied = row.replied_at
         extra = row.extra_replied_at
         if edited is None:
-            if not self._edit_status(request, status):
+            if not self._edit_status(request, status, strict=True):
                 return False
             self._store.mark_notification_part(row.id, "edited", now)
             edited = now
         if replied is None:
-            if not self._reply_to_request(request, status):
+            if not self._reply_to_request(request, status, strict=True):
                 return False
             self._store.mark_notification_part(row.id, "replied", now)
             replied = now
@@ -4500,7 +4699,7 @@ class ApprovalService:
                 "🔁 Ủy quyền đã thu hồi hoặc hết hạn."
                 f" Đã hủy {cancelled} job chưa gửi."
             )
-            if not self._reply_to_request(request, comment):
+            if not self._reply_to_request(request, comment, strict=True):
                 return False
             self._store.mark_notification_part(row.id, "extra", now)
             extra = now
@@ -5275,6 +5474,7 @@ class ApprovalService:
         status: str,
         *,
         fallback_text: str | None = None,
+        strict: bool = False,
     ) -> bool:
         """Thay tin nhắn nút bằng nội dung cũ + dòng trạng thái, bỏ inline keyboard."""
         if request.message_id is None:
@@ -5297,6 +5497,8 @@ class ApprovalService:
         try:
             self._call(method, params)
         except (TransientError, PermanentError):
+            if strict:
+                raise
             # Không log chat id/message id/nội dung: chỉ đủ để lần theo yêu cầu.
             logging.getLogger(__name__).warning(
                 "Không sửa được tin nhắn duyệt %s; quyết định vẫn được ghi",
@@ -5305,7 +5507,9 @@ class ApprovalService:
             return False
         return True
 
-    def _reply_to_request(self, request: ApprovalRequest, text: str) -> bool:
+    def _reply_to_request(
+        self, request: ApprovalRequest, text: str, *, strict: bool = False
+    ) -> bool:
         """Gửi một dòng ngắn vào đúng topic, trả lời tin nhắn duyệt (best effort)."""
         if request.message_id is None:
             return False
@@ -5325,6 +5529,8 @@ class ApprovalService:
                 },
             )
         except (TransientError, PermanentError):
+            if strict:
+                raise
             logging.getLogger(__name__).warning(
                 "Không gửi được dòng trạng thái duyệt %s; bỏ qua",
                 request.short_id,
@@ -5628,6 +5834,19 @@ def _process_timezone(name: str | None) -> ZoneInfo:
             "REPORT_TIMEZONE không hợp lệ; dùng %s", DEFAULT_TIMEZONE
         )
         return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _published_lines(detail: object) -> list[str]:
+    """Đọc các dòng link đã ghi trong ``detail`` của thông báo link."""
+    if not isinstance(detail, str) or not detail:
+        return []
+    try:
+        parsed = json.loads(detail)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if isinstance(item, str) and item]
 
 
 def _safe_reason(exc: BaseException, limit: int = 200) -> str:

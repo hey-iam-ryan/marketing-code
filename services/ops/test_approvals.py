@@ -4172,6 +4172,7 @@ class ApprovalDelegationTest(unittest.TestCase):
             ]
         )
 
+        self.now[0] += 2
         self.service.tick(self.now[0])
 
         self.assertEqual(self.store.pending_notifications(), ())
@@ -4194,6 +4195,153 @@ class ApprovalDelegationTest(unittest.TestCase):
             ),
             after,
         )
+
+    def pending_auto_notification(self, *, update_id=7000, message_id=7200):
+        self.send(
+            "tự duyệt 1 ngày",
+            update_id=update_id,
+            message_id=message_id,
+        )
+        self.write_auto_package()
+        original = self.service._flush_pending_notifications
+
+        def skip(now):
+            return []
+
+        self.service._flush_pending_notifications = skip
+        try:
+            request = self.service.post_request(CONTENT_ID)
+        finally:
+            self.service._flush_pending_notifications = original
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        return request
+
+    def test_a_permanent_notification_error_stops_retrying(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            400,
+            b'{"ok": false, "description": "Bad Request: message to edit not found"}',
+        )
+
+        with self.assertLogs(level=logging.WARNING):
+            self.service._flush_pending_notifications(self.now[0])
+
+        self.assertEqual(self.store.pending_notifications(), ())
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            row = connection.execute(
+                "SELECT failed_at, attempts FROM approval_notifications"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(row[0])
+        self.assertEqual(row[1], 0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0])
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+    def test_a_transient_notification_error_retries_with_backoff(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        self.service._flush_pending_notifications(self.now[0])
+
+        rows = self.store.pending_notifications()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].attempts, 1)
+        self.assertEqual(rows[0].next_attempt_at, self.now[0] + 1.0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 0.5)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0] + 1.1)
+        self.assertEqual(self.store.pending_notifications(), ())
+        self.assertEqual(
+            len(self.fake.bodies("editMessageText")), before + 1
+        )
+
+    def test_a_429_retry_after_delays_the_notification_retry(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            429,
+            b'{"ok": false, "description": "Too Many Requests",'
+            b' "parameters": {"retry_after": 30}}',
+        )
+        self.service._flush_pending_notifications(self.now[0])
+
+        rows = self.store.pending_notifications()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].next_attempt_at, self.now[0] + 30.0)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 5)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+        self.fake.failures.clear()
+        self.service._flush_pending_notifications(self.now[0] + 30.1)
+        self.assertEqual(self.store.pending_notifications(), ())
+
+    def test_a_transient_notification_stops_after_the_attempt_cap(self):
+        self.pending_auto_notification()
+        self.fake.failures["editMessageText"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+        for attempt in range(1, 6):
+            self.service._flush_pending_notifications(
+                self.now[0] + attempt * 100
+            )
+        self.assertEqual(self.store.pending_notifications(), ())
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            row = connection.execute(
+                "SELECT failed_at, attempts FROM approval_notifications"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(row[0])
+        self.assertEqual(row[1], 5)
+
+        before = len(self.fake.bodies("editMessageText"))
+        self.service._flush_pending_notifications(self.now[0] + 1000)
+        self.assertEqual(len(self.fake.bodies("editMessageText")), before)
+
+    def test_two_flush_threads_never_send_the_same_notification(self):
+        self.pending_auto_notification()
+        entered = threading.Event()
+
+        def before_call(method):
+            if method == "editMessageText":
+                entered.set()
+                time.sleep(0.05)
+
+        self.fake.before_call = before_call
+        threads = [
+            threading.Thread(
+                target=self.service._flush_pending_notifications,
+                args=(self.now[0],),
+            )
+            for _ in range(2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        self.assertTrue(entered.is_set())
+        self.assertEqual(len(self.fake.bodies("editMessageText")), 1)
+        edits = [
+            body
+            for body in self.fake.bodies("editMessageText")
+            if "Tự duyệt theo ủy quyền" in body.get("text", "")
+        ]
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(self.store.pending_notifications(), ())
 
     def test_slow_upload_checks_the_delegation_at_decision_time(self):
         self.send("tự duyệt 1 giờ", update_id=1, message_id=6110)
