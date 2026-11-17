@@ -1042,6 +1042,11 @@ từ chối, quyết định đầu tiên giữ nguyên. Thành viên trong `TEL
 Hermes **không** duyệt được nếu không nằm trong danh sách duyệt của Ops; Hermes vẫn không
 bao giờ bấm duyệt thay.
 
+`APPROVAL_APPROVER_IDS` do CI quản lý như các key `settings.env` khác: GitHub Variable
+**rỗng không xoá** giá trị đang có trên server (CI chỉ đẩy key đã đặt). Muốn bỏ bớt người,
+đặt lại Variable với **danh sách đầy đủ mới**, hoặc sửa `shared/settings.env` trên server
+rồi deploy lại; đặt Variable về rỗng không có tác dụng.
+
 Tin nhắn duyệt được **ghim** ngay khi gửi (`pinChatMessage`, `disable_notification`) và
 được **bỏ ghim** khi ✅, ❌ hoặc khi yêu cầu bị thay bằng yêu cầu mới. Bot Publisher cần
 quyền **"Pin messages"** trong group; thiếu quyền thì lời gọi ghim/bỏ ghim chỉ ghi một
@@ -1129,18 +1134,22 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   chưa lưu nội dung tin) để **bỏ hai nút** và thêm một dòng trạng thái, đồng thời gửi
   một dòng ngắn vào đúng topic `#duyệt` dạng trả lời tin nhắn đó để hiện trong danh sách
   chat. Giờ hiển thị theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`):
-  - `✅ Đã duyệt lúc 09:31 (Giám đốc) — 2 tài khoản xếp hàng`
-  - `✅ Đã duyệt kịch bản lúc 09:31 (Giám đốc)`
-  - `❌ Đã từ chối lúc 09:31 (Giám đốc)`
+  - `✅ Đã duyệt lúc 09:31 (@ten) — 2 tài khoản xếp hàng`
+  - `✅ Đã duyệt kịch bản lúc 09:31 (@ten)`
+  - `❌ Đã từ chối lúc 09:31 (@ten)`
   - `🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất.`
   - `🔁 Yêu cầu đã được gửi lại theo yêu cầu của Giám đốc; duyệt ở tin mới nhất.`
+  Tên trong ngoặc lấy từ callback: `@username` nếu có, không thì `first_name` (bỏ ký tự
+  điều khiển, tối đa 64 ký tự), cuối cùng là `ID <số>`; tên không lưu vào DB hay
+  `callback_data`, `decided_by` vẫn chỉ là ID số.
   Mỗi yêu cầu chỉ nhận một dòng trạng thái; bấm lại hoặc Dispatcher expire lần nữa không
   sửa/gửi lặp. Lỗi sửa tin hoặc gửi dòng trả lời chỉ ghi WARNING (mã ngắn, không token/
   chat id/nội dung) và **không** hoàn tác hay chặn quyết định đã ghi trong SQLite. Người
   lạ bấm thì chỉ nhận câu từ chối, tin nhắn không bị sửa.
 - Mỗi callback ghi đúng **một dòng INFO** trong log Ops:
   `Callback duyệt action=… content=… short_id=… authorized=yes|no outcome=…` (outcome như
-  `approved`, `rejected`, `replaced`, `unauthorized`, `hash_changed`, `queue_error`), đủ
+  `approved`, `rejected`, `already_approved`, `replaced`, `unauthorized`, `hash_changed`,
+  `queue_error`), đủ
   để đối chiếu với trạng thái trong `APPROVAL_STATE_DB`. `getUpdates` lỗi được ghi WARNING
   kèm mã HTTP/description đã che token (ví dụ `409` do webhook hoặc một tiến trình khác
   đang `getUpdates`) để chẩn đoán lần bấm bị thất lạc. Log khi từ chối nút chỉ có **ID số**

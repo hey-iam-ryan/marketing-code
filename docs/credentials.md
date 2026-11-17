@@ -146,7 +146,7 @@ nguyên dòng đang có trên server.
 | Nhóm | GitHub Variable (cùng tên key trong `settings.env`) |
 |---|---|
 | Kênh Telegram | `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET` |
-| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` |
+| Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_APPROVER_IDS`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` |
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
 | Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
@@ -155,6 +155,10 @@ nguyên dòng đang có trên server.
 | Planner | `PLANNER_SLOTS`, `PLANNER_TIMEZONE`, `PLANNER_SLOT_BUDGET_USD`, `PLANNER_REPO`, `PLANNER_RSS_FEEDS`, `PLANNER_ALLOWED_DOMAINS` |
 
 - Khi đặt `COMPOSE_PROFILES`, giữ đầy đủ các profile đang chạy; giá trị mới thay toàn bộ danh sách cũ.
+- **Variable rỗng không xoá** giá trị đang có trên server (CI chỉ đẩy key đã đặt). Ví dụ
+  `APPROVAL_APPROVER_IDS`: muốn bỏ bớt người duyệt, đặt lại Variable với **danh sách đầy đủ
+  mới**, hoặc sửa `shared/settings.env` trên server rồi deploy lại; đặt Variable về rỗng
+  không có tác dụng.
 - Trước mỗi lần sửa, server tạo backup `shared/settings.env.bak-<YYYYMMDD-HHMMSS>`. Giá trị CI quản lý
   không đổi thì **không ghi file, không tạo backup**.
 - Nếu server **chưa có** `settings.env`, CI tạo file chỉ với các key đã đặt; `deploy.sh` vẫn từ chối
