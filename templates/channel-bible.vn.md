@@ -14,7 +14,7 @@
 | Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
 
 ## 1. Định vị
-Mỗi ngày một chuyện có thật nghe như bịa, kể trong 60 giây cho người thích biết thêm điều lạ mà không phải đọc dài.
+Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 phút, ưu tiên ngắn gọn cho người thích biết thêm điều lạ mà không phải đọc dài.
 
 ## 2. Nhân vật dẫn kênh
 - **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm. Không phải người thật có tiểu sử; không có linh vật ở v1.

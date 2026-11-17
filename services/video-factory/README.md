@@ -117,7 +117,7 @@ Thời lượng: Ops truyền `scene_durations` từ `voice.json` (WAV thật c�
 `content/motion.py` (không fallback `duration_s` trong kịch bản). `duration_s` của kịch bản chỉ
 là kế hoạch: lệch được ghi vào `report.json`, không dừng dựng. Ngưỡng 0,2 giây áp cho
 composition so với giọng đã lưu (kiểm tra tĩnh, `static_check`); giọng thật quá giới hạn của
-định dạng (`short` ≤ 60 giây) dừng với `too_long`. Composition được copy
+định dạng (`short` ≤ 180 giây) dừng với `too_long`. Composition được copy
 cùng `assets/`/`kit/` vào thư mục dựng riêng, kiểm tra và dựng trên bản copy (chống
 TOCTOU khi Ops ghi đè file).
 
