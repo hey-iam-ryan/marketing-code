@@ -1219,6 +1219,15 @@ def delegation_limits(
     )
 
 
+_AUTO_DECISIONS_TABLE = """CREATE TABLE IF NOT EXISTS approval_auto_decisions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    short_id      TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    delegation_id INTEGER NOT NULL,
+    decided_at    REAL NOT NULL,
+    decided_by    INTEGER
+);"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS approval_requests (
     short_id    TEXT PRIMARY KEY,
@@ -1286,13 +1295,7 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
     PRIMARY KEY (short_id, account)
 );
 
-CREATE TABLE IF NOT EXISTS approval_auto_decisions (
-    short_id      TEXT PRIMARY KEY,
-    kind          TEXT NOT NULL,
-    delegation_id INTEGER NOT NULL,
-    decided_at    REAL NOT NULL,
-    decided_by    INTEGER
-);
+""" + _AUTO_DECISIONS_TABLE + """
 
 CREATE TABLE IF NOT EXISTS approval_job_claims (
     short_id      TEXT NOT NULL,
@@ -1500,6 +1503,27 @@ class ApprovalStore:
                 self._conn.execute(
                     "ALTER TABLE approval_notifications ADD COLUMN last_error TEXT"
                 )
+            auto_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(approval_auto_decisions)"
+                )
+            }
+            if "id" not in auto_columns:
+                # Sổ cũ khóa theo short_id nên tự duyệt lại cùng yêu cầu không
+                # tính thêm suất ngày. Dựng lại với khóa tự tăng, giữ nguyên dòng.
+                self._conn.execute(
+                    "ALTER TABLE approval_auto_decisions"
+                    " RENAME TO approval_auto_decisions_old"
+                )
+                self._conn.execute(_AUTO_DECISIONS_TABLE)
+                self._conn.execute(
+                    "INSERT INTO approval_auto_decisions"
+                    " (short_id, kind, delegation_id, decided_at, decided_by)"
+                    " SELECT short_id, kind, delegation_id, decided_at,"
+                    " decided_by FROM approval_auto_decisions_old ORDER BY rowid"
+                )
+                self._conn.execute("DROP TABLE approval_auto_decisions_old")
             unpin_columns = {
                 row["name"]
                 for row in self._conn.execute(
@@ -1528,12 +1552,15 @@ class ApprovalStore:
             # Sổ quyết định tự duyệt chỉ thêm, không xóa khi thu hồi. Nạp một lần
             # cho DB tạo trước bảng này để hạn mức ngày không bị reset.
             self._conn.execute(
-                "INSERT OR IGNORE INTO approval_auto_decisions"
+                "INSERT INTO approval_auto_decisions"
                 " (short_id, kind, delegation_id, decided_at, decided_by)"
-                " SELECT short_id, kind, delegation_id, decided_at, decided_by"
-                " FROM approval_requests"
-                " WHERE state = 'approved' AND delegation_id IS NOT NULL"
-                " AND decided_at IS NOT NULL"
+                " SELECT r.short_id, r.kind, r.delegation_id, r.decided_at,"
+                " r.decided_by FROM approval_requests r"
+                " WHERE r.state = 'approved' AND r.delegation_id IS NOT NULL"
+                " AND r.decided_at IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM approval_auto_decisions d"
+                "  WHERE d.short_id = r.short_id"
+                "  AND d.decided_at = r.decided_at)"
             )
         except BaseException:
             if self._conn.in_transaction:
@@ -2217,7 +2244,7 @@ class ApprovalStore:
                     # Chỉ thêm: một yêu cầu đã từng được tự duyệt không ghi đè
                     # lịch sử, nên quét/thu hồi không thể làm hạn mức ngày tăng lại.
                     self._conn.execute(
-                        "INSERT OR IGNORE INTO approval_auto_decisions"
+                        "INSERT INTO approval_auto_decisions"
                         " (short_id, kind, delegation_id, decided_at, decided_by)"
                         " SELECT short_id, kind, delegation_id, decided_at,"
                         " decided_by FROM approval_requests WHERE short_id = ?",

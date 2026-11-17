@@ -3543,6 +3543,58 @@ class ApprovalDelegationTest(unittest.TestCase):
             self.store.get_request(request.short_id).state, "approved"
         )
 
+    def test_quota_ledger_counts_a_reapproved_request_again(self):
+        short_id = "ledger01"
+        digest = "sha256:" + "d" * 64
+        self.store.create_request(
+            short_id=short_id,
+            kind=KIND_PACKAGE,
+            content_id=CONTENT_ID,
+            created_at=NOW,
+            package_hash=digest,
+            targets=("telegram-main",),
+        )
+        self.store.set_message_id(short_id, "999", "Duyệt gói")
+        delegation = self.store.grant_delegation(
+            granted_at=NOW,
+            expires_at=NOW + 3 * 24 * 3600,
+            max_videos_per_day=1,
+            granted_by=OWNER,
+        )
+        day_a = datetime(2027, 1, 2, 12, 0, tzinfo=SAIGON).timestamp()
+        day_b = datetime(2027, 1, 3, 12, 0, tzinfo=SAIGON).timestamp()
+
+        assert self.store.decide_auto(
+            short_id, delegation.id, OWNER, day_a
+        )[1]
+        self.assertIsNotNone(self.store.reopen_auto_approval(short_id))
+        assert self.store.decide_auto(
+            short_id, delegation.id, OWNER, day_b
+        )[1]
+
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_a - 1, day_a + 1
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.store.count_auto_approved(
+                KIND_PACKAGE, day_b - 1, day_b + 1
+            ),
+            1,
+        )
+        connection = sqlite3.connect(self.settings.state_db)
+        try:
+            rows = connection.execute(
+                "SELECT COUNT(*) FROM approval_auto_decisions"
+                " WHERE short_id = ?",
+                (short_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(rows[0], 2)
+
     def test_regrant_does_not_reset_the_daily_cap(self):
         self.send(
             "tự duyệt 1 ngày, tối đa 3 video/ngày",
@@ -5228,6 +5280,44 @@ class ApprovalStoreMigrationTest(unittest.TestCase):
         finally:
             conn.close()
         self.assertIn("expired", table_sql)
+
+    def test_old_quota_ledger_is_rebuilt_with_event_ids(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = pathlib.Path(tmp.name) / "approvals.db"
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE approval_auto_decisions ("
+            " short_id TEXT PRIMARY KEY, kind TEXT NOT NULL,"
+            " delegation_id INTEGER NOT NULL, decided_at REAL NOT NULL,"
+            " decided_by INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO approval_auto_decisions"
+            " (short_id, kind, delegation_id, decided_at, decided_by)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("abcdefgh", "package", 1, 100.0, OWNER),
+        )
+        conn.commit()
+        conn.close()
+
+        store = ApprovalStore(str(path))
+        self.addCleanup(store.close)
+        self.assertEqual(
+            store.count_auto_approved("package", 99.0, 101.0), 1
+        )
+        conn = sqlite3.connect(path)
+        try:
+            columns = {
+                row[1]: row[5]
+                for row in conn.execute(
+                    "PRAGMA table_info(approval_auto_decisions)"
+                )
+            }
+        finally:
+            conn.close()
+        self.assertIn("id", columns)
+        self.assertEqual(columns["id"], 1)
 
     def test_head_schema_rows_survive_the_expired_state_migration(self):
         tmp = tempfile.TemporaryDirectory()
