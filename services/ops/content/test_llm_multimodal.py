@@ -10,7 +10,6 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from content.http import MAX_RESPONSE_BYTES  # noqa: E402
 from content.llm import (  # noqa: E402
     DEFAULT_ROLE_MAX_REQUESTS,
     ENV_FRAME_REVIEW_PROVIDER,
@@ -30,7 +29,7 @@ MODEL = "deepseek-v4.1-flash"
 DATA_URI = "data:image/jpeg;base64," + "/9j/4AAQSkZJRgABAQ=="
 
 
-def payload(messages, status=200, content="ok"):
+def payload(status=200, content="ok"):
     transport = FakeTransport()
     transport.add(OPENCODE_URL, status=status, body=openrouter_envelope(content))
     transport.add(OPENROUTER_URL, status=status, body=openrouter_envelope(content))
@@ -53,7 +52,7 @@ class MultimodalTest(unittest.TestCase):
             {"role": "system", "content": "Hệ thống"},
             {"role": "user", "content": "Nội dung chữ"},
         ]
-        transport, client = payload(messages)
+        transport, client = payload()
         self.assertEqual(client.reply(messages, max_tokens=10), "ok")
         self.assertEqual(sent_messages(transport), messages)
 
@@ -68,7 +67,7 @@ class MultimodalTest(unittest.TestCase):
                 ],
             },
         ]
-        transport, client = payload(messages)
+        transport, client = payload()
         self.assertEqual(client.reply(messages), "ok")
         sent = sent_messages(transport)
         self.assertEqual(sent, messages)
@@ -94,7 +93,7 @@ class MultimodalTest(unittest.TestCase):
                 ],
             }
         ]
-        transport, client = payload(messages)
+        transport, client = payload()
         client.reply(messages)
         sent = sent_messages(transport)
         self.assertEqual(
@@ -130,7 +129,7 @@ class MultimodalTest(unittest.TestCase):
         ]
         for messages in cases:
             with self.subTest(messages=messages):
-                transport, client = payload(messages)
+                transport, client = payload()
                 with self.assertRaises(ValueError) as caught:
                     client.reply(messages)
                 text = str(caught.exception)

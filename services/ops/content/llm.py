@@ -35,6 +35,10 @@ ENV_TEXT_PROVIDER = "TEXT_LLM_PROVIDER"
 # T052: provider riêng cho vai trò motion (kế hoạch cảnh JSON). Tách khỏi dây chuyền chữ
 # để Ops có thể chạy motion trên OpenCode Go trong khi writer/reviewer vẫn OpenRouter.
 ENV_MOTION_PROVIDER = "MOTION_LLM_PROVIDER"
+# T063: provider riêng cho vai trò frame-review. Mặc định OpenCode Go vì đó là model
+# vision đã qua POC; để trống cũng là opencode-go (khác motion).
+ENV_FRAME_REVIEW_PROVIDER = "FRAME_REVIEW_LLM_PROVIDER"
+DEFAULT_FRAME_REVIEW_PROVIDER = "opencode-go"
 DEFAULT_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROVIDERS = {
     "openrouter": {
@@ -62,6 +66,10 @@ PROVIDERS = {
 DEFAULT_MAX_REQUESTS = 2
 MAX_TEXT_REQUESTS_LIMIT = 10
 ENV_TEXT_MAX_REQUESTS = "TEXT_LLM_MAX_REQUESTS"
+# Review frame gửi một request cho mỗi frame và tối đa một lượt hỏi lại: trần rộng hơn
+# dây chuyền chữ nhưng vẫn có hạn cứng để một video không đốt bao nhiêu request cũng được.
+MAX_FRAME_REVIEW_REQUESTS = 24
+ENV_FRAME_REVIEW_MAX_REQUESTS = "FRAME_REVIEW_MAX_REQUESTS"
 
 # Vai trò -> tên biến môi trường chứa model id (chỉ tên, không bao giờ giá trị key).
 ROLE_MODEL_ENVS = {
@@ -69,10 +77,20 @@ ROLE_MODEL_ENVS = {
     "reviewer": "MODEL_REVIEWER",
     "cheap": "MODEL_CHEAP",
     "motion": "MODEL_MOTION",
+    "frame-review": "MODEL_FRAME_REVIEW",
 }
 # Trần request mỗi vai trò cho dây chuyền chữ: writer cần 1 lần viết + 2 lần sửa lỗi +
 # 1 lần sửa theo Brand Guard; reviewer cần chấm lần đầu + chấm lại sau khi sửa.
-DEFAULT_ROLE_MAX_REQUESTS = {"writer-vn": 4, "reviewer": 4, "cheap": DEFAULT_MAX_REQUESTS, "motion": 3}
+# frame-review: 9 frame mặc định, mỗi frame tối đa 2 request (lần đầu + hỏi lại).
+DEFAULT_ROLE_MAX_REQUESTS = {
+    "writer-vn": 4,
+    "reviewer": 4,
+    "cheap": DEFAULT_MAX_REQUESTS,
+    "motion": 3,
+    "frame-review": 18,
+}
+# Vai trò có biến trần request riêng; vai trò khác dùng TEXT_LLM_MAX_REQUESTS như trước.
+ROLE_MAX_REQUESTS_ENVS = {"frame-review": ENV_FRAME_REVIEW_MAX_REQUESTS}
 
 _QUOTA_HINTS = re.compile(
     r"quota|rate[ -]?limit|free-models-per-day|insufficient[ _-]credit|exhaust",
@@ -133,6 +151,76 @@ def extract_json_text(content: str) -> Any:
         ) from None
 
 
+# Content part ảnh chỉ nhận data URI của ảnh mà code cắt ra (JPEG/PNG/WebP). Không nhận
+# URL mạng: review frame không bao giờ tải ảnh từ Internet.
+_ALLOWED_IMAGE_PREFIXES = (
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+    "data:image/webp;base64,",
+)
+_ALLOWED_IMAGE_DETAILS = frozenset({"low", "high", "auto"})
+
+
+def _normalise_content(content: object, *, index: int) -> object:
+    """Giữ nguyên content chuỗi; kiểm và sao chép danh sách content part của OpenAI.
+
+    Chỉ nhận ``text`` và ``image_url`` với data URI ảnh. Thông điệp lỗi chỉ nêu vị trí,
+    không chép nội dung/URL/bytes ảnh, để ảnh và key không bao giờ vào log.
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, (list, tuple)):
+        raise ValueError(
+            f"messages[{index}].content phải là chuỗi hoặc danh sách content part"
+        )
+    if not content:
+        raise ValueError(f"messages[{index}].content không được rỗng")
+    parts: list[dict[str, object]] = []
+    for part_index, part in enumerate(content):
+        where = f"messages[{index}].content[{part_index}]"
+        if not isinstance(part, Mapping):
+            raise ValueError(f"{where} phải là object")
+        kind = part.get("type")
+        if kind == "text":
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"{where}.text phải là chuỗi")
+            parts.append({"type": "text", "text": text})
+        elif kind == "image_url":
+            image = part.get("image_url")
+            if not isinstance(image, Mapping):
+                raise ValueError(f"{where}.image_url phải là object")
+            url = image.get("url")
+            if not isinstance(url, str) or not url.startswith(_ALLOWED_IMAGE_PREFIXES):
+                raise ValueError(
+                    f"{where}.image_url.url phải là data URI ảnh JPEG, PNG hoặc WebP"
+                )
+            entry: dict[str, object] = {"url": url}
+            detail = image.get("detail")
+            if detail is not None:
+                if not isinstance(detail, str) or detail not in _ALLOWED_IMAGE_DETAILS:
+                    raise ValueError(f"{where}.image_url.detail phải là low, high hoặc auto")
+                entry["detail"] = detail
+            parts.append({"type": "image_url", "image_url": entry})
+        else:
+            raise ValueError(f"{where}.type phải là 'text' hoặc 'image_url'")
+    return parts
+
+
+def _normalise_messages(
+    messages: Sequence[Mapping[str, object]],
+) -> list[dict[str, object]]:
+    """Sao chép message và chuẩn hoá content; content chuỗi giữ nguyên hành vi cũ."""
+    result: list[dict[str, object]] = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, Mapping):
+            raise ValueError(f"messages[{index}] phải là object")
+        item = dict(message)
+        item["content"] = _normalise_content(message.get("content"), index=index)
+        result.append(item)
+    return result
+
+
 def _is_quota_error(error: object) -> bool:
     """Nhận diện lỗi hạn mức trong object ``error`` của OpenRouter mà không in nội dung."""
     parts: list[str] = []
@@ -163,16 +251,29 @@ def _raw_quota_hint(raw: object) -> bool:
     return _is_quota_error(payload)
 
 
-def _validate_max_requests(value: object, *, name: str) -> int:
+def _request_limit(role: str) -> int:
+    """Trần cứng số request của một vai trò (frame-review cần nhiều hơn dây chuyền chữ)."""
+    if role == "frame-review":
+        return MAX_FRAME_REVIEW_REQUESTS
+    return MAX_TEXT_REQUESTS_LIMIT
+
+
+def _validate_max_requests(
+    value: object, *, name: str, limit: int = MAX_TEXT_REQUESTS_LIMIT
+) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ModelConfigError(f"{name} phải là số nguyên")
-    if not 1 <= value <= MAX_TEXT_REQUESTS_LIMIT:
-        raise ModelConfigError(f"{name} phải trong khoảng 1–{MAX_TEXT_REQUESTS_LIMIT}")
+    if not 1 <= value <= limit:
+        raise ModelConfigError(f"{name} phải trong khoảng 1–{limit}")
     return value
 
 
 def _max_requests_from_env(
-    env: Mapping[str, str], default: int, *, name: str = ENV_TEXT_MAX_REQUESTS
+    env: Mapping[str, str],
+    default: int,
+    *,
+    name: str = ENV_TEXT_MAX_REQUESTS,
+    limit: int = MAX_TEXT_REQUESTS_LIMIT,
 ) -> int:
     raw = str(env.get(name) or "").strip()
     if not raw:
@@ -181,7 +282,7 @@ def _max_requests_from_env(
         value = int(raw)
     except ValueError:
         raise ModelConfigError(f"{name} phải là số nguyên") from None
-    return _validate_max_requests(value, name=name)
+    return _validate_max_requests(value, name=name, limit=limit)
 
 
 class ChatClient:
@@ -221,7 +322,9 @@ class ChatClient:
                 f"model của vai trò {role} ({ROLE_MODEL_ENVS.get(role, role)}) "
                 "không được OpenCode Go cho phép"
             )
-        self._max_requests = _validate_max_requests(max_requests, name="max_requests")
+        self._max_requests = _validate_max_requests(
+            max_requests, name="max_requests", limit=_request_limit(role)
+        )
         if api_url is None:
             api_url = config["url"]
         if not isinstance(api_url, str) or not api_url.strip():
@@ -294,15 +397,21 @@ class ChatClient:
 
     def reply(
         self,
-        messages: Sequence[Mapping[str, str]],
+        messages: Sequence[Mapping[str, object]],
         *,
         max_tokens: int = 2000,
         temperature: float = 0.0,
         response_format: Mapping[str, object] | None = None,
     ) -> str:
-        """Gọi một lượt chat; tăng bộ đếm ngay trước khi gọi mạng."""
+        """Gọi một lượt chat; tăng bộ đếm ngay trước khi gọi mạng.
+
+        ``content`` của mỗi message có thể là chuỗi (hành vi cũ) hoặc danh sách content
+        part kiểu OpenAI ``text`` + ``image_url`` (data URI ảnh do code cắt ra) cho các
+        vai trò vision. Ảnh và key không bao giờ vào ``repr`` hay thông điệp lỗi.
+        """
         if not messages:
             raise ValueError("messages không được rỗng")
+        normalised = _normalise_messages(messages)
         if self._requests >= self._max_requests:
             budget = "giữ ngân sách 0 USD" if self._provider == "openrouter" else "giữ trần request"
             raise BudgetExceeded(
@@ -312,7 +421,7 @@ class ChatClient:
         self._requests += 1
         payload = {
             "model": self._model,
-            "messages": [dict(message) for message in messages],
+            "messages": normalised,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -431,18 +540,22 @@ def ensure_distinct_vendors(writer_model: str, reviewer_model: str) -> None:
 
 
 def _provider_from_env(role: str, env: Mapping[str, str]) -> str:
-    """Provider của vai trò: writer/reviewer theo TEXT, motion theo MOTION, còn lại OpenRouter.
+    """Provider của vai trò: writer/reviewer theo TEXT, motion theo MOTION, frame-review riêng.
 
-    Biến rỗng (đúng như ``infra/secrets/ops.env.example`` giao) là **mặc định**
-    ``openrouter``; chỉ giá trị khác rỗng và không hợp lệ mới là lỗi cấu hình.
+    Biến rỗng là **mặc định** của vai trò: ``openrouter`` cho writer/reviewer/motion
+    (đúng như ``infra/secrets/ops.env.example`` giao) và ``opencode-go`` cho
+    ``frame-review`` (model vision đã qua POC). Chỉ giá trị khác rỗng và không hợp lệ
+    mới là lỗi cấu hình.
     """
     if role in ("writer-vn", "reviewer"):
-        name = ENV_TEXT_PROVIDER
+        name, default = ENV_TEXT_PROVIDER, "openrouter"
     elif role == "motion":
-        name = ENV_MOTION_PROVIDER
+        name, default = ENV_MOTION_PROVIDER, "openrouter"
+    elif role == "frame-review":
+        name, default = ENV_FRAME_REVIEW_PROVIDER, DEFAULT_FRAME_REVIEW_PROVIDER
     else:
         return "openrouter"
-    provider = (env.get(name) or "").strip() or "openrouter"
+    provider = (env.get(name) or "").strip() or default
     if provider not in PROVIDERS:
         raise ModelConfigError(f"{name} phải là openrouter hoặc opencode-go")
     return provider
@@ -469,10 +582,16 @@ def role_client_from_env(
     if not model:
         hint = "model OpenRouter dạng <hãng>/<model>:free" if provider == "openrouter" else "model OpenCode Go"
         raise ModelConfigError(f"thiếu {model_env} ({hint})")
+    limit = _request_limit(role)
     cap = (
-        _max_requests_from_env(env, DEFAULT_ROLE_MAX_REQUESTS[role])
+        _max_requests_from_env(
+            env,
+            DEFAULT_ROLE_MAX_REQUESTS[role],
+            name=ROLE_MAX_REQUESTS_ENVS.get(role, ENV_TEXT_MAX_REQUESTS),
+            limit=limit,
+        )
         if max_requests is None
-        else _validate_max_requests(max_requests, name="max_requests")
+        else _validate_max_requests(max_requests, name="max_requests", limit=limit)
     )
     return ChatClient(
         transport or default_transport(),
