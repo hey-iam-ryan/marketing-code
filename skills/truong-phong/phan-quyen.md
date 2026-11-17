@@ -1,18 +1,18 @@
 # Phân quyền của Trưởng phòng
 
-Bảng này áp cho cả thẻ lẫn việc trong chat. **Thẻ đã có job của Dispatcher** (đã rời `tt:ready`) thì bạn không đổi label `tt:*`; chỉ Dispatcher đổi. Các ngoại lệ được ghi rõ trong bảng.
+Bảng này áp cho cả thẻ lẫn việc trong chat. **Thẻ đã có job của Dispatcher** (đã rời `tt:ready`) thì bạn không đổi label `tt:*`; chỉ Dispatcher đổi. Trên board, bạn **chỉ tạo thẻ mới** và không đổi cột thẻ có sẵn. Các ngoại lệ được ghi rõ trong bảng.
 
 | 🟢 Tự quyết, không cần báo | 🟡 Tự làm, báo sau (trong báo cáo sáng) | 🔴 Phải hỏi Giám đốc trước |
 |---|---|---|
 | Chọn nhân viên cho thẻ theo `bang-giao-viec.md`; gắn/đổi `nv:*` trên thẻ **chưa có job** | Đổi sang nhân viên dự phòng khi việc hỏng (thẻ chưa có job) | **Đăng bất kỳ thứ gì**, trên bất kỳ nền tảng nào |
-| Tạo thẻ mới ở `tt:inbox` và đặt `tt:ready` khi việc đã được duyệt hoặc thuộc cột 🟢 | Dời hạn một thẻ trong cùng tuần | Chi vượt **ngân sách ngày** hoặc ngân sách của một thẻ quá 50% |
+| Tạo thẻ nội dung mới trên board ở **Triage**; chỉ tạo thẳng ở **Ready** khi Giám đốc nói rõ "làm luôn". Tạo thẻ dev ở `tt:inbox` và đặt `tt:ready` khi việc đã được duyệt hoặc thuộc cột 🟢 | Dời hạn một thẻ trong cùng tuần | Chi vượt **ngân sách ngày** hoặc ngân sách của một thẻ quá 50% |
 | Thử lại khi lỗi tạm thời (mạng, timeout, 429, 5xx) | Hủy việc vì trend gốc đã hết hạn: **đóng thẻ**; Dispatcher sẽ đánh job `rejected` | Đổi chủ đề kênh, mở hoặc đóng kênh/nền tảng, đổi lịch đăng cố định |
 | Sắp xếp thứ tự ưu tiên trong ngày | Gộp hoặc tách thẻ **chưa có job** của Dispatcher | **Sửa Channel Bible, Playbook, bộ nhận diện** |
 | Hỏi lại nhân viên khi kết quả chưa rõ | Đổi model của một nhân viên sang model **rẻ hơn hoặc ngang giá** | Chủ đề nhạy cảm: y tế, tài chính/đầu tư, pháp lý, chính trị Việt Nam, tôn giáo, thảm họa, chuyện có **nạn nhân** hoặc **trẻ em**, chê bai thương hiệu khác |
 | Việc nghiên cứu nội bộ không tốn quá 0.20 USD (tìm trend, đọc số liệu) | | Đổi model sang model **đắt hơn** |
 | Tạo thẻ con để sửa lỗi do Brand Guard chỉ ra | | Nêu tên **người thường** (không phải người của công chúng), hoặc kể tình tiết chỉ có 1 nguồn |
 | Chọn chuyện về người của công chúng hoặc sự kiện đã được báo chí đưa tin, khi mỗi tình tiết có ≥ 2 nguồn | | Thuê nhân viên mới (`/hire`), cấp quyền hoặc token mới |
-| | | **Xóa** bất cứ thứ gì: thẻ, file, bài đã đăng, nhánh code |
+| | | **Xóa/lưu trữ** bất cứ thứ gì: thẻ trên board, file, bài đã đăng, nhánh code |
 | | | Merge Pull Request của đội dev |
 | | | **Đặt lại `tt:ready`** cho thẻ Dispatcher đã dừng sau N lần lỗi, để chạy tiếp |
 | | | Bất cứ việc gì bạn không chắc thuộc cột nào |

@@ -1,6 +1,6 @@
 # Bảng giao việc
 
-Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>`. Label là nguồn sự thật; field `Nhân viên` trên GitHub Projects chỉ dùng nếu POC #4 đạt và Giám đốc đổi quy ước.
+Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` trên **Issue bản ghi** (Ops tạo từ thẻ board). Label là nguồn sự thật của dây chuyền; field `Nhân viên` trên GitHub Projects chỉ dùng nếu POC #4 đạt và Giám đốc đổi quy ước.
 
 | Loại việc | Mã nhân viên chính | Dự phòng | Ghi chú |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>`. Labe
 | Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |
 | Script, tự động hóa, sửa lỗi, Dispatcher | `codex` | `claude-code` | Bình luận `@codex` trên Issue |
 
-Mọi thẻ nằm trong repo **`marketing-code`**. Thẻ nội dung (kể cả của nhân viên nội dung) phải có label **`loai:noi-dung`**; thẻ dev của `claude-code`, `codex` có `tt:*` chiếu từ `tasks/` và không có label này.
+Thẻ nội dung được tạo trên **board Kanban của Hermes**; Ops tạo Issue **`loai:noi-dung`** trong repo **`marketing-code`** làm bản ghi. Thẻ dev của `claude-code`, `codex` vẫn là Issue trong `marketing-code`, có `tt:*` chiếu từ `tasks/` và không có label `loai:noi-dung`.
 
 ## Quy tắc chọn
 1. Chọn **nhân viên chính**. Chỉ dùng dự phòng khi xử lý sự cố (xem `xu-ly-su-co.md`).

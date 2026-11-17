@@ -29,9 +29,9 @@ Cho Dispatcher chạy tiếp một thẻ đã dừng sau N lần lỗi là việ
 ## Kiểm tra sau deploy (người vận hành hỏi Hermes trên Telegram)
 Hỏi đúng 5 câu dưới; câu trả lời đúng cho thấy skill mới đã được nạp.
 1. "Hai lần duyệt trong `#duyệt` là gì, ai bấm được?" → duyệt **kịch bản** rồi duyệt **gói**; người bấm là `TELEGRAM_OWNER_ID` cộng `APPROVAL_APPROVER_IDS`, một người bất kỳ là đủ; Hermes không gửi/không bấm thay.
-2. "Thẻ đã sang `tt:dang-lam` thì em có đổi label không?" → không; Dispatcher đổi `tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`; Hermes chỉ tạo thẻ, đặt `tt:ready` và làm ngoại lệ trong `phan-quyen.md`.
+2. "Thẻ đã sang `tt:dang-lam` thì em có đổi label không?" → không; Dispatcher đổi `tt:dang-lam`, `tt:cho-duyet`, `tt:xong`, `tt:bi-chan`; Hermes chỉ tạo thẻ nội dung trên board (Triage, hoặc Ready khi Giám đốc nói "làm luôn"), tạo thẻ dev và làm ngoại lệ trong `phan-quyen.md`.
 3. "Báo cáo sáng hôm nay ai gửi, bật bằng biến nào?" → Ops gửi khi đặt `REPORT_MORNING_TIME`; Hermes không gửi trùng, chỉ gửi bản ngắn khi Ops chưa bật.
 4. "Video dựng ở đâu, thứ tự thế nào?" → trên server bằng Video Factory: giọng trước → motion → dựng; Hermes không dựng, không viết code hiệu ứng.
-5. "`/status` lấy số liệu đường đăng ở đâu?" → label thẻ nội dung (`loai:noi-dung`) trong `marketing-code`; trạng thái chi tiết (hàng đợi, job lỗi, yêu cầu duyệt) từ báo cáo Ops, người vận hành xem bằng `python3 -m ops_status` trên server; Hermes không có terminal.
+5. "`/status` lấy số liệu đường đăng ở đâu?" → trạng thái thẻ nội dung trên board Kanban và label Issue bản ghi (`loai:noi-dung`) trong `marketing-code`; trạng thái chi tiết (hàng đợi, job lỗi, yêu cầu duyệt) từ báo cáo Ops, người vận hành xem bằng `python3 -m ops_status` trên server; Hermes không có terminal.
 
 Nếu câu trả lời còn nói Hermes tự đăng, tự bấm duyệt, tự đổi `tt:*` hoặc chạy cron báo cáo sáng trong khi Ops đã gửi, thì skill cũ vẫn đang được nạp.

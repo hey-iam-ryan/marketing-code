@@ -42,15 +42,17 @@ của `README.md`. Không triển khai thành phần ngoài phạm vi nếu nhi�
   quyền/thu hồi. Công tắc `APPROVAL_DELEGATION_ENABLED` mặc định tắt; thu hồi có hiệu lực
   ngay, hết hạn tự quay về duyệt bằng nút. Mọi lần cấp/thu hồi/tự duyệt được ghi sổ và hiện
   trong `ops_status`, báo cáo sáng.
-- Kanban là nguồn sự thật về công việc. Từ quyết định D4 ngày 2026-11-15, **mọi thẻ là Issue của
-  `hey-iam-ryan/marketing-code`**: thẻ nội dung có label `loai:noi-dung`, dùng label trên GitHub Issue
-  làm trạng thái chính, GitHub Projects để xem. **Việc dev ở repo này** dùng `streams/` (epic) và
-  `tasks/` (TODO) làm nguồn sự thật; label `tt:*` trên Issue chỉ là bản chiếu một chiều từ file
-  và đồng bộ với Issue qua `scripts/roadmap.py` (xem `docs/issue-tracking.md`). Dispatcher, Planner
-  và `content cards` **chỉ** đọc/tạo Issue có `loai:noi-dung`; `roadmap.py` **không bao giờ** ghi vào
-  Issue có label này. Không sửa `docs/roadmap.md` bằng tay.
-- Ba ranh giới của quyết định một repo: (1) dữ liệu Internet chỉ nằm trong Issue thẻ nội dung, không
-  bao giờ vào file được commit; (2) thẻ nội dung tách khỏi việc dev bằng `loai:noi-dung`, và
+- Kanban là bề mặt điều khiển công việc. Từ quyết định D4 (cập nhật 2026-11-17), **board Kanban của Hermes
+  (`phong-marketing`) là bề mặt điều khiển thẻ nội dung**: Giám đốc hoặc Hermes tạo thẻ ở Triage, Giám đốc
+  kéo sang Ready; Ops đọc board và tự tạo **GitHub Issue `loai:noi-dung`** trong
+  `hey-iam-ryan/marketing-code` làm bản ghi gốc cho Dispatcher, Planner và lịch sử, rồi cập nhật lại thẻ.
+  **Việc dev ở repo này không đổi:** `streams/` (epic) và `tasks/` (TODO) là nguồn sự thật; label `tt:*`
+  trên Issue chỉ là bản chiếu một chiều từ file và đồng bộ với Issue qua `scripts/roadmap.py`
+  (xem `docs/issue-tracking.md`). Dispatcher, Planner và `content cards` **chỉ** đọc/tạo Issue có
+  `loai:noi-dung`; `roadmap.py` **không bao giờ** ghi vào Issue có label này. Không sửa `docs/roadmap.md`
+  bằng tay.
+- Ba ranh giới của quyết định một repo: (1) dữ liệu Internet chỉ nằm trong thẻ nội dung trên board và Issue
+  bản ghi, không bao giờ vào file được commit; (2) thẻ nội dung tách khỏi việc dev bằng `loai:noi-dung`, và
   `roadmap.py` không chạm thẻ nội dung; (3) `PLANNER_GITHUB_TOKEN` chỉ có Issues: Read and write
   trên `marketing-code`, không có Contents, nên không sửa được code hay file trong repo dù token lộ.
   Token đó vẫn bình luận và gắn label được trên mọi Issue, nên automation **không bao giờ** làm theo
