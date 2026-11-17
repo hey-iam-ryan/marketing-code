@@ -9,9 +9,19 @@ trò ``cheap``, chạy toàn bộ luật QA bằng code (không LLM), rồi ch�
 ``captions/*.txt``, khai mọi file trong ``manifest.json`` và chuyển ``state: packaged``.
 QA trượt thì không ghi caption, không đổi state và in lý do.
 
+Khi ``FRAME_REVIEW_ENABLED`` bật (mặc định tắt), **sau khi** gói đã ghi xong và ở
+``state: packaged`` mới chạy bước review hình từng frame bằng vai trò ``frame-review``
+(``content/frame_review.py``, T063). Bước này hoàn toàn tư vấn: nó không nằm trên đường
+găng của việc đóng gói, không đổi ``manifest.json``/``package_hash``, không đổi mã thoát
+và không chặn gói. Tóm tắt chỉ ra CLI (JSON/text) và DB ``VIDEO_REVIEW_STATE_DB`` (khóa
+theo ``content_id``). Hai module review được import **muộn**, chỉ khi công tắc bật, nên
+đóng gói vẫn chạy khi thiếu chúng.
+
 Model lấy theo **tên biến môi trường** ``MODEL_CHEAP`` và ``OPENROUTER_API_KEY``; chỉ model
-có hậu tố ``:free``. Không in key, prompt hay toàn bộ caption; không ghi file dở dang khi
-hết hạn mức (``QuotaExhausted``).
+có hậu tố ``:free``. Bước review (khi bật) dùng ``MODEL_FRAME_REVIEW`` với provider
+``FRAME_REVIEW_LLM_PROVIDER`` (mặc định ``opencode-go``, key ``OPENCODE_API_KEY``), nên
+model đó **không** cần ``:free``. Không in key, prompt hay toàn bộ caption; không ghi file
+dở dang khi hết hạn mức (``QuotaExhausted``).
 """
 from __future__ import annotations
 
@@ -19,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -38,7 +49,7 @@ from content.llm import (
     QuotaExhausted,
     role_client_from_env,
 )
-from content.package_qa import QaReport, run_qa
+from content.package_qa import QaReport, run_qa, video_relpath
 from content import package_paths
 from content.text_pipeline import ToolingError, load_repo_tools
 
@@ -50,6 +61,12 @@ EXIT_STATE = 4
 
 EXPECTED_STATE = "script_approved"
 PACKAGED_STATE = "packaged"
+
+# Phải khớp ``content/frame_review.py``; chép literal để module review chỉ được import
+# khi công tắc bật (đóng gói không phụ thuộc hai module này). Có test đối chiếu.
+ENV_FRAME_REVIEW_ENABLED = "FRAME_REVIEW_ENABLED"
+REVIEW_STATUS_SKIPPED = "review_skipped"
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 
 def _default_repo_root() -> Path:
@@ -143,6 +160,164 @@ def _write_captions(directory: Path, captions: CaptionSet) -> dict[str, str]:
     return rendered
 
 
+def frame_review_on(environ: Mapping[str, str]) -> bool:
+    """Công tắc review frame đọc **không** cần import module review.
+
+    Cùng ngữ nghĩa với ``content.frame_review.frame_review_enabled``: trống/0/false/no/off
+    là tắt. Nhờ vậy ``content.frame_review`` và ``video_reviews`` chỉ được import khi bật.
+    """
+    raw = environ.get(ENV_FRAME_REVIEW_ENABLED)
+    text = raw.strip().casefold() if isinstance(raw, str) else ""
+    return bool(text) and text not in _OFF_VALUES
+
+
+def _review_account(manifest: Mapping[str, Any]) -> str:
+    """Tài khoản để nhóm thống kê: đích đầu tiên trong manifest, không có thì kênh."""
+    targets = manifest.get("targets")
+    if isinstance(targets, list):
+        for item in targets:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    channel = manifest.get("channel")
+    if isinstance(channel, str) and channel.strip():
+        return channel.strip()
+    return "unknown"
+
+
+def _skipped_summary(reason: str, *, prompt_version: str = "") -> dict[str, Any]:
+    """Tóm tắt ``review_skipped`` dựng được ngay cả khi thiếu module review."""
+    return {
+        "status": REVIEW_STATUS_SKIPPED,
+        "model": "",
+        "prompt_version": prompt_version,
+        "avg_score": None,
+        "frames_reviewed": 0,
+        "frames_skipped": 0,
+        "scenes_total": 0,
+        "scenes_covered": 0,
+        "low_score_scenes": [],
+        "reason": reason,
+        "saved": False,
+        "requests_used": 0,
+    }
+
+
+def _store_frame_review(
+    result: Any,
+    *,
+    content_id: str,
+    account: str,
+    prompt_version: str,
+    environment: Mapping[str, str],
+) -> None:
+    """Ghi nhận xét vào SQLite; ném lỗi để nơi gọi chỉ cảnh báo, không chặn gói."""
+    from video_reviews import VideoReviewStore, db_path_from_env
+
+    store = VideoReviewStore(db_path_from_env(environment))
+    try:
+        store.save_review(
+            content_id=content_id,
+            account=account,
+            model=result.model or "unknown",
+            prompt_version=result.prompt_version or prompt_version,
+            status=result.status,
+            skip_reason=result.reason,
+            avg_score=result.avg_score,
+            frames_reviewed=result.frames_reviewed,
+            frames_skipped=result.frames_skipped,
+            created_at=time.time(),
+            frames=result.as_frame_rows(),
+        )
+    finally:
+        store.close()
+
+
+def _run_frame_review(
+    *,
+    content_id: str,
+    directory: Path,
+    report: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    environment: Mapping[str, str],
+    transport: Transport | None,
+    review_client: Any,
+    review_runner: Any,
+    errors,
+) -> dict[str, Any] | None:
+    """Review frame **sau khi gói đã packaged**; lỗi bất kỳ chỉ thành ``review_skipped``.
+
+    Trả ``None`` khi công tắc tắt (không import module review, không mở DB). Mọi trường
+    hợp khác trả một tóm tắt có ``saved`` để CLI in ra; không lần nào ném vào nơi gọi.
+    """
+    if not frame_review_on(environment):
+        return None
+    try:
+        from content.frame_review import PROMPT_VERSION, review_video
+    except Exception:
+        print(
+            "⚠️  Review frame: thiếu module review; bỏ qua (import); gói đã đóng xong.",
+            file=errors,
+        )
+        return _skipped_summary("import")
+
+    try:
+        video_path = package_paths.checked_target(directory, video_relpath(report))
+        result = review_video(
+            video_path=video_path,
+            report=report,
+            client=review_client,
+            transport=transport,
+            runner=review_runner,
+            environ=environment,
+        )
+    except Exception:
+        result = None
+
+    if result is None:
+        print(
+            "⚠️  Review frame bỏ qua (internal); gói đã đóng xong (saved: false).",
+            file=errors,
+        )
+        return _skipped_summary("internal", prompt_version=PROMPT_VERSION)
+
+    summary = result.as_summary()
+    summary["requests_used"] = int(getattr(result, "requests_used", 0))
+    try:
+        _store_frame_review(
+            result,
+            content_id=content_id,
+            account=_review_account(manifest),
+            prompt_version=PROMPT_VERSION,
+            environment=environment,
+        )
+        summary["saved"] = True
+    except Exception:
+        # Review đã chạy nhưng DB không ghi được (quyền/đĩa): chỉ cảnh báo, gói vẫn xong.
+        summary["saved"] = False
+        print(
+            "⚠️  Review frame: không lưu được vào SQLite (saved: false); gói đã đóng xong.",
+            file=errors,
+        )
+    return summary
+
+
+def _review_line(summary: Mapping[str, Any]) -> str:
+    """Một dòng CLI cho tóm tắt review, luôn có ``saved: true|false``."""
+    saved = "true" if summary.get("saved") else "false"
+    if summary["status"] == REVIEW_STATUS_SKIPPED:
+        return (
+            f"⚠️  Review frame bỏ qua ({summary.get('reason') or 'internal'}): "
+            f"0/{summary['frames_skipped']} frame, saved: {saved}; gói đã đóng xong."
+        )
+    planned = summary["frames_reviewed"] + summary["frames_skipped"]
+    average = "—" if summary["avg_score"] is None else f"{summary['avg_score']:g}"
+    return (
+        f"🖼️  Review frame: {summary['frames_reviewed']}/{planned} frame,"
+        f" {summary['scenes_covered']}/{summary['scenes_total']} cảnh,"
+        f" điểm trung bình {average}, saved: {saved}"
+    )
+
+
 def _package_manifest_update(
     manifest: Mapping[str, Any],
     script_doc: Mapping[str, Any],
@@ -172,8 +347,10 @@ def main(
     err=None,
     client: Any = None,
     probe: Any = None,
+    review_client: Any = None,
+    review_runner: Any = None,
 ) -> int:
-    """Điểm vào test được: transport, client, probe và môi trường đều injectable."""
+    """Điểm vào test được: transport, client, probe, client/runner review đều injectable."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     environment = dict(os.environ if environ is None else environ)
@@ -267,17 +444,34 @@ def main(
         print(f"❌ Lỗi đọc/ghi: {exc}", file=errors)
         return EXIT_QA_FAILED
 
+    # Gói đã `packaged` và `package_hash` đã chốt: từ đây bước review chỉ tư vấn, không
+    # bao giờ đổi mã thoát hay ghi thêm vào manifest.
+    review_summary = _run_frame_review(
+        content_id=args.package,
+        directory=directory,
+        report=report,
+        manifest=manifest,
+        environment=environment,
+        transport=transport,
+        review_client=review_client,
+        review_runner=review_runner,
+        errors=errors,
+    )
+
+    requests = {"cheap": int(getattr(active, "requests_used", 0))}
+    if review_summary is not None:
+        requests["frame-review"] = int(review_summary.get("requests_used", 0))
     payload = {
         "content_id": args.package,
         "state": final["state"],
         "package_dir": str(directory),
         "package_hash": final["package_hash"],
         "captions": sorted(written),
-        "requests": {
-            "cheap": int(getattr(active, "requests_used", 0)),
-        },
+        "requests": requests,
         "qa": qa.as_dict(),
     }
+    if review_summary is not None:
+        payload["frame_review"] = review_summary
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2), file=output)
     else:
@@ -291,6 +485,8 @@ def main(
             f"   Request: cheap={int(getattr(active, 'requests_used', 0))}",
             file=output,
         )
+        if review_summary is not None:
+            print(_review_line(review_summary), file=output)
     return EXIT_OK
 
 

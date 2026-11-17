@@ -1,7 +1,7 @@
 ---
 phase: 01
 title: "Người kể chuyện: sự kiện → lời nhân viên"
-status: pending
+status: in-progress
 ---
 
 # Phase 01: Người kể chuyện

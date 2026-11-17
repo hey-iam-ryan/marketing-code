@@ -26,6 +26,7 @@ FEATURE_GROUPS=(
   "Dispatcher"
   "Planner/thẻ nội dung"
   "Báo cáo"
+  "Phòng ban sống"
   "Ops DB"
   "Model"
   "YouTube"
@@ -104,6 +105,11 @@ REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch b
 REPORT_TIMEZONE|Báo cáo|0|
 REPORT_STATE_DB|Báo cáo|0|
 OPS_REPORT_QUEUES|Báo cáo|0|
+DEPARTMENT_CHAT_ENABLED|Phòng ban sống|0|T054, mặc định tắt
+DEPARTMENT_CHAT_TELEGRAM_CHAT_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
+DEPARTMENT_CHAT_TELEGRAM_THREAD_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
+DEPARTMENT_CHAT_STATE_DB|Phòng ban sống|0|SQLite riêng của người kể chuyện
+DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS|Phòng ban sống|0|bỏ qua sự kiện cũ hơn số giây này khi bật lại; mặc định 7200
 OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
 MODEL_CHEAP|Model|0|
 MODEL_WRITER_VN|Model|0|
@@ -111,7 +117,13 @@ MODEL_REVIEWER|Model|0|
 MODEL_MOTION|Model|0|
 TEXT_LLM_PROVIDER|Model|0|
 MOTION_LLM_PROVIDER|Model|0|provider riêng của vai trò motion, mặc định openrouter
-OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER hoặc MOTION_LLM_PROVIDER=opencode-go
+MODEL_FRAME_REVIEW|Model|0|T063, model vision của vai trò frame-review
+FRAME_REVIEW_LLM_PROVIDER|Model|0|provider riêng của vai trò frame-review, mặc định opencode-go
+FRAME_REVIEW_MAX_REQUESTS|Model|0|trần request mỗi video, 1-24, mặc định 18
+FRAME_REVIEW_ENABLED|Dispatcher|0|T063, review frame sau QA, mặc định tắt
+FRAME_REVIEW_BUDGET_SECONDS|Dispatcher|0|T063, ngân sách mỗi video, 30-600 giây, mặc định 120
+VIDEO_REVIEW_STATE_DB|Dispatcher|0|T063, SQLite nhận xét frame trên volume ops-data
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER hoặc FRAME_REVIEW_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
 YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035
