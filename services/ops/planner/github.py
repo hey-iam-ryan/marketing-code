@@ -446,6 +446,39 @@ def comment_issue(
     return identifier
 
 
+def close_issue(
+    transport: Transport,
+    *,
+    repo: str,
+    token: str,
+    number: int,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> None:
+    """Đóng một Issue (PATCH ``state=closed``); đóng lại Issue đã đóng là vô hại.
+
+    Dùng cho yêu cầu lưu trữ thẻ trên board Kanban: Dispatcher coi thẻ đã đóng là dừng
+    job. Không xóa, không sửa tiêu đề/thân/label.
+    """
+    if not callable(transport):
+        raise TypeError("transport phải là hàm gọi được")
+    target = validate_repo(repo)
+    _require_token(token)
+    issue_number = validate_issue_number(number)
+
+    data = json.dumps({"state": "closed"}).encode("utf-8")
+    payload = _request_json(
+        transport,
+        "PATCH",
+        _issue_url(target, issue_number),
+        token=token,
+        data=data,
+        timeout=timeout,
+    )
+    state = payload.get("state") if isinstance(payload, Mapping) else None
+    if state != "closed":
+        raise PlannerGitHubError("GitHub không trả Issue đã đóng hợp lệ")
+
+
 def apply_cards(
     transport: Transport,
     *,
@@ -556,6 +589,7 @@ __all__ = [
     "PlannerGitHubError",
     "SkippedIssue",
     "apply_cards",
+    "close_issue",
     "comment_issue",
     "create_issue",
     "create_issues",

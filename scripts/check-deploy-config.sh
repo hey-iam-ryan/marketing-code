@@ -99,6 +99,9 @@ IMAGE_PASS_BUDGET_SECONDS|Dispatcher|0|mặc định 600 giây
 KANBAN_MIRROR_ENABLED|Kanban (Hermes)|0|T067, mặc định tắt
 KANBAN_MIRROR_BOARD|Kanban (Hermes)|0|mặc định phong-marketing
 KANBAN_MIRROR_INTERVAL_SECONDS|Kanban (Hermes)|0|mặc định 30 giây, 10-3600
+KANBAN_INTAKE_ENABLED|Kanban (Hermes)|0|phase 01, mặc định tắt
+KANBAN_INTAKE_DIR|Kanban (Hermes)|0|mặc định /kanban-intake
+KANBAN_INTAKE_MAX_PER_HOUR|Kanban (Hermes)|0|mặc định 10 thẻ/giờ; mỗi nhịp tối đa 3
 PLANNER_REPO|Planner/thẻ nội dung|0|mặc định marketing-code
 PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
 PLANNER_SLOTS|Planner/thẻ nội dung|0|

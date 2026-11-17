@@ -57,6 +57,7 @@ from dispatcher import (
     VideoFactoryRenderStep,
     dispatcher_settings_from_env,
 )
+from kanban_intake import build_kanban_intake
 from package import ensure_shared_store
 from reports import (
     BottleneckSnapshotWriter,
@@ -161,14 +162,15 @@ def run_loop(
     report_tick: Callable[[float], object] | None = None,
     approval_tick: Callable[[float], object] | None = None,
     dispatcher_tick: Callable[[float], object] | None = None,
+    kanban_intake_tick: Callable[[float], object] | None = None,
     bottleneck_tick: Callable[[float], object] | None = None,
 ) -> None:
     """Mỗi hàng đợi chỉ gắn một nền tảng: publish_due chưa lọc theo tài khoản.
 
-    ``report_tick``, ``approval_tick``, ``dispatcher_tick`` và ``bottleneck_tick``
-    (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi từng phần không
-    dừng vòng lặp đăng bài; Dispatcher tự chặn nhịp 60–120 giây và chạy bước trong
-    thread nền. ``bottleneck_tick`` tự giới hạn 15 phút/lần ghi.
+    ``report_tick``, ``approval_tick``, ``dispatcher_tick``, ``kanban_intake_tick`` và
+    ``bottleneck_tick`` (nếu có) chạy sau mỗi lượt đăng, cùng một mốc ``clock``. Lỗi
+    từng phần không dừng vòng lặp đăng bài; Dispatcher tự chặn nhịp 60–120 giây và chạy
+    bước trong thread nền. ``bottleneck_tick`` tự giới hạn 15 phút/lần ghi.
     """
     bindings = tuple(bindings)
     while not stop.is_set():
@@ -194,6 +196,12 @@ def run_loop(
             except Exception:
                 # Không ghi chi tiết: cấu hình/DB có thể chứa đường dẫn nội bộ.
                 logging.error('Lượt duyệt Telegram thất bại; sẽ thử lại')
+        if kanban_intake_tick is not None and not stop.is_set():
+            try:
+                kanban_intake_tick(now)
+            except Exception:
+                # Không ghi chi tiết: tệp yêu cầu có thể chứa nội dung thẻ.
+                logging.error('Lượt nhận yêu cầu Kanban thất bại; sẽ thử lại')
         if dispatcher_tick is not None and not stop.is_set():
             try:
                 dispatcher_tick(now)
@@ -1641,6 +1649,7 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
         settings_env, approvals=approvals, heartbeat=heartbeat
     )
     dispatcher = build_dispatcher(settings_env, approvals=approvals)
+    kanban_intake = build_kanban_intake(settings_env)
     bottleneck_writer = build_bottleneck_writer(settings_env)
     narrator = build_department_narrator(settings_env)
     if narrator is not None:
@@ -1671,6 +1680,8 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
             report_tick=None if reports is None else reports.tick,
             # ``approvals.start()`` đã chạy poller riêng; không poll thêm ở vòng lặp.
             approval_tick=None,
+            # Nhận thẻ board trước để Dispatcher thấy thẻ Ready mới trong cùng nhịp.
+            kanban_intake_tick=None if kanban_intake is None else kanban_intake.tick,
             dispatcher_tick=None if dispatcher is None else dispatcher.tick,
             bottleneck_tick=(
                 None if bottleneck_writer is None else bottleneck_writer.tick
@@ -1681,6 +1692,8 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
             narrator.close()
         if dispatcher is not None:
             dispatcher.close()
+        if kanban_intake is not None:
+            kanban_intake.close()
         if approvals is not None:
             approvals.close()
         if reports is not None:
