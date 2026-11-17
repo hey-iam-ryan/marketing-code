@@ -242,28 +242,36 @@ services:
 
   # Phản chiếu dây chuyền Ops lên board Kanban của Hermes (T067). Chỉ chạy khi
   # COMPOSE_PROFILES có "kanban" và KANBAN_MIRROR_ENABLED=1. Dùng chính image Hermes
-  # để có CLI `hermes kanban`; chỉ đọc volume ops-status, ghi state dưới HERMES_HOME.
+  # nhưng GHI ĐÈ entrypoint để không chạy hook cấu hình/migration của image trên home
+  # dùng chung; service chỉ gọi CLI `hermes kanban …`. Chỉ đọc volume ops-status,
+  # state riêng nằm ngoài HERMES_HOME trên volume kanban-mirror-state.
   # Không token, không mạng, không Docker socket; bộ điều phối Kanban của Hermes tắt
   # nên không thẻ phản chiếu nào bị nhận hay khởi chạy agent.
   kanban-mirror:
     profiles: ["kanban"]
     image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
-    command: ["python3", "/mirror/mirror.py"]
+    entrypoint: ["python3", "/mirror/mirror.py"]
     restart: on-failure:3
     depends_on:
       ops:
         condition: service_healthy
     environment:
       HERMES_HOME: ${HERMES_HOME_IN_CONTAINER:-/opt/data}
+      # Không chạy hook migration cấu hình của entrypoint image trên home dùng chung.
+      HERMES_SKIP_CONFIG_MIGRATION: "1"
       KANBAN_MIRROR_ENABLED: ${KANBAN_MIRROR_ENABLED:-}
       KANBAN_MIRROR_BOARD: ${KANBAN_MIRROR_BOARD:-phong-marketing}
       KANBAN_MIRROR_INTERVAL_SECONDS: ${KANBAN_MIRROR_INTERVAL_SECONDS:-30}
+      # State của mirror nằm ngoài HERMES_HOME, trên volume nhỏ riêng.
+      KANBAN_MIRROR_STATE_PATH: /state/state.json
       DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
       # Script nằm trên mount chỉ đọc; không cần ghi __pycache__.
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       # CLI hermes kanban ghi kanban.db dưới HERMES_HOME; cùng home với gateway.
       - hermes-home:${HERMES_HOME_IN_CONTAINER:-/opt/data}
+      # State/idempotency của mirror tách khỏi home để không lẫn dữ liệu Hermes.
+      - kanban-mirror-state:/state
       # Chỉ đọc dòng thời gian Ops ghi; mirror không có quyền ghi volume này.
       - ops-status:/ops-status:ro
       - ../services/kanban-mirror:/mirror:ro
@@ -492,6 +500,7 @@ networks:
 
 volumes:
   hermes-home:
+  kanban-mirror-state:
   ops-data:
   ops-status:
   script-drafts-data:
