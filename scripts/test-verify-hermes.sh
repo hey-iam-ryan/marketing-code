@@ -247,14 +247,14 @@ run_case "bí mật trong settings.env bị bắt" 1 "❌ settings.env" "$CASE" 
 
 CASE="$TMP/case-toolset"
 make_fixture "$CASE"
-sed 's/telegram: \[skills, todo, mcp-github, mcp-ops\]/telegram: [skills, todo, mcp-github, mcp-ops, terminal]/' \
+sed 's/telegram: \[skills, todo, mcp-github, mcp-ops, kanban\]/telegram: [skills, todo, mcp-github, mcp-ops, kanban, terminal]/' \
   "$CASE/current/infra/hermes/config.example.yaml" >"$TMP/edit"
 mv "$TMP/edit" "$CASE/current/infra/hermes/config.example.yaml"
 run_case "toolset Telegram có terminal bị bắt" 1 "❌ Toolset Telegram chỉ gồm allowlist an toàn" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-toolset-cli"
 make_fixture "$CASE"
-sed 's/cli: \[skills, todo, mcp-github\]/cli: [hermes-cli]/' \
+sed 's/cli: \[skills, todo, mcp-github, kanban\]/cli: [hermes-cli]/' \
   "$CASE/current/infra/hermes/config.example.yaml" >"$TMP/edit"
 mv "$TMP/edit" "$CASE/current/infra/hermes/config.example.yaml"
 run_case "preset CLI nguy hiểm bị bắt" 1 "❌ Toolset CLI chỉ gồm allowlist an toàn" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"

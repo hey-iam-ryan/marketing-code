@@ -18,8 +18,10 @@ import sys
 from pathlib import Path
 
 # Toolset được phép trên Telegram và CLI. Preset như hermes-telegram/hermes-cli
-# bị từ chối vì chứa terminal, file và code_execution.
-ALLOWED_TOOLSETS = frozenset({"skills", "todo", "mcp-github", "mcp-ops"})
+# bị từ chối vì chứa terminal, file và code_execution. ``kanban`` được phép từ
+# 17/11/2026 (board Hermes là bảng điều khiển thẻ nội dung): bộ điều phối Kanban
+# tắt bằng HERMES_KANBAN_DISPATCH_IN_GATEWAY=false nên thẻ không tự sinh agent.
+ALLOWED_TOOLSETS = frozenset({"skills", "todo", "mcp-github", "mcp-ops", "kanban"})
 PLATFORMS = ("telegram", "cli")
 PLATFORM_LABELS = {"telegram": "Telegram", "cli": "CLI"}
 # execute_code là công cụ nằm trong toolset code_execution.
