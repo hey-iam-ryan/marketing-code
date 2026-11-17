@@ -1639,6 +1639,25 @@ class BeatMotionTest(PackageCase):
             with self.subTest(scene=item["id"]):
                 self.assertNotIn("sentences", item)
 
+    def test_a_failed_scene_render_is_repaired_then_preset(self):
+        """``SceneTemplateError`` từ ``render_scene`` thành ``template_render`` + preset."""
+        module = motion_module._load_tool("scene_templates")
+        original = module.render_scene
+
+        def fail_hook(entry, **kwargs):
+            if entry.get("id") == "s1":
+                raise module.SceneTemplateError("thiếu mốc câu")
+            return original(entry, **kwargs)
+
+        client = FakeMotionClient([beat_plan(), beat_plan()])
+        with mock.patch.object(module, "render_scene", side_effect=fail_hook):
+            result = self.run_beats(client, sentence_durations=BEAT_SENTENCES)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertIn("template_render", client.calls[1]["messages"][1]["content"])
+        self.assertEqual(result.preset_scenes, ("s1",))
+        self.assertEqual(result.beat_scenes, ("s2",))
+
     def test_beats_without_sentence_timing_are_repaired_then_preset(self):
         client = FakeMotionClient([beat_plan(), beat_plan()])
         result = self.run_beats(client)
