@@ -60,6 +60,8 @@ TOKEN = "123456:fake-token-for-test"
 CHAT_ID = "-1001234567890"
 THREAD_ID = 42
 OWNER = 111
+APPROVER = 222
+SECOND_APPROVER = 333
 STRANGER = 424242
 CONTENT_ID = "vn-0001"
 SCRIPT_DIGEST = "sha256:" + "c" * 64
@@ -203,15 +205,22 @@ def callback_update(
     data,
     *,
     from_id=OWNER,
+    username=None,
+    first_name=None,
     chat_id=CHAT_ID,
     message_id=7,
     thread_id=THREAD_ID,
 ):
+    sender = {"id": from_id}
+    if username is not None:
+        sender["username"] = username
+    if first_name is not None:
+        sender["first_name"] = first_name
     return {
         "update_id": update_id,
         "callback_query": {
             "id": f"callback-{update_id}",
-            "from": {"id": from_id},
+            "from": sender,
             "data": data,
             "message": {
                 "message_id": int(message_id),
@@ -416,6 +425,23 @@ class ApprovalFlowTest(unittest.TestCase):
             job_state_reader=self.job_state_reader,
         )
         return service, queues
+
+    def service_with(self, **changes):
+        """Service dùng chung store/hàng đợi, đổi cấu hình (ví dụ danh sách duyệt)."""
+        settings = replace(self.settings, **changes)
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+            resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
+        )
+        self.addCleanup(service.close)
+        return service
 
     def buttons(self):
         bodies = self.fake.bodies("sendMessage")
@@ -887,7 +913,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(edits[0]["reply_markup"], {"inline_keyboard": []})
         self.assertIn(CONTENT_ID, edits[0]["text"])
         self.assertIn(
-            f"✅ Đã duyệt lúc {self.status_time()} (Giám đốc)", edits[0]["text"]
+            f"✅ Đã duyệt lúc {self.status_time()} (ID {OWNER})", edits[0]["text"]
         )
         self.assertIn("2 tài khoản xếp hàng", edits[0]["text"])
         replies = self.replies()
@@ -909,7 +935,7 @@ class ApprovalFlowTest(unittest.TestCase):
         edits = self.fake.bodies("editMessageText")
         self.assertEqual(len(edits), 1)
         self.assertIn(
-            f"❌ Đã từ chối lúc {self.status_time()} (Giám đốc)", edits[0]["text"]
+            f"❌ Đã từ chối lúc {self.status_time()} (ID {OWNER})", edits[0]["text"]
         )
         self.assertEqual(
             edits[0]["message_id"], int(request.message_id)
@@ -1003,6 +1029,223 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self.fake.bodies("editMessageText"), [])
         self.assertEqual(self.replies(), [])
         self.assertEqual(len(self.fake.answers), 1)
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
+
+    def test_listed_approver_can_approve_a_package(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        outcomes = self.press(
+            request, from_id=APPROVER, service=service, username="alice"
+        )
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(
+            outcomes[0].accounts, ("telegram-main", "telegram-channel")
+        )
+        self.assertEqual(len(self.queue.list_jobs()), 2)
+        decided = self.store.get_request(request.short_id)
+        self.assertEqual(decided.state, "approved")
+        self.assertEqual(decided.decided_by, APPROVER)
+        self.assertIn(
+            f"✅ Đã duyệt lúc {self.status_time()} (@alice)",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
+    def test_listed_approver_can_approve_a_script(self):
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản vn-0001",
+            pinned_hash=SCRIPT_DIGEST,
+        )
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        outcomes = self.press(
+            request, from_id=APPROVER, service=service, first_name="Bob"
+        )
+
+        self.assertTrue(outcomes[0].authorized)
+        self.assertEqual(outcomes[0].accounts, ())
+        decided = self.store.get_request(request.short_id)
+        self.assertEqual(decided.state, "approved")
+        self.assertEqual(decided.decided_by, APPROVER)
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            f"✅ Đã duyệt kịch bản lúc {self.status_time()} (Bob)",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
+    def test_approver_outside_the_list_is_rejected(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        with self.assertLogs(level=logging.WARNING) as logs:
+            outcomes = self.press(
+                request,
+                from_id=SECOND_APPROVER,
+                service=service,
+                username="eve",
+            )
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
+        self.assertIn(str(SECOND_APPROVER), "\n".join(logs.output))
+        self.assertNotIn("eve", "\n".join(logs.output))
+
+    def test_status_line_prefers_the_username_over_the_name(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        self.press(
+            request,
+            from_id=APPROVER,
+            service=service,
+            username="alice",
+            first_name="Alice Nguyễn",
+        )
+
+        line = self.fake.bodies("editMessageText")[-1]["text"]
+        self.assertIn(f"✅ Đã duyệt lúc {self.status_time()} (@alice)", line)
+        self.assertNotIn("Alice Nguyễn", line)
+
+    def test_status_line_cleans_and_truncates_a_first_name(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        self.press(
+            request,
+            from_id=APPROVER,
+            service=service,
+            first_name="\x07" + "Tên\x01 rất dài " * 10,
+        )
+
+        line = self.fake.bodies("editMessageText")[-1]["text"]
+        self.assertNotIn("\x07", line)
+        self.assertNotIn("\x01", line)
+        status = line.rsplit("\n", 1)[-1]
+        label = status.split("(", 1)[1].rsplit(")", 1)[0]
+        self.assertLessEqual(len(label), 64)
+        self.assertTrue(label.startswith("Tên rất dài"))
+
+    def test_listed_approver_rejection_status_shows_the_name(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({APPROVER}))
+
+        self.press(
+            request,
+            action=ACTION_REJECT,
+            from_id=APPROVER,
+            service=service,
+            username="alice",
+        )
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "rejected")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            f"❌ Đã từ chối lúc {self.status_time()} (@alice)",
+            self.fake.bodies("editMessageText")[-1]["text"],
+        )
+
+    def test_two_approvers_first_click_wins_and_queues_each_target_once(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(
+            approver_ids=frozenset({APPROVER, SECOND_APPROVER})
+        )
+
+        with mock.patch.object(
+            self.queue, "approve", wraps=self.queue.approve
+        ) as approve:
+            first = self.press(
+                request, from_id=APPROVER, service=service, username="alice"
+            )
+            second = self.press(
+                request,
+                update_id=2,
+                from_id=SECOND_APPROVER,
+                service=service,
+                username="bob",
+            )
+
+        self.assertEqual(approve.call_count, 2)
+        self.assertTrue(first[0].authorized)
+        self.assertEqual(first[0].accounts, ("telegram-main", "telegram-channel"))
+        self.assertTrue(second[0].authorized)
+        self.assertEqual(second[0].accounts, ())
+        decided = self.store.get_request(request.short_id)
+        self.assertEqual(decided.state, "approved")
+        self.assertEqual(decided.decided_by, APPROVER)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(
+            {job.account for job in jobs},
+            {"telegram-main", "telegram-channel"},
+        )
+        self.assertEqual({job.state for job in jobs}, {State.QUEUED})
+        edits = self.fake.bodies("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertIn("(@alice)", edits[0]["text"])
+        self.assertNotIn("(@bob)", edits[0]["text"])
+        replies = self.replies()
+        self.assertEqual(len(replies), 1)
+        self.assertIn("(@alice)", replies[0]["text"])
+        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        self.assertNotIn("Đang xử lý", self.fake.answers[-1]["text"])
+
+    def test_reject_after_approval_keeps_the_approval_and_jobs(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(
+            approver_ids=frozenset({APPROVER, SECOND_APPROVER})
+        )
+
+        first = self.press(
+            request, from_id=APPROVER, service=service, username="alice"
+        )
+        with mock.patch.object(
+            self.queue, "approve", wraps=self.queue.approve
+        ) as approve:
+            second = self.press(
+                request,
+                action=ACTION_REJECT,
+                update_id=2,
+                from_id=SECOND_APPROVER,
+                service=service,
+                username="bob",
+            )
+
+        self.assertEqual(approve.call_count, 0)
+        self.assertTrue(first[0].authorized)
+        self.assertEqual(second[0].action, ACTION_REJECT)
+        decided = self.store.get_request(request.short_id)
+        self.assertEqual(decided.state, "approved")
+        self.assertEqual(decided.decided_by, APPROVER)
+        jobs = self.queue.list_jobs()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual({job.state for job in jobs}, {State.QUEUED})
+        self.assertIn("đã được duyệt trước đó", self.fake.answers[-1]["text"])
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("(@alice)", self.fake.bodies("editMessageText")[-1]["text"])
+
+    def test_bool_user_id_is_refused_even_when_one_is_an_approver(self):
+        write_package(self.root)
+        request = self.service.post_request(CONTENT_ID)
+        service = self.service_with(approver_ids=frozenset({1}))
+
+        with self.assertLogs(level=logging.WARNING):
+            outcomes = self.press(request, from_id=True, service=service)
+
+        self.assertFalse(outcomes[0].authorized)
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
         self.assertIn("không có quyền", self.fake.answers[-1]["text"])
 
     def test_package_approve_answers_before_the_slow_queue_work(self):
@@ -1262,6 +1505,7 @@ class ApprovalFlowTest(unittest.TestCase):
             "đã được duyệt trước đó",
             [body.get("text", "") for body in self.fake.answers][-1],
         )
+        self.assertNotIn("yêu cầu duyệt mới", self.fake.answers[-1]["text"])
 
     def test_package_change_after_approval_blocks_publish_via_hash_mismatch(self):
         write_package(self.root, text="bản được duyệt")
@@ -5904,6 +6148,67 @@ class SettingsTest(unittest.TestCase):
                     {**base, "APPROVAL_DELEGATION_ENABLED": value}
                 )
                 self.assertIs(settings.delegation_enabled, True)
+
+    def test_approver_ids_env_is_optional_and_owner_is_always_included(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+
+        for value in (None, "", "   "):
+            env = dict(base)
+            if value is not None:
+                env["APPROVAL_APPROVER_IDS"] = value
+            with self.subTest(value=value):
+                settings = approval_settings_from_env(env)
+                self.assertEqual(settings.approver_ids, frozenset({111}))
+                self.assertEqual(settings.approvers, frozenset({111}))
+
+        settings = approval_settings_from_env(
+            {**base, "APPROVAL_APPROVER_IDS": " 222, 333 ,222 "}
+        )
+        self.assertEqual(settings.approver_ids, frozenset({111, 222, 333}))
+        self.assertEqual(settings.approvers, frozenset({111, 222, 333}))
+
+    def test_invalid_approver_ids_fail_closed(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+
+        for value in (
+            "abc",
+            "*",
+            "222,,333",
+            "222,",
+            ",333",
+            "0",
+            "-1",
+            "1.5",
+            "22 2",
+            "\u0661\u0662\u0663",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                approval_settings_from_env(
+                    {**base, "APPROVAL_APPROVER_IDS": value}
+                )
+
+    def test_settings_without_approver_ids_keep_the_owner_as_the_only_approver(self):
+        settings = ApprovalSettings(
+            chat_id=CHAT_ID,
+            message_thread_id=THREAD_ID,
+            owner_id=OWNER,
+            target_queues={"telegram-main": "/tmp/tg.db"},
+        )
+
+        self.assertEqual(settings.approver_ids, frozenset())
+        self.assertEqual(settings.approvers, frozenset({OWNER}))
 
     def test_video_upload_timeout_env_is_optional_and_validated(self):
         base = {

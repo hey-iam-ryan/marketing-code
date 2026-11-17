@@ -133,6 +133,12 @@ services:
       REPORT_TELEGRAM_THREAD_ID: ${REPORT_TELEGRAM_THREAD_ID:-}
       REPORT_STATE_DB: ${REPORT_STATE_DB:-/data/ops-reports.db}
       OPS_REPORT_QUEUES: ${OPS_REPORT_QUEUES:-ops=/data/ops.db}
+      # Người kể chuyện phòng ban (T054); mặc định tắt. Chỉ gửi bằng bot Ops.
+      DEPARTMENT_CHAT_ENABLED: ${DEPARTMENT_CHAT_ENABLED:-}
+      DEPARTMENT_CHAT_TELEGRAM_CHAT_ID: ${DEPARTMENT_CHAT_TELEGRAM_CHAT_ID:-}
+      DEPARTMENT_CHAT_TELEGRAM_THREAD_ID: ${DEPARTMENT_CHAT_TELEGRAM_THREAD_ID:-}
+      DEPARTMENT_CHAT_STATE_DB: ${DEPARTMENT_CHAT_STATE_DB:-/data/ops-department-narrator.db}
+      DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS: ${DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS:-7200}
       # Phần "Việc dev" đọc tasks/*.md mount chỉ đọc bên dưới (không đọc docs/roadmap.md).
       REPORT_TASKS_DIR: ${REPORT_TASKS_DIR:-/app/tasks}
       # Phần đường ống trong báo cáo; mặc định bật, đặt 0/false/no/off để tắt.
@@ -143,6 +149,8 @@ services:
       APPROVAL_TELEGRAM_THREAD_ID: ${APPROVAL_TELEGRAM_THREAD_ID:-}
       APPROVAL_STATE_DB: ${APPROVAL_STATE_DB:-/data/ops-approvals.db}
       APPROVAL_TARGET_QUEUES: ${APPROVAL_TARGET_QUEUES:-telegram-channel=/data/ops.db,youtube-main=/data/youtube.db}
+      # Danh sách ID người duyệt, cách nhau dấu phẩy; TELEGRAM_OWNER_ID luôn duyệt được.
+      APPROVAL_APPROVER_IDS: ${APPROVAL_APPROVER_IDS:-}
       # Thời gian chờ cơ bản của sendVideo (giây); để trống dùng mặc định trong code.
       APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS: ${APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS:-}
       APPROVAL_DELEGATION_ENABLED: ${APPROVAL_DELEGATION_ENABLED:-}
@@ -163,6 +171,9 @@ services:
       DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}
       DISPATCHER_INTERVAL_SECONDS: ${DISPATCHER_INTERVAL_SECONDS:-90}
       DISPATCHER_STATE_DB: ${DISPATCHER_STATE_DB:-/data/ops-dispatcher.db}
+      # Bản JSON trạng thái cho ops-mcp; cùng một biến ở cả hai service, trên volume
+      # ops-status. Ops là người ghi duy nhất; ops-mcp chỉ mount volume này để đọc.
+      DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
       DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
       # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
@@ -186,6 +197,8 @@ services:
       PLANNER_ALLOWED_DOMAINS: ${PLANNER_ALLOWED_DOMAINS:-}
     volumes:
       - ops-data:/data
+      # Bản trạng thái JSON nhỏ cho ops-mcp; Ops là người ghi duy nhất vào volume này.
+      - ops-status:/ops-status
       # Yêu cầu gửi lại duyệt: chỉ tệp content_id, không chứa DB duyệt hay nội dung.
       - approval-requests-data:/approval-requests
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
@@ -289,11 +302,15 @@ services:
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
       # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
-      # không có quyền ghi vào ops-data/DB duyệt.
+      # không có quyền ghi vào DB duyệt hay hàng đợi đăng.
       APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
+      # Tool list_dispatcher_jobs chỉ đọc bản trạng thái JSON trên volume ops-status,
+      # mount chỉ đọc; ops-mcp không mount ops-data nên không thấy DB duyệt/hàng đợi.
+      DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
     volumes:
       - script-drafts-data:/data
       - approval-requests-data:/approval-requests
+      - ops-status:/ops-status:ro
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
       # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.
@@ -433,6 +450,7 @@ networks:
 volumes:
   hermes-home:
   ops-data:
+  ops-status:
   script-drafts-data:
   approval-requests-data:
   content-data:

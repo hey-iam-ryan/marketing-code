@@ -10,7 +10,9 @@ video đó; tin nhắn liệt kê caption từng nền tảng. Video phải đú
 ``package_hash``, không quá 50 MB và không phải symlink; gói thiếu video thì không gửi
 phê duyệt chữ suông. ``callback_data``
 chỉ chứa hành động + loại + mã ngắn (≤ 64 byte); nội dung thật tra trong SQLite, không
-đưa đường dẫn vào nút. Chỉ ``TELEGRAM_OWNER_ID`` bấm được. Hash gói **và danh sách tài
+đưa đường dẫn vào nút. Người bấm duyệt là ``TELEGRAM_OWNER_ID`` cộng danh sách
+``APPROVAL_APPROVER_IDS`` (tùy chọn); một người bất kỳ trong danh sách bấm được và
+người bấm trước có hiệu lực. Hash gói **và danh sách tài
 khoản đích** được chốt lúc gửi yêu cầu; ✅ tính lại hash, đọc lại ``targets`` và chỉ gọi
 ``OpsQueue.approve`` cho từng tài khoản khi cả hai vẫn khớp. Mỗi tài khoản đích có hàng
 đợi riêng theo nền tảng (``APPROVAL_TARGET_QUEUES``); thiếu ánh xạ thì từ chối cả lượt.
@@ -154,6 +156,7 @@ ENABLED_ENV = "APPROVAL_ENABLED"
 CHAT_ID_ENV = "APPROVAL_TELEGRAM_CHAT_ID"
 THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
 OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
+APPROVER_IDS_ENV = "APPROVAL_APPROVER_IDS"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
 TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
 VIDEO_UPLOAD_TIMEOUT_ENV = "APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS"
@@ -377,6 +380,9 @@ _SHORT_ID_BYTES = 9
 _SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$", re.ASCII)
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$", re.ASCII)
 _CHAT_ID_RE = re.compile(r"^-?[0-9]+$", re.ASCII)
+_POSITIVE_INT_RE = re.compile(r"^[0-9]+$", re.ASCII)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_APPROVER_NAME_MAX = 64
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
@@ -395,7 +401,13 @@ class ApprovalSettings:
     target_queues: Mapping[str, str]
     state_db: str = DEFAULT_STATE_DB
     video_upload_timeout_seconds: float = DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
+    approver_ids: frozenset[int] = frozenset()
     delegation_enabled: bool = False
+
+    @property
+    def approvers(self) -> frozenset[int]:
+        """Người được bấm nút duyệt; ``TELEGRAM_OWNER_ID`` luôn nằm trong đó."""
+        return self.approver_ids | {self.owner_id}
 
 
 @dataclass(frozen=True)
@@ -418,6 +430,7 @@ class ApprovalRequest:
     targets: tuple[str, ...] | None = None
     video_message_id: str | None = None
     decided_at: float | None = None
+    decided_by: int | None = None
     message_text: str | None = None
     status_text: str | None = None
     expire_reason: str | None = None
@@ -883,6 +896,28 @@ def _positive_float(name: str, value: str) -> float:
     return parsed
 
 
+def _approver_ids(name: str, value: str, owner_id: int) -> frozenset[int]:
+    """Đọc danh sách ID người duyệt; ``owner_id`` luôn nằm trong kết quả.
+
+    Giá trị rỗng dùng hành vi cũ (chỉ ``owner_id``). Mỗi mục phải là ID số dương,
+    cách nhau bằng dấu phẩy; khoảng trắng quanh mục được bỏ, trùng lặp bỏ qua. Mục
+    rỗng, ``*`` hay ký tự khác chữ số là lỗi cấu hình (fail closed), không đoán.
+    """
+    ids = {owner_id}
+    if not value:
+        return frozenset(ids)
+    for entry in value.split(","):
+        part = entry.strip()
+        if not part:
+            raise ValueError(f"{name} không được có mục rỗng")
+        if not _POSITIVE_INT_RE.fullmatch(part) or int(part) <= 0:
+            raise ValueError(
+                f"{name} chỉ nhận ID số dương, cách nhau bằng dấu phẩy"
+            )
+        ids.add(int(part))
+    return frozenset(ids)
+
+
 def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
     """Thời gian chờ upload video: chờ cơ bản cộng dung lượng/tốc độ tối thiểu, có trần.
 
@@ -896,15 +931,15 @@ def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
 
 
 def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
-    """Đọc     cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
+    """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
 
     Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
     ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
     ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`` là tùy chọn (giây chờ
-    cơ bản cho ``sendVideo``); bỏ trống dùng mặc định. ``APPROVAL_DELEGATION_ENABLED``
-    là công tắc riêng, mặc định tắt: chỉ khi bật Ops mới đọc tin nhắn nhóm để nhận ủy
-    quyền tự duyệt.
+    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``,
+    ``APPROVAL_APPROVER_IDS`` và ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ
+    trống dùng mặc định (chỉ ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền
+    tự duyệt tắt).
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -922,6 +957,9 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
         THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
     )
     owner_id = _positive_int(OWNER_ID_ENV, _env_text(env, OWNER_ID_ENV) or "")
+    approver_ids = _approver_ids(
+        APPROVER_IDS_ENV, _env_text(env, APPROVER_IDS_ENV), owner_id
+    )
     targets_raw = _env_text(env, TARGET_QUEUES_ENV)
     if not targets_raw:
         raise ValueError(
@@ -934,6 +972,7 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
         message_thread_id=thread_id,
         owner_id=owner_id,
         target_queues=parse_queue_map(TARGET_QUEUES_ENV, targets_raw),
+        approver_ids=approver_ids,
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
         video_upload_timeout_seconds=(
             _positive_float(VIDEO_UPLOAD_TIMEOUT_ENV, upload_timeout_raw)
@@ -2277,7 +2316,7 @@ class ApprovalStore:
     def decide(
         self, short_id: str, state: str, decided_by: int, decided_at: float
     ) -> ApprovalRequest | None:
-        """Ghi quyết định của Giám đốc; chỉ đổi yêu cầu còn ``pending``.
+        """Ghi quyết định của người duyệt; chỉ đổi yêu cầu còn ``pending``.
 
         Trả yêu cầu sau khi xử lý (kể cả khi nó đã ở trạng thái khác do một quyết
         định/hết hiệu lực đến trước), hoặc ``None`` nếu không có mã này. Nhờ điều
@@ -3048,6 +3087,9 @@ class ApprovalStore:
             decided_at=(
                 float(row["decided_at"]) if row["decided_at"] is not None else None
             ),
+            decided_by=(
+                int(row["decided_by"]) if row["decided_by"] is not None else None
+            ),
             message_text=row["message_text"],
             status_text=row["status_text"],
             expire_reason=row["expire_reason"],
@@ -3085,7 +3127,7 @@ def _resend_key(content_id: object) -> str | None:
 
 
 class ApprovalService:
-    """Gửi yêu cầu duyệt và xử lý callback của đúng Giám đốc.
+    """Gửi yêu cầu duyệt và xử lý callback của người trong danh sách duyệt.
 
     ``queues`` ánh xạ tên tài khoản đích sang ``OpsQueue`` của nền tảng tương ứng; ✅ chỉ
     gọi ``approve`` (không gọi publisher). ``transport`` thay được bằng hàm giả trong
@@ -5078,7 +5120,7 @@ class ApprovalService:
         authorized = (
             isinstance(from_id, int)
             and not isinstance(from_id, bool)
-            and from_id == self._settings.owner_id
+            and from_id in self._settings.approvers
             and chat_id == self._settings.chat_id
         )
         if not authorized:
@@ -5091,6 +5133,8 @@ class ApprovalService:
                 parsed_action, None, parsed_short_id, False, "unauthorized"
             )
             return CallbackOutcome(action=None, content_id=None, authorized=False)
+
+        approver = _approver_label(sender, from_id)
 
         if parsed is None:
             self._answer(callback_id, "Nút duyệt không hợp lệ hoặc đã hết hiệu lực.")
@@ -5131,19 +5175,17 @@ class ApprovalService:
                 action=action, content_id=request.content_id, authorized=True
             )
         if request.state == "approved" and action == ACTION_APPROVE:
-            # Bấm lại ✅ (kể cả bấm đúp) không được xếp hàng lần nữa: lần xếp hàng
-            # trước đã ghi danh tính job, còn ``queue.approve`` lần nữa sẽ đổi
-            # ``run_at`` khiến bước quét thu hồi không nhận ra job của mình.
+            # Người khác đã duyệt trước: trả lời ngay, không đọc/hash gói hay xếp
+            # hàng lần nữa; quyết định và job của lần bấm đầu giữ nguyên.
             self._answer(
                 callback_id, f"Yêu cầu {request.content_id} đã được duyệt trước đó."
             )
+            self._notify_terminal(request, now, fallback_text=fallback_text)
             self._log_callback(
                 action, request.content_id, short_id, True, "already_approved"
             )
             return CallbackOutcome(
-                action=ACTION_APPROVE,
-                content_id=request.content_id,
-                authorized=True,
+                action=action, content_id=request.content_id, authorized=True
             )
 
         if action == ACTION_REJECT:
@@ -5217,6 +5259,7 @@ class ApprovalService:
                         from_id,
                         now,
                         fallback_text=fallback_text,
+                        approver=approver,
                         notifications=notifications,
                     )
             finally:
@@ -5263,6 +5306,7 @@ class ApprovalService:
                     from_id,
                     now,
                     fallback_text=fallback_text,
+                    approver=approver,
                     notifications=notifications,
                 )
         finally:
@@ -5275,6 +5319,7 @@ class ApprovalService:
         now: float,
         *,
         fallback_text: str | None,
+        approver: str | None,
         notifications: list[Callable[[], None]],
     ) -> CallbackOutcome:
         """Ghi ❌ khi đã giữ ``_delegation_lock``; tự duyệt chen trước vẫn thua.
@@ -5289,6 +5334,7 @@ class ApprovalService:
                 decided_by,
                 now,
                 fallback_text=fallback_text,
+                approver=approver,
                 notifications=notifications,
             )
         decided = self._store.decide(short_id, "rejected", decided_by, now)
@@ -5304,6 +5350,7 @@ class ApprovalService:
                 decided_by,
                 now,
                 fallback_text=fallback_text,
+                approver=approver,
                 notifications=notifications,
             )
         if decided is None or decided.state != "rejected":
@@ -5329,7 +5376,10 @@ class ApprovalService:
         self._defer_notification(
             notifications,
             lambda: self._notify_terminal(
-                decided, now, fallback_text=fallback_text
+                decided,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
             ),
         )
         # Đề phòng lần bấm ✅ trước đó lỗi giữa lượt và còn job chưa gửi.
@@ -5348,6 +5398,7 @@ class ApprovalService:
         now: float,
         *,
         fallback_text: str | None,
+        approver: str | None,
         notifications: list[Callable[[], None]],
     ) -> CallbackOutcome:
         """Giám đốc ❌ một thẻ đã tự duyệt: hủy job chưa gửi rồi ghi từ chối.
@@ -5416,7 +5467,11 @@ class ApprovalService:
         self._defer_notification(
             notifications,
             lambda: self._notify_terminal(
-                rejected, now, fallback_text=fallback_text, force=True
+                rejected,
+                now,
+                fallback_text=fallback_text,
+                approver=approver,
+                force=True,
             ),
         )
         logger.info(
@@ -5439,6 +5494,7 @@ class ApprovalService:
         now: float,
         *,
         fallback_text: str | None = None,
+        approver: str | None = None,
         delegated: Delegation | None = None,
         notifications: list[Callable[[], None]] | None = None,
     ) -> CallbackOutcome:
@@ -5492,7 +5548,10 @@ class ApprovalService:
                 self._defer_notification(
                     notifications,
                     lambda: self._notify_terminal(
-                        decided, now, fallback_text=fallback_text
+                        decided,
+                        now,
+                        fallback_text=fallback_text,
+                        approver=approver,
                     ),
                 )
             self._log_callback(
@@ -5558,6 +5617,28 @@ class ApprovalService:
             return CallbackOutcome(
                 action=ACTION_APPROVE,
                 content_id=request.content_id,
+                authorized=True,
+            )
+        current = self._store.get_request(short_id) or request
+        if current.state == "approved":
+            # Đua thật: request còn ``pending`` lúc đọc nhưng người khác vừa duyệt
+            # trong lúc kiểm hash/targets. Giữ quyết định đầu tiên, không xếp hàng
+            # lại và không đổi ``run_at`` của job đã có.
+            self._reply_to_request(
+                current,
+                f"Yêu cầu {current.content_id} đã được duyệt trước đó.",
+            )
+            self._notify_terminal(current, now, fallback_text=fallback_text)
+            self._log_callback(
+                ACTION_APPROVE,
+                current.content_id,
+                short_id,
+                True,
+                "already_approved",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=current.content_id,
                 authorized=True,
             )
         unmapped = [account for account in accounts if account not in self._queues]
@@ -5763,7 +5844,11 @@ class ApprovalService:
             self._defer_notification(
                 notifications,
                 lambda: self._notify_terminal(
-                    decided, now, accounts=accounts, fallback_text=fallback_text
+                    decided,
+                    now,
+                    accounts=accounts,
+                    fallback_text=fallback_text,
+                    approver=approver,
                 ),
             )
         self._log_callback(
@@ -5859,6 +5944,7 @@ class ApprovalService:
         *,
         accounts: Iterable[str] | None = None,
         fallback_text: str | None = None,
+        approver: str | None = None,
         force: bool = False,
     ) -> bool:
         """Sửa tin nhắn nút thành trạng thái cuối và trả lời trong đúng topic.
@@ -5876,7 +5962,9 @@ class ApprovalService:
                 fresh.status_text is not None and not force
             ):
                 return True
-            status = self._status_line(fresh, now, accounts=accounts)
+            status = self._status_line(
+                fresh, now, accounts=accounts, approver=approver
+            )
             if not status:
                 return True
             edited = self._edit_status(
@@ -5909,6 +5997,13 @@ class ApprovalService:
                 request, "Yêu cầu đã thay đổi; hãy xem yêu cầu duyệt mới nhất."
             )
             return
+        if decided.state == "approved":
+            # Người khác vừa duyệt trước; nói rõ để người bấm sau không tưởng
+            # mình đã duyệt. Không hủy job: quyết định đầu tiên đã xếp hàng.
+            self._reply_to_request(
+                request,
+                f"Yêu cầu {request.content_id} đã được duyệt trước đó.",
+            )
         self._notify_terminal(decided, now, fallback_text=fallback_text)
 
     @staticmethod
@@ -5926,6 +6021,7 @@ class ApprovalService:
         now: float,
         *,
         accounts: Iterable[str] | None = None,
+        approver: str | None = None,
     ) -> str:
         if request.state == "expired":
             return self._expired_status(request)
@@ -5948,20 +6044,19 @@ class ApprovalService:
                 f"🤖 Tự duyệt theo ủy quyền lúc {stamp}"
                 f" — {count} tài khoản xếp hàng (Giám đốc đã ủy quyền)"
             )
+        actor = approver or _decided_by_label(request)
+        suffix = f" ({actor})" if actor else ""
         if request.state == "approved":
             if request.kind == KIND_SCRIPT:
-                return f"✅ Đã duyệt kịch bản lúc {stamp} (Giám đốc)"
+                return f"✅ Đã duyệt kịch bản lúc {stamp}{suffix}"
             count = (
                 len(tuple(accounts))
                 if accounts is not None
                 else len(request.targets or ())
             )
-            return (
-                f"✅ Đã duyệt lúc {stamp} (Giám đốc)"
-                f" — {count} tài khoản xếp hàng"
-            )
+            return f"✅ Đã duyệt lúc {stamp}{suffix} — {count} tài khoản xếp hàng"
         if request.state == "rejected":
-            return f"❌ Đã từ chối lúc {stamp} (Giám đốc)"
+            return f"❌ Đã từ chối lúc {stamp}{suffix}"
         return ""
 
     def _edit_status(
@@ -6530,6 +6625,36 @@ def _callback_message_text(callback: Mapping[str, Any]) -> str | None:
         return None
     text = message.get("text")
     return text if isinstance(text, str) and text.strip() else None
+
+
+def _approver_label(sender: object, from_id: int) -> str:
+    """Nhãn hiển thị của người bấm: ``@username``, tên, hoặc ``ID <số>``.
+
+    Chỉ dùng để hiện trong dòng trạng thái; tên không vào ``callback_data`` hay DB
+    (DB chỉ lưu ``decided_by`` là ID số).
+    """
+    if isinstance(sender, Mapping):
+        username = sender.get("username")
+        if isinstance(username, str):
+            cleaned = _clean_display_name(username)
+            if cleaned:
+                return "@" + cleaned
+        first_name = sender.get("first_name")
+        if isinstance(first_name, str):
+            cleaned = _clean_display_name(first_name)
+            if cleaned:
+                return cleaned
+    return f"ID {from_id}"
+
+
+def _clean_display_name(value: str) -> str:
+    """Bỏ ký tự điều khiển, gộp khoảng trắng và cắt còn tối đa 64 ký tự."""
+    return " ".join(_CONTROL_CHARS_RE.sub("", value).split())[:_APPROVER_NAME_MAX]
+
+
+def _decided_by_label(request: ApprovalRequest) -> str:
+    """Nhãn dự phòng từ ``decided_by`` khi không có tên người bấm hiện tại."""
+    return f"ID {request.decided_by}" if request.decided_by is not None else ""
 
 
 def _append_status(text: str, status: str) -> str:

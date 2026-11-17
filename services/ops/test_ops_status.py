@@ -51,8 +51,10 @@ class StatusTest(unittest.TestCase):
         self.dispatcher_db = str(self.root / "ops-dispatcher.db")
         self.approvals_db = str(self.root / "ops-approvals.db")
         self.queue_db = str(self.root / "ops.db")
+        self.status_file = str(self.root / "status" / "dispatcher-status.json")
         self.env = {
             "DISPATCHER_STATE_DB": self.dispatcher_db,
+            "DISPATCHER_STATUS_FILE": self.status_file,
             "APPROVAL_STATE_DB": self.approvals_db,
             "OPS_REPORT_QUEUES": f"ops={self.queue_db}",
             "DISPATCHER_MAX_STEP_ATTEMPTS": "5",
@@ -88,7 +90,10 @@ class StatusTest(unittest.TestCase):
             state = next_state
 
     def build_dispatcher(self):
-        store = DispatcherStore(self.dispatcher_db)
+        clock = {"now": NOW - 7200}
+        store = DispatcherStore(
+            self.dispatcher_db, clock=lambda: clock["now"]
+        )
         try:
             # Job đang lỗi và đã dừng sau 5 lần thử.
             store.create(content_id="vn-0001", card_number=11, now=NOW - 7200)
@@ -107,6 +112,7 @@ class StatusTest(unittest.TestCase):
             self.advance(store, "vn-0002")
             # Job đang chạy bình thường.
             store.create(content_id="vn-0003", card_number=13, now=NOW - 7200)
+            clock["now"] = NOW - 1800
             self.assertTrue(
                 store.update(
                     "vn-0003",
@@ -114,6 +120,14 @@ class StatusTest(unittest.TestCase):
                     new_state=dispatcher.TEXT_DONE,
                     now=NOW - 1800,
                 )
+            )
+            dispatcher.write_status_snapshot(
+                self.status_file,
+                dispatcher.build_status_snapshot(
+                    store,
+                    NOW,
+                    max_step_attempts=dispatcher.DEFAULT_MAX_STEP_ATTEMPTS,
+                ),
             )
         finally:
             store.close()
@@ -378,6 +392,106 @@ class StatusTest(unittest.TestCase):
         self.assertIn("Ủy quyền tự duyệt: đến ", text)
         self.assertIn("tối đa 3 video/ngày", text)
         self.assertIn("hôm nay: 1 video, 0 kịch bản", text)
+
+    def test_dispatcher_jobs_reader_reports_state_age_and_safe_error(self):
+        self.build_all()
+        before = self.fingerprint(self.dispatcher_db)
+
+        data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["ok"], True)
+        self.assertIs(data["present"], True)
+        self.assertIs(data["stale"], False)
+        self.assertEqual(data["generated_at"], NOW)
+        self.assertEqual(data["age_seconds"], 0)
+        self.assertEqual(data["max_age_seconds"], 300)
+        jobs = {job["content_id"]: job for job in data["jobs"]}
+        failing = jobs["vn-0001"]
+        self.assertEqual(failing["state"], "new")
+        self.assertIs(failing["active"], True)
+        self.assertEqual(failing["minutes_in_state"], 120)
+        self.assertEqual(failing["step_attempts"], 5)
+        self.assertIs(failing["stopped"], True)
+        self.assertEqual(
+            failing["last_error"], "gọi [url] lỗi tại [path] [token]"
+        )
+        running = jobs["vn-0003"]
+        self.assertEqual(running["state"], "text_done")
+        self.assertEqual(running["minutes_in_state"], 30)
+        self.assertIsNone(running["last_error"])
+        self.assertEqual(self.fingerprint(self.dispatcher_db), before)
+
+    def test_dispatcher_jobs_reader_reports_missing_snapshot(self):
+        self.env["DISPATCHER_STATUS_FILE"] = str(self.root / "missing.json")
+
+        with self.assertLogs("ops_status", level="WARNING"):
+            data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["ok"], False)
+        self.assertIs(data["present"], False)
+        self.assertIs(data["stale"], False)
+        self.assertEqual(data["code"], "status_snapshot_missing")
+        self.assertIn("Ops chưa cập nhật trạng thái", data["error"])
+        self.assertEqual(data["jobs"], [])
+        self.assertEqual(data["counts"][dispatcher.NEW], 0)
+        self.assertFalse((self.root / "missing.json").exists())
+
+    def test_dispatcher_jobs_reader_flags_a_stale_snapshot(self):
+        self.build_all()
+        payload = json.loads(pathlib.Path(self.status_file).read_text())
+        payload["generated_at"] = NOW - 600
+        pathlib.Path(self.status_file).write_text(json.dumps(payload))
+
+        with self.assertLogs("ops_status", level="WARNING") as logs:
+            data = ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertIs(data["ok"], False)
+        self.assertIs(data["present"], True)
+        self.assertIs(data["stale"], True)
+        self.assertEqual(data["code"], "status_snapshot_stale")
+        self.assertEqual(
+            data["error"],
+            "Ops chưa cập nhật trạng thái 10 phút; có thể Ops đang dừng",
+        )
+        self.assertEqual(data["age_seconds"], 600)
+        self.assertTrue(data["jobs"])
+        self.assertIn("cũ 10 phút", " ".join(logs.output))
+
+    def test_dispatcher_jobs_reader_rejects_invalid_json(self):
+        pathlib.Path(self.status_file).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(self.status_file).write_text("{khong-phai-json", encoding="utf-8")
+
+        with self.assertLogs("ops_status", level="WARNING"), self.assertRaises(
+            ops_status.DispatcherStatusError
+        ) as caught:
+            ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertEqual(caught.exception.code, "status_snapshot_invalid")
+        self.assertNotIn("khong-phai-json", str(caught.exception))
+
+    def test_dispatcher_jobs_reader_rejects_a_broken_shape(self):
+        self.build_all()
+        payload = json.loads(pathlib.Path(self.status_file).read_text())
+        payload["jobs"] = [{"content_id": "vn-0001"}]
+        pathlib.Path(self.status_file).write_text(json.dumps(payload))
+
+        with self.assertLogs("ops_status", level="WARNING"), self.assertRaises(
+            ops_status.DispatcherStatusError
+        ) as caught:
+            ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertEqual(caught.exception.code, "status_snapshot_invalid")
+
+    def test_dispatcher_jobs_reader_reports_unreadable_snapshot(self):
+        pathlib.Path(self.status_file).mkdir(parents=True)
+
+        with self.assertLogs("ops_status", level="WARNING"), self.assertRaises(
+            ops_status.DispatcherStatusError
+        ) as caught:
+            ops_status.collect_dispatcher_jobs(self.env, NOW)
+
+        self.assertEqual(caught.exception.code, "status_snapshot_unreadable")
+        self.assertIn("có thể Ops đang dừng", str(caught.exception))
 
     def test_approval_target_queues_are_used_when_report_queues_are_unset(self):
         self.build_queue(paused=False)

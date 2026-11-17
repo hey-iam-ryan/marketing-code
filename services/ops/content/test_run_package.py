@@ -1,25 +1,34 @@
 """Test CLI caption + QA + đóng gói: state, symlink, quota và manifest (T034)."""
+import contextlib
 import io
 import json
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import package  # noqa: E402
 import yaml  # noqa: E402
-from content.llm import QuotaExhausted  # noqa: E402
+from content import frame_review  # noqa: E402
+from content.llm import ModelError, QuotaExhausted  # noqa: E402
 from content.package_qa import TARGET_HEIGHT, TARGET_WIDTH, VideoFacts  # noqa: E402
 from content.run_package import (  # noqa: E402
+    ENV_FRAME_REVIEW_ENABLED,
     EXIT_CONFIG,
     EXIT_OK,
     EXIT_QA_FAILED,
     EXIT_QUOTA,
     EXIT_STATE,
+    REVIEW_STATUS_SKIPPED,
+    frame_review_on,
     main,
 )
+from video_reviews import VideoReviewStore  # noqa: E402
 
 CONTENT_ID = "vn-0001"
 DISCLOSURE = {
@@ -117,6 +126,51 @@ def fake_probe(duration=10.0, width=TARGET_WIDTH, height=TARGET_HEIGHT):
     )
 
 
+def frame_review_json(score=4, issues=()):
+    return json.dumps(
+        {
+            "scene_id": "s1",
+            "frame_ts": 0.0,
+            "score": score,
+            "issues": list(issues),
+            "suggestion": "Sửa nhẹ khung hình",
+        },
+        ensure_ascii=False,
+    )
+
+
+class FakeFrameClient:
+    """Client vision giả; ghi lại mọi lời gọi và số request đã dùng."""
+
+    def __init__(self, *replies, model="fake-vision"):
+        self.model = model
+        self._replies = list(replies) or [frame_review_json()]
+        self.calls = 0
+        self.requests_used = 0
+        self.messages = []
+
+    def reply(self, messages, **kwargs):
+        self.calls += 1
+        self.requests_used += 1
+        self.messages.append(messages)
+        item = self._replies[min(self.calls - 1, len(self._replies) - 1)]
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class FakeFrameRunner:
+    """ffmpeg giả: ghi một khung JPEG nhỏ vào đường dẫn đích (tham số cuối)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, args, **kwargs):
+        self.calls += 1
+        pathlib.Path(args[-1]).write_bytes(b"\xff\xd8\xff\xe0fake-frame\xff\xd9")
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+
 class PackageFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -158,7 +212,7 @@ class PackageFixture(unittest.TestCase):
         package.write_manifest(self.root, content_id, manifest)
         return directory
 
-    def run_cli(self, *, extra=(), env=None):
+    def run_cli(self, *, extra=(), env=None, review_client=None, review_runner=None):
         out, err = io.StringIO(), io.StringIO()
         code = main(
             [
@@ -173,6 +227,8 @@ class PackageFixture(unittest.TestCase):
             err=err,
             client=self.client,
             probe=self.probe,
+            review_client=review_client,
+            review_runner=review_runner,
         )
         return code, out.getvalue(), err.getvalue()
 
@@ -325,3 +381,288 @@ class ConfigTest(PackageFixture):
         )
         self.assertEqual(code, EXIT_CONFIG)
         self.assertIn("MODEL_CHEAP", err.getvalue())
+
+
+class StateReadingFrameClient(FakeFrameClient):
+    """Client vision đọc trạng thái gói trên đĩa **tại lúc gọi** model."""
+
+    def __init__(self, read_state, *replies):
+        super().__init__(*replies)
+        self.read_state = read_state
+        self.states = []
+
+    def reply(self, messages, **kwargs):
+        self.states.append(self.read_state())
+        return super().reply(messages, **kwargs)
+
+
+class FrameReviewIntegrationTest(PackageFixture):
+    """T063: review frame chạy SAU khi gói packaged, chỉ tư vấn, không đổi gói."""
+
+    def review_env(self, **overrides):
+        env = {
+            "FRAME_REVIEW_ENABLED": "true",
+            "VIDEO_REVIEW_STATE_DB": str(self.db_path()),
+        }
+        env.update(overrides)
+        return env
+
+    def db_path(self):
+        return pathlib.Path(self.tmp.name) / "video-reviews.db"
+
+    def db_review(self):
+        """Một hàng ``video_reviews`` (mới nhất) trong DB review."""
+        with contextlib.closing(sqlite3.connect(self.db_path())) as conn:
+            return conn.execute(
+                "SELECT status, skip_reason, frames_reviewed, frames_skipped"
+                " FROM video_reviews ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+
+    def db_frames(self):
+        with contextlib.closing(sqlite3.connect(self.db_path())) as conn:
+            return conn.execute(
+                "SELECT scene_id, status, reason FROM video_frame_reviews ORDER BY id"
+            ).fetchall()
+
+    def test_disabled_runs_no_review_and_keeps_manifest_unchanged(self):
+        self.make_package()
+        client = FakeFrameClient()
+        code, out, err = self.run_cli(
+            env={"VIDEO_REVIEW_STATE_DB": str(self.db_path())},
+            review_client=client,
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertNotIn("frame_review", manifest)
+        self.assertEqual(client.calls, 0)
+        self.assertNotIn("frame_review", out)
+        self.assertFalse(self.db_path().exists())
+
+    def test_qa_failure_skips_review(self):
+        self.make_package()
+        self.probe = fake_probe(duration=61.0)
+        client = FakeFrameClient()
+        code, out, err = self.run_cli(
+            env=self.review_env(), review_client=client, review_runner=FakeFrameRunner()
+        )
+        self.assertEqual(code, EXIT_QA_FAILED, err)
+        self.assertEqual(client.calls, 0)
+        self.assertFalse(self.db_path().exists())
+
+    def test_module_constants_and_switch_match_frame_review(self):
+        self.assertEqual(ENV_FRAME_REVIEW_ENABLED, frame_review.ENV_ENABLED)
+        self.assertEqual(REVIEW_STATUS_SKIPPED, frame_review.STATUS_SKIPPED)
+        for value in ("", "0", "false", "no", "off", None):
+            env = {} if value is None else {ENV_FRAME_REVIEW_ENABLED: value}
+            self.assertFalse(frame_review_on(env), value)
+            self.assertEqual(frame_review_on(env), frame_review.frame_review_enabled(env))
+        for value in ("1", "true", "YES", " on "):
+            env = {ENV_FRAME_REVIEW_ENABLED: value}
+            self.assertTrue(frame_review_on(env), value)
+            self.assertEqual(frame_review_on(env), frame_review.frame_review_enabled(env))
+
+    def test_disabled_packaging_does_not_import_the_review_modules(self):
+        # Thiếu hẳn hai module review vẫn phải đóng gói được khi công tắc tắt.
+        self.make_package()
+        broken = {"content.frame_review": None, "video_reviews": None}
+        with mock.patch.dict(sys.modules, broken):
+            code, _out, err = self.run_cli(env={}, review_runner=FakeFrameRunner())
+        self.assertEqual(code, EXIT_OK, err)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(manifest["state"], "packaged")
+        self.assertNotIn("frame_review", manifest)
+
+    def test_enabled_with_a_broken_import_still_packages(self):
+        self.make_package()
+        broken = {"content.frame_review": None, "video_reviews": None}
+        with mock.patch.dict(sys.modules, broken):
+            code, out, err = self.run_cli(
+                extra=("--json",), env=self.review_env(), review_runner=FakeFrameRunner()
+            )
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "packaged")
+        self.assertEqual(payload["frame_review"]["status"], "review_skipped")
+        self.assertEqual(payload["frame_review"]["reason"], "import")
+        self.assertFalse(payload["frame_review"]["saved"])
+        self.assertEqual(package.read_manifest(self.root, CONTENT_ID)["state"], "packaged")
+
+    def test_review_runs_only_after_the_package_is_packaged(self):
+        self.make_package()
+        client = StateReadingFrameClient(
+            lambda: package.read_manifest(self.root, CONTENT_ID)["state"]
+        )
+        code, _out, err = self.run_cli(
+            env=self.review_env(), review_client=client, review_runner=FakeFrameRunner()
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(client.states, ["packaged"] * 6)
+
+    def test_llm_down_still_packages_with_review_skipped(self):
+        self.make_package()
+        client = FakeFrameClient(ModelError("lỗi mạng khi gọi OpenCode Go"))
+        code, out, err = self.run_cli(
+            extra=("--json",),
+            env=self.review_env(),
+            review_client=client,
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(manifest["state"], "packaged")
+        self.assertNotIn("frame_review", manifest)
+        section = json.loads(out)["frame_review"]
+        self.assertEqual(section["status"], "review_skipped")
+        self.assertEqual(section["frames_reviewed"], 0)
+        self.assertEqual(section["frames_skipped"], 6)
+        self.assertIsNone(section["avg_score"])
+        self.assertTrue(section["saved"])
+        self.assertEqual(
+            self.db_review(), ("review_skipped", None, 0, 6)
+        )
+        # Không dừng cả lượt: cả 6 frame đều được thử và mang lý do riêng.
+        self.assertEqual(client.calls, 6)
+        self.assertEqual(
+            [(row[1], row[2]) for row in self.db_frames()],
+            [("unreviewed", "model_error")] * 6,
+        )
+
+    def test_quota_stops_the_run_and_records_the_skip_reason(self):
+        self.make_package()
+        client = FakeFrameClient(QuotaExhausted("hết hạn mức"))
+        code, out, err = self.run_cli(
+            extra=("--json",),
+            env=self.review_env(),
+            review_client=client,
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        section = json.loads(out)["frame_review"]
+        self.assertEqual(section["status"], "review_skipped")
+        self.assertEqual(section["reason"], "quota")
+        self.assertEqual(self.db_review(), ("review_skipped", "quota", 0, 6))
+        # Frame đầu tiên mang lý do quota; không frame nào khác được thử.
+        self.assertEqual(self.db_frames(), [("s1", "unreviewed", "quota")])
+        self.assertEqual(client.calls, 1)
+
+    def test_review_is_summarised_in_json_but_not_in_the_manifest(self):
+        self.make_package()
+        client = FakeFrameClient(frame_review_json(score=2, issues=("text_overflow",)))
+        runner = FakeFrameRunner()
+        code, out, err = self.run_cli(
+            extra=("--json",),
+            env=self.review_env(),
+            review_client=client,
+            review_runner=runner,
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        section = payload["frame_review"]
+        self.assertEqual(section["status"], "reviewed")
+        self.assertEqual(section["model"], "fake-vision")
+        self.assertEqual(section["frames_reviewed"], 6)
+        self.assertEqual(section["frames_skipped"], 0)
+        self.assertEqual(section["scenes_total"], 2)
+        self.assertEqual(section["scenes_covered"], 2)
+        self.assertEqual(section["avg_score"], 2.0)
+        self.assertEqual(len(section["low_score_scenes"]), 2)
+        self.assertTrue(section["saved"])
+        self.assertEqual(payload["requests"]["frame-review"], 6)
+        self.assertEqual(runner.calls, 6)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertNotIn("frame_review", manifest)
+        self.assertEqual(
+            manifest["package_hash"],
+            package.package_hash_from_disk(self.root, CONTENT_ID, manifest["files"]),
+        )
+        self.assertEqual(self.db_review(), ("reviewed", None, 6, 0))
+        store = VideoReviewStore(str(self.db_path()))
+        try:
+            stats = store.recent_issue_stats("youtube", 7, 5)
+        finally:
+            store.close()
+        self.assertEqual(
+            [(item["label"], item["count"]) for item in stats["issues"]],
+            [("text_overflow", 6)],
+        )
+        self.assertEqual(stats["frames"], 6)
+
+    def test_store_failure_shows_saved_false_and_still_packages(self):
+        self.make_package()
+        blocked = pathlib.Path(self.tmp.name) / "blocked"
+        blocked.write_text("không phải thư mục", encoding="utf-8")
+        client = FakeFrameClient(frame_review_json(score=5))
+        code, out, err = self.run_cli(
+            env=self.review_env(
+                VIDEO_REVIEW_STATE_DB=str(blocked / "video-reviews.db")
+            ),
+            review_client=client,
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(manifest["state"], "packaged")
+        self.assertNotIn("frame_review", manifest)
+        self.assertIn("saved: false", out)
+        self.assertIn("saved: false", err)
+        self.assertEqual(client.calls, 6)
+
+    def test_text_output_reports_frame_and_scene_coverage(self):
+        self.make_package()
+        client = FakeFrameClient(frame_review_json(score=4))
+        code, out, err = self.run_cli(
+            env=self.review_env(), review_client=client, review_runner=FakeFrameRunner()
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn("Review frame: 6/6 frame, 2/2 cảnh", out)
+        self.assertIn("saved: true", out)
+
+    def test_a_review_crash_still_packages_and_reports_skipped(self):
+        self.make_package()
+        with mock.patch(
+            "content.frame_review.review_video", side_effect=RuntimeError("boom")
+        ):
+            code, out, err = self.run_cli(
+                extra=("--json",),
+                env=self.review_env(),
+                review_runner=FakeFrameRunner(),
+            )
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "packaged")
+        self.assertEqual(payload["frame_review"]["status"], "review_skipped")
+        self.assertEqual(payload["frame_review"]["reason"], "internal")
+        self.assertFalse(payload["frame_review"]["saved"])
+        self.assertIn("saved: false", err)
+        self.assertEqual(package.read_manifest(self.root, CONTENT_ID)["state"], "packaged")
+
+    def test_stored_prompt_version_is_the_module_constant(self):
+        self.make_package()
+        code, _out, err = self.run_cli(
+            env=self.review_env(),
+            review_client=FakeFrameClient(),
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        with contextlib.closing(sqlite3.connect(self.db_path())) as conn:
+            stored = conn.execute("SELECT prompt_version FROM video_reviews").fetchone()[0]
+        self.assertEqual(stored, frame_review.PROMPT_VERSION)
+
+    def test_channel_is_stored_from_content_id(self):
+        self.make_package()
+        code, _out, err = self.run_cli(
+            env=self.review_env(),
+            review_client=FakeFrameClient(),
+            review_runner=FakeFrameRunner(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        with contextlib.closing(sqlite3.connect(self.db_path())) as conn:
+            row = conn.execute(
+                "SELECT content_id, channel FROM video_reviews"
+            ).fetchone()
+        self.assertEqual(row, (CONTENT_ID, CONTENT_ID.partition("-")[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()

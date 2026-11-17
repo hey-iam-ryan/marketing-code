@@ -318,7 +318,12 @@ class StoriesSaveTest(unittest.TestCase):
             shallow = pathlib.Path(tmp) / "app" / "content" / "cards.py"
             shallow.parent.mkdir(parents=True)
             shallow.write_text("", encoding="utf-8")
-            self.assertIsNone(repository_root(shallow))
+            root = repository_root(shallow)
+            # Máy chạy test có thể có dấu repo ở thư mục cha của tempdir (vd. /tmp/.git trên
+            # runner self-hosted); điều cần giữ là không có dấu nào bên trong layout nông.
+            if root is not None:
+                self.assertNotIn(pathlib.Path(tmp).resolve(), (root, *root.parents))
+                self.assertIn(root, pathlib.Path(tmp).resolve().parents)
 
     def test_shallow_image_layout_saves_without_repo_marker(self):
         with tempfile.TemporaryDirectory() as tmp:

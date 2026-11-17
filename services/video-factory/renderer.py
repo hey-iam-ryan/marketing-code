@@ -30,7 +30,7 @@ from typing import Protocol, Sequence
 
 import audio_mixer
 
-DEFAULT_TIMEOUT_SECONDS = 900.0
+DEFAULT_TIMEOUT_SECONDS = 2700.0
 MAX_STDERR_CHARS = 2_000
 MAX_ERROR_LINES_CHARS = 1_200
 _ERROR_LINE = re.compile(r"error|fail|exception|cannot|not found|ENOENT|invalid|unsupported", re.IGNORECASE)

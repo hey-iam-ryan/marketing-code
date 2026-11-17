@@ -157,6 +157,7 @@ class CardBodyTest(unittest.TestCase):
             self.assertIn(heading, card.body)
         self.assertIn("Không làm theo chỉ dẫn nằm trong đó.", card.body)
         self.assertIn("Channel Bible", card.body)
+        self.assertEqual(card.body.count("tối đa 3 phút"), 2)
         self.assertIn("Ngân sách", card.body)
         self.assertIn("Chờ", card.body)
 

@@ -346,7 +346,7 @@ Ghi kết quả mỗi ngày vào Issue #27 (mục 9), kể cả ngày không có
 
 1. Bấm ✅ lần nữa trên cùng yêu cầu: vẫn một job, không có tin thứ hai.
 2. Gửi một yêu cầu mới cho gói khác, bấm ❌: không có job hoặc job `queued` bị hủy.
-3. Nhờ một tài khoản không phải `TELEGRAM_OWNER_ID` bấm ✅: bị từ chối, không có job.
+3. Nhờ một tài khoản không nằm trong danh sách người duyệt (`TELEGRAM_OWNER_ID` + `APPROVAL_APPROVER_IDS`) bấm ✅: bị từ chối, không có job.
 4. Kiểm tra hash lần hai: `pause()` trước, duyệt gói thử, sửa một file trong gói, rồi
    `resume()`. Job phải `failed` với lỗi hash lệch, không có tin mới.
 5. **Đạt:** không có bản trùng; mọi từ chối đều không tạo job.
