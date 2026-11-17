@@ -3023,6 +3023,8 @@ class ApprovalDelegationTest(unittest.TestCase):
             "tự quyết": "clarify",
             "tự duyệt là gì": "clarify",
             "tự duyệt?": "clarify",
+            "ủy quyền không?": "clarify",
+            "thu hồi hay ủy quyền?": "clarify",
             "chờ ủy quyền": "clarify",
             "chờ tự duyệt": "clarify",
             "chợ tự duyệt": "clarify",
