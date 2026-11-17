@@ -860,14 +860,6 @@ class ValidatePlanTest(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 
 
-def first_beatable_slot(name: str) -> str:
-    """Slot đầu tiên có phần tử thật để gắn beat (``emphasis`` chỉ là cụm nhấn)."""
-    for slot_name, spec in TEMPLATES[name]["slots"].items():
-        if spec["type"] != "emphasis":
-            return slot_name
-    raise AssertionError(f"template {name} không có slot để gắn beat")
-
-
 class BeatCatalogTest(unittest.TestCase):
     def test_catalog_exposes_the_effect_vocabulary_and_beat_schema(self):
         beats = scene_templates.catalog()["beats"]
