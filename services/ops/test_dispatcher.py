@@ -4052,6 +4052,129 @@ class RenderStepTest(unittest.TestCase):
         self.assertEqual(self.step.status(CONTENT_ID, token).state, "failed")
 
 
+def scoped_card(extra, number=7, content_id=CONTENT_ID):
+    body = "## Đầu vào\n\n```yaml\n" + brief_yaml(content_id) + extra + "```\n"
+    return ContentCard(
+        number=number,
+        title="Viết kịch bản VN",
+        body=body,
+        labels=("tt:ready", "nv:copywriter-vn", "kenh:vn", CONTENT_LABEL),
+    )
+
+
+def repo_max_total_seconds():
+    from content.text_pipeline import load_repo_tools
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    return load_repo_tools(root).scene_script.max_total_seconds
+
+
+class ScopeGuardTest(BaseDispatcherTest):
+    def run_card(self, extra):
+        self.cards.cards = [scoped_card(extra)]
+        dispatcher = self.dispatcher(max_total_seconds=repo_max_total_seconds())
+        self.tick(dispatcher)
+        return dispatcher
+
+    def assert_stopped(self, extra, needle):
+        self.run_card(extra)
+        self.assertEqual(self.text.calls, 0)
+        self.assertIsNone(self.store.get(CONTENT_ID))
+        self.assertIn("tt:bi-chan", self.updater.statuses())
+        comments = self.updater.comments()
+        self.assertEqual(len(comments), 1)
+        self.assertTrue(comments[0].startswith("🔴"))
+        self.assertIn(needle, comments[0])
+
+    def test_long_form_format_is_stopped_before_the_text_step(self):
+        self.assert_stopped("format: long-form\n", "long-form")
+
+    def test_duration_over_the_shorts_limit_is_stopped_before_the_text_step(self):
+        limit = int(repo_max_total_seconds()("short"))
+        self.assert_stopped(f"format: short\nduration_seconds: {limit + 60}\n", str(limit))
+
+    def test_minutes_over_the_shorts_limit_are_stopped(self):
+        self.assert_stopped("duration_minutes: 5\n", "180")
+
+    def test_stopped_card_is_commented_once_across_ticks(self):
+        dispatcher = self.run_card("format: long-form\n")
+        self.tick(dispatcher, 60)
+        self.tick(dispatcher, 120)
+        self.assertEqual(len(self.updater.comments()), 1)
+
+    def test_short_card_within_limit_runs_normally(self):
+        self.run_card("format: short\nduration_seconds: 90\n")
+        self.assertEqual(self.text.calls, 1)
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+
+    def test_card_without_declared_format_runs_normally(self):
+        self.run_card("")
+        self.assertEqual(self.text.calls, 1)
+
+
+class BlockedAlertTest(BaseDispatcherTest):
+    def setUp(self):
+        super().setUp()
+        self.alerts = []
+        self.settings = DispatcherSettings(
+            repo="acme/marketing-code",
+            interval_seconds=INTERVAL,
+            state_db=self.db,
+            packages_root=str(self.packages),
+            max_step_attempts=2,
+        )
+
+    def test_blocked_step_alerts_once(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher(notifier=self.alerts.append)
+        self.tick(dispatcher, 0)
+        self.assertEqual(self.alerts, [])
+        self.tick(dispatcher, 60)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn(CONTENT_ID, self.alerts[0])
+        self.assertIn("cần người xử lý", self.alerts[0])
+        # Thẻ bị đánh 🔴 nên rời danh sách Ready (bản giả không tự đổi label).
+        self.cards.cards = []
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 300)
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_rejected_job_alerts_once(self):
+        self.seed(SCRIPT_REVIEW)
+        self.approvals.decide("script", CONTENT_ID, "rejected")
+        dispatcher = self.dispatcher(notifier=self.alerts.append)
+        self.tick(dispatcher)
+        self.tick(dispatcher, 60)
+        self.assertEqual(self.store.get(CONTENT_ID).state, REJECTED)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("từ chối", self.alerts[0])
+
+    def test_failed_send_is_retried_next_tick_without_duplicates(self):
+        self.text.fail_times = 100
+        outcomes = [RuntimeError("telegram lỗi"), None]
+
+        def flaky(text):
+            self.alerts.append(text)
+            outcome = outcomes.pop(0)
+            if outcome:
+                raise outcome
+
+        dispatcher = self.dispatcher(notifier=flaky)
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.cards.cards = []
+        self.tick(dispatcher, 180)
+        self.tick(dispatcher, 300)
+        self.assertEqual(len(self.alerts), 2)
+
+    def test_no_notifier_keeps_working(self):
+        self.text.fail_times = 100
+        dispatcher = self.dispatcher()
+        self.tick(dispatcher, 0)
+        self.tick(dispatcher, 60)
+        self.assertIn("cần người xử lý", self.store.get(CONTENT_ID).last_error)
+
+
 class ParseCardTest(BaseDispatcherTest):
     def test_parse_card_reads_embedded_brief(self):
         parsed = parse_card_brief(card())
