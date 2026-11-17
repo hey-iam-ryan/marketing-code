@@ -87,6 +87,10 @@ services:
       HERMES_DASHBOARD_PUBLIC_URL: "http://${HERMES_DASHBOARD_BIND_IP:-127.0.0.1}:9119"
       # config.yaml mount chỉ đọc; cập nhật schema qua PR khi nâng image.
       HERMES_SKIP_CONFIG_MIGRATION: "1"
+      # Board Kanban "Phòng Marketing" chỉ để xem (T067): tắt bộ điều phối trong
+      # gateway để Hermes không bao giờ nhận/reclaim/khởi chạy agent cho thẻ phản
+      # chiếu. Đây là chốt chặn thứ nhất; mirror cũng không bao giờ đặt thẻ ở ready.
+      HERMES_KANBAN_DISPATCH_IN_GATEWAY: "false"
     volumes:
       # Chính sách tool và MCP là file chỉ đọc, cập nhật qua PR.
       - ./hermes/config.example.yaml:${HERMES_HOME_IN_CONTAINER:-/opt/data}/config.yaml:ro
@@ -173,6 +177,8 @@ services:
       # Bản JSON trạng thái cho ops-mcp; cùng một biến ở cả hai service, trên volume
       # ops-status. Ops là người ghi duy nhất; ops-mcp chỉ mount volume này để đọc.
       DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
+      # Dòng thời gian 7 ngày cho kanban-mirror; cùng volume, cùng người ghi (Ops).
+      DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
       DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
       # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
@@ -228,6 +234,42 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Phản chiếu dây chuyền Ops lên board Kanban của Hermes (T067). Chỉ chạy khi
+  # COMPOSE_PROFILES có "kanban" và KANBAN_MIRROR_ENABLED=1. Dùng chính image Hermes
+  # để có CLI `hermes kanban`; chỉ đọc volume ops-status, ghi state dưới HERMES_HOME.
+  # Không token, không mạng, không Docker socket; bộ điều phối Kanban của Hermes tắt
+  # nên không thẻ phản chiếu nào bị nhận hay khởi chạy agent.
+  kanban-mirror:
+    profiles: ["kanban"]
+    image: ${HERMES_IMAGE:-nousresearch/hermes-agent:v0.22.5}
+    command: ["python3", "/mirror/mirror.py"]
+    restart: on-failure:3
+    depends_on:
+      ops:
+        condition: service_healthy
+    environment:
+      HERMES_HOME: ${HERMES_HOME_IN_CONTAINER:-/opt/data}
+      KANBAN_MIRROR_ENABLED: ${KANBAN_MIRROR_ENABLED:-}
+      KANBAN_MIRROR_BOARD: ${KANBAN_MIRROR_BOARD:-phong-marketing}
+      KANBAN_MIRROR_INTERVAL_SECONDS: ${KANBAN_MIRROR_INTERVAL_SECONDS:-30}
+      DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
+      # Script nằm trên mount chỉ đọc; không cần ghi __pycache__.
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      # CLI hermes kanban ghi kanban.db dưới HERMES_HOME; cùng home với gateway.
+      - hermes-home:${HERMES_HOME_IN_CONTAINER:-/opt/data}
+      # Chỉ đọc dòng thời gian Ops ghi; mirror không có quyền ghi volume này.
+      - ops-status:/ops-status:ro
+      - ../services/kanban-mirror:/mirror:ro
+    # Không cần mạng: chỉ đọc tệp và chạy CLI cục bộ.
+    network_mode: none
+    mem_limit: ${KANBAN_MIRROR_MEM_LIMIT:-256m}
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

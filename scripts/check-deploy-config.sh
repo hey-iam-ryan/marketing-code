@@ -31,6 +31,7 @@ FEATURE_GROUPS=(
   "Model"
   "YouTube"
   "Analyst"
+  "Kanban (Hermes)"
   "Facebook (tạm dừng)"
 )
 
@@ -91,6 +92,9 @@ IMAGE_FACTORY_ENABLED|Dispatcher|0|
 COMPOSE_PROFILES|Dispatcher|0|giữ đầy đủ profile đang chạy
 IMAGE_MODEL_HOST_DIR|Dispatcher|0|
 IMAGE_PASS_BUDGET_SECONDS|Dispatcher|0|mặc định 600 giây
+KANBAN_MIRROR_ENABLED|Kanban (Hermes)|0|T067, mặc định tắt
+KANBAN_MIRROR_BOARD|Kanban (Hermes)|0|mặc định phong-marketing
+KANBAN_MIRROR_INTERVAL_SECONDS|Kanban (Hermes)|0|mặc định 30 giây, 10-3600
 PLANNER_REPO|Planner/thẻ nội dung|0|mặc định marketing-code
 PLANNER_GITHUB_TOKEN|Planner/thẻ nội dung|1|
 PLANNER_SLOTS|Planner/thẻ nội dung|0|

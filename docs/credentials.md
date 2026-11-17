@@ -152,6 +152,7 @@ nguyên dòng đang có trên server.
 | Phòng ban sống | `DEPARTMENT_CHAT_ENABLED`, `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID`, `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID`, `DEPARTMENT_CHAT_STATE_DB`, `DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS` |
 | Dispatcher | `DISPATCHER_ENABLED`, `DISPATCHER_GITHUB_REPO`, `DISPATCHER_INTERVAL_SECONDS`, `DISPATCHER_STATE_DB`, `DISPATCHER_REPO_ROOT`, `VIDEO_FACTORY_DIR`, `DISPATCHER_RENDER_TIMEOUT_SECONDS`, `DISPATCHER_MAX_STEP_ATTEMPTS` |
 | Image Factory / Compose | `IMAGE_FACTORY_ENABLED`, `COMPOSE_PROFILES`, `IMAGE_MODEL_HOST_DIR`, `IMAGE_PASS_BUDGET_SECONDS` |
+| Kanban (Hermes) | `KANBAN_MIRROR_ENABLED`, `KANBAN_MIRROR_BOARD`, `KANBAN_MIRROR_INTERVAL_SECONDS` |
 | Analyst | `ANALYST_ENABLED`, `ANALYST_DB`, `ANALYST_QUEUES`, `ANALYST_PROPOSALS_DIR`, `ANALYST_MONETARY_REVENUE` |
 | Planner | `PLANNER_SLOTS`, `PLANNER_TIMEZONE`, `PLANNER_SLOT_BUDGET_USD`, `PLANNER_REPO`, `PLANNER_RSS_FEEDS`, `PLANNER_ALLOWED_DOMAINS` |
 
@@ -215,6 +216,9 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `TELEGRAM_CHANNEL_TARGET` (Variable) | Telegram Channel | Không (mặc định `telegram-channel`) | Tên tài khoản đích trong `APPROVAL_TARGET_QUEUES` | Để trống thì dùng `telegram-channel`; nếu đặt thì phải trùng vế trái của một mục trong `APPROVAL_TARGET_QUEUES` |
 | `DISPATCHER_ENABLED` (Variable) | Dispatcher | Có | Bật Dispatcher | Đặt `true` (code nhận `1`, `true`, `yes`, `on`) |
 | `DISPATCHER_GITHUB_REPO` (Variable) | Dispatcher | Không (mặc định `marketing-code`) | Repo chứa thẻ nội dung `tt:ready` + `loai:noi-dung` | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
+| `KANBAN_MIRROR_ENABLED` (Variable) | Kanban (Hermes) | Không (mặc định tắt) | Bật service phản chiếu job Ops lên board Kanban của Hermes | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) **và** thêm `kanban` vào `COMPOSE_PROFILES`; không cần token |
+| `KANBAN_MIRROR_BOARD` (Variable) | Kanban (Hermes) | Không (mặc định `phong-marketing`) | Slug board trong dashboard Hermes | Chữ thường, số, `-`, `_`; service tự tạo board hiển thị "Phòng Marketing" nếu chưa có |
+| `KANBAN_MIRROR_INTERVAL_SECONDS` (Variable) | Kanban (Hermes) | Không (mặc định `30`) | Nhịp phản chiếu trạng thái sang Kanban | Số nguyên giây 10–3600; giá trị ngoài khoảng được kẹp lại |
 | `PLANNER_REPO` (Variable) | Planner/thẻ nội dung | Không (mặc định `marketing-code`) | Repo để Planner `--apply` tạo thẻ nội dung | `hey-iam-ryan/marketing-code` (đúng dạng `owner/repo`); để trống thì dùng mặc định này |
 | `PLANNER_GITHUB_TOKEN` (Secret) | Planner/thẻ nội dung | Có | Planner tạo Issue; Dispatcher đọc thẻ, ghi label và bình luận | Fine-grained token, **chỉ** repo `marketing-code`, quyền **Issues: Read and write**, **không Contents** |
 | `REPORT_MORNING_TIME` (Variable) | Báo cáo | Khuyến nghị | Giờ báo cáo sáng | Giờ `HH:MM` (24 giờ) do Giám đốc chọn; múi giờ theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`) |
