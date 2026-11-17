@@ -933,7 +933,10 @@ def _duration_tokens_at(
     attached = re.fullmatch(r"(\d{1,3}(?:[.,]\d{1,2})?)h", original)
     if attached is not None:
         value = float(attached.group(1).replace(",", "."))
-        return max(1.0, float(math.floor(value + 0.5))), index + 1
+        hours = float(math.floor(value + 0.5))
+        if hours < 1:
+            return None
+        return hours, index + 1
     if not _DURATION_NUMBER_RE.fullmatch(original):
         return None
     if index + 1 >= total:
@@ -946,7 +949,10 @@ def _duration_tokens_at(
     else:
         return None
     value = float(original.replace(",", "."))
-    hours = max(1.0, float(math.floor(value * factor + 0.5)))
+    hours = float(math.floor(value * factor + 0.5))
+    if hours < 1:
+        # "0 giờ"/"0,1 giờ"/"0 ngày" không được làm tròn thành 1 giờ.
+        return None
     return hours, index + 2
 
 

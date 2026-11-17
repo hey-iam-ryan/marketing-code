@@ -2935,7 +2935,6 @@ class ApprovalDelegationTest(unittest.TestCase):
             ("ủy quyền 0,5 ngày", 12 * 3600),
             ("ủy quyền 1.5 giờ", 2 * 3600),
             ("ủy quyền 1,5 ngày", 36 * 3600),
-            ("ủy quyền 0,25 giờ", 3600),
         )
         for index, (text, expected) in enumerate(cases, start=1):
             with self.subTest(text=text):
@@ -2962,6 +2961,12 @@ class ApprovalDelegationTest(unittest.TestCase):
             "tự duyệt 1 gio",
             "tự duyệt đến 5pm",
             "tự duyệt 2 tiếng rưỡi",
+            "tự duyệt 0 giờ",
+            "tự duyệt 0,1 giờ",
+            "tự duyệt 0 ngày",
+            "tự duyệt 0h",
+            "tự duyệt 0,1h",
+            "tự duyệt 0,25 giờ",
         )
         for index, text in enumerate(cases, start=1):
             with self.subTest(text=text):
