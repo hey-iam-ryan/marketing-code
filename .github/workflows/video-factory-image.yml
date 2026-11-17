@@ -37,11 +37,12 @@ on:
 permissions:
   contents: read
 
-# Một nhóm cho mỗi ref và KHÔNG huỷ lượt đang chạy: nếu huỷ, bước dọn `if: always()` của lượt cũ có
-# thể chạy chen vào lượt mới cùng ref và xoá image/builder mà lượt mới đang dùng. Xếp hàng thì bước dọn
-# của lượt trước luôn kết thúc trước khi lượt sau bắt đầu.
+# MỘT nhóm chung cho mọi ref và KHÔNG huỷ lượt đang chạy: repo có nhiều runner trên cùng server, mà
+# image `marketing/video-factory:ci` và builder `video-factory-ci` có tên cố định. Hai lượt chạy song song
+# (hai PR, hoặc PR và main) sẽ dùng chung tên đó và bước dọn `if: always()` của lượt này xoá image/builder
+# lượt kia đang dùng. Xếp hàng thì bước dọn của lượt trước luôn kết thúc trước khi lượt sau bắt đầu.
 concurrency:
-  group: video-factory-image-${{ github.ref }}
+  group: video-factory-image
   cancel-in-progress: false
 
 jobs:
