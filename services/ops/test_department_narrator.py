@@ -20,12 +20,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from department_narrator import (  # noqa: E402
     DepartmentNarrator,
+    FRAME_REVIEW_MATCH_SKEW_SECONDS,
+    FRAME_REVIEW_MATCH_WINDOW_SECONDS,
     NarratorSettings,
     NarratorStore,
     department_narrator_settings_from_env,
     filter_title,
 )
-from dispatcher import DispatcherStore, NEW, PACKAGE_REVIEW, PACKAGED, REJECTED, RENDERED  # noqa: E402
+from dispatcher import (  # noqa: E402
+    DispatcherStore,
+    NEW,
+    PACKAGE_REVIEW,
+    PACKAGED,
+    REJECTED,
+    RENDERED,
+    RENDERING,
+)
 from ops_queue import OpsQueue  # noqa: E402
 import runner as runner_module  # noqa: E402
 from runner import build_department_narrator  # noqa: E402
@@ -432,7 +442,7 @@ class FrameReviewSummaryTest(NarratorCase):
         avg_score=None,
         skip_reason=None,
         content_id=CONTENT,
-        created_at=1000.0,
+        created_at=NOW,
         frames_reviewed=None,
         frames_skipped=None,
     ):
@@ -512,6 +522,39 @@ class FrameReviewSummaryTest(NarratorCase):
         self.assertTrue(packaged)
         return packaged[-1]
 
+    def advance_transitions(self, steps, *, step_seconds=1.0):
+        for expected, new in steps:
+            self.clock.value += step_seconds
+            self.assertTrue(
+                self.store.update(
+                    CONTENT,
+                    expected_state=expected,
+                    new_state=new,
+                    now=self.clock.value,
+                    script_hash="sha256:" + "1" * 64,
+                )
+            )
+
+    def repackage_into_review_again(self, *, gap):
+        """Đi vòng qua duyệt-gói/từ chối rồi tới ``rendered`` cho lần đóng gói thứ hai."""
+        self.clock.value += gap
+        self.advance_transitions(
+            [
+                (PACKAGED, PACKAGE_REVIEW),
+                (PACKAGE_REVIEW, "text_done"),
+                ("text_done", "script_review"),
+                ("script_review", RENDERING),
+                (RENDERING, RENDERED),
+            ]
+        )
+
+    def packaged_messages(self, send):
+        return [
+            call["text"]
+            for call in send.calls
+            if call["text"].startswith("📦 Đóng gói:")
+        ]
+
     def test_packaged_appends_the_review_summary(self):
         review_db = self.seed_review(
             [
@@ -589,6 +632,123 @@ class FrameReviewSummaryTest(NarratorCase):
             [review_frame(score=1)], avg_score=1.0, content_id="vn-9999"
         )
         self.assertEqual(self.narrate_packaged(review_db=review_db), self.BASE)
+
+    def test_review_inside_the_match_window_gets_a_sentence(self):
+        review_db = self.seed_review(
+            [review_frame(scene_id="s2", score=2, issues=("text_overflow",))],
+            avg_score=2.0,
+            created_at=NOW - FRAME_REVIEW_MATCH_WINDOW_SECONDS + 60.0,
+        )
+        text = self.narrate_packaged(review_db=review_db)
+        self.assertIn("TB 2.0/5", text)
+        self.assertIn("cần xem cảnh s2", text)
+
+    def test_review_after_the_packaged_event_is_still_matched_within_the_skew(self):
+        review_db = self.seed_review(
+            [review_frame(score=4)],
+            avg_score=4.0,
+            created_at=NOW + 5 + FRAME_REVIEW_MATCH_SKEW_SECONDS,
+        )
+        self.assertIn("TB 4.0/5", self.narrate_packaged(review_db=review_db))
+
+    def test_review_from_an_earlier_packaging_is_not_attached_to_a_new_one(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc trước khi có sự kiện
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        review_db = self.seed_review(
+            [review_frame(scene_id="s1", score=1, issues=("text_overflow",))],
+            avg_score=1.0,
+            created_at=NOW,
+        )
+        self.advance_transitions(self.transitions())
+        with mock.patch.dict(
+            os.environ, {"VIDEO_REVIEW_STATE_DB": str(review_db)}
+        ):
+            narrator.tick(self.clock.value)
+        # Lần đóng gói thứ hai không ghi hàng review nào (review lỗi trước khi lưu, hoặc
+        # FRAME_REVIEW_ENABLED tắt) — hàng cũ không được gắn vào gói mới.
+        self.repackage_into_review_again(gap=20 * 60.0)
+        self.advance_transitions([(RENDERED, PACKAGED)])
+        with mock.patch.dict(
+            os.environ, {"VIDEO_REVIEW_STATE_DB": str(review_db)}
+        ):
+            narrator.tick(self.clock.value)
+        packaged = self.packaged_messages(send)
+        self.assertEqual(len(packaged), 2)
+        self.assertIn("TB 1.0/5", packaged[0])
+        self.assertEqual(packaged[1], self.BASE)
+
+    def test_repackage_with_a_fresh_review_shows_the_new_summary(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        review_db = self.seed_review(
+            [review_frame(scene_id="s1", score=1, issues=("text_overflow",))],
+            avg_score=1.0,
+            created_at=NOW,
+        )
+        self.advance_transitions(self.transitions())
+        with mock.patch.dict(
+            os.environ, {"VIDEO_REVIEW_STATE_DB": str(review_db)}
+        ):
+            narrator.tick(self.clock.value)
+        self.repackage_into_review_again(gap=20 * 60.0)
+        # Review chạy đồng bộ trong bước đóng gói, ngay trước khi Dispatcher ghi sự kiện.
+        self.seed_review(
+            [
+                review_frame(
+                    scene_id="s7",
+                    frame_ts=7.0,
+                    score=2,
+                    issues=("ai_artifact",),
+                )
+            ],
+            avg_score=2.0,
+            created_at=self.clock.value + 1,
+        )
+        self.advance_transitions([(RENDERED, PACKAGED)])
+        with mock.patch.dict(
+            os.environ, {"VIDEO_REVIEW_STATE_DB": str(review_db)}
+        ):
+            narrator.tick(self.clock.value)
+        packaged = self.packaged_messages(send)
+        self.assertEqual(len(packaged), 2)
+        self.assertIn("TB 1.0/5", packaged[0])
+        self.assertEqual(
+            packaged[1],
+            self.BASE + " 🖼️ Kiểm hình: TB 2.0/5 trên 1 frame; cần xem cảnh s7 (lỗi AI).",
+        )
+
+    def test_review_is_read_for_the_packaged_event_not_cached_from_an_earlier_one(self):
+        # Sự kiện cùng một content trong một lượt: các bước trước cách lần đóng gói hơn
+        # cửa sổ, nên nếu facts bị cache (kèm review) từ bước đầu thì câu sẽ mất.
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)
+        self.store.create(content_id=CONTENT, card_number=CARD, now=self.clock.value)
+        self.advance_transitions(self.transitions(), step_seconds=300.0)
+        packaged_at = self.clock.value
+        review_db = self.seed_review(
+            [review_frame(scene_id="s3", score=2, issues=("low_contrast",))],
+            avg_score=2.0,
+            created_at=packaged_at - 10.0,
+        )
+        with mock.patch.dict(
+            os.environ, {"VIDEO_REVIEW_STATE_DB": str(review_db)}
+        ):
+            narrator.tick(self.clock.value)
+        packaged = self.packaged_messages(send)
+        self.assertEqual(len(packaged), 1)
+        self.assertIn("TB 2.0/5", packaged[0])
+        self.assertIn("cần xem cảnh s3", packaged[0])
+
+    def test_label_map_covers_every_label_of_the_frame_review_enum(self):
+        from content.frame_review import ISSUE_LABELS  # noqa: PLC0415
+        from department_narrator import _FRAME_REVIEW_LABELS  # noqa: PLC0415
+
+        self.assertEqual(set(_FRAME_REVIEW_LABELS), set(ISSUE_LABELS))
+        for label, phrase in _FRAME_REVIEW_LABELS.items():
+            self.assertTrue(phrase.strip(), label)
+
 
     def test_skipped_review_says_skipped_with_the_reason(self):
         review_db = self.seed_review(

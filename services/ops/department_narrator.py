@@ -25,7 +25,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -62,6 +62,14 @@ MAX_FRAME_REVIEW_SCENES = 3
 MAX_FRAME_REVIEW_SCENE_CHARS = 24
 MAX_FRAME_REVIEW_LABELS = 2
 MAX_FRAME_REVIEW_REASON_CHARS = 40
+# Cửa sổ để nhận một hàng review là của **chính lần đóng gói này**: review được ghi đồng
+# bộ trong ``PackagePipelineStep.run`` trước khi Dispatcher ghi sự kiện ``packaged``, nên
+# ``created_at`` thường <= ``event.at``. Ngân sách review tối đa là 600 giây (trần
+# ``FRAME_REVIEW_BUDGET_SECONDS``) cộng thời gian QA/đóng gói, nên 900 giây phủ đủ; 60
+# giây phía sau cho lệch đồng hồ giữa tiến trình review và Dispatcher. Hàng cũ hơn cửa sổ
+# là của lần đóng gói trước và không được gắn vào gói mới.
+FRAME_REVIEW_MATCH_WINDOW_SECONDS = 900.0
+FRAME_REVIEW_MATCH_SKEW_SECONDS = 60.0
 
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[a-z0-9][a-z0-9-]*$")
@@ -390,20 +398,30 @@ def _scene_totals(document: Mapping[str, Any]) -> tuple[int | None, float | None
     return counted, total
 
 
-def _frame_review_facts(content_id: str) -> FrameReviewFacts | None:
+def _frame_review_facts(content_id: str, *, event_at: float) -> FrameReviewFacts | None:
     """Tóm tắt review frame của gói (T063) đọc read-only; thiếu module/DB/lỗi thì bỏ.
 
     Nạp muộn ``video_reviews`` để người kể chuyện vẫn chạy khi mô-đun review không có
     trong ảnh Ops. Không có công tắc riêng: review chỉ ghi hàng khi
     ``FRAME_REVIEW_ENABLED`` bật, nên không có hàng thì tin giữ nguyên từng byte.
     DB lấy theo ``VIDEO_REVIEW_STATE_DB`` của tiến trình (cùng biến với bước review).
+
+    Chỉ hàng có ``created_at`` trong cửa sổ quanh ``event_at`` (thời điểm Dispatcher ghi
+    sự kiện ``packaged``) mới là của lần đóng gói này; nhờ vậy một hàng của lần đóng gói
+    trước không bị gắn vào gói mới khi lần này không ghi hàng nào. Đọc ``mode=ro`` trên DB
+    WAL vẫn có thể tạo ``-wal``/``-shm`` cạnh file; nếu ``/data`` không cho phép hai file
+    sidecar đó thì lần đọc lỗi và câu tóm tắt im lặng tắt.
     """
     try:
         from video_reviews import latest_review_summary  # noqa: PLC0415
     except Exception:
         return None
     try:
-        summary = latest_review_summary(content_id)
+        summary = latest_review_summary(
+            content_id,
+            created_after=event_at - FRAME_REVIEW_MATCH_WINDOW_SECONDS,
+            created_before=event_at + FRAME_REVIEW_MATCH_SKEW_SECONDS,
+        )
     except Exception:
         return None
     if not isinstance(summary, Mapping):
@@ -564,7 +582,6 @@ def _read_facts(packages_root: str | None, content_id: str) -> PackageFacts:
         caption_platforms=caption_platforms,
         targets=tuple(targets),
         music_mood=music_mood,
-        frame_review=_frame_review_facts(content_id),
     )
 
 
@@ -1166,11 +1183,31 @@ class DepartmentNarrator:
     # ---------------------------------------------------------------- nguồn sự kiện
 
     def _facts(self, content_id: str) -> PackageFacts:
+        """Số liệu gói, cache theo ``content_id`` trong một lượt kể chuyện.
+
+        **Không** kèm review frame: review thuộc đúng **một** sự kiện ``packaged`` (cửa sổ
+        thời gian quanh ``event.at``), nên :meth:`_packaged_facts` gắn nó cho sự kiện đó
+        thay vì để cache rò một câu tóm tắt sang sự kiện khác của cùng ``content_id``.
+        """
         facts = self._facts_cache.get(content_id)
         if facts is None:
             facts = _read_facts(self.settings.packages_root, content_id)
             self._facts_cache[content_id] = facts
         return facts
+
+    def _packaged_facts(self, event: DispatcherEvent) -> PackageFacts:
+        """Số liệu gói kèm review frame **của chính sự kiện ``packaged`` này**.
+
+        Nhánh "Gói đã đổi; gửi duyệt lại" (nguồn ``package_review``) không hiện câu tóm
+        tắt, nên không đọc DB review cho nhánh đó.
+        """
+        facts = self._facts(event.content_id)
+        if event.to_state != "packaged" or event.from_state == "package_review":
+            return facts
+        review = _frame_review_facts(event.content_id, event_at=event.at)
+        if review is None:
+            return facts
+        return replace(facts, frame_review=review)
 
     def _narrate_dispatcher(self, now: float) -> bool:
         conn = _open_readonly(self.settings.dispatcher_db)
@@ -1208,7 +1245,7 @@ class DepartmentNarrator:
                     self._blocked_content.add(event.content_id)
                     break
                 job = _read_job(conn, event.content_id)
-                text = _render_event(event, job, self._facts(event.content_id))
+                text = _render_event(event, job, self._packaged_facts(event))
                 if not self._deliver(key, event.content_id, text, now):
                     self._blocked_content.add(event.content_id)
                     return False

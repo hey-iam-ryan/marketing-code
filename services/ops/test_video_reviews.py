@@ -132,7 +132,7 @@ class MigrationTest(unittest.TestCase):
                 conn.execute("PRAGMA user_version = 1")
                 conn.commit()
             store = VideoReviewStore(path)
-            self.assertEqual(store.schema_version, 2)
+            self.assertEqual(store.schema_version, SCHEMA_VERSION)
             store.close()
             with connect(path) as conn:
                 columns = {
@@ -263,6 +263,71 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(row, ("vn-0001", "vn"))
             self.assertEqual(version, SCHEMA_VERSION)
             self.assertIn("idx_video_reviews_channel_created", indexes)
+            self.assertIn("idx_video_reviews_content_created", indexes)
+
+    def test_fresh_database_has_the_content_created_index(self):
+        # Schema v3: index (content_id, created_at) cho truy vấn một lượt review theo thời
+        # điểm của sự kiện `packaged`, thay vì quét cả bảng.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "reviews.db")
+            store = VideoReviewStore(path)
+            store.close()
+            with connect(path) as conn:
+                indexes = {
+                    str(item[1])
+                    for item in conn.execute("PRAGMA index_list(video_reviews)")
+                }
+                columns = [
+                    str(item[2])
+                    for item in conn.execute(
+                        "PRAGMA index_info(idx_video_reviews_content_created)"
+                    )
+                ]
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(version, 3)
+            self.assertIn("idx_video_reviews_content_created", indexes)
+            self.assertEqual(columns, ["content_id", "created_at"])
+
+    def test_v2_file_is_upgraded_in_place_to_v3_with_the_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "v2.db")
+            with connect(path) as conn:
+                conn.executescript(video_reviews_module._SCHEMA_V1)
+                conn.execute(
+                    "INSERT INTO video_reviews"
+                    " (content_id, account, model, prompt_version, status, created_at)"
+                    " VALUES ('vn-0001', 'youtube-main', 'm', 'v2', 'reviewed', 1000.0)"
+                )
+                video_reviews_module._migrate_v2(conn)
+                conn.execute("PRAGMA user_version = 2")
+                conn.commit()
+            store = VideoReviewStore(path)
+            try:
+                self.assertEqual(store.schema_version, SCHEMA_VERSION)
+            finally:
+                store.close()
+            with connect(path) as conn:
+                indexes = {
+                    str(item[1])
+                    for item in conn.execute("PRAGMA index_list(video_reviews)")
+                }
+                rows = conn.execute(
+                    "SELECT content_id, channel FROM video_reviews"
+                ).fetchall()
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(version, 3)
+            self.assertIn("idx_video_reviews_content_created", indexes)
+            self.assertEqual(rows, [("vn-0001", "vn")])
+            # Bước v3 chạy lại được trên file đã có index (migration dở dang/chạy tay).
+            with connect(path) as conn:
+                video_reviews_module._migrate_v3(conn)
+                video_reviews_module._migrate_v3(conn)
+                conn.commit()
+                again = {
+                    str(item[1])
+                    for item in conn.execute("PRAGMA index_list(video_reviews)")
+                }
+            self.assertIn("idx_video_reviews_content_created", again)
 
     def test_channel_from_content_id_uses_the_prefix_before_the_dash(self):
         self.assertEqual(channel_from_content_id("vn-0001"), "vn")
@@ -850,6 +915,57 @@ class LatestSummaryTest(unittest.TestCase):
     def test_other_content_returns_none(self):
         self.seed(self.low_scene_frames())
         self.assertIsNone(latest_review_summary("vn-9999", self.env))
+
+    def test_window_keeps_the_review_of_this_packaging_only(self):
+        self.seed(self.low_scene_frames(), avg_score=2.0, created_at=1_000_000.0)
+        inside = latest_review_summary(
+            "vn-0001",
+            self.env,
+            created_after=1_000_000.0 - 900.0,
+            created_before=1_000_000.0 + 60.0,
+        )
+        self.assertIsNotNone(inside)
+        self.assertEqual(inside["avg_score"], 2.0)
+        self.assertIsNone(
+            latest_review_summary(
+                "vn-0001",
+                self.env,
+                created_after=1_001_000.0 - 900.0,
+                created_before=1_001_000.0 + 60.0,
+            )
+        )
+
+    def test_window_bounds_are_inclusive(self):
+        self.seed(self.low_scene_frames(), created_at=2_000_000.0)
+        summary = latest_review_summary(
+            "vn-0001",
+            self.env,
+            created_after=2_000_000.0,
+            created_before=2_000_000.0,
+        )
+        self.assertIsNotNone(summary)
+
+    def test_latest_row_inside_the_window_wins(self):
+        self.seed(self.low_scene_frames(), avg_score=1.0, created_at=3_000_000.0)
+        self.seed(self.low_scene_frames(), avg_score=4.0, created_at=3_000_001.0)
+        summary = latest_review_summary(
+            "vn-0001",
+            self.env,
+            created_after=3_000_000.0 - 900.0,
+            created_before=3_000_001.0 + 60.0,
+        )
+        self.assertEqual(summary["avg_score"], 4.0)
+
+    def test_garbage_window_bounds_return_none(self):
+        self.seed(self.low_scene_frames())
+        for after, before in ((True, None), ("x", None), (None, object())):
+            with self.subTest(after=after, before=before):
+                self.assertIsNone(
+                    latest_review_summary(
+                        "vn-0001", self.env, created_after=after, created_before=before
+                    )
+                )
+
 
     def test_latest_review_wins_and_score_has_one_decimal(self):
         self.seed(self.low_scene_frames(), avg_score=1.25, created_at=1000.0)

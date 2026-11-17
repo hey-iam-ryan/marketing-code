@@ -18,7 +18,10 @@ khi ghi**, vì nó được ghép vào prompt của agent khác.
 Schema v2 thêm cột ``channel`` để nối hai phía: bước review biết **account** (đích đầu
 tiên trong manifest), còn writer/motion chỉ biết **content_id** (``vn-0001`` → kênh
 ``vn``, cùng quy ước ``video.channel`` trong ``content/text_pipeline.py``). Migration v2
-backfill ``channel`` từ tiền tố ``content_id`` và chạy lại được trên file v1.
+backfill ``channel`` từ tiền tố ``content_id`` và chạy lại được trên file v1. Schema v3
+thêm index ``(content_id, created_at)`` cho truy vấn một lượt review theo thời điểm của
+sự kiện ``packaged`` (người kể chuyện phòng ban); bước v3 chỉ tạo index nên nâng được cả
+file v1 lẫn v2 và chạy lại vô hại.
 
 ``prompt_notes_for(content_id)`` là cửa đọc duy nhất cho writer/motion: gated bằng
 ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt), mở DB **read-only** (URI ``mode=ro``) nên
@@ -28,11 +31,15 @@ và nâng DB. Vì DB dùng WAL, một lần đọc ``mode=ro`` vẫn có thể t
 file; nếu ``/data`` không cho phép tạo/ghi hai file sidecar đó thì lần đọc lỗi và hàm trả
 ``""`` (ghi chú **im lặng** tắt), nên volume phải cho phép hai file sidecar đó.
 
-``latest_review_summary(content_id)`` là cửa đọc cho người kể chuyện phòng ban (T063
-slice 3): trả **một** dict nhỏ của lượt review mới nhất (trạng thái, điểm trung bình một
-chữ số thập phân, số frame, tối đa ba mã cảnh điểm thấp, tối đa hai nhãn lỗi, lý do bỏ
-qua) hoặc ``None``. Hàm cũng mở DB read-only, **không** trả câu gợi ý do model viết và
-**không bao giờ** ném hay tạo file.
+``latest_review_summary(content_id, created_after=..., created_before=...)`` là cửa đọc
+cho người kể chuyện phòng ban (T063 slice 3): trả **một** dict nhỏ của lượt review mới
+nhất **trong cửa sổ thời gian người gọi chọn** (trạng thái, điểm trung bình một chữ số
+thập phân, số frame, tối đa ba mã cảnh điểm thấp, tối đa hai nhãn lỗi, lý do bỏ qua) hoặc
+``None``. Cửa sổ để hàng review của lần đóng gói cũ không bị gắn vào gói mới; bỏ trống
+nghĩa là không giới hạn (dùng cho test/CLI). Hàm không ghi nội dung DB, **không** trả câu
+gợi ý do model viết và **không bao giờ** ném; đọc WAL bằng ``mode=ro`` vẫn có thể tạo
+``-wal``/``-shm`` cạnh file như ``prompt_notes_for``, và nếu ``/data`` không cho phép hai
+file sidecar đó thì lần đọc trả ``None`` (câu tóm tắt im lặng tắt).
 
 Đường dẫn mặc định ``/data/video-reviews.db`` (env ``VIDEO_REVIEW_STATE_DB``), cùng kiểu
 với ``REPORT_STATE_DB``/``SCRIPT_DRAFT_STATE_DB``. Schema có phiên bản qua
@@ -66,7 +73,7 @@ from content.textutil import prompt_safe_text
 ENV_DB = "VIDEO_REVIEW_STATE_DB"
 ENV_NOTES_ENABLED = "FRAME_REVIEW_NOTES_ENABLED"
 DEFAULT_DB_PATH = "/data/video-reviews.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 STATS_VERSION = 1
 DEFAULT_PROMPT_DAYS = 30
 DEFAULT_PROMPT_LABELS = 5
@@ -165,9 +172,23 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Thêm index ``(content_id, created_at)``; chạy lại được trên file v1/v2.
+
+    Người kể chuyện đọc một lượt review theo ``content_id`` **và** cửa sổ thời gian của
+    sự kiện ``packaged``, nên index này phục vụ đúng truy vấn đó. ``CREATE INDEX IF NOT
+    EXISTS`` là DDL idempotent, không đổi dữ liệu.
+    """
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_video_reviews_content_created"
+        " ON video_reviews(content_id, created_at)"
+    )
+
+
 _MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _migrate_v1,
     _migrate_v2,
+    _migrate_v3,
 )
 
 
@@ -514,7 +535,11 @@ def prompt_notes_for(
 
 
 def latest_review_summary(
-    content_id: str, environ: Mapping[str, str] | None = None
+    content_id: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    created_after: float | None = None,
+    created_before: float | None = None,
 ) -> dict[str, Any] | None:
     """Tóm tắt lượt review **mới nhất** của một ``content_id`` cho người kể chuyện (T063).
 
@@ -525,25 +550,41 @@ def latest_review_summary(
     **không** gọi model và **không** trả câu gợi ý do model viết; người gọi tự ánh xạ nhãn
     sang câu tiếng Việt.
 
-    DB mở **read-only** qua ``ops_status.open_readonly``; trả ``None`` khi thiếu DB, chưa
-    có hàng cho ``content_id`` hoặc lỗi bất kỳ (hỏng/khoá/schema lạ) và **không bao giờ**
-    tạo file. ``environ`` mặc định ``os.environ``, dùng cùng biến ``VIDEO_REVIEW_STATE_DB``
+    ``created_after``/``created_before`` giới hạn cửa sổ ``created_at`` (bao gồm hai đầu).
+    Người kể chuyện truyền cửa sổ quanh sự kiện ``packaged`` để hàng review của lần đóng
+    gói cũ không bị gắn vào gói mới; bỏ trống nghĩa là không giới hạn.
+
+    DB mở **read-only** qua ``ops_status.open_readonly``; trả ``None`` khi thiếu DB, không
+    có hàng nào trong cửa sổ hoặc lỗi bất kỳ (hỏng/khoá/schema lạ). Đọc WAL bằng
+    ``mode=ro`` vẫn có thể tạo ``-wal``/``-shm`` cạnh file như ``prompt_notes_for``; nếu
+    ``/data`` không cho phép hai file sidecar đó thì lần đọc trả ``None`` (câu im lặng
+    tắt). ``environ`` mặc định ``os.environ``, dùng cùng biến ``VIDEO_REVIEW_STATE_DB``
     với bước review.
     """
     try:
         if not isinstance(content_id, str) or not content_id.strip():
             return None
+        lower = None if created_after is None else _finite(created_after, "created_after")
+        upper = None if created_before is None else _finite(created_before, "created_before")
         env = os.environ if environ is None else environ
         path = db_path_from_env(env)
         if path == ":memory:" or not Path(path).expanduser().is_file():
             return None
-        return _read_latest_summary(path, content_id.strip())
+        return _read_latest_summary(
+            path, content_id.strip(), created_after=lower, created_before=upper
+        )
     except Exception:
         return None
 
 
-def _read_latest_summary(path: str, content_id: str) -> dict[str, Any] | None:
-    """Đọc một hàng review mới nhất + frame của nó qua ``ops_status.open_readonly``."""
+def _read_latest_summary(
+    path: str,
+    content_id: str,
+    *,
+    created_after: float | None = None,
+    created_before: float | None = None,
+) -> dict[str, Any] | None:
+    """Đọc hàng review mới nhất trong cửa sổ + frame của nó qua ``ops_status.open_readonly``."""
     # Import muộn như ``prompt_notes_for``: đường ghi (frame-review/writer) không kéo
     # theo approvals/telegram.
     from ops_status import open_readonly  # noqa: PLC0415
@@ -553,11 +594,20 @@ def _read_latest_summary(path: str, content_id: str) -> dict[str, Any] | None:
         return None
     try:
         conn.execute(f"PRAGMA busy_timeout = {READ_BUSY_TIMEOUT_MS}")
+        clauses = ["content_id = ?"]
+        params: list[Any] = [content_id]
+        if created_after is not None:
+            clauses.append("created_at >= ?")
+            params.append(created_after)
+        if created_before is not None:
+            clauses.append("created_at <= ?")
+            params.append(created_before)
+        where = " AND ".join(clauses)
         review = conn.execute(
             "SELECT id, status, skip_reason, avg_score, frames_reviewed"
-            " FROM video_reviews WHERE content_id = ?"
+            f" FROM video_reviews WHERE {where}"
             " ORDER BY created_at DESC, id DESC LIMIT 1",
-            (content_id,),
+            params,
         ).fetchone()
         if review is None:
             return None
