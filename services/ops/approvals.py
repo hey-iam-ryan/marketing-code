@@ -29,8 +29,10 @@ outcome``; lỗi ``getUpdates`` ghi WARNING kèm mã HTTP/description đã che t
 
 Khi ``APPROVAL_DELEGATION_ENABLED`` bật (T058), cùng một ``getUpdates`` còn nhận tin
 nhắn nhóm; callback vẫn được xử lý trước. Chỉ tin của ``TELEGRAM_OWNER_ID`` trong đúng
-chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Chuỗi được chuẩn hóa NFC, ``casefold``
-và bỏ dấu khi so khớp, nên "ủy/uỷ", "hủy/huỷ" và các biến thể dấu thanh cũ/mới là một.
+chat và topic ``#duyệt`` mới cấp/thu hồi ủy quyền. Chuỗi được chuẩn hóa NFC và
+``casefold``; allowlist cấp quyền so trên **chữ còn dấu** nên "chớ/chờ/chợ" không lọt
+vào "cho", "dì" không lọt vào "đi"; chỉ các từ khóa thu hồi mới so bỏ dấu, và "ủy/uỷ"
+được liệt kê thành hai biến thể tường minh.
 Quyền chỉ được cấp khi **toàn bộ** câu khớp allowlist mệnh lệnh: tùy chọn địa chỉ/lịch
 sự (``em``, ``hermes``, ``team``, ``anh``, ``cho``, ``nhé``, ``nha``, ``đi``, ``luôn``,
 ``từ giờ``) + cụm cấp quyền (``ủy quyền tự duyệt``, ``ủy quyền duyệt``,
@@ -40,13 +42,16 @@ quyền chỉ nhận câu hỏi lại; stop word (``đừng``, ``ngưng``, ``h�
 ``dừng``, ``tắt``, ``thu hồi``, ``không``, ``stop``, ``cấm``, ``ko``, ``k``) đi cùng
 từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp. Nhờ allowlist, câu phủ định kiểu
 mới ("chẳng tự duyệt", "hổng ủy quyền") hay câu kể ("tôi sẽ ủy quyền sau") không thể
-thành lệnh cấp quyền. Tin chuyển tiếp, tin qua bot khác, tin trả lời
+thành lệnh cấp quyền. Với **cấp quyền**, tin chuyển tiếp, tin qua bot khác, tin trả lời
 trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa chat + message id lưu
-trong DB) bị bỏ qua, nên khởi động lại hoặc phát lại update không áp lại quyền cũ.
+trong DB) bị bỏ qua; chủ nhận một dòng trả lời ngắn cho tin cũ/chuyển tiếp. Với **thu
+hồi**, chỉ cần đúng chủ + chat + topic: tin cũ, tin trả lời thẻ hay tin chuyển tiếp vẫn
+có hiệu lực, và dấu đã xử lý được ghi **sau** khi thu hồi commit nên chết giữa hai bước
+không làm mất lệnh.
 ``reply_to_message`` trỏ đúng tin gốc của topic (``message_id`` bằng
 ``message_thread_id``) không bị coi là trích nội dung khác. Thời hạn và số video/kịch
 bản mỗi ngày là tùy chọn (mặc định 24 giờ, 3; trần 7 ngày, 10); số thập phân như "0,5
-ngày" được làm tròn giờ, tối thiểu 1 giờ. Thời hạn/hạn mức có nhắc nhưng chưa đọc trọn
+ngày" được làm tròn giờ, còn "0 giờ"/"0,1 giờ"/"0 ngày" hỏi lại thay vì thành 1 giờ. Thời hạn/hạn mức có nhắc nhưng chưa đọc trọn
 vẹn ("30 phút", "3h30", "1 gio", "đến 5pm", "2 tiếng rưỡi") nhận câu hỏi lại, không
 bao giờ rơi về mặc định; chỉ tin không nhắc thời hạn nào mới dùng mặc định. Ủy quyền
 được ghi ở trạng thái chờ, chỉ kích hoạt sau khi tin xác nhận gửi thành công; gửi lỗi
@@ -63,8 +68,9 @@ cấp lại trong cùng ngày không trả lại suất. Thời hạn và hạn 
 lúc ra quyết định**, không phải mốc tạo yêu cầu trước khi upload video. Mỗi lần tự
 duyệt ghi sổ (ai cấp, khi nào, phạm vi), sửa tin thành "🤖 Tự duyệt theo ủy quyền
 lúc …", và báo link khi hàng đợi đã đăng xong; thông báo được ghi cùng giao dịch với
-quyết định, gửi sau khi nhả khóa và chỉ đánh dấu xong khi Telegram nhận đủ, nên khởi
-động lại không làm mất hay gửi lặp thông báo;
+quyết định, gửi sau khi nhả khóa, tuần tự hóa giữa các thread và chỉ đánh dấu xong khi
+Telegram nhận đủ. Lỗi hẳn (400: tin bị xóa/mất quyền) dừng retry ngay; lỗi tạm thời
+thử lại theo backoff, tôn trọng 429 ``retry_after`` và dừng sau 5 lần.
 Telegram Channel dùng ``t.me/<username>/<message_id>`` khi biết username công khai,
 không thì nói đã đăng lên kênh, không bao giờ in ``remote_id`` thô. Thu hồi/hết hạn có
 hiệu lực ngay và được quét lại mỗi nhịp lẫn lúc khởi động: job ``queued``/``failed``
@@ -72,13 +78,15 @@ của các lần tự duyệt bị hủy, chỉ khi hủy xong mới đánh dấ
 ``sending``/``sent`` không bị đụng và yêu cầu giữ ``approved`` để Dispatcher không gửi
 thẻ mới/tua lại job đã đăng. Không chứng minh được job chưa gửi thuộc yêu cầu khác còn
 hiệu lực thì hủy nó, không bao giờ rút yêu cầu khi còn job có thể đăng. Kịch bản chỉ bị
-rút khi job Dispatcher còn đúng ``script_review`` của yêu cầu đó; kịch bản đã được dùng
-được đánh dấu xong và không bị sửa thẻ cũ. Yêu cầu đã xong (mọi job gửi/hủy và báo
+rút khi job Dispatcher còn đúng ``script_review`` của yêu cầu đó; job chưa có/ chưa
+liên kết mã yêu cầu thì giữ chưa đóng để nhịp sau còn rút được, còn kịch bản đã được
+dùng được đánh dấu xong và không bị sửa thẻ cũ. Yêu cầu đã xong (mọi job gửi/hủy và báo
 link đủ, hoặc kịch bản đã dùng) được ``settled_at`` để bước quét không đọc lại mãi.
 Tắt công tắc lúc khởi động thu hồi mọi ủy quyền cũ và cùng bước quét hủy job đã xếp,
 nên bật lại không làm sống lại quyền trước đó; cấp quyền mới thay quyền cũ cũng quét
-ngay. Khi ``APPROVAL_ENABLED`` tắt mà còn job tự duyệt chờ, ``runner`` ghi WARNING vì
-không có service nào quét/hủy. Lời gọi
+ngay. Khi ``APPROVAL_ENABLED`` tắt, ``runner`` mở đường quét tối thiểu (chỉ state DB + hàng
+đợi, không Telegram) để hủy job ``queued``/``failed`` của các lần tự duyệt cũ; phần còn
+sót mới được ghi WARNING. Lời gọi
 Telegram được gửi sau khi nhả khóa quyết định, không chặn Dispatcher/callback khác.
 
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
@@ -945,8 +953,9 @@ def parse_delegation_intent(text: object) -> DelegationIntent:
     """Đọc ý định ủy quyền bằng allowlist mệnh lệnh rõ ràng; không bao giờ đoán.
 
     Chỉ nhận chuỗi tin nhắn của ``TELEGRAM_OWNER_ID`` trong topic ``#duyệt``. Chuỗi
-    được chuẩn hóa NFC, ``casefold``, gộp khoảng trắng và bỏ dấu khi so khớp, nên
-    "ủy/uỷ" và "hủy/huỷ" (cùng các biến thể dấu thanh cũ/mới) là một. Quyền **chỉ**
+    được chuẩn hóa NFC, ``casefold`` và gộp khoảng trắng; địa chỉ, cụm cấp quyền và
+    lịch sự so trên **chữ còn dấu** (chỉ "ủy/uỷ" được liệt kê thành hai biến thể),
+    còn stop word thu hồi so bỏ dấu. Quyền **chỉ**
     được cấp khi toàn bộ câu khớp đúng dạng mệnh lệnh: tùy chọn địa chỉ/lịch sự
     ("em", "hermes", "team", "anh", "cho", "nhé", "nha", "đi", "luôn", "từ giờ") +
     cụm cấp quyền ("ủy quyền tự duyệt", "ủy quyền duyệt", "cho phép tự duyệt",
@@ -1074,7 +1083,11 @@ def _parse_grant_limits(
 def _duration_tokens_at(
     tokens: list[tuple[str, str]], index: int
 ) -> tuple[float, int] | None:
-    """Đọc "trong 2 ngày"/"24h"/"1,5 giờ" tại ``index``; ``None`` nếu không khớp."""
+    """Đọc "trong 2 ngày"/"24h"/"1,5 giờ" tại ``index``; ``None`` nếu không khớp.
+
+    Giá trị làm tròn về 0 giờ (ví dụ "0 giờ", "0,1 giờ", "0 ngày") trả ``None`` để
+    câu thành hỏi lại, không bao giờ bị nâng thành một giờ.
+    """
     total = len(tokens)
     if index < total and tokens[index][1] == "trong":
         index += 1
@@ -3709,9 +3722,10 @@ class ApprovalService:
 
         Kiểm người gửi bằng code (không phải AI): đúng ``TELEGRAM_OWNER_ID``, đúng
         chat và đúng topic đã cấu hình. Tin của người khác, bot khác, nội dung
-        thẻ/tool không đi qua đường này nên không bao giờ cấp quyền. Tin chuyển
-        tiếp, tin qua bot khác, tin trả lời trích nội dung khác, tin cũ hơn 2 phút
-        và tin đã xử lý trước đó đều bị bỏ qua.
+        thẻ/tool không đi qua đường này nên không bao giờ cấp quyền. Bộ lọc
+        chuyển tiếp/trả lời/tuổi tin **chỉ** áp cho cấp quyền; lệnh thu hồi của chủ
+        trong đúng chat/topic luôn có hiệu lực, và tin đã xử lý được ghi sau khi
+        thu hồi commit.
         """
         logger = logging.getLogger(__name__)
         sender = message.get("from")
@@ -4082,7 +4096,8 @@ class ApprovalService:
         """Báo link video đã đăng cho các gói tự duyệt, mỗi job đúng một lần.
 
         Đọc ``remote_id`` mà hàng đợi đã lưu sau khi ``publish_due`` thành công;
-        không gọi lại nền tảng. Trả các ``short_id`` vừa được báo.
+        không gọi lại nền tảng. Trả các ``short_id`` có lời báo link gửi xong
+        trong lượt này; link lỗi tạm thời nằm lại hàng chờ bền để nhịp sau gửi.
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
         grouped: dict[str, list[str]] = {}
@@ -4144,9 +4159,10 @@ class ApprovalService:
                 )
         for short_id in {short_id for short_id, _ in notified}:
             self._settle_if_done(short_id, now_value)
+        delivered: list[str] = []
         if queued:
-            self._flush_pending_notifications(now_value)
-        return sorted(grouped)
+            delivered = self._flush_pending_notifications(now_value)
+        return sorted(set(delivered) & queued)
 
     def _settle_if_done(self, short_id: str, now: float) -> bool:
         """Đóng yêu cầu tự duyệt khi không còn job/link nào phải quét; log một lần."""
@@ -4182,9 +4198,10 @@ class ApprovalService:
     def _script_awaiting_review(self, request: ApprovalRequest) -> bool | None:
         """Dispatcher còn chờ đúng yêu cầu này ở bước ``script_review`` hay không.
 
-        ``None`` nghĩa là chưa xác định được (không có reader hoặc đọc lỗi): bước
-        quét không được sửa thẻ/không được rút khi chưa chứng minh kịch bản chưa bị
-        dùng. ``False`` nghĩa là Dispatcher đã dùng hoặc không còn job cho nội dung.
+        ``None`` nghĩa là chưa xác định được (không có reader, đọc lỗi, job chưa
+        có, hoặc job chưa liên kết đúng mã yêu cầu này): giữ yêu cầu chưa đóng và
+        thử lại nhịp sau. ``False`` nghĩa là Dispatcher đã dùng hoặc không còn job
+        cho nội dung.
         """
         reader = self._job_state_reader
         if reader is None:
