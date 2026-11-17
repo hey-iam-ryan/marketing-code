@@ -1453,6 +1453,21 @@ class MirrorTest(unittest.TestCase):
         )
         self.assertEqual(state["jobs"][CONTENT_ID]["task_id"], "t_human1")
 
+    def test_waiting_retry_after_edit_failure_does_not_reblock_or_stack_titles(self):
+        self.seed_task("t_human2", title="Video về mèo", body="Mô tả.")
+        self.fail_file.write_text(json.dumps({"edit": 1}), encoding="utf-8")
+        mirror_service = mirror.KanbanMirror(self.settings())
+
+        mirror_service.tick()
+        mirror_service.tick()
+        mirror_service.tick()
+
+        task = self.cli_state()["tasks"]["t_human2"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(task["block_kind"], "needs_input")
+        self.assertEqual(task["title"].count(mirror.WAITING_TITLE_PREFIX), 1)
+        self.assertEqual(task["title"].count("Đang nhận việc"), 1)
+
     def test_created_result_comments_once_and_adopts_the_human_card(self):
         self.seed_task("t_human1")
         mirror_service = mirror.KanbanMirror(self.settings())

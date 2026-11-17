@@ -1029,6 +1029,9 @@ def _owned_task_ids(state: Mapping[str, Any]) -> set[str]:
 
 def _waiting_title(original: str) -> str:
     title = _plain_title(original, limit=MAX_TITLE_CHARS) or "thẻ mới"
+    # Idempotent: thẻ đã mang tiền tố chờ thì giữ nguyên, không lồng tiền tố mỗi nhịp.
+    while title.startswith(WAITING_TITLE_PREFIX):
+        title = title[len(WAITING_TITLE_PREFIX):].lstrip(" ·") or "thẻ mới"
     return _truncate(f"{WAITING_TITLE_PREFIX} · {title}", MAX_TITLE_CHARS)
 
 
@@ -2042,8 +2045,13 @@ class KanbanMirror:
         """Đưa thẻ ra khỏi ready ngay: đổi tiêu đề chờ và chặn ``needs_input``."""
         if record.get("waiting") and task.status != "ready":
             return
-        title_ok = self._cli.edit_title(task.task_id, _waiting_title(task.title))
-        block_ok = self._cli.block_task(task.task_id, "needs_input")
+        wanted = _waiting_title(task.title)
+        title_ok = task.title == wanted or self._cli.edit_title(task.task_id, wanted)
+        # v0.22.5 từ chối chặn lại thẻ đã ở blocked: chỉ chặn khi thẻ còn ready/running.
+        if task.status in ("ready", "running"):
+            block_ok = self._cli.block_task(task.task_id, "needs_input")
+        else:
+            block_ok = task.status == "blocked"
         if title_ok and block_ok:
             record["waiting"] = True
             record["blocked"] = True
