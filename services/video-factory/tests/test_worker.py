@@ -516,6 +516,54 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(report["motion"]["custom_scenes"], [])
         self.assertEqual(report["motion"]["beat_scenes"], ["s1"])
 
+    def test_the_director_block_is_copied_to_the_report(self):
+        """T070 slice 2: report.json cho thấy Đạo diễn đã đổi beat của bản dựng này."""
+        directory = support.make_package(
+            self.root,
+            request={
+                "director": {
+                    "model": "deepseek-v4.1-flash",
+                    "prompt_version": "render-director-v1",
+                    "requests": 3,
+                    "scenes_reviewed": 2,
+                    "scenes_changed": 1,
+                    "issues": [
+                        {
+                            "scene_id": "s1",
+                            "labels": ["hien_som"],
+                            "sequence_ok": False,
+                        }
+                    ],
+                }
+            },
+        )
+        _, outcome = run_worker(self.root, directory)
+        self.assertTrue(outcome.ok)
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(report["director"]["model"], "deepseek-v4.1-flash")
+        self.assertEqual(report["director"]["prompt_version"], "render-director-v1")
+        self.assertEqual(report["director"]["requests"], 3)
+        self.assertEqual(report["director"]["scenes_reviewed"], 2)
+        self.assertEqual(report["director"]["scenes_changed"], 1)
+        self.assertEqual(report["director"]["issues"][0]["labels"], ["hien_som"])
+
+    def test_a_render_without_director_has_an_empty_director_block(self):
+        directory = support.make_package(self.root)
+        _, outcome = run_worker(self.root, directory)
+        self.assertTrue(outcome.ok)
+        report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(
+            report["director"],
+            {
+                "model": None,
+                "prompt_version": None,
+                "requests": 0,
+                "scenes_reviewed": 0,
+                "scenes_changed": 0,
+                "issues": [],
+            },
+        )
+
 
 class FailureTest(unittest.TestCase):
     def setUp(self):
