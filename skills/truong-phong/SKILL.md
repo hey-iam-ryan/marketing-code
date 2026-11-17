@@ -76,6 +76,29 @@ kịch bản vào chat. Tin trong `#duyệt` là **bản nháp chưa duyệt**, 
 Khi gửi lỗi hoặc Giám đốc hỏi bot có vào được `#duyệt` không, gọi `get_bot_info` (chỉ đọc,
 không tốn request model) và báo lại trạng thái của bot.
 
+### Video có đang được làm không
+
+Muốn biết một video đang được dựng hay đóng gói, hoặc vì sao lâu xong, gọi
+`list_dispatcher_jobs` (chỉ đọc, không tốn request model). Tool trả mỗi job đang chạy hoặc
+có lỗi với `content_id`, số thẻ, `state`, `active`, `minutes_in_state`, `step_attempts`,
+`stopped` và `last_error` đã làm sạch; báo cho Giám đốc đúng trạng thái và số phút, không
+đoán.
+
+Các trạng thái của job: `new`/`text_done` (đang chuẩn bị kịch bản), `script_review` (chờ
+duyệt kịch bản), `rendering` (đang dựng video), `rendered` (dựng xong, đang chờ đóng gói),
+`packaged` (đã đóng gói xong, đang chờ gửi/đang chờ duyệt gói), `package_review` (chờ
+duyệt gói), `queued` (đã duyệt gói, chờ đăng), `rejected` (bị từ chối/dừng).
+`last_error` khác rỗng trong lúc `rendering` có thể chỉ là ghi chú quá hạn chờ (video dựng
+lâu) trong khi vẫn đang chờ, không chắc là lỗi; đọc `stopped` và `step_attempts` trước khi
+kết luận "lỗi". `stopped: true` nghĩa là đã chạm giới hạn thử, cần người xử lý (Dispatcher
+chỉ thử lại sau khi thẻ được đánh `tt:ready` lại). Nếu tool trả `stale: true`/`ok: false`
+kèm `code` và `error` (ví dụ "Ops chưa cập nhật trạng thái N phút; có thể Ops đang dừng"),
+báo đúng câu đó cho Giám đốc và không đoán trạng thái từ dữ liệu cũ.
+
+**Không** dùng trạng thái manifest của gói kịch bản (`list_script_drafts`) để kết luận video
+đang dựng hay bị kẹt. `script_approved` chỉ nghĩa là **kịch bản đã được duyệt**; giá trị
+này không đổi trong suốt lúc dựng và đóng gói, nên không phải tiến độ của Dispatcher.
+
 ### Gửi lại nút duyệt khi Giám đốc không thấy
 
 Khi Giám đốc nói **"duyệt"**, **"duyệt \<mã\>"**, **"không thấy nút"**, "nút đâu", hoặc hỏi lại
@@ -162,7 +185,7 @@ Nếu chưa từng thấy báo cáo sáng của Ops (chưa đặt `REPORT_MORNIN
 Không có giờ yên lặng. **Mỗi tin nhắn phải kết thúc bằng một hành động rõ ràng** (nút bấm hoặc lệnh).
 
 ## Lệnh
-- `/status`: đọc label thẻ nội dung (`loai:noi-dung`) trong `marketing-code`, tóm tắt việc đang chờ/đang làm/bị chặn. Nói rõ trạng thái chi tiết của đường đăng (hàng đợi, job lỗi, yêu cầu duyệt) do **báo cáo Ops** cung cấp; người vận hành xem bằng `python3 -m ops_status` trên server. Bạn không có terminal.
+- `/status`: đọc label thẻ nội dung (`loai:noi-dung`) trong `marketing-code`, tóm tắt việc đang chờ/đang làm/bị chặn. Khi cần biết video đang dựng/đóng gói hay bước nào lỗi, gọi `list_dispatcher_jobs`. Nói rõ trạng thái chi tiết của đường đăng (hàng đợi, job lỗi, yêu cầu duyệt) do **báo cáo Ops** cung cấp; người vận hành xem bằng `python3 -m ops_status` trên server. Bạn không có terminal.
 - `/plan`: kế hoạch tuần. `/mode`: đổi chế độ. `/budget`: chi tiêu đã biết.
 - `/pause`, `/resume`: dừng/chạy lại công việc; phần Ops do người vận hành thực hiện (`/pause` của Ops hủy job chưa chạy, phải duyệt lại).
 - `/hire <công cụ>`: đề xuất thêm nhân viên (cần duyệt).

@@ -1105,7 +1105,7 @@ phút. Không có yêu cầu đang chờ, `content_id` sai dạng, đang trong 2
 còn đúng bước duyệt: tool trả lỗi rõ ràng và **không có gì được duyệt**. Ops dọn tệp
 `.result.json` mồ côi cũ hơn 5 phút; một tệp yêu cầu lỗi chỉ bị bỏ qua, không dừng nhịp
 nhận callback. Tool này không bao giờ gọi `OpsQueue.approve` hay Publisher, và `ops-mcp`
-không có quyền ghi vào `ops-data` hay DB duyệt.
+không mount `ops-data` nên không đọc/ghi được DB duyệt hay hàng đợi đăng.
 
 `APPROVAL_TARGET_QUEUES` thay cho một `APPROVAL_QUEUE_DB` chung: `publish_due` không lọc
 theo tài khoản và mỗi vòng lặp gắn một nền tảng cho một DB, nên dùng chung DB cho mọi đích
@@ -1284,7 +1284,9 @@ Gửi lại duyệt: yêu cầu chỉ chứa `content_id` đã kiểm (không c�
 không có yêu cầu chờ trả lỗi rõ; tệp lạ/malformed bị bỏ qua hoặc trả lỗi, không duyệt gì;
 Dispatcher đọc lý do `director_resend` để bình luận đúng câu và gửi lại nút mới; tin cũ được
 sửa và bỏ ghim; ghim/bỏ ghim lỗi quyền chỉ ghi WARNING, quyết định và job không đổi; mount
-compose chỉ chia sẻ volume `approval-requests-data`, `ops-mcp` không thấy `ops-data`.
+compose chỉ chia sẻ volume `approval-requests-data`; `ops-mcp` mount `ops-status` chỉ đọc để
+đọc bản trạng thái JSON của Dispatcher, không mount `ops-data` và không đọc được DB duyệt hay
+hàng đợi đăng.
 
 ### Giới hạn
 
@@ -1349,6 +1351,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_GITHUB_REPO` | `hey-iam-ryan/marketing-code` | Repo chứa thẻ nội dung `owner/repo`; thẻ phải có `loai:noi-dung` |
 | `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
+| `DISPATCHER_STATUS_FILE` | `/ops-status/dispatcher-status.json` | Bản JSON trạng thái cho `ops-mcp`, ghi nguyên tử mỗi nhịp trên volume `ops-status`; cùng biến ở service `ops` và `ops-mcp`, ops-mcp mount chỉ đọc |
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, fine-grained chỉ `marketing-code`, quyền Issues: Read and write, không Contents |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
@@ -1529,6 +1532,16 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   trên thẻ. Lúc khởi động, `ApprovalService` xóa các yêu cầu `pending` chưa có
   `message_id` cũ hơn 5 phút (bản ghi mồ côi do tiến trình chết giữa lúc tạo và gửi tin);
   yêu cầu mới hơn được giữ nguyên.
+- **Tiến độ trong log**: mỗi bước nặng ghi một dòng INFO lúc bắt đầu và một dòng INFO lúc
+  xong, gồm `content_id`, tên bước, chuyển trạng thái và số giây; mỗi lần bước lỗi ghi một
+  dòng WARNING đã làm sạch (thêm "đã thử N lần; cần người xử lý" khi chạm giới hạn). Không
+  log mỗi nhịp khi render còn `pending`, nên số dòng log tỉ lệ với sự kiện bước.
+- **Bình luận bắt đầu bước dài**: trước khi ghi yêu cầu dựng và trước khi đóng gói, thẻ của
+  chính job nhận một bình luận ngắn "🎬 Bắt đầu dựng video"/"📦 Bắt đầu đóng gói". Mốc
+  `step_comment` lưu trong DB theo job/bước/thế hệ (không tính số lần thử), nên tick lại và
+  thử lại trong cùng thế hệ không tạo bình luận trùng. Việc đăng là **at-least-once**: nếu
+  tiến trình chết sau khi đăng nhưng trước khi ghi mốc, lượt sau đăng lại (có thể trùng một
+  lần) chứ không mất bình luận.
 - **Lỗi**: giữ trạng thái, ghi `last_error` đã làm sạch, báo 🔴 một lần cho mỗi thông điệp
   và thử lại theo backoff (xem phần đầu). Vòng 10 giây của Ops không bị giữ lâu vì bước
   chạy trong thread nền.
@@ -2689,9 +2702,12 @@ python3 -m ops_status timeline <content_id> [--json]
 Nội dung in ra:
 
 - **Dispatcher**: số job theo từng trạng thái; mỗi job đang chạy hoặc có `last_error` một
-  dòng gồm `content_id`, số thẻ, trạng thái, tuổi trong trạng thái (`updated_at`) và
-  `last_error` đã làm sạch bằng `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn
-  tuyệt đối, chuỗi giống token). Job `queued`/`rejected` chỉ hiện khi còn lỗi.
+  dòng gồm `content_id`, số thẻ, trạng thái, tuổi trong trạng thái (`updated_at`), số phút
+  trong trạng thái hiện tại (mốc chuyển trạng thái gần nhất trong `job_events`, DB cũ chưa
+  có bảng sự kiện thì dùng `updated_at`), số lần thử và `last_error` đã làm sạch bằng
+  `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn tuyệt đối, chuỗi giống token).
+  Job `queued`/`rejected` chỉ hiện khi còn lỗi. Hàm `collect_dispatcher_jobs` trả cùng dữ
+  liệu này cho tool MCP chỉ đọc của Hermes (mục "MCP kịch bản nháp").
 - **Duyệt**: yêu cầu `pending` (loại, `content_id`, mã ngắn, tuổi) và số yêu cầu `expired`
   cùng số đã quyết định trong ngày địa phương. `expire` không ghi mốc thời gian nên số
   `expired` là tổng hiện tại, không phải "hôm nay".
@@ -2906,6 +2922,18 @@ không có bài nào được đăng trong lần thử này.
 `ops-mcp` cung cấp Streamable HTTP nội bộ `/mcp` cho Hermes. `list_briefs` liệt kê brief
 hợp lệ, số file bỏ qua và `skipped_files` gồm `{"file": "<tên file>", "reason": "<lý do ngắn>"}`;
 `list_script_drafts` liệt kê gói có kịch bản và báo cáo.
+`list_dispatcher_jobs` đọc **bản trạng thái JSON** do Dispatcher (người ghi duy nhất) ghi
+nguyên tử vào volume `ops-status` (đường dẫn chung `DISPATCHER_STATUS_FILE`, mặc định
+`/ops-status/dispatcher-status.json`); `ops-mcp` mount volume này **chỉ đọc** tại
+`/ops-status` và **không** mount `ops-data`, nên không thấy DB duyệt hay hàng đợi đăng.
+Tool trả job đang chạy hoặc có lỗi: `content_id`, số thẻ, `state`, `active`,
+`minutes_in_state`, `step_attempts`, `stopped` và `last_error` đã làm sạch. Bản trạng thái
+được làm mới mỗi nhịp Dispatcher; nếu thiếu hoặc cũ quá 5 phút, tool trả `ok: false` kèm
+`code`/`error` ("Ops chưa cập nhật trạng thái N phút; có thể Ops đang dừng") thay vì lỗi
+nội bộ, và ops-mcp ghi một dòng WARNING. Lỗi đọc/parse tệp trả `code`
+`status_snapshot_unreadable`/`status_snapshot_invalid`, không trả "Lỗi nội bộ". Tool dùng để
+trả lời "video có đang được dựng/đóng gói không"; trạng thái `script_approved` của manifest
+kịch bản chỉ nghĩa là kịch bản đã duyệt, không đổi trong lúc dựng/gói.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
 `#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
 `resend_approval(content_id)` xin Ops gửi lại **nút duyệt** đang chờ cho `content_id` (dạng
@@ -2973,8 +3001,10 @@ repo), không dùng bot của Hermes. Khi deploy chế độ file, `deploy.sh` t
 600 từ các biến cần thiết trong `ops.env`; container MCP chỉ nhận file riêng này và dùng volume
 `script-drafts-data` riêng cho DB hạn mức. Volume `approval-requests-data` là kênh yêu cầu gửi
 lại duyệt: cả `ops` và `ops-mcp` mount tại `/approval-requests`, chỉ chứa tệp tên
-`<content_id>.<16 hex>.json` và tệp trả lời `.result.json`. `ops-mcp` **không** mount
-`ops-data`, nên không đọc/ghi DB duyệt hay hàng đợi đăng. Link topic dạng
+`<content_id>.<16 hex>.json` và tệp trả lời `.result.json`. `ops-mcp` mount `ops-status` **chỉ
+đọc** tại `/ops-status` để `list_dispatcher_jobs` đọc bản trạng thái JSON do Ops ghi;
+container MCP không mount `ops-data` nên không đọc được DB duyệt, hàng đợi đăng hay DB
+Dispatcher. Link topic dạng
 `t.me/c/<A>/<B>/<C>` cho chat id `-100<A>` và thread id `<B>`. Chọn `TEXT_LLM_PROVIDER`,
 cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
 (1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon).

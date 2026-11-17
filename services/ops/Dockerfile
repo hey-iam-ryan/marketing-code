@@ -13,8 +13,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 RUN groupadd --system ops \
     && groupadd --gid 10010 content \
     && useradd --system --gid ops --groups content --home-dir /app ops \
-    && mkdir -p /app /data /packages /approval-requests \
-    && chown ops:ops /app /data /approval-requests \
+    && mkdir -p /app /data /packages /approval-requests /ops-status \
+    && chown ops:ops /app /data /approval-requests /ops-status \
     && chown ops:content /packages \
     && chmod 2775 /packages
 WORKDIR /app
