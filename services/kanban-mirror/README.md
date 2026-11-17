@@ -29,7 +29,9 @@ video. Xem mục [Tạo video từ board](#tạo-video-từ-board).
 - Không mở `kanban.db`, không ghi SQLite, không gọi mạng, không mount Docker socket, không token.
   Service **chỉ gọi CLI chính thức `hermes kanban …`** bằng `subprocess` (không qua shell). Từ
   T069, service ghi `requests/` và đọc `results/` trên volume `kanban-intake`; quyền tạo/đóng
-  Issue vẫn chỉ nằm ở Ops (`PLANNER_GITHUB_TOKEN`), mirror chỉ chuyển dữ liệu thẻ.
+  Issue vẫn chỉ nằm ở Ops (`PLANNER_GITHUB_TOKEN`), mirror chỉ chuyển dữ liệu thẻ. Mirror chạy
+  bằng root còn Ops chạy bằng user `ops`, nên tệp yêu cầu ghi mode **0644** và thư mục
+  `requests/` tạo với **0755** để Ops đọc được.
 - Thẻ do người tạo là **dữ liệu**: mirror ghi nguyên tiêu đề/thân thẻ vào tệp JSON (cắt theo giới
   hạn hợp đồng 120/8000 ký tự), không chạy lệnh, không gọi LLM, không đọc nội dung để quyết định.
   Ops mới là bên làm sạch và tạo Issue.
@@ -116,8 +118,11 @@ Quy trình trên board:
    rồi ghi `content_id → task_id` vào state. Từ nhịp sau, luồng phản chiếu bình thường cập nhật
    tiêu đề, thân, người phụ trách và bình luận trên **chính thẻ của Giám đốc**; không tạo thẻ
    thứ hai cho cùng `content_id` (nếu đã có thẻ mirror cũ, thẻ đó được archive).
-4. **Từ chối/lỗi.** Kết quả `rejected`/`error` được bình luận **một lần**; thẻ bị chặn bằng
-   `block --kind capability` với tiêu đề `⛔ Không nhận: <lý do>`.
+4. **Từ chối/lỗi.** Kết quả `rejected`/`error` được bình luận **một lần** và tiêu đề đổi thành
+   `⛔ Không nhận: <lý do>`. Thẻ đã bị chặn `needs_input` từ bước 1 nên mirror **không gọi
+   `block` lần hai**: v0.22.5 từ chối đặt lại `block_kind` trên thẻ đã blocked, và mirror ghi
+   dấu `rejected` trong state thay vì thử lại mỗi nhịp. Chỉ thẻ còn `running|ready` mới được
+   chặn bằng `block --kind capability`.
 5. **Lưu trữ.** Giám đốc archive thẻ đã có kết quả `created`: mirror ghi **một** yêu cầu `cancel`;
    Ops đóng Issue, Dispatcher dừng job ("Thẻ đã đóng"), và mirror ngừng cập nhật thẻ đã lưu trữ.
 

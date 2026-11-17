@@ -1039,10 +1039,23 @@ def _rejected_title(message: str) -> str:
     return _truncate(f"{REJECTED_TITLE_PREFIX}: {reason}", MAX_TITLE_CHARS)
 
 
+def _ensure_shared_dir(path: Path, mode: int) -> None:
+    """Tạo thư mục dùng chung với mode cố định, không phụ thuộc umask.
+
+    Thư mục đã có (ví dụ do Dockerfile của Ops tạo 2775) được giữ nguyên.
+    """
+    if path.is_dir():
+        return
+    path.mkdir(parents=True, exist_ok=True, mode=mode)
+    os.chmod(path, mode)
+
+
 def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
     """Ghi JSON nguyên tử: tệp tạm cùng thư mục, fsync rồi ``os.replace``.
 
-    Cùng hợp đồng với ``services/ops/kanban_intake.write_json_atomic``.
+    Cùng hợp đồng với ``services/ops/kanban_intake.write_json_atomic``, nhưng tệp
+    yêu cầu phải đọc được bởi Ops (user ``ops``) trong khi mirror chạy bằng root:
+    ``mkstemp`` để lại 0600 nên đổi sang 0644 trước khi thay thế.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(
@@ -1054,6 +1067,7 @@ def _write_json_atomic(path: Path, payload: Mapping[str, object]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o644)
         os.replace(temp_path, path)
     except BaseException:
         try:
@@ -1705,7 +1719,10 @@ class KanbanMirror:
         requests_dir = base / "requests"
         results_dir = base / "results"
         try:
-            requests_dir.mkdir(parents=True, exist_ok=True)
+            # Mirror chạy bằng root; thư mục phải cho Ops (user ``ops``) đi qua và
+            # đọc tệp yêu cầu, nên đặt 0755 thay vì để umask quyết định.
+            _ensure_shared_dir(base, 0o755)
+            _ensure_shared_dir(requests_dir, 0o755)
             results_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             if not self._intake_error_logged:
@@ -1881,29 +1898,51 @@ class KanbanMirror:
         result: IntakeResult,
         record: dict[str, Any],
     ) -> bool:
-        """Chặn thẻ bằng ``capability`` và đổi tiêu đề nêu lý do Ops trả về."""
+        """Đưa thẻ ra khỏi ready và đổi tiêu đề nêu lý do Ops trả về.
+
+        Thẻ intake luôn bị chặn ``needs_input`` trước khi Ops trả kết quả, còn
+        Hermes v0.22.5 từ chối ``block`` lần hai khi thẻ đã blocked và có
+        ``block_kind``. Vì vậy chỉ gọi ``block`` khi thẻ còn ``running|ready``;
+        thẻ đã blocked chỉ cần sửa tiêu đề và ghi dấu ``rejected`` trong state.
+        """
         if record.get("rejected") and task.status != "ready":
             return True
-        title_ok = self._cli.edit_title(
+        if not self._cli.edit_title(
             task.task_id, _rejected_title(result.message)
-        )
-        block_ok = self._cli.block_task(task.task_id, "capability")
-        if not (title_ok and block_ok):
+        ):
             _LOG.warning(
-                "intake: chưa chặn được thẻ %s bằng capability; thử lại nhịp sau",
+                "intake: chưa đổi được tiêu đề thẻ %s; thử lại nhịp sau",
                 task.task_id,
             )
             return False
+        if task.status in ("running", "ready"):
+            if not self._cli.block_task(task.task_id, "capability"):
+                _LOG.warning(
+                    "intake: chưa chặn được thẻ %s bằng capability; thử lại nhịp sau",
+                    task.task_id,
+                )
+                return False
         return True
 
     def _adopt(
         self, task: BoardTask, content_id: str, state: dict[str, Any]
     ) -> bool:
-        """Gắn thẻ người tạo làm thẻ của ``content_id``; không tạo thẻ thứ hai."""
+        """Gắn thẻ người tạo làm thẻ của ``content_id``; không tạo thẻ thứ hai.
+
+        Kết quả ``created`` còn nằm trên đĩa nên ``_apply_result`` chạy lại mỗi
+        nhịp. Cặp ``(task_id, content_id)`` chỉ được nhận một lần: lần sau trả
+        ngay, không đụng ``last_event_id``/hash để sự kiện Dispatcher không bị
+        bình luận lại.
+        """
         jobs = self._jobs(state)
+        adoptions = self._adoptions(state)
         existing = jobs.get(content_id)
         if isinstance(existing, dict):
             old_id = existing.get("task_id")
+            if isinstance(old_id, str) and old_id == task.task_id:
+                existing["adopted"] = True
+                adoptions[task.task_id] = content_id
+                return True
             if isinstance(old_id, str) and old_id != task.task_id:
                 if existing.get("adopted"):
                     _LOG.warning(
@@ -1930,7 +1969,7 @@ class KanbanMirror:
             "cycle": 1,
             "last_seen_at": self._clock(),
         }
-        self._adoptions(state)[task.task_id] = content_id
+        adoptions[task.task_id] = content_id
         _LOG.info(
             "intake: nhận thẻ %s làm thẻ của %s", task.task_id, content_id
         )
