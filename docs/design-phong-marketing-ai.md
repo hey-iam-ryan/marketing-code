@@ -2,8 +2,9 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 0.15 |
+| Phiên bản | 0.16 |
 | Ngày | 17/11/2026 |
+| Thay đổi ở 0.16 | **Kanban của Hermes là bề mặt điều khiển thẻ nội dung** (D4 cập nhật, 17/11/2026): Giám đốc hoặc Hermes tạo thẻ trên board **Phòng Marketing** (`phong-marketing`), Giám đốc kéo sang **Ready**; `kanban-mirror` đọc board, Ops tự tạo GitHub Issue `loai:noi-dung` làm **bản ghi gốc** cho Dispatcher, Planner và lịch sử, rồi cập nhật lại thẻ. Duyệt vẫn bằng nút Telegram; bộ điều phối Kanban của Hermes vẫn tắt. **Việc dev không đổi:** `streams/` + `tasks/` là nguồn sự thật, Issue `tt:*` chỉ là bản chiếu |
 | Thay đổi ở 0.15 | **Nhiều người duyệt trong nhóm:** theo quyết định của Giám đốc ngày 17/11/2026, topic `#duyệt` nhận danh sách người duyệt `APPROVAL_APPROVER_IDS` (ID số, cách nhau dấu phẩy) cộng `TELEGRAM_OWNER_ID`; **một người bất kỳ** trong danh sách bấm ✅/❌ là đủ cho cả duyệt kịch bản và duyệt gói, người bấm trước có hiệu lực và dòng trạng thái ghi tên người bấm. Hermes vẫn không bao giờ duyệt; chat text "duyệt" vẫn không có hiệu lực |
 | Thay đổi ở 0.14 | Writer nhắm 90–120 giây trong giới hạn Shorts 3 phút; writer/motion không gửi trần token (timeout HTTP 600 giây), renderer dừng sau 2700 giây; bộ lọc hình chỉ chấp nhận phủ định đứng sát từ cấm; motion buộc dùng hình AI đã sinh (Issue #294) |
 | Thay đổi ở 0.13 | **Thời lượng Shorts:** theo quyết định của Giám đốc ngày 17/11/2026, video Shorts được dài tối đa **3 phút** (180 giây) thay cho 60 giây; ưu tiên 60–120 giây, chỉ dài hơn khi câu chuyện cần. Áp dụng cho QA gói, cổng kịch bản, lượt giọng của Video Factory, prompt/checklist thẻ và Channel Bible |
@@ -34,7 +35,7 @@ Tài liệu này mô tả một **phòng marketing gồm các AI agent**, phục
 | D1 | Mục đích | Dùng cho kênh của chính bạn trước. Có thể đóng gói thành sản phẩm (Agent2Mkt) sau |
 | D2 | Hạ tầng | **Từ Phase 1:** server chạy 24/7 do người vận hành kỹ thuật (Hậu (`tranhau2005`)) quản lý (Q14, #1). Oracle Cloud Always Free / VPS trả phí chỉ là phương án dự phòng (Phụ lục A). Mọi thứ chạy bằng Docker Compose để chuyển máy dễ |
 | D3 | Kênh chỉ huy | Telegram: 1 group có Topics, **chỉ 1 bot là Hermes**. Không có giờ yên lặng |
-| D4 | Kanban | GitHub Projects, mỗi thẻ là một GitHub Issue. **Một repo:** mọi thẻ là Issue của `marketing-code`; thẻ nội dung có label `loai:noi-dung`, thẻ dev chiếu từ `streams/` + `tasks/`. **Phase 1–3: label trên Issue là nguồn sự thật** (mục 4.3), board chỉ để xem. **Lịch sử:** trước 2026-11-15 tách `marketing-hq` (thẻ nội dung) và `marketing-code` (thẻ dev); Giám đốc chốt gộp một repo ngày 2026-11-15 |
+| D4 | Kanban | **Board Kanban của Hermes (`phong-marketing`) là bề mặt điều khiển thẻ nội dung** (cập nhật 2026-11-17): Giám đốc hoặc Hermes tạo thẻ ở Triage, Giám đốc kéo sang Ready; Ops đọc board và tự tạo **GitHub Issue `loai:noi-dung`** trong `marketing-code` làm **bản ghi gốc** cho Dispatcher, Planner và lịch sử (không ai phải mở GitHub để điều khiển). **Việc dev không đổi:** nguồn sự thật là `streams/` (epic) + `tasks/` (TODO); Issue `tt:*` chỉ là bản chiếu một chiều từ file. **Lịch sử:** trước 2026-11-15 tách `marketing-hq` (thẻ nội dung) và `marketing-code` (thẻ dev); Giám đốc chốt gộp một repo ngày 2026-11-15 |
 | D5 | Kiếm tiền | Doanh thu quảng cáo nền tảng. YouTube là nguồn chính |
 | D6 | Kênh | 2 kênh **cùng thương hiệu**: 🇻🇳 tiếng Việt (chạy trước 2–3 tuần, là "phòng thí nghiệm") và 🇺🇸 tiếng Anh (nguồn doanh thu chính) |
 | D7 | Chủ đề (niche) | **Chưa chốt.** Trend Scout đề xuất trong Epic đầu tiên (mục 9) |
@@ -131,20 +132,21 @@ Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra 
 | `/hire <công cụ>` | Đề xuất thêm nhân viên (cần duyệt) |
 | Nhắn tự do | Ví dụ "làm video so sánh X và Y" |
 
-### 4.3 Kanban (GitHub Projects)
-- **Cột:** Inbox → Ready → Đang làm → Chờ duyệt → Xong · Bị chặn
-- **Repo:** mọi thẻ là Issue của `marketing-code` (D4, 2026-11-15). Thẻ nội dung có label `loai:noi-dung`; thẻ dev có `tt:*` chiếu từ `streams/` + `tasks/` và **không** có label này. Một Project board hiển thị tất cả.
-- **Phase 1–3: label là nguồn sự thật.** Hermes và Ops chỉ đọc/ghi **label** trên Issue. Board GitHub Projects chỉ để **bạn xem**: một view lọc và nhóm theo label. Dispatcher, Planner và `content cards` chỉ đọc/tạo thẻ có `loai:noi-dung`; `scripts/roadmap.py` không bao giờ ghi vào thẻ đó.
-- **Ba ranh giới của quyết định một repo:** (1) dữ liệu Internet chỉ nằm trong Issue thẻ nội dung, không bao giờ vào file được commit; (2) label `loai:noi-dung` tách thẻ nội dung khỏi thẻ dev; (3) `PLANNER_GITHUB_TOKEN` chỉ có Issues: Read and write trên `marketing-code`, không có Contents.
+### 4.3 Kanban (board Hermes + GitHub Issue)
+- **Bề mặt điều khiển:** board **Phòng Marketing** của Hermes (slug `phong-marketing`). Giám đốc hoặc Hermes tạo thẻ nội dung ở **Triage**; Giám đốc kéo sang **Ready** để bắt đầu (nếu Giám đốc nói rõ "làm luôn", Hermes tạo thẳng ở Ready). Bộ điều phối Kanban của Hermes **tắt** (`HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`) nên board không tự chạy agent; mọi bước dây chuyền vẫn do Ops (code) làm.
+- **Bản ghi:** `kanban-mirror` (không token) đọc thẻ do người/Hermes tạo ở Ready hoặc lưu trữ rồi ghi yêu cầu; Ops (có token Issue) tạo/đóng **GitHub Issue `loai:noi-dung`** trong `marketing-code`, có marker chống trùng, rồi cập nhật lại thẻ (số Issue, `content_id`, cột/tiêu đề). Issue là **bản ghi gốc** cho Dispatcher, Planner và lịch sử; không ai phải mở GitHub để điều khiển.
+- **Repo:** mọi thẻ là Issue của `marketing-code` (D4, 2026-11-15). Thẻ nội dung có label `loai:noi-dung`; thẻ dev có `tt:*` chiếu từ `streams/` + `tasks/` và **không** có label này.
+- **Trạng thái:** label `tt:*` trên **Issue bản ghi** là nguồn sự thật của dây chuyền Ops; cột trên board (Triage → Ready → Đang làm/Chờ duyệt → Xong · Bị chặn) là bản chiếu cùng trạng thái. Ops cập nhật label; `kanban-mirror` cập nhật cột/thẻ theo dòng thời gian của Dispatcher. Dispatcher, Planner và `content cards` chỉ đọc/tạo thẻ có `loai:noi-dung`; `scripts/roadmap.py` không bao giờ ghi vào thẻ đó.
+- **Ba ranh giới của quyết định một repo:** (1) dữ liệu Internet chỉ nằm trong thẻ nội dung trên board và Issue bản ghi, không bao giờ vào file được commit; (2) label `loai:noi-dung` tách thẻ nội dung khỏi thẻ dev; (3) `PLANNER_GITHUB_TOKEN` chỉ có Issues: Read and write trên `marketing-code`, không có Contents.
 
   | Nhóm | Label | Ý nghĩa |
   |---|---|---|
-  | Trạng thái (đúng 1) | `tt:inbox` · `tt:ready` · `tt:dang-lam` · `tt:cho-duyet` · `tt:xong` · `tt:bi-chan` | Cột Kanban |
+  | Trạng thái (đúng 1) | `tt:inbox` · `tt:ready` · `tt:dang-lam` · `tt:cho-duyet` · `tt:xong` · `tt:bi-chan` | Trạng thái dây chuyền / cột Kanban |
   | Nhân viên (đúng 1) | `nv:<mã>`, ví dụ `nv:copywriter-vn`, `nv:claude-code` (mã ở `bang-giao-viec.md`) | Ai làm |
   | Kênh | `kenh:vn` · `kenh:en` · `kenh:ca-hai` | |
   | Loại | `epic` · `poc` · `quyet-dinh` · `phase-1`…`phase-4` | |
 
-  Hạn và ngân sách ghi ở **dòng đầu thân Issue** theo mẫu `mau-the-kanban.md`.
+  Hạn và ngân sách ghi ở **dòng đầu thân thẻ trên board** theo mẫu `mau-the-kanban.md`; Ops chép sang Issue bản ghi.
   Lý do: fine-grained token (chỉ cấp cho 2 repo) làm việc tốt với label. Theo hiểu biết hiện tại, loại token này **có thể không** sửa được field của Project thuộc tài khoản cá nhân (cần classic token quyền `project`, rộng hơn nhiều). POC #4 sẽ kiểm chứng.
 - **Phase 4 (nếu POC #4 đạt):** chuyển sang field của Project: `Nhân viên` (single select), `Kênh`, `Epic`, `Hạn`, `Ngân sách (USD)`, `Chi thực tế (USD)`.
 - **Mẫu thẻ:** `skills/truong-phong/mau-the-kanban.md`
@@ -153,7 +155,7 @@ Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra 
 | Nhân viên | Cơ chế |
 |---|---|
 | Claude Code, Codex | Hermes bình luận `@claude ...` hoặc `@codex ...` vào Issue trong `marketing-code`. Agent chạy trên hạ tầng GitHub/OpenAI và mở Pull Request. ⚠️ **POC Phase 1 (Q10):** GitHub Action của Claude Code cần API key hoặc token gắn với gói, tiêu phút GitHub Actions (repo private có hạn mức free), và việc dùng gói cá nhân cho tự động hóa cần xem lại điều khoản. **Dự phòng:** Hermes chuẩn bị thẻ, bạn mở Claude Code / Codex trên máy mình và giao thẻ đó |
-| Đội dev, nhân viên nội dung | **Phase 1–2:** chưa có Dispatcher. Hermes tự đóng các vai nội dung. Claude Code / Codex do người vận hành kỹ thuật **tự chạy trên máy** theo thẻ. **Từ Phase 3:** **Dispatcher** (trong service Ops) trên máy chủ: mỗi 1–2 phút lấy thẻ ở cột Ready theo field `Nhân viên`, chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào thẻ, rồi chuyển thẻ sang Chờ duyệt |
+| Đội dev, nhân viên nội dung | **Phase 1–2:** chưa có Dispatcher. Hermes tự đóng các vai nội dung. Claude Code / Codex do người vận hành kỹ thuật **tự chạy trên máy** theo thẻ. **Từ Phase 3:** **Dispatcher** (trong service Ops) trên máy chủ: mỗi 1–2 phút lấy Issue `loai:noi-dung` ở `tt:ready` (Ops tạo từ thẻ board), chạy công cụ tương ứng (có giới hạn thời gian và ngân sách), ghi kết quả vào Issue, rồi chuyển sang Chờ duyệt |
 | Việc định kỳ | **Dispatcher** (code, không dùng LLM): báo cáo sáng, nhắc thẻ đứng yên, đếm chi phí và hạn mức, nhắc token sắp hết hạn. Gửi Telegram bằng bot token của Hermes |
 
 ---

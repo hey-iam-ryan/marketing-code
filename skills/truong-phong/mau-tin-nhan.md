@@ -14,6 +14,12 @@ Quy tắc chung:
 Anh/chị trả lời "ok" để dùng mặc định.
 ```
 
+## Đã tạo thẻ video trên board
+```
+🎬 Em đã tạo thẻ "<tên chuyện>" trên board **Phòng Marketing** (cột Triage).
+Anh/chị kéo thẻ sang **Ready** để Ops bắt đầu. Nếu muốn em làm ngay, anh/chị nhắn "làm luôn".
+```
+
 ## Kế hoạch chờ duyệt
 ```
 📋 Kế hoạch: <tên Epic>
@@ -21,7 +27,7 @@ Anh/chị trả lời "ok" để dùng mặc định.
 • [copywriter-vn] <việc> — ~<USD>   (sau việc 1)
 • [claude-code] <việc>               (gói thuê bao)
 Tổng ước tính: <USD> · Xong dự kiến: <ngày>
-Anh/chị trả lời "duyệt" để em đặt thẻ sang Ready, hoặc nói phần cần sửa.
+Anh/chị trả lời "duyệt" rồi kéo thẻ sang Ready trên board, hoặc nói phần cần sửa.
 ```
 
 ## Hai lần duyệt (⚙️ bot Ops gửi trong `#duyệt`)

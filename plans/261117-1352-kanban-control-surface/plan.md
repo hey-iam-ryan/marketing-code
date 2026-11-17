@@ -46,7 +46,7 @@ Giám đốc / Hermes ──tạo thẻ, kéo sang Ready──► board Phòng M
 |---|---|---|
 | 01 | Ops nhận yêu cầu từ board: tạo/đóng Issue, ghi kết quả (tệp trên volume `kanban-intake`) | pending |
 | 02 | Mirror: phát hiện thẻ người tạo ở Ready/archived, ghi yêu cầu, nhận thẻ làm thẻ của video | pending (chờ PR giao diện) |
-| 03 | Hermes và tài liệu: skill tạo thẻ trên board bằng tool Kanban; cập nhật D4, AGENTS, README | pending |
+| 03 | Hermes và tài liệu: skill tạo thẻ trên board bằng tool Kanban; cập nhật D4, AGENTS, README | done |
 | 04 | Chạy thật: Giám đốc tạo một thẻ trên board, video đi trọn tới chờ duyệt gói | pending |
 
 ## Tiêu chí hoàn thành

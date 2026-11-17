@@ -22,9 +22,16 @@ fallback_model:
 # `hermes --tui` và tab Chat của dashboard). Không dùng preset hermes-telegram/hermes-cli
 # vì chúng chứa terminal, file và code_execution.
 # MCP tạo toolset mcp-github: https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/mcp.md
+# Toolset kanban (kanban_create/show/list/comment…) phải khai báo tường minh:
+# wildcard all/* không bật toolset này.
+# https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/reference/toolsets-reference.md
+# Skill truong-phong chỉ dùng kanban_create để tạo thẻ nội dung ở Triage (hoặc ở
+# Ready khi Giám đốc nói rõ "làm luôn"), chỉ đọc bằng kanban_show/kanban_list; không
+# dùng complete/block/unblock/archive hay đổi thẻ có sẵn.
+# HERMES_KANBAN_DISPATCH_IN_GATEWAY=false nên board không tự chạy agent.
 platform_toolsets:
-  cli: [skills, todo, mcp-github]
-  telegram: [skills, todo, mcp-github, mcp-ops]
+  cli: [skills, todo, mcp-github, kanban]
+  telegram: [skills, todo, mcp-github, mcp-ops, kanban]
 
 # Tắt toàn cục, áp dụng sau platform_toolsets nên có hiệu lực cả Telegram và CLI.
 # execute_code của Hermes nằm trong toolset code_execution:
