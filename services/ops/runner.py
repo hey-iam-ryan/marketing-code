@@ -1452,7 +1452,6 @@ def build_dispatcher(
                 approval_settings.chat_id,
                 message_thread_id=approval_settings.message_thread_id,
                 timeout_seconds=REPORT_SEND_TIMEOUT_SECONDS,
-                transport=http_telegram_transport(transport),
             ).send
     except (TypeError, ValueError):
         logging.warning('Dispatcher: tắt tin báo kẹt vì cấu hình topic duyệt sai')
