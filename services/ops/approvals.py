@@ -2653,6 +2653,39 @@ class ApprovalStore:
                 (float(at), str(error)[:200], int(notification_id)),
             )
 
+    def queue_publish_notice(
+        self,
+        short_id: str,
+        lines: Iterable[str],
+        accounts: Iterable[str],
+        at: float,
+    ) -> None:
+        """Ghi bền thông báo link theo nhóm tài khoản; gọi lặp không nhân đôi.
+
+        ``kind`` suy ra từ đúng tập tài khoản, nên mỗi nhịp quét lại cùng một nhóm
+        chỉ chạm dòng cũ (kể cả khi đang chờ thử lại), còn nhóm mới có dòng riêng.
+        """
+        account_list = tuple(sorted({a for a in accounts if isinstance(a, str) and a}))
+        line_list = [str(line) for line in lines if isinstance(line, str) and line]
+        if not account_list or not line_list:
+            return
+        digest = hashlib.sha256(
+            ",".join(account_list).encode("utf-8")
+        ).hexdigest()[:16]
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO approval_notifications"
+                " (short_id, kind, accounts, detail, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    short_id,
+                    f"{NOTICE_PUBLISHED}:{digest}",
+                    json.dumps(account_list, ensure_ascii=False),
+                    json.dumps(line_list, ensure_ascii=False),
+                    float(at),
+                ),
+            )
+
     def complete_publish_notification(
         self,
         notification_id: int,
@@ -4003,6 +4036,7 @@ class ApprovalService:
         """
         now_value = self._clock() if now is None else _require_epoch("now", now)
         grouped: dict[str, list[str]] = {}
+        accounts_by_short: dict[str, list[str]] = {}
         notified: list[tuple[str, str]] = []
         for notice in self._store.unnotified_delegated_jobs():
             queue = self._queues.get(notice.account)
@@ -4016,10 +4050,10 @@ class ApprovalService:
                 continue
             if job.state is not State.SENT:
                 continue
-            notified.append((notice.short_id, notice.account))
-            if job.approved_hash != notice.approved_hash:
-                continue
-            if not job.remote_id:
+            if job.approved_hash != notice.approved_hash or not job.remote_id:
+                # Job đã gửi nhưng không phải bản đã duyệt/không có mã bài: không
+                # có link để báo, đánh dấu xong thay vì quét lại mỗi nhịp.
+                notified.append((notice.short_id, notice.account))
                 continue
             grouped.setdefault(notice.short_id, []).append(
                 f"{notice.account}: "
@@ -4027,14 +4061,30 @@ class ApprovalService:
                     notice.account, job.remote_id, self._telegram_username
                 )
             )
+            accounts_by_short.setdefault(notice.short_id, []).append(
+                notice.account
+            )
+        queued: set[str] = set()
         for short_id, lines in grouped.items():
             request = self._store.get_request(short_id)
             if request is None or not lines:
+                notified.extend(
+                    (short_id, account)
+                    for account in accounts_by_short.get(short_id, [])
+                )
                 continue
-            self._reply_to_request(
-                request,
-                "🎬 Đã đăng video theo ủy quyền:\n" + "\n".join(lines),
-            )
+            try:
+                # Ghi bền trước khi gọi Telegram: lỗi tạm thời không làm mất link,
+                # và job chỉ được đánh dấu đã báo khi lời trả lời đã gửi xong.
+                self._store.queue_publish_notice(
+                    short_id, lines, accounts_by_short[short_id], now_value
+                )
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "Không ghi được thông báo link của %s; thử lại sau", short_id
+                )
+                continue
+            queued.add(short_id)
         for short_id, account in notified:
             try:
                 self._store.mark_job_notified(short_id, account, now_value)
@@ -4044,6 +4094,8 @@ class ApprovalService:
                 )
         for short_id in {short_id for short_id, _ in notified}:
             self._settle_if_done(short_id, now_value)
+        if queued:
+            self._flush_pending_notifications(now_value)
         return sorted(grouped)
 
     def _settle_if_done(self, short_id: str, now: float) -> bool:
@@ -4561,9 +4613,14 @@ class ApprovalService:
                 try:
                     complete = self._deliver_notification(request, row, now)
                 except PermanentError as exc:
-                    self._store.fail_notification(
-                        row.id, now, _safe_reason(exc)
-                    )
+                    if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+                        # Không còn đường báo link (tin bị xóa/mất quyền); đánh
+                        # dấu job xong để nhịp sau không quét lại mãi.
+                        self._complete_publish_notification(row, now)
+                    else:
+                        self._store.fail_notification(
+                            row.id, now, _safe_reason(exc)
+                        )
                     logger.warning(
                         "Thông báo ủy quyền %s lỗi hẳn; không thử lại: %s",
                         row.short_id,

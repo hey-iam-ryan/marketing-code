@@ -3792,6 +3792,59 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertIn("https://youtu.be/remote-1", links[0])
         self.assertIn("youtube-main", links[0])
 
+    def test_published_link_reply_retries_after_a_transient_failure(self):
+        queue_path = str(pathlib.Path(self.tmp.name) / "youtube.db")
+        queue = OpsQueue(queue_path)
+        self.addCleanup(queue.close)
+        settings = replace(
+            self.settings,
+            target_queues={"youtube-main": queue_path},
+        )
+        service = self.make_service(settings, queues={"youtube-main": queue})
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 1 ngày",
+                date=int(self.now[0]),
+                message_id=6030,
+            )
+        )
+        service.tick(self.now[0])
+        self.write_auto_package(targets=("youtube-main",))
+        request = service.post_request(CONTENT_ID)
+        queue.publish_due(
+            NOW,
+            FakePlatform(),
+            lambda content_id: package.current_hash_of(
+                content_id, str(self.root)
+            ),
+        )
+        self.fake.failures["sendMessage"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        service.report_published(self.now[0])
+
+        self.assertEqual(
+            len(self.store.unnotified_delegated_jobs()), 1
+        )
+        self.assertEqual(len(self.store.pending_notifications()), 1)
+        before = len(self.fake.bodies("sendMessage"))
+
+        self.fake.failures.clear()
+        self.now[0] += 2
+        service.report_published(self.now[0])
+
+        self.assertEqual(self.store.unnotified_delegated_jobs(), ())
+        self.assertEqual(self.store.pending_notifications(), ())
+        after = self.fake.bodies("sendMessage")
+        self.assertEqual(len(after), before + 1)
+        self.assertIn("https://youtu.be/remote-1", after[-1].get("text", ""))
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertIsNotNone(fresh.settled_at)
+
     def test_telegram_channel_notice_uses_the_public_link(self):
         queue_path = str(pathlib.Path(self.tmp.name) / "telegram.db")
         queue = OpsQueue(queue_path)
