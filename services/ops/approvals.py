@@ -305,6 +305,7 @@ RESEND_JOB_MISMATCH_TEXT = (
     "Job của {content_id} không còn ở bước duyệt tương ứng (hoặc đã có yêu cầu"
     " khác); chưa gửi lại. Kiểm tra trạng thái trên thẻ rồi thử lại."
 )
+JOB_STATE_TEXT_DONE = "text_done"
 JOB_STATE_SCRIPT_REVIEW = "script_review"
 JOB_STATE_PACKAGE_REVIEW = "package_review"
 
@@ -4193,11 +4194,20 @@ class ApprovalService:
         except Exception:
             return None
         if job is None:
+            # Job chưa có hoặc đã biến mất: chưa chứng minh được kịch bản đã dùng.
+            return None
+        if job.state not in (JOB_STATE_TEXT_DONE, JOB_STATE_SCRIPT_REVIEW):
+            # Đã qua bước duyệt: Dispatcher đã dùng kịch bản, không rút nữa.
             return False
-        return (
+        if (
             job.state == JOB_STATE_SCRIPT_REVIEW
             and job.script_request == request.short_id
-        )
+        ):
+            return True
+        # Còn ở text_done (chưa kịp ghi mã yêu cầu) hoặc đang chờ một yêu cầu
+        # khác: giữ yêu cầu tự duyệt chưa đóng để nhịp sau còn rút được khi job
+        # được liên kết đúng mã này.
+        return None
 
     def _log_unknown_script_once(self, short_id: str) -> None:
         if short_id in self._script_unknown_logged:

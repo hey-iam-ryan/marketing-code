@@ -4636,6 +4636,51 @@ class ApprovalDelegationTest(unittest.TestCase):
             )
         )
 
+    def test_script_revoke_waits_until_the_dispatcher_links_the_request(self):
+        self.send("tự duyệt 1 ngày", update_id=1, message_id=6310)
+        self.write_auto_script()
+        request = self.service.post_request(
+            CONTENT_ID,
+            kind=KIND_SCRIPT,
+            summary="Duyệt kịch bản",
+            pinned_hash=digest_of(SCRIPT_YAML),
+        )
+        link = {"job": DispatcherJobView("text_done", None, None)}
+        service = self.make_service(reader=lambda content_id: link["job"])
+        self.addCleanup(service.close)
+
+        self.fake.updates.append(
+            message_update(2, "dừng tự duyệt", message_id=6311)
+        )
+        service.tick(self.now[0])
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.settled_at)
+        self.assertIn(
+            request.short_id,
+            {
+                row.short_id
+                for row in self.store.delegated_requests_for_sweep()
+            },
+        )
+
+        link["job"] = DispatcherJobView(
+            "script_review", request.short_id, None
+        )
+        service.tick(self.now[0] + 1)
+
+        fresh = self.store.get_request(request.short_id)
+        assert fresh is not None
+        self.assertEqual(fresh.state, "expired")
+        self.assertTrue(
+            any(
+                "thu hồi hoặc hết hạn" in body.get("text", "")
+                for body in self.fake.bodies("editMessageText")
+            )
+        )
+
     def test_script_without_a_dispatcher_reader_is_not_withdrawn(self):
         self.send("tự duyệt 1 ngày", update_id=1, message_id=6118)
         self.write_auto_script()
