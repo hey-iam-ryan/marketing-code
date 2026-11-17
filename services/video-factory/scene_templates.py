@@ -97,6 +97,12 @@ BEAT_NESTS: dict[str, tuple[tuple[str, str], ...]] = {
     "news-image-zoom": (("caption", "asset"),),
 }
 
+# Độ dài hiệu ứng beat dài nhất trong ``kit/animations.css`` (fx-pop, fx-zoom-in,
+# fx-pan, fx-line-reveal, fx-highlight = 0,6 giây; các hiệu ứng còn lại 0,55 giây).
+# Beat bị kẹp để ``--beat`` + độ dài này không vượt thời lượng cảnh, nếu không beat
+# trên câu cuối ngắn bị cắt giữa animation; test parse CSS để giữ hằng số này đúng.
+BEAT_ANIMATION_S = 0.6
+
 SCENE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,%d}$" % MAX_SCENE_ID_CHARS)
 WORD_RE = re.compile(r"\S+")
 SPACE_RE = re.compile(r"\s+")
@@ -1370,13 +1376,14 @@ def _beat_styles(
 ) -> dict[str, BeatStyle]:
     """Slot -> (class ``fx-*``, mốc ``--beat``) từ số câu và mốc đo được.
 
-    Mốc lấy đúng phần tử ``sentence - 1`` của ``sentence_offsets`` và bị kẹp dưới
-    ``duration_s`` để beat không bao giờ rơi ra ngoài cửa sổ cảnh; kế hoạch không
-    bao giờ đóng góp giây. Slot lồng nhau (``BEAT_NESTS``) nhận mốc hiệu lực
-    ``max(con, cha)``: cha còn ẩn thì con cũng chưa được hiện.
+    Mốc lấy đúng phần tử ``sentence - 1`` của ``sentence_offsets`` và bị kẹp còn
+    ``max(0, duration_s - BEAT_ANIMATION_S)`` để beat không rơi ra ngoài cửa sổ cảnh và
+    hiệu ứng của nó chạy hết trong cảnh; kế hoạch không bao giờ đóng góp giây. Slot lồng
+    nhau (``BEAT_NESTS``) nhận mốc hiệu lực ``max(con, cha)``: cha còn ẩn thì con cũng
+    chưa được hiện.
     """
     styles: dict[str, BeatStyle] = {}
-    limit = max(0.0, duration_s - 0.001)
+    limit = max(0.0, duration_s - BEAT_ANIMATION_S)
     for beat in scene.get("beats") or ():
         index = int(beat["sentence"]) - 1
         if 0 <= index < len(offsets):

@@ -881,6 +881,17 @@ class BeatCatalogTest(unittest.TestCase):
             "mỗi hiệu ứng phải có một class CSS riêng",
         )
 
+    def test_beat_animation_budget_covers_the_longest_fx_animation(self):
+        """Code kẹp beat theo độ dài hiệu ứng dài nhất trong kit, không theo 1 ms."""
+        durations = [
+            float(value)
+            for value in re.findall(
+                r"\.fx-[a-z-]+\s*\{[^}]*?animation-duration:\s*([\d.]+)s", ANIMATIONS
+            )
+        ]
+        self.assertEqual(len(durations), len(scene_templates.MOTION_EFFECTS))
+        self.assertGreaterEqual(scene_templates.BEAT_ANIMATION_S, max(durations))
+
     def test_every_effect_class_is_a_css_only_beat_animation(self):
         for name, class_name in scene_templates.MOTION_EFFECTS.items():
             with self.subTest(effect=name):
@@ -1060,8 +1071,28 @@ class BeatRenderTest(unittest.TestCase):
             assets=ASSETS,
             sentence_offsets=[0.0, 12.0],
         )
-        self.assertIn('class="headline fx-pop" style="--beat: 3.999s"', section)
+        self.assertIn('class="headline fx-pop" style="--beat: 3.400s"', section)
         self.assertNotIn("--beat: 12", section)
+
+    def test_short_final_sentence_leaves_room_for_the_whole_effect(self):
+        """Beat trên câu cuối ngắn không bị cắt giữa animation 0,6 giây."""
+        payload = entry("kinetic-quote")
+        payload["beats"] = [{"slot": "lines", "sentence": 2, "effect": "pop"}]
+        duration = 2.0
+        section = scene_templates.render_scene(
+            payload,
+            scene_id="s1",
+            start_s=0,
+            duration_s=duration,
+            assets=ASSETS,
+            sentence_offsets=[0.0, 1.9],
+        )
+        match = re.search(r'--beat: ([\d.]+)s', section)
+        self.assertIsNotNone(match)
+        assert match is not None
+        offset = float(match.group(1))
+        self.assertAlmostEqual(offset, duration - scene_templates.BEAT_ANIMATION_S)
+        self.assertLessEqual(offset + scene_templates.BEAT_ANIMATION_S, duration)
 
     def test_nested_caption_waits_for_the_asset_beat_that_hides_it(self):
         """``tpl-caption`` nằm trong khối ảnh: cha còn ẩn thì con cũng chưa được hiện."""

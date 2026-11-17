@@ -67,6 +67,10 @@ không có giá trị thời gian nào do model sinh.
   `animation-delay`/`--beat` bằng tay trong HTML cảnh.
 - Hiệu ứng ngắn (≤ 0,6 giây) để cảnh 2–3 giây vẫn hiện xong; mọi thứ thuần CSS
   keyframes trong file này, không JavaScript, không tài nguyên ngoài.
+- Khi một phần tử có beat, class `fx-*` thay thế hiệu ứng `delay-N` của kit trên chính
+  phần tử đó (một animation, không chồng hai) — đây là thiết kế của beat, không phải lỗi.
+- `scene_templates.py` kẹp `--beat` còn `duration_s - 0,6` giây (`BEAT_ANIMATION_S`,
+  bằng hiệu ứng dài nhất ở trên) nên beat trên câu cuối ngắn vẫn chạy hết hiệu ứng.
 
 ## Bộ dựng cảnh từ kế hoạch JSON (T052 phase 1)
 

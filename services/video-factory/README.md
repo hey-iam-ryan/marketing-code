@@ -75,8 +75,10 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   `data-duration`, `--start`, `--d`) chỉ đến từ tham số đo TTS. Với beats, phần tử của
   slot nhận thêm class `fx-<effect>` và `style="--beat: <giây>s"`; mốc là phần tử
   `sentence - 1` của `sentence_offsets` (mốc bắt đầu từng câu trong cảnh, do Ops cộng
-  dồn từ thời lượng câu trong `voice.json`), định dạng 3 chữ số thập phân và kẹp dưới
-  `duration_s`. Slot lồng nhau nhận mốc hiệu lực `max(con, cha)` — hiện chỉ
+  dồn từ thời lượng câu trong `voice.json`), định dạng 3 chữ số thập phân và kẹp còn
+  `max(0, duration_s - BEAT_ANIMATION_S)` — `BEAT_ANIMATION_S` = 0,6 giây, độ dài hiệu
+  ứng dài nhất trong `kit/animations.css`, nên hiệu ứng của beat chạy hết trong cảnh.
+  Slot lồng nhau nhận mốc hiệu lực `max(con, cha)` — hiện chỉ
   `news-image-zoom` lồng `caption` trong khối ảnh của slot `asset`, nên chú thích không
   hiện sớm hơn ảnh còn ẩn. Không có beats hoặc không có `sentence_offsets` thì HTML giống hệt trước
   T070.
