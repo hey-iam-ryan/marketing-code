@@ -40,6 +40,7 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -70,12 +71,18 @@ IMAGE_FACTORY_ENABLED_ENV = "IMAGE_FACTORY_ENABLED"
 REPO_ENV = "DISPATCHER_GITHUB_REPO"
 INTERVAL_ENV = "DISPATCHER_INTERVAL_SECONDS"
 STATE_DB_ENV = "DISPATCHER_STATE_DB"
+STATUS_FILE_ENV = "DISPATCHER_STATUS_FILE"
 REPO_ROOT_ENV = "DISPATCHER_REPO_ROOT"
 VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
 GITHUB_TOKEN_ENV = "PLANNER_GITHUB_TOKEN"
 RENDER_TIMEOUT_ENV = "DISPATCHER_RENDER_TIMEOUT_SECONDS"
 MAX_STEP_ATTEMPTS_ENV = "DISPATCHER_MAX_STEP_ATTEMPTS"
 DEFAULT_STATE_DB = "/data/ops-dispatcher.db"
+# Bản trạng thái JSON chỉ đọc cho ops-mcp: Dispatcher (người ghi duy nhất) ghi vào
+# volume ops-status; ops-mcp mount volume đó chỉ đọc, không thấy DB duyệt/ops-data.
+DEFAULT_STATUS_FILE = "/ops-status/dispatcher-status.json"
+STATUS_SNAPSHOT_VERSION = 1
+STATUS_SNAPSHOT_MAX_AGE_SECONDS = 300
 DEFAULT_INTERVAL_SECONDS = 90
 MIN_INTERVAL_SECONDS = 60
 MAX_INTERVAL_SECONDS = 120
@@ -225,6 +232,7 @@ class DispatcherSettings:
     repo: str
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     state_db: str = DEFAULT_STATE_DB
+    status_file: str = DEFAULT_STATUS_FILE
     packages_root: str | None = None
     render_timeout_seconds: int = DEFAULT_RENDER_TIMEOUT_SECONDS
     max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS
@@ -459,6 +467,7 @@ def dispatcher_settings_from_env(
         repo=repo,
         interval_seconds=interval,
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+        status_file=_env_text(env, STATUS_FILE_ENV) or DEFAULT_STATUS_FILE,
         packages_root=root or None,
         render_timeout_seconds=render_timeout,
         max_step_attempts=max_step_attempts,
@@ -711,6 +720,26 @@ class DispatcherStore:
             ).fetchall()
         return [_job_from_row(row) for row in rows]
 
+    def state_entered_at(
+        self, content_id: str, state: str, fallback: float
+    ) -> float:
+        """Mốc job vào ``state`` theo ``job_events``; DB cũ/thiếu bảng dùng ``fallback``."""
+        try:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT at, to_state FROM job_events WHERE content_id = ?"
+                    " ORDER BY id DESC LIMIT 1",
+                    (content_id,),
+                ).fetchone()
+        except sqlite3.Error:
+            return float(fallback)
+        if row is None or str(row["to_state"]) != state:
+            return float(fallback)
+        try:
+            return float(row["at"])
+        except (TypeError, ValueError):
+            return float(fallback)
+
     def update(
         self,
         content_id: str,
@@ -955,6 +984,75 @@ def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
     )
 
 
+def build_status_snapshot(
+    store: DispatcherStore,
+    now: float,
+    *,
+    max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
+) -> dict[str, Any]:
+    """Bản trạng thái nhỏ cho ops-mcp: job đang chạy hoặc có lỗi, đã làm sạch.
+
+    Dispatcher là **người ghi duy nhất** của bản này. Chỉ chứa dữ liệu vận hành của
+    ``dispatcher_jobs`` (không có nguyên văn tin nhắn duyệt hay user id), nên volume
+    chia sẻ với ops-mcp không lộ DB duyệt.
+    """
+    moment = float(now)
+    counts = {state: 0 for state in STATES}
+    jobs: list[dict[str, Any]] = []
+    for job in store.list_jobs():
+        counts[job.state] = counts.get(job.state, 0) + 1
+        has_error = bool((job.last_error or "").strip())
+        if job.state in TERMINAL_STATES and not has_error:
+            continue
+        entered = store.state_entered_at(job.content_id, job.state, job.updated_at)
+        jobs.append(
+            {
+                "content_id": job.content_id,
+                "card_number": job.card_number,
+                "state": job.state,
+                "active": job.state not in TERMINAL_STATES,
+                "minutes_in_state": int(max(0.0, moment - entered) // 60),
+                "step_attempts": job.step_attempts,
+                "stopped": job.step_attempts >= max_step_attempts,
+                "last_error": (
+                    _sanitize_error_detail(job.last_error) if has_error else None
+                ),
+                "updated_at": job.updated_at,
+            }
+        )
+    return {
+        "version": STATUS_SNAPSHOT_VERSION,
+        "generated_at": moment,
+        "counts": counts,
+        "jobs": jobs,
+    }
+
+
+def write_status_snapshot(path: str, payload: Mapping[str, Any]) -> None:
+    """Ghi bản trạng thái nguyên tử: tệp tạm cùng thư mục rồi ``os.replace``.
+
+    Người đọc không bao giờ thấy JSON dở dang, kể cả khi Ops bị dừng giữa lúc ghi.
+    """
+    target = os.fspath(path)
+    directory = os.path.dirname(target) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".dispatcher-status-", suffix=".tmp", dir=directory
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp_path)
+        raise
+
+
 class InlineExecutor:
     """Chạy bước ngay trong lượt gọi; dùng cho test và lúc tắt chạy nền."""
 
@@ -1071,6 +1169,9 @@ class Dispatcher:
         moment = self._clock() if now is None else float(now)
         with self._lock:
             if self._busy:
+                # Bước dài đang chạy: vẫn làm mới bản trạng thái để tool MCP không
+                # báo "Ops chưa cập nhật" nhầm trong lúc dựng/đóng gói.
+                self._write_status_snapshot(moment)
                 return []
             last = self._store.last_tick()
             if last is not None and moment - last < self._settings.interval_seconds:
@@ -1102,27 +1203,48 @@ class Dispatcher:
 
     def _tick_once(self, now: float) -> list[str]:
         events: list[str] = []
-        if self._stopping:
-            return events
         try:
-            self._discover(now, events)
+            if self._stopping:
+                return events
+            try:
+                self._discover(now, events)
+            except Exception:
+                # Không log chi tiết: thông điệp mạng có thể chứa URL nội bộ.
+                self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
+            if self._stopping:
+                return events
+            self._reject_closed_cards(now, events)
+            self._settle_reviews(now, events)
+            if self._stopping:
+                return events
+            failed_render = self._advance_render_checks(now, events)
+            # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
+            # job khác vẫn chạy bước của mình.
+            self._advance_one_work_step(now, events, skip=failed_render)
+            if self._stopping:
+                return events
+            self._sync_cards(now)
+            return events
+        finally:
+            # Bản trạng thái cho ops-mcp được làm mới mỗi nhịp, kể cả khi một bước lỗi;
+            # lỗi ghi tệp chỉ là cảnh báo, không làm hỏng vòng Ops.
+            self._write_status_snapshot(now)
+
+    def _write_status_snapshot(self, now: float) -> None:
+        path = self._settings.status_file
+        if not path:
+            return
+        try:
+            payload = build_status_snapshot(
+                self._store,
+                now,
+                max_step_attempts=self._settings.max_step_attempts,
+            )
+            write_status_snapshot(path, payload)
         except Exception:
-            # Không log chi tiết: thông điệp mạng có thể chứa URL nội bộ.
-            self._log.warning("Dispatcher: không đọc được thẻ Ready; bỏ lượt này")
-        if self._stopping:
-            return events
-        self._reject_closed_cards(now, events)
-        self._settle_reviews(now, events)
-        if self._stopping:
-            return events
-        failed_render = self._advance_render_checks(now, events)
-        # Lỗi dựng của một job chỉ chặn ghi yêu cầu mới cho chính job đó trong lượt này;
-        # job khác vẫn chạy bước của mình.
-        self._advance_one_work_step(now, events, skip=failed_render)
-        if self._stopping:
-            return events
-        self._sync_cards(now)
-        return events
+            self._log.warning(
+                "Dispatcher: không ghi được bản trạng thái %s; thử lượt sau", path
+            )
 
     # ------------------------------------------------------------------ nhận thẻ
 
@@ -2063,7 +2185,17 @@ class Dispatcher:
                 # Job lỗi không được chặn job phía sau; vẫn tối đa một bước thành
                 # công mỗi nhịp vì nhánh thành công ở trên trả về ngay.
                 continue
-            after = self._store.get(job.content_id)
+            try:
+                after = self._store.get(job.content_id)
+            except Exception:
+                # Lỗi đọc lại trạng thái chỉ làm mất dòng log chuyển trạng thái; bước đã
+                # xong vẫn phải trả lượt để nhịp sau tiếp tục job khác.
+                after = None
+                self._log.warning(
+                    "Dispatcher: không đọc lại được trạng thái %s sau %s",
+                    job.content_id,
+                    label,
+                )
             self._log.info(
                 "Dispatcher: %s xong %s sau %.1f giây (%s → %s)",
                 job.content_id,
@@ -2539,9 +2671,13 @@ class Dispatcher:
     def _comment_step_once(
         self, job: DispatcherJob, *, step: str, message: str, now: float
     ) -> None:
-        """Bình luận bắt đầu bước dài đúng một lần cho mỗi job/bước/lần thử."""
-        step_key = self._work_step_key(job)
-        attempts = job.step_attempts if job.step_key == step_key else 0
+        """Bình luận bắt đầu bước dài đúng một lần cho mỗi job/bước/thế hệ.
+
+        Mốc không gồm số lần thử: lần thử lại trong cùng thế hệ không đăng lại bình
+        luận. Ghi mốc là **at-least-once**: nếu tiến trình chết sau khi đăng bình luận
+        nhưng trước khi lưu ``step_comment``, lượt sau đăng lại (có thể trùng một lần),
+        không bao giờ mất bình luận.
+        """
         try:
             generation = sum(
                 1
@@ -2550,7 +2686,7 @@ class Dispatcher:
             )
         except Exception:
             generation = 0
-        marker = f"{step}:{generation}:{attempts + 1}"
+        marker = f"{step}:{generation}"
         if job.step_comment == marker:
             return
         if not self._comment_card(job, message):
@@ -3887,6 +4023,7 @@ __all__ = [
     "DEFAULT_INTERVAL_SECONDS",
     "DEFAULT_RENDER_TIMEOUT_SECONDS",
     "DEFAULT_STATE_DB",
+    "DEFAULT_STATUS_FILE",
     "Dispatcher",
     "DispatcherError",
     "DispatcherJob",
@@ -3914,6 +4051,9 @@ __all__ = [
     "RenderStep",
     "SCRIPT_REVIEW",
     "STATES",
+    "STATUS_FILE_ENV",
+    "STATUS_SNAPSHOT_MAX_AGE_SECONDS",
+    "STATUS_SNAPSHOT_VERSION",
     "StepError",
     "TEXT_DONE",
     "TelegramApprovalChannel",
@@ -3922,6 +4062,8 @@ __all__ = [
     "TextStep",
     "ThreadExecutor",
     "VideoFactoryRenderStep",
+    "build_status_snapshot",
     "dispatcher_settings_from_env",
     "parse_card_brief",
+    "write_status_snapshot",
 ]

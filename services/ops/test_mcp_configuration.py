@@ -110,15 +110,21 @@ class MCPConfigurationTest(unittest.TestCase):
             self.assertTrue(mounts[0].endswith(':ro'), target)
             self.assertTrue((ROOT / 'infra' / mounts[0].split(':')[0]).is_file(), target)
         self.assertNotIn('ops-data:/data', service['volumes'])
-        self.assertIn('ops-data:/ops-data:ro', service['volumes'])
+        self.assertNotIn('ops-data:/ops-data:ro', service['volumes'])
+        self.assertIn('ops-status:/ops-status:ro', service['volumes'])
         self.assertEqual(
-            service['environment']['DISPATCHER_STATE_DB'],
-            '/ops-data/ops-dispatcher.db',
+            service['environment']['DISPATCHER_STATUS_FILE'],
+            '${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}',
         )
+        self.assertNotIn('DISPATCHER_STATE_DB', service['environment'])
+        self.assertNotIn('DISPATCHER_MAX_STEP_ATTEMPTS', service['environment'])
+        ops_service = compose['services']['ops']
+        self.assertIn('ops-status:/ops-status', ops_service['volumes'])
         self.assertEqual(
-            service['environment']['DISPATCHER_MAX_STEP_ATTEMPTS'],
-            '${DISPATCHER_MAX_STEP_ATTEMPTS:-5}',
+            ops_service['environment']['DISPATCHER_STATUS_FILE'],
+            '${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}',
         )
+        self.assertIn('ops-status', compose['volumes'])
         self.assertIn('script-drafts-data:/data', service['volumes'])
         self.assertIn('script-drafts-data', compose['volumes'])
         self.assertEqual(service['env_file'], [{'path': './secrets/ops-mcp.env', 'required': False}])

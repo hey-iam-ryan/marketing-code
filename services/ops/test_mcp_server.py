@@ -56,6 +56,30 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('rendering', str(result))
         self.assertEqual(calls, [True])
 
+    async def test_dispatcher_status_read_errors_keep_a_code(self):
+        from mcp_server import make_server
+        import ops_status
+
+        def status():
+            raise ops_status.DispatcherStatusError(
+                'status_snapshot_invalid',
+                'Bản trạng thái của Ops không hợp lệ; chờ Ops cập nhật lại',
+            )
+
+        class Fake:
+            def list_briefs(self): return {'briefs': []}
+            def list_script_drafts(self): return {'drafts': []}
+            def create_script_draft(self, brief_id): return {'content_id': brief_id}
+            def send_script_draft(self, content_id): return {'content_id': content_id}
+            def resend_approval(self, content_id): return {'content_id': content_id}
+            def get_bot_info(self): return {'review_chat_status': 'member'}
+        server = make_server(Fake(), dispatcher_jobs=status)
+        result = await server.call_tool('list_dispatcher_jobs', {})
+        text = str(result)
+        self.assertIn('status_snapshot_invalid', text)
+        self.assertIn('Bản trạng thái của Ops không hợp lệ', text)
+        self.assertNotIn('Lỗi nội bộ', text)
+
     async def test_draft_error_response_keeps_error_and_adds_safe_fields(self):
         from mcp_server import make_server
         from script_drafts import DraftError

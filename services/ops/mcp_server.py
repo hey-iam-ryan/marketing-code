@@ -37,6 +37,8 @@ def make_server(service, *, dispatcher_jobs=None):
             return await asyncio.to_thread(method, *args)
         except DraftError as exc:
             return error_payload(exc)
+        except ops_status.DispatcherStatusError as exc:
+            return {"error": str(exc), "code": exc.code}
         except Exception:
             return {"error": "Lỗi nội bộ khi xử lý yêu cầu"}
 
@@ -50,7 +52,7 @@ def make_server(service, *, dispatcher_jobs=None):
         return await invoke(service.list_script_drafts)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True),
-                 description="Đọc trạng thái job Dispatcher: job đang chạy hoặc lỗi kèm trạng thái, số phút trong trạng thái, số lần thử và lỗi cuối; không thay đổi dữ liệu.")
+                 description="Đọc bản trạng thái job Dispatcher do Ops ghi: job đang chạy hoặc lỗi kèm trạng thái, số phút trong trạng thái, số lần thử và lỗi cuối đã làm sạch. Trả ok=false kèm code/error khi Ops chưa cập nhật; không mở DB, không thay đổi dữ liệu.")
     async def list_dispatcher_jobs() -> dict:
         return await invoke(read_dispatcher_jobs)
 

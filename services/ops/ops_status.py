@@ -2,9 +2,11 @@
 
 Chỉ dùng thư viện chuẩn. Mọi SQLite được mở bằng URI ``file:<path>?mode=ro`` với
 ``uri=True``; mô-đun **không** dựng ``OpsQueue``/``DispatcherStore``/``ApprovalStore``
-(các constructor này migrate và bật WAL), không ghi tệp, không gọi mạng. Biến môi trường
-chỉ được đọc **tên** và đường dẫn DB; giá trị bí mật không bao giờ được in. Chi tiết lỗi
-đi qua ``dispatcher._sanitize_error_detail`` trước khi ra màn hình/JSON.
+(các constructor này migrate và bật WAL), không ghi tệp, không gọi mạng. Riêng
+``collect_dispatcher_jobs`` (tool MCP) đọc bản JSON do Dispatcher ghi trên volume
+``ops-status``, không mở DB. Biến môi trường chỉ được đọc **tên** và đường dẫn DB; giá trị
+bí mật không bao giờ được in. Chi tiết lỗi đi qua ``dispatcher._sanitize_error_detail``
+trước khi ra màn hình/JSON.
 
 Chạy trong thư mục ``services/ops`` (hoặc trong container Ops)::
 
@@ -28,12 +30,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import math
 import os
 import sqlite3
 import sys
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -70,6 +74,15 @@ DEFAULT_TIMEZONE = "Asia/Saigon"
 DISPATCHER_DB_ENV = "DISPATCHER_STATE_DB"
 APPROVAL_DB_ENV = "APPROVAL_STATE_DB"
 MAX_STEP_ATTEMPTS_ENV = dispatcher.MAX_STEP_ATTEMPTS_ENV
+STATUS_FILE_ENV = dispatcher.STATUS_FILE_ENV
+DEFAULT_STATUS_FILE = dispatcher.DEFAULT_STATUS_FILE
+STATUS_SNAPSHOT_VERSION = dispatcher.STATUS_SNAPSHOT_VERSION
+STATUS_SNAPSHOT_MAX_AGE_SECONDS = dispatcher.STATUS_SNAPSHOT_MAX_AGE_SECONDS
+_STATUS_SNAPSHOT_MISSING = "status_snapshot_missing"
+_STATUS_SNAPSHOT_STALE = "status_snapshot_stale"
+_STATUS_SNAPSHOT_UNREADABLE = "status_snapshot_unreadable"
+_STATUS_SNAPSHOT_INVALID = "status_snapshot_invalid"
+_LOG = logging.getLogger(__name__)
 
 _DISPATCHER_COLUMNS = frozenset(
     {"content_id", "card_number", "state", "last_error", "step_attempts", "updated_at"}
@@ -392,26 +405,216 @@ def _read_queue(conn: sqlite3.Connection | None) -> dict[str, Any]:
     return result
 
 
+class DispatcherStatusError(Exception):
+    """Bản trạng thái không đọc/không hiểu được; ``code`` cho máy đọc.
+
+    Thông điệp luôn là câu tiếng Việt an toàn (không đường dẫn, không nội dung tệp),
+    để tool MCP trả lỗi rõ thay vì "Lỗi nội bộ".
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _empty_counts() -> dict[str, int]:
+    return {state: 0 for state in dispatcher.STATES}
+
+
+def _status_payload(
+    *,
+    ok: bool,
+    present: bool,
+    stale: bool,
+    generated_at: float | None,
+    age_seconds: float | None,
+    counts: Mapping[str, Any] | None = None,
+    jobs: list[Any] | None = None,
+    code: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "version": STATUS_SNAPSHOT_VERSION,
+        "ok": ok,
+        "present": present,
+        "stale": stale,
+        "generated_at": generated_at,
+        "age_seconds": age_seconds,
+        "max_age_seconds": STATUS_SNAPSHOT_MAX_AGE_SECONDS,
+        "counts": dict(counts) if counts is not None else _empty_counts(),
+        "jobs": list(jobs or []),
+    }
+    if code is not None:
+        payload["code"] = code
+    if error is not None:
+        payload["error"] = error
+    return payload
+
+
+def _snapshot_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} phải là số")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{label} phải là số hữu hạn")
+    return result
+
+
+def _snapshot_jobs(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ValueError("jobs phải là danh sách")
+    jobs: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            raise ValueError("job phải là object")
+        content_id = item.get("content_id")
+        state = item.get("state")
+        if not isinstance(content_id, str) or not content_id:
+            raise ValueError("job thiếu content_id")
+        if not isinstance(state, str) or state not in dispatcher.STATES:
+            raise ValueError("job có state không hợp lệ")
+        card_number = item.get("card_number")
+        if (
+            isinstance(card_number, bool)
+            or not isinstance(card_number, int)
+            or card_number < 1
+        ):
+            raise ValueError("job có card_number không hợp lệ")
+        minutes = item.get("minutes_in_state")
+        if minutes is not None and (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int)
+            or minutes < 0
+        ):
+            raise ValueError("job có minutes_in_state không hợp lệ")
+        attempts = item.get("step_attempts")
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            raise ValueError("job có step_attempts không hợp lệ")
+        stopped = item.get("stopped")
+        if not isinstance(stopped, bool):
+            raise ValueError("job có stopped không hợp lệ")
+        active = item.get("active")
+        if not isinstance(active, bool):
+            raise ValueError("job có active không hợp lệ")
+        last_error = item.get("last_error")
+        if last_error is not None and not isinstance(last_error, str):
+            raise ValueError("job có last_error không hợp lệ")
+        jobs.append(
+            {
+                "content_id": content_id,
+                "card_number": card_number,
+                "state": state,
+                "active": active,
+                "minutes_in_state": minutes,
+                "step_attempts": attempts,
+                "stopped": stopped,
+                "last_error": _clean_error(last_error),
+                "updated_at": _snapshot_number(
+                    item.get("updated_at"), "updated_at"
+                ),
+            }
+        )
+    return jobs
+
+
+def _snapshot_counts(value: object) -> dict[str, int]:
+    counts = _empty_counts()
+    if not isinstance(value, Mapping):
+        return counts
+    for state, count in value.items():
+        if isinstance(state, str) and isinstance(count, int) and not isinstance(
+            count, bool
+        ):
+            counts[state] = max(0, count)
+    return counts
+
+
+def _parse_status_snapshot(
+    payload: object,
+) -> tuple[float, dict[str, int], list[dict[str, Any]]]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("bản trạng thái phải là object")
+    if payload.get("version") != STATUS_SNAPSHOT_VERSION:
+        raise ValueError("phiên bản bản trạng thái không hỗ trợ")
+    generated_at = _snapshot_number(payload.get("generated_at"), "generated_at")
+    counts = _snapshot_counts(payload.get("counts"))
+    jobs = _snapshot_jobs(payload.get("jobs"))
+    return generated_at, counts, jobs
+
+
 def collect_dispatcher_jobs(
     env: Mapping[str, str], now: float
 ) -> dict[str, Any]:
     """Trạng thái job Dispatcher cho tool MCP chỉ đọc của Hermes.
 
-    Chỉ mở ``DISPATCHER_STATE_DB`` bằng URI ``mode=ro``; không đọc DB duyệt/hàng đợi,
-    không dựng store và không ghi tệp. DB chưa có trả ``present: false`` thay vì lỗi.
+    Đọc **bản JSON** do Dispatcher ghi nguyên tử vào volume ``ops-status``; không mở
+    DB, không đọc DB duyệt/hàng đợi và không ghi tệp. Thiếu bản trạng thái hoặc bản
+    cũ quá ``STATUS_SNAPSHOT_MAX_AGE_SECONDS`` trả ``ok: false`` kèm ``code`` và câu
+    giải thích, không phải lỗi nội bộ.
     """
     now = _require_epoch("now", now)
-    max_attempts = _max_step_attempts(env)
-    path = _env_text(env, DISPATCHER_DB_ENV) or dispatcher.DEFAULT_STATE_DB
-    conn = open_readonly(path)
+    path = _env_text(env, STATUS_FILE_ENV) or DEFAULT_STATUS_FILE
     try:
-        result = _read_dispatcher(conn, now, max_attempts)
-    finally:
-        if conn is not None:
-            conn.close()
-    result["generated_at"] = now
-    result["max_step_attempts"] = max_attempts
-    return result
+        raw = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        _LOG.warning("ops_status: chưa có bản trạng thái Dispatcher; có thể Ops đang dừng")
+        return _status_payload(
+            ok=False,
+            present=False,
+            stale=False,
+            generated_at=None,
+            age_seconds=None,
+            code=_STATUS_SNAPSHOT_MISSING,
+            error=(
+                "Ops chưa cập nhật trạng thái; chưa có bản trạng thái,"
+                " có thể Ops đang dừng"
+            ),
+        )
+    except OSError:
+        _LOG.warning("ops_status: không đọc được bản trạng thái Dispatcher")
+        raise DispatcherStatusError(
+            _STATUS_SNAPSHOT_UNREADABLE,
+            "Không đọc được bản trạng thái của Ops; có thể Ops đang dừng",
+        ) from None
+    try:
+        generated_at, counts, jobs = _parse_status_snapshot(json.loads(raw))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        _LOG.warning("ops_status: bản trạng thái Dispatcher không hợp lệ")
+        raise DispatcherStatusError(
+            _STATUS_SNAPSHOT_INVALID,
+            "Bản trạng thái của Ops không hợp lệ; chờ Ops cập nhật lại",
+        ) from None
+
+    age = max(0.0, now - generated_at)
+    if age > STATUS_SNAPSHOT_MAX_AGE_SECONDS:
+        minutes = int(age // 60)
+        _LOG.warning(
+            "ops_status: bản trạng thái Dispatcher cũ %s phút; có thể Ops đang dừng",
+            minutes,
+        )
+        return _status_payload(
+            ok=False,
+            present=True,
+            stale=True,
+            generated_at=generated_at,
+            age_seconds=age,
+            counts=counts,
+            jobs=jobs,
+            code=_STATUS_SNAPSHOT_STALE,
+            error=(
+                f"Ops chưa cập nhật trạng thái {minutes} phút;"
+                " có thể Ops đang dừng"
+            ),
+        )
+    return _status_payload(
+        ok=True,
+        present=True,
+        stale=False,
+        generated_at=generated_at,
+        age_seconds=age,
+        counts=counts,
+        jobs=jobs,
+    )
 
 
 def collect_status(

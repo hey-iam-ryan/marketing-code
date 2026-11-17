@@ -162,6 +162,9 @@ services:
       DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}
       DISPATCHER_INTERVAL_SECONDS: ${DISPATCHER_INTERVAL_SECONDS:-90}
       DISPATCHER_STATE_DB: ${DISPATCHER_STATE_DB:-/data/ops-dispatcher.db}
+      # Bản JSON trạng thái cho ops-mcp; cùng một biến ở cả hai service, trên volume
+      # ops-status. Ops là người ghi duy nhất; ops-mcp chỉ mount volume này để đọc.
+      DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
       DISPATCHER_REPO_ROOT: ${DISPATCHER_REPO_ROOT:-/app}
       # protocol.py của Video Factory mount chỉ đọc bên dưới; timeout một lượt dựng (giây).
       VIDEO_FACTORY_DIR: ${VIDEO_FACTORY_DIR:-/app/video-factory}
@@ -185,6 +188,8 @@ services:
       PLANNER_ALLOWED_DOMAINS: ${PLANNER_ALLOWED_DOMAINS:-}
     volumes:
       - ops-data:/data
+      # Bản trạng thái JSON nhỏ cho ops-mcp; Ops là người ghi duy nhất vào volume này.
+      - ops-status:/ops-status
       # Yêu cầu gửi lại duyệt: chỉ tệp content_id, không chứa DB duyệt hay nội dung.
       - approval-requests-data:/approval-requests
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
@@ -288,16 +293,15 @@ services:
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
       # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
-      # không có quyền ghi vào ops-data/DB duyệt.
+      # không có quyền ghi vào DB duyệt hay hàng đợi đăng.
       APPROVAL_RESEND_DIR: ${APPROVAL_RESEND_DIR:-/approval-requests}
-      # Tool list_dispatcher_jobs chỉ đọc DB Dispatcher trên volume ops-data, mount
-      # chỉ đọc tại /ops-data; ops-mcp không ghi được DB duyệt hay hàng đợi đăng.
-      DISPATCHER_STATE_DB: /ops-data/ops-dispatcher.db
-      DISPATCHER_MAX_STEP_ATTEMPTS: ${DISPATCHER_MAX_STEP_ATTEMPTS:-5}
+      # Tool list_dispatcher_jobs chỉ đọc bản trạng thái JSON trên volume ops-status,
+      # mount chỉ đọc; ops-mcp không mount ops-data nên không thấy DB duyệt/hàng đợi.
+      DISPATCHER_STATUS_FILE: ${DISPATCHER_STATUS_FILE:-/ops-status/dispatcher-status.json}
     volumes:
       - script-drafts-data:/data
       - approval-requests-data:/approval-requests
-      - ops-data:/ops-data:ro
+      - ops-status:/ops-status:ro
       - content-data:${PACKAGES_ROOT:-/packages}
       - ${BRIEFS_HOST_DIR:-../templates}:/briefs:ro
       # Dây chuyền chữ cần các file ngoài build context, mount chỉ đọc như service ops.
@@ -437,6 +441,7 @@ networks:
 volumes:
   hermes-home:
   ops-data:
+  ops-status:
   script-drafts-data:
   approval-requests-data:
   content-data:

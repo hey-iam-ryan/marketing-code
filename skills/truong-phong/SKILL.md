@@ -85,11 +85,15 @@ có lỗi với `content_id`, số thẻ, `state`, `active`, `minutes_in_state`,
 đoán.
 
 Các trạng thái của job: `new`/`text_done` (đang chuẩn bị kịch bản), `script_review` (chờ
-duyệt kịch bản), `rendering` (đang dựng video), `rendered`/`packaged` (đang đóng gói),
-`package_review` (chờ duyệt gói), `queued` (đã duyệt gói, chờ đăng), `rejected` (bị từ
-chối/dừng). `last_error` khác rỗng là bước đang lỗi và sẽ thử lại; `stopped: true` nghĩa
-là đã chạm giới hạn thử, cần người xử lý (Dispatcher chỉ thử lại sau khi thẻ được đánh
-`tt:ready` lại).
+duyệt kịch bản), `rendering` (đang dựng video), `rendered` (dựng xong, đang chờ đóng gói),
+`packaged` (đã đóng gói xong, đang chờ gửi/đang chờ duyệt gói), `package_review` (chờ
+duyệt gói), `queued` (đã duyệt gói, chờ đăng), `rejected` (bị từ chối/dừng).
+`last_error` khác rỗng trong lúc `rendering` có thể chỉ là ghi chú quá hạn chờ (video dựng
+lâu) trong khi vẫn đang chờ, không chắc là lỗi; đọc `stopped` và `step_attempts` trước khi
+kết luận "lỗi". `stopped: true` nghĩa là đã chạm giới hạn thử, cần người xử lý (Dispatcher
+chỉ thử lại sau khi thẻ được đánh `tt:ready` lại). Nếu tool trả `stale: true`/`ok: false`
+kèm `code` và `error` (ví dụ "Ops chưa cập nhật trạng thái N phút; có thể Ops đang dừng"),
+báo đúng câu đó cho Giám đốc và không đoán trạng thái từ dữ liệu cũ.
 
 **Không** dùng trạng thái manifest của gói kịch bản (`list_script_drafts`) để kết luận video
 đang dựng hay bị kẹt. `script_approved` chỉ nghĩa là **kịch bản đã được duyệt**; giá trị
