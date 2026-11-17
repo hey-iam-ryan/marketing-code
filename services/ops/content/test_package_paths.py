@@ -59,6 +59,12 @@ class ScanPackageRelpathsTest(unittest.TestCase):
         )
         self.write("scene_plan.json", b'{"scenes": []}')
         self.write("director.json", b'{"status": "ok"}')
+        for name in (
+            "composition.pre-director.html",
+            "scene_plan.pre-director.json",
+            "render.request.pre-director",
+        ):
+            self.write(name, b"old")
         after = package_module.collect_file_hashes(
             root, self.directory.name, scan_package_relpaths(self.directory)
         )

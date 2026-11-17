@@ -3975,6 +3975,10 @@ class VideoFactoryRenderStep:
         self._store = store
         self._protocol: ModuleType | None = None
         self._local_motion_attempts: dict[tuple[str, str, str], int] = {}
+        # T070 slice 2: cặp (kịch bản, giọng) đã chạy Đạo diễn dựng trong tiến trình này.
+        # Ghi **trước** khi chạy để một lần ghi ``director.json`` lỗi không làm lượt sau
+        # gọi lại ffmpeg + model cho cùng cặp (hạn cứng một vòng).
+        self._local_director_rounds: set[tuple[str, str, str]] = set()
         # T070 slice 2: Đạo diễn dựng dùng client/ffmpeg/đồng hồ tiêm được trong test.
         self._director_client_factory = director_client_factory
         self._director_runner = director_runner
@@ -4103,6 +4107,8 @@ class VideoFactoryRenderStep:
     def reset(self, content_id: str) -> None:
         protocol = self._load_protocol()
         try:
+            from content import package_paths
+
             directory = protocol.package_dir(self._root, content_id)
             for name in (
                 protocol.REQUEST_NAME,
@@ -4112,6 +4118,7 @@ class VideoFactoryRenderStep:
                 protocol.VOICE_DONE_NAME,
                 protocol.VOICE_FAILED_NAME,
                 protocol.VOICE_MANIFEST_NAME,
+                *sorted(package_paths.DIRECTOR_ARTIFACT_NAMES),
             ):
                 _unlink_quietly(directory / name)
             voice_dir = directory / protocol.VOICE_DIR_NAME
@@ -4124,6 +4131,10 @@ class VideoFactoryRenderStep:
                 self._store.clear_motion_attempts(content_id)
             for key in [key for key in self._local_motion_attempts if key[0] == content_id]:
                 del self._local_motion_attempts[key]
+            for key in [
+                key for key in self._local_director_rounds if key[0] == content_id
+            ]:
+                self._local_director_rounds.discard(key)
         except StepError:
             raise
         except Exception as exc:
@@ -4162,6 +4173,11 @@ class VideoFactoryRenderStep:
                 failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
                 if failed_ns is not None and failed_ns >= request_ns:
                     payload = _read_json_object(directory / protocol.FAILED_NAME)
+                    # T070 slice 2: lượt dựng lại sau Đạo diễn lỗi thì trả bản dựng trước
+                    # Đạo diễn về một lần (không vòng lặp), để một composition hỏng không
+                    # làm hỏng cả job.
+                    if self._maybe_revert_director(protocol, directory, request, payload):
+                        return RenderStatus("pending")
                     return RenderStatus(
                         "failed",
                         _failure_detail(payload),
@@ -4213,21 +4229,36 @@ class VideoFactoryRenderStep:
         Công tắc ``RENDER_DIRECTOR_ENABLED`` mặc định tắt: khi tắt, đường ``done`` giữ
         nguyên như trước (không đọc/ghi thêm file). Đã có khối ``director`` trong
         ``render.request`` hoặc ``director.json`` ghim đúng digest/cặp (kịch bản, giọng)
-        thì không chạy lại — hạn cứng **một** vòng cho mỗi cặp. Mọi lỗi đều bị nuốt và
-        chỉ ghi WARNING: Đạo diễn không bao giờ làm hỏng hay chậm bước dựng.
+        thì không chạy lại — hạn cứng **một** vòng cho mỗi cặp, kể cả khi ghi
+        ``director.json`` lỗi (cặp đã chạy được ghi trong tiến trình trước khi gọi model).
+        Mọi lỗi đều bị nuốt và chỉ ghi WARNING: Đạo diễn không bao giờ làm hỏng hay chậm
+        bước dựng. Lô ghi đổi beat mang thêm bản sao trước Đạo diễn
+        (``*.pre-director.*``); ``status`` dùng chúng để trả bản cũ về khi lượt dựng lại
+        lỗi (:meth:`_maybe_revert_director`).
         """
-        from content import package_paths, render_director
-
-        env = self._environ if self._environ is not None else os.environ
-        if not render_director.director_enabled(env):
-            return False
         try:
+            from content import package_paths, render_director
+
+            env = self._environ if self._environ is not None else os.environ
+            if not render_director.director_enabled(env):
+                return False
             payload = dict(_read_json_object(request) or {})
             digest = _file_digest(request)
             if not payload or digest is None:
                 return False
             record = _read_json_object(directory / render_director.DIRECTOR_NAME)
             if render_director.already_reviewed(record, payload, digest):
+                return False
+            script_hash = payload.get("script_hash")
+            voice_digest = payload.get("voice_digest")
+            round_key = (
+                directory.name,
+                script_hash if isinstance(script_hash, str) else "",
+                voice_digest if isinstance(voice_digest, str) else "",
+            )
+            # Ghi trước khi chạy: ghi ``director.json`` lỗi không được làm lượt sau gọi
+            # lại ffmpeg + model cho cùng cặp (hạn cứng một vòng).
+            if round_key in self._local_director_rounds:
                 return False
             plan = _read_json_object(directory / render_director.SCENE_PLAN_NAME)
             report = _read_json_object(directory / protocol.REPORT_NAME) or {}
@@ -4238,6 +4269,7 @@ class VideoFactoryRenderStep:
                 if isinstance(raw_assets, list)
                 else []
             )
+            self._local_director_rounds.add(round_key)
             outcome = render_director.run(
                 video_path=directory / protocol.VIDEO_NAME,
                 report=report,
@@ -4250,8 +4282,6 @@ class VideoFactoryRenderStep:
                 environ=env,
                 clock=self._director_clock,
             )
-            script_hash = payload.get("script_hash")
-            voice_digest = payload.get("voice_digest")
             record = outcome.as_record(
                 render_request_sha256=digest,
                 script_hash=script_hash if isinstance(script_hash, str) else None,
@@ -4273,6 +4303,24 @@ class VideoFactoryRenderStep:
                     timespec="seconds"
                 )
                 new_request["director"] = outcome.as_request_block()
+                # Bản sao trước Đạo diễn phải đọc trước khi ghi đè composition/plan.
+                for source, backup in (
+                    (
+                        protocol.COMPOSITION_NAME,
+                        package_paths.PRE_DIRECTOR_COMPOSITION_NAME,
+                    ),
+                    (
+                        package_paths.SCENE_PLAN_NAME,
+                        package_paths.PRE_DIRECTOR_SCENE_PLAN_NAME,
+                    ),
+                    (protocol.REQUEST_NAME, package_paths.PRE_DIRECTOR_REQUEST_NAME),
+                ):
+                    data = _read_bytes_quietly(directory / source)
+                    if data is None:
+                        raise StepError(f"thiếu {source} để sao lưu trước Đạo diễn")
+                    files[
+                        protocol.safe_file(self._root, directory.name, backup)
+                    ] = data
                 files[
                     protocol.safe_file(
                         self._root, directory.name, protocol.COMPOSITION_NAME
@@ -4286,6 +4334,11 @@ class VideoFactoryRenderStep:
                 files[
                     protocol.safe_file(self._root, directory.name, protocol.REQUEST_NAME)
                 ] = _json_bytes(new_request)
+                # Marker cũ không được sống qua lô ghi: một ``render.done`` cũ làm
+                # ``status`` báo done cho composition chưa dựng (đồng hồ lùi, Ops chết).
+                # Yêu cầu ghi cuối cùng nên mtime của nó mới nhất trong gói.
+                _unlink_quietly(directory / protocol.DONE_NAME)
+                _unlink_quietly(directory / protocol.FAILED_NAME)
                 package_paths.write_files_atomically(files)
                 return True
             if outcome.status == render_director.STATUS_SKIPPED:
@@ -4301,6 +4354,98 @@ class VideoFactoryRenderStep:
                 type(exc).__name__,
             )
             return False
+
+    def _maybe_revert_director(
+        self,
+        protocol: ModuleType,
+        directory: Path,
+        request: Path,
+        failure: Mapping[str, Any] | None,
+    ) -> bool:
+        """Trả bản dựng trước Đạo diễn về khi lượt dựng lại lỗi; True nếu đã khôi phục.
+
+        Chỉ áp dụng khi ``render.request`` mang khối ``director`` (tức là lượt dựng lại
+        sau Đạo diễn) và cả ba bản sao ``*.pre-director.*`` còn nguyên. Composition, kế
+        hoạch và yêu cầu cũ được ghi lại nguyên tử, yêu cầu ghi **cuối** và mang
+        ``director_reverted: {reason}`` để Đạo diễn không bao giờ xem lại bản đó; marker
+        ``render.done``/``render.failed`` bị xoá trước khi ghi nên không còn trạng thái cũ.
+        Bản sao bị xoá sau khi khôi phục: một lần lỗi nữa đi đường ``failed`` bình thường,
+        không vòng lặp. Lỗi khôi phục thì trả False — ``status`` báo lỗi như trước.
+        """
+        try:
+            from content import package_paths
+
+            payload = _read_json_object(request)
+            if payload is None or not isinstance(payload.get("director"), Mapping):
+                return False
+            backups: dict[str, bytes] = {}
+            for name in (
+                package_paths.PRE_DIRECTOR_COMPOSITION_NAME,
+                package_paths.PRE_DIRECTOR_SCENE_PLAN_NAME,
+                package_paths.PRE_DIRECTOR_REQUEST_NAME,
+            ):
+                data = _read_bytes_quietly(directory / name)
+                if data is None:
+                    return False
+                backups[name] = data
+            try:
+                restored = json.loads(
+                    backups[package_paths.PRE_DIRECTOR_REQUEST_NAME].decode("utf-8")
+                )
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return False
+            if not isinstance(restored, Mapping):
+                return False
+            if (
+                restored.get("script_hash") != payload.get("script_hash")
+                or restored.get("voice_digest") != payload.get("voice_digest")
+            ):
+                # Bản sao của bản dựng khác thì không trả về: ở lại đường failed như trước.
+                return False
+            reason = _failure_reason(failure) or "render_failed"
+            restored_request = dict(restored)
+            restored_request.pop("director", None)
+            restored_request["created_at"] = datetime.now(timezone.utc).isoformat(
+                timespec="seconds"
+            )
+            restored_request["director_reverted"] = {"reason": reason}
+            record = dict(_read_json_object(directory / package_paths.DIRECTOR_NAME) or {})
+            record.setdefault("version", 1)
+            record["status"] = "reverted"
+            record["reason"] = reason
+            files = {
+                protocol.safe_file(
+                    self._root, directory.name, protocol.COMPOSITION_NAME
+                ): backups[package_paths.PRE_DIRECTOR_COMPOSITION_NAME],
+                protocol.safe_file(
+                    self._root, directory.name, package_paths.SCENE_PLAN_NAME
+                ): backups[package_paths.PRE_DIRECTOR_SCENE_PLAN_NAME],
+                protocol.safe_file(
+                    self._root, directory.name, package_paths.DIRECTOR_NAME
+                ): _json_bytes(record),
+                protocol.safe_file(
+                    self._root, directory.name, protocol.REQUEST_NAME
+                ): _json_bytes(restored_request),
+            }
+            _unlink_quietly(directory / protocol.DONE_NAME)
+            _unlink_quietly(directory / protocol.FAILED_NAME)
+            package_paths.write_files_atomically(files)
+            for name in package_paths.PRE_DIRECTOR_BACKUP_NAMES:
+                _unlink_quietly(directory / name)
+        except Exception as exc:
+            logging.warning(
+                "Đạo diễn dựng %s: không khôi phục được bản dựng trước (%s)",
+                directory.name,
+                type(exc).__name__,
+            )
+            return False
+        logging.warning(
+            "Đạo diễn dựng %s: lượt dựng lại lỗi (%s); trả bản dựng trước Đạo diễn về"
+            " và dựng lại một lần",
+            directory.name,
+            reason,
+        )
+        return True
 
     def _compose(self, directory: Path, pinned: str) -> None:
         """Viết composition khớp giọng đã lưu và ghi ``render.request`` ghim ``pinned``.
@@ -4685,6 +4830,16 @@ def _read_text_quietly(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _read_bytes_quietly(path: Path) -> bytes | None:
+    """Đọc byte của một file gói; ``None`` nếu thiếu, là symlink hoặc hỏng."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
         return None
 
 

@@ -27,10 +27,13 @@ Luồng xác định (LLM chỉ chấm ảnh và chọn beat):
    beat thật sự mới dựng lại: cảnh đổi dựng bằng ``render_scene`` với mốc câu đã lưu, các
    cảnh còn lại **copy nguyên fragment** từ composition hiện tại (template không đổi,
    custom/preset không bị chạm), rồi ``static_check`` trên cả tài liệu. Lỗi kiểm tra tĩnh
-   thì bỏ cả lượt, giữ bản dựng cũ.
+   thì bỏ cả lượt, giữ bản dựng cũ. Kế hoạch cảnh phải ghim ``composition_sha256`` của
+   composition hiện tại; lệch hoặc thiếu (kế hoạch của bản dựng khác) thì bỏ với lý do
+   ``plan_stale``.
 5. Mọi lỗi (thiếu ffmpeg/key/model, mạng, quota, hết ngân sách, JSON hỏng hai lần, thiếu
-   ``scene_plan.json``, không có gì để xem, ``static_check`` trượt) đều thành kết quả
-   ``skipped`` kèm lý do; hàm **không bao giờ ném** và không làm chậm/hỏng bước dựng.
+   ``scene_plan.json``, kế hoạch lệch composition, không có gì để xem, ``static_check``
+   trượt) đều thành kết quả ``skipped`` kèm lý do; hàm **không bao giờ ném** và không làm
+   chậm/hỏng bước dựng.
 
 Ngân sách ``RENDER_DIRECTOR_BUDGET_SECONDS`` là hạn cứng: thời gian còn lại được truyền
 làm timeout cho ``ffmpeg`` và cho mọi lời gọi model (kẹp với timeout transport), như
@@ -60,6 +63,7 @@ from typing import Any
 from content import frame_review, motion
 from content.llm import (
     LLM_TIMEOUT_SECONDS,
+    MAX_RENDER_DIRECTOR_REQUESTS,
     ChatClient,
     ModelConfigError,
     ModelOutputError,
@@ -68,7 +72,12 @@ from content.llm import (
     json_data_text,
     role_client_from_env,
 )
-from content.package_paths import DIRECTOR_NAME, SCENE_PLAN_NAME
+from content.package_paths import (
+    COMPOSITION_DIGEST_KEY,
+    DIRECTOR_NAME,
+    SCENE_PLAN_NAME,
+    composition_digest,
+)
 from content.textutil import prompt_safe_text
 
 ROLE = "render-director"
@@ -92,7 +101,6 @@ FRAME_EXTRACT_TIMEOUT_SECONDS = frame_review.FRAME_EXTRACT_TIMEOUT_SECONDS
 CONTACT_SHEET_TIMEOUT_SECONDS = 60.0
 DIRECTOR_MAX_TOKENS = 700
 MAX_REPLY_CHARS_IN_REPAIR = 2000
-MAX_RENDER_DIRECTOR_REQUESTS = 24
 INSIDE_SCENE_MARGIN_SECONDS = 0.001
 JSON_MODE = {"type": "json_object"}
 
@@ -110,6 +118,7 @@ REASON_BUDGET = "budget"
 REASON_QUOTA = "quota"
 REASON_FORMAT = "format"
 REASON_APPLY = "apply"
+REASON_PLAN_STALE = "plan_stale"
 REASON_STATIC = "static_check"
 REASON_INTERNAL = "internal"
 
@@ -626,8 +635,14 @@ def apply_changes(
     Cảnh không đổi (template hay custom/preset) được **copy nguyên fragment** từ
     composition hiện tại, nên byte-identical; cảnh đổi dựng bằng ``render_scene`` với
     ``start_s``/``duration_s``/mốc câu đã lưu. Kết quả phải đạt ``static_check``, nếu
-    không thì ``ApplyError`` và bản dựng cũ được giữ.
+    không thì ``ApplyError`` và bản dựng cũ được giữ. Kế hoạch phải ghim đúng digest
+    composition hiện tại (``composition_sha256``); lệch hoặc thiếu thì bỏ với lý do
+    ``plan_stale`` thay vì áp beat của một bản dựng khác và trả pending vô ích.
     """
+    if not isinstance(composition_html, str) or not isinstance(plan, Mapping):
+        raise ApplyError(REASON_PLAN_STALE, "kế hoạch cảnh không khớp composition hiện tại")
+    if plan.get(COMPOSITION_DIGEST_KEY) != composition_digest(composition_html):
+        raise ApplyError(REASON_PLAN_STALE, "kế hoạch cảnh không khớp composition hiện tại")
     scene_templates = motion.video_factory_tool("scene_templates")
     checker = motion.video_factory_tool("static_check")
     scenes = plan.get("scenes") if isinstance(plan, Mapping) else None
@@ -685,6 +700,7 @@ def apply_changes(
     if findings:
         raise ApplyError(REASON_STATIC, "composition mới trượt static_check")
     new_plan = copy.deepcopy(dict(plan))
+    new_plan[COMPOSITION_DIGEST_KEY] = composition_digest(html)
     for scene in new_plan["scenes"]:
         scene_id = str(scene["id"])
         if scene_id not in changes:
@@ -705,12 +721,15 @@ def already_reviewed(
     """Đã có một vòng Đạo diễn cho bản dựng này chưa.
 
     Ba đường: yêu cầu dựng đã mang khối ``director`` (chính là bản dựng lại sau Đạo
-    diễn); ``director.json`` ghim đúng digest ``render.request`` hiện tại; hoặc
-    ``director.json`` đã ghi một vòng cho cùng cặp (digest kịch bản, digest giọng) —
-    hạn cứng một vòng cho mỗi cặp, kể cả khi composition được dựng lại.
+    diễn) hoặc ``director_reverted`` (bản đã trả về sau lượt dựng lại lỗi), ``director.json``
+    ghim đúng digest ``render.request`` hiện tại; hoặc ``director.json`` đã ghi một vòng
+    cho cùng cặp (digest kịch bản, digest giọng) — hạn cứng một vòng cho mỗi cặp, kể cả
+    khi composition được dựng lại.
     """
     payload = request_payload if isinstance(request_payload, Mapping) else {}
     if isinstance(payload.get("director"), Mapping):
+        return True
+    if "director_reverted" in payload:
         return True
     if not isinstance(record, Mapping):
         return False
@@ -1262,6 +1281,7 @@ __all__ = [
     "REASON_NO_PLAN",
     "REASON_NO_SCENES",
     "REASON_NO_TIMING",
+    "REASON_PLAN_STALE",
     "REASON_QUOTA",
     "REASON_STATIC",
     "ROLE",

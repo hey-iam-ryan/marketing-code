@@ -58,7 +58,11 @@ from content.llm import (
     extract_json_text,
     json_data_text,
 )
-from content.package_paths import SCENE_PLAN_NAME
+from content.package_paths import (
+    COMPOSITION_DIGEST_KEY,
+    SCENE_PLAN_NAME,
+    composition_digest,
+)
 
 ROLE = "motion"
 MAX_REPAIRS = 2
@@ -1876,10 +1880,14 @@ def _write_render_request(
     if scene_plan is not None:
         # Kế hoạch đi kèm composition để Đạo diễn dựng (T070 slice 2) biết cảnh nào là
         # template, slot/beat hiện tại và mốc câu; file này không thuộc package_hash.
+        # ``composition_sha256`` ghim đúng composition đã ghi: Đạo diễn chỉ áp beat khi
+        # digest còn khớp, nên kế hoạch của bản dựng khác không bao giờ bị áp nhầm.
+        plan_payload = dict(scene_plan)
+        plan_payload[COMPOSITION_DIGEST_KEY] = composition_digest(html)
         _write_package_file(
             package,
             SCENE_PLAN_NAME,
-            json.dumps(scene_plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            json.dumps(plan_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         )
     else:
         # Composition toàn preset không có kế hoạch cảnh; bỏ kế hoạch cũ để Đạo diễn

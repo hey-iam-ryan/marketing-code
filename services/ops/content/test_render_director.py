@@ -45,6 +45,7 @@ from content.render_director import (  # noqa: E402
     run,
     scene_frames,
 )
+from content.package_paths import COMPOSITION_DIGEST_KEY, composition_digest  # noqa: E402
 from tests import support  # noqa: E402
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-body\xff\xd9"
@@ -67,6 +68,7 @@ def plan_doc(scenes=None):
     return {
         "version": 1,
         "total_s": TOTAL_S,
+        "composition_sha256": composition_digest(COMPOSITION),
         "scenes": scenes
         if scenes is not None
         else [
@@ -579,6 +581,7 @@ class ApplyTest(DirectorCase):
             sentence_offsets=[0.0],
         )
         composition = scene_templates.build_document([first, second], 9.0)
+        plan["composition_sha256"] = composition_digest(composition)
         report = {
             "video": {"file": "video.mp4"},
             "scenes": [
@@ -642,6 +645,33 @@ class ApplyTest(DirectorCase):
         outcome = self.run_director(client=client)
         self.assertEqual(outcome.status, render_director.STATUS_SKIPPED)
         self.assertEqual(outcome.reason, render_director.REASON_APPLY)
+
+    def test_a_plan_for_another_composition_is_stale(self):
+        plan = plan_doc()
+        plan["composition_sha256"] = composition_digest(COMPOSITION + "\n")
+
+        outcome = self.run_director(plan=plan)
+
+        self.assertEqual(outcome.status, render_director.STATUS_SKIPPED)
+        self.assertEqual(outcome.reason, render_director.REASON_PLAN_STALE)
+        self.assertIsNone(outcome.html)
+
+    def test_a_plan_without_a_composition_digest_is_stale(self):
+        plan = plan_doc()
+        plan.pop("composition_sha256")
+
+        outcome = self.run_director(plan=plan)
+
+        self.assertEqual(outcome.status, render_director.STATUS_SKIPPED)
+        self.assertEqual(outcome.reason, render_director.REASON_PLAN_STALE)
+
+    def test_a_changed_plan_pins_the_new_composition(self):
+        outcome = self.run_director()
+
+        self.assertEqual(outcome.status, render_director.STATUS_CHANGED)
+        self.assertEqual(
+            outcome.plan["composition_sha256"], composition_digest(outcome.html)
+        )
 
 
 class FailureTest(DirectorCase):
@@ -839,6 +869,15 @@ class RecordTest(DirectorCase):
             render_director.already_reviewed(None, {"director": {"model": "x"}}, "sha256:" + "a" * 64)
         )
 
+    def test_a_reverted_request_is_never_reviewed_again(self):
+        self.assertTrue(
+            render_director.already_reviewed(
+                None,
+                {"director_reverted": {"reason": "static_check"}},
+                "sha256:" + "a" * 64,
+            )
+        )
+
     def test_missing_record_is_not_reviewed(self):
         self.assertFalse(render_director.already_reviewed(None, {}, "sha256:" + "a" * 64))
 
@@ -846,6 +885,9 @@ class RecordTest(DirectorCase):
 class ScenePlanFileTest(unittest.TestCase):
     def test_the_plan_file_name_is_stable(self):
         self.assertEqual(SCENE_PLAN_NAME, "scene_plan.json")
+
+    def test_the_composition_digest_key_is_stable(self):
+        self.assertEqual(COMPOSITION_DIGEST_KEY, "composition_sha256")
 
 
 if __name__ == "__main__":

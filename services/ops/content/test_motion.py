@@ -19,6 +19,7 @@ import scene_templates  # noqa: E402
 import static_check  # noqa: E402
 from content import motion as motion_module  # noqa: E402
 from content.llm import BudgetExceeded, QuotaExhausted  # noqa: E402
+from content.package_paths import composition_digest  # noqa: E402
 from content.motion import (  # noqa: E402
     CUSTOM_SCENE_ALLOWED_TAGS,
     CUSTOM_SCENE_CLASSES,
@@ -1816,6 +1817,38 @@ class ScenePlanFileTest(PackageCase):
         )
 
         self.assertFalse((self.package / motion_module.SCENE_PLAN_NAME).exists())
+
+    def test_the_plan_pins_the_written_composition(self):
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=FakeMotionClient([beat_plan()]),
+            assets=ASSETS,
+            sentence_durations=BEAT_SENTENCES,
+        )
+        composition = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertEqual(
+            self.plan_file()["composition_sha256"],
+            composition_digest(composition),
+        )
+
+    def test_the_per_scene_preset_fallback_still_writes_a_plan(self):
+        # Đạo diễn cần scene_plan.json kể cả khi một cảnh lỗi và code rơi về preset cho
+        # đúng cảnh đó; chỉ đường run_preset (không có client motion) mới không có plan.
+        html = HOSTILE_CUSTOM_SCENES[0][1]
+        client = FakeMotionClient([custom_plan(html), custom_plan(html)])
+
+        result = self.run_motion(client)
+
+        self.assertEqual(result.preset_scenes, ("s2",))
+        plan = self.plan_file()
+        self.assertEqual(
+            {scene["id"]: scene["kind"] for scene in plan["scenes"]},
+            {"s1": "template", "s2": "preset", "s3": "template"},
+        )
+        composition = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertEqual(plan["composition_sha256"], composition_digest(composition))
 
 
 if __name__ == "__main__":
