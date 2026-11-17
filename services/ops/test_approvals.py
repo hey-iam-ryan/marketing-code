@@ -3252,6 +3252,53 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertIsNotNone(delegation)
         self.assertEqual(delegation.expires_at, NOW - 60 + 3600)
 
+    def test_stale_and_forwarded_owner_messages_get_one_short_reply(self):
+        stale = message_update(
+            1,
+            "em tự duyệt đi",
+            message_id=6400,
+            date=int(NOW) - 3600,
+        )
+        self.fake.updates.append(stale)
+        self.fake.updates.append(
+            dict(stale, update_id=2)
+        )
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        stale_replies = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "quá cũ" in body.get("text", "")
+        ]
+        self.assertEqual(len(stale_replies), 1)
+        self.assertEqual(stale_replies[0]["message_thread_id"], THREAD_ID)
+        self.assertEqual(
+            stale_replies[0]["reply_parameters"]["message_id"], 6400
+        )
+
+        forwarded = message_update(
+            3,
+            "em tự duyệt đi",
+            message_id=6401,
+            forward_origin={"type": "user"},
+        )
+        self.fake.updates.append(forwarded)
+        self.fake.updates.append(dict(forwarded, update_id=4))
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        forward_replies = [
+            body
+            for body in self.fake.bodies("sendMessage")
+            if "chuyển tiếp" in body.get("text", "")
+        ]
+        self.assertEqual(len(forward_replies), 1)
+        self.assertEqual(forward_replies[0]["message_thread_id"], THREAD_ID)
+        self.assertEqual(
+            forward_replies[0]["reply_parameters"]["message_id"], 6401
+        )
+
     def test_replayed_owner_message_is_applied_once(self):
         self.send(
             "tự duyệt 1 giờ", update_id=1, message_id=6001
