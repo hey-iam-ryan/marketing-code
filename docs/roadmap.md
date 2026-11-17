@@ -87,7 +87,7 @@ Tiến độ: 12/19
 | T049 | Cầu nối chuyện đã chọn sang thẻ nội dung cho Dispatcher | xong | T030, T033 | #221 |
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
 | T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | #274 |
-| T054 | [Hậu] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | ready | — | #285 |
+| T054 | [Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | cho-duyet | — | #285 |
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |

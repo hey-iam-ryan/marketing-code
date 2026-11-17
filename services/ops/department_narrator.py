@@ -1,0 +1,1106 @@
+"""Người kể chuyện phòng ban (T054): sự kiện Dispatcher → lời nhân viên phụ trách.
+
+Mô-đun **chỉ đọc** DB Dispatcher và các DB hàng đợi đăng (mở ``mode=ro``), không sửa
+schema hay trạng thái của chúng. Mỗi sự kiện bước được kể đúng một lần, tin đầu tiên
+của một ``content_id`` là tin gốc và các tin sau trả lời vào tin gốc. Trạng thái của
+người kể chuyện (sự kiện đã gửi, tin gốc) nằm trong SQLite riêng trên volume ops-data.
+
+Mẫu câu tiếng Việt cố định theo sự kiện, số liệu lấy từ job/gói (số cảnh, số giây,
+điểm Brand Guard, số file, link đăng); **không gọi LLM**. Tiêu đề chuyện lấy từ
+``script.yaml`` đã lọc (bỏ điều khiển, link, markdown) và cắt ngắn trước khi gửi.
+
+Gửi lỗi được ghi nhận và thử lại có giới hạn với backoff; lỗi không bao giờ ném ra khỏi
+``tick``/thread nên không chặn Dispatcher hay vòng đăng bài. Chỉ dùng thư viện chuẩn
+(PyYAML đọc ``script.yaml`` như Dispatcher, nạp muộn và bỏ qua khi thiếu).
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import re
+import sqlite3
+import threading
+import time
+import unicodedata
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from dispatcher import _sanitize_error_detail
+from ops_queue import parse_queue_map
+
+ENABLED_ENV = "DEPARTMENT_CHAT_ENABLED"
+CHAT_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID"
+THREAD_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID"
+STATE_DB_ENV = "DEPARTMENT_CHAT_STATE_DB"
+DEFAULT_STATE_DB = "/data/ops-department-narrator.db"
+DISPATCHER_DB_ENV = "DISPATCHER_STATE_DB"
+DEFAULT_DISPATCHER_DB = "/data/ops-dispatcher.db"
+PACKAGES_ROOT_ENV = "PACKAGES_ROOT"
+TELEGRAM_CHAT_ID_ENV = "TELEGRAM_CHANNEL_CHAT_ID"
+QUEUES_ENV = "OPS_REPORT_QUEUES"
+TARGET_QUEUES_ENV = "APPROVAL_TARGET_QUEUES"
+DEFAULT_QUEUES = "ops=/data/ops.db"
+
+# Nhịp riêng của thread kể chuyện; không đụng nhịp 10 giây của vòng đăng bài.
+DEPARTMENT_CHAT_INTERVAL_SECONDS = 15.0
+DEFAULT_MAX_ATTEMPTS = 4
+DEFAULT_BACKOFF_BASE_SECONDS = 30.0
+DEFAULT_BACKOFF_MAX_SECONDS = 900.0
+# Số sự kiện tối đa xử lý mỗi lượt để một DB lớn không giữ thread quá lâu.
+EVENT_BATCH = 50
+MAX_TITLE_CHARS = 80
+
+_ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
+_CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[a-z0-9][a-z0-9-]*$")
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
+_SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
+_CAPTION_PLATFORMS = ("youtube", "telegram", "x")
+
+_ROLE_BY_STATE: Mapping[str, tuple[str, str]] = {
+    "new": ("", "Trưởng phòng"),
+    "text_done": ("✍️", "Copywriter"),
+    "script_review": ("🛡️", "Brand Guard"),
+    "rendering": ("🎬", "Dựng video"),
+    "rendered": ("🎬", "Dựng video"),
+    "packaged": ("📦", "Đóng gói"),
+    "package_review": ("📌", "Publisher"),
+    "queued": ("📌", "Publisher"),
+    "rejected": ("⚠️", "Trưởng phòng"),
+}
+_STEP_LABELS = {
+    "new": "bước chữ",
+    "text_done": "bước chữ",
+    "script_review": "duyệt kịch bản",
+    "render": "dựng video",
+    "rendering": "dựng video",
+    "rendered": "đóng gói",
+    "packaged": "gửi duyệt gói",
+    "package_review": "duyệt gói",
+}
+
+
+class NarratorError(ValueError):
+    """Lỗi cấu hình của người kể chuyện; nơi gọi tắt phần này và giữ Ops chạy."""
+
+
+def _enabled(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() in _ENABLED_VALUES
+
+
+def _env_text(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} phải là chuỗi")
+    return value.strip()
+
+
+def _queue_map(env: Mapping[str, str]) -> dict[str, str]:
+    raw = _env_text(env, QUEUES_ENV)
+    queues = parse_queue_map(QUEUES_ENV, raw or DEFAULT_QUEUES)
+    targets = _env_text(env, TARGET_QUEUES_ENV)
+    if targets:
+        parsed = parse_queue_map(TARGET_QUEUES_ENV, targets)
+        by_path = {path: name for name, path in queues.items()}
+        for account, path in parsed.items():
+            if path not in by_path:
+                queues[account] = path
+                by_path[path] = account
+    return queues
+
+
+@dataclass(frozen=True)
+class NarratorSettings:
+    """Cấu hình không bí mật; token Telegram do nơi gọi đọc riêng."""
+
+    chat_id: str
+    thread_id: int
+    state_db: str = DEFAULT_STATE_DB
+    dispatcher_db: str = DEFAULT_DISPATCHER_DB
+    packages_root: str | None = None
+    queues: Mapping[str, str] = field(default_factory=dict)
+    telegram_chat_id: str = ""
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
+    backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS
+    backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS
+
+
+def department_narrator_settings_from_env(
+    env: Mapping[str, str],
+) -> NarratorSettings | None:
+    """Đọc cấu hình; ``None`` khi ``DEPARTMENT_CHAT_ENABLED`` tắt (mặc định).
+
+    Khi bật, bắt buộc chat id và thread id của topic phòng ban; thiếu/sai ném
+    ``ValueError`` để runner ghi một dòng log và tắt phần này, Ops vẫn chạy.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if not _enabled(env.get(ENABLED_ENV)):
+        return None
+
+    chat_id = _env_text(env, CHAT_ID_ENV)
+    if not chat_id:
+        raise NarratorError(f"thiếu {CHAT_ID_ENV}")
+    raw_thread = _env_text(env, THREAD_ID_ENV)
+    if not raw_thread:
+        raise NarratorError(f"thiếu {THREAD_ID_ENV}")
+    try:
+        thread_id = int(raw_thread)
+    except ValueError as exc:
+        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0") from exc
+    if thread_id <= 0:
+        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0")
+
+    return NarratorSettings(
+        chat_id=chat_id,
+        thread_id=thread_id,
+        state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
+        dispatcher_db=_env_text(env, DISPATCHER_DB_ENV) or DEFAULT_DISPATCHER_DB,
+        packages_root=_env_text(env, PACKAGES_ROOT_ENV) or None,
+        queues=_queue_map(env),
+        telegram_chat_id=_env_text(env, TELEGRAM_CHAT_ID_ENV),
+    )
+
+
+# ------------------------------------------------------------------ lọc nội dung
+
+
+def _plain_text(value: object, *, limit: int) -> str:
+    """Bỏ điều khiển/markdown/HTML, giữ chữ số và dấu tiếng Việt, cắt ``limit``."""
+    text = "" if value is None else str(value)
+    text = unicodedata.normalize("NFC", text)
+    text = _MARKDOWN_LINK_RE.sub(r"\1", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _URL_RE.sub(" ", text)
+    safe: list[str] = []
+    for char in text:
+        if char.isprintable() and unicodedata.category(char)[0] != "C":
+            safe.append(char if char.isalnum() or char in _SAFE_CHARS else " ")
+    cleaned = " ".join("".join(safe).split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1].rstrip() + "…"
+
+
+def filter_title(value: object) -> str:
+    """Tiêu đề chuyện an toàn để gửi: không link, không markdown, tối đa 80 ký tự."""
+    return _plain_text(value, limit=MAX_TITLE_CHARS)
+
+
+def _seconds(value: object) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(number) or number <= 0:
+        return ""
+    if abs(number - round(number)) < 0.05:
+        return f"{int(round(number))}"
+    return f"{number:.1f}".replace(".", ",")
+
+
+def _persona(state: str) -> str:
+    emoji, role = _ROLE_BY_STATE.get(state, ("📌", "Publisher"))
+    return f"{emoji} {role}".strip()
+
+
+# ------------------------------------------------------------------ dữ liệu job/gói
+
+
+@dataclass(frozen=True)
+class DispatcherEvent:
+    event_id: int
+    content_id: str
+    at: float
+    from_state: str | None
+    to_state: str
+
+
+@dataclass(frozen=True)
+class JobView:
+    content_id: str
+    card_number: int | None
+    state: str
+    reason: str | None
+    last_error: str | None
+    step_key: str | None
+
+
+@dataclass(frozen=True)
+class PackageFacts:
+    title: str = ""
+    scene_count: int | None = None
+    script_seconds: float | None = None
+    rendered_seconds: float | None = None
+    score: int | None = None
+    threshold: int | None = None
+    passed: bool | None = None
+    guard_reason: str = ""
+    file_count: int | None = None
+    caption_platforms: int | None = None
+    targets: tuple[str, ...] = ()
+    music_mood: str = ""
+
+
+def _open_readonly(path: str) -> sqlite3.Connection | None:
+    """Mở SQLite chỉ đọc; ``None`` khi tệp chưa có hoặc đường dẫn không dùng được."""
+    text = str(path).strip()
+    if not text or text == ":memory:":
+        return None
+    if not Path(text).exists():
+        return None
+    try:
+        conn = sqlite3.connect(
+            f"file:{quote(text, safe='/')}?mode=ro", uri=True, timeout=5.0
+        )
+    except sqlite3.Error:
+        return None
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
+def _read_json(path: Path) -> Mapping[str, Any]:
+    try:
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, Mapping) else {}
+
+
+def _read_yaml(path: Path) -> Mapping[str, Any]:
+    try:
+        import yaml
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, Mapping) else {}
+
+
+def _scene_totals(document: Mapping[str, Any]) -> tuple[int | None, float | None]:
+    scenes = document.get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        return None, None
+    total = 0.0
+    counted = 0
+    for scene in scenes:
+        if not isinstance(scene, Mapping):
+            continue
+        duration = scene.get("duration_s")
+        if isinstance(duration, bool):
+            continue
+        try:
+            seconds = float(duration)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(seconds) and seconds > 0:
+            total += seconds
+            counted += 1
+    if not counted:
+        return len(scenes), None
+    return counted, total
+
+
+def _read_facts(packages_root: str | None, content_id: str) -> PackageFacts:
+    if not _CONTENT_ID_RE.fullmatch(content_id):
+        return PackageFacts()
+    root = Path(packages_root) if packages_root else Path("/packages")
+    directory = root / content_id
+    manifest = _read_json(directory / "manifest.json")
+    script = _read_yaml(directory / "script.yaml")
+    report = _read_json(directory / "report.json")
+
+    video = script.get("video")
+    video = video if isinstance(video, Mapping) else {}
+    raw_title = video.get("title")
+    title = filter_title(raw_title) if isinstance(raw_title, str) else ""
+    scene_count, script_seconds = _scene_totals(script)
+    _, rendered_seconds = _scene_totals(report)
+    if rendered_seconds is None:
+        rendered_seconds = script_seconds
+
+    guard = manifest.get("brand_guard")
+    guard = guard if isinstance(guard, Mapping) else {}
+    score = guard.get("score")
+    score = score if isinstance(score, int) and not isinstance(score, bool) else None
+    if score is not None and not 1 <= score <= 5:
+        score = None
+    threshold = guard.get("threshold")
+    threshold = (
+        threshold
+        if isinstance(threshold, int) and not isinstance(threshold, bool)
+        else None
+    )
+    passed = guard.get("passed")
+    passed = passed if isinstance(passed, bool) else None
+    guard_reason = ""
+    reasons = guard.get("reasons")
+    if isinstance(reasons, list):
+        for reason in reasons:
+            if isinstance(reason, Mapping) and reason.get("ok") is False:
+                guard_reason = _plain_text(reason.get("note"), limit=70)
+                if guard_reason:
+                    break
+
+    files = manifest.get("files")
+    file_count = len(files) if isinstance(files, Mapping) else None
+    caption_platforms = None
+    if isinstance(files, Mapping):
+        seen = set()
+        for name in files:
+            if not isinstance(name, str) or not name.startswith("captions/"):
+                continue
+            stem = Path(name).stem.casefold()
+            if stem in _CAPTION_PLATFORMS:
+                seen.add(stem)
+        caption_platforms = len(seen)
+
+    targets: list[str] = []
+    raw_targets = manifest.get("targets")
+    if isinstance(raw_targets, list):
+        for target in raw_targets:
+            if isinstance(target, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", target):
+                targets.append(target)
+
+    music_mood = ""
+    audio = report.get("audio")
+    audio_files = audio.get("files") if isinstance(audio, Mapping) else None
+    if isinstance(audio_files, list):
+        for item in audio_files:
+            if not isinstance(item, Mapping):
+                continue
+            kind = str(item.get("kind", "")).casefold()
+            relative = str(item.get("file", ""))
+            if kind == "music" or relative.startswith("music/"):
+                mood = str(item.get("mood", ""))
+                if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", mood):
+                    music_mood = mood
+                break
+
+    return PackageFacts(
+        title=title,
+        scene_count=scene_count,
+        script_seconds=script_seconds,
+        rendered_seconds=rendered_seconds,
+        score=score,
+        threshold=threshold,
+        passed=passed,
+        guard_reason=guard_reason,
+        file_count=file_count,
+        caption_platforms=caption_platforms,
+        targets=tuple(targets),
+        music_mood=music_mood,
+    )
+
+
+def _read_job(conn: sqlite3.Connection | None, content_id: str) -> JobView | None:
+    if conn is None or not _table_exists(conn, "dispatcher_jobs"):
+        return None
+    try:
+        row = conn.execute(
+            "SELECT content_id, card_number, state, reason, last_error, step_key"
+            " FROM dispatcher_jobs WHERE content_id = ?",
+            (content_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    card = row["card_number"]
+    return JobView(
+        content_id=str(row["content_id"]),
+        card_number=card if isinstance(card, int) else None,
+        state=str(row["state"]),
+        reason=row["reason"],
+        last_error=row["last_error"],
+        step_key=row["step_key"],
+    )
+
+
+# ------------------------------------------------------------------ mẫu câu
+
+
+def _render_event(
+    event: DispatcherEvent, job: JobView | None, facts: PackageFacts
+) -> str:
+    """Mẫu câu cố định cho một lần chuyển bước; không dùng LLM, không đọc DB."""
+    content_id = _plain_text(event.content_id, limit=48) or "(không rõ mã)"
+    card = f"#{job.card_number}" if job is not None and job.card_number else ""
+    title = facts.title
+    titled = f"“{title}”" if title else content_id
+    target = event.to_state
+    source = event.from_state or ""
+
+    if event.from_state is None and target == "new":
+        prefix = f"Nhận thẻ {card} · " if card else "Nhận thẻ mới · "
+        return f"Trưởng phòng: {prefix}{content_id}, giao Copywriter."
+
+    if target == "text_done":
+        if source and source != "new":
+            return (
+                "🛡️ Brand Guard: Kịch bản đã đổi sau khi duyệt;"
+                " trả Copywriter sửa và duyệt lại."
+            )
+        line = f"✍️ Copywriter: Viết xong kịch bản {titled}"
+        parts = []
+        if facts.scene_count:
+            parts.append(f"{facts.scene_count} cảnh")
+        seconds = _seconds(facts.script_seconds)
+        if seconds:
+            parts.append(f"{seconds} giây")
+        if parts:
+            line += ", " + ", ".join(parts)
+        return line + ". Gửi Brand Guard chấm."
+
+    if target == "script_review":
+        if facts.score is None:
+            return "🛡️ Brand Guard: chưa có điểm — chuyển anh duyệt kịch bản."
+        verdict = "chưa đạt" if facts.passed is False else "đạt"
+        line = f"🛡️ Brand Guard: {facts.score}/5, {verdict}"
+        if facts.threshold is not None:
+            line += f" (ngưỡng {facts.threshold})"
+        if facts.passed is False:
+            if facts.guard_reason:
+                line += f" vì {facts.guard_reason}"
+            return line + "; trả Copywriter sửa."
+        return line + " — chuyển anh duyệt kịch bản."
+
+    if target == "rendering":
+        return f"🎬 Dựng video: Em bắt đầu dựng {titled}…"
+
+    if target == "rendered":
+        seconds = _seconds(facts.rendered_seconds or facts.script_seconds)
+        line = f"🎬 Dựng video: Xong: {seconds} giây" if seconds else "🎬 Dựng video: Xong."
+        if facts.music_mood:
+            line = line.rstrip(".") + f", nhạc {facts.music_mood}."
+        return line
+
+    if target == "packaged":
+        if source == "package_review":
+            return "📦 Đóng gói: Gói đã đổi; gửi duyệt lại."
+        if facts.file_count is not None:
+            line = f"📦 Đóng gói: Gói đủ {facts.file_count} file"
+            if facts.caption_platforms is not None:
+                line += f", caption {facts.caption_platforms} nền tảng"
+            return line + "."
+        return "📦 Đóng gói: Gói đã đóng xong."
+
+    if target == "package_review":
+        return f"📌 Publisher: Gói {titled} đang chờ anh duyệt."
+
+    if target == "queued":
+        if facts.targets:
+            return "📌 Publisher: Đã xếp hàng đăng: " + ", ".join(facts.targets) + "."
+        return "📌 Publisher: Đã xếp hàng đăng."
+
+    if target == "rejected":
+        # "Người phụ trách bước": thẻ mới/bước chữ thuộc Copywriter, không phải Trưởng phòng.
+        role_state = "text_done" if source in ("", "new") else source
+        persona = _persona(role_state) if source else _persona("rejected")
+        reason = _plain_text(
+            None if job is None else job.reason, limit=120
+        ) or "không rõ lý do"
+        return f"{persona}: ❌ Bị chặn — {reason}; đã báo Trưởng phòng."
+
+    persona = _persona(source or target)
+    return (
+        f"{persona}: {content_id} chuyển"
+        f" {source or 'mới'} → {target}."
+    )
+
+
+def _render_error(job: JobView) -> str:
+    step = job.step_key or job.state
+    role_state = job.step_key if job.step_key in _ROLE_BY_STATE else job.state
+    reason = _plain_text(
+        _sanitize_error_detail(job.last_error, limit=160), limit=160
+    )
+    label = _STEP_LABELS.get(step, "xử lý")
+    # Dispatcher đã ghi sẵn "<bước>: <lỗi>"; dùng nhãn đó thay vì lặp lại.
+    head, separator, tail = reason.partition(": ")
+    if separator and tail and len(head) <= 40:
+        label = _plain_text(head, limit=40) or label
+        reason = tail
+    reason = reason or "không rõ lý do"
+    return (
+        f"{_persona(role_state)}: ⚠️ Kẹt ở {label}: {reason};"
+        " đã báo Trưởng phòng."
+    )
+
+
+def _published_link(
+    account: str, remote_id: str, telegram_chat_id: str
+) -> tuple[str, str]:
+    """Trả (tên nền tảng, link) từ ``remote_id``; không bao giờ chèn chuỗi thô."""
+    name = "YouTube" if "youtube" in account.casefold() else (
+        "Telegram" if "telegram" in account.casefold() else _plain_text(account, limit=40)
+    )
+    token = str(remote_id).strip()
+    if "youtube" in account.casefold() and re.fullmatch(r"[A-Za-z0-9_-]{11}", token):
+        return "YouTube", f"https://youtu.be/{token}"
+    if "telegram" in account.casefold() and re.fullmatch(r"\d{1,20}", token):
+        chat = telegram_chat_id.strip()
+        if re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{3,}", chat):
+            return "Telegram", f"https://t.me/{chat[1:]}/{token}"
+        if re.fullmatch(r"-100\d{5,}", chat):
+            return "Telegram", f"https://t.me/c/{chat[4:]}/{token}"
+        return "Telegram", f"tin #{token}"
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token):
+        return name, f"mã {token}"
+    return name, ""
+
+
+# ------------------------------------------------------------------ trạng thái riêng
+
+
+_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS narrator_events (
+    key            TEXT PRIMARY KEY,
+    content_id     TEXT NOT NULL,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0,
+    sent_at        REAL,
+    skipped_at     REAL
+);
+
+CREATE TABLE IF NOT EXISTS narrator_roots (
+    content_id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS narrator_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    attempts: int
+    next_attempt_at: float
+    sent_at: float | None
+    skipped_at: float | None
+
+    @property
+    def done(self) -> bool:
+        return self.sent_at is not None or self.skipped_at is not None
+
+
+class NarratorStore:
+    """SQLite nhỏ: sự kiện đã kể và tin gốc theo ``content_id``; bền qua khởi động lại."""
+
+    def __init__(self, db_path: str) -> None:
+        if not isinstance(db_path, str) or not db_path.strip():
+            raise ValueError("db_path phải là chuỗi không rỗng")
+        self._path = db_path
+        self._closed = False
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            db_path, isolation_level=None, check_same_thread=False
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+        try:
+            self._conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.DatabaseError:
+            pass
+        self._conn.executescript(_STATE_SCHEMA)
+
+    def __repr__(self) -> str:
+        return f"NarratorStore(path={self._path!r})"
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
+
+    def attempt(self, key: str) -> _Attempt | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT attempts, next_attempt_at, sent_at, skipped_at"
+                " FROM narrator_events WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return _Attempt(
+            attempts=int(row["attempts"]),
+            next_attempt_at=float(row["next_attempt_at"]),
+            sent_at=None if row["sent_at"] is None else float(row["sent_at"]),
+            skipped_at=None if row["skipped_at"] is None else float(row["skipped_at"]),
+        )
+
+    def record_failure(
+        self, key: str, content_id: str, attempts: int, next_attempt_at: float
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO narrator_events"
+                " (key, content_id, attempts, next_attempt_at)"
+                " VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET attempts = excluded.attempts,"
+                " next_attempt_at = excluded.next_attempt_at",
+                (key, content_id, int(attempts), float(next_attempt_at)),
+            )
+
+    def mark_sent(self, key: str, content_id: str, sent_at: float) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO narrator_events"
+                " (key, content_id, attempts, next_attempt_at, sent_at)"
+                " VALUES (?, ?, 0, 0, ?)"
+                " ON CONFLICT(key) DO UPDATE SET sent_at = excluded.sent_at",
+                (key, content_id, float(sent_at)),
+            )
+
+    def mark_skipped(self, key: str, content_id: str, skipped_at: float) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO narrator_events"
+                " (key, content_id, attempts, next_attempt_at, skipped_at)"
+                " VALUES (?, ?, 0, 0, ?)"
+                " ON CONFLICT(key) DO UPDATE SET skipped_at = excluded.skipped_at",
+                (key, content_id, float(skipped_at)),
+            )
+
+    def root_message_id(self, content_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT message_id FROM narrator_roots WHERE content_id = ?",
+                (content_id,),
+            ).fetchone()
+        return None if row is None else str(row["message_id"])
+
+    def set_root_message_id(
+        self, content_id: str, message_id: str, created_at: float
+    ) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO narrator_roots (content_id, message_id, created_at)"
+                " VALUES (?, ?, ?) ON CONFLICT(content_id) DO NOTHING",
+                (content_id, str(message_id), float(created_at)),
+            )
+
+    def meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM narrator_meta WHERE key = ?", (key,)
+            ).fetchone()
+        return None if row is None else str(row["value"])
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO narrator_meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+
+
+def _encode_cursor(value: tuple[float, str, str]) -> str:
+    updated_at, content_id, account = value
+    return f"{updated_at!r}\x1f{content_id}\x1f{account}"
+
+
+def _decode_cursor(raw: str | None) -> tuple[float, str, str]:
+    if not raw:
+        return (0.0, "", "")
+    parts = raw.split("\x1f", 2)
+    if len(parts) != 3:
+        return (0.0, "", "")
+    try:
+        updated_at = float(parts[0])
+    except ValueError:
+        return (0.0, "", "")
+    if not math.isfinite(updated_at):
+        return (0.0, "", "")
+    return (updated_at, parts[1], parts[2])
+
+
+# ------------------------------------------------------------------ người kể chuyện
+
+
+class DepartmentNarrator:
+    """Đọc sự kiện mới và gửi tin kể chuyện; chạy được bằng ``tick`` hoặc thread riêng."""
+
+    def __init__(
+        self,
+        settings: NarratorSettings,
+        *,
+        store: NarratorStore,
+        send: Callable[[str, str | None], str],
+        clock: Callable[[], float] = time.time,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        if not callable(send):
+            raise TypeError("send phải là hàm gọi được")
+        self.settings = settings
+        self._store = store
+        self._send = send
+        self._clock = clock
+        self._log = logger or logging.getLogger(__name__)
+        self._thread: threading.Thread | None = None
+        self._stop: threading.Event | None = None
+        self._facts_cache: dict[str, PackageFacts] = {}
+
+    def __repr__(self) -> str:
+        return f"DepartmentNarrator(chat_id={self.settings.chat_id!r})"
+
+    # ---------------------------------------------------------------- thread
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, interval: float = DEPARTMENT_CHAT_INTERVAL_SECONDS) -> None:
+        """Chạy nhịp riêng để lời gọi Telegram không giữ vòng đăng bài."""
+        if self.is_running:
+            return
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+            raise TypeError("interval phải là số giây")
+        if interval <= 0:
+            raise ValueError("interval phải > 0")
+        try:
+            # Gieo mốc ngay khi bật: sự kiện trong 15 giây đầu không bị coi là lịch sử.
+            self._seed(self._clock())
+        except Exception:
+            self._log.error("Không gieo được mốc kể chuyện; thử ở lượt đầu")
+            return
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._loop,
+            args=(stop, float(interval)),
+            name="department-narrator",
+            daemon=True,
+        )
+        self._stop = stop
+        self._thread = thread
+        thread.start()
+
+    def stop(self) -> None:
+        thread = self._thread
+        stop = self._stop
+        if stop is not None:
+            stop.set()
+        if thread is not None:
+            thread.join(timeout=10.0)
+            if thread.is_alive():
+                self._log.warning(
+                    "Thread kể chuyện phòng ban chưa dừng hẳn; bỏ qua khi tắt"
+                )
+        self._thread = None
+        self._stop = None
+
+    def close(self) -> None:
+        self.stop()
+        self._store.close()
+
+    def _loop(self, stop: threading.Event, interval: float) -> None:
+        while not stop.wait(interval):
+            try:
+                self.tick(self._clock())
+            except Exception:
+                # Không ghi chi tiết: lỗi có thể chứa đường dẫn DB nội bộ.
+                self._log.error("Lượt kể chuyện phòng ban thất bại; sẽ thử lại")
+
+    # ---------------------------------------------------------------- tick
+
+    def tick(self, now: float) -> None:
+        """Kể các sự kiện mới; nuốt mọi lỗi đọc/gửi để không ảnh hưởng Dispatcher."""
+        self._facts_cache = {}
+        try:
+            self._seed(now)
+        except Exception:
+            self._log.error("Không đọc được dữ liệu để kể chuyện; thử lượt sau")
+            return
+        if not self._narrate_dispatcher(now):
+            # Giữ đúng thứ tự chuỗi: sự kiện trước còn chờ gửi thì chưa kể bước sau.
+            return
+        if not self._narrate_errors(now):
+            return
+        self._narrate_published(now)
+
+    def _seed(self, now: float) -> None:
+        """Lần chạy đầu: bỏ qua lịch sử cũ, chỉ kể sự kiện mới từ đây."""
+        if self._store.meta("seeded") == "1":
+            return
+        conn = _open_readonly(self.settings.dispatcher_db)
+        try:
+            if conn is not None and _table_exists(conn, "job_events"):
+                row = conn.execute("SELECT MAX(id) AS max_id FROM job_events").fetchone()
+                self._store.set_meta(
+                    "dispatcher_cursor", str(0 if row is None else row["max_id"] or 0)
+                )
+            else:
+                self._store.set_meta("dispatcher_cursor", "0")
+            if conn is not None and _table_exists(conn, "dispatcher_jobs"):
+                for row in conn.execute(
+                    "SELECT content_id, last_error FROM dispatcher_jobs"
+                    " WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''"
+                ):
+                    key = self._error_key(str(row["content_id"]), row["last_error"])
+                    if self._store.attempt(key) is None:
+                        self._store.mark_skipped(key, str(row["content_id"]), now)
+        finally:
+            if conn is not None:
+                conn.close()
+        for name, path in self.settings.queues.items():
+            self._seed_queue(name, path)
+        self._store.set_meta("seeded", "1")
+
+    def _seed_queue(self, name: str, path: str) -> None:
+        if self._store.meta(f"queue_cursor:{name}") is not None:
+            return
+        cursor = (0.0, "", "")
+        conn = _open_readonly(path)
+        try:
+            if conn is not None and _table_exists(conn, "jobs"):
+                row = conn.execute(
+                    "SELECT updated_at, content_id, account FROM jobs"
+                    " WHERE state = 'sent'"
+                    " ORDER BY updated_at DESC, content_id DESC, account DESC LIMIT 1"
+                ).fetchone()
+                if row is not None:
+                    cursor = (
+                        float(row["updated_at"]),
+                        str(row["content_id"]),
+                        str(row["account"]),
+                    )
+        except sqlite3.Error:
+            cursor = (0.0, "", "")
+        finally:
+            if conn is not None:
+                conn.close()
+        self._store.set_meta(f"queue_cursor:{name}", _encode_cursor(cursor))
+
+    def _cursor(self, key: str) -> float:
+        raw = self._store.meta(key)
+        if raw is None:
+            return 0.0
+        try:
+            return float(raw)
+        except ValueError:
+            return 0.0
+
+    def _queue_cursor(self, key: str) -> tuple[float, str, str]:
+        return _decode_cursor(self._store.meta(key))
+
+    # ---------------------------------------------------------------- nguồn sự kiện
+
+    def _facts(self, content_id: str) -> PackageFacts:
+        facts = self._facts_cache.get(content_id)
+        if facts is None:
+            facts = _read_facts(self.settings.packages_root, content_id)
+            self._facts_cache[content_id] = facts
+        return facts
+
+    def _narrate_dispatcher(self, now: float) -> bool:
+        conn = _open_readonly(self.settings.dispatcher_db)
+        if conn is None or not _table_exists(conn, "job_events"):
+            if conn is not None:
+                conn.close()
+            return True
+        cursor = self._cursor("dispatcher_cursor")
+        try:
+            rows = conn.execute(
+                "SELECT id, content_id, at, from_state, to_state FROM job_events"
+                " WHERE id > ? ORDER BY id LIMIT ?",
+                (int(cursor), EVENT_BATCH),
+            ).fetchall()
+            for row in rows:
+                event = DispatcherEvent(
+                    event_id=int(row["id"]),
+                    content_id=str(row["content_id"]),
+                    at=float(row["at"]),
+                    from_state=row["from_state"],
+                    to_state=str(row["to_state"]),
+                )
+                key = f"dispatcher:{event.event_id}"
+                state = self._store.attempt(key)
+                if state is not None and state.done:
+                    self._store.set_meta("dispatcher_cursor", str(event.event_id))
+                    continue
+                if state is not None and state.next_attempt_at > now:
+                    break
+                job = _read_job(conn, event.content_id)
+                text = _render_event(event, job, self._facts(event.content_id))
+                if not self._deliver(key, event.content_id, text, now):
+                    return False
+                self._store.set_meta("dispatcher_cursor", str(event.event_id))
+        except sqlite3.Error:
+            self._log.error("Không đọc được sự kiện Dispatcher; thử lượt sau")
+        finally:
+            conn.close()
+        return True
+
+    def _narrate_errors(self, now: float) -> bool:
+        conn = _open_readonly(self.settings.dispatcher_db)
+        if conn is None or not _table_exists(conn, "dispatcher_jobs"):
+            if conn is not None:
+                conn.close()
+            return True
+        try:
+            rows = conn.execute(
+                "SELECT content_id, state, last_error, step_key,"
+                " updated_at FROM dispatcher_jobs"
+                " WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''"
+                " ORDER BY updated_at, content_id LIMIT ?",
+                (EVENT_BATCH,),
+            ).fetchall()
+            for row in rows:
+                job = JobView(
+                    content_id=str(row["content_id"]),
+                    card_number=None,
+                    state=str(row["state"]),
+                    reason=None,
+                    last_error=row["last_error"],
+                    step_key=row["step_key"],
+                )
+                key = self._error_key(job.content_id, job.last_error)
+                state = self._store.attempt(key)
+                if state is not None and state.done:
+                    continue
+                if state is not None and state.next_attempt_at > now:
+                    continue
+                text = _render_error(job)
+                if not self._deliver(key, job.content_id, text, now):
+                    return False
+        except sqlite3.Error:
+            self._log.error("Không đọc được lỗi Dispatcher; thử lượt sau")
+        finally:
+            conn.close()
+        return True
+
+    def _narrate_published(self, now: float) -> None:
+        for name, path in self.settings.queues.items():
+            cursor_key = f"queue_cursor:{name}"
+            updated_at, last_content, last_account = self._queue_cursor(cursor_key)
+            conn = _open_readonly(path)
+            if conn is None or not _table_exists(conn, "jobs"):
+                if conn is not None:
+                    conn.close()
+                continue
+            try:
+                rows = conn.execute(
+                    "SELECT content_id, account, remote_id, updated_at FROM jobs"
+                    " WHERE state = 'sent' AND (updated_at > ?"
+                    " OR (updated_at = ? AND content_id > ?)"
+                    " OR (updated_at = ? AND content_id = ? AND account > ?))"
+                    " ORDER BY updated_at, content_id, account LIMIT ?",
+                    (
+                        updated_at,
+                        updated_at,
+                        last_content,
+                        updated_at,
+                        last_content,
+                        last_account,
+                        EVENT_BATCH,
+                    ),
+                ).fetchall()
+                for row in rows:
+                    content_id = str(row["content_id"])
+                    account = str(row["account"])
+                    key = f"sent:{content_id}:{account}"
+                    state = self._store.attempt(key)
+                    if state is not None and state.done:
+                        self._store.set_meta(
+                            cursor_key,
+                            _encode_cursor(
+                                (float(row["updated_at"]), content_id, account)
+                            ),
+                        )
+                        continue
+                    if state is not None and state.next_attempt_at > now:
+                        break
+                    platform, link = _published_link(
+                        account,
+                        "" if row["remote_id"] is None else row["remote_id"],
+                        self.settings.telegram_chat_id,
+                    )
+                    text = (
+                        f"📌 Publisher: Đã đăng: {platform} {link}."
+                        if link
+                        else f"📌 Publisher: Đã đăng: {platform}."
+                    )
+                    if not self._deliver(key, content_id, text, now):
+                        break
+                    self._store.set_meta(
+                        cursor_key,
+                        _encode_cursor(
+                            (float(row["updated_at"]), content_id, account)
+                        ),
+                    )
+            except sqlite3.Error:
+                self._log.error("Không đọc được hàng đợi đăng; thử lượt sau")
+            finally:
+                conn.close()
+
+    # ---------------------------------------------------------------- gửi
+
+    def _error_key(self, content_id: str, message: object) -> str:
+        digest = hashlib.sha1(
+            ("" if message is None else str(message)).encode("utf-8", "replace")
+        ).hexdigest()[:12]
+        return f"error:{content_id}:{digest}"
+
+    def _deliver(self, key: str, content_id: str, text: str, now: float) -> bool:
+        """Gửi một tin và ghi trạng thái; ``False`` nghĩa là dừng lượt để thử lại sau."""
+        state = self._store.attempt(key)
+        attempts = 0 if state is None else state.attempts
+        reply_to = self._store.root_message_id(content_id)
+        try:
+            message_id = self._send(text, reply_to)
+        except Exception:
+            attempts += 1
+            if attempts >= self.settings.max_attempts:
+                self._store.mark_skipped(key, content_id, now)
+                self._log.warning(
+                    "Bỏ qua một tin kể chuyện sau %s lần gửi lỗi", attempts
+                )
+                return True
+            delay = min(
+                self.settings.backoff_max_seconds,
+                self.settings.backoff_base_seconds * 2 ** (attempts - 1),
+            )
+            self._store.record_failure(key, content_id, attempts, now + delay)
+            self._log.warning(
+                "Không gửi được tin kể chuyện; thử lại sau %s giây", int(delay)
+            )
+            return False
+        if not isinstance(message_id, str) or not message_id.strip():
+            attempts += 1
+            if attempts >= self.settings.max_attempts:
+                self._store.mark_skipped(key, content_id, now)
+                return True
+            delay = min(
+                self.settings.backoff_max_seconds,
+                self.settings.backoff_base_seconds * 2 ** (attempts - 1),
+            )
+            self._store.record_failure(key, content_id, attempts, now + delay)
+            return False
+        if reply_to is None:
+            self._store.set_root_message_id(content_id, message_id, now)
+        self._store.mark_sent(key, content_id, now)
+        return True

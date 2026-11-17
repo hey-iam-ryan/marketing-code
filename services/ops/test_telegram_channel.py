@@ -386,6 +386,28 @@ class SenderTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     TelegramSender(TOKEN, CHAT_ID, message_thread_id=value)
 
+    def test_reply_to_message_id_is_forwarded_with_safe_fallback(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport, message_thread_id=17)
+
+        message_id = sender.send("Bước tiếp theo", reply_to_message_id=101)
+
+        self.assertEqual(message_id, "42")
+        body = transport.calls[0]["body"]
+        self.assertEqual(body["reply_to_message_id"], 101)
+        self.assertTrue(body["allow_sending_without_reply"])
+        self.assertEqual(body["message_thread_id"], 17)
+
+    def test_invalid_reply_to_message_id_is_rejected_before_network(self):
+        transport = FakeTransport()
+        sender = self.make_sender(transport)
+
+        for value in (0, -1, True, "abc", "01"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    sender.send("x", reply_to_message_id=value)
+        self.assertEqual(transport.calls, [])
+
 
 class FindByKeyTest(unittest.TestCase):
     def test_returns_none_without_lookup(self):

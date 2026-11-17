@@ -26,6 +26,12 @@ from typing import Callable, Iterable, Mapping, Protocol
 
 import oauth_refresh
 import package
+from department_narrator import (
+    DepartmentNarrator,
+    NarratorSettings,
+    NarratorStore,
+    department_narrator_settings_from_env,
+)
 from ops_queue import OpsQueue, PermanentError, Platform, TransientError
 from approvals import (
     ApprovalService,
@@ -1209,6 +1215,100 @@ def build_youtube_channel(
 
 
 @dataclass
+class _Narrator:
+    """Người kể chuyện phòng ban đã dựng: một hàm tick, thread riêng và hàm đóng."""
+
+    narrator: DepartmentNarrator
+
+    def start(self) -> None:
+        self.narrator.start()
+
+    def tick(self, now: float) -> object:
+        return self.narrator.tick(now)
+
+    @property
+    def is_running(self) -> bool:
+        return self.narrator.is_running
+
+    def stop(self) -> None:
+        self.narrator.stop()
+
+    def close(self) -> None:
+        self.narrator.close()
+
+
+def build_department_narrator(
+    env: Mapping[str, str],
+    *,
+    transport: Transport | None = None,
+    clock: Callable[[], float] = time.time,
+    packages_root: str | None = None,
+) -> _Narrator | None:
+    """Dựng người kể chuyện (T054) từ biến môi trường; ``None`` khi tắt/thiếu cấu hình.
+
+    Chỉ đọc **tên** biến, không in giá trị. Dùng lại bot Ops
+    (``TELEGRAM_CHANNEL_BOT_TOKEN``) và **chỉ gửi** ``sendMessage``, không mở
+    ``getUpdates`` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì ghi một dòng
+    log và tắt phần này; Dispatcher, đăng bài và báo cáo vẫn chạy.
+    """
+    try:
+        settings = department_narrator_settings_from_env(env)
+    except (TypeError, ValueError) as exc:
+        logging.error('Người kể chuyện phòng ban tắt: %s', exc)
+        return None
+    if settings is None:
+        logging.info('Người kể chuyện phòng ban tắt: DEPARTMENT_CHAT_ENABLED chưa bật')
+        return None
+
+    token = env.get(TELEGRAM_BOT_TOKEN_ENV, '')
+    if not isinstance(token, str) or not token.strip():
+        logging.warning(
+            'Người kể chuyện phòng ban tắt: thiếu TELEGRAM_CHANNEL_BOT_TOKEN'
+        )
+        return None
+
+    if packages_root is not None:
+        settings = NarratorSettings(
+            chat_id=settings.chat_id,
+            thread_id=settings.thread_id,
+            state_db=settings.state_db,
+            dispatcher_db=settings.dispatcher_db,
+            packages_root=packages_root,
+            queues=settings.queues,
+            telegram_chat_id=settings.telegram_chat_id,
+            max_attempts=settings.max_attempts,
+            backoff_base_seconds=settings.backoff_base_seconds,
+            backoff_max_seconds=settings.backoff_max_seconds,
+        )
+
+    store: NarratorStore | None = None
+    try:
+        sender = TelegramSender(
+            token.strip(),
+            settings.chat_id,
+            message_thread_id=settings.thread_id,
+            timeout_seconds=REPORT_SEND_TIMEOUT_SECONDS,
+            transport=transport,
+        )
+        store = NarratorStore(settings.state_db)
+    except (OSError, sqlite3.Error) as exc:
+        logging.error('Người kể chuyện phòng ban tắt: %s', type(exc).__name__)
+        if store is not None:
+            store.close()
+        return None
+
+    narrator = DepartmentNarrator(
+        settings,
+        store=store,
+        send=lambda text, reply_to: sender.send(
+            text, reply_to_message_id=reply_to
+        ),
+        clock=clock,
+    )
+    return _Narrator(narrator=narrator)
+
+
+@dataclass
 class _Dispatcher:
     """Dispatcher đã dựng: một hàm tick và hàm đóng tài nguyên."""
 
@@ -1402,6 +1502,10 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
         settings_env, approvals=approvals, heartbeat=heartbeat
     )
     dispatcher = build_dispatcher(settings_env, approvals=approvals)
+    narrator = build_department_narrator(settings_env)
+    if narrator is not None:
+        # Thread riêng: lời gọi Telegram chậm không giữ nhịp đăng bài/Dispatcher.
+        narrator.start()
     bindings = tuple(
         built.binding
         for built in (telegram, youtube)
@@ -1430,6 +1534,8 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
             dispatcher_tick=None if dispatcher is None else dispatcher.tick,
         )
     finally:
+        if narrator is not None:
+            narrator.close()
         if dispatcher is not None:
             dispatcher.close()
         if approvals is not None:

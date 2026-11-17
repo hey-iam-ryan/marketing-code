@@ -18,7 +18,7 @@ RUN groupadd --system ops \
     && chown ops:content /packages \
     && chmod 2775 /packages
 WORKDIR /app
-COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py oauth_refresh.py package.py reports.py dev_progress.py approvals.py approval_resend.py dispatcher.py ops_status.py script_review.py script_drafts.py mcp_server.py ./
+COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py oauth_refresh.py package.py reports.py dev_progress.py approvals.py approval_resend.py dispatcher.py department_narrator.py ops_status.py script_review.py script_drafts.py mcp_server.py ./
 # Thẻ GitHub của Dispatcher (T033) dùng lại helper Planner; chỉ các tệp không cần
 # PyYAML/model.
 COPY --chown=ops:ops planner/__init__.py planner/card_types.py planner/labels.py planner/github.py ./planner/

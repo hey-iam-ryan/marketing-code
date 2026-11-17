@@ -26,6 +26,7 @@ FEATURE_GROUPS=(
   "Dispatcher"
   "Planner/thẻ nội dung"
   "Báo cáo"
+  "Phòng ban sống"
   "Ops DB"
   "Model"
   "YouTube"
@@ -104,6 +105,10 @@ REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch b
 REPORT_TIMEZONE|Báo cáo|0|
 REPORT_STATE_DB|Báo cáo|0|
 OPS_REPORT_QUEUES|Báo cáo|0|
+DEPARTMENT_CHAT_ENABLED|Phòng ban sống|0|T054, mặc định tắt
+DEPARTMENT_CHAT_TELEGRAM_CHAT_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
+DEPARTMENT_CHAT_TELEGRAM_THREAD_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
+DEPARTMENT_CHAT_STATE_DB|Phòng ban sống|0|SQLite riêng của người kể chuyện
 OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
 MODEL_CHEAP|Model|0|
 MODEL_WRITER_VN|Model|0|

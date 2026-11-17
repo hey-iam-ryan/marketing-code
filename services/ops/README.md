@@ -1483,6 +1483,100 @@ Vòng render/kịch bản sau dựng:
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
 - Chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ tóm tắt manifest như T021).
 
+## Người kể chuyện phòng ban (`department_narrator.py`, T054)
+
+Sự kiện của Dispatcher được kể thành lời của nhân viên phụ trách trong **một topic
+phòng ban**: mỗi bước là một tin ngắn, cả chuỗi của một `content_id` nối vào tin gốc nên
+Giám đốc theo dõi một video từ đầu tới lúc đăng mà không phải mở thẻ. Mẫu câu **cố định**,
+số liệu lấy từ job/gói; **không gọi LLM** (`AGENTS.md`: việc xác định thuộc code).
+
+### Nguồn dữ liệu (chỉ đọc)
+
+| Nguồn | Đọc gì |
+|---|---|
+| `DISPATCHER_STATE_DB` | `job_events` (id, from/to state) và `dispatcher_jobs` (số thẻ, lý do, lỗi gần nhất) |
+| `PACKAGES_ROOT` | `script.yaml` (tiêu đề đã lọc, số cảnh/giây), `manifest.json` (Brand Guard, số file, caption, đích), `report.json` (số giây đã dựng, mood nhạc) |
+| `OPS_REPORT_QUEUES` + `APPROVAL_TARGET_QUEUES` | bảng `jobs` của các hàng đợi đăng: job `sent` để báo link |
+
+Mọi DB mở `mode=ro`; mô-đun **không** sửa schema hay trạng thái Dispatcher/hàng đợi.
+Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, con trỏ đọc) nằm trong
+`DEPARTMENT_CHAT_STATE_DB` trên volume `ops-data`.
+
+### Tin được đăng
+
+| Sự kiện | Nhân viên | Mẫu câu (số liệu thật) |
+|---|---|---|
+| tạo job | Trưởng phòng | `Nhận thẻ #281 · vn-0202, giao Copywriter.` |
+| new → text_done | ✍️ Copywriter | `Viết xong kịch bản "…", 4 cảnh, 56 giây. Gửi Brand Guard chấm.` |
+| text_done → script_review | 🛡️ Brand Guard | `4/5, đạt (ngưỡng 4) — chuyển anh duyệt kịch bản.` |
+| script_review → rendering | 🎬 Dựng video | `Em bắt đầu dựng "…"…` |
+| rendering → rendered | 🎬 Dựng video | `Xong: 54 giây, nhạc mysterious.` |
+| rendered → packaged | 📦 Đóng gói | `Gói đủ 12 file, caption 3 nền tảng.` |
+| packaged → package_review | 📌 Publisher | `Gói "…" đang chờ anh duyệt.` |
+| package_review → queued | 📌 Publisher | `Đã xếp hàng đăng: youtube-main, telegram-channel.` |
+| hàng đợi `sent` | 📌 Publisher | `Đã đăng: YouTube https://youtu.be/…` (hoặc `Telegram tin #…`) |
+| lỗi / bị chặn | người phụ trách bước | `Kẹt ở dựng video: …; đã báo Trưởng phòng.` / `Bị chặn — …` |
+
+- Tiêu đề chuyện chỉ lấy từ `script.yaml` và **đã lọc**: bỏ ký tự điều khiển, link,
+  markdown/HTML; cắt còn tối đa 80 ký tự. Không đưa nội dung Internet thô, token hay
+  đường dẫn vào tin; lỗi được lọc lại bằng `dispatcher._sanitize_error_detail`.
+- Link đăng chỉ dựng từ `remote_id` đã kiểm dạng (YouTube 11 ký tự, Telegram message id);
+  không chèn chuỗi thô của nền tảng.
+- Mỗi `content_id` một chuỗi: tin đầu tiên là gốc, các tin sau `reply_to_message_id` vào
+  gốc. Tin gốc bị xóa không làm kẹt chuỗi (`allow_sending_without_reply`).
+
+### Chống trùng, thử lại và khởi động lại
+
+- Khóa theo **id sự kiện** (`dispatcher:<id>`), theo lỗi (`error:<content>:<hash>`) và
+  theo lượt đăng (`sent:<content>:<tài khoản>`); đã ghi `sent_at`/`skipped_at` thì không
+  gửi lại sau khởi động lại.
+- Lần chạy **đầu tiên** ghi con trỏ bằng mốc hiện tại: không kể lại lịch sử cũ (tránh
+  đổ cả tháng sự kiện vào topic khi mới bật). Từ đó chỉ kể sự kiện mới.
+- Gửi lỗi: giữ sự kiện, gửi tối đa 4 lần (chờ 30 → 60 → 120 giây, trần 15 phút), sau đó
+  bỏ qua và ghi một dòng cảnh báo **không kèm chi tiết lỗi**. Thread riêng (15 giây/lượt)
+  nên lời gọi Telegram chậm không giữ nhịp đăng bài hay Dispatcher.
+- Sự kiện trước còn chờ gửi thì chưa kể sự kiện sau, để chuỗi trả lời đúng thứ tự.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DEPARTMENT_CHAT_ENABLED` | tắt | Đặt `1`/`true`/`yes`/`on` để bật |
+| `DEPARTMENT_CHAT_TELEGRAM_CHAT_ID` | — | Chat/group chứa topic phòng ban (bắt buộc khi bật) |
+| `DEPARTMENT_CHAT_TELEGRAM_THREAD_ID` | — | Topic phòng ban, số nguyên > 0 (bắt buộc khi bật) |
+| `DEPARTMENT_CHAT_STATE_DB` | `/data/ops-department-narrator.db` | SQLite riêng của người kể chuyện |
+| `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher đọc chỉ đọc |
+| `PACKAGES_ROOT` | `/packages` | Nơi đọc gói để lấy số liệu/tiêu đề |
+| `OPS_REPORT_QUEUES`, `APPROVAL_TARGET_QUEUES` | như báo cáo/duyệt | Các DB hàng đợi để báo link khi `sent` |
+| `TELEGRAM_CHANNEL_CHAT_ID` | — | Chỉ dùng để dựng link `t.me` khi đăng Telegram |
+
+Dùng lại **bot Ops** (`TELEGRAM_CHANNEL_BOT_TOKEN`) và `sendMessage`; mô-đun **chỉ gửi**,
+không mở `getUpdates` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì phần này tắt
+bằng một dòng log, Ops vẫn chạy.
+
+Bật trên server: đặt `DEPARTMENT_CHAT_ENABLED`, chat id và thread id trong
+`settings.env` (CI quản lý qua Variable cùng tên; `DEPARTMENT_CHAT_STATE_DB` để trống
+dùng mặc định), thêm bot Ops vào group và quyền gửi vào topic, rồi deploy. Gói đang chạy giữa lúc bật chỉ
+được kể từ sự kiện kế tiếp; muốn xem lại lịch sử thì đọc `ops_status timeline` hoặc thẻ.
+
+### Chạy test
+
+`services/ops/test_department_narrator.py` phủ: cấu hình mặc định tắt/thiếu biến, lọc tiêu
+đề, trọn vòng đời job `new → … → queued → sent` với hàm gửi giả (đúng 9 tin, một chuỗi trả
+lời), sự kiện lỗi/bị chặn, không gửi lại sau khởi động lại, transport lỗi chỉ thử lại có
+giới hạn và **không đổi byte nào** của DB Dispatcher. `test_telegram_channel.py` phủ
+`reply_to_message_id`/`allow_sending_without_reply`.
+
+### Giới hạn
+
+- Không phải mọi lần thử lại đều có thể đúng một tin: nếu Ops chết sau khi Telegram nhận
+  nhưng trước khi ghi `sent_at`, lần chạy sau có thể gửi lặp một tin. Lỗi transport và
+  khởi động lại bình thường không lặp.
+- Tin chỉ là chữ; chưa gửi file/nút duyệt trong chuỗi (nút duyệt vẫn ở topic duyệt của
+  T021/T056). Phase 02 gom topic và phase 03 bot riêng sẽ tái dùng mẫu câu này.
+- Chưa có lệnh kể lại lịch sử hoặc tắt riêng một `content_id`; muốn dừng thì tắt
+  `DEPARTMENT_CHAT_ENABLED`.
+
 ## Analyst và vòng tự học (`analyst/`)
 
 Analyst (T023, thiết kế mục 8 và mục 9 Phase 4) đọc số liệu YouTube đã đăng, xếp hạng
