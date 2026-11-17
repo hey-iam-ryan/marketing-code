@@ -111,7 +111,13 @@ MODEL_REVIEWER|Model|0|
 MODEL_MOTION|Model|0|
 TEXT_LLM_PROVIDER|Model|0|
 MOTION_LLM_PROVIDER|Model|0|provider riêng của vai trò motion, mặc định openrouter
-OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER hoặc MOTION_LLM_PROVIDER=opencode-go
+MODEL_FRAME_REVIEW|Model|0|T063, model vision của vai trò frame-review
+FRAME_REVIEW_LLM_PROVIDER|Model|0|provider riêng của vai trò frame-review, mặc định opencode-go
+FRAME_REVIEW_MAX_REQUESTS|Model|0|trần request mỗi video, 1-24, mặc định 18
+FRAME_REVIEW_ENABLED|Dispatcher|0|T063, review frame sau QA, mặc định tắt
+FRAME_REVIEW_BUDGET_SECONDS|Dispatcher|0|T063, ngân sách mỗi video, 30-600 giây, mặc định 120
+VIDEO_REVIEW_STATE_DB|Dispatcher|0|T063, SQLite nhận xét frame trên volume ops-data
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER hoặc FRAME_REVIEW_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
 YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035
