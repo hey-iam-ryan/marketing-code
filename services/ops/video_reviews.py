@@ -22,15 +22,20 @@ backfill ``channel`` từ tiền tố ``content_id`` và chạy lại được t
 
 ``prompt_notes_for(content_id)`` là cửa đọc duy nhất cho writer/motion: gated bằng
 ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt), mở DB **read-only** (URI ``mode=ro``) nên
-không bao giờ tạo/ghi file, và trả chuỗi rỗng thay vì ném khi DB thiếu/hỏng/đang khoá.
+không ghi nội dung DB, và trả chuỗi rỗng thay vì ném khi DB thiếu/hỏng/đang khoá. Ghi chú
+chỉ có khi DB đã ở schema v2: phải chạy ``FRAME_REVIEW_ENABLED`` ít nhất một lần để tạo
+và nâng DB. Vì DB dùng WAL, một lần đọc ``mode=ro`` vẫn có thể tạo ``-wal``/``-shm`` cạnh
+file; nếu ``/data`` không cho phép tạo/ghi hai file sidecar đó thì lần đọc lỗi và hàm trả
+``""`` (ghi chú **im lặng** tắt), nên volume phải cho phép hai file sidecar đó.
 
 Đường dẫn mặc định ``/data/video-reviews.db`` (env ``VIDEO_REVIEW_STATE_DB``), cùng kiểu
 với ``REPORT_STATE_DB``/``SCRIPT_DRAFT_STATE_DB``. Schema có phiên bản qua
 ``PRAGMA user_version`` và migration chỉ chạy một lần; mở DB của bản mới hơn thì từ chối
 thay vì ghi đè.
 
-Chỉ dùng thư viện chuẩn và ``content.textutil`` (cũng chỉ stdlib); không mạng, không
-đọc key, không gọi LLM. Ví dụ::
+Chỉ dùng thư viện chuẩn và ``content.textutil`` (cũng chỉ stdlib) trên đường ghi; đường
+đọc ghi chú dùng thêm ``ops_status.open_readonly`` (import muộn). Không mạng, không đọc
+key, không gọi LLM. Ví dụ::
 
     store = VideoReviewStore("/data/video-reviews.db")
     store.save_review(content_id="vn-0001", account="youtube-main", ...)
@@ -48,7 +53,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from content.textutil import prompt_safe_text
 
@@ -104,13 +109,31 @@ CREATE INDEX IF NOT EXISTS idx_video_frame_reviews_review
     ON video_frame_reviews(review_id);
 """
 
+# Bản v1 là DDL idempotent (mọi câu đều ``IF NOT EXISTS``), nên chạy lại không đổi dữ
+# liệu. Migration chạy **từng câu** thay vì ``executescript``: ``executescript`` tự
+# COMMIT trước khi chạy và sẽ nhả khoá giữa transaction của :meth:`_migrate`.
+_SCHEMA_V1_STATEMENTS: tuple[str, ...] = tuple(
+    statement.strip() for statement in _SCHEMA_V1.split(";") if statement.strip()
+)
+
+
+def _migrate_v1(conn: sqlite3.Connection) -> None:
+    """Tạo schema v1; an toàn khi chạy lại sau một lần migration dở dang."""
+    for statement in _SCHEMA_V1_STATEMENTS:
+        conn.execute(statement)
+
+
 # Mỗi bản một bước; thêm bản mới thì nối vào cuối, không sửa bản đã phát hành.
-# Bản v1 là script; bản v2 cần kiểm cột nên là hàm Python (vẫn chỉ chạy khi user_version < 2).
+# Bước nhận connection đang trong ``BEGIN IMMEDIATE`` của :meth:`_migrate` nên không tự
+# COMMIT; bước phải chạy lại được (kiểm phiên bản/cột) vì bên thua cuộc đua có thể tới đây
+# sau khi bên kia đã áp dụng.
 def _migrate_v2(conn: sqlite3.Connection) -> None:
     """Thêm ``channel`` rồi backfill từ ``content_id``; chạy lại được trên file v1.
 
     ``ALTER TABLE`` không có ``IF NOT EXISTS``, nên kiểm cột trước để một file đã có
     ``channel`` (migration dở dang, hoặc ai đó chạy tay) không làm hỏng lượt mở tiếp theo.
+    Phép kiểm chạy **sau** khi đã có khoá ghi, nên hai tiến trình mở cùng file v1 không
+    cùng thấy thiếu cột rồi cùng ``ALTER``.
     """
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(video_reviews)")}
     if "channel" not in columns:
@@ -132,10 +155,17 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     )
 
 
-_MIGRATIONS: tuple[Callable[[sqlite3.Connection], None] | str, ...] = (
-    _SCHEMA_V1,
+_MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
+    _migrate_v1,
     _migrate_v2,
 )
+
+
+def _refuse_newer_schema(path: str, version: int) -> NoReturn:
+    raise ValueError(
+        f"DB {path!r} có schema {version}, bản này chỉ hiểu tới "
+        f"{SCHEMA_VERSION}; nâng Ops thay vì ghi đè"
+    )
 
 
 class VideoReviewStore:
@@ -174,18 +204,24 @@ class VideoReviewStore:
     def _migrate(self) -> None:
         current = self.schema_version
         if current > SCHEMA_VERSION:
-            raise ValueError(
-                f"DB {self._path!r} có schema {current}, bản này chỉ hiểu tới "
-                f"{SCHEMA_VERSION}; nâng Ops thay vì ghi đè"
-            )
+            _refuse_newer_schema(self._path, current)
         while current < SCHEMA_VERSION:
-            step = _MIGRATIONS[current]
-            if callable(step):
-                step(self._conn)
-            else:
-                self._conn.executescript(step)
-            current += 1
-            self._conn.execute(f"PRAGMA user_version = {current}")
+            # Lấy khoá ghi **trước** rồi mới đọc lại schema: tiến trình khác mở cùng file
+            # v1 sẽ chờ ở đây, thấy bước đã được bên kia áp dụng và bỏ qua thay vì
+            # ALTER lần hai (lỗi "duplicate column name").
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.schema_version
+                if current > SCHEMA_VERSION:
+                    _refuse_newer_schema(self._path, current)
+                if current < SCHEMA_VERSION:
+                    _MIGRATIONS[current](self._conn)
+                    current += 1
+                    self._conn.execute(f"PRAGMA user_version = {current}")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
 
     # ------------------------------------------------------------- ghi
 
@@ -438,8 +474,11 @@ def prompt_notes_for(
 
     Gated bằng ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt) và **không bao giờ ném**:
     trả ``""`` khi công tắc tắt, DB thiếu/chưa có kênh (schema v1)/hỏng/đang khoá, hoặc
-    chưa có nhãn lỗi. DB mở ở chế độ **read-only** (URI ``mode=ro``) nên đường đọc của
-    writer/motion không thể tạo file mới hay ghi vào DB của bước review.
+    chưa có nhãn lỗi. Ghi chú cần DB schema v2, nghĩa là ``FRAME_REVIEW_ENABLED`` đã chạy
+    ít nhất một lần. DB mở **read-only** (URI ``mode=ro``, qua
+    ``ops_status.open_readonly``) nên không ghi nội dung DB, nhưng với DB WAL SQLite vẫn
+    có thể tạo ``-wal``/``-shm`` cạnh file; nếu ``/data`` không cho phép tạo/ghi hai file
+    sidecar đó thì lần đọc lỗi và hàm trả ``""``.
     """
     try:
         env = os.environ if environ is None else environ
@@ -472,9 +511,16 @@ def _read_only_issue_stats(
     limit: int,
     now: float | None,
 ) -> dict[str, Any] | None:
-    """Đọc thống kê qua kết nối read-only; ``None`` khi DB chưa có schema v2."""
-    uri = Path(path).expanduser().resolve().as_uri() + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+    """Đọc thống kê qua ``ops_status.open_readonly``; ``None`` khi DB chưa có schema v2."""
+    # Import muộn: ``ops_status`` kéo theo approvals/dispatcher/telegram, còn module này
+    # được writer và bước frame-review import. Chỉ đường đọc ghi chú (đã gated bằng
+    # FRAME_REVIEW_NOTES_ENABLED) cần opener dùng chung, nhờ vậy đường writer mặc định
+    # vẫn chỉ nạp thư viện chuẩn + content.textutil.
+    from ops_status import open_readonly  # noqa: PLC0415
+
+    conn = open_readonly(path)
+    if conn is None:
+        return None
     try:
         conn.execute(f"PRAGMA busy_timeout = {READ_BUSY_TIMEOUT_MS}")
         row = conn.execute("PRAGMA user_version").fetchone()

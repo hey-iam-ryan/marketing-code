@@ -10,6 +10,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -153,6 +154,111 @@ class MigrationTest(unittest.TestCase):
                     "SELECT content_id, channel FROM video_reviews ORDER BY id"
                 ).fetchall()
             self.assertEqual(again, rows)
+
+    def _write_v1_file(self, path, *, with_channel=False):
+        """Tạo file v1 thật: schema v1, user_version 1, WAL như store đang dùng."""
+        with connect(path) as conn:
+            conn.executescript(video_reviews_module._SCHEMA_V1)
+            conn.execute("PRAGMA journal_mode = WAL")
+            if with_channel:
+                # Migration dở dang hoặc ai đó chạy tay: cột có nhưng user_version còn 1.
+                conn.execute(
+                    "ALTER TABLE video_reviews ADD COLUMN"
+                    " channel TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "INSERT INTO video_reviews"
+                " (content_id, account, model, prompt_version, status, created_at)"
+                " VALUES ('vn-0001', 'youtube-main', 'm', 'v1', 'reviewed', 1000.0)"
+            )
+            conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+
+    def test_two_writers_opening_a_v1_file_both_migrate_and_save(self):
+        # Hai tiến trình mở cùng file v1: bên thua phải chờ khoá rồi đọc lại
+        # user_version, không được ALTER lần hai (lỗi "duplicate column name").
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "v1.db")
+            self._write_v1_file(path)
+            errors: list[BaseException] = []
+            versions: list[int] = []
+            ready = threading.Barrier(2)
+
+            def open_and_write():
+                ready.wait(timeout=5)
+                try:
+                    store = VideoReviewStore(path)
+                except BaseException as exc:
+                    errors.append(exc)
+                    return
+                try:
+                    versions.append(store.schema_version)
+                    store.save_review(
+                        content_id="vn-0002",
+                        account="youtube-main",
+                        model="m",
+                        prompt_version="v2",
+                        status="reviewed",
+                        avg_score=4.0,
+                        frames_reviewed=1,
+                        frames_skipped=0,
+                        created_at=1001.0,
+                        frames=[frame()],
+                    )
+                except BaseException as exc:
+                    errors.append(exc)
+                finally:
+                    store.close()
+
+            # Giữ khoá ghi để cả hai cùng đọc schema v1 trước khi migration chạy.
+            blocker = sqlite3.connect(path, isolation_level=None)
+            try:
+                blocker.execute("BEGIN IMMEDIATE")
+                threads = [
+                    threading.Thread(target=open_and_write) for _ in range(2)
+                ]
+                for thread in threads:
+                    thread.start()
+                time.sleep(0.3)
+                blocker.execute("ROLLBACK")
+            finally:
+                blocker.close()
+            for thread in threads:
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive(), "migration bị treo")
+            self.assertEqual(errors, [])
+            self.assertEqual(versions, [SCHEMA_VERSION, SCHEMA_VERSION])
+            with connect(path) as conn:
+                rows = conn.execute(
+                    "SELECT content_id, channel FROM video_reviews ORDER BY id"
+                ).fetchall()
+            # Hàng v1 giữ nguyên và backfill; mỗi tiến trình ghi được review của mình.
+            self.assertEqual(
+                rows,
+                [("vn-0001", "vn"), ("vn-0002", "vn"), ("vn-0002", "vn")],
+            )
+
+    def test_v1_file_that_already_has_channel_is_migrated_without_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "v1.db")
+            self._write_v1_file(path, with_channel=True)
+            store = VideoReviewStore(path)
+            try:
+                self.assertEqual(store.schema_version, SCHEMA_VERSION)
+            finally:
+                store.close()
+            with connect(path) as conn:
+                row = conn.execute(
+                    "SELECT content_id, channel FROM video_reviews"
+                ).fetchone()
+                indexes = {
+                    str(item[1])
+                    for item in conn.execute("PRAGMA index_list(video_reviews)")
+                }
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(row, ("vn-0001", "vn"))
+            self.assertEqual(version, SCHEMA_VERSION)
+            self.assertIn("idx_video_reviews_channel_created", indexes)
 
     def test_channel_from_content_id_uses_the_prefix_before_the_dash(self):
         self.assertEqual(channel_from_content_id("vn-0001"), "vn")

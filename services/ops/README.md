@@ -546,8 +546,12 @@ Slice 2 (T063) ghép ghi chú đó vào prompt **writer** và **motion**:
 - `video_reviews.prompt_notes_for(content_id, environ)` là cửa đọc duy nhất: gated bằng
   `FRAME_REVIEW_NOTES_ENABLED` (mặc định tắt), lấy 30 ngày và 5 nhãn gần nhất, cắt còn
   400 ký tự. Hàm **không bao giờ ném**: trả `""` khi công tắc tắt, DB thiếu/chưa có schema
-  v2/hỏng/đang khoá, hoặc chưa có nhãn lỗi. DB mở **read-only** (URI `mode=ro`) nên đường
-  đọc của writer/motion không thể tạo file mới hay ghi vào DB review.
+  v2/hỏng/đang khoá, hoặc chưa có nhãn lỗi. Ghi chú chỉ có sau khi `FRAME_REVIEW_ENABLED`
+  đã chạy ít nhất một lần để tạo/nâng DB lên schema v2. DB mở **read-only** (URI
+  `mode=ro`, dùng chung `ops_status.open_readonly`) nên không ghi nội dung DB; vì DB dùng
+  WAL, SQLite vẫn có thể tạo `-wal`/`-shm` cạnh file khi đọc, nên thư mục `/data` phải cho
+  phép tạo/ghi hai file sidecar đó — nếu không, lần đọc lỗi và hàm trả `""` (ghi chú im
+  lặng tắt).
 - `build_writer_messages(..., frame_notes=...)` và `build_motion_messages(..., frame_notes=...)`
   thêm đúng **một** khối `<loi-hinh-lap-lai>` khi có ghi chú: nội dung là dữ liệu JSON đã
   escape `<`/`>`, kèm một câu nhắc tránh lỗi hình lặp (chữ tràn/đè, tương phản thấp, lỗi
@@ -575,7 +579,7 @@ thì không import module review, không mở DB và output giữ nguyên như t
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò trong một lượt; 1–24. Cần đủ cho mỗi frame một lần + một lần hỏi lại |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data` |
-| `FRAME_REVIEW_NOTES_ENABLED` | trống = tắt | Ghép ghi chú lỗi hình lặp lại vào prompt writer/motion (T063 slice 2); DB mở read-only, mọi lỗi đọc đều trả ghi chú rỗng |
+| `FRAME_REVIEW_NOTES_ENABLED` | trống = tắt | Ghép ghi chú lỗi hình lặp lại vào prompt writer/motion (T063 slice 2); cần DB schema v2 do `FRAME_REVIEW_ENABLED` tạo/nâng; DB mở read-only, mọi lỗi đọc đều trả ghi chú rỗng (DB WAL có thể cần tạo `-wal`/`-shm` trong `/data`) |
 
 Test dùng ffmpeg giả và client model giả (`content/test_frame_review.py`,
 `test_llm_multimodal.py`, `test_video_reviews.py`, `test_run_package.py`,
@@ -1339,7 +1343,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `FRAME_REVIEW_BUDGET_SECONDS` | `120` | Ngân sách thời gian review một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `FRAME_REVIEW_MAX_REQUESTS` | `18` | Trần request của vai trò `frame-review` trong một lượt; 1–24 (mỗi frame một lần + tối đa một lần hỏi lại) |
 | `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | SQLite nhận xét frame trên volume `ops-data`; chỉ số/nhãn/câu gợi ý, không ảnh |
-| `FRAME_REVIEW_NOTES_ENABLED` | tắt | Ghép nhận xét lỗi hình lặp lại (30 ngày, 5 nhãn, tối đa 400 ký tự) vào prompt writer/motion (T063 slice 2); đọc DB read-only, công tắc tắt/DB thiếu/hỏng thì prompt giữ nguyên |
+| `FRAME_REVIEW_NOTES_ENABLED` | tắt | Ghép nhận xét lỗi hình lặp lại (30 ngày, 5 nhãn, tối đa 400 ký tự) vào prompt writer/motion (T063 slice 2); cần DB schema v2 do `FRAME_REVIEW_ENABLED` tạo/nâng; đọc DB read-only, công tắc tắt/DB thiếu/hỏng thì prompt giữ nguyên |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
