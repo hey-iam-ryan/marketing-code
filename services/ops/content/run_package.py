@@ -9,6 +9,11 @@ trò ``cheap``, chạy toàn bộ luật QA bằng code (không LLM), rồi ch�
 ``captions/*.txt``, khai mọi file trong ``manifest.json`` và chuyển ``state: packaged``.
 QA trượt thì không ghi caption, không đổi state và in lý do.
 
+Khi ``FRAME_REVIEW_ENABLED`` bật (mặc định tắt), sau QA đạt còn một bước **review hình
+từng frame** bằng vai trò ``frame-review`` (``content/frame_review.py``, T063): chỉ tư
+vấn, không đổi kết quả QA, không chặn gói; kết quả gọn vào ``manifest.frame_review`` và
+nhận xét đầy đủ vào SQLite ``VIDEO_REVIEW_STATE_DB``.
+
 Model lấy theo **tên biến môi trường** ``MODEL_CHEAP`` và ``OPENROUTER_API_KEY``; chỉ model
 có hậu tố ``:free``. Không in key, prompt hay toàn bộ caption; không ghi file dở dang khi
 hết hạn mức (``QuotaExhausted``).
@@ -19,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -31,6 +37,14 @@ from content.captions import (
     generate_captions,
     YOUTUBE_FILE,
 )
+from content.frame_review import (
+    PROMPT_VERSION,
+    STATUS_SKIPPED,
+    FrameReviewResult,
+    frame_review_enabled,
+    frame_targets,
+    review_video,
+)
 from content.http import Transport, default_transport
 from content.llm import (
     LLMError,
@@ -38,9 +52,10 @@ from content.llm import (
     QuotaExhausted,
     role_client_from_env,
 )
-from content.package_qa import QaReport, run_qa
+from content.package_qa import QaReport, run_qa, video_relpath
 from content import package_paths
 from content.text_pipeline import ToolingError, load_repo_tools
+from video_reviews import VideoReviewStore, db_path_from_env
 
 EXIT_OK = 0
 EXIT_QA_FAILED = 1
@@ -143,10 +158,136 @@ def _write_captions(directory: Path, captions: CaptionSet) -> dict[str, str]:
     return rendered
 
 
+def _review_account(manifest: Mapping[str, Any]) -> str:
+    """Tài khoản để nhóm thống kê: đích đầu tiên trong manifest, không có thì kênh."""
+    targets = manifest.get("targets")
+    if isinstance(targets, list):
+        for item in targets:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    channel = manifest.get("channel")
+    if isinstance(channel, str) and channel.strip():
+        return channel.strip()
+    return "unknown"
+
+
+def _store_frame_review(
+    result: FrameReviewResult,
+    *,
+    content_id: str,
+    account: str,
+    environment: Mapping[str, str],
+) -> None:
+    """Ghi nhận xét vào SQLite; ném lỗi để nơi gọi chỉ cảnh báo, không chặn gói."""
+    store = VideoReviewStore(db_path_from_env(environment))
+    try:
+        store.save_review(
+            content_id=content_id,
+            account=account,
+            model=result.model or "unknown",
+            prompt_version=result.prompt_version or PROMPT_VERSION,
+            status=result.status,
+            avg_score=result.avg_score,
+            frames_reviewed=result.frames_reviewed,
+            frames_skipped=result.frames_skipped,
+            created_at=time.time(),
+            frames=result.as_frame_rows(),
+        )
+    finally:
+        store.close()
+
+
+def _run_frame_review(
+    *,
+    content_id: str,
+    directory: Path,
+    report: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    environment: Mapping[str, str],
+    transport: Transport | None,
+    review_client: Any,
+    review_runner: Any,
+    output,
+    errors,
+    announce: bool = True,
+) -> tuple[dict[str, Any] | None, FrameReviewResult | None]:
+    """Review frame khi công tắc bật; lỗi bất kỳ chỉ thành ``review_skipped``.
+
+    Trả ``(section, result)``; ``section`` là ``None`` khi công tắc tắt để manifest và
+    JSON giữ nguyên hành vi cũ.
+    """
+    if not frame_review_enabled(environment):
+        return None, None
+    try:
+        video_path = package_paths.checked_target(directory, video_relpath(report))
+        result = review_video(
+            video_path=video_path,
+            report=report,
+            client=review_client,
+            transport=transport,
+            runner=review_runner,
+            environ=environment,
+        )
+    except Exception:
+        result = None
+
+    if result is None:
+        try:
+            planned = len(frame_targets(report))
+        except Exception:
+            planned = 0
+        section: dict[str, Any] = {
+            "status": STATUS_SKIPPED,
+            "model": "",
+            "prompt_version": PROMPT_VERSION,
+            "avg_score": None,
+            "frames_reviewed": 0,
+            "frames_skipped": planned,
+            "low_score_scenes": [],
+            "reason": "internal",
+        }
+        print(
+            "⚠️  Review frame bỏ qua (internal); gói vẫn được đóng.",
+            file=errors,
+        )
+        return section, None
+
+    section = result.as_manifest_section()
+    try:
+        _store_frame_review(
+            result,
+            content_id=content_id,
+            account=_review_account(manifest),
+            environment=environment,
+        )
+    except Exception:
+        # Review đã chạy nhưng DB không ghi được (quyền/đĩa): chỉ cảnh báo, gói vẫn xong.
+        print(
+            "⚠️  Review frame: không lưu được vào SQLite; gói vẫn được đóng.",
+            file=errors,
+        )
+    if result.status == STATUS_SKIPPED:
+        if announce:
+            print(
+                f"⚠️  Review frame bỏ qua ({result.reason or 'internal'}); gói vẫn được đóng.",
+                file=output,
+            )
+    elif announce:
+        average = "—" if result.avg_score is None else f"{result.avg_score:g}"
+        print(
+            f"🖼️  Review frame: {result.frames_reviewed}/{result.planned_frames} frame,"
+            f" điểm trung bình {average}, bỏ qua {result.frames_skipped} frame",
+            file=output,
+        )
+    return section, result
+
+
 def _package_manifest_update(
     manifest: Mapping[str, Any],
     script_doc: Mapping[str, Any],
     qa: QaReport,
+    *,
+    frame_review: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     updated = dict(manifest)
     video = script_doc.get("video")
@@ -160,6 +301,8 @@ def _package_manifest_update(
         "passed": qa.ok,
         "rules": list(qa.rules),
     }
+    if frame_review is not None:
+        updated["frame_review"] = dict(frame_review)
     return updated
 
 
@@ -172,8 +315,10 @@ def main(
     err=None,
     client: Any = None,
     probe: Any = None,
+    review_client: Any = None,
+    review_runner: Any = None,
 ) -> int:
-    """Điểm vào test được: transport, client, probe và môi trường đều injectable."""
+    """Điểm vào test được: transport, client, probe, client/runner review đều injectable."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     environment = dict(os.environ if environ is None else environ)
@@ -247,6 +392,19 @@ def main(
         return EXIT_QA_FAILED
 
     _print_warnings(qa, output)
+    frame_section, review_result = _run_frame_review(
+        content_id=args.package,
+        directory=directory,
+        report=report,
+        manifest=manifest,
+        environment=environment,
+        transport=transport,
+        review_client=review_client,
+        review_runner=review_runner,
+        output=output,
+        errors=errors,
+        announce=not args.json,
+    )
     try:
         written = _write_captions(directory, captions)
         relpaths = package_paths.scan_package_relpaths(directory)
@@ -256,7 +414,9 @@ def main(
                 "caption chưa được khai trong gói: " + ", ".join(sorted(missing))
             )
         files = package.collect_file_hashes(root, args.package, relpaths)
-        updated = _package_manifest_update(manifest, script_doc, qa)
+        updated = _package_manifest_update(
+            manifest, script_doc, qa, frame_review=frame_section
+        )
         updated["files"] = files
         package.write_manifest(root, args.package, updated)
         final = package.read_manifest(root, args.package)
@@ -267,17 +427,22 @@ def main(
         print(f"❌ Lỗi đọc/ghi: {exc}", file=errors)
         return EXIT_QA_FAILED
 
+    requests = {"cheap": int(getattr(active, "requests_used", 0))}
+    if frame_section is not None:
+        requests["frame-review"] = (
+            int(review_result.requests_used) if review_result is not None else 0
+        )
     payload = {
         "content_id": args.package,
         "state": final["state"],
         "package_dir": str(directory),
         "package_hash": final["package_hash"],
         "captions": sorted(written),
-        "requests": {
-            "cheap": int(getattr(active, "requests_used", 0)),
-        },
+        "requests": requests,
         "qa": qa.as_dict(),
     }
+    if frame_section is not None:
+        payload["frame_review"] = frame_section
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2), file=output)
     else:

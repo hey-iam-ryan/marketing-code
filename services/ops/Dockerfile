@@ -18,7 +18,7 @@ RUN groupadd --system ops \
     && chown ops:content /packages \
     && chmod 2775 /packages
 WORKDIR /app
-COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py oauth_refresh.py package.py reports.py dev_progress.py approvals.py approval_resend.py dispatcher.py ops_status.py script_review.py script_drafts.py mcp_server.py ./
+COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py oauth_refresh.py package.py reports.py dev_progress.py approvals.py approval_resend.py dispatcher.py ops_status.py script_review.py script_drafts.py video_reviews.py mcp_server.py ./
 # Thẻ GitHub của Dispatcher (T033) dùng lại helper Planner; chỉ các tệp không cần
 # PyYAML/model.
 COPY --chown=ops:ops planner/__init__.py planner/card_types.py planner/labels.py planner/github.py ./planner/
@@ -26,6 +26,6 @@ COPY --chown=ops:ops planner/__init__.py planner/card_types.py planner/labels.py
 # chép test_*.py. scripts/scene_script.py, scripts/brand_guard.py và
 # templates/channel-bible.vn.md nằm ngoài build context (services/ops) nên compose
 # mount chỉ đọc vào /app.
-COPY --chown=ops:ops content/__init__.py content/__main__.py content/assets.py content/brief.py content/captions.py content/cards.py content/corroborate.py content/domains.py content/factcheck.py content/http.py content/llm.py content/motion.py content/package_paths.py content/package_qa.py content/pipeline.py content/policy.py content/run_package.py content/run_text.py content/scoring.py content/sources.py content/text_pipeline.py content/textutil.py content/trends.py ./content/
+COPY --chown=ops:ops content/__init__.py content/__main__.py content/assets.py content/brief.py content/captions.py content/cards.py content/corroborate.py content/domains.py content/factcheck.py content/frame_review.py content/http.py content/llm.py content/motion.py content/package_paths.py content/package_qa.py content/pipeline.py content/policy.py content/run_package.py content/run_text.py content/scoring.py content/sources.py content/text_pipeline.py content/textutil.py content/trends.py ./content/
 USER ops
 CMD ["python", "-u", "runner.py"]
