@@ -111,9 +111,15 @@ if verb == "create":
         sys.exit(0)
     tid = "t_%d" % state["next"]
     state["next"] += 1
-    status = "triage" if triage else options.get("--initial-status", "running")
-    # Hermes v0.22.5: initial_task_state biến "running" thành READY. Fake CLI phải
-    # trả đúng như bản thật để lỗi quay lại sẽ bị test bắt.
+    # --initial-status thắng --triage như CLI thật; nhờ vậy lỗi thêm lại
+    # "--initial-status running" vẫn lộ ra thành READY.
+    if "--initial-status" in options:
+        status = options["--initial-status"]
+    elif triage:
+        status = "triage"
+    else:
+        status = "ready"
+    # Hermes v0.22.5: initial_task_state biến "running" thành READY.
     if status == "running":
         status = "ready"
     state["tasks"][tid] = {
