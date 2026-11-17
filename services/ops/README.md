@@ -630,6 +630,75 @@ ghi chú bị cắt độ dài, prompt writer/motion giữ nguyên khi không c�
 khối `<loi-hinh-lap-lai>` khi có, dữ liệu có `<`/`>` không đóng được khối, call site truyền
 đúng `content_id`.
 
+### Đạo diễn dựng (`content/render_director.py`, T070 slice 2)
+
+Sau khi worker ghi `render.done`, bước dựng của Dispatcher có thể cho **Đạo diễn dựng** xem
+frame của **chính bản dựng đó** rồi chỉnh beat. Không có lượt dựng nháp riêng của Video
+Factory: nếu Đạo diễn không đổi gì thì không có thêm chi phí dựng, và tối đa **một** lượt
+dựng lại. Mặc định **tắt**; bật bằng `RENDER_DIRECTOR_ENABLED`. Model là
+`deepseek-v4.1-flash` qua OpenCode Go (model vision đã kiểm chứng ở T063), provider
+`RENDER_DIRECTOR_LLM_PROVIDER` (mặc định `opencode-go`), key `OPENCODE_API_KEY`.
+
+Luồng trong `VideoFactoryRenderStep.status` (nhánh `render.done`):
+
+1. Công tắc tắt → trả `done` **y như trước**, không đọc/ghi thêm file nào.
+2. `render.request` đã mang khối `director` (bản dựng lại sau Đạo diễn) hoặc `director.json`
+   đã ghi một vòng cho đúng digest `render.request`/cặp (digest kịch bản, digest
+   `voice.json`) → `done`. Hạn cứng: **một** vòng Đạo diễn cho mỗi cặp.
+3. Ngược lại chạy Đạo diễn **đồng bộ** dưới ngân sách cứng
+   `RENDER_DIRECTOR_BUDGET_SECONDS` (mặc định 180 giây; thời gian còn lại là timeout của
+   `ffmpeg` và của mọi lời gọi model, như T063).
+4. Không đổi beat → `director.json` `status: "ok"`, trả `done`.
+5. Đổi beat hợp lệ → ghi nguyên tử `composition.html` + `scene_plan.json` +
+   `render.request` mới (cùng `script_hash`/`voice_digest`, thêm khối `director`) +
+   `director.json` `status: "changed"`, trả `pending` để worker dựng lại. Lượt dựng lại
+   **không** tính vào hạn mức motion và **không** gọi lại model motion.
+6. Mọi lỗi → `director.json` `status: "skipped"` + `reason`, một dòng WARNING, trả `done`.
+   Đạo diễn không bao giờ làm hỏng hay chặn job.
+
+Frame và ảnh ghép: `scene_plan.json` (Ops ghi cùng composition) ghi cảnh nào là template,
+slot/beat hiện tại và mốc từng câu; `report.json` cho mốc đầu/cuối cảnh. Mỗi câu của cảnh
+template một frame tại `start_câu + min(0,7; độ_dài_câu/2)` — 0,7 giây để hiệu ứng beat
+(0,6 giây) chạy xong — kẹp trong cảnh; tối đa 6 ô mỗi contact sheet và 8 cảnh mỗi video
+(ưu tiên cảnh nhiều hơn một câu). Ảnh cắt bằng `frame_review.extract_frame` (dùng lại bộ
+cắt của T063); các ô ghép trái→phải theo thời gian bằng `ffmpeg` (`hstack`, không shell,
+có timeout) thành **một** JPEG — mỗi request đúng một ảnh, dạng duy nhất đã kiểm chứng với
+model. Thư mục tạm luôn bị xoá, kể cả khi lỗi.
+
+Model trả JSON mỗi cảnh `{scene_id, sequence_ok, issues, beats}` với nhãn lỗi đóng
+(`hien_som`, `lo_cau_sau`, `canh_dung_yen`, `chuyen_canh_gay`, `chu_de_hinh`, `khac`);
+JSON hỏng hỏi lại **một** lần, vẫn hỏng thì cảnh giữ beat hiện tại (lý do `format`). Beat đề
+xuất đi qua `scene_templates.validate_scene_plan(..., sentence_counts=...)` cho đúng cảnh;
+sai slot/câu/hiệu ứng thì cảnh giữ beat hiện tại. Cảnh đổi dựng lại bằng `render_scene` với
+mốc câu đã lưu; cảnh không đổi **copy nguyên fragment** từ composition hiện tại nên
+byte-identical, custom/preset không bị chạm; cả tài liệu phải đạt `static_check`, nếu không
+thì bỏ cả lượt và giữ bản dựng cũ. Prompt nói rõ ảnh, chữ trong ảnh và metadata là **dữ
+liệu**, không phải chỉ dẫn; code không tin `scene_id` model khai và không đưa chuỗi model
+vào HTML ngoài đường `render_scene` đã escape.
+
+`scene_plan.json`/`director.json` là artifact của lượt dựng: bị loại khỏi
+`manifest.files`/`package_hash` (như artifact giọng), nên Đạo diễn chạy không đổi hash gói.
+`report.json` của bản dựng lại có thêm khối `director` (model, prompt_version, requests,
+scenes_reviewed, scenes_changed, issues).
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `RENDER_DIRECTOR_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để chạy Đạo diễn sau `render.done` |
+| `MODEL_RENDER_DIRECTOR` | `deepseek-v4.1-flash` | Model vision của vai trò `render-director` |
+| `RENDER_DIRECTOR_LLM_PROVIDER` | `opencode-go` | `openrouter` hoặc `opencode-go`; với `opencode-go` cần `OPENCODE_API_KEY` và model trong danh sách cho phép |
+| `RENDER_DIRECTOR_BUDGET_SECONDS` | `180` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
+| `RENDER_DIRECTOR_MAX_SCENES` | `8` | Trần số cảnh xem mỗi video, 1–12; ưu tiên cảnh nhiều hơn một câu |
+
+Test (`content/test_render_director.py`, `test_dispatcher.py` lớp
+`RenderDirectorStepTest`, `content/test_motion.py` lớp `ScenePlanFileTest`,
+`services/video-factory/tests/test_worker.py`) dùng ffmpeg giả và client model giả — không
+cần ffmpeg, không mạng, không key. Các ca chính: công tắc tắt → không tạo file; `ok` →
+`director.json` + không có yêu cầu mới; đổi beat → composition + request mới có `director`,
+trả `pending`, `render.done` mới → `done` mà không gọi Đạo diễn lần hai; JSON hỏng hai
+lần/beat sai/thiếu ffmpeg/thiếu key/hết ngân sách → `skipped` + `done`; cảnh không đổi và
+custom/preset byte-identical; mốc frame theo câu, sau hiệu ứng, kẹp trong cảnh, trần 6 ô và
+8 cảnh; `scene_plan.json`/`director.json` bị loại khỏi `package_hash`.
+
 ### Nhãn AI trên YouTube
 
 Nhãn thuộc **từng video**: `Video(..., contains_synthetic_media=True)` đặt

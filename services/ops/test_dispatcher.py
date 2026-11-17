@@ -64,6 +64,7 @@ from dispatcher import (  # noqa: E402
 )
 from ops_queue import OpsQueue, State  # noqa: E402
 from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO  # noqa: E402
+from content.llm import ModelConfigError  # noqa: E402
 
 CONTENT_ID = "vn-0001"
 SCRIPT_DIGEST = "sha256:" + "a" * 64
@@ -5066,3 +5067,263 @@ class ComposeBeatTimingTest(unittest.TestCase):
                     self.write_voice(sentences)
                 kwargs = self.compose()
                 self.assertIsNone(kwargs["sentence_durations"])
+
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-body\xff\xd9"
+
+
+class _FakeDirectorClient:
+    def __init__(self, replies, model="deepseek-v4.1-flash"):
+        self.model = model
+        self.replies = list(replies)
+        self.calls = []
+
+    def reply(self, messages, **kwargs):
+        self.calls.append(messages)
+        item = self.replies[min(len(self.calls) - 1, len(self.replies) - 1)]
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class _FakeFfmpeg:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(list(args))
+        target = pathlib.Path(args[-1])
+        target.write_bytes(JPEG_BYTES)
+        return type("Result", (), {"returncode": 0, "stdout": b"", "stderr": b""})()
+
+
+class _MissingFfmpeg:
+    def __call__(self, args, **kwargs):
+        raise FileNotFoundError("ffmpeg")
+
+
+def _director_reply(beats=None, scene_id="s1"):
+    payload = {"scene_id": scene_id, "sequence_ok": True, "issues": []}
+    if beats is not None:
+        payload["beats"] = beats
+    return json.dumps(payload, ensure_ascii=False)
+
+
+class RenderDirectorStepTest(unittest.TestCase):
+    """T070 slice 2: Đạo diễn dựng xem frame của bản dựng thật, đổi beat tối đa một vòng."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.package = self.root / CONTENT_ID
+        self.package.mkdir(parents=True)
+        (self.package / "script.yaml").write_text(
+            json.dumps({"version": 1}), encoding="utf-8"
+        )
+        self.video_factory = (
+            pathlib.Path(__file__).resolve().parents[2] / "services" / "video-factory"
+        )
+        from content import motion as motion_module
+
+        self.scene_templates = motion_module._load_tool("scene_templates")
+        presets = motion_module._load_tool("presets")
+        self.client = _FakeDirectorClient([_director_reply()])
+        self.runner = _FakeFfmpeg()
+        self.step = self.make_step()
+        self.token = self.step.start(CONTENT_ID, SCRIPT_DIGEST, NOW)
+        self.request_ns = self._write_render_request(self.token)
+        self._write_composition()
+        self._mark("render.done", self.request_ns + 1)
+
+    def make_step(self, *, environ=None, client=None, runner=None, factory=None):
+        env = {"RENDER_DIRECTOR_ENABLED": "1"}
+        if environ is not None:
+            env.update(environ)
+        if factory is None:
+            chosen = client or self.client
+            factory = lambda max_requests: chosen  # noqa: E731
+        return VideoFactoryRenderStep(
+            self.root,
+            video_factory_dir=self.video_factory,
+            environ=env,
+            director_client_factory=factory,
+            director_runner=self.runner if runner is None else runner,
+        )
+
+    def _write_render_request(self, token: str) -> int:
+        request = self.package / "render.request"
+        payload = {
+            "version": 1,
+            "script_hash": SCRIPT_DIGEST,
+            "voice_digest": "sha256:" + "c" * 64,
+            "assets": [],
+            "scene_durations": {"s1": 4.0},
+            "motion": {"model": "fake", "requests": 1, "beat_scenes": ["s1"]},
+            "preset_scenes": [],
+        }
+        request.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        request_ns = int(token) + 1_000
+        os.utime(request, ns=(request_ns, request_ns))
+        return request_ns
+
+    def _write_composition(self) -> None:
+        entry = {
+            "id": "s1",
+            "template": "kinetic-quote",
+            "variant": "left",
+            "slots": {"lines": ["Mở đầu câu chuyện"]},
+            "beats": [{"slot": "lines", "sentence": 1, "effect": "fade-up"}],
+        }
+        section = self.scene_templates.render_scene(
+            entry,
+            scene_id="s1",
+            start_s=0.0,
+            duration_s=4.0,
+            assets=[],
+            sentence_offsets=[0.0, 1.0, 2.0],
+        )
+        html = self.scene_templates.build_document([section], 4.0)
+        (self.package / "composition.html").write_text(html, encoding="utf-8")
+        plan = {
+            "version": 1,
+            "total_s": 4.0,
+            "scenes": [
+                {
+                    **entry,
+                    "kind": "template",
+                    "start_s": 0.0,
+                    "duration_s": 4.0,
+                    "sentences": [
+                        {"n": 1, "text": "Mở đầu câu chuyện.", "start_s": 0.0, "duration_s": 1.0},
+                        {"n": 2, "text": "Rồi sự việc xảy ra.", "start_s": 1.0, "duration_s": 1.0},
+                        {"n": 3, "text": "Cả thành phố chú ý.", "start_s": 2.0, "duration_s": 2.0},
+                    ],
+                }
+            ],
+        }
+        (self.package / "scene_plan.json").write_text(
+            json.dumps(plan, ensure_ascii=False), encoding="utf-8"
+        )
+        report = {
+            "video": {"file": "video.mp4"},
+            "scenes": [
+                {"id": "s1", "start_s": 0.0, "end_s": 4.0, "duration_s": 4.0}
+            ],
+        }
+        (self.package / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        (self.package / "video.mp4").write_bytes(b"fake-video")
+
+    def _mark(self, name: str, ns: int, payload: dict | None = None) -> None:
+        path = self.package / name
+        path.write_text(json.dumps(payload or {}), encoding="utf-8")
+        os.utime(path, ns=(ns, ns))
+
+    def _snapshot(self) -> dict:
+        return {
+            path.name: path.read_bytes()
+            for path in sorted(self.package.iterdir())
+            if path.is_file()
+        }
+
+    def _director(self) -> dict:
+        return json.loads(
+            (self.package / "director.json").read_text(encoding="utf-8")
+        )
+
+    def test_switch_off_returns_done_without_touching_the_package(self):
+        step = self.make_step(environ={"RENDER_DIRECTOR_ENABLED": "0"})
+        before = self._snapshot()
+        status = step.status(CONTENT_ID, self.token)
+        self.assertEqual(status.state, "done")
+        self.assertEqual(self._snapshot(), before)
+        self.assertFalse((self.package / "director.json").exists())
+
+    def test_an_ok_review_records_and_keeps_the_render(self):
+        status = self.step.status(CONTENT_ID, self.token)
+        self.assertEqual(status.state, "done")
+        record = self._director()
+        self.assertEqual(record["status"], "ok")
+        self.assertEqual(record["scenes_reviewed"], 1)
+        self.assertEqual(record["scenes_changed"], 0)
+        self.assertEqual(record["prompt_version"], "render-director-v1")
+        self.assertEqual(len(self.client.calls), 1)
+        request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
+        self.assertNotIn("director", request)
+
+    def test_a_second_status_call_does_not_review_again(self):
+        self.step.status(CONTENT_ID, self.token)
+        self.step.status(CONTENT_ID, self.token)
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_changed_beats_write_one_new_request_and_stop_after_the_rerender(self):
+        changed = [{"slot": "lines", "sentence": 2, "effect": "line-reveal"}]
+        client = _FakeDirectorClient([_director_reply(changed)])
+        step = self.make_step(client=client)
+        before = (self.package / "composition.html").read_text(encoding="utf-8")
+
+        status = step.status(CONTENT_ID, self.token)
+
+        self.assertEqual(status.state, "pending")
+        record = self._director()
+        self.assertEqual(record["status"], "changed")
+        self.assertEqual(record["scenes_changed"], 1)
+        request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
+        self.assertEqual(request["director"]["model"], "deepseek-v4.1-flash")
+        self.assertEqual(request["director"]["scenes_changed"], 1)
+        self.assertEqual(request["motion"], {"model": "fake", "requests": 1, "beat_scenes": ["s1"]})
+        self.assertNotIn("--beat: 1.000s", before)
+        after = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertIn("--beat", after)
+        plan = json.loads((self.package / "scene_plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan["scenes"][0]["beats"], changed)
+
+        # Worker dựng lại yêu cầu mới rồi ghi render.done mới hơn.
+        request_ns = (self.package / "render.request").stat().st_mtime_ns
+        self._mark("render.done", request_ns + 1_000)
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "done")
+        self.assertEqual(len(client.calls), 1)
+
+    def test_broken_json_twice_is_skipped_and_done(self):
+        step = self.make_step(client=_FakeDirectorClient(["bad", "bad"]))
+        status = step.status(CONTENT_ID, self.token)
+        self.assertEqual(status.state, "done")
+        record = self._director()
+        self.assertEqual(record["status"], "skipped")
+        self.assertEqual(record["reason"], "format")
+
+    def test_missing_config_is_skipped_and_done(self):
+        def factory(max_requests):
+            raise ModelConfigError("thiếu OPENCODE_API_KEY")
+
+        step = self.make_step(factory=factory)
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "done")
+        record = self._director()
+        self.assertEqual(record["status"], "skipped")
+        self.assertEqual(record["reason"], "config")
+
+    def test_missing_ffmpeg_is_skipped_and_done(self):
+        step = self.make_step(runner=_MissingFfmpeg())
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "done")
+        record = self._director()
+        self.assertEqual(record["reason"], "extract")
+
+    def test_a_request_with_director_is_not_reviewed_again(self):
+        payload = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
+        payload["director"] = {"model": "deepseek-v4.1-flash"}
+        request = self.package / "render.request"
+        request.write_text(json.dumps(payload), encoding="utf-8")
+        request_ns = request.stat().st_mtime_ns
+        self._mark("render.done", request_ns + 10)
+
+        self.assertEqual(self.step.status(CONTENT_ID, self.token).state, "done")
+        self.assertFalse((self.package / "director.json").exists())
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_missing_scene_plan_is_skipped_and_done(self):
+        (self.package / "scene_plan.json").unlink()
+        self.assertEqual(self.step.status(CONTENT_ID, self.token).state, "done")
+        record = self._director()
+        self.assertEqual(record["status"], "skipped")
+        self.assertEqual(record["reason"], "no_plan")
+        self.assertEqual(self.runner.calls, [])

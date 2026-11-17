@@ -3956,6 +3956,9 @@ class VideoFactoryRenderStep:
         motion_client_factory: Callable[..., Any] | None = None,
         store: DispatcherStore | None = None,
         images_enabled: bool | None = None,
+        director_client_factory: Callable[..., Any] | None = None,
+        director_runner: Callable[..., Any] | None = None,
+        director_clock: Callable[[], float] | None = None,
     ) -> None:
         self._root = package.packages_root(root)
         # Mặc định đọc IMAGE_FACTORY_ENABLED từ environ; tắt thì cảnh ai_image dùng preset như trước.
@@ -3972,6 +3975,10 @@ class VideoFactoryRenderStep:
         self._store = store
         self._protocol: ModuleType | None = None
         self._local_motion_attempts: dict[tuple[str, str, str], int] = {}
+        # T070 slice 2: Đạo diễn dựng dùng client/ffmpeg/đồng hồ tiêm được trong test.
+        self._director_client_factory = director_client_factory
+        self._director_runner = director_runner
+        self._director_clock = director_clock or time.monotonic
 
     def _load_protocol(self) -> ModuleType:
         if self._protocol is not None:
@@ -4147,6 +4154,10 @@ class VideoFactoryRenderStep:
             ):
                 done_ns = _mtime_ns(directory / protocol.DONE_NAME)
                 if done_ns is not None and done_ns >= request_ns:
+                    # T070 slice 2: Đạo diễn dựng xem frame của bản dựng này; nếu nó đổi
+                    # beat thì yêu cầu mới hơn ``render.done`` nên lần sau dựng lại.
+                    if self._maybe_run_director(protocol, directory, request):
+                        return RenderStatus("pending")
                     return RenderStatus("done")
                 failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
                 if failed_ns is not None and failed_ns >= request_ns:
@@ -4194,6 +4205,103 @@ class VideoFactoryRenderStep:
             return RenderStatus("failed", f"không đọc được kết quả dựng: {exc}")
 
     # -- lượt motion -------------------------------------------------------
+    def _maybe_run_director(
+        self, protocol: ModuleType, directory: Path, request: Path
+    ) -> bool:
+        """Chạy Đạo diễn dựng một vòng cho bản dựng vừa xong; trả True nếu ghi yêu cầu mới.
+
+        Công tắc ``RENDER_DIRECTOR_ENABLED`` mặc định tắt: khi tắt, đường ``done`` giữ
+        nguyên như trước (không đọc/ghi thêm file). Đã có khối ``director`` trong
+        ``render.request`` hoặc ``director.json`` ghim đúng digest/cặp (kịch bản, giọng)
+        thì không chạy lại — hạn cứng **một** vòng cho mỗi cặp. Mọi lỗi đều bị nuốt và
+        chỉ ghi WARNING: Đạo diễn không bao giờ làm hỏng hay chậm bước dựng.
+        """
+        from content import package_paths, render_director
+
+        env = self._environ if self._environ is not None else os.environ
+        if not render_director.director_enabled(env):
+            return False
+        try:
+            payload = dict(_read_json_object(request) or {})
+            digest = _file_digest(request)
+            if not payload or digest is None:
+                return False
+            record = _read_json_object(directory / render_director.DIRECTOR_NAME)
+            if render_director.already_reviewed(record, payload, digest):
+                return False
+            plan = _read_json_object(directory / render_director.SCENE_PLAN_NAME)
+            report = _read_json_object(directory / protocol.REPORT_NAME) or {}
+            composition = _read_text_quietly(directory / protocol.COMPOSITION_NAME)
+            raw_assets = payload.get("assets")
+            assets = (
+                [str(item) for item in raw_assets]
+                if isinstance(raw_assets, list)
+                else []
+            )
+            outcome = render_director.run(
+                video_path=directory / protocol.VIDEO_NAME,
+                report=report,
+                scene_plan=plan,
+                composition_html=composition,
+                assets=assets,
+                client_factory=self._director_client_factory,
+                transport=self._transport,
+                runner=self._director_runner,
+                environ=env,
+                clock=self._director_clock,
+            )
+            script_hash = payload.get("script_hash")
+            voice_digest = payload.get("voice_digest")
+            record = outcome.as_record(
+                render_request_sha256=digest,
+                script_hash=script_hash if isinstance(script_hash, str) else None,
+                voice_digest=voice_digest if isinstance(voice_digest, str) else None,
+            )
+            files = {
+                protocol.safe_file(
+                    self._root, directory.name, render_director.DIRECTOR_NAME
+                ): _json_bytes(record)
+            }
+            changed = (
+                outcome.status == render_director.STATUS_CHANGED
+                and isinstance(outcome.html, str)
+                and isinstance(outcome.plan, Mapping)
+            )
+            if changed:
+                new_request = dict(payload)
+                new_request["created_at"] = datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                )
+                new_request["director"] = outcome.as_request_block()
+                files[
+                    protocol.safe_file(
+                        self._root, directory.name, protocol.COMPOSITION_NAME
+                    )
+                ] = outcome.html.encode("utf-8")
+                files[
+                    protocol.safe_file(
+                        self._root, directory.name, package_paths.SCENE_PLAN_NAME
+                    )
+                ] = _json_bytes(outcome.plan)
+                files[
+                    protocol.safe_file(self._root, directory.name, protocol.REQUEST_NAME)
+                ] = _json_bytes(new_request)
+                package_paths.write_files_atomically(files)
+                return True
+            if outcome.status == render_director.STATUS_SKIPPED:
+                logging.warning(
+                    "Đạo diễn dựng %s: bỏ qua (%s)", directory.name, outcome.reason
+                )
+            package_paths.write_files_atomically(files)
+            return False
+        except Exception as exc:
+            logging.warning(
+                "Đạo diễn dựng %s: bỏ qua (lỗi %s)",
+                directory.name,
+                type(exc).__name__,
+            )
+            return False
+
     def _compose(self, directory: Path, pinned: str) -> None:
         """Viết composition khớp giọng đã lưu và ghi ``render.request`` ghim ``pinned``.
 
@@ -4561,6 +4669,23 @@ def _file_digest(path: Path) -> str | None:
     except OSError:
         return None
     return "sha256:" + digest.hexdigest()
+
+
+def _json_bytes(payload: Mapping[str, Any]) -> bytes:
+    """Byte JSON ổn định cho file gói (cùng dạng ``atomic_write_json`` của protocol)."""
+    return (
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+
+
+def _read_text_quietly(path: Path) -> str | None:
+    """Đọc UTF-8 của một file gói; ``None`` nếu thiếu, là symlink hoặc hỏng."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _render_failure_reason(

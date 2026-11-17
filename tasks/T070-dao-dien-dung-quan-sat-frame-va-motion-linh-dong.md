@@ -25,9 +25,9 @@ sửa lời kể, không tự đăng và không thay bước duyệt của Giám
 Luồng:
 
 ```
-kế hoạch cảnh JSON (T052) ─> code thêm beat mặc định theo timeline câu ─> dựng nháp độ phân giải thấp
-  ─> cắt frame theo mốc câu (dùng lại bộ cắt của T063) ─> Đạo diễn trả JSON chỉnh beat
-  ─> code validate + áp (tối đa 1 vòng) ─> static_check ─> dựng bản cuối như hiện nay
+kế hoạch cảnh JSON (T052) ─> code thêm beat mặc định theo timeline câu ─> dựng (một lượt, không nháp)
+  ─> sau render.done: cắt frame theo mốc câu (dùng lại bộ cắt của T063) ─> Đạo diễn trả JSON chỉnh beat
+  ─> code validate + áp (tối đa 1 vòng) ─> static_check ─> nếu có đổi: một render.request mới
 ```
 
 ## Tiêu chí nghiệm thu
@@ -38,21 +38,25 @@ kế hoạch cảnh JSON (T052) ─> code thêm beat mặc định theo timeline
       ảnh, zoom vào vùng, reveal từng dòng, nhấn chữ theo câu, chuyển cảnh wipe/slide), khai báo trong
       `scene_templates.catalog()`. Model chỉ chọn tên hiệu ứng; mọi giá trị thời gian/kích thước do
       code sinh. HTML dựng ra luôn đạt `static_check` (không inline script, không URL ngoài)
-- [ ] **Dựng nháp + cắt frame:** Video Factory có chế độ nháp (vd 540x960, fps thấp) dùng chung
-      composition; frame cắt theo **mốc bắt đầu/giữa mỗi câu**, ghép contact sheet theo thứ tự thời
-      gian, có trần số frame và số ảnh gửi model. Frame chỉ nằm trong thư mục tạm của job
-- [ ] **Đạo diễn trả JSON schema cố định** mỗi cảnh: `scene_id`, `sequence_ok` (bool),
+- [x] **Quan sát frame của bản dựng thật + cắt frame:** không thêm lượt dựng nháp vào Video Factory
+      (quyết định 17/11/2026: Đạo diễn xem frame của **bản dựng bình thường**, chỉ khi đổi beat mới
+      ghi **một** `render.request` mới hơn `render.done`; không có chi phí dựng thêm khi Đạo diễn vừa
+      ý). Code cắt frame theo **mốc bắt đầu/giữa mỗi câu** (`start_câu + min(0,7; độ_dài_câu/2)`, sau
+      hiệu ứng beat 0,6 giây), ghép contact sheet theo thứ tự thời gian, có trần số frame (6 ô) và số
+      ảnh gửi model (1 ảnh/cảnh, tối đa 8 cảnh). Frame chỉ nằm trong thư mục tạm của job
+- [x] **Đạo diễn trả JSON schema cố định** mỗi cảnh: `scene_id`, `sequence_ok` (bool),
       `issues` (nhãn cố định: `hien_som`, `lo_cau_sau`, `canh_dung_yen`, `chuyen_canh_gay`,
       `chu_de_hinh`, `khac`), `beats` đề xuất (slot → câu → hiệu ứng trong danh mục). JSON hỏng hỏi
       lại 1 lần; vẫn hỏng hoặc đề xuất sai danh mục thì giữ beat mặc định của code cho cảnh đó
-- [ ] **Áp đề xuất có kiểm soát:** tối đa 1 vòng chỉnh rồi dựng bản cuối; không vòng lặp vô hạn.
+- [x] **Áp đề xuất có kiểm soát:** tối đa 1 vòng chỉnh rồi dựng bản cuối; không vòng lặp vô hạn.
       Ghi vào `render.request`/`report.json` số cảnh được chỉnh, nhãn lỗi và model/prompt_version
-- [ ] **Ngân sách và công tắc:** `RENDER_DIRECTOR_ENABLED` mặc định tắt, đi qua `deploy.yml`/
+- [x] **Ngân sách và công tắc:** `RENDER_DIRECTOR_ENABLED` mặc định tắt, đi qua `deploy.yml`/
       `ops.env.example`/`check-deploy-config.sh`; ngân sách thời gian/số lần gọi mỗi video là hạn cứng;
-      lỗi mạng/hết quota/hết giờ thì bỏ qua Đạo diễn, ghi `director_skipped` và dựng như cũ
+      lỗi mạng/hết quota/hết giờ thì bỏ qua Đạo diễn, ghi `director.json` `status: "skipped"` + `reason`
+      và dựng như cũ
 - [ ] **Lưu nhận xét:** kết quả quan sát ghi vào cùng DB review của T063 (bảng mới hoặc cột
       `source=director`, có migration), để `prompt_notes_for` đưa lỗi trình tự lặp lại vào prompt motion
-- [ ] **Test với LLM giả:** tính mốc beat từ timeline câu, validate/áp JSON, giữ mặc định khi JSON hỏng,
+- [x] **Test với LLM giả:** tính mốc beat từ timeline câu, validate/áp JSON, giữ mặc định khi JSON hỏng,
       bỏ qua khi lỗi/hết ngân sách, HTML có beat đạt `static_check`. Unittest `services/ops`,
       `services/video-factory`, `scripts` đều đạt
 - [ ] Chạy thật trên server cho một video, Giám đốc so sánh với bản không có Đạo diễn và thấy hình
@@ -63,14 +67,24 @@ Slice 1 (17/11/2026, nhánh `feat/364-render-director-beats`): beat theo câu + 
 `fx-*` đã xong; test tiêu biểu `BeatValidateTest`, `BeatRenderTest`,
 `BeatCatalogTest` (video-factory), `BeatMotionTest`,
 `test_plan_prompt_explains_the_optional_beats` (ops), `VoiceSentenceDurationsTest`,
-`ComposeBeatTimingTest` (dispatcher). Slice 2–3 (dựng nháp, Đạo diễn, lưu nhận xét)
-chưa làm.
+`ComposeBeatTimingTest` (dispatcher).
+
+Slice 2 (17/11/2026, nhánh `feat/364-render-director-review`): Đạo diễn dựng chạy sau
+`render.done`, xem contact sheet của chính bản dựng, đổi beat tối đa một vòng. Quyết định
+thay cho "dựng nháp độ phân giải thấp": **không** thêm lượt dựng nháp; chỉ khi Đạo diễn đổi
+beat thì Ops ghi một `render.request` mới hơn `render.done` (protocol sẵn có dựng lại yêu
+cầu mới), nên không thêm pass dựng, không thêm state dispatcher và không tốn thêm lượt dựng
+khi Đạo diễn vừa ý. Test tiêu biểu: `content/test_render_director.py` (`SwitchTest`,
+`ClientTest`, `FrameTimesTest`, `PromptTest`, `ParseTest`, `ApplyTest`, `FailureTest`,
+`LimitTest`, `RecordTest`), `test_dispatcher.py` lớp `RenderDirectorStepTest`,
+`content/test_motion.py` lớp `ScenePlanFileTest`, `content/test_package_paths.py`,
+`services/video-factory/tests/test_worker.py` (khối `director` trong `report.json`).
+Còn lại của slice 3: lưu quan sát vào DB review của T063, prompt notes, và chạy thật trên
+server.
 
 Đã bỏ chờ T052/T063 (17/11/2026): code bộ dựng cảnh JSON (T052) và bộ cắt frame + DB review (T063)
-đã vào `main`; hai task chỉ còn bài chạy thật trên server, không chặn slice 1. Slice 2 cần T063 chạy
-thật để dùng lại bộ cắt frame. Việc dựng nháp tăng thời
-gian dựng mỗi video; đo trên server và ghi vào PR. Chạm `services/` nên PR sẽ kích hoạt Deploy; thay đổi
+đã vào `main`; hai task chỉ còn bài chạy thật trên server, không chặn slice 1. Slice 2 dùng lại
+`frame_review.extract_frame` của T063. Chạm `services/` nên PR sẽ kích hoạt Deploy; thay đổi
 không chạm luồng duyệt/đăng, nhưng sửa `static_check`/kit nên cần review OpenCode + tự review.
 Model cố định `deepseek-v4.1-flash`; nếu vision không đủ cho contact sheet thì dừng và chờ Giám đốc
-chọn model, không tự đổi. Nên chia slice: (1) beat theo câu + từ vựng motion, (2) dựng nháp + Đạo diễn,
-(3) lưu nhận xét + chạy thật.
+chọn model, không tự đổi. Slice 3 sẽ lưu nhận xét và chạy thật.
