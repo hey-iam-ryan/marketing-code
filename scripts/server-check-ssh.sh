@@ -10,7 +10,7 @@
 # Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm rồi chạy; báo cáo
 # Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
-# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|dispatcher|approvals> <tag> <timeout_s> <keep>
+# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|hermes-kanban|dispatcher|approvals> <tag> <timeout_s> <keep>
 # Biến môi trường: DEPLOY_TRANSPORT (ssh mặc định hoặc local); transport ssh cần SSH_HOST, SSH_USER,
 #   SSHPASS, SSH_KNOWN_HOSTS (bắt buộc) và SSH_PORT (tùy chọn); DEPLOY_DIR, REPORT_FILE (tùy chọn).
 #   Không bao giờ in mật khẩu hay giá trị key.
@@ -28,6 +28,7 @@ case "$CHECK" in
   render) REMOTE_SCRIPT="$SRC/scripts/server-render-check.sh" ;;
   image-bench) REMOTE_SCRIPT="$SRC/scripts/server-image-bench-check.sh" ;;
   hermes-skills) REMOTE_SCRIPT="$SRC/scripts/server-hermes-skills-check.sh" ;;
+  hermes-kanban) REMOTE_SCRIPT="$SRC/scripts/server-hermes-kanban-check.sh" ;;
   dispatcher) REMOTE_SCRIPT="$SRC/scripts/server-dispatcher-check.sh" ;;
   approvals)
     REMOTE_SCRIPT="$SRC/scripts/approval_diagnostics.py"
