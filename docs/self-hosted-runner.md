@@ -1,8 +1,8 @@
 # Runner self-hosted của repo
 
-Repo `hey-iam-ryan/marketing-code` chạy phần lớn GitHub Actions trên **một runner self-hosted nằm ngay
-trên server production**; riêng `pull_request` và các workflow chỉ phản ứng sự kiện Issue vẫn chạy trên
-runner của GitHub. Tài liệu này ghi tên, nhãn, cách vận hành và lý do workflow nào chạy ở đâu.
+Repo `hey-iam-ryan/marketing-code` chạy **mọi job** GitHub Actions trên **một runner self-hosted nằm
+ngay trên server production**, kể cả `pull_request` và các workflow phản ứng sự kiện Issue. Tài liệu
+này ghi tên, nhãn, cách vận hành và lý do workflow nào chạy ở đâu.
 Không có giá trị bí mật nào trong file này.
 
 ## Thông số
@@ -10,7 +10,7 @@ Không có giá trị bí mật nào trong file này.
 | Mục | Giá trị |
 |---|---|
 | Tên runner | `z10pe-marketing-code` |
-| Nhãn (`runs-on`) | `self-hosted`, `linux`, `x64`, `z10pe`, `marketing-code` — workflow dùng `[self-hosted, linux, x64, marketing-code]` cho push/dispatch; `pull_request` dùng `ubuntu-latest` |
+| Nhãn (`runs-on`) | `self-hosted`, `linux`, `x64`, `z10pe`, `marketing-code` — mọi job dùng `[self-hosted, linux, x64, marketing-code]` |
 | Thư mục cài | `/home/haukun/actions-runner/marketing-code` |
 | systemd unit | `marketing-runner.service` (user unit: `~/.config/systemd/user/marketing-runner.service`) |
 | ExecStart | `/usr/bin/sg docker -c "exec ./run.sh"` (chạy trong nhóm `docker`), `Restart=always` |
@@ -38,14 +38,14 @@ Unit là **user unit**: nếu sau khi reboot server mà runner không tự chạ
 
 | Workflow | Runner | Lý do |
 |---|---|---|
-| `ci.yml` job `Kiểm tra repo` | `pull_request` → `ubuntu-latest`; push `main` / `workflow_dispatch` / `workflow_call` → self-hosted | Mã trong PR (kể cả PR từ fork) **không** được chạy trên host production; các lượt còn lại cần docker thật của host (compose config, actionlint bằng image) và không tốn phút Actions |
-| `ci.yml` job `Quét bí mật` | luôn `ubuntu-latest` | Chỉ quét lịch sử repo, không cần host; `gitleaks-action` không chạy được binary khôi phục từ cache trên self-hosted |
+| `ci.yml` job `Kiểm tra repo` | self-hosted (mọi sự kiện) | Dùng docker thật của host (compose config, actionlint bằng image), không tốn phút Actions; mã PR chạy trên host, xem «Bảo mật» |
+| `ci.yml` job `Quét bí mật` | self-hosted | Không dùng `gitleaks-action` (binary khôi phục từ cache không chạy được trên self-hosted); tải gitleaks bản ghim + sha256 vào `$RUNNER_TEMP` rồi quét toàn bộ lịch sử |
 | `deploy.yml` | self-hosted | Workflow chỉ chạy do push `main` hoặc `workflow_dispatch`; deploy phải chạy **tại chỗ** (cùng máy, cùng user với deploy target): `DEPLOY_TRANSPORT=local`, không SSH, không Tailscale, không sshpass. Guard gọi qua `workflow_call` cũng chạy self-hosted vì sự kiện gọi là push/dispatch |
 | `server-check.yml` | self-hosted | Chạy tay (`workflow_dispatch`, cần quyền write); các check đọc trạng thái thật của máy: container, GPU, file trong `$DEPLOY_DIR`, nên phải chạy tại chỗ |
-| `video-factory-image.yml` | `pull_request` → `ubuntu-latest`; push `main` / `workflow_dispatch` → self-hosted | Mã PR không chạy trên host production; khi vào `main` thì build bằng docker của host và dọn image/builder ở cuối |
-| `roadmap-sync.yml` | `ubuntu-latest` | Có quyền ghi mạnh (`contents: write`, `pull-requests: write`, secret `PROJECT_TOKEN`) và tự `git push` mở PR; chỉ đọc/ghi file + gọi API GitHub nên chạy trên host production không có lợi ích, chỉ tăng blast radius |
-| `add-to-project.yml` | `ubuntu-latest` | Do sự kiện **Issue** kích hoạt — `PLANNER_GITHUB_TOKEN` (Issues: RW) tạo Issue được; workflow chỉ gọi API GitHub, chạy trên host production chỉ tăng blast radius |
-| `roadmap-pull.yml` | `ubuntu-latest` | Cũng do sự kiện Issue kích hoạt; chỉ đọc Issue và mở PR bằng API GitHub |
+| `video-factory-image.yml` | self-hosted (mọi sự kiện) | Build bằng docker của host và dọn image/builder ở cuối, kể cả lượt PR |
+| `roadmap-sync.yml` | self-hosted | Có quyền ghi mạnh (`contents: write`, `pull-requests: write`, secret `PROJECT_TOKEN`) và tự `git push` mở PR; credential của checkout nằm trong workspace tới bước post của `actions/checkout` |
+| `add-to-project.yml` | self-hosted | Do sự kiện **Issue** kích hoạt — `PLANNER_GITHUB_TOKEN` (Issues: RW) tạo Issue được; workflow chỉ gọi API GitHub, không đưa nội dung Issue vào shell |
+| `roadmap-pull.yml` | self-hosted | Cũng do sự kiện Issue kích hoạt; đọc payload bằng `python3` (host không chắc có `jq`), mở PR bằng API GitHub |
 
 ## Hàng đợi (một runner, job chạy lần lượt)
 
@@ -54,6 +54,7 @@ build image) xếp hàng. Hệ quả cần biết:
 
 - Một lượt `server-check` dài (`image-bench` tới 150 phút) hoặc một lượt build image Video Factory đang
   chạy sẽ **làm deploy chờ**; deploy chỉ bắt đầu khi runner rảnh.
+- CI của mọi PR cũng vào hàng đợi này: nhiều PR mở cùng lúc sẽ chờ nhau, và có thể làm deploy chờ.
 - Rollback bằng `workflow_dispatch` cũng vào **cùng hàng đợi** với job đang chạy — không có đường tắt.
   Nếu cần rollback gấp, huỷ job đang chiếm runner trước, rồi chạy lại Deploy.
 - `concurrency` của từng workflow chỉ gộp/huỷ các lượt của **chính workflow đó**; nó không vượt qua
@@ -109,15 +110,16 @@ Vì vậy:
 - Job chạy trên **host production** dưới user `haukun`, trong nhóm `docker` — tức là
   **quyền tương đương root** trên máy đó. Một workflow độc hại (hoặc dependency bị chiếm) đọc/ghi
   được mọi thứ user đó chạm tới, kể cả `$DEPLOY_DIR/shared/secrets/*.env`.
-- **Mã PR không chạy trên host production.** `pull_request` của `ci.yml` và
-  `video-factory-image.yml` dùng `ubuntu-latest`; chỉ push lên `main`, `workflow_dispatch` (cần quyền
-  write trên repo) và `workflow_call` từ `deploy.yml` (sự kiện push/dispatch) mới chạy self-hosted.
-  Nhờ vậy host chỉ thực thi code đã nằm trên `main` hoặc do người có quyền chủ động kích hoạt.
+- **Mã PR chạy trên host production.** Theo quyết định của chủ dự án (2026-11-17), mọi job, kể cả
+  `pull_request` của `ci.yml` và `video-factory-image.yml`, chạy self-hosted. Code trong PR (kể cả PR
+  của worker AI) được thực thi trên host **trước khi review**, với quyền tương đương root. Repo private
+  nên chỉ người có quyền mới mở PR được; giữ repo private, không mở quyền fork PR cho người ngoài và
+  review kỹ PR chạm `scripts/`, test hoặc dependency vì chúng chạy ngay trong CI.
   Không dùng `pull_request_target`, không chạy code lấy từ nội dung Issue. Thay đổi trong
   `.github/workflows/` phải được review như thay đổi production.
-- `actions/checkout` trong các job self-hosted đặt `persist-credentials: false`: token không nằm lại
-  trong `.git/config` của workspace (không job nào push; `roadmap-sync` push nhưng chạy trên
-  `ubuntu-latest`).
+- `actions/checkout` đặt `persist-credentials: false` ở mọi job không push. `roadmap-sync` và
+  `roadmap-pull` cần push nhánh PR nên giữ credential mặc định; bước post của `actions/checkout` xoá nó
+  khỏi `.git/config` cuối job.
 - Không thêm bước `sudo`/`apt-get`: runner không có sudo không mật khẩu, và cài phần mềm vào host
   production là thay đổi ngoài phạm vi deploy.
 - Deploy chạy tại chỗ nên CI **không còn cần** `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`,

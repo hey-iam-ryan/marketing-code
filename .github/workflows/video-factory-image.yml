@@ -6,9 +6,9 @@
 # qua workflow_call, còn job không lọc được path; build image vài phút nên chỉ nên chạy khi
 # Dockerfile/requirements/kit/scene script đổi. Không cần bí mật, không login registry, không push.
 # Cache build dùng cache của GitHub Actions (type=gha) để lần sau nhanh hơn.
-# Chạy ở hai nơi theo sự kiện: pull_request -> ubuntu-latest (mã PR không chạy trên host production);
-# push lên main và workflow_dispatch -> runner self-hosted ngay trên server (có sẵn docker + buildx;
-# image này chính là image production). Vì đĩa server chỉ còn ~120 GB, bước cuối LUÔN dọn image
+# Mọi sự kiện (pull_request, push lên main, workflow_dispatch) chạy trên runner self-hosted ngay trên
+# server (có sẵn docker + buildx; image này chính là image production), nên mã PR cũng chạy trên host.
+# Vì đĩa server chỉ còn ~120 GB, bước cuối LUÔN dọn image
 # marketing/video-factory:ci và buildx builder của workflow này, kể cả khi job lỗi giữa đường.
 name: Video Factory image
 
@@ -47,7 +47,7 @@ concurrency:
 jobs:
   build:
     name: Build image và smoke check SDK
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","marketing-code"]') }}
+    runs-on: [self-hosted, linux, x64, marketing-code]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
