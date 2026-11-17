@@ -88,6 +88,15 @@ MOTION_EFFECTS: dict[str, str] = {
     "highlight": "fx-highlight",
 }
 
+# Slot được dựng **bên trong** phần tử của slot khác (con, cha). Phần tử cha vẫn ẩn
+# (keyframe 0% của mọi fx-* đặt ``opacity: 0``) cho tới mốc beat của nó, nên mốc hiệu
+# lực của con là max(mốc con, mốc cha). Hiện chỉ ``news-image-zoom`` lồng slot con:
+# ``tpl-caption`` nằm trong ``.preset-image`` của slot ``asset``; các ``_render_*`` còn
+# lại đặt mọi slot có beat ở cấp ngang nhau.
+BEAT_NESTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "news-image-zoom": (("caption", "asset"),),
+}
+
 SCENE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,%d}$" % MAX_SCENE_ID_CHARS)
 WORD_RE = re.compile(r"\S+")
 SPACE_RE = re.compile(r"\s+")
@@ -1363,7 +1372,8 @@ def _beat_styles(
 
     Mốc lấy đúng phần tử ``sentence - 1`` của ``sentence_offsets`` và bị kẹp dưới
     ``duration_s`` để beat không bao giờ rơi ra ngoài cửa sổ cảnh; kế hoạch không
-    bao giờ đóng góp giây.
+    bao giờ đóng góp giây. Slot lồng nhau (``BEAT_NESTS``) nhận mốc hiệu lực
+    ``max(con, cha)``: cha còn ẩn thì con cũng chưa được hiện.
     """
     styles: dict[str, BeatStyle] = {}
     limit = max(0.0, duration_s - 0.001)
@@ -1381,6 +1391,10 @@ def _beat_styles(
             MOTION_EFFECTS[str(beat["effect"])],
             f"{offset:.3f}",
         )
+    for child, parent in BEAT_NESTS.get(str(scene["template"]), ()):
+        if child in styles and parent in styles:
+            offset = max(float(styles[child][1]), float(styles[parent][1]))
+            styles[child] = (styles[child][0], f"{offset:.3f}")
     return styles
 
 

@@ -1063,6 +1063,27 @@ class BeatRenderTest(unittest.TestCase):
         self.assertIn('class="headline fx-pop" style="--beat: 3.999s"', section)
         self.assertNotIn("--beat: 12", section)
 
+    def test_nested_caption_waits_for_the_asset_beat_that_hides_it(self):
+        """``tpl-caption`` nằm trong khối ảnh: cha còn ẩn thì con cũng chưa được hiện."""
+        payload = entry("news-image-zoom")
+        payload["beats"] = [
+            {"slot": "caption", "sentence": 1, "effect": "fade-up"},
+            {"slot": "asset", "sentence": 2, "effect": "zoom-in"},
+        ]
+        section = self.render(payload, sentence_offsets=[0.0, 2.0])
+        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 2.000s"', section)
+        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+
+    def test_nested_caption_keeps_its_own_later_offset(self):
+        payload = entry("news-image-zoom")
+        payload["beats"] = [
+            {"slot": "asset", "sentence": 1, "effect": "zoom-in"},
+            {"slot": "caption", "sentence": 2, "effect": "fade-up"},
+        ]
+        section = self.render(payload, sentence_offsets=[0.0, 2.0])
+        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 0.000s"', section)
+        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+
     def test_every_effect_renders_html_that_passes_the_checker(self):
         for name in scene_templates.MOTION_EFFECTS:
             with self.subTest(effect=name):

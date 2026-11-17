@@ -76,7 +76,9 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   slot nhận thêm class `fx-<effect>` và `style="--beat: <giây>s"`; mốc là phần tử
   `sentence - 1` của `sentence_offsets` (mốc bắt đầu từng câu trong cảnh, do Ops cộng
   dồn từ thời lượng câu trong `voice.json`), định dạng 3 chữ số thập phân và kẹp dưới
-  `duration_s`. Không có beats hoặc không có `sentence_offsets` thì HTML giống hệt trước
+  `duration_s`. Slot lồng nhau nhận mốc hiệu lực `max(con, cha)` — hiện chỉ
+  `news-image-zoom` lồng `caption` trong khối ảnh của slot `asset`, nên chú thích không
+  hiện sớm hơn ảnh còn ẩn. Không có beats hoặc không có `sentence_offsets` thì HTML giống hệt trước
   T070.
 - `build_document(sections, total_s)` — ghép bằng `presets.build_shell`; nạp đúng một
   `kit/lottie-runner.js` khi có cảnh `illustrated-narrator` dùng Lottie.
