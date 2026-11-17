@@ -1336,6 +1336,57 @@ def _default_repo_root() -> Path | None:
         return None
 
 
+def _approval_feed_reader(
+    approvals: _Approvals | None,
+) -> Callable[[str, str], dict[str, object] | None] | None:
+    """Đọc mốc gửi/duyệt từ ApprovalService cùng tiến trình (không mở DB thứ hai)."""
+    service = getattr(approvals, 'service', None)
+    latest = getattr(service, 'latest_request', None)
+    if not callable(latest):
+        return None
+
+    def read(kind: str, content_id: str) -> dict[str, object] | None:
+        try:
+            request = latest(kind, content_id)
+        except Exception:  # noqa: BLE001 - dòng thời gian không được làm hỏng nhịp
+            return None
+        if request is None:
+            return None
+        return {
+            'state': getattr(request, 'state', None),
+            'sent_at': getattr(request, 'created_at', None),
+            'decided_at': getattr(request, 'decided_at', None),
+        }
+
+    return read
+
+
+def _publish_feed_reader(
+    approvals: _Approvals | None,
+) -> Callable[[str], str | None] | None:
+    """Link/mã đăng đã biết từ hàng đợi đang dùng chung trong tiến trình Ops."""
+    queues = getattr(approvals, 'account_queues', None)
+    if not isinstance(queues, Mapping) or not queues:
+        return None
+
+    def read(content_id: str) -> str | None:
+        for account in sorted(queues):
+            queue = queues[account]
+            get = getattr(queue, 'get', None)
+            if not callable(get):
+                continue
+            try:
+                job = get(content_id, account)
+            except Exception:  # noqa: BLE001
+                continue
+            remote = getattr(job, 'remote_id', None) if job is not None else None
+            if isinstance(remote, str) and remote.strip():
+                return remote.strip()
+        return None
+
+    return read
+
+
 def build_dispatcher(
     env: Mapping[str, str],
     *,
@@ -1473,6 +1524,8 @@ def build_dispatcher(
             ),
             approvals=TelegramApprovalChannel(approvals.service),
             script_digest_of=script_digest_of,
+            approval_reader=_approval_feed_reader(approvals),
+            publish_reader=_publish_feed_reader(approvals),
             executor=ThreadExecutor() if executor is None else executor,
             clock=clock,
         )

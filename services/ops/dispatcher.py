@@ -36,6 +36,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -43,6 +44,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -72,6 +74,7 @@ REPO_ENV = "DISPATCHER_GITHUB_REPO"
 INTERVAL_ENV = "DISPATCHER_INTERVAL_SECONDS"
 STATE_DB_ENV = "DISPATCHER_STATE_DB"
 STATUS_FILE_ENV = "DISPATCHER_STATUS_FILE"
+ACTIVITY_FILE_ENV = "DISPATCHER_ACTIVITY_FILE"
 REPO_ROOT_ENV = "DISPATCHER_REPO_ROOT"
 VIDEO_FACTORY_DIR_ENV = "VIDEO_FACTORY_DIR"
 GITHUB_TOKEN_ENV = "PLANNER_GITHUB_TOKEN"
@@ -81,8 +84,20 @@ DEFAULT_STATE_DB = "/data/ops-dispatcher.db"
 # Bản trạng thái JSON chỉ đọc cho ops-mcp: Dispatcher (người ghi duy nhất) ghi vào
 # volume ops-status; ops-mcp mount volume đó chỉ đọc, không thấy DB duyệt/ops-data.
 DEFAULT_STATUS_FILE = "/ops-status/dispatcher-status.json"
+# Dòng thời gian đầy đủ cho service phản chiếu Kanban: cùng volume ops-status, cùng
+# người ghi (Dispatcher), nhưng là tệp riêng để bản trạng thái nhỏ của ops-mcp không
+# phình theo lịch sử 7 ngày.
+DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
 STATUS_SNAPSHOT_VERSION = 1
 STATUS_SNAPSHOT_MAX_AGE_SECONDS = 300
+ACTIVITY_FEED_VERSION = 1
+ACTIVITY_WINDOW_SECONDS = 7 * 24 * 60 * 60
+ACTIVITY_MAX_JOBS = 200
+ACTIVITY_MAX_EVENTS_PER_JOB = 50
+MAX_CARD_TITLE_CHARS = 200
+MAX_FEED_TITLE_CHARS = 80
+MAX_FEED_NOTE_CHARS = 200
+MAX_FEED_LINK_CHARS = 200
 DEFAULT_INTERVAL_SECONDS = 90
 MIN_INTERVAL_SECONDS = 60
 MAX_INTERVAL_SECONDS = 120
@@ -103,6 +118,10 @@ _BRIEF_FENCE_RE = re.compile(
 _URL_RE = re.compile(r"\b(?:https?|ftp)://[^\s<>'\"]+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_+/=:-]{24,}")
+_CHAT_ID_RE = re.compile(r"(?<!\d)-100\d{6,}")
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
+_FEED_SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
 
 NEW = "new"
 TEXT_DONE = "text_done"
@@ -233,6 +252,7 @@ class DispatcherSettings:
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     state_db: str = DEFAULT_STATE_DB
     status_file: str = DEFAULT_STATUS_FILE
+    activity_file: str = DEFAULT_ACTIVITY_FILE
     packages_root: str | None = None
     render_timeout_seconds: int = DEFAULT_RENDER_TIMEOUT_SECONDS
     max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS
@@ -468,6 +488,9 @@ def dispatcher_settings_from_env(
         interval_seconds=interval,
         state_db=_env_text(env, STATE_DB_ENV) or DEFAULT_STATE_DB,
         status_file=_env_text(env, STATUS_FILE_ENV) or DEFAULT_STATUS_FILE,
+        activity_file=(
+            _env_text(env, ACTIVITY_FILE_ENV) or DEFAULT_ACTIVITY_FILE
+        ),
         packages_root=root or None,
         render_timeout_seconds=render_timeout,
         max_step_attempts=max_step_attempts,
@@ -487,6 +510,8 @@ class JobEvent:
     from_state: str | None
     to_state: str
     note: str | None = None
+    # Khóa tăng của ``job_events``; service phản chiếu dùng để không bình luận trùng.
+    id: int = 0
 
 
 @dataclass(frozen=True)
@@ -510,6 +535,8 @@ class DispatcherJob:
     step_key: str | None = None
     next_attempt_at: float | None = None
     package_fingerprint: str | None = None
+    # Tiêu đề thẻ nội dung, đã lọc sơ bộ; dòng thời gian lọc lại như người kể chuyện.
+    card_title: str | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
 
@@ -535,6 +562,7 @@ CREATE TABLE IF NOT EXISTS dispatcher_jobs (
     step_key        TEXT,
     next_attempt_at REAL,
     package_fingerprint TEXT,
+    card_title      TEXT,
     created_at      REAL NOT NULL,
     updated_at      REAL NOT NULL
 );
@@ -635,6 +663,10 @@ class DispatcherStore:
             if "package_fingerprint" not in columns:
                 self._conn.execute(
                     "ALTER TABLE dispatcher_jobs ADD COLUMN package_fingerprint TEXT"
+                )
+            if "card_title" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE dispatcher_jobs ADD COLUMN card_title TEXT"
                 )
 
     def __repr__(self) -> str:
@@ -802,7 +834,7 @@ class DispatcherStore:
             return []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT content_id, at, from_state, to_state, note"
+                "SELECT id, content_id, at, from_state, to_state, note"
                 " FROM job_events WHERE content_id = ? ORDER BY id",
                 (content_id,),
             ).fetchall()
@@ -813,9 +845,29 @@ class DispatcherStore:
                 from_state=row["from_state"],
                 to_state=row["to_state"],
                 note=row["note"],
+                id=int(row["id"]),
             )
             for row in rows
         ]
+
+    def set_card_title(self, content_id: str, title: str) -> bool:
+        """Lưu tiêu đề thẻ nội dung mà không đổi mốc ``updated_at`` của job.
+
+        Dòng thời gian lấy tiêu đề này để đặt tên video; cập nhật tiêu đề không phải
+        là một bước của dây chuyền nên không được làm trẻ ``updated_at``.
+        """
+        if not isinstance(content_id, str) or not content_id:
+            return False
+        text = _card_title(title)
+        if not text:
+            return False
+        with self._lock:
+            changed = self._conn.execute(
+                "UPDATE dispatcher_jobs SET card_title = ?"
+                " WHERE content_id = ? AND COALESCE(card_title, '') != ?",
+                (text, content_id, text),
+            ).rowcount
+        return changed == 1
 
     def set_error(self, content_id: str, message: str, now: float) -> None:
         text = _truncate(message, MAX_ERROR_CHARS)
@@ -979,6 +1031,7 @@ def _job_from_row(row: sqlite3.Row) -> DispatcherJob:
         step_key=row["step_key"],
         next_attempt_at=row["next_attempt_at"],
         package_fingerprint=row["package_fingerprint"],
+        card_title=row["card_title"],
         created_at=float(row["created_at"]),
         updated_at=float(row["updated_at"]),
     )
@@ -1028,17 +1081,251 @@ def build_status_snapshot(
     }
 
 
-def write_status_snapshot(path: str, payload: Mapping[str, Any]) -> None:
-    """Ghi bản trạng thái nguyên tử: tệp tạm cùng thư mục rồi ``os.replace``.
+def _card_title(value: object, *, limit: int = MAX_CARD_TITLE_CHARS) -> str:
+    text = value if isinstance(value, str) else ""
+    return _truncate(" ".join(text.split()), limit)
+
+
+def _feed_epoch(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _sanitize_feed_text(value: object, *, limit: int) -> str:
+    """Làm sạch một chuỗi trước khi đưa lên board: bỏ link, path, token, chat id."""
+    text = value if isinstance(value, str) else str(value)
+    text = unicodedata.normalize("NFC", text)
+    text = _MARKDOWN_LINK_RE.sub(r"\1", text)
+    text = _URL_RE.sub("[url]", text)
+    text = _PATH_RE.sub("[path]", text)
+    text = _TOKEN_RE.sub("[token]", text)
+    text = _CHAT_ID_RE.sub("[chat]", text)
+    return _truncate(" ".join(text.split()), limit)
+
+
+def _sanitize_feed_link(value: object, *, limit: int = MAX_FEED_LINK_CHARS) -> str:
+    """Link/mã đăng: giữ URL công khai, bỏ chat id, path tuyệt đối và token."""
+    text = value if isinstance(value, str) else str(value)
+    text = unicodedata.normalize("NFC", text)
+    if not re.match(r"^https?://", text.strip(), re.IGNORECASE):
+        text = _PATH_RE.sub("[path]", text)
+    text = _TOKEN_RE.sub("[token]", text)
+    text = _CHAT_ID_RE.sub("[chat]", text)
+    return _truncate(" ".join(text.split()), limit)
+
+
+def _feed_title(value: object) -> str:
+    """Tiêu đề an toàn như người kể chuyện (T054): không link/markdown, tối đa 80 ký tự."""
+    text = _sanitize_feed_text(value, limit=400)
+    text = _HTML_TAG_RE.sub(" ", text)
+    safe: list[str] = []
+    for char in text:
+        if char.isprintable() and unicodedata.category(char)[0] != "C":
+            safe.append(char if char.isalnum() or char in _FEED_SAFE_CHARS else " ")
+    return _truncate(" ".join("".join(safe).split()), MAX_FEED_TITLE_CHARS)
+
+
+def _feed_brand_guard(
+    packages_root: str | None, content_id: str
+) -> dict[str, Any] | None:
+    """Điểm Brand Guard từ ``manifest.json`` của gói; thiếu/hỏng thì bỏ qua."""
+    try:
+        manifest = package.read_manifest(packages_root, content_id)
+    except (package.PackageError, OSError, TypeError, ValueError):
+        return None
+    guard = manifest.get("brand_guard")
+    if not isinstance(guard, Mapping):
+        return None
+    score = guard.get("score")
+    if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5:
+        score = None
+    threshold = guard.get("threshold")
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, int)
+        or not 1 <= threshold <= 5
+    ):
+        threshold = None
+    passed = guard.get("passed")
+    if not isinstance(passed, bool):
+        passed = None
+    if score is None and threshold is None and passed is None:
+        return None
+    return {"score": score, "threshold": threshold, "passed": passed}
+
+
+def _feed_approvals(
+    content_id: str,
+    reader: Callable[[str, str], Mapping[str, Any] | None] | None,
+) -> list[dict[str, Any]]:
+    """Hai lần chờ duyệt do chính Ops đưa vào; không mở DB của tiến trình khác."""
+    waits: list[dict[str, Any]] = []
+    for kind in (KIND_SCRIPT, KIND_PACKAGE):
+        item: dict[str, Any] = {
+            "kind": kind,
+            "state": None,
+            "sent_at": None,
+            "decided_at": None,
+            "wait_seconds": None,
+        }
+        raw: object = None
+        if reader is not None:
+            try:
+                raw = reader(kind, content_id)
+            except Exception:  # noqa: BLE001 - dòng thời gian không được làm hỏng nhịp
+                raw = None
+        if isinstance(raw, Mapping):
+            state = raw.get("state")
+            if isinstance(state, str) and state.strip():
+                item["state"] = _sanitize_feed_text(state, limit=40)
+            sent = _feed_epoch(raw.get("sent_at"))
+            decided = _feed_epoch(raw.get("decided_at"))
+            item["sent_at"] = sent
+            item["decided_at"] = decided
+            if sent is not None and decided is not None:
+                item["wait_seconds"] = max(0.0, decided - sent)
+        waits.append(item)
+    return waits
+
+
+def _feed_events(events: Sequence[JobEvent]) -> list[dict[str, Any]]:
+    """Chuyển ``job_events`` thành các bước kèm số giây của bước liền trước."""
+    records: list[dict[str, Any]] = []
+    previous: JobEvent | None = None
+    for event in events:
+        seconds = None
+        if previous is not None and event.from_state == previous.to_state:
+            seconds = max(0.0, float(event.at) - float(previous.at))
+        records.append(
+            {
+                "id": int(event.id),
+                "at": float(event.at),
+                "from": event.from_state,
+                "to": event.to_state,
+                "note": (
+                    _sanitize_feed_text(event.note, limit=MAX_FEED_NOTE_CHARS)
+                    if event.note
+                    else None
+                ),
+                "seconds": seconds,
+            }
+        )
+        previous = event
+    return records
+
+
+def _activity_job(
+    job: DispatcherJob,
+    store: DispatcherStore,
+    *,
+    max_events: int,
+    max_step_attempts: int,
+    approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None,
+    publish_reader: Callable[[str], object] | None,
+    packages_root: str | None,
+) -> dict[str, Any]:
+    has_error = bool((job.last_error or "").strip())
+    events = _feed_events(store.events(job.content_id))
+    limit = max(0, int(max_events))
+    truncated = len(events) > limit
+    events = events[-limit:] if limit else []
+    publish_link = None
+    if publish_reader is not None:
+        try:
+            raw_link = publish_reader(job.content_id)
+        except Exception:  # noqa: BLE001
+            raw_link = None
+        if isinstance(raw_link, str) and raw_link.strip():
+            publish_link = _sanitize_feed_link(raw_link)
+    return {
+        "content_id": job.content_id,
+        "card_number": job.card_number,
+        "title": _feed_title(job.card_title) or job.content_id,
+        "state": job.state,
+        "active": job.state not in TERMINAL_STATES,
+        "stopped": job.step_attempts >= max_step_attempts,
+        "step_attempts": int(job.step_attempts),
+        "last_error": (
+            _sanitize_feed_text(
+                _sanitize_error_detail(job.last_error), limit=MAX_ERROR_CHARS
+            )
+            if has_error
+            else None
+        ),
+        "state_since": store.state_entered_at(
+            job.content_id, job.state, job.updated_at
+        ),
+        "created_at": float(job.created_at),
+        "updated_at": float(job.updated_at),
+        "brand_guard": _feed_brand_guard(packages_root, job.content_id),
+        "approvals": _feed_approvals(job.content_id, approval_reader),
+        "publish_link": publish_link,
+        "events": events,
+        "events_truncated": truncated,
+    }
+
+
+def build_activity_feed(
+    store: DispatcherStore,
+    now: float,
+    *,
+    window_seconds: float = ACTIVITY_WINDOW_SECONDS,
+    max_jobs: int = ACTIVITY_MAX_JOBS,
+    max_events: int = ACTIVITY_MAX_EVENTS_PER_JOB,
+    max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
+    approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None = None,
+    publish_reader: Callable[[str], object] | None = None,
+    packages_root: str | None = None,
+) -> dict[str, Any]:
+    """Dòng thời gian job cho service phản chiếu Kanban (7 ngày, có giới hạn).
+
+    Dispatcher là **người ghi duy nhất**. Mỗi job còn chạy hoặc kết thúc trong cửa sổ
+    thời gian có danh sách sự kiện (id, lúc, từ bước, sang bước, ghi chú đã làm sạch,
+    số giây), lần thử, lỗi cuối đã làm sạch, điểm Brand Guard, thời điểm gửi/duyệt của
+    hai yêu cầu duyệt và link đăng nếu Ops biết. Không có chat id, đường dẫn tuyệt đối
+    hay nguyên văn nội dung Internet.
+    """
+    moment = float(now)
+    cutoff = moment - max(0.0, float(window_seconds))
+    selected = [
+        job
+        for job in store.list_jobs()
+        if job.state not in TERMINAL_STATES or float(job.updated_at) >= cutoff
+    ]
+    selected.sort(key=lambda item: (-float(item.updated_at), item.content_id))
+    truncated = len(selected) > max_jobs
+    jobs = [
+        _activity_job(
+            job,
+            store,
+            max_events=max_events,
+            max_step_attempts=max_step_attempts,
+            approval_reader=approval_reader,
+            publish_reader=publish_reader,
+            packages_root=packages_root,
+        )
+        for job in selected[:max_jobs]
+    ]
+    return {
+        "version": ACTIVITY_FEED_VERSION,
+        "generated_at": moment,
+        "window_seconds": float(window_seconds),
+        "truncated": truncated,
+        "jobs": jobs,
+    }
+
+
+def _write_json_atomic(path: str, payload: Mapping[str, Any], *, prefix: str) -> None:
+    """Ghi JSON nguyên tử: tệp tạm cùng thư mục rồi ``os.replace``.
 
     Người đọc không bao giờ thấy JSON dở dang, kể cả khi Ops bị dừng giữa lúc ghi.
     """
     target = os.fspath(path)
     directory = os.path.dirname(target) or "."
     os.makedirs(directory, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(
-        prefix=".dispatcher-status-", suffix=".tmp", dir=directory
-    )
+    fd, temp_path = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
@@ -1051,6 +1338,16 @@ def write_status_snapshot(path: str, payload: Mapping[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temp_path)
         raise
+
+
+def write_status_snapshot(path: str, payload: Mapping[str, Any]) -> None:
+    """Ghi bản trạng thái nguyên tử cho ops-mcp."""
+    _write_json_atomic(path, payload, prefix=".dispatcher-status-")
+
+
+def write_activity_feed(path: str, payload: Mapping[str, Any]) -> None:
+    """Ghi dòng thời gian nguyên tử cho service phản chiếu Kanban."""
+    _write_json_atomic(path, payload, prefix=".dispatcher-activity-")
 
 
 class InlineExecutor:
@@ -1101,6 +1398,9 @@ class Dispatcher:
         approvals: ApprovalChannel,
         parse_card: Callable[[ContentCard], CardBrief] | None = None,
         script_digest_of: Callable[[str], str | None] | None = None,
+        approval_reader: Callable[[str, str], Mapping[str, Any] | None]
+        | None = None,
+        publish_reader: Callable[[str], object] | None = None,
         executor: object | None = None,
         clock: Callable[[], float] = time.time,
         close_timeout: float = 60.0,
@@ -1123,6 +1423,8 @@ class Dispatcher:
         self._approvals = approvals
         self._parse_card = parse_card or parse_card_brief
         self._script_digest_of = script_digest_of
+        self._approval_reader = approval_reader
+        self._publish_reader = publish_reader
         self._executor = executor
         self._clock = clock
         self._close_timeout = float(close_timeout)
@@ -1232,18 +1534,36 @@ class Dispatcher:
 
     def _write_status_snapshot(self, now: float) -> None:
         path = self._settings.status_file
-        if not path:
+        if path:
+            try:
+                payload = build_status_snapshot(
+                    self._store,
+                    now,
+                    max_step_attempts=self._settings.max_step_attempts,
+                )
+                write_status_snapshot(path, payload)
+            except Exception:
+                self._log.warning(
+                    "Dispatcher: không ghi được bản trạng thái %s; thử lượt sau",
+                    path,
+                )
+        activity_path = self._settings.activity_file
+        if not activity_path:
             return
         try:
-            payload = build_status_snapshot(
+            feed = build_activity_feed(
                 self._store,
                 now,
                 max_step_attempts=self._settings.max_step_attempts,
+                approval_reader=self._approval_reader,
+                publish_reader=self._publish_reader,
+                packages_root=self._settings.packages_root,
             )
-            write_status_snapshot(path, payload)
+            write_activity_feed(activity_path, feed)
         except Exception:
             self._log.warning(
-                "Dispatcher: không ghi được bản trạng thái %s; thử lượt sau", path
+                "Dispatcher: không ghi được dòng thời gian %s; thử lượt sau",
+                activity_path,
             )
 
     # ------------------------------------------------------------------ nhận thẻ
@@ -1266,6 +1586,10 @@ class Dispatcher:
                 card_number=card.number,
                 now=now,
             )
+            title = _card_title(card.title)
+            if title and job.card_title != title:
+                with contextlib.suppress(sqlite3.Error):
+                    self._store.set_card_title(job.content_id, title)
             if job.card_number != card.number:
                 problem = (
                     f"🔴 content_id {parsed.content_id} đã thuộc thẻ"
@@ -4014,12 +4338,18 @@ def _failure_detail(payload: Mapping[str, Any] | None) -> str:
 
 
 __all__ = [
+    "ACTIVITY_FEED_VERSION",
+    "ACTIVITY_FILE_ENV",
+    "ACTIVITY_MAX_EVENTS_PER_JOB",
+    "ACTIVITY_MAX_JOBS",
+    "ACTIVITY_WINDOW_SECONDS",
     "ALLOWED_TRANSITIONS",
     "CardBrief",
     "CardBriefError",
     "CardSource",
     "CardUpdater",
     "ContentCard",
+    "DEFAULT_ACTIVITY_FILE",
     "DEFAULT_INTERVAL_SECONDS",
     "DEFAULT_RENDER_TIMEOUT_SECONDS",
     "DEFAULT_STATE_DB",
@@ -4062,8 +4392,10 @@ __all__ = [
     "TextStep",
     "ThreadExecutor",
     "VideoFactoryRenderStep",
+    "build_activity_feed",
     "build_status_snapshot",
     "dispatcher_settings_from_env",
     "parse_card_brief",
+    "write_activity_feed",
     "write_status_snapshot",
 ]

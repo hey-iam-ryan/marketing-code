@@ -54,9 +54,11 @@ from dispatcher import (  # noqa: E402
     TextResult,
     ThreadExecutor,
     VideoFactoryRenderStep,
+    build_activity_feed,
     build_status_snapshot,
     dispatcher_settings_from_env,
     parse_card_brief,
+    write_activity_feed,
 )
 from ops_queue import OpsQueue, State  # noqa: E402
 from planner.labels import CONTENT_LABEL, DEFAULT_CONTENT_REPO  # noqa: E402
@@ -453,6 +455,7 @@ class BaseDispatcherTest(unittest.TestCase):
             interval_seconds=INTERVAL,
             state_db=self.db,
             status_file=str(self.root / "status" / "dispatcher-status.json"),
+            activity_file=str(self.root / "status" / "dispatcher-activity.json"),
             packages_root=str(self.packages),
         )
         self.cards = FakeCardSource()
@@ -557,6 +560,9 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.interval_seconds, 60)
         self.assertEqual(settings.state_db, "/tmp/dispatcher.db")
         self.assertEqual(settings.status_file, "/ops-status/dispatcher-status.json")
+        self.assertEqual(
+            settings.activity_file, "/ops-status/dispatcher-activity.json"
+        )
         self.assertEqual(settings.packages_root, "/tmp/packages")
 
         custom = dispatcher_settings_from_env(
@@ -567,6 +573,15 @@ class SettingsTest(unittest.TestCase):
             }
         )
         self.assertEqual(custom.status_file, "/tmp/status.json")
+
+        activity = dispatcher_settings_from_env(
+            {
+                "DISPATCHER_ENABLED": "1",
+                "DISPATCHER_GITHUB_REPO": "acme/marketing-code",
+                "DISPATCHER_ACTIVITY_FILE": "/tmp/activity.json",
+            }
+        )
+        self.assertEqual(activity.activity_file, "/tmp/activity.json")
 
         slow = dispatcher_settings_from_env(
             {
@@ -1187,6 +1202,187 @@ class StateMachineTest(BaseDispatcherTest):
         self.assertEqual(job["content_id"], CONTENT_ID)
         self.assertEqual(job["minutes_in_state"], 5)
 
+    def test_activity_feed_lists_steps_with_seconds_and_sanitized_notes(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=NOW)
+        self.clock = NOW + 10
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID, expected_state=NEW, new_state=TEXT_DONE, now=NOW + 10
+            )
+        )
+        self.clock = NOW + 25
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=TEXT_DONE,
+                new_state=SCRIPT_REVIEW,
+                now=NOW + 25,
+                script_request="script-1",
+                last_error=(
+                    "gọi https://api.example.test/x lỗi tại /srv/ops/secret.db"
+                    " chat -1001234567890 token=abcdefghijklmnopqrstuvwxyz0123456789"
+                ),
+            )
+        )
+
+        feed = build_activity_feed(
+            self.store,
+            NOW + 30,
+            max_step_attempts=5,
+            packages_root=str(self.packages),
+        )
+
+        self.assertEqual(feed["version"], 1)
+        self.assertEqual(feed["generated_at"], NOW + 30)
+        self.assertEqual(feed["window_seconds"], 7 * 24 * 60 * 60)
+        self.assertFalse(feed["truncated"])
+        job = feed["jobs"][0]
+        self.assertEqual(job["content_id"], CONTENT_ID)
+        self.assertEqual(job["card_number"], 7)
+        self.assertEqual(job["state"], SCRIPT_REVIEW)
+        self.assertTrue(job["active"])
+        self.assertFalse(job["stopped"])
+        self.assertEqual(job["step_attempts"], 0)
+        self.assertIn("[url]", job["last_error"])
+        self.assertIn("[path]", job["last_error"])
+        self.assertIn("[chat]", job["last_error"])
+        self.assertIn("[token]", job["last_error"])
+        self.assertNotIn("https://", job["last_error"])
+        self.assertEqual(
+            [event["to"] for event in job["events"]],
+            [NEW, TEXT_DONE, SCRIPT_REVIEW],
+        )
+        self.assertIsNone(job["events"][0]["seconds"])
+        self.assertEqual(job["events"][1]["seconds"], 10)
+        self.assertEqual(job["events"][2]["seconds"], 15)
+        self.assertTrue(all(event["id"] > 0 for event in job["events"]))
+        self.assertEqual([item["kind"] for item in job["approvals"]], ["script", "package"])
+        self.assertIsNone(job["brand_guard"])
+
+    def test_activity_feed_window_limits_and_title_filtering(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=NOW)
+        self.store.set_card_title(
+            CONTENT_ID,
+            "  **Einstein** [nguồn](https://example.test/x) /srv/secret"
+            " -1001234567890 " + "rất dài " * 30,
+        )
+        self.assertEqual(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                new_state=TEXT_DONE,
+                now=NOW + 10,
+            ),
+            True,
+        )
+        self.assertEqual(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=TEXT_DONE,
+                new_state=SCRIPT_REVIEW,
+                now=NOW + 20,
+            ),
+            True,
+        )
+        old = NOW - 8 * 24 * 60 * 60
+        self.store.create(content_id="vn-0002", card_number=8, now=old)
+        self.clock = old + 60
+        self.assertEqual(
+            self.store.update(
+                "vn-0002",
+                expected_state=NEW,
+                new_state=REJECTED,
+                now=old + 60,
+                reason="Giám đốc từ chối.",
+            ),
+            True,
+        )
+
+        feed = build_activity_feed(self.store, NOW, packages_root=str(self.packages))
+        self.assertEqual([job["content_id"] for job in feed["jobs"]], [CONTENT_ID])
+
+        bounded = build_activity_feed(
+            self.store,
+            NOW,
+            window_seconds=10 * 24 * 60 * 60,
+            max_jobs=1,
+            max_events=1,
+            packages_root=str(self.packages),
+        )
+        self.assertTrue(bounded["truncated"])
+        self.assertEqual(
+            [job["content_id"] for job in bounded["jobs"]], [CONTENT_ID]
+        )
+        self.assertTrue(bounded["jobs"][0]["events_truncated"])
+        self.assertEqual(len(bounded["jobs"][0]["events"]), 1)
+        self.assertEqual(bounded["jobs"][0]["events"][0]["to"], SCRIPT_REVIEW)
+
+        title = bounded["jobs"][0]["title"]
+        self.assertNotIn("https://", title)
+        self.assertNotIn("/srv", title)
+        self.assertNotIn("-1001234567890", title)
+        self.assertLessEqual(len(title), 80)
+
+    def test_activity_feed_includes_approval_waits_brand_guard_and_publish(self):
+        self.seed(SCRIPT_REVIEW)
+        write_package(self.packages, state="packaged")
+
+        def approval_reader(kind, content_id):
+            if kind != "script" or content_id != CONTENT_ID:
+                return None
+            return {
+                "state": "approved",
+                "sent_at": NOW - 120,
+                "decided_at": NOW - 20,
+            }
+
+        feed = build_activity_feed(
+            self.store,
+            NOW,
+            approval_reader=approval_reader,
+            publish_reader=lambda content_id: "https://youtu.be/abc123",
+            packages_root=str(self.packages),
+        )
+
+        job = feed["jobs"][0]
+        script, package = job["approvals"]
+        self.assertEqual(script["state"], "approved")
+        self.assertEqual(script["wait_seconds"], 100)
+        self.assertEqual(script["sent_at"], NOW - 120)
+        self.assertIsNone(package["state"])
+        self.assertEqual(job["brand_guard"], {"score": 4, "threshold": None, "passed": True})
+        self.assertEqual(job["publish_link"], "https://youtu.be/abc123")
+
+    def test_activity_feed_writes_atomically(self):
+        self.seed(RENDERING)
+        feed = build_activity_feed(self.store, NOW, packages_root=str(self.packages))
+        path = self.root / "status" / "activity.json"
+
+        write_activity_feed(str(path), feed)
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["jobs"][0]["content_id"], CONTENT_ID)
+        self.assertEqual(list(path.parent.glob(".dispatcher-activity-*")), [])
+
+    def test_activity_feed_skips_a_broken_approval_reader(self):
+        self.seed(RENDERING)
+
+        def explode(kind, content_id):
+            raise RuntimeError("boom")
+
+        feed = build_activity_feed(
+            self.store,
+            NOW,
+            approval_reader=explode,
+            publish_reader=lambda content_id: (_ for _ in ()).throw(RuntimeError("boom")),
+            packages_root=str(self.packages),
+        )
+
+        job = feed["jobs"][0]
+        self.assertIsNone(job["publish_link"])
+        self.assertTrue(all(item["wait_seconds"] is None for item in job["approvals"]))
+
     def test_finish_log_survives_a_failed_state_reread(self):
         self.seed(NEW)
         dispatcher = self.dispatcher()
@@ -1231,6 +1427,34 @@ class StateMachineTest(BaseDispatcherTest):
             [job["content_id"] for job in payload["jobs"]], [CONTENT_ID]
         )
         self.assertEqual(list(path.parent.glob(".dispatcher-status-*")), [])
+
+    def test_tick_writes_the_activity_feed_alongside_the_status(self):
+        self.seed(RENDERING)
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+
+        path = pathlib.Path(self.settings.activity_file)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["generated_at"], NOW)
+        self.assertEqual(
+            [job["content_id"] for job in payload["jobs"]], [CONTENT_ID]
+        )
+        self.assertEqual(
+            [event["to"] for event in payload["jobs"][0]["events"]],
+            [NEW, TEXT_DONE, SCRIPT_REVIEW, RENDERING],
+        )
+        self.assertEqual(list(path.parent.glob(".dispatcher-activity-*")), [])
+
+    def test_discovery_stores_the_card_title_without_touching_updated_at(self):
+        dispatcher = self.dispatcher()
+
+        self.tick(dispatcher, 0)
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.card_title, "Viết kịch bản VN")
+        self.assertEqual(job.updated_at, NOW)
 
     def test_backoff_survives_a_restart(self):
         self.text.fail_times = 100
@@ -4147,6 +4371,7 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(job.next_attempt_at)
         self.assertIsNone(job.package_fingerprint)
         self.assertIsNone(job.step_comment)
+        self.assertIsNone(job.card_title)
         self.assertTrue(
             store.update(
                 CONTENT_ID,
@@ -4161,6 +4386,17 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(job.step_attempts, 2)
         self.assertEqual(job.step_key, NEW)
         self.assertEqual(job.next_attempt_at, NOW + 90)
+
+    def test_set_card_title_does_not_change_updated_at(self):
+        self.store.create(content_id=CONTENT_ID, card_number=7, now=NOW)
+        original = self.store.get(CONTENT_ID).updated_at
+
+        self.assertTrue(self.store.set_card_title(CONTENT_ID, "  Tiêu đề  mới "))
+
+        job = self.store.get(CONTENT_ID)
+        self.assertEqual(job.card_title, "Tiêu đề mới")
+        self.assertEqual(job.updated_at, original)
+        self.assertFalse(self.store.set_card_title(CONTENT_ID, "Tiêu đề mới"))
 
     def test_create_is_idempotent_per_card_and_content(self):
         first = self.store.create(content_id=CONTENT_ID, card_number=7, now=1.0)
