@@ -56,7 +56,7 @@ import approvals
 import dispatcher
 import ops_status
 from dev_progress import dev_progress_section_from_env
-from dispatcher import _sanitize_error_detail
+from dispatcher import _sanitize_error_detail, _write_json_atomic
 from ops_queue import Job, PermanentError, State, TransientError, parse_queue_map
 
 REPORT_FORMAT_VERSION = 1
@@ -76,6 +76,9 @@ MAX_DEV_ITEMS = 5
 MAX_DEV_TITLE_CHARS = 64
 BOTTLENECK_FORMAT_VERSION = 1
 BOTTLENECK_ENABLED_ENV = "REPORT_BOTTLENECK_ENABLED"
+BOTTLENECK_FILE_ENV = "KANBAN_BOTTLENECK_FILE"
+DEFAULT_BOTTLENECK_FILE = "/ops-status/kanban-bottleneck.json"
+BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS = 900.0
 BOTTLENECK_WINDOW_DAYS = 7
 MAX_BOTTLENECK_STEPS = 3
 MAX_BOTTLENECK_ERRORS = 3
@@ -644,6 +647,72 @@ def bottleneck_section_from_env(
             "Bỏ phần Nút thắt của báo cáo tuần; chưa có số liệu trong 7 ngày"
         )
     return section
+
+
+def write_bottleneck_snapshot(path: str, payload: Mapping[str, Any]) -> None:
+    """Ghi số liệu nút thắt nguyên tử cho kanban-mirror (Ops là người ghi duy nhất).
+
+    Dùng cùng kiểu ghi tệp tạm + ``os.replace`` như bản trạng thái Dispatcher, nên
+    mirror không bao giờ đọc phải JSON dở dang.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path phải là chuỗi không rỗng")
+    if not isinstance(payload, Mapping):
+        raise TypeError("payload phải là mapping")
+    _write_json_atomic(path.strip(), dict(payload), prefix=".kanban-bottleneck-")
+
+
+class BottleneckSnapshotWriter:
+    """Ghi phần "Nút thắt" xuống volume ops-status, tối đa 15 phút một lần.
+
+    Đọc DB qua ``bottleneck_section_from_env`` (chỉ đọc) và chỉ ghi khi có số liệu;
+    lần đọc lỗi/chưa có dữ liệu cũng được hoãn 15 phút để không quét SQLite mỗi
+    nhịp Ops. Không ghi đè tệp cũ khi chưa có số liệu mới.
+    """
+
+    def __init__(
+        self,
+        env: Mapping[str, str],
+        *,
+        path: str | None = None,
+        interval_seconds: float = BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS,
+        section_source: Callable[
+            [Mapping[str, str], float], Mapping[str, Any] | None
+        ]
+        | None = None,
+    ) -> None:
+        if not isinstance(env, Mapping):
+            raise TypeError("env phải là mapping")
+        interval = _require_positive("interval_seconds", interval_seconds)
+        target = path if path is not None else (
+            _env_text(env, BOTTLENECK_FILE_ENV) or DEFAULT_BOTTLENECK_FILE
+        )
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError("đường dẫn nút thắt phải là chuỗi không rỗng")
+        self._env = env
+        self._path = target.strip()
+        self._interval = interval
+        self._section_source = section_source or bottleneck_section_from_env
+        self._last_attempt_at: float | None = None
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    def tick(self, now: float) -> bool:
+        """Ghi nếu đã quá 15 phút; trả ``True`` khi tệp được ghi."""
+        moment = _require_epoch("now", now)
+        if (
+            self._last_attempt_at is not None
+            and 0 <= moment - self._last_attempt_at < self._interval
+        ):
+            return False
+        self._last_attempt_at = moment
+        section = self._section_source(self._env, moment)
+        if section is None:
+            return False
+        write_bottleneck_snapshot(self._path, section)
+        return True
 
 
 def format_message(report: Mapping[str, Any]) -> str:

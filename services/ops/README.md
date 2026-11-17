@@ -1037,7 +1037,9 @@ Khối tối đa **14 dòng** (3 bước + 3 lỗi + các dòng tổng); tin nh�
 hạn 4096 đơn vị UTF-16. Số liệu đọc bằng SQLite `mode=ro`, không ghi DB, không gọi mạng.
 Hàm `bottleneck_section_from_env(env, now)` trả **cùng số liệu** dưới dạng dict JSON-able
 (`version`, `window`, `steps`, `problem_step`, `errors`, `approval_waits`, `step_counts`,
-`published`) để phase sau ghi vào volume trạng thái; hiện hàm **không** ghi tệp. Thiếu
+`published`). `BottleneckSnapshotWriter` dùng dict này để ghi **nguyên tử**
+`/ops-status/kanban-bottleneck.json` (`KANBAN_BOTTLENECK_FILE`) tối đa **15 phút một lần**
+cho thẻ ghim trên board Kanban; Ops là người ghi duy nhất, mirror chỉ đọc. Thiếu
 `DISPATCHER_STATE_DB`/`APPROVAL_STATE_DB`, DB/bảng chưa có, DB rỗng hoặc không có sự kiện,
 lỗi và quyết định nào trong cửa sổ thì khối bị bỏ qua với **một dòng log DEBUG** không
 chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường. `REPORT_BOTTLENECK_ENABLED=0`
