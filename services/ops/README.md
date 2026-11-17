@@ -1012,8 +1012,9 @@ runner.close()
 
 ## Nút ✅ Duyệt trên Telegram (`approvals.py`)
 
-Giám đốc duyệt gói nội dung bằng inline keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp
-hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. Bot dùng chung
+Giám đốc và những người trong `APPROVAL_APPROVER_IDS` duyệt gói nội dung bằng inline
+keyboard trong topic `#duyệt`; bấm ✅ chỉ **xếp hàng đợi Ops** (`OpsQueue.approve`),
+không gọi publisher trực tiếp. Bot dùng chung
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops (`mkt-ops`), tách khỏi bot Hermes để không tranh
 `getUpdates`; gọi `getUpdates` trên chính bot đó là an toàn.
 
@@ -1024,7 +1025,8 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 | `APPROVAL_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật phần duyệt |
 | `APPROVAL_TELEGRAM_CHAT_ID` | — | **ID số** của chat/group chứa topic `#duyệt` (ví dụ `-1001234567890`); bắt buộc khi bật |
 | `APPROVAL_TELEGRAM_THREAD_ID` | — | ID topic `#duyệt` (group dạng forum); bắt buộc khi bật |
-| `TELEGRAM_OWNER_ID` | — | **ID số duy nhất** được bấm duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `TELEGRAM_OWNER_ID` | — | **ID số** của Giám đốc; luôn nằm trong danh sách duyệt; đọc từ `secrets/ops.env`, không hardcode |
+| `APPROVAL_APPROVER_IDS` | trống = chỉ owner | Danh sách **ID số** người được bấm ✅/❌, cách nhau bằng dấu phẩy (khoảng trắng quanh mục được bỏ, trùng lặp bỏ qua). Một người bất kỳ bấm là đủ; người bấm trước có hiệu lực. Chỉ nhận ID số dương, không `*`/username; sai định dạng thì phần duyệt tắt (fail closed) |
 | `TELEGRAM_CHANNEL_BOT_TOKEN` | — | Bot của Ops; bắt buộc khi bật |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | SQLite trên volume `ops-data`: mã duyệt ngắn, hash + targets của gói lúc gửi, ID tin nhắn nút và tin video, nguyên văn tin nhắn + dòng trạng thái đã áp, trạng thái/`decided_at`/`decided_by`, job đã xếp theo từng yêu cầu, offset `getUpdates` |
 | `APPROVAL_TARGET_QUEUES` | `telegram-channel=/data/ops.db,youtube-main=/data/youtube.db` | `tài_khoản_đích=đường_dẫn_DB`, cách nhau bằng dấu phẩy (cùng định dạng `OPS_REPORT_QUEUES`); mỗi DB chỉ thuộc một nền tảng và phải chứa mọi đích mặc định của brief |
@@ -1034,7 +1036,16 @@ hàng đợi Ops** (`OpsQueue.approve`), không gọi publisher trực tiếp. B
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt phần duyệt (fail closed); đăng bài và báo cáo không bị ảnh hưởng.
-Thành viên trong `TELEGRAM_ALLOWED_USERS` của Hermes **không** duyệt được.
+Người bấm được là `TELEGRAM_OWNER_ID` cộng `APPROVAL_APPROVER_IDS`: **một người bất kỳ**
+trong danh sách bấm là đủ, không cần owner; người bấm sau khi yêu cầu đã có quyết định bị
+từ chối, quyết định đầu tiên giữ nguyên. Thành viên trong `TELEGRAM_ALLOWED_USERS` của
+Hermes **không** duyệt được nếu không nằm trong danh sách duyệt của Ops; Hermes vẫn không
+bao giờ bấm duyệt thay.
+
+`APPROVAL_APPROVER_IDS` do CI quản lý như các key `settings.env` khác: GitHub Variable
+**rỗng không xoá** giá trị đang có trên server (CI chỉ đẩy key đã đặt). Muốn bỏ bớt người,
+đặt lại Variable với **danh sách đầy đủ mới**, hoặc sửa `shared/settings.env` trên server
+rồi deploy lại; đặt Variable về rỗng không có tác dụng.
 
 Tin nhắn duyệt được **ghim** ngay khi gửi (`pinChatMessage`, `disable_notification`) và
 được **bỏ ghim** khi ✅, ❌ hoặc khi yêu cầu bị thay bằng yêu cầu mới. Bot Publisher cần
@@ -1123,18 +1134,22 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   chưa lưu nội dung tin) để **bỏ hai nút** và thêm một dòng trạng thái, đồng thời gửi
   một dòng ngắn vào đúng topic `#duyệt` dạng trả lời tin nhắn đó để hiện trong danh sách
   chat. Giờ hiển thị theo `REPORT_TIMEZONE` (mặc định `Asia/Saigon`):
-  - `✅ Đã duyệt lúc 09:31 (Giám đốc) — 2 tài khoản xếp hàng`
-  - `✅ Đã duyệt kịch bản lúc 09:31 (Giám đốc)`
-  - `❌ Đã từ chối lúc 09:31 (Giám đốc)`
+  - `✅ Đã duyệt lúc 09:31 (@ten) — 2 tài khoản xếp hàng`
+  - `✅ Đã duyệt kịch bản lúc 09:31 (@ten)`
+  - `❌ Đã từ chối lúc 09:31 (@ten)`
   - `🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất.`
   - `🔁 Yêu cầu đã được gửi lại theo yêu cầu của Giám đốc; duyệt ở tin mới nhất.`
+  Tên trong ngoặc lấy từ callback: `@username` nếu có, không thì `first_name` (bỏ ký tự
+  điều khiển, tối đa 64 ký tự), cuối cùng là `ID <số>`; tên không lưu vào DB hay
+  `callback_data`, `decided_by` vẫn chỉ là ID số.
   Mỗi yêu cầu chỉ nhận một dòng trạng thái; bấm lại hoặc Dispatcher expire lần nữa không
   sửa/gửi lặp. Lỗi sửa tin hoặc gửi dòng trả lời chỉ ghi WARNING (mã ngắn, không token/
   chat id/nội dung) và **không** hoàn tác hay chặn quyết định đã ghi trong SQLite. Người
   lạ bấm thì chỉ nhận câu từ chối, tin nhắn không bị sửa.
 - Mỗi callback ghi đúng **một dòng INFO** trong log Ops:
   `Callback duyệt action=… content=… short_id=… authorized=yes|no outcome=…` (outcome như
-  `approved`, `rejected`, `replaced`, `unauthorized`, `hash_changed`, `queue_error`), đủ
+  `approved`, `rejected`, `already_approved`, `replaced`, `unauthorized`, `hash_changed`,
+  `queue_error`), đủ
   để đối chiếu với trạng thái trong `APPROVAL_STATE_DB`. `getUpdates` lỗi được ghi WARNING
   kèm mã HTTP/description đã che token (ví dụ `409` do webhook hoặc một tiến trình khác
   đang `getUpdates`) để chẩn đoán lần bấm bị thất lạc. Log khi từ chối nút chỉ có **ID số**
@@ -1150,10 +1165,10 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
 - Khi gửi yêu cầu, Ops tính `package_hash` từ file thật và chốt danh sách `targets` của
   manifest; cả hai được lưu cùng mã ngắn và hiện trong nội dung tin nhắn (`Đăng lên: ...`).
-  Đây là bản Giám đốc nhìn thấy. ✅ từ `TELEGRAM_OWNER_ID` (đúng chat, đúng topic, đúng tin
-  nhắn) đọc lại `manifest.json`, tính hash hiện tại và so `targets` hiện tại; **chỉ khi cả
-  hai khớp bản đã chốt** mới gọi `OpsQueue.approve(content_id, account, hash, now)` cho
-  từng tài khoản. Gói hoặc danh sách đích đổi giữa lúc gửi và lúc bấm thì không xếp hàng
+  Đây là bản Giám đốc nhìn thấy. ✅ từ một người trong danh sách duyệt (đúng chat, đúng
+  topic, đúng tin nhắn) đọc lại `manifest.json`, tính hash hiện tại và so `targets` hiện
+  tại; **chỉ khi cả hai khớp bản đã chốt** mới gọi `OpsQueue.approve(content_id, account,
+  hash, now)` cho từng tài khoản. Gói hoặc danh sách đích đổi giữa lúc gửi và lúc bấm thì không xếp hàng
   và trả lời yêu cầu gửi lại yêu cầu duyệt mới; hash đổi sau khi bấm thì `publish_due`
   chặn job (`failed`, không gọi nền tảng) ở lần kiểm tra cuối trước khi gửi.
 - Mỗi tài khoản đích ánh xạ tới hàng đợi của nền tảng mình qua `APPROVAL_TARGET_QUEUES`.
@@ -1174,10 +1189,13 @@ trỏ về cùng một DB (Ops chỉ mở một kết nối cho mỗi đường 
   trùng của `OpsQueue.approve`, và hash trong hàng đợi không đổi. Nếu gói đã đổi từ lần
   bấm trước, lần bấm sau bị từ chối và job giữ nguyên hash đã xếp.
 - Quyết định chỉ đổi được yêu cầu còn `pending` (`UPDATE ... WHERE state = 'pending'`):
-  nếu Dispatcher vừa `expire` yêu cầu trong lúc Giám đốc bấm ✅, trạng thái vẫn là
-  `expired`, callback trả lời "🔁 Yêu cầu này đã được thay bằng yêu cầu mới (gói vừa thay
-  đổi); duyệt ở tin mới nhất." và (với gói) hủy các job do lượt đó tạo; job của yêu cầu
-  khác đã xếp trước được giữ nguyên. `decide` trả `None` cho mã ngắn không tồn tại.
+  khi có nhiều người duyệt, hai người bấm ✅ gần như cùng lúc thì chỉ **một** quyết định
+  được ghi; người thứ hai nhận câu trả lời "Yêu cầu ... đã được duyệt trước đó.", không
+  xếp hàng lại và job của người bấm trước giữ nguyên. Nếu Dispatcher vừa `expire` yêu cầu
+  trong lúc một người duyệt bấm ✅, trạng thái vẫn là `expired`, callback trả lời "🔁 Yêu
+  cầu này đã được thay bằng yêu cầu mới (gói vừa thay đổi); duyệt ở tin mới nhất." và (với
+  gói) hủy các job do lượt đó tạo; job của yêu cầu khác đã xếp trước được giữ nguyên.
+  `decide` trả `None` cho mã ngắn không tồn tại.
   Không có giới hạn thời gian cho một yêu cầu duyệt: `expired` chỉ có nghĩa yêu cầu đã
   được thay, không phải hết hạn theo giờ.
 - Lúc service khởi động, các yêu cầu `pending` chưa có `message_id` cũ hơn 5 phút bị xóa
@@ -1203,7 +1221,9 @@ Test dùng transport giả và SQLite tạm, không gọi mạng: chủ bấm �
 lưu lúc gửi; bấm lại → vẫn một job và hash không đổi; gói đổi giữa lúc gửi và lúc bấm →
 0 job + từ chối; danh sách đích đổi giữa lúc gửi và lúc bấm → 0 job + từ chối; gói đổi
 sau lần bấm đầu → lần bấm sau bị từ chối, hash trong hàng đợi giữ nguyên; người lạ/chat
-khác/topic khác/tin nhắn khác → 0 job + từ chối; ❌ → 0 job và chỉ hủy job do chính yêu
+khác/topic khác/tin nhắn khác → 0 job + từ chối; hai người trong danh sách duyệt bấm ✅
+cùng một yêu cầu → một quyết định, một job mỗi đích và người sau nhận "đã được duyệt trước
+đó"; dòng trạng thái ghi `@username`, tên hoặc ID người bấm; ❌ → 0 job và chỉ hủy job do chính yêu
 cầu đó xếp hàng; ❌ một yêu cầu cũ sau khi yêu cầu mới hơn đã duyệt (kể cả cùng hash) →
 job của yêu cầu mới vẫn `queued` và vẫn đăng được; tài khoản thứ hai lỗi khi xếp hàng →
 job vừa tạo của tài khoản thứ nhất bị hủy, job do yêu cầu khác đã xếp được giữ nguyên và
@@ -1315,7 +1335,8 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Số lần lỗi liên tiếp tối đa của một bước trước khi dừng chờ người xử lý; phải >= 1 |
 
 Dispatcher cần cả `APPROVAL_ENABLED=1` (T021) và `TELEGRAM_OWNER_ID` để gửi/nhận hai nút
-duyệt. Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
+duyệt (owner luôn nằm trong danh sách duyệt, kể cả khi đặt thêm `APPROVAL_APPROVER_IDS`).
+Thiếu repo, token, phần duyệt hoặc cấu hình sai thì service ghi **một dòng log**
 (không có bí mật) và tắt Dispatcher; đăng bài, báo cáo và duyệt Telegram vẫn chạy. Mặc
 định tắt.
 
@@ -1356,8 +1377,9 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
 
 ### Bảo đảm chính
 
-- **Hai lần ✅ của Giám đốc**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
-  `script` **đã lưu trên job** được `TELEGRAM_OWNER_ID` duyệt và digest của nó khớp
+- **Hai lần ✅ của người duyệt**: `script_review` chỉ chuyển sang `rendering` khi yêu cầu
+  `script` **đã lưu trên job** được một người trong danh sách duyệt (`TELEGRAM_OWNER_ID`
+  hoặc `APPROVAL_APPROVER_IDS`) duyệt và digest của nó khớp
   `script_hash`; `package_review` chỉ chuyển `queued` khi yêu cầu `package` đã lưu trên
   job được duyệt và hash của nó khớp `package_hash`. Người lạ, chat/topic/tin nhắn khác bị
   T021 từ chối, Dispatcher chỉ thấy trạng thái `pending`. ✅ kịch bản chuyển manifest

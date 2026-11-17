@@ -25,6 +25,7 @@ NOW = 1_800_000_000.0
 BOT_TOKEN = "123456789:" + "A" * 35
 CHAT_ID = "-1001234567890"
 USER_ID = "987654321"
+APPROVER_ID = "222333444"
 
 
 def probe_clean(text, limit=200):
@@ -271,6 +272,26 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(store.error)
         self.assertIsNone(store.offset)
 
+    def test_invalid_approver_ids_flag_is_reported(self):
+        probe = base_probe()
+        probe["store"]["approver_ids_invalid"] = True
+        probe["store"]["decisions"] = [
+            {
+                "at": NOW - 60,
+                "action": "approved",
+                "content_id": "vn-0200",
+                "authorized": None,
+            }
+        ]
+
+        store = ad.store_from_probe(probe, NOW)
+        self.assertTrue(store.approver_ids_invalid)
+        self.assertIsNone(store.decisions[0].authorized)
+        report = ad.format_report(make_report(probe=probe))
+        self.assertIn("APPROVAL_APPROVER_IDS", report)
+        self.assertIn("không hợp lệ", report)
+        self.assertIn("APPROVAL_APPROVER_IDS", ad.verdict_text(make_report(probe=probe)))
+
     def test_store_error_is_sanitized(self):
         probe = base_probe()
         probe["store"]["error"] = f"unable to open {BOT_TOKEN}"
@@ -510,6 +531,19 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 ("ZzYyXxWv", "package", "vn-0200", NOW - 7200, NOW - 60, int(USER_ID)),
             )
             conn.execute(
+                "INSERT INTO approval_requests"
+                " (short_id, kind, content_id, state, created_at, decided_at,"
+                " decided_by) VALUES (?, ?, ?, 'approved', ?, ?, ?)",
+                (
+                    "AaBbCcDd",
+                    "package",
+                    "vn-0199",
+                    NOW - 7200,
+                    NOW - 30,
+                    int(APPROVER_ID),
+                ),
+            )
+            conn.execute(
                 "INSERT INTO approval_meta (key, value) VALUES ('update_offset', '321')"
             )
             conn.commit()
@@ -534,6 +568,7 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 "APPROVAL_STATE_DB": str(db_path),
                 "APPROVAL_PROBE_PROC_ROOT": str(proc_root),
                 "TELEGRAM_OWNER_ID": USER_ID,
+                "APPROVAL_APPROVER_IDS": APPROVER_ID,
             }
             # Python do actions/setup-python cài trên runner self-hosted là bản shared: tiến trình con
             # cần LD_LIBRARY_PATH để nạp libpython, nên giữ biến này nếu có (không chứa bí mật).
@@ -568,12 +603,45 @@ class OpsProbeExecutionTest(unittest.TestCase):
                 ],
                 [("AbCdEfGh", "package", "vn-0201", 3600)],
             )
-            self.assertEqual(len(store.decisions), 1)
-            self.assertEqual(store.decisions[0].action, "approved")
-            self.assertEqual(store.decisions[0].content_id, "vn-0200")
-            self.assertIs(store.decisions[0].authorized, True)
+            self.assertEqual(len(store.decisions), 2)
+            self.assertEqual(
+                [
+                    (
+                        item.action,
+                        item.content_id,
+                        item.authorized,
+                    )
+                    for item in store.decisions
+                ],
+                [
+                    ("approved", "vn-0199", True),
+                    ("approved", "vn-0200", True),
+                ],
+            )
             self.assertEqual(data["processes"], ["python3 (pid 4242)"])
             self.assertEqual(before, db_path.read_bytes())
+
+            invalid_env = dict(env)
+            invalid_env["APPROVAL_APPROVER_IDS"] = "*,222"
+            invalid = subprocess.run(
+                [sys.executable, "-c", ad._OPS_PROBE],
+                capture_output=True,
+                text=True,
+                env=invalid_env,
+                timeout=60,
+            )
+            self.assertEqual(invalid.returncode, 0, invalid.stderr)
+            invalid_data = ad.parse_probe_output(invalid.stdout)
+            invalid_store = ad.store_from_probe(invalid_data, NOW)
+            self.assertTrue(invalid_store.approver_ids_invalid)
+            self.assertEqual(
+                [item.authorized for item in invalid_store.decisions],
+                [None, None],
+            )
+            self.assertIn(
+                "APPROVAL_APPROVER_IDS",
+                ad.format_report(make_report(probe=invalid_data)),
+            )
 
 
 class NoConsumingCallTest(unittest.TestCase):
