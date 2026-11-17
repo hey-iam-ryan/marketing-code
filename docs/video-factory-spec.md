@@ -166,14 +166,14 @@ TTS đo từ WAV. Giọng thật hầu như không khớp kế hoạch tới 0,2
 `report.json` ghi `planned_s`, `duration_s`, `drift_s` từng cảnh và `max_drift_s`. Ngưỡng **0,2 giây** áp
 cho **hình và tiếng**: composition phải khớp thời lượng giọng đã lưu (kiểm tra tĩnh, lỗi `static_check`).
 Luồng số: Ops lấy `scene_durations` từ `voice.json` (WAV thật của đúng engine worker dùng), truyền vào
-`motion.py`, không fallback về `duration_s`. Giới hạn độ dài: cổng kịch bản chặn kế hoạch `short` quá 60
-giây (`BG-LENGTH`, theo Channel Bible "kể trong 60 giây"); giọng thật quá giới hạn thì lượt giọng dừng
+`motion.py`, không fallback về `duration_s`. Giới hạn độ dài: cổng kịch bản chặn kế hoạch `short` quá 120
+giây (`BG-LENGTH`, theo Channel Bible "kể trong 90-120 giây"); giọng thật quá giới hạn thì lượt giọng dừng
 với `too_long`.
 
 ## 5. Các bước (⑤–⑧)
 
 1. **Cổng kịch bản:** `scripts/scene_script.py` (validate; clip > 5 giây, nội dung bên thứ ba vượt
-   ngưỡng hoặc `short` quá 60 giây → dừng trước khi TTS/render) **[ĐX]**.
+   ngưỡng hoặc `short` quá 120 giây → dừng trước khi TTS/render) **[ĐX]**.
 2. **Giọng đọc (⑤, lượt giọng của worker):** `tts` từng câu, lưu WAV; worker đo `wav_duration` (không tin
    số engine tự báo), từ chối `nan`/`inf`/`<= 0`, ghi `voice.json`.
 3. **Thiết kế hiệu ứng (Ops, có mạng):** LLM vai trò `motion` nhận kịch bản, thời lượng cảnh **từ

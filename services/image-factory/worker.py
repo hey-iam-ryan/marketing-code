@@ -77,26 +77,25 @@ class Generator(Protocol):
     def generate(self, prompt: str, negative_prompt: str, seed: int, width: int, height: int) -> bytes: ...
 
 
-# Câu phủ định như "không giống mặt người thật" là yêu cầu an toàn, không phải đòi ảnh thật. Một từ
-# cấm được bỏ qua khi trong cùng mệnh đề, tối đa 3 từ trước nó, có từ phủ định và giữa hai từ không có
-# từ đảo ý hay nối mệnh đề ("không hoạt hình mà như thật", "no photo and realistic" bị từ chối).
+# Chỉ chấp nhận phủ định đứng sát từ cấm, hoặc ngăn cách bởi các từ đệm cố định.
+# Từ khác, kể cả từ nối hoặc dấu câu, không cho phủ định lan sang mô tả khẳng định.
 _NEGATION_WORDS = frozenset({
     "không", "chẳng", "chả", "đừng", "tránh", "no", "not", "non", "never", "without", "avoid",
 })
-_CONTRAST_WORDS = frozenset({"mà", "nhưng", "và", "but", "and", "rather", "instead", "only", "merely"})
-_CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?()\[\]\"\n—–]")
-_NEGATION_WINDOW = 3
+_NEGATION_FILLERS = frozenset({"giống", "mặt", "như", "phải", "like", "a", "an", "any", "looking"})
 
 
 def _is_negated(prompt: str, start: int) -> bool:
-    clause = _CLAUSE_SPLIT_RE.split(prompt[:start])[-1]
-    words = clause.lower().replace("-", " ").split()[-(_NEGATION_WINDOW + 1):]
-    for index in range(len(words) - 1, -1, -1):
-        if words[index] in _CONTRAST_WORDS:
-            return False
-        if words[index] in _NEGATION_WORDS:
-            return True
-    return False
+    prefix = prompt[:start].lower()
+    # Dấu gạch nối chỉ hỗ trợ dạng non-photorealistic.
+    if prefix.endswith("-"):
+        return bool(re.search(r"(?<!\w)non-$", prefix))
+    if prefix and not prefix[-1].isspace():
+        return False
+    words = prefix.split()
+    while words and words[-1] in _NEGATION_FILLERS:
+        words.pop()
+    return bool(words and words[-1] in _NEGATION_WORDS)
 
 
 def check_prompt(prompt: str) -> str | None:

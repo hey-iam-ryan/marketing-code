@@ -338,7 +338,8 @@ python3 -m content.run_text \
   `reviewer` cùng hãng thì CLI từ chối chạy (mã thoát `2`).
 - Request OpenRouter mặc định gửi reasoning mức `low` và ẩn reasoning; nếu model dùng hết `max_tokens`
   mà không trả nội dung, lỗi sẽ nêu rõ để tăng ngân sách hoặc đổi model. Writer và motion
-  không gửi `max_tokens` (provider vẫn có thể áp trần riêng); reviewer, caption và scoring giữ trần.
+  không gửi `max_tokens` (provider vẫn có thể áp trần riêng; lỗi sẽ nêu giới hạn đó) và mỗi
+  request dùng timeout HTTP 600 giây; reviewer, caption và scoring giữ trần và timeout 180 giây.
 - Có thể chọn OpenCode Go cho riêng dây chuyền chữ, dùng key từ file `ops.env` ngoài repo
   quyền 600. Tắt **Extra Usage** trong tài khoản OpenCode để tránh phát sinh phí ngoài gói:
 
@@ -1279,7 +1280,9 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   request cho mỗi cặp digest kịch bản + digest `voice.json` (đếm trong SQLite, sống qua
   khởi động lại); quá hạn thì dùng preset. **Một** ngân sách
   `DISPATCHER_RENDER_TIMEOUT_SECONDS` phủ cả ba lượt (giọng + motion + dựng); chờ quá hạn
-  là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt.
+  là báo 🔴 cho cả chu kỳ, không có hạn riêng cho từng lượt. Mặc định 3600 giây nhỏ hơn
+  tổng trường hợp xấu của motion (3 × 600 giây) và renderer (2700 giây), chưa kể giọng;
+  cảnh báo có thể xuất hiện khi công việc vẫn đang chạy, token và trạng thái được giữ.
 - **Chia 3 request của `motion`:** 1 request kế hoạch + tối đa 1 request sửa **kế hoạch**
   (chỉ các entry lỗi) + tối đa 1 request sửa **HTML của một cảnh `custom`** trượt
   `static_check`. Hai lượt sửa dùng chung hạn mức `MAX_REPAIRS = 2`, nên nếu lượt sửa kế

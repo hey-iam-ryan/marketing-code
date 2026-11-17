@@ -46,15 +46,18 @@ giây, sửa bộ lọc prompt.
    lời gọi) và motion (ba lời gọi) truyền `None`; xoá hằng `SCRIPT_OUTPUT_MAX_TOKENS` và
    `MOTION_OUTPUT_MAX_TOKENS`. Reviewer, caption, scoring giữ trần (đầu ra ngắn, có giới hạn).
    Xử lý `finish_reason == "length"` giữ nguyên (provider vẫn có trần riêng).
-5. **Bộ lọc prompt hiểu phủ định.** `services/image-factory/worker.py`: từ realism đứng sau
-   phủ định ("không", "không giống", "không giống mặt", "chẳng", "no", "not", "non",
-   "without", "avoid", "never") trong cùng cụm thì không bị chặn; từ đứng một mình vẫn bị
-   chặn như cũ. Prompt gửi model vẫn không chứa từ realism ở dạng khẳng định.
+5. **Bộ lọc prompt hiểu phủ định.** `services/image-factory/worker.py`: chỉ bỏ qua từ
+   realism khi ngay trước là từ phủ định hoặc chỉ có các từ đệm cố định xen giữa; cũng hỗ trợ
+   `non-photorealistic`. Từ khẳng định vẫn bị chặn.
 6. **Writer không dùng từ cấm.** Prompt writer dặn mô tả hình không dùng các từ "người
    thật", "ảnh thật", "chân thực", "photorealistic" kể cả dạng phủ định; diễn đạt bằng
    "nhân vật hoạt hình, không giống ai cụ thể".
 7. **Docs.** `docs/scene-script.md`, README của ops/video-factory/image-factory và
    `docs/design-phong-marketing-ai.md` cập nhật chỗ ghi giới hạn 60 giây, trần token, bộ lọc.
+8. **Dùng ảnh AI trong motion.** Prompt gắn `ai_image_asset` theo cảnh; sau khi dựng kế hoạch,
+   override xác định entry hợp lệ chưa dùng ảnh bằng `news-image-zoom`, và ghi các cảnh thay
+   trong `image_overrides` không cần request LLM mới. Cảnh cuối giữ CTA từ slot chữ hoặc câu
+   narration cuối; lỗi render override giữ cảnh gốc.
 
 ## Phase
 
@@ -64,6 +67,8 @@ giây, sửa bộ lọc prompt.
 | B | Thiết kế 4 | `services/ops/content/llm.py`, `text_pipeline.py`, `motion.py`, test liên quan | payload không có `max_tokens` khi `None`; writer/motion gọi với `None`; reviewer giữ trần |
 | C | Thiết kế 5 | `services/image-factory/worker.py`, test | "không giống mặt người thật" qua; "người thật", "photorealistic" vẫn bị chặn; "no photo" qua |
 | D | Thiết kế 7, roadmap | docs, plan này | `check_repo` |
+| E | Thiết kế 8: gắn và ép dùng ảnh AI trong motion | `services/ops/content/motion.py`, test | Hoàn tất; prompt, override và `image_overrides` có test |
+| F | Sửa sau review: phủ định, timeout, CTA/override, chuỗi 120 giây | image-factory, ops, video-factory, docs và skill liên quan | Hoàn tất sau kiểm thử; không gọi LLM trả phí |
 
 ## Kiểm tra bắt buộc
 
@@ -80,4 +85,6 @@ giây, sửa bộ lọc prompt.
   và approvals từ chối gửi. Theo dõi kích thước ở lượt chạy thật; nếu vượt, cần PR riêng.
 - Bỏ `max_tokens` làm chi phí một request writer/motion không còn chặn trên ở phía Ops.
 - Thời gian dựng tăng (~6 phút cho 40 giây); `DISPATCHER_RENDER_TIMEOUT_SECONDS` mặc định
-  3600 vẫn đủ.
+  3600 nhỏ hơn tổng trường hợp xấu của motion (3 × 600 giây) và renderer (2700 giây),
+  chưa kể giọng; có thể báo quá hạn trong khi công việc vẫn chạy. Cấu hình thấp hơn 2700
+  cũng có thể cảnh báo trước khi renderer hết hạn.

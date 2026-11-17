@@ -882,6 +882,42 @@ class ImageOverrideTest(PackageCase):
         self.assertIn('src="assets/s2-news.jpg"', result.html)
         self.assertEqual(request["motion"]["image_overrides"], ["s3"])
 
+    def test_custom_last_scene_uses_last_narration_sentence_for_cta(self):
+        script = json.loads(json.dumps(SCRIPT))
+        script["scenes"][-1]["narration"] = "Câu chuyện kết thúc. Hãy theo dõi tiếp nhé!"
+        custom = {"id": "s3", "template": "custom", "reason": "minh họa", "html": custom_section("s3")}
+        result, _, request = self.run_with_images(plan_json(hook_entry(), news_entry(), custom), script=script, assets=[*ASSETS, "assets/ai-s3.png"])
+        self.assertIn("news-standfirst", result.html)
+        self.assertIn("Hãy theo dõi tiếp nhé!", result.html)
+        self.assertEqual(request["motion"]["image_overrides"], ["s3"])
+
+    def test_last_scene_uses_other_text_slot_for_cta(self):
+        last = scene_entry("s3", "news-image-zoom", {"asset": "assets/s2-news.jpg", "caption": "C" * 80}, "full")
+        result, _, request = self.run_with_images(plan_json(hook_entry(), news_entry(), last), assets=[*ASSETS, "assets/ai-s3.png"])
+        self.assertIn('news-standfirst anim-fade-up delay-1">' + "C" * 80, result.html)
+        self.assertEqual(request["motion"]["image_overrides"], ["s3"])
+
+    def test_custom_last_scene_truncates_narration_cta(self):
+        script = json.loads(json.dumps(SCRIPT))
+        limit = CATALOG["templates"]["news-image-zoom"]["slots"]["standfirst"]["max_chars"]
+        script["scenes"][-1]["narration"] = "A" * (limit + 20)
+        custom = {"id": "s3", "template": "custom", "reason": "minh họa", "html": custom_section("s3")}
+        result, _, _ = self.run_with_images(plan_json(hook_entry(), news_entry(), custom), script=script, assets=[*ASSETS, "assets/ai-s3.png"])
+        self.assertIn('news-standfirst anim-fade-up delay-1">' + "A" * limit + "</div>", result.html)
+
+    def test_failed_image_override_preserves_original_scene(self):
+        module = motion_module._load_tool("scene_templates")
+        original = module.render_scene
+        def fail_override(entry, **kwargs):
+            if entry.get("slots", {}).get("asset") == "assets/ai-s3.png":
+                raise module.SceneTemplateError("failure")
+            return original(entry, **kwargs)
+        with mock.patch.object(module, "render_scene", side_effect=fail_override):
+            result, _, request = self.run_with_images(valid_plan(), assets=[*ASSETS, "assets/ai-s3.png"])
+        self.assertIn("Theo dõi kênh nhé", result.html)
+        self.assertNotIn('src="assets/ai-s3.png"', result.html)
+        self.assertEqual(request["motion"]["image_overrides"], [])
+
     def test_consecutive_image_overrides_rotate_and_custom_is_replaced(self):
         custom = {"id": "s2", "template": "custom", "reason": "minh họa", "html": custom_section()}
         plan = plan_json(hook_entry(), custom, cta_entry())

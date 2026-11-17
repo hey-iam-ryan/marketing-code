@@ -532,7 +532,7 @@ def _card_body(story: SavedStory, content_id: str) -> str:
         DATA_BLOCK_END,
         "",
         "## Tiêu chí nghiệm thu",
-        "- [ ] Kịch bản VN theo Channel Bible, tối đa 60 giây",
+        "- [ ] Kịch bản VN theo Channel Bible, tối đa 120 giây",
         "- [ ] Mỗi tình tiết có ≥ 2 nguồn độc lập (khác tên miền), ghi URL",
         "- [ ] Mọi số liệu có nguồn",
         "- [ ] Không nêu tên người thường; chủ đề nhạy cảm đưa Giám đốc duyệt",

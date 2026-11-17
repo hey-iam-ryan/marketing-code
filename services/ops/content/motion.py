@@ -1264,16 +1264,30 @@ def compose_scene_plan(
                 caption = re.split(r"(?<=[.!?])\s+", narration, maxsplit=1)[0]
             caption = " ".join(caption.split())[:caption_limit].strip() or "Hình minh họa"
             image_slots = {"asset": image, "caption": caption}
-            if scene_id == scene_ids[-1] and isinstance(slots.get("headline"), str):
-                image_slots["standfirst"] = slots["headline"][:standfirst_limit]
+            if scene_id == scene_ids[-1]:
+                keys = ("headline", "quote", "text", "support")
+                values = [slots.get(key) for key in keys]
+                values.extend(value for key, value in slots.items() if key not in (*keys, "asset"))
+                cta = next((value.strip() for value in values if isinstance(value, str) and value.strip()), "")
+                if not cta:
+                    narration = str(source.get("narration") or "").strip()
+                    sentences = re.split(r"(?<=[.!?])\s+", narration)
+                    cta = sentences[-1].strip()
+                if cta:
+                    image_slots["standfirst"] = cta[:standfirst_limit].strip()
             replacement = {
                 "id": scene_id, "template": "news-image-zoom",
                 "variant": variant, "slots": image_slots,
             }
-            prepared[scene_id] = scene_templates.render_scene(
-                replacement, scene_id=scene_id, start_s=starts[scene_id],
-                duration_s=measured[scene_id], assets=asset_list,
-            )
+            try:
+                rendered = scene_templates.render_scene(
+                    replacement, scene_id=scene_id, start_s=starts[scene_id],
+                    duration_s=measured[scene_id], assets=asset_list,
+                )
+            except scene_templates.SceneTemplateError:
+                previous_variant = None
+                continue
+            prepared[scene_id] = rendered
             kinds[scene_id] = "template"
             image_overrides.append(scene_id)
             template = "news-image-zoom"
