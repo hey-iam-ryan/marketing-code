@@ -8,8 +8,9 @@
 #         không cần sshpass; lệnh chạy bằng bash tại chỗ, stdin giữ nguyên, rsync chép $SRC/ vào
 #         $DEPLOY_DIR/src. DEPLOY_DIR mặc định $HOME/marketing-deploy của user đang chạy.
 #         Mọi lệnh chạy qua rsh đi qua `env -i` + allowlist ngắn (HOME, PATH, USER, LOGNAME, SHELL,
-#         TMPDIR, LANG/LANGUAGE, LC_*), giống một phiên SSH: env của job (secret, biến settings.env
-#         rỗng, PACKAGES_ROOT, APPROVAL_*, ...) KHÔNG được lọt vào deploy.sh hay docker compose.
+#         TMPDIR, LANG/LANGUAGE, LC_*, và tùy chọn DOCKERHUB_USERNAME/DOCKERHUB_TOKEN/REGISTRY_MIRROR
+#         khi có giá trị), giống một phiên SSH: env của job (secret, biến settings.env rỗng,
+#         PACKAGES_ROOT, APPROVAL_*, ...) KHÔNG được lọt vào deploy.sh hay docker compose.
 #         DEPLOY_DIR ở transport local phải nằm DƯỚI $HOME (không phải chính $HOME), không chứa
 #         '..', '.' hay '//', và $DEPLOY_DIR/src không được trùng/chứa/nằm trong $SRC — vì rsync
 #         --delete sẽ xoá sạch đích.
@@ -33,6 +34,8 @@
 #   Key của Hermes       xem scripts/write-hermes-env.sh (không có thì giữ hermes.env đang có)
 #   Key của Ops          xem scripts/write-ops-env.sh (merge vào ops.env đang có)
 #   settings.env         xem scripts/write-settings-env.sh + infra/settings.env.managed (merge + backup)
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, REGISTRY_MIRROR: tùy chọn, chỉ transport local (CI) chuyển
+#                        tiếp sang deploy.sh; token không vào argv và không được in.
 # Không bao giờ in mật khẩu hay giá trị key.
 set -euo pipefail
 
@@ -126,6 +129,10 @@ else
   while IFS= read -r v; do
     [ -z "$v" ] || LOCAL_ENV+=("$v=${!v}")
   done < <(compgen -v | grep -E '^LC_' || true)
+  # Tùy chọn cho deploy-docker.sh: chỉ chuyển khi có giá trị, không in giá trị.
+  for v in DOCKERHUB_USERNAME DOCKERHUB_TOKEN REGISTRY_MIRROR; do
+    [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
+  done
   # Cùng đúng chuỗi lệnh như transport ssh, stdin giữ nguyên (dùng để ghi file/patch).
   rsh() { "${LOCAL_ENV[@]}" bash -c "$*"; }
   echo "▶ Chạy tại chỗ trên máy này (transport local, không SSH, môi trường sạch)"

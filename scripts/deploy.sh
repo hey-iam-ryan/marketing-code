@@ -120,7 +120,18 @@ ln -sfn "$REL" "$DEPLOY_DIR/current"
 # container. Container không đổi image/config sẽ không được tạo lại và vẫn trỏ vào release cũ; khi
 # release đó bị xoá (giữ $KEEP bản) thì thư mục mount thành rỗng (Hermes mất skill truong-phong, #201)
 # và file mount kẹt bản cũ. Tạo lại mọi container để tất cả mount đúng release đang chạy.
-up() { (cd "$DEPLOY_DIR/current/infra" && docker compose pull --ignore-buildable -q && docker compose up -d --build --force-recreate --remove-orphans); }
+#
+# Image được chuẩn bị trước bằng scripts/deploy-docker.sh: chỉ kéo image thiếu (thử lại + mirror),
+# rồi compose build bằng docker driver mặc định. Deploy không dùng builder docker-container của CI
+# (video-factory-ci): builder đó có image store riêng nên luôn phải hỏi registry cho base image.
+export DEPLOY_BUILD_LOG="$DEPLOY_DIR/.deploy-build.log"
+up() {
+  (
+    cd "$DEPLOY_DIR/current/infra" || exit 1
+    bash "$SRC/scripts/deploy-docker.sh" pull || exit 1
+    bash "$SRC/scripts/deploy-docker.sh" up
+  )
+}
 
 echo "▶ Khởi chạy"
 if up && "$DEPLOY_DIR/current/infra/healthcheck.sh"; then

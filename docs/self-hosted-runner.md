@@ -58,6 +58,9 @@ Năm runner nhận job độc lập, nên tối đa 5 job self-hosted chạy cù
   giờ chạy chồng nhau, nhưng có thể chạy song song với CI.
 - `video-factory-image.yml` dùng một nhóm chung `video-factory-image` cho mọi ref, vì image và builder có
   tên cố định; các lượt build xếp hàng với nhau.
+- Deploy **không** dùng builder `video-factory-ci` của workflow đó: `scripts/deploy-docker.sh` đặt
+  `BUILDX_BUILDER=default` (docker driver dùng chung local image store), nên base image đã cache
+  không cần registry. Chỉ job CI build image mới dùng builder `docker-container`.
 - Khi cả 5 runner bận (ví dụ một `server-check` `image-bench` tới 150 phút cùng nhiều PR), job mới vẫn
   chờ. Rollback gấp: huỷ bớt job đang chạy rồi chạy lại Deploy.
 - Job song song dùng chung CPU, RAM, GPU và đĩa với production; build image song song tốn đĩa nhiều.
