@@ -1,7 +1,7 @@
 ---
 title: "Theo dõi nhân viên AI trên trang Kanban của Hermes"
 description: "Đưa từng video của dây chuyền Ops lên board Kanban trong dashboard Hermes, kèm dòng thời gian từng bước, thời gian, lần thử, lỗi, điểm Brand Guard và thời gian chờ duyệt; báo cáo nút thắt hằng tuần"
-status: pending
+status: doing
 priority: P2
 effort: "~2–3 ngày code (OpenCode), 1 lần bật dashboard trên server"
 branch: "feat/hermes-kanban-mirror"
@@ -53,9 +53,9 @@ gian là bình luận theo từng sự kiện. Thêm một thẻ ghim "Nút th�
 
 | # | Phase | Trạng thái |
 |---|---|---|
-| 00 | [Kiểm Kanban trên đúng image v0.22.5](phase-00-verify-kanban-cli.md) | pending |
-| 01 | [Dữ liệu dòng thời gian từ Ops](phase-01-activity-feed.md) | pending |
-| 02 | [Service phản chiếu lên board Hermes](phase-02-kanban-mirror.md) | pending |
+| 00 | [Kiểm Kanban trên đúng image v0.22.5](phase-00-verify-kanban-cli.md) | done |
+| 01 | [Dữ liệu dòng thời gian từ Ops](phase-01-activity-feed.md) | done |
+| 02 | [Service phản chiếu lên board Hermes](phase-02-kanban-mirror.md) | done |
 | 03 | [Bật dashboard và kiểm trên server](phase-03-enable-dashboard.md) | pending |
 | 04 | [Báo cáo nút thắt hằng tuần](phase-04-bottleneck-report.md) | pending |
 

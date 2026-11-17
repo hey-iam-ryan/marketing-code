@@ -1,7 +1,7 @@
 ---
 phase: 01
 title: "Dữ liệu dòng thời gian từ Ops"
-status: pending
+status: done
 ---
 
 # Phase 01: Dữ liệu dòng thời gian từ Ops

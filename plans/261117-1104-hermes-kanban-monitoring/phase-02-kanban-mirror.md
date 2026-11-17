@@ -1,10 +1,17 @@
 ---
 phase: 02
 title: "Service phản chiếu lên board Hermes"
-status: pending
+status: done
 ---
 
 # Phase 02: Service phản chiếu lên board Hermes
+
+## Kết quả phase 00 (tóm tắt)
+
+Hermes v0.22.5 có đủ lệnh cần dùng: `boards {list,create}`, `create --triage|--initial-status
+{blocked,running} --idempotency-key`, `assign`, `edit --title/--body`, `comment --author
+--max-len`, `request-review --force`, `block --kind`, `complete`, `archive`. Không có lệnh đặt
+trạng thái tuỳ ý; `unblock` đưa thẻ về `ready` nên không dùng. Chi tiết ở phase 00.
 
 ## Thiết kế
 
