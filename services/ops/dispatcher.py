@@ -516,7 +516,6 @@ class DispatcherJob:
     updated_at: float = 0.0
 
 
-_ALERT_BASELINE = "baseline"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dispatcher_jobs (
@@ -585,13 +584,18 @@ class DispatcherStore:
     """SQLite bền cho job và thẻ đã xử lý; một tiến trình ghi (giả định Phase 3)."""
 
     def __init__(
-        self, db_path: str, *, clock: Callable[[], float] = time.time
+        self,
+        db_path: str,
+        *,
+        clock: Callable[[], float] = time.time,
+        max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
     ) -> None:
         if not isinstance(db_path, str) or not db_path.strip():
             raise ValueError("db_path phải là chuỗi không rỗng")
         if not callable(clock):
             raise TypeError("clock phải là hàm gọi được")
         self._path = db_path
+        self._max_step_attempts = max_step_attempts
         self._closed = False
         self._lock = threading.RLock()
         # Sự kiện bước ghi lúc chuyển trạng thái thật, không dùng mốc đầu nhịp.
@@ -610,45 +614,54 @@ class DispatcherStore:
         self._migrate()
 
     def _migrate(self) -> None:
-        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có."""
+        """Thêm cột mới vào DB tạo bằng schema cũ mà không mất job đang có.
+
+        Toàn bộ chạy trong một giao dịch: lỗi giữa chừng hoàn tác cả cột ``alert_marker``
+        lẫn bước điền mốc, nên lần mở sau không bao giờ thấy cột trống rồi báo bù hàng loạt.
+        """
         with self._lock:
-            columns = {
-                row["name"]
-                for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
-            }
-            if "render_requested_at" not in columns:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._add_missing_columns()
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _add_missing_columns(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(dispatcher_jobs)")
+        }
+        for name, ddl in (
+            ("render_requested_at", "REAL"),
+            ("step_comment", "TEXT"),
+            ("step_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("step_key", "TEXT"),
+            ("next_attempt_at", "REAL"),
+            ("package_fingerprint", "TEXT"),
+        ):
+            if name not in columns:
                 self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN render_requested_at REAL"
+                    f"ALTER TABLE dispatcher_jobs ADD COLUMN {name} {ddl}"
                 )
-            if "step_comment" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN step_comment TEXT"
-                )
-            if "alert_marker" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN alert_marker TEXT"
-                )
-                # Job có trước khi có tin báo kẹt không được báo bù hàng loạt.
-                self._conn.execute(
-                    "UPDATE dispatcher_jobs SET alert_marker = ?", (_ALERT_BASELINE,)
-                )
-            if "step_attempts" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN"
-                    " step_attempts INTEGER NOT NULL DEFAULT 0"
-                )
-            if "step_key" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN step_key TEXT"
-                )
-            if "next_attempt_at" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN next_attempt_at REAL"
-                )
-            if "package_fingerprint" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE dispatcher_jobs ADD COLUMN package_fingerprint TEXT"
-                )
+        if "alert_marker" not in columns:
+            self._conn.execute("ALTER TABLE dispatcher_jobs ADD COLUMN alert_marker TEXT")
+            self._backfill_alert_markers()
+
+    def _backfill_alert_markers(self) -> None:
+        """Đặt mốc theo tình trạng hiện tại để sự cố đã báo không báo lại.
+
+        Job đang chạy chưa kẹt để mốc trống, nên nếu sau này kẹt hay bị từ chối vẫn được báo.
+        """
+        self._conn.execute(
+            "UPDATE dispatcher_jobs SET alert_marker = CASE"
+            " WHEN state = ? THEN 'rejected'"
+            " WHEN step_key IS NOT NULL AND step_attempts >= ?"
+            " THEN 'stopped:' || step_key"
+            " ELSE NULL END",
+            (REJECTED, self._max_step_attempts),
+        )
 
     def __repr__(self) -> str:
         return f"DispatcherStore(path={self._path!r})"
@@ -2643,8 +2656,6 @@ class Dispatcher:
         except Exception:
             return
         for job in jobs:
-            if job.alert_marker == _ALERT_BASELINE:
-                continue
             if job.state == REJECTED:
                 marker = "rejected"
                 text = (
@@ -2672,7 +2683,7 @@ class Dispatcher:
                     "Dispatcher: không gửi được tin báo kẹt của %s; thử lượt sau",
                     job.content_id,
                 )
-                continue
+                return  # Telegram đang lỗi: không thử tiếp các job còn lại trong nhịp này
             try:
                 self._store.update(
                     job.content_id,
@@ -2859,7 +2870,15 @@ def _error_text(error: BaseException) -> str:
 # ---------------------------------------------------------------------- thẻ GitHub
 
 
-_SHORT_FORMATS = frozenset({"short", "shorts"})
+_NON_SHORT_FORMATS = frozenset(
+    {"long", "long-form", "longform", "landscape", "horizontal", "16:9", "video dài"}
+)
+
+
+def _is_non_short_format(name: str) -> bool:
+    """Chỉ chặn định dạng đã biết là không phải Shorts; tên chứa 'short' luôn qua."""
+    lowered = name.strip().lower()
+    return "short" not in lowered and lowered in _NON_SHORT_FORMATS
 
 
 def card_scope_problem(
@@ -2887,8 +2906,7 @@ def card_scope_problem(
             return None
         declared = data.get("format", data.get("video_format"))
         if isinstance(declared, str) and declared.strip():
-            name = declared.strip().lower()
-            if name not in _SHORT_FORMATS:
+            if _is_non_short_format(declared):
                 return (
                     f"Thẻ khai định dạng '{declared.strip()}'; hệ thống chỉ làm Shorts"
                     " dọc 9:16. Hermes hỏi lại Giám đốc phương án trong năng lực."

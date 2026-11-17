@@ -1458,7 +1458,11 @@ def build_dispatcher(
 
     store: DispatcherStore | None = None
     try:
-        store = DispatcherStore(settings.state_db, clock=clock)
+        store = DispatcherStore(
+            settings.state_db,
+            clock=clock,
+            max_step_attempts=settings.max_step_attempts,
+        )
         card_source = GitHubCardSource(
             http_transport,
             repo=settings.repo,

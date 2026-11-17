@@ -4096,6 +4096,19 @@ class ScopeGuardTest(BaseDispatcherTest):
     def test_minutes_over_the_shorts_limit_are_stopped(self):
         self.assert_stopped("duration_minutes: 5\n", "180")
 
+    def test_other_long_and_landscape_formats_are_stopped(self):
+        for declared in ("Landscape", "16:9", "video dài", "HORIZONTAL", "longform"):
+            with self.subTest(declared=declared):
+                self.setUp()
+                self.assert_stopped(f"format: '{declared}'\n", declared)
+
+    def test_short_family_formats_pass(self):
+        for declared in ("short-form", "Shorts 9:16", "youtube-short", "vertical"):
+            with self.subTest(declared=declared):
+                self.setUp()
+                self.run_card(f"format: '{declared}'\n")
+                self.assertEqual(self.text.calls, 1)
+
     def test_stopped_card_is_commented_once_across_ticks(self):
         dispatcher = self.run_card("format: long-form\n")
         self.tick(dispatcher, 60)
@@ -4166,6 +4179,20 @@ class BlockedAlertTest(BaseDispatcherTest):
         self.tick(dispatcher, 180)
         self.tick(dispatcher, 300)
         self.assertEqual(len(self.alerts), 2)
+
+    def test_send_failure_stops_further_alerts_in_the_same_tick(self):
+        self.seed(REJECTED)
+        self.seed(REJECTED, content_id=OTHER_CONTENT_ID, card_number=8)
+        calls = []
+
+        def down(text):
+            calls.append(text)
+            raise RuntimeError("telegram lỗi")
+
+        dispatcher = self.dispatcher(notifier=down)
+        self.tick(dispatcher)
+        self.tick(dispatcher, 60)
+        self.assertEqual(len(calls), 2)  # một lần mỗi nhịp, không phải mỗi job
 
     def test_no_notifier_keeps_working(self):
         self.text.fail_times = 100
@@ -4423,3 +4450,66 @@ class StoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlertMarkerMigrationTest(unittest.TestCase):
+    OLD_SCHEMA = """
+    CREATE TABLE dispatcher_jobs (
+        content_id TEXT PRIMARY KEY,
+        card_number INTEGER NOT NULL UNIQUE,
+        state TEXT NOT NULL,
+        reason TEXT,
+        script_hash TEXT, script_summary TEXT, script_request TEXT,
+        render_token TEXT, package_hash TEXT, package_request TEXT,
+        last_error TEXT, card_status TEXT, card_comment TEXT,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    """
+
+    def make_old_db(self, rows):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = str(pathlib.Path(tmp.name) / "old.db")
+        conn = sqlite3.connect(db)
+        conn.executescript(self.OLD_SCHEMA)
+        for number, (cid, state) in enumerate(rows, start=1):
+            conn.execute(
+                "INSERT INTO dispatcher_jobs"
+                " (content_id, card_number, state, created_at, updated_at)"
+                " VALUES (?, ?, ?, 1, 1)",
+                (cid, number, state),
+            )
+        conn.commit()
+        conn.close()
+        return db
+
+    def test_markers_follow_current_condition(self):
+        db = self.make_old_db([("a", REJECTED), ("b", SCRIPT_REVIEW)])
+        store = DispatcherStore(db)
+        self.addCleanup(store.close)
+        self.assertEqual(store.get("a").alert_marker, "rejected")
+        self.assertIsNone(store.get("b").alert_marker)
+
+    def test_exhausted_step_gets_stopped_marker(self):
+        db = self.make_old_db([("c", SCRIPT_REVIEW)])
+        conn = sqlite3.connect(db)
+        conn.execute("ALTER TABLE dispatcher_jobs ADD COLUMN step_attempts INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE dispatcher_jobs ADD COLUMN step_key TEXT")
+        conn.execute("UPDATE dispatcher_jobs SET step_attempts = 3, step_key = 'text'")
+        conn.commit()
+        conn.close()
+        store = DispatcherStore(db, max_step_attempts=3)
+        self.addCleanup(store.close)
+        self.assertEqual(store.get("c").alert_marker, "stopped:text")
+
+    def test_failed_migration_rolls_back_the_new_column(self):
+        db = self.make_old_db([("a", REJECTED)])
+        with mock.patch.object(
+            DispatcherStore, "_backfill_alert_markers", side_effect=RuntimeError("boom")
+        ):
+            with self.assertRaises(RuntimeError):
+                DispatcherStore(db)
+        conn = sqlite3.connect(db)
+        self.addCleanup(conn.close)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(dispatcher_jobs)")}
+        self.assertNotIn("alert_marker", columns)
