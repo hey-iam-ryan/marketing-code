@@ -50,11 +50,12 @@ bước duyệt của Giám đốc.
       `test_plan_prompt_wraps_frame_notes_as_data`,
       `test_run_motion_passes_the_package_content_id_to_the_notes_reader`,
       `test_channel_is_stored_from_content_id`
-- [x] Tin duyệt gói trên Telegram kèm tóm tắt review (điểm trung bình, cảnh điểm thấp); lỗi nặng chỉ
-      gắn cờ, không chặn gói khi chưa có quyết định của Giám đốc. Slice 3 (17/11/2026) giao tóm tắt
-      qua **topic phòng ban** — Người kể chuyện kể bước `packaged` ngay trước khi gói sang
-      `package_review` — nên Giám đốc thấy tóm tắt trước khi duyệt; tin duyệt trong `approvals.py`
-      giữ nguyên khi PR #298 còn mở
+- [x] Tóm tắt review được gửi cho Giám đốc trên Telegram trước khi duyệt gói; lỗi nặng chỉ gắn cờ,
+      không chặn gói khi chưa có quyết định của Giám đốc. Slice 3 (17/11/2026) giao tóm tắt qua
+      **topic phòng ban**: Người kể chuyện kể bước `packaged` ngay trước yêu cầu duyệt (chỉ hàng
+      review trong cửa sổ của chính lần đóng gói đó), nên Giám đốc đọc tóm tắt trước khi duyệt. Tin
+      duyệt (caption) trong `approvals.py` **giữ nguyên** cho tới khi PR #298 vào main — theo dõi để
+      gộp câu tóm tắt vào caption ở việc sau (xem Ghi chú)
 - [x] Ngân sách thời gian và số lần gọi mỗi video; lỗi mạng/hết quota thì bỏ qua review và ghi
       `review_skipped`, luồng dựng/duyệt vẫn chạy. Có công tắc env (mặc định tắt) đi qua deploy.
       Ngân sách là hạn cứng: thời gian còn lại được truyền làm timeout cho cả `ffmpeg` lẫn lời gọi model
@@ -80,9 +81,13 @@ Slice 2 xong 17/11/2026 (nhánh `feat/311-frame-review-notes`): schema v2 thêm 
 prompt ảnh AI viết cùng kịch bản) và motion. Công tắc mới đi qua
 `deploy.yml`/`ops.env.example`/`check-deploy-config.sh`, mặc định tắt.
 Slice 3 xong 17/11/2026 (nhánh `feat/311-frame-review-narrator`): `latest_review_summary`
-trả tóm tắt read-only của lượt review mới nhất (trạng thái, điểm một chữ số thập phân, số
-frame, tối đa 3 cảnh điểm ≤ 2 theo thứ tự cảnh, tối đa 2 nhãn lỗi, lý do bỏ qua) và
-Người kể chuyện thêm **một** câu vào tin `packaged` (nhãn lỗi qua ánh xạ tiếng Việt cố
-định, không có câu gợi ý, câu giữ nguyên từng byte khi thiếu review). Không thêm biến môi
-trường và không sửa `approvals.py`/`runner.py`; tin duyệt giữ nguyên khi PR #298 còn mở.
+trả tóm tắt read-only của lượt review mới nhất **trong cửa sổ thời gian của sự kiện
+`packaged`** (trạng thái, điểm một chữ số thập phân, số frame, tối đa 3 cảnh điểm ≤ 2
+theo thứ tự cảnh, tối đa 2 nhãn lỗi, lý do bỏ qua; schema v3 thêm index
+`(content_id, created_at)`) và Người kể chuyện thêm **một** câu vào tin `packaged` (nhãn
+lỗi qua ánh xạ tiếng Việt cố định, không có câu gợi ý, câu giữ nguyên từng byte khi thiếu
+review). Không thêm biến môi trường và không sửa `approvals.py`/`runner.py`; tin duyệt
+giữ nguyên khi PR #298 còn mở. **Việc sau**: khi PR #298 vào main, gộp câu tóm tắt vào
+caption duyệt gói trong `approvals.py` (dùng `latest_review_summary` với cùng cửa sổ
+`FRAME_REVIEW_MATCH_WINDOW_SECONDS`) rồi sửa lại tiêu chí này cho khớp.
 Còn lại (chưa tick): chạy thật trên server cho một video.

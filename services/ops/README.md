@@ -531,7 +531,9 @@ volume `ops-data`) qua `video_reviews.VideoReviewStore`:
   `account` (đích đầu tiên trong manifest) còn writer/motion chỉ biết `content_id`
   (`vn-0001` → kênh `vn`, cùng quy ước `video.channel`); migration v2 backfill
   `channel` từ tiền tố `content_id`, chạy lại được trên file v1 (kiểm cột trước khi
-  `ALTER`) và không đổi dữ liệu cũ.
+  `ALTER`) và không đổi dữ liệu cũ. **Schema v3** thêm index
+  `(content_id, created_at)` cho truy vấn một lượt review theo cửa sổ thời gian của sự
+  kiện `packaged`; bước v3 chỉ tạo index nên nâng được file v1 lẫn v2 và chạy lại vô hại.
 - Câu `suggestion` do model viết được làm sạch **trước khi ghi** bằng
   `content.textutil.prompt_safe_text`: gộp khoảng trắng, bỏ ký tự điều khiển, backtick,
   `<`/`>` và dấu nháy, cắt còn 160 ký tự — vì nó được ghép vào prompt của agent
@@ -568,17 +570,30 @@ duyệt: tin duyệt nằm trong `approvals.py` và PR #298 đang mở trên t�
 `run_package` chạy review **đồng bộ** sau khi gói `packaged` và trước khi trả về, nên lúc
 người kể chuyện đọc thì hàng review đã có trong DB.
 
-- `latest_review_summary(content_id, environ=None)` là cửa đọc cho người kể chuyện: trả
-  **một** dict nhỏ của lượt review mới nhất (`status`, `avg_score` một chữ số thập phân,
-  `frames_reviewed`, `low_score_scenes` tối đa 3 mã cảnh điểm **≤ 2** theo thứ tự cảnh,
-  `issues` tối đa 2 nhãn lỗi lặp nhiều nhất, `skip_reason`) hoặc `None`. Ngưỡng cảnh ở đây
-  chặt hơn `low_score_scenes` của CLI (≤ 3) vì câu Telegram chỉ nêu cảnh cần xem lại.
+- `latest_review_summary(content_id, environ=None, *, created_after=None, created_before=None)`
+  là cửa đọc cho người kể chuyện: trả **một** dict nhỏ của lượt review mới nhất **trong
+  cửa sổ thời gian** (`status`, `avg_score` một chữ số thập phân, `frames_reviewed`,
+  `low_score_scenes` tối đa 3 mã cảnh điểm **≤ 2** theo thứ tự cảnh, `issues` tối đa 2
+  nhãn lỗi lặp nhiều nhất, `skip_reason`) hoặc `None`. Ngưỡng cảnh ở đây chặt hơn
+  `low_score_scenes` của CLI (≤ 3) vì câu Telegram chỉ nêu cảnh cần xem lại.
+- Người kể chuyện chỉ nhận hàng review **của chính lần đóng gói này**: cửa sổ là
+  `created_at` trong `[event.at - 900 giây, event.at + 60 giây]`
+  (`FRAME_REVIEW_MATCH_WINDOW_SECONDS`/`FRAME_REVIEW_MATCH_SKEW_SECONDS` trong
+  `department_narrator.py`). 900 giây phủ trần ngân sách review 600 giây cộng thời gian
+  QA/đóng gói; 60 giây phía sau cho lệch đồng hồ. Nhờ vậy khi lần đóng gói mới **không**
+  ghi hàng nào (review lỗi trước khi lưu, hoặc `FRAME_REVIEW_ENABLED` tắt), hàng của lần
+  trước không bị gắn vào gói mới. Review chỉ được đọc cho sự kiện `packaged` (không đọc
+  cho mọi sự kiện của cùng `content_id`, và cache số liệu gói trong một lượt **không**
+  chứa câu tóm tắt).
 - Chỉ đọc DB (`ops_status.open_readonly`, `mode=ro`), **không** gọi LLM, **không** trả câu
-  gợi ý do model viết và **không bao giờ** ném hay tạo file: thiếu DB, chưa có hàng cho
-  `content_id`, DB hỏng/khoá/schema lạ đều trả `None`.
+  gợi ý do model viết và **không** ghi nội dung DB: thiếu DB, không có hàng trong cửa sổ,
+  DB hỏng/khoá/schema lạ đều trả `None`. Vì DB dùng WAL, lần đọc `mode=ro` vẫn có thể tạo
+  `-wal`/`-shm` cạnh file; nếu `/data` không cho phép tạo/ghi hai file sidecar đó thì lần
+  đọc lỗi và câu tóm tắt im lặng tắt (thư mục phải cho phép hai file sidecar).
 - Không thêm biến môi trường và không thêm công tắc: câu tóm tắt chỉ xuất hiện khi bước
-  review (bật bằng `FRAME_REVIEW_ENABLED`) đã ghi hàng, và topic phòng ban bật bằng
-  `DEPARTMENT_CHAT_ENABLED`. Tin duyệt của T021/T056 **giữ nguyên** khi PR #298 còn mở.
+  review (bật bằng `FRAME_REVIEW_ENABLED`) đã ghi hàng trong cửa sổ của chính sự kiện
+  `packaged`, và topic phòng ban bật bằng `DEPARTMENT_CHAT_ENABLED`. Tin duyệt của
+  T021/T056 **giữ nguyên** khi PR #298 còn mở.
 
 Với `--json`, payload của `run_package` có thêm `frame_review` (khi công tắc bật) gồm
 `status`, `model`, `prompt_version`, `avg_score`, `frames_reviewed`, `frames_skipped`,
@@ -1711,16 +1726,18 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | lỗi / bị chặn | người phụ trách bước | `Kẹt ở dựng video: …; đã báo Trưởng phòng.` / `Bị chặn — …` |
 
 - Tin `packaged` có thể có **thêm một câu** tóm tắt review frame (T063 slice 3) khi DB
-  review của chính `content_id` đã có hàng (review chạy đồng bộ sau khi gói `packaged`,
-  trước khi Dispatcher ghi sự kiện): `🖼️ Kiểm hình: TB 3.8/5 trên 9 frame; cần xem cảnh
-  s4, s7 (chữ tràn).` Điểm một chữ số thập phân; tối đa 3 mã cảnh điểm ≤ 2 theo thứ tự
-  cảnh; tối đa 2 nhãn lỗi qua **ánh xạ tiếng Việt cố định** (nhãn lạ bị bỏ, không có câu
-  gợi ý của model trong Telegram; mã cảnh qua `_plain_text` và cắt còn 24 ký tự). Trạng
-  thái `review_skipped` thành `🖼️ Kiểm hình: bỏ qua (<lý do>).` Không có hàng review,
-  DB thiếu/hỏng/khoá, hoặc thiếu mô-đun `video_reviews` (nạp **muộn**) thì câu giữ
-  nguyên từng byte. Nhánh "Gói đã đổi" (gửi duyệt lại) **không** có câu này. Không thêm
-  biến môi trường: người kể chuyện đọc `VIDEO_REVIEW_STATE_DB` bằng `mode=ro` và bỏ qua
-  mọi lỗi đọc.
+  review của chính `content_id` có hàng **trong cửa sổ của lần đóng gói này** (review chạy
+  đồng bộ trong bước đóng gói, trước khi Dispatcher ghi sự kiện; cửa sổ là `created_at`
+  trong `[event.at - 900 giây, event.at + 60 giây]`): `🖼️ Kiểm hình: TB 3.8/5 trên 9
+  frame; cần xem cảnh s4, s7 (chữ tràn).` Điểm một chữ số thập phân; tối đa 3 mã cảnh
+  điểm ≤ 2 theo thứ tự cảnh; tối đa 2 nhãn lỗi qua **ánh xạ tiếng Việt cố định** (nhãn lạ
+  bị bỏ, không có câu gợi ý của model trong Telegram; mã cảnh được làm sạch bằng
+  `_plain_text` — bỏ URL/markdown/HTML, gộp khoảng trắng — và cắt còn 24 ký tự). Trạng
+  thái `review_skipped` thành `🖼️ Kiểm hình: bỏ qua (<lý do>).` Không có hàng review
+  trong cửa sổ, DB thiếu/hỏng/khoá, hoặc thiếu mô-đun `video_reviews` (nạp **muộn**) thì
+  câu giữ nguyên từng byte. Nhánh "Gói đã đổi" (gửi duyệt lại) **không** có câu này.
+  Không thêm biến môi trường: người kể chuyện đọc `VIDEO_REVIEW_STATE_DB` bằng `mode=ro`
+  và bỏ qua mọi lỗi đọc.
 
 - Tiêu đề chuyện chỉ lấy từ `script.yaml` và **đã lọc**: bỏ ký tự điều khiển, link,
   markdown/HTML; cắt còn tối đa 80 ký tự. Không đưa nội dung Internet thô, token hay
@@ -1767,7 +1784,7 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 | `PACKAGES_ROOT` | `/packages` | Nơi đọc gói để lấy số liệu/tiêu đề |
 | `OPS_REPORT_QUEUES`, `APPROVAL_TARGET_QUEUES` | như báo cáo/duyệt | Các DB hàng đợi để báo link khi `sent` |
 | `TELEGRAM_CHANNEL_CHAT_ID` | — | Chỉ dùng để dựng link `t.me` khi đăng Telegram |
-| `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | Tùy chọn, chỉ đọc: DB nhận xét frame để thêm câu tóm tắt vào tin `packaged` (T063 slice 3); thiếu/hỏng thì bỏ câu, không tạo file |
+| `VIDEO_REVIEW_STATE_DB` | `/data/video-reviews.db` | Tùy chọn, chỉ đọc: DB nhận xét frame để thêm câu tóm tắt vào tin `packaged` (T063 slice 3) khi có hàng trong cửa sổ của chính sự kiện đó; thiếu/hỏng thì bỏ câu (đọc WAL `mode=ro` có thể tạo `-wal`/`-shm` cạnh file, cần `/data` cho phép) |
 
 Dùng lại **bot Ops** (`TELEGRAM_CHANNEL_BOT_TOKEN`) và `sendMessage`; mô-đun **chỉ gửi**,
 không mở `getUpdates` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì phần này tắt
@@ -1786,10 +1803,13 @@ lời), sự kiện lỗi/bị chặn, không gửi lại sau khởi động l�
 giới hạn và **không đổi byte nào** của DB Dispatcher; link Telegram chỉ dùng `@username`;
 bỏ qua tồn đọng cũ khi bật lại và gieo lại khi DB nguồn bị tạo lại; thứ tự theo
 `content_id`; quét lỗi bằng con trỏ và kể lại lỗi lặp; lọc lý do bị chặn; gieo mốc chạy
-trong thread. Slice 3 (T063) thêm: tin `packaged` có câu tóm tắt khi DB review có hàng,
+trong thread. Slice 3 (T063) thêm: tin `packaged` có câu tóm tắt khi DB review có hàng
+**trong cửa sổ của lần đóng gói đó**, hàng của lần đóng gói trước không bị gắn vào gói mới,
+review chỉ được đọc cho sự kiện `packaged` (cache số liệu gói không mang câu tóm tắt),
 câu giữ **nguyên từng byte** khi thiếu DB/hàng/hỏng/thiếu mô-đun `video_reviews`, danh
 sách cảnh bị cắt còn 3, `review_skipped` thành câu bỏ qua kèm lý do, nhánh "Gói đã đổi"
-không có câu này, và mã cảnh/nhãn độc hại không chèn được markup hay link.
+không có câu này, và mã cảnh độc hại được làm sạch (bỏ URL/markup, gộp khoảng trắng) rồi
+cắt còn 24 ký tự trước khi vào tin.
 `test_telegram_channel.py` phủ `reply_to_message_id`/`allow_sending_without_reply`.
 
 ### Giới hạn
