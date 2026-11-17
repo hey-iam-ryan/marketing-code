@@ -39,7 +39,7 @@ sự (``em``, ``hermes``, ``team``, ``anh``, ``cho``, ``nhé``, ``nha``, ``đi``
 ``cho phép tự duyệt``, ``được tự duyệt``, ``tự duyệt``, ``ủy quyền``) + tùy chọn thời
 hạn/hạn mức đọc trọn vẹn, không còn token nào khác. Mọi câu khác có nhắc từ khóa ủy
 quyền chỉ nhận câu hỏi lại; stop word (``đừng``, ``ngưng``, ``hủy``, ``bỏ``, ``thôi``,
-``dừng``, ``tắt``, ``thu hồi``, ``không``, ``stop``, ``cấm``, ``ko``, ``k``) đi cùng
+``dừng``, ``tắt``, ``thu hồi``, ``không``, ``stop``, ``cấm``, ``chớ``, ``ko``, ``k``) đi cùng
 từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp. Nhờ allowlist, câu phủ định kiểu
 mới ("chẳng tự duyệt", "hổng ủy quyền") hay câu kể ("tôi sẽ ủy quyền sau") không thể
 thành lệnh cấp quyền. Với **cấp quyền**, tin chuyển tiếp, tin qua bot khác, tin trả lời
@@ -338,6 +338,13 @@ NOTIFICATION_RETRY_MAX_ATTEMPTS = 5
 NOTIFICATION_RETRY_BASE_SECONDS = 1.0
 NOTIFICATION_RETRY_MAX_SECONDS = 60.0
 NOTICE_PUBLISHED = "published"
+
+
+def _is_published_notice(kind: object) -> bool:
+    """Thông báo link đăng bài (``published`` hoặc ``published:<nhóm>``)."""
+    return isinstance(kind, str) and (
+        kind == NOTICE_PUBLISHED or kind.startswith(NOTICE_PUBLISHED + ":")
+    )
 ORPHAN_PENDING_SECONDS = 300.0
 # Telegram Bot API cho bot tải file lên tối đa 50 MB; kiểm trước khi đọc/upload.
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
@@ -4703,7 +4710,7 @@ class ApprovalService:
                     self._store.fail_notification(
                         row.id, now, _safe_reason(exc)
                     )
-                    if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+                    if _is_published_notice(row.kind):
                         # Không còn đường báo link (tin bị xóa/mất quyền); đánh
                         # dấu job xong để nhịp sau không quét lại mãi.
                         self._complete_publish_notification(row, now)
@@ -4720,7 +4727,7 @@ class ApprovalService:
                     self._retry_notification(row, now, None)
                     continue
                 if complete:
-                    if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+                    if _is_published_notice(row.kind):
                         self._complete_publish_notification(row, now)
                     else:
                         self._mark_notification_sent(row.id, now)
@@ -4789,7 +4796,7 @@ class ApprovalService:
         Lỗi Bot API được để ném ra để nơi gọi phân loại hẳn/tạm thời.
         """
         stamp = row.created_at if row.created_at > 0 else now
-        if row.kind.startswith(NOTICE_PUBLISHED + ":"):
+        if _is_published_notice(row.kind):
             lines = _published_lines(row.detail)
             if request.message_id is None or not lines:
                 return True
