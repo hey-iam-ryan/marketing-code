@@ -203,10 +203,17 @@ services:
       PLANNER_REPO: ${PLANNER_REPO:-}
       PLANNER_RSS_FEEDS: ${PLANNER_RSS_FEEDS:-}
       PLANNER_ALLOWED_DOMAINS: ${PLANNER_ALLOWED_DOMAINS:-}
+      # Nhận yêu cầu tạo/hủy thẻ từ board Kanban (phase 01); mặc định tắt. Ops là bên
+      # duy nhất có token Issue, nên nó đọc tệp yêu cầu của mirror và ghi kết quả lại.
+      KANBAN_INTAKE_ENABLED: ${KANBAN_INTAKE_ENABLED:-}
+      KANBAN_INTAKE_DIR: ${KANBAN_INTAKE_DIR:-/kanban-intake}
     volumes:
       - ops-data:/data
       # Bản trạng thái JSON nhỏ cho ops-mcp; Ops là người ghi duy nhất vào volume này.
       - ops-status:/ops-status
+      # Hợp đồng tệp với kanban-mirror (requests/ + results/); mirror mount rw cùng
+      # volume này ở phase 02 để ghi yêu cầu và đọc kết quả.
+      - kanban-intake:/kanban-intake
       # Yêu cầu gửi lại duyệt: chỉ tệp content_id, không chứa DB duyệt hay nội dung.
       - approval-requests-data:/approval-requests
       # Gói nội dung (media, manifest.json) nằm ngoài repo và giữ qua các lần deploy.
@@ -502,6 +509,9 @@ networks:
 volumes:
   hermes-home:
   kanban-mirror-state:
+  # Hàng đợi tệp giữa kanban-mirror (không token) và Ops (có token Issue): requests/,
+  # results/; cả hai service mount rw, mỗi bên chỉ ghi đúng thư mục của mình.
+  kanban-intake:
   ops-data:
   ops-status:
   script-drafts-data:

@@ -13,9 +13,11 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 RUN groupadd --system ops \
     && groupadd --gid 10010 content \
     && useradd --system --gid ops --groups content --home-dir /app ops \
-    && mkdir -p /app /data /packages /approval-requests /ops-status \
-    && chown ops:ops /app /data /approval-requests /ops-status \
+    && mkdir -p /app /data /packages /approval-requests /ops-status /kanban-intake/requests /kanban-intake/results \
+    && chown ops:ops /app /data /approval-requests /ops-status /kanban-intake \
+    && chown -R ops:ops /kanban-intake \
     && chown ops:content /packages \
+    && chmod 2775 /kanban-intake /kanban-intake/requests /kanban-intake/results \
     && chmod 2775 /packages
 WORKDIR /app
 COPY --chown=ops:ops ops_queue.py runner.py telegram_channel.py token_expiry.py x_intent.py facebook_page.py youtube_channel.py oauth_refresh.py package.py reports.py dev_progress.py approvals.py approval_resend.py dispatcher.py department_narrator.py ops_status.py script_review.py script_drafts.py video_reviews.py mcp_server.py ./

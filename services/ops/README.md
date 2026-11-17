@@ -1846,6 +1846,93 @@ Vòng render/kịch bản sau dựng:
 - Một tiến trình Ops (giả định Phase 3); chưa có khóa giữa nhiều tiến trình cùng sửa job.
 - Chưa gửi file video/caption trong tin nhắn duyệt gói (chỉ tóm tắt manifest như T021).
 
+## Nhận thẻ từ board Kanban (`kanban_intake.py`, phase 01)
+
+Giám đốc/Hermes tạo thẻ trên board **Phòng Marketing** rồi kéo sang Ready. Service
+`kanban-mirror` (không token) ghi **tệp yêu cầu** vào volume chung `kanban-intake`; Ops
+(**bên duy nhất có token Issue**) đọc tệp, tạo Issue nội dung và ghi **tệp kết quả** lại
+để mirror cập nhật thẻ. Duyệt vẫn bằng nút Telegram; không có AI trong đường này.
+
+```text
+board Kanban ──kanban-mirror (không token)──► /kanban-intake/requests/<task_id>.json
+     ▲                                                   │
+     │                                                   ▼
+     └── results/<task_id>.json ◄── Ops (PLANNER_GITHUB_TOKEN) tạo/đóng Issue
+```
+
+### Hợp đồng tệp (version 1)
+
+Cả hai bên ghi **nguyên tử** (tệp tạm cùng thư mục + `os.replace`). Tên tệp là `task_id`
+của Hermes, dạng `t_` + chữ/số/`_`/`-`, tối đa 64 ký tự.
+
+```json
+// /kanban-intake/requests/<task_id>.json — mirror ghi
+{"version":1,"task_id":"t_ab12","action":"create",
+ "title":"…","body":"…","created_by":"…","requested_at":1800000000.0}
+```
+
+`action` là `create` hoặc `cancel`. Với `create`, `title` ≤ 120 ký tự và `body` ≤ 8000
+ký tự sau khi lọc ký tự điều khiển; `body` có thể chứa khối mã YAML brief như
+`skills/truong-phong/mau-the-kanban.md`.
+
+```json
+// /kanban-intake/results/<task_id>.json — Ops ghi
+{"version":1,"task_id":"t_ab12","status":"created","issue_number":204,
+ "content_id":"vn-0204","message":"…","updated_at":1800000010.0}
+```
+
+`status` là `created`, `cancelled`, `rejected` hoặc `error`; `issue_number`/`content_id`
+là `null` khi chưa biết. Ops xóa tệp yêu cầu sau khi ghi kết quả. Kết quả bị ghi đè khi
+cùng `task_id` có yêu cầu mới (ví dụ `create` rồi `cancel`).
+
+### Hành vi
+
+- **Tạo**: làm sạch ký tự điều khiển, kiểm tra độ dài, dựng thân Issue tối thiểu có
+  marker ẩn `<!-- kanban:<task_id> -->` và giữ khối brief YAML nếu thẻ có. Issue mang
+  label `loai:noi-dung`, `tt:ready`, `kenh:vn`, `nv:copywriter-vn` để Dispatcher nhận
+  ngay nhịp sau.
+- **Cấp `content_id`**: khối brief chưa có `content_id` được cấp số kế tiếp bằng đúng
+  `content.cards.next_free_content_id` trên toàn bộ Issue `loai:noi-dung` (kể cả đã
+  đóng), rồi ghi vào khối YAML. Brief đã có `content_id` hợp lệ được giữ nguyên. Thẻ
+  không có khối brief thì không cấp số (Dispatcher sẽ đặt `tt:bi-chan` như mọi thẻ thiếu
+  brief). `content_id` đã biết được trả trong tệp kết quả.
+- **Chống trùng**: mỗi `task_id` tạo đúng một Issue. Ops ghi `task_id → issue_number`
+  vào SQLite (`/data/ops-kanban-intake.db` trên volume `ops-data`) ngay sau khi GitHub
+  trả số, **và** trước khi tạo còn quét marker trong mọi Issue nội dung (kể cả đã đóng).
+  Chết giữa lúc tạo Issue và lúc ghi kết quả không sinh Issue thứ hai; khởi động lại với
+  DB mất vẫn nhận ra Issue cũ bằng marker.
+- **Hủy**: yêu cầu `cancel` đóng Issue đã ánh xạ và thêm bình luận
+  "Giám đốc lưu trữ thẻ trên board Kanban". Dispatcher đã coi thẻ đóng là dừng job
+  (job chuyển `rejected`, lý do "Thẻ đã đóng"). Hủy lần hai không đóng/bình luận lặp.
+- **Dữ liệu, không phải chỉ dẫn**: tiêu đề/thân thẻ chỉ được đọc như trường dữ liệu, lọc
+  ký tự điều khiển và ghép vào thân Issue; Ops không chạy lệnh, không gọi LLM. Log chỉ
+  có `task_id` và lý do do code sinh, không có tiêu đề/thân thẻ hay token.
+
+### Cấu hình (biến môi trường)
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `KANBAN_INTAKE_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật |
+| `KANBAN_INTAKE_DIR` | `/kanban-intake` | Gốc hợp đồng tệp (`requests/`, `results/`) trên volume `kanban-intake` |
+| `PLANNER_GITHUB_TOKEN` | — | Token Issues dùng chung Planner/Dispatcher (bí mật, trong `ops.env`) |
+| `DISPATCHER_GITHUB_REPO` | `hey-iam-ryan/marketing-code` | Repo nội dung nhận Issue, đọc như Dispatcher |
+
+Thiếu token hoặc không mở được thư mục/DB thì Ops ghi một dòng log chỉ nêu tên biến và
+tắt phần này; đăng bài, báo cáo và Dispatcher vẫn chạy. Volume `kanban-intake` được cả
+Ops và `kanban-mirror` mount **rw**; mỗi bên chỉ ghi đúng thư mục của mình. Phía mirror
+(phase 02) được thêm ở PR khác.
+
+### Chạy test
+
+```sh
+python3 -m unittest discover -s services/ops -p 'test_kanban_intake.py' -v
+# hoặc toàn bộ Ops như CI:
+python3 -m unittest discover -s services/ops -p 'test_*.py'
+```
+
+Test dùng GitHub giả và thư mục tạm trong repo (`.test-tmp/`): không mạng, không token,
+không container.
+
 ## Người kể chuyện phòng ban (`department_narrator.py`, T054)
 
 Sự kiện của Dispatcher được kể thành lời của nhân viên phụ trách trong **một topic
