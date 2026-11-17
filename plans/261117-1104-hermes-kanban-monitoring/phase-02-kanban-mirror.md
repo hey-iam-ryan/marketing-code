@@ -33,6 +33,23 @@ trạng thái tuỳ ý; `unblock` đưa thẻ về `ready` nên không dùng. Ch
 Script với CLI giả (ghi lại lệnh đã gọi): vòng đời đủ cột, idempotent khi khởi động lại, không gọi trạng thái
 `ready`, lỗi CLI không làm chết vòng lặp, làm sạch nội dung.
 
+## Sửa sau review PR #336
+
+- Hermes v0.22.5 (`hermes_cli/kanban_db_graph.py:initial_task_state`) biến
+  `create --initial-status running` thành `ready` — trạng thái bộ điều phối có thể nhận. Vì vậy
+  mirror chỉ tạo bằng `--triage`; mọi bước đang chạy nằm ở Triage và tên bước nằm ở tiêu đề
+  (`🎬 Đang dựng · vn-0204 · …`). Chỉ `script_review`/`package_review` sang Review bằng
+  `request-review --force`, job dừng/từ chối sang Blocked bằng `block --kind capability`, đã đăng
+  sang Done bằng `complete`. Mirror lưu trạng thái **nó muốn**, không lấy trạng thái CLI trả về.
+- Chuyển ngược archive rồi tạo lại dùng khóa `ops:<content_id>:g<cycle>`; "already archived" là
+  thành công; mỗi chuyển thật chỉ tạo lại một lần (không có sự kiện mới thì không ghi CLI).
+- Service ghi đè entrypoint để chạy `python3` trực tiếp, đặt `HERMES_SKIP_CONFIG_MIGRATION=1`, và
+  giữ state/idempotency ngoài `HERMES_HOME` trên volume `kanban-mirror-state`; chỉ gọi
+  `hermes kanban`.
+- Dispatcher làm mới dòng thời gian tối đa 30 giây/lần, đọc sự kiện có `LIMIT` và cache manifest
+  theo `(mtime, size)` để volume chậm không chặn nhịp; mirror có khóa `flock` một tiến trình và
+  làm sạch cả chat id dương.
+
 ## Kiểm tra
 
 Unittest script; `docker compose config`; actionlint nếu sửa workflow; sau deploy: `hermes kanban --board
