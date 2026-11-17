@@ -2,7 +2,7 @@
 id: T064
 title: "[Ryan] Nâng giới hạn Shorts lên 3 phút"
 stream: S4
-status: cho-duyet
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
