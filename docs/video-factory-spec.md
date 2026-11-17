@@ -70,10 +70,13 @@ không đổi.
    LLM `motion` lập **kế hoạch cảnh JSON** (template + biến thể + slot, hoặc cảnh `custom`, kèm `beats`
    tùy chọn) với thời lượng thật và danh sách câu (số, chữ, mốc) của `voice.json`; code của Video Factory
    (`scene_templates.py`) dựng `composition.html` và cộng dồn thời lượng câu cho mốc `--beat`, ghi
-   `scene_plan.json` (kế hoạch đã chuẩn hóa + mốc câu), rồi Ops ghi `render.request` ghim cùng digest.
+   `scene_plan.json` (kế hoạch đã chuẩn hóa + mốc câu + `composition_sha256`), rồi Ops ghi
+   `render.request` ghim cùng digest.
    Model lỗi, hết hạn mức, thiếu key/model, hoặc đã gọi `MAX_MOTION_ATTEMPTS` (3) lần cho cùng cặp digest
    kịch bản + digest `voice.json` → **preset cho mọi cảnh** (D4, 0 USD), lý do ghi ở
-   `render.request.motion.reason`; composition toàn preset không có `scene_plan.json`.
+   `render.request.motion.reason`; chỉ đường `run_preset` này mới không có `scene_plan.json`. Khi model
+   chạy nhưng một cảnh lỗi và code rơi về preset **từng cảnh**, kế hoạch vẫn được ghi và cảnh đó có
+   `kind: preset` (Đạo diễn bỏ qua cảnh preset).
 3. **Lượt dựng (worker):** dùng lại giọng đã lưu nếu `voice.json` khớp digest `script.yaml` và giọng được
    yêu cầu; không khớp hoặc thiếu WAV → `voice_stale`, không bao giờ ghép composition với giọng khác. Gói
    không có lượt giọng (gói thử làm tay) thì TTS ngay trong lượt dựng. Worker kiểm tra tĩnh **trên bản
@@ -83,11 +86,15 @@ không đổi.
    contact sheet từng cảnh template dựng từ chính video đó (mốc câu từ `scene_plan.json`, mốc cảnh từ
    `report.json`) và có thể đề xuất beat. Nếu đề xuất hợp lệ và khác beat hiện tại, Ops ghi nguyên tử
    `composition.html` + `scene_plan.json` + `render.request` mới hơn `render.done` (cùng
-   `script_hash`/`voice_digest`, thêm khối `director`) + `director.json` rồi trả `pending` để worker dựng
-   lại; nếu không đổi gì thì `director.json` `status: "ok"` và bản dựng giữ nguyên. Hạn cứng **một** vòng
-   cho mỗi cặp (digest kịch bản, digest `voice.json`); mọi lỗi (thiếu ffmpeg/key/model, mạng, quota, hết
-   ngân sách, JSON hỏng hai lần, thiếu kế hoạch, `static_check` trượt) ghi `status: "skipped"` + `reason`
-   và **không** chặn bước dựng. Lượt dựng lại không tính vào hạn mức motion và không gọi lại model motion.
+   `script_hash`/`voice_digest`, thêm khối `director`) + `director.json` + ba bản sao
+   `*.pre-director.*` rồi trả `pending` để worker dựng lại; nếu không đổi gì thì `director.json`
+   `status: "ok"` và bản dựng giữ nguyên. Hạn cứng **một** vòng cho mỗi cặp (digest kịch bản, digest
+   `voice.json`); mọi lỗi (thiếu ffmpeg/key/model, mạng, quota, hết ngân sách, JSON hỏng hai lần, thiếu
+   kế hoạch, kế hoạch lệch composition, `static_check` trượt) ghi `status: "skipped"` + `reason` và
+   **không** chặn bước dựng. Lượt dựng lại mà lỗi thì Ops trả composition/kế hoạch/yêu cầu trước Đạo
+   diễn về (yêu cầu mang `director_reverted`, `director.json` `status: "reverted"`) và worker dựng lại
+   bản cũ đúng một lần; lỗi tiếp theo là lỗi bình thường, không vòng lặp. Lượt dựng lại không tính vào
+   hạn mức motion và không gọi lại model motion.
 
 - Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
   `render.done`. File dở dang không bao giờ được tính là xong.

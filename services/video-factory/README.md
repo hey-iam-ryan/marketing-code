@@ -105,15 +105,19 @@ Ba lượt trên cùng thư mục gói (chi tiết: `docs/video-factory-spec.md`
    slot, hoặc cảnh `custom`, kèm `beats` tùy chọn); code dựng `composition.html` theo thời lượng thật và
    cộng dồn thời lượng câu cho mốc `--beat` (preset nếu kế hoạch/
    cảnh lỗi, model lỗi, hết hạn mức hoặc thiếu key), ghi `scene_plan.json` (kế hoạch đã chuẩn hóa +
-   mốc câu) rồi ghi `render.request` ghim cùng digest. Kế hoạch toàn preset thì không có
-   `scene_plan.json`.
+   mốc câu + `composition_sha256`) rồi ghi `render.request` ghim cùng digest. Chỉ đường toàn preset
+   `run_preset` (không có client motion, hết hạn mức) mới không có `scene_plan.json`; khi model chạy
+   nhưng một cảnh lỗi và rơi về preset **từng cảnh** thì kế hoạch vẫn có cảnh đó với `kind: preset`.
 3. **Dựng:** worker dùng lại WAV đã lưu (không khớp digest/giọng → `voice_stale`); gói không có lượt giọng
    thì TTS ngay trong lượt dựng.
 4. **Đạo diễn dựng (Ops, tùy chọn):** khi `RENDER_DIRECTOR_ENABLED` bật, sau `render.done` Đạo diễn xem
    contact sheet từng cảnh template (dựng từ chính video đó) và có thể đổi beat. Nếu đổi, Ops ghi
    **một** `render.request` mới hơn `render.done` (cùng `script_hash`/`voice_digest`, thêm khối
-   `director`) cùng `composition.html`/`scene_plan.json`/`director.json` nguyên tử; worker dựng lại
-   đúng yêu cầu đó. Tối đa một vòng cho mỗi cặp (digest kịch bản, digest `voice.json`).
+   `director`) cùng `composition.html`/`scene_plan.json`/`director.json` và ba bản sao
+   `*.pre-director.*` nguyên tử; worker dựng lại đúng yêu cầu đó. Tối đa một vòng cho mỗi cặp (digest
+   kịch bản, digest `voice.json`). Lượt dựng lại lỗi thì Ops trả composition/kế hoạch/yêu cầu trước
+   Đạo diễn về (yêu cầu mới nhất mang `director_reverted`, `director.json` `status: "reverted"`) và
+   worker dựng lại bản cũ đúng **một** lần; bản đã khôi phục mà lỗi tiếp thì là lỗi bình thường.
 
 `render.request` (Ops ghi, version 1):
 
@@ -148,9 +152,14 @@ tính thêm lượt motion):
 `scene_plan.json` (Ops ghi, không thuộc `manifest.files`/`package_hash`) giữ per scene:
 `id`, `kind` (`template`/`custom`/`preset`), `template`, `variant`, `slots`, `beats`,
 `start_s`, `duration_s` và `sentences[]` (`n`, `text`, `start_s`, `duration_s`); cảnh
-custom/preset không có slot/beat. `director.json` ghi kết quả vòng Đạo diễn
-(`status` `ok`/`changed`/`skipped`, `reason` khi bỏ qua, `render_request_sha256`,
-`script_hash`, `voice_digest`, số cảnh xem/đổi, nhãn lỗi) và cũng không thuộc hash gói.
+custom/preset không có slot/beat, và `composition_sha256` ghim đúng composition đã ghi (Đạo
+diễn dựng chỉ áp beat khi digest còn khớp, lệch thì `plan_stale`). `director.json` ghi kết
+quả vòng Đạo diễn (`status` `ok`/`changed`/`skipped`/`reverted`, `reason` khi bỏ qua hoặc
+khi khôi phục, `render_request_sha256`, `script_hash`, `voice_digest`, số cảnh xem/đổi, nhãn
+lỗi) và cũng không thuộc hash gói. Lô đổi beat còn ghi ba bản sao trước Đạo diễn
+(`composition.pre-director.html`, `scene_plan.pre-director.json`,
+`render.request.pre-director`), cũng bị loại khỏi `manifest.files`/`package_hash`; chúng bị
+xoá khi khôi phục hoặc khi Ops `reset()` gói.
 
 Worker ghi, theo thứ tự: `timing.json` (chẩn đoán), `video.mp4`, `captions.srt`,
 `report.json` (mỗi file qua tên tạm rồi `os.replace`), cuối cùng `render.done`.

@@ -82,6 +82,28 @@ khi Đạo diễn vừa ý. Test tiêu biểu: `content/test_render_director.py`
 Còn lại của slice 3: lưu quan sát vào DB review của T063, prompt notes, và chạy thật trên
 server.
 
+Rà soát sau review (17/11/2026, cùng nhánh): lượt dựng lại sau Đạo diễn **không còn làm
+hỏng job**. Lô đổi beat ghi thêm ba bản sao trước Đạo diễn (`composition.pre-director.html`,
+`scene_plan.pre-director.json`, `render.request.pre-director`, đều bị loại khỏi
+`package_hash`); nếu `render.failed` mới hơn yêu cầu mang khối `director` thì `status` khôi
+phục nguyên tử composition + kế hoạch + yêu cầu cũ (yêu cầu mới nhất mang
+`director_reverted: {reason}` nên `already_reviewed` coi là đã xem, `director.json` thành
+`status: "reverted"`), xoá bản sao, ghi một dòng WARNING và trả `pending` để worker dựng lại
+bản cũ **một** lần; khôi phục lỗi hoặc bản đã khôi phục dựng lỗi tiếp thì `failed` như
+trước, không vòng lặp. Cùng lô ghi đó xoá `render.done`/`render.failed` cũ **trước** khi ghi
+và ghi yêu cầu **cuối** nên mốc cũ không thể báo `done` cho composition chưa dựng. Hạn cứng
+một vòng được ghi trong tiến trình **trước** khi gọi model, nên ghi `director.json` lỗi
+không làm lượt sau gọi lại ffmpeg + model. Import và `director_enabled()` nằm trong `try`
+nên lỗi import/cấu hình không biến `done` thành `failed` (công tắc tắt vẫn không đọc file).
+`scene_plan.json` ghim `composition_sha256` của đúng composition đã ghi; Đạo diễn bỏ qua với
+lý do `plan_stale` khi lệch hoặc thiếu (kế hoạch cũ vẫn an toàn). `reset()` xoá
+`director.json`, `scene_plan.json` và ba bản sao, đồng thời quên hạn một vòng trong tiến
+trình. Docs sửa lại câu "composition toàn preset không có `scene_plan.json`": chỉ đúng cho
+đường `run_preset`; preset **từng cảnh** vẫn có kế hoạch với `kind: preset`. Test thêm:
+khôi phục sau lỗi + lỗi tiếp theo, xoá marker cũ, một vòng khi ghi `director.json` lỗi,
+import lỗi, `reset()`, `plan_stale` + digest mới, và `scene_plan.json`/`director.json`/bản
+sao không vào `manifest.files`/`package_hash` (`test_run_package.py`).
+
 Đã bỏ chờ T052/T063 (17/11/2026): code bộ dựng cảnh JSON (T052) và bộ cắt frame + DB review (T063)
 đã vào `main`; hai task chỉ còn bài chạy thật trên server, không chặn slice 1. Slice 2 dùng lại
 `frame_review.extract_frame` của T063. Chạm `services/` nên PR sẽ kích hoạt Deploy; thay đổi
