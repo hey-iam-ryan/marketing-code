@@ -4700,14 +4700,13 @@ class ApprovalService:
                 try:
                     complete = self._deliver_notification(request, row, now)
                 except PermanentError as exc:
+                    self._store.fail_notification(
+                        row.id, now, _safe_reason(exc)
+                    )
                     if row.kind.startswith(NOTICE_PUBLISHED + ":"):
                         # Không còn đường báo link (tin bị xóa/mất quyền); đánh
                         # dấu job xong để nhịp sau không quét lại mãi.
                         self._complete_publish_notification(row, now)
-                    else:
-                        self._store.fail_notification(
-                            row.id, now, _safe_reason(exc)
-                        )
                     logger.warning(
                         "Thông báo ủy quyền %s lỗi hẳn; không thử lại: %s",
                         row.short_id,
