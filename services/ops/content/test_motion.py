@@ -110,7 +110,6 @@ def timeline_block(messages: list[dict[str, str]]) -> list[dict]:
     )
 
 
-
 def beat_plan(effect: str = "slide-left") -> str:
     hook = hook_entry()
     hook["beats"] = [{"slot": "lines", "sentence": 2, "effect": effect}]
