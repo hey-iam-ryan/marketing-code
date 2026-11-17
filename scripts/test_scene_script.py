@@ -184,7 +184,9 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(scene_script.validate(doc), [])
         doc["scenes"][0]["duration_s"] += 10  # đúng 120 giây
         self.assertEqual(scene_script.validate(doc), [])
-        doc["scenes"][0]["duration_s"] += 1
+        doc["scenes"][0]["duration_s"] += 0.01
+        self.assertEqual(codes(scene_script.validate(doc)), ["BG-LENGTH"])
+        doc["scenes"][0]["duration_s"] = 32
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-LENGTH"])
         doc["video"]["format"] = "long"
         self.assertEqual(scene_script.validate(doc), [])

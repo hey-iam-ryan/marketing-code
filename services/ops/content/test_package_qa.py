@@ -152,6 +152,7 @@ class QaRuleTest(unittest.TestCase):
     def test_duration_pass_and_fail(self):
         self.assertEqual(check_duration(facts(duration=110)), [])
         self.assertEqual(check_duration(facts(duration=120)), [])
+        self.assertEqual(len(check_duration(facts(duration=120.01))), 1)
         self.assertEqual(len(check_duration(facts(duration=121))), 1)
         self.assertEqual(check_duration(facts(duration=MAX_SHORT_SECONDS)), [])
         self.assertEqual(len(check_duration(facts(duration=MAX_SHORT_SECONDS + 0.1))), 1)

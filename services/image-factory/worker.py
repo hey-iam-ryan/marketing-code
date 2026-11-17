@@ -83,7 +83,7 @@ class Generator(Protocol):
 _NEGATION_WORDS = frozenset({
     "không", "chẳng", "chả", "đừng", "tránh", "no", "not", "non", "never", "without", "avoid",
 })
-_CONTRAST_WORDS = frozenset({"mà", "nhưng", "và", "but", "and", "rather", "instead"})
+_CONTRAST_WORDS = frozenset({"mà", "nhưng", "và", "but", "and", "rather", "instead", "only", "merely"})
 _CLAUSE_SPLIT_RE = re.compile(r"[.,;:!?()\[\]\"\n—–]")
 _NEGATION_WINDOW = 3
 

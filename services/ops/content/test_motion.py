@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 OPS_DIR = REPO_ROOT / "services" / "ops"
@@ -920,6 +921,27 @@ class ImageOverrideTest(PackageCase):
             self.assertIn(f'src="{asset}"', result.html)
         self.assertEqual(client.requests_used, 1)
 
+    def test_override_entries_validate_and_follow_previous_image_variant(self):
+        assets = [*ASSETS, "assets/ai-s1.png", "assets/ai-s2.png", "assets/ai-s3.png"]
+        first = scene_entry("s1", "news-image-zoom", {"asset": assets[1], "caption": "Giữ nguyên"}, "split")
+        custom = {"id": "s2", "template": "custom", "reason": "minh họa", "html": custom_section()}
+        module = motion_module._load_tool("scene_templates")
+        original_render = module.render_scene
+        rendered_entries = []
+
+        def capture(entry, **kwargs):
+            rendered_entries.append(entry.copy())
+            return original_render(entry, **kwargs)
+
+        with mock.patch.object(module, "render_scene", side_effect=capture):
+            _, _, request = self.run_with_images(plan_json(first, custom, cta_entry()), assets=assets)
+        overrides = rendered_entries[-2:]
+        self.assertEqual(request["motion"]["image_overrides"], ["s2", "s3"])
+        self.assertNotEqual(overrides[0]["variant"], "split")
+        self.assertNotEqual(overrides[1]["variant"], overrides[0]["variant"])
+        _, errors = scene_templates.validate_scene_plan({"scenes": [first, *overrides]}, ["s1", "s2", "s3"], assets)
+        self.assertEqual(errors, [])
+
     def test_overrides_apply_after_plan_repair(self):
         client = FakeMotionClient(["bad json", plan_json(hook_entry(), news_entry(), cta_entry())])
         result = self.run_motion(client, assets=[*ASSETS, "assets/ai-s3.png"])
@@ -1193,6 +1215,7 @@ class MotionTest(PackageCase):
 
         self.assertEqual(client.requests_used, 3)
         self.assertEqual(result.requests, 3)
+        self.assertEqual([call["max_tokens"] for call in client.calls], [None, None, None])
         self.assertEqual(result.repairs, 2)
         self.assertEqual(result.preset_scenes, ("s2",))
         self.assertEqual(static_check.check_html(result.html, self.expected()), [])
