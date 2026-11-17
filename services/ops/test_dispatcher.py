@@ -4540,6 +4540,26 @@ class StoreTest(unittest.TestCase):
         )
 
 
+
+import dispatcher  # noqa: E402
+
+
+class CardScopeInlineFormatTest(unittest.TestCase):
+    """Thẻ #307 khai định dạng giữa dòng: ``- **Kênh:** VN · **Định dạng:** long-form``."""
+
+    def _problem(self, body):
+        import scene_script
+        card = dispatcher.ContentCard(1, "t", body, ("loai:noi-dung",))
+        return dispatcher.card_scope_problem(card, scene_script.max_total_seconds)
+
+    def test_inline_long_form_is_blocked(self):
+        body = "- **Kênh:** VN · **Định dạng:** long-form 4–5 phút\n\n```yaml\ncontent_id: vn-9999\n```"
+        self.assertIsNotNone(self._problem(body))
+
+    def test_inline_shorts_passes(self):
+        body = "- **Kênh:** VN · **Định dạng:** Shorts 60s\n\n```yaml\ncontent_id: vn-9999\n```"
+        self.assertIsNone(self._problem(body))
+
 if __name__ == "__main__":
     unittest.main()
 

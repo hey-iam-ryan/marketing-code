@@ -2880,7 +2880,7 @@ _NON_SHORT_FORMAT_MARKERS = (
     "16:9",
 )
 _FORMAT_LINE_RE = re.compile(
-    r"^[ \t]*(?:\*\*)?[ \t]*Định[ \t]+dạng[ \t]*(?:\*\*)?[ \t]*:"
+    r"(?:\*\*)?[ \t]*Định[ \t]+dạng[ \t]*(?:\*\*)?[ \t]*:"
     r"[ \t]*(?:\*\*)?[ \t]*(.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
