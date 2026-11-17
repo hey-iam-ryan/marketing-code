@@ -1732,5 +1732,91 @@ class FrameNotesWiringTest(PackageCase):
         self.assertNotIn("<loi-hinh-lap-lai>", client.calls[0]["messages"][1]["content"])
 
 
+class ScenePlanFileTest(PackageCase):
+    """T070 slice 2: kế hoạch cảnh chuẩn hóa được lưu cho Đạo diễn dựng."""
+
+    def plan_file(self) -> dict:
+        return json.loads(
+            (self.package / motion_module.SCENE_PLAN_NAME).read_text(encoding="utf-8")
+        )
+
+    def test_run_motion_persists_the_normalized_plan(self):
+        client = FakeMotionClient([beat_plan()])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=BEAT_SCRIPT,
+            scene_durations=BEAT_SCENE_DURATIONS,
+            client=client,
+            assets=ASSETS,
+            sentence_durations=BEAT_SENTENCES,
+        )
+        plan = self.plan_file()
+        self.assertEqual(plan["version"], 1)
+        self.assertEqual(
+            [scene["id"] for scene in plan["scenes"]], ["s1", "s2", "s3"]
+        )
+        first = plan["scenes"][0]
+        self.assertEqual(first["kind"], "template")
+        self.assertEqual(first["template"], "kinetic-quote")
+        self.assertEqual(first["variant"], "left")
+        self.assertEqual(first["slots"], {"lines": ["Mở đầu câu chuyện"]})
+        self.assertEqual(
+            first["beats"], [{"slot": "lines", "sentence": 2, "effect": "slide-left"}]
+        )
+        self.assertEqual(first["start_s"], 0.0)
+        self.assertEqual(first["duration_s"], 4.0)
+        self.assertEqual(
+            [row["start_s"] for row in first["sentences"]], BEAT_SENTENCE_STARTS
+        )
+        self.assertEqual(
+            [row["text"] for row in first["sentences"]],
+            ["Câu một.", "Câu hai.", "Câu ba."],
+        )
+        self.assertEqual(
+            [row["duration_s"] for row in first["sentences"]], [1.0, 1.5, 1.5]
+        )
+
+    def test_a_preset_scene_is_recorded_as_preset(self):
+        client = FakeMotionClient([plan_json(hook_entry(), news_entry(), cta_entry())])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=client,
+            assets=ASSETS,
+        )
+        kinds = {scene["id"]: scene["kind"] for scene in self.plan_file()["scenes"]}
+        self.assertEqual(kinds, {"s1": "template", "s2": "template", "s3": "template"})
+
+    def test_a_custom_scene_is_recorded_without_its_html(self):
+        client = FakeMotionClient([custom_plan()])
+        motion_module.run_motion(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            client=client,
+            assets=ASSETS,
+        )
+        second = self.plan_file()["scenes"][1]
+        self.assertEqual(second["kind"], "custom")
+        self.assertEqual(second["template"], "custom")
+        self.assertNotIn("html", second)
+
+    def test_run_preset_removes_a_stale_plan(self):
+        client = FakeMotionClient([valid_plan()])
+        self.run_motion(client)
+        self.assertTrue((self.package / motion_module.SCENE_PLAN_NAME).is_file())
+
+        motion_module.run_preset(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            reason="test",
+            assets=ASSETS,
+        )
+
+        self.assertFalse((self.package / motion_module.SCENE_PLAN_NAME).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

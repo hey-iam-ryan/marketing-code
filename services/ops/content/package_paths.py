@@ -115,15 +115,23 @@ VOICE_ARTIFACT_NAMES = frozenset(
     {"voice.request", "voice.done", "voice.failed", "voice.json"}
 )
 VOICE_DIR_NAME = "voice"
+# T070 slice 2: kế hoạch cảnh chuẩn hóa (Ops ghi cùng composition) và nhận xét của Đạo
+# diễn dựng cho bản dựng hiện tại. Cả hai là artifact của lượt dựng, không phải nội dung
+# Giám đốc duyệt, nên không được làm đổi ``package_hash`` khi Đạo diễn chạy lại.
+SCENE_PLAN_NAME = "scene_plan.json"
+DIRECTOR_NAME = "director.json"
+DIRECTOR_ARTIFACT_NAMES = frozenset({SCENE_PLAN_NAME, DIRECTOR_NAME})
+WORKER_ARTIFACT_NAMES = VOICE_ARTIFACT_NAMES | DIRECTOR_ARTIFACT_NAMES
 
 
 def scan_package_relpaths(directory: Path) -> list[str]:
-    """Liệt kê file thật trong gói, bỏ manifest, file tạm, artifact giọng; từ chối symlink.
+    """Liệt kê file thật trong gói, bỏ manifest, file tạm, artifact giọng/Đạo diễn.
 
     Bỏ mọi đường dẫn có thành phần bắt đầu bằng ``.`` (thư mục làm việc tạm như
-    ``.voice-work-*``/``.render-work-*``) và ``voice.request``/``voice.done``/
-    ``voice.failed``/``voice.json`` cùng cả thư mục ``voice/``. Đây là artifact của
-    worker, không phải nội dung Giám đốc duyệt, nên không được làm đổi ``package_hash``.
+    ``.voice-work-*``/``.render-work-*``) và các artifact của worker: ``voice.request``,
+    ``voice.done``, ``voice.failed``, ``voice.json`` cùng cả thư mục ``voice/``, và
+    ``scene_plan.json``/``director.json`` (T070 slice 2). Đây là artifact của worker,
+    không phải nội dung Giám đốc duyệt, nên không được làm đổi ``package_hash``.
     """
     if directory.is_symlink():
         raise package.UnsafePathError(f"thư mục gói là symlink, từ chối: {directory}")
@@ -146,7 +154,7 @@ def scan_package_relpaths(directory: Path) -> list[str]:
             continue
         if any(part.startswith(".") for part in relpath.split("/")):
             continue
-        if relpath in VOICE_ARTIFACT_NAMES or relpath.startswith(VOICE_DIR_NAME + "/"):
+        if relpath in WORKER_ARTIFACT_NAMES or relpath.startswith(VOICE_DIR_NAME + "/"):
             continue
         relpaths.append(relpath)
     return relpaths
