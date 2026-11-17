@@ -54,6 +54,8 @@ from dispatcher import (  # noqa: E402
     TextResult,
     ThreadExecutor,
     VideoFactoryRenderStep,
+    _script_digest,
+    _voice_sentence_durations,
     build_activity_feed,
     build_status_snapshot,
     dispatcher_settings_from_env,
@@ -4921,3 +4923,116 @@ class AlertMarkerMigrationTest(unittest.TestCase):
         self.addCleanup(conn.close)
         columns = {r[1] for r in conn.execute("PRAGMA table_info(dispatcher_jobs)")}
         self.assertNotIn("alert_marker", columns)
+
+
+class VoiceSentenceDurationsTest(unittest.TestCase):
+    """T070 slice 1: ``sentences`` của ``voice.json`` → thời lượng câu theo cảnh."""
+
+    def test_sentences_are_grouped_per_scene_in_order(self):
+        payload = [
+            {"scene_id": "s1", "duration_s": 1.25},
+            {"scene_id": "s2", "duration_s": 2.0},
+            {"scene_id": "s1", "duration_s": 0.75},
+        ]
+        self.assertEqual(
+            _voice_sentence_durations(payload),
+            {"s1": [1.25, 0.75], "s2": [2.0]},
+        )
+
+    def test_missing_or_malformed_sentences_become_none(self):
+        cases = (
+            None,
+            [],
+            "sentences",
+            {"scene_id": "s1"},
+            [{"scene_id": "s1"}],
+            [{"scene_id": "", "duration_s": 1.0}],
+            [{"scene_id": 5, "duration_s": 1.0}],
+            [{"scene_id": "s1", "duration_s": "một"}],
+            [{"scene_id": "s1", "duration_s": True}],
+            [{"scene_id": "s1", "duration_s": 0}],
+            [{"scene_id": "s1", "duration_s": -1.5}],
+            [{"scene_id": "s1", "duration_s": float("inf")}],
+            [{"scene_id": "s1", "duration_s": 1.0}, "x"],
+        )
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assertIsNone(_voice_sentence_durations(payload))
+
+
+class ComposeBeatTimingTest(unittest.TestCase):
+    """T070 slice 1: ``_compose`` chuyển thời lượng câu vào motion, không bao giờ ném."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.package = self.root / CONTENT_ID
+        self.package.mkdir(parents=True)
+        (self.package / "script.yaml").write_text(
+            json.dumps({"version": 1}), encoding="utf-8"
+        )
+        self.digest = _script_digest(self.root, CONTENT_ID)
+        self.assertIsNotNone(self.digest)
+        self.video_factory = (
+            pathlib.Path(__file__).resolve().parents[2] / "services" / "video-factory"
+        )
+
+    def make_step(self) -> VideoFactoryRenderStep:
+        return VideoFactoryRenderStep(
+            self.root,
+            video_factory_dir=self.video_factory,
+            motion_client_factory=lambda **kwargs: object(),
+        )
+
+    def write_voice(self, sentences) -> None:
+        (self.package / "voice.json").write_text(
+            json.dumps(
+                {
+                    "script_hash": self.digest,
+                    "scene_durations": {"s1": 2.0, "s2": 5.0},
+                    "sentences": sentences,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def compose(self) -> dict:
+        with mock.patch("content.motion.run_motion") as run_motion:
+            self.make_step()._compose(self.package, self.digest)
+        return run_motion.call_args.kwargs
+
+    def test_compose_passes_sentence_durations_grouped_by_scene(self):
+        self.write_voice(
+            [
+                {"scene_id": "s1", "duration_s": 1.0},
+                {"scene_id": "s2", "duration_s": 5.0},
+                {"scene_id": "s1", "duration_s": 1.0},
+            ]
+        )
+        kwargs = self.compose()
+        self.assertEqual(kwargs["sentence_durations"], {"s1": [1.0, 1.0], "s2": [5.0]})
+        self.assertEqual(kwargs["scene_durations"], {"s1": 2.0, "s2": 5.0})
+
+    def test_compose_tolerates_missing_or_malformed_sentences(self):
+        cases = (
+            "missing",
+            "x",
+            [],
+            [{"scene_id": "s1"}],
+            [{"scene_id": "s1", "duration_s": "một"}],
+        )
+        for sentences in cases:
+            with self.subTest(sentences=sentences):
+                if sentences == "missing":
+                    payload = {
+                        "script_hash": self.digest,
+                        "scene_durations": {"s1": 2.0, "s2": 5.0},
+                    }
+                    (self.package / "voice.json").write_text(
+                        json.dumps(payload), encoding="utf-8"
+                    )
+                else:
+                    self.write_voice(sentences)
+                kwargs = self.compose()
+                self.assertIsNone(kwargs["sentence_durations"])

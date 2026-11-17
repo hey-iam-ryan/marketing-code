@@ -21,12 +21,15 @@ Bốn phần công khai, đúng hợp đồng trong
     danh sách dict ``{"scene_id", "code", "message"}`` theo từng cảnh. Một cảnh hỏng
     **không** làm hỏng cảnh khác, nên Ops chỉ sửa/preset đúng cảnh lỗi.
 
-``render_scene(entry, *, scene_id, start_s, duration_s, assets)``
+``render_scene(entry, *, scene_id, start_s, duration_s, assets, sentence_offsets=None)``
     Dựng đúng một ``<section>`` từ một cảnh đã chuẩn hóa. Mốc thời gian chỉ đến từ
     tham số; không có chuỗi nào của model vào thuộc tính hay CSS. Section mang
     ``class="scene clip scene-safe"`` (vùng an toàn của Shorts), thân cảnh là
     ``.scene-body`` cộng class gốc của kit và đúng một modifier
-    ``.tpl-<template>--<variant>``; biến thể chỉ đổi CSS, không đổi markup.
+    ``.tpl-<template>--<variant>``; biến thể chỉ đổi CSS, không đổi markup. Cảnh có
+    ``beats`` nhận thêm class hiệu ứng ``fx-<effect>`` và ``style="--beat: <giây>s"``
+    trên phần tử của slot; mốc lấy từ ``sentence_offsets`` (mốc bắt đầu từng câu trong
+    cảnh, do Ops tính từ ``voice.json``), không bao giờ từ kế hoạch.
 
 ``build_document(sections, total_s)``
     Ghép các section thành tài liệu chuẩn bằng ``presets.build_shell`` (thêm
@@ -44,9 +47,10 @@ Mã lỗi của ``validate_scene_plan`` (ổn định, Ops dựa vào để quy�
 ``template_required``, ``template_unknown``, ``variant_invalid``, ``variant_unknown``,
 ``slots_invalid``, ``slot_unknown``, ``slot_required``, ``slot_type``, ``slot_empty``,
 ``slot_too_long``, ``slot_too_many``, ``slot_too_few``, ``asset_not_allowed``,
-``asset_media``, ``mood_unsupported``, ``mood_unknown``, ``custom_html_required``,
-``custom_html_too_long``. Cảnh ``custom`` chỉ được **kiểm tra hình dạng** ở đây; HTML
-của nó do Ops đưa qua ``static_check`` và vòng sửa như trước.
+``asset_media``, ``mood_unsupported``, ``mood_unknown``, ``beat_invalid``,
+``beat_no_timing``, ``custom_html_required``, ``custom_html_too_long``. Cảnh ``custom``
+chỉ được **kiểm tra hình dạng** ở đây; HTML của nó do Ops đưa qua ``static_check`` và
+vòng sửa như trước.
 
 Chỉ dùng thư viện chuẩn (Ops nạp module này bằng ``importlib`` từ mount chỉ đọc):
 module không đọc file, không ghi file và không gọi mạng.
@@ -62,12 +66,27 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
 CUSTOM_TEMPLATE = "custom"
 MAX_SCENE_ID_CHARS = 64
 MAX_CUSTOM_HTML_CHARS = 8000
+MAX_BEATS_PER_SCENE = 6
 WORD_REVEAL_MAX_INDEX = 12
 BIG_NUMBER_COMPACT_ABOVE = 6
+
+# Bộ từ vựng hiệu ứng beat (T070 slice 1): tên model được chọn -> class CSS trong
+# ``kit/animations.css``. Model chỉ chọn tên; mọi mốc thời gian do code sinh từ
+# ``sentence_offsets``. Thêm hiệu ứng mới phải thêm cả class CSS trong kit.
+MOTION_EFFECTS: dict[str, str] = {
+    "fade-up": "fx-fade-up",
+    "pop": "fx-pop",
+    "slide-left": "fx-slide-left",
+    "slide-right": "fx-slide-right",
+    "zoom-in": "fx-zoom-in",
+    "pan": "fx-pan",
+    "line-reveal": "fx-line-reveal",
+    "highlight": "fx-highlight",
+}
 
 SCENE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,%d}$" % MAX_SCENE_ID_CHARS)
 WORD_RE = re.compile(r"\S+")
@@ -263,6 +282,20 @@ def catalog() -> dict:
     return copy.deepcopy(
         {
             "version": CATALOG_VERSION,
+            "beats": {
+                "optional": True,
+                "max_per_scene": MAX_BEATS_PER_SCENE,
+                "fields": {
+                    "slot": "tên slot chữ/ảnh của template (không dùng slot emphasis)",
+                    "sentence": "số câu 1-based trong cảnh, theo timeline câu của voice.json",
+                    "effect": "một tên trong effects",
+                },
+                "effects": dict(MOTION_EFFECTS),
+                "note": (
+                    "chỉ cảnh template nhận beats; code tính mốc --beat từ thời lượng "
+                    "câu đo được, model không ghi giây"
+                ),
+            },
             "custom": dict(_CUSTOM),
             "templates": _TEMPLATES,
         }
@@ -360,12 +393,16 @@ def validate_scene_plan(
     plan: object,
     scene_ids: Iterable[str],
     assets: Iterable[str] = (),
+    *,
+    sentence_counts: Mapping[str, int] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Chuẩn hóa kế hoạch; trả ``(cảnh hợp lệ, lỗi theo cảnh)``.
 
     ``scene_ids`` là id cảnh của kịch bản theo đúng thứ tự; ``assets`` là danh sách
     đường dẫn tương đối Ops đọc từ ``assets/`` của gói. Cảnh lỗi không được trả về
-    trong ``scenes`` nhưng không ảnh hưởng cảnh khác.
+    trong ``scenes`` nhưng không ảnh hưởng cảnh khác. ``sentence_counts`` là số câu đo
+    được của từng cảnh (từ ``voice.json``); thiếu nó thì ``beats`` bị từ chối với
+    ``beat_no_timing`` thay vì đoán mốc.
     """
     expected = [str(item) for item in scene_ids]
     asset_list = tuple(str(item) for item in assets)
@@ -420,7 +457,9 @@ def validate_scene_plan(
                 )
             )
             continue
-        normalized, entry_errors = _validate_entry(entry, scene_id, asset_list)
+        normalized, entry_errors = _validate_entry(
+            entry, scene_id, asset_list, sentence_counts
+        )
         if entry_errors:
             errors.extend(entry_errors)
             continue
@@ -435,7 +474,10 @@ def validate_scene_plan(
 
 
 def _validate_entry(
-    entry: Mapping, scene_id: str, assets: tuple[str, ...]
+    entry: Mapping,
+    scene_id: str,
+    assets: tuple[str, ...],
+    sentence_counts: Mapping[str, int] | None = None,
 ) -> tuple[dict | None, list[dict]]:
     template = _as_text(entry.get("template", _MISSING))
     template = _normalize_space(template) if template is not None else ""
@@ -519,6 +561,9 @@ def _validate_entry(
 
     if errors:
         return None, errors
+    beats, beat_errors = _validate_beats(entry, spec, scene_id, sentence_counts)
+    if beat_errors:
+        return None, beat_errors
     normalized = {
         "id": scene_id,
         "template": template,
@@ -527,7 +572,144 @@ def _validate_entry(
     }
     if "moods" in spec:
         normalized["mood"] = mood or spec["default_mood"]
+    if beats:
+        normalized["beats"] = beats
     return normalized, []
+
+
+def _sentence_count(
+    sentence_counts: Mapping[str, int] | None, scene_id: str
+) -> int | None:
+    """Số câu đo được của cảnh; ``None`` khi thiếu hoặc không dùng được."""
+    if not isinstance(sentence_counts, Mapping):
+        return None
+    raw = sentence_counts.get(scene_id)
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        count = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return count if count > 0 else None
+
+
+def _validate_beats(
+    entry: Mapping,
+    spec: Mapping,
+    scene_id: str,
+    sentence_counts: Mapping[str, int] | None,
+) -> tuple[list[dict] | None, list[dict]]:
+    """Chuẩn hóa ``beats`` (slot → câu → hiệu ứng) hoặc trả lỗi theo cảnh.
+
+    Mốc thời gian không nằm trong kế hoạch: chỉ số câu 1-based được giữ lại, còn
+    giây do ``render_scene`` tính từ ``sentence_offsets`` đo được.
+    """
+    raw = entry.get("beats", _MISSING)
+    if raw is _MISSING or raw is None:
+        return None, []
+    if not isinstance(raw, (list, tuple)) or isinstance(raw, (str, bytes)):
+        return None, [
+            _error(scene_id, "beat_invalid", "'beats' phải là danh sách beat")
+        ]
+    items = list(raw)
+    if not items:
+        return None, []
+    if len(items) > MAX_BEATS_PER_SCENE:
+        return None, [
+            _error(
+                scene_id,
+                "beat_invalid",
+                f"'beats' có {len(items)} beat, tối đa {MAX_BEATS_PER_SCENE} mỗi cảnh",
+            )
+        ]
+    count = _sentence_count(sentence_counts, scene_id)
+    if count is None:
+        return None, [
+            _error(
+                scene_id,
+                "beat_no_timing",
+                "cảnh có 'beats' nhưng chưa có timeline câu đo từ TTS; bỏ 'beats' "
+                "hoặc chạy lượt giọng trước",
+            )
+        ]
+
+    slots = spec["slots"]
+    errors: list[dict] = []
+    beats: list[dict] = []
+    seen_slots: set[str] = set()
+    for index, item in enumerate(items, start=1):
+        if not isinstance(item, Mapping):
+            errors.append(
+                _error(scene_id, "beat_invalid", f"beat thứ {index} phải là object JSON")
+            )
+            continue
+        raw_slot = _as_text(item.get("slot", _MISSING))
+        slot = _normalize_space(raw_slot) if raw_slot is not None else ""
+        if not slot or slot not in slots:
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"beat thứ {index} có slot {slot!r} không nằm trong template; "
+                    "slot hợp lệ: " + ", ".join(slots),
+                )
+            )
+            continue
+        if slots[slot]["type"] == "emphasis":
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"slot '{slot}' chỉ là cụm nhấn, không gắn beat; dùng slot chữ/ảnh",
+                )
+            )
+            continue
+        if slot in seen_slots:
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"slot '{slot}' có nhiều hơn một beat; mỗi slot một beat",
+                )
+            )
+            continue
+        raw_sentence = item.get("sentence", _MISSING)
+        if isinstance(raw_sentence, bool) or not isinstance(raw_sentence, int):
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"beat thứ {index} thiếu 'sentence' là số câu 1-based",
+                )
+            )
+            continue
+        if not 1 <= raw_sentence <= count:
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"beat thứ {index} có sentence {raw_sentence} ngoài 1..{count} "
+                    "của cảnh",
+                )
+            )
+            continue
+        raw_effect = _as_text(item.get("effect", _MISSING))
+        effect = _normalize_space(raw_effect) if raw_effect is not None else ""
+        if effect not in MOTION_EFFECTS:
+            errors.append(
+                _error(
+                    scene_id,
+                    "beat_invalid",
+                    f"beat thứ {index} có effect {effect!r} không có trong danh mục; "
+                    "dùng một trong: " + ", ".join(MOTION_EFFECTS),
+                )
+            )
+            continue
+        seen_slots.add(slot)
+        beats.append({"slot": slot, "sentence": raw_sentence, "effect": effect})
+    if errors:
+        return None, errors
+    return beats, []
 
 
 def _validate_variant(raw: object, spec: Mapping, scene_id: str) -> tuple[str | None, dict | None]:
@@ -693,6 +875,16 @@ def _validate_slot(
 
 
 def _validate_custom(entry: Mapping, scene_id: str) -> tuple[dict | None, list[dict]]:
+    raw_beats = entry.get("beats", _MISSING)
+    if raw_beats is not _MISSING and raw_beats is not None and raw_beats != []:
+        return None, [
+            _error(
+                scene_id,
+                "beat_invalid",
+                "cảnh custom không nhận 'beats'; chỉ cảnh template mới gắn beat "
+                "theo câu",
+            )
+        ]
     raw = entry.get("html", _MISSING)
     text = _as_text(raw)
     if text is None or not text.strip():
@@ -847,8 +1039,21 @@ def _slot_rich(
     )
 
 
-def _p(class_name: str, inner: str) -> str:
-    return f'<p class="{class_name}">{inner}</p>' if inner else ""
+BeatStyle = tuple[str, str]  # (class hiệu ứng, mốc giây đã định dạng)
+
+
+def _with_beat(class_name: str, beat: BeatStyle | None) -> tuple[str, str]:
+    """Class + thuộc tính ``style`` của một phần tử có beat (rỗng nếu không có)."""
+    if not beat:
+        return class_name, ""
+    return f"{class_name} {beat[0]}", f' style="--beat: {beat[1]}s"'
+
+
+def _p(class_name: str, inner: str, beat: BeatStyle | None = None) -> str:
+    if not inner:
+        return ""
+    name, style = _with_beat(class_name, beat)
+    return f'<p class="{name}"{style}>{inner}</p>'
 
 
 def _progress() -> str:
@@ -861,6 +1066,9 @@ def _progress() -> str:
 # Bố cục do CSS quyết định: thân cảnh luôn là ``.scene-body``, cộng class gốc của
 # kit nếu template có, cộng đúng một modifier ``.tpl-<template>--<variant>``. Nhờ
 # vậy markup giống nhau giữa các biến thể và không có class ``layout-*`` nào.
+#
+# ``beats`` ánh xạ tên slot -> (class ``fx-*``, mốc ``--beat``); rỗng thì markup
+# giống hệt trước T070.
 # ---------------------------------------------------------------------------
 
 
@@ -872,46 +1080,56 @@ _BASE_LAYOUT_CLASSES: dict[str, str] = {
 }
 
 
-def _render_big_number(scene: Mapping) -> list[str]:
+def _render_big_number(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     value_class = "big-number-value"
     if scene["variant"] == "compact" or len(scene["slots"]["value"]) > BIG_NUMBER_COMPACT_ABOVE:
         value_class += " compact"
     value, _ = _slot_rich(scene, "value", reveal=True)
     support, _ = _slot_rich(scene, "support")
     label, _ = _slot_rich(scene, "label")
+    value_class, value_style = _with_beat(value_class, beats.get("value"))
     lines = [
         _progress(),
-        _p("big-number-label", label),
-        f'<p class="{value_class}">{value}</p>',
-        _p("tpl-support", support),
+        _p("big-number-label", label, beats.get("label")),
+        f'<p class="{value_class}"{value_style}>{value}</p>',
+        _p("tpl-support", support, beats.get("support")),
     ]
     return [line for line in lines if line]
 
 
-def _render_clip_in_frame(scene: Mapping) -> list[str]:
+def _render_clip_in_frame(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     asset = html.escape(str(scene["slots"]["asset"]), quote=True)
     caption, _ = _slot_rich(scene, "caption")
     video = f'<video class="anim-drift" src="{asset}" muted loop playsinline></video>'
     wrapper = "frame" if scene["variant"] == "framed" else "preset-clip"
+    name, style = _with_beat(f"{wrapper} anim-fade-up", beats.get("asset"))
     return [
-        f'<div class="{wrapper} anim-fade-up">{video}</div>',
-        _p("tpl-caption", caption),
+        f'<div class="{name}"{style}>{video}</div>',
+        _p("tpl-caption", caption, beats.get("caption")),
     ]
 
 
-def _render_illustrated_narrator(scene: Mapping) -> list[str]:
+def _render_illustrated_narrator(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     mood = scene.get("mood") or _TEMPLATES["illustrated-narrator"]["default_mood"]
     caption, _ = _slot_rich(scene, "caption")
     return [
         f'<div class="character-narrator character-mood-{mood}">',
         f'  <div class="character-sparkle" data-lottie-src="{CHARACTER_ANIMATION}"></div>',
         f'  <img class="character-art" src="{CHARACTER_ART}" alt="Người kể chuyện minh họa">',
-        f"  {_p('character-caption', caption)}",
+        f"  {_p('character-caption', caption, beats.get('caption'))}",
         "</div>",
     ]
 
 
-def _render_kinetic_quote(scene: Mapping) -> list[str]:
+def _render_kinetic_quote(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     index = 0
     rendered: list[str] = []
     for line in scene["slots"]["lines"]:
@@ -926,19 +1144,20 @@ def _render_kinetic_quote(scene: Mapping) -> list[str]:
     headline = "<br> ".join(rendered)
     kicker, _ = _slot_rich(scene, "kicker")
     support, _ = _slot_rich(scene, "support")
+    headline_class, headline_style = _with_beat("headline", beats.get("lines"))
     lines = [
         _progress(),
-        _p("tpl-kicker", kicker),
-        f'<h1 class="headline">{headline}</h1>',
-        _p("tpl-support", support),
+        _p("tpl-kicker", kicker, beats.get("kicker")),
+        f'<h1 class="{headline_class}"{headline_style}>{headline}</h1>',
+        _p("tpl-support", support, beats.get("support")),
     ]
     return [line for line in lines if line]
 
 
-def _render_map(scene: Mapping) -> list[str]:
+def _render_map(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str]:
     label, _ = _slot_rich(scene, "label")
     caption, _ = _slot_rich(scene, "caption")
-    lines = [_p("map-label", label)]
+    lines = [_p("map-label", label, beats.get("label"))]
     lines.extend(
         [
             '<div class="map-grid anim-zoom">',
@@ -946,29 +1165,37 @@ def _render_map(scene: Mapping) -> list[str]:
             '  <div class="map-road map-road-b"></div>',
             '  <div class="map-pin anim-pulse"></div>',
             "</div>",
-            _p("tpl-support anim-fade-up delay-1", caption),
+            _p("tpl-support anim-fade-up delay-1", caption, beats.get("caption")),
         ]
     )
     return [line for line in lines if line]
 
 
-def _render_news_image_zoom(scene: Mapping) -> list[str]:
+def _render_news_image_zoom(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     asset = html.escape(str(scene["slots"]["asset"]), quote=True)
     caption, _ = _slot_rich(scene, "caption")
     standfirst, _ = _slot_rich(scene, "standfirst")
     alt = html.escape(str(scene["slots"]["caption"])[:ALT_MAX_CHARS], quote=True)
+    image_class, image_style = _with_beat("preset-image anim-zoom", beats.get("asset"))
     lines = [
-        '<div class="preset-image anim-zoom">',
+        f'<div class="{image_class}"{image_style}>',
         f'  <img class="anim-slow-zoom" src="{asset}" alt="{alt}">',
-        f"  {_p('tpl-caption', caption)}",
+        f"  {_p('tpl-caption', caption, beats.get('caption'))}",
         "</div>",
     ]
     if standfirst:
-        lines.append(f'<div class="news-standfirst anim-fade-up delay-1">{standfirst}</div>')
+        name, style = _with_beat(
+            "news-standfirst anim-fade-up delay-1", beats.get("standfirst")
+        )
+        lines.append(f'<div class="{name}"{style}>{standfirst}</div>')
     return lines
 
 
-def _render_split_compare(scene: Mapping) -> list[str]:
+def _render_split_compare(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     left_label, _ = _slot_rich(scene, "left_label")
     left_value, _ = _slot_rich(scene, "left_value")
     right_label, _ = _slot_rich(scene, "right_label")
@@ -976,17 +1203,19 @@ def _render_split_compare(scene: Mapping) -> list[str]:
     return [
         _progress(),
         '<div class="compare-panel anim-fade-up">',
-        f"  {_p('compare-label', left_label)}",
-        f"  {_p('compare-value', left_value)}",
+        f"  {_p('compare-label', left_label, beats.get('left_label'))}",
+        f"  {_p('compare-value', left_value, beats.get('left_value'))}",
         "</div>",
         '<div class="compare-panel anim-fade-up delay-1">',
-        f"  {_p('compare-label', right_label)}",
-        f"  {_p('compare-value', right_value)}",
+        f"  {_p('compare-label', right_label, beats.get('right_label'))}",
+        f"  {_p('compare-value', right_value, beats.get('right_value'))}",
         "</div>",
     ]
 
 
-def _render_sticker_pop(scene: Mapping) -> list[str]:
+def _render_sticker_pop(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     index = 0
     rendered: list[str] = []
     for line in scene["slots"]["lines"]:
@@ -998,13 +1227,16 @@ def _render_sticker_pop(scene: Mapping) -> list[str]:
         )
         rendered.append(html_line)
     support, _ = _slot_rich(scene, "support")
-    lines = [f'<div class="sticker anim-pop">{"<br>".join(rendered)}</div>']
+    sticker_class, sticker_style = _with_beat("sticker anim-pop", beats.get("lines"))
+    lines = [
+        f'<div class="{sticker_class}"{sticker_style}>{"<br>".join(rendered)}</div>'
+    ]
     if support:
-        lines.append(_p("tpl-support", support))
+        lines.append(_p("tpl-support", support, beats.get("support")))
     return lines
 
 
-def _render_timeline(scene: Mapping) -> list[str]:
+def _render_timeline(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str]:
     lines: list[str] = []
     for index, event in enumerate(scene["slots"]["events"]):
         delay = f" delay-{index}" if 0 < index <= 3 else ""
@@ -1013,29 +1245,37 @@ def _render_timeline(scene: Mapping) -> list[str]:
             terms=scene["slots"].get("emphasis") or (),
             style="underline",
         )
-        lines.append(_p("timeline-event anim-fade-up" + delay, inner))
+        lines.append(
+            _p("timeline-event anim-fade-up" + delay, inner, beats.get("events"))
+        )
     return lines
 
 
-def _render_transition(scene: Mapping) -> list[str]:
+def _render_transition(
+    scene: Mapping, beats: Mapping[str, BeatStyle]
+) -> list[str]:
     kicker, _ = _slot_rich(scene, "kicker")
     headline, _ = _slot_rich(scene, "headline")
     support, _ = _slot_rich(scene, "support")
     if scene["variant"] == "wipe":
+        headline_class, headline_style = _with_beat(
+            "headline anim-wipe", beats.get("headline")
+        )
         lines = [
-            _p("tpl-kicker", kicker),
-            f'<h1 class="headline anim-wipe">{headline}</h1>',
-            _p("tpl-support", support),
+            _p("tpl-kicker", kicker, beats.get("kicker")),
+            f'<h1 class="{headline_class}"{headline_style}>{headline}</h1>',
+            _p("tpl-support", support, beats.get("support")),
         ]
         return [line for line in lines if line]
+    headline_class, headline_style = _with_beat("headline", beats.get("headline"))
     container = "card" if scene["variant"] == "card" else "cta-lockup"
     animation = "anim-zoom" if scene["variant"] == "card" else "anim-fade-up"
     lines = [f'<div class="{container} {animation}">']
     if kicker:
-        lines.append(f"  {_p('tpl-kicker', kicker)}")
-    lines.append(f'  <h2 class="headline">{headline}</h2>')
+        lines.append(f"  {_p('tpl-kicker', kicker, beats.get('kicker'))}")
+    lines.append(f'  <h2 class="{headline_class}"{headline_style}>{headline}</h2>')
     if support:
-        lines.append(f"  {_p('tpl-support', support)}")
+        lines.append(f"  {_p('tpl-support', support, beats.get('support'))}")
     lines.append("</div>")
     return lines
 
@@ -1085,15 +1325,59 @@ def _section(scene_id: str, start: float, duration: float, body: str) -> str:
     )
 
 
-def _scene_body(scene: Mapping) -> str:
+def _scene_body(
+    scene: Mapping, beats: Mapping[str, BeatStyle] | None = None
+) -> str:
     """Khối thân cảnh: ``.scene-body`` + class gốc kit + modifier biến thể."""
     classes = ["scene-body"]
     base = _BASE_LAYOUT_CLASSES.get(str(scene["template"]))
     if base:
         classes.append(base)
     classes.append(f"tpl-{scene['template']}--{scene['variant']}")
-    inner = "\n".join(f"  {line}" for line in _RENDERERS[scene["template"]](scene))
+    inner = "\n".join(
+        f"  {line}" for line in _RENDERERS[scene["template"]](scene, beats or {})
+    )
     return f'<div class="{" ".join(classes)}">\n{inner}\n</div>'
+
+
+def _sentence_offsets(value: object) -> tuple[float, ...] | None:
+    """Mốc bắt đầu từng câu trong cảnh (giây); ``None`` khi không truyền."""
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise SceneTemplateError(
+            "sentence_offsets phải là dãy mốc bắt đầu từng câu (giây)"
+        )
+    offsets = tuple(_seconds(item, "sentence_offsets") for item in value)
+    return offsets or None
+
+
+def _beat_styles(
+    scene: Mapping, duration_s: float, offsets: Sequence[float]
+) -> dict[str, BeatStyle]:
+    """Slot -> (class ``fx-*``, mốc ``--beat``) từ số câu và mốc đo được.
+
+    Mốc lấy đúng phần tử ``sentence - 1`` của ``sentence_offsets`` và bị kẹp dưới
+    ``duration_s`` để beat không bao giờ rơi ra ngoài cửa sổ cảnh; kế hoạch không
+    bao giờ đóng góp giây.
+    """
+    styles: dict[str, BeatStyle] = {}
+    limit = max(0.0, duration_s - 0.001)
+    for beat in scene.get("beats") or ():
+        index = int(beat["sentence"]) - 1
+        if 0 <= index < len(offsets):
+            offset = float(offsets[index])
+        else:
+            offset = 0.0
+        if not math.isfinite(offset) or offset < 0:
+            offset = 0.0
+        if offset > limit:
+            offset = limit
+        styles[str(beat["slot"])] = (
+            MOTION_EFFECTS[str(beat["effect"])],
+            f"{offset:.3f}",
+        )
+    return styles
 
 
 def render_scene(
@@ -1103,12 +1387,15 @@ def render_scene(
     start_s: float,
     duration_s: float,
     assets: Iterable[str],
+    sentence_offsets: Sequence[float] | None = None,
 ) -> str:
     """Dựng một ``<section class="scene clip scene-safe">`` từ cảnh đã chuẩn hóa.
 
     Mốc ``start_s``/``duration_s`` đến từ timeline đo bằng TTS, không bao giờ từ kế
     hoạch. Cảnh ``custom`` bị từ chối ở đây: HTML tự do do Ops kiểm tra bằng
-    ``static_check`` và vòng sửa cảnh như trước.
+    ``static_check`` và vòng sửa cảnh như trước. ``sentence_offsets`` là mốc bắt đầu
+    từng câu trong cảnh do Ops tính từ ``voice.json``; thiếu nó (hoặc cảnh không có
+    ``beats``) thì HTML giống hệt trước T070.
     """
     start = _seconds(start_s, "start_s")
     duration = _seconds(duration_s, "duration_s", positive=True)
@@ -1116,7 +1403,19 @@ def render_scene(
         raise SceneTemplateError("cảnh phải là một object JSON")
     payload = dict(entry)
     payload["id"] = scene_id
-    scenes, errors = validate_scene_plan({"scenes": [payload]}, [scene_id], assets)
+    offsets = _sentence_offsets(sentence_offsets)
+    raw_beats = payload.get("beats", _MISSING)
+    has_beats = (
+        raw_beats is not _MISSING and raw_beats is not None and raw_beats != []
+    )
+    apply_beats = has_beats and offsets is not None
+    if has_beats and not apply_beats:
+        # Không có mốc câu ⇒ dựng y như trước T070 thay vì đoán thời gian.
+        payload.pop("beats", None)
+    counts = {scene_id: len(offsets)} if apply_beats and offsets else None
+    scenes, errors = validate_scene_plan(
+        {"scenes": [payload]}, [scene_id], assets, sentence_counts=counts
+    )
     if errors:
         codes = ", ".join(sorted({error["code"] for error in errors}))
         detail = "; ".join(error["message"] for error in errors[:3])
@@ -1127,7 +1426,8 @@ def render_scene(
             f"cảnh '{scene_id}' là custom: dựng bằng static_check + vòng sửa, "
             "không dùng render_scene"
         )
-    return _section(str(scene["id"]), start, duration, _scene_body(scene))
+    beats = _beat_styles(scene, duration, offsets or ()) if apply_beats else {}
+    return _section(str(scene["id"]), start, duration, _scene_body(scene, beats))
 
 
 def build_document(sections: Iterable[str], total_s: float) -> str:

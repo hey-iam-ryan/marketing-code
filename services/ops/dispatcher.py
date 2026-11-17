@@ -4239,6 +4239,7 @@ class VideoFactoryRenderStep:
             "script_hash": pinned,
             "voice_digest": voice_digest,
         }
+        sentence_durations = _voice_sentence_durations(manifest.get("sentences"))
         attempts = self._motion_attempts(directory.name, pinned, voice_digest)
         if attempts >= MAX_MOTION_ATTEMPTS:
             reason = (
@@ -4257,7 +4258,11 @@ class VideoFactoryRenderStep:
                 self._record_motion_attempt(directory.name, pinned, voice_digest)
                 used_before = int(getattr(client, "requests_used", 0))
                 try:
-                    motion.run_motion(client=client, **common)
+                    motion.run_motion(
+                        client=client,
+                        sentence_durations=sentence_durations,
+                        **common,
+                    )
                     return
                 except Exception as exc:
                     reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
@@ -4580,6 +4585,34 @@ def _request_voice_digest(path: Path) -> str | None:
     payload = _read_json_object(path)
     value = payload.get("voice_digest") if payload is not None else None
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _voice_sentence_durations(payload: object) -> dict[str, list[float]] | None:
+    """Thời lượng từng câu theo cảnh từ ``sentences`` của ``voice.json``.
+
+    Giữ đúng thứ tự câu trong file; ``None`` khi thiếu, rỗng hoặc có phần tử hỏng —
+    motion khi đó từ chối ``beats`` và dựng như trước T070. Không bao giờ ném.
+    """
+    if not isinstance(payload, (list, tuple)) or not payload:
+        return None
+    grouped: dict[str, list[float]] = {}
+    for item in payload:
+        if not isinstance(item, Mapping):
+            return None
+        scene_id = item.get("scene_id")
+        duration = item.get("duration_s")
+        if not isinstance(scene_id, str) or not scene_id.strip():
+            return None
+        if isinstance(duration, bool):
+            return None
+        try:
+            value = float(duration)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        grouped.setdefault(scene_id.strip(), []).append(value)
+    return grouped or None
 
 
 def _unlink_quietly(path: Path) -> None:

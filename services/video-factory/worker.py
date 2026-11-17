@@ -847,6 +847,9 @@ class RenderWorker:
                 "custom_scenes": [
                     str(item) for item in _as_sequence(motion.get("custom_scenes"))
                 ],
+                "beat_scenes": [
+                    str(item) for item in _as_sequence(motion.get("beat_scenes"))
+                ],
             },
             "repairs": _as_int(request.get("repairs")),
             "preset_scenes": [str(item) for item in _as_sequence(request.get("preset_scenes"))],

@@ -11,7 +11,9 @@ request của vai trò):
 
 1. Gửi prompt kế hoạch (JSON mode); JSON hỏng tính là **mọi cảnh không hợp lệ**.
 2. ``scene_templates.validate_scene_plan``; nếu có cảnh lỗi, gửi **một** request sửa chỉ
-   với các entry lỗi + lỗi của chúng; vẫn lỗi thì cảnh đó dùng preset.
+   với các entry lỗi + lỗi của chúng; vẫn lỗi thì cảnh đó dùng preset. Cảnh template có
+   thể mang ``beats`` (slot → câu → hiệu ứng); số câu lấy từ ``sentence_durations`` của
+   ``voice.json``, mốc ``--beat`` do code cộng dồn thời lượng câu, model không ghi giây.
 3. Cảnh template → ``scene_templates.render_scene`` với thời lượng đo từ TTS. Cảnh custom
    → ghi lại ``data-start``/``data-duration``/``--start``/``--d`` theo đúng timeline đo,
    rồi ``static_check`` + vòng sửa HTML từng cảnh (dùng chung hạn mức sửa); vẫn lỗi → preset.
@@ -256,6 +258,7 @@ class MotionResult:
     requests: int
     tokens: int
     html: str
+    beat_scenes: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -266,6 +269,7 @@ class MotionResult:
             "preset_scenes": list(self.preset_scenes),
             "template_scenes": list(self.template_scenes),
             "custom_scenes": list(self.custom_scenes),
+            "beat_scenes": list(self.beat_scenes),
             "requests": self.requests,
             "tokens": self.tokens,
         }
@@ -283,6 +287,7 @@ class CompositionOutcome:
     requests: int
     tokens: int
     image_overrides: tuple[str, ...] = ()
+    beat_scenes: tuple[str, ...] = ()
 
 
 def _repo_root() -> Path:
@@ -420,6 +425,50 @@ def scene_timeline(script: Mapping[str, Any], durations: Mapping[str, float]) ->
     return timeline
 
 
+def _sentence_timing(
+    scene_ids: Sequence[str],
+    sentence_durations: Mapping[str, Sequence[float]] | None,
+) -> tuple[dict[str, list[float]], dict[str, int]]:
+    """Mốc bắt đầu từng câu + số câu mỗi cảnh từ thời lượng câu của ``voice.json``.
+
+    Chỉ cảnh có dãy thời lượng câu dương, hữu hạn mới có mốc; cảnh thiếu hoặc dữ liệu
+    hỏng bị bỏ khỏi cả hai map, nên beat của cảnh đó bị ``beat_no_timing`` thay vì
+    dựng với mốc đoán. Hàm không bao giờ ném.
+    """
+    offsets: dict[str, list[float]] = {}
+    if not isinstance(sentence_durations, Mapping):
+        return offsets, {}
+    for scene_id in scene_ids:
+        raw = sentence_durations.get(scene_id)
+        if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+            continue
+        durations: list[float] = []
+        valid = True
+        for item in raw:
+            if isinstance(item, bool):
+                valid = False
+                break
+            try:
+                value = float(item)
+            except (TypeError, ValueError):
+                valid = False
+                break
+            if not math.isfinite(value) or value <= 0:
+                valid = False
+                break
+            durations.append(value)
+        if not valid or not durations:
+            continue
+        starts: list[float] = []
+        cursor = 0.0
+        for duration in durations:
+            starts.append(cursor)
+            cursor += duration
+        offsets[scene_id] = starts
+    counts = {scene_id: len(values) for scene_id, values in offsets.items()}
+    return offsets, counts
+
+
 MOTION_SYSTEM_PROMPT = """Bạn là Motion Designer của kênh Shorts kể chuyện tiếng Việt "B52 Blast".
 Trả về đúng MỘT object JSON (chế độ JSON) là kế hoạch cảnh cho TOÀN BỘ video; code của
 Video Factory dựng HTML từ kế hoạch đó. Không viết tài liệu HTML, không viết CSS cho
@@ -436,11 +485,18 @@ QUY TẮC BẢO MẬT (bắt buộc):
 ĐỊNH DẠNG ĐẦU RA (JSON):
 {"scenes": [
   {"id": "<id trong thoi-luong>", "template": "<template trong danh-muc>",
-   "variant": "<biến thể của template>", "slots": {"<slot>": "<chữ>"}},
+   "variant": "<biến thể của template>", "slots": {"<slot>": "<chữ>"},
+   "beats": [{"slot": "<slot của template>", "sentence": 2, "effect": "<tên trong effects>"}]},
   {"id": "<id>", "template": "custom", "reason": "<lý do ngắn>", "html": "<section ...>"}
 ]}
 - Đúng các cảnh trong <thoi-luong>, đúng thứ tự, mỗi id đúng một lần; không thêm, bớt,
   tách hay gộp cảnh.
+- `beats` là **tùy chọn**: chỉ thêm khi cảnh nên có phần tử hiện đúng lúc một câu được
+  đọc. Mỗi beat gắn một slot của template với số câu `sentence` (1-based trong cảnh,
+  theo timeline câu của voice.json) và một `effect` trong `effects` của <danh-muc>;
+  tối đa 6 beat mỗi cảnh, mỗi slot tối đa một beat. Code tự tính mốc `--beat` (animation
+  delay) từ thời lượng câu đo được, tương đối với đầu cảnh — KHÔNG ghi giây, không dùng
+  `beats` cho cảnh `custom`. Bỏ trống `beats` thì cảnh dựng như cũ.
 - Mỗi cảnh dùng một template + variant có trong <danh-muc> và chỉ các slot template đó
   khai báo; slot bắt buộc phải có; tôn trọng max_chars; slot `asset` phải là đường dẫn
   trong <tai-nguyen>. Bỏ `variant` thì dùng biến thể mặc định. Không thêm slot mà template
@@ -1096,15 +1152,22 @@ def _apply_plan(
     assets: Sequence[str],
     starts: Mapping[str, float],
     durations: Mapping[str, float],
-) -> tuple[dict[str, str], dict[str, str], list[dict[str, str]]]:
+    sentence_counts: Mapping[str, int] | None = None,
+    sentence_offsets: Mapping[str, Sequence[float]] | None = None,
+) -> tuple[dict[str, str], dict[str, str], set[str], list[dict[str, str]]]:
     """Chuẩn hóa kế hoạch rồi dựng sẵn section của từng cảnh hợp lệ.
 
-    Trả ``(section theo id, loại cảnh, lỗi)``. Cảnh custom sai khung hoặc template không
-    dựng được cũng thành lỗi theo cảnh để đi tiếp vòng sửa/preset.
+    Trả ``(section theo id, loại cảnh, cảnh có beat, lỗi)``. Cảnh custom sai khung hoặc
+    template không dựng được cũng thành lỗi theo cảnh để đi tiếp vòng sửa/preset. Mốc
+    beat chỉ đến từ ``sentence_offsets`` (thời lượng câu đo được), không từ kế hoạch.
     """
-    scenes, errors = scene_templates.validate_scene_plan(plan, scene_ids, assets)
+    scenes, errors = scene_templates.validate_scene_plan(
+        plan, scene_ids, assets, sentence_counts=sentence_counts
+    )
     prepared: dict[str, str] = {}
     kinds: dict[str, str] = {}
+    beat_scenes: set[str] = set()
+    offsets = sentence_offsets or {}
     for scene in scenes:
         scene_id = str(scene["id"])
         if scene["template"] == CUSTOM_TEMPLATE:
@@ -1129,12 +1192,15 @@ def _apply_plan(
                 start_s=float(starts[scene_id]),
                 duration_s=float(durations[scene_id]),
                 assets=assets,
+                sentence_offsets=offsets.get(scene_id),
             )
         except scene_templates.SceneTemplateError as exc:
             errors.append(_error(scene_id, "template_render", str(exc)))
         else:
             kinds[scene_id] = "template"
-    return prepared, kinds, errors
+            if scene.get("beats") and offsets.get(scene_id):
+                beat_scenes.add(scene_id)
+    return prepared, kinds, beat_scenes, errors
 
 
 def compose_scene_plan(
@@ -1146,6 +1212,7 @@ def compose_scene_plan(
     *,
     max_repairs: int = MAX_REPAIRS,
     content_id: str = "",
+    sentence_durations: Mapping[str, Sequence[float]] | None = None,
 ) -> CompositionOutcome:
     """Một lượt motion đầy đủ: kế hoạch JSON → validate → sửa/preset → tài liệu HTML.
 
@@ -1153,6 +1220,8 @@ def compose_scene_plan(
     còn dump kit mà dùng ``scene_templates.catalog()``. Tổng số lần sửa (kế hoạch + HTML)
     không vượt ``max_repairs`` và tổng request không vượt trần của client. ``content_id``
     chỉ dùng để đọc ghi chú lỗi hình lặp lại của đúng kênh (T063 slice 2).
+    ``sentence_durations`` là thời lượng từng câu của mỗi cảnh (đọc từ ``sentences``
+    trong ``voice.json``); thiếu nó thì beat bị từ chối và cảnh dựng như trước T070.
     """
     scene_templates = _load_tool("scene_templates")
     checker = _load_tool("static_check")
@@ -1167,6 +1236,7 @@ def compose_scene_plan(
     total_s = sum(measured.values())
     expected = [(scene_id, measured[scene_id]) for scene_id in scene_ids]
     script_scenes = {str(scene.get("id")): scene for scene in _scene_list(script)}
+    beat_offsets, sentence_counts = _sentence_timing(scene_ids, sentence_durations)
 
     requests_before = int(getattr(client, "requests_used", 0))
     chars = 0
@@ -1189,13 +1259,15 @@ def compose_scene_plan(
     else:
         parse_error = None
 
-    prepared, kinds, errors = _apply_plan(
+    prepared, kinds, beat_scenes, errors = _apply_plan(
         scene_templates,
         plan,
         scene_ids=scene_ids,
         assets=asset_list,
         starts=starts,
         durations=measured,
+        sentence_counts=sentence_counts or None,
+        sentence_offsets=beat_offsets,
     )
     if parse_error is not None:
         errors = [parse_error]
@@ -1243,13 +1315,15 @@ def compose_scene_plan(
                     entries, _plan_entries(replacement), allowed, scene_ids
                 )
                 plan = merged
-                prepared, kinds, errors = _apply_plan(
+                prepared, kinds, beat_scenes, errors = _apply_plan(
                     scene_templates,
                     plan,
                     scene_ids=scene_ids,
                     assets=asset_list,
                     starts=starts,
                     durations=measured,
+                    sentence_counts=sentence_counts or None,
+                    sentence_offsets=beat_offsets,
                 )
     if errors:
         # Cảnh vẫn lỗi sau lượt sửa (hoặc kế hoạch lỗi toàn bộ) không được dùng bản đã
@@ -1257,10 +1331,12 @@ def compose_scene_plan(
         if any(not error["scene_id"] for error in errors):
             prepared.clear()
             kinds.clear()
+            beat_scenes.clear()
         else:
             for error in errors:
                 prepared.pop(error["scene_id"], None)
                 kinds.pop(error["scene_id"], None)
+                beat_scenes.discard(error["scene_id"])
 
     # Bảo đảm ảnh đã tạo được dùng trong đúng cảnh, kể cả khi model chọn CTA/custom.
     entries = {
@@ -1319,6 +1395,7 @@ def compose_scene_plan(
                 continue
             prepared[scene_id] = rendered
             kinds[scene_id] = "template"
+            beat_scenes.discard(scene_id)
             image_overrides.append(scene_id)
             template = "news-image-zoom"
             previous_variant = variant
@@ -1398,11 +1475,13 @@ def compose_scene_plan(
                 script, measured, asset_list, kit_dir=kit_dir()
             )
             kinds = {scene_id: "preset" for scene_id in scene_ids}
+            beat_scenes.clear()
             image_overrides.clear()
         else:
             for scene_id in known:
                 scene_html[scene_id] = preset_section(scene_id)
                 kinds[scene_id] = "preset"
+                beat_scenes.discard(scene_id)
                 if scene_id in image_overrides:
                     image_overrides.remove(scene_id)
             html_text = build()
@@ -1424,6 +1503,11 @@ def compose_scene_plan(
         ),
         custom_scenes=tuple(
             scene_id for scene_id in scene_ids if kinds.get(scene_id) == "custom"
+        ),
+        beat_scenes=tuple(
+            scene_id
+            for scene_id in scene_ids
+            if scene_id in beat_scenes and kinds.get(scene_id) == "template"
         ),
         requests=requests_used,
         tokens=tokens,
@@ -1494,6 +1578,7 @@ def run_motion(
     script_hash: str | None = None,
     voice_digest: str | None = None,
     now: str | None = None,
+    sentence_durations: Mapping[str, Sequence[float]] | None = None,
 ) -> MotionResult:
     """Sinh composition + ``render.request`` nguyên tử; hết quota thì không ghi gì.
 
@@ -1501,6 +1586,8 @@ def run_motion(
     phải ``duration_s`` trong kịch bản; thiếu một cảnh là lỗi để tránh composition
     lệch thời lượng rồi bị worker từ chối. ``script_hash`` ghim bản kịch bản đã duyệt
     vào ``render.request`` (Dispatcher chỉ nhận kết quả dựng của đúng bản đó).
+    ``sentence_durations`` là thời lượng từng câu của mỗi cảnh từ ``voice.json``; thiếu
+    hoặc hỏng thì beat bị từ chối nhưng composition vẫn dựng như trước T070.
     """
     package = _checked_package(package_dir)
     durations = _durations(script, scene_durations)
@@ -1514,6 +1601,7 @@ def run_motion(
         kit_files,
         max_repairs=max_repairs,
         content_id=package.name,
+        sentence_durations=sentence_durations,
     )
     motion = {
         "role": ROLE,
@@ -1523,6 +1611,7 @@ def run_motion(
         "tokens_estimated": True,
         "template_scenes": list(outcome.template_scenes),
         "custom_scenes": list(outcome.custom_scenes),
+        "beat_scenes": list(outcome.beat_scenes),
         "image_overrides": list(outcome.image_overrides),
     }
     return _write_render_request(
@@ -1565,6 +1654,7 @@ def run_preset(
         "reason": reason,
         "template_scenes": [],
         "custom_scenes": [],
+        "beat_scenes": [],
     }
     return _write_render_request(
         package, html, durations, asset_list,
@@ -1625,6 +1715,7 @@ def _write_render_request(
         preset_scenes=tuple(preset_scenes),
         template_scenes=tuple(str(item) for item in motion.get("template_scenes") or ()),
         custom_scenes=tuple(str(item) for item in motion.get("custom_scenes") or ()),
+        beat_scenes=tuple(str(item) for item in motion.get("beat_scenes") or ()),
         requests=int(motion.get("requests") or 0),
         tokens=int(motion.get("tokens") or 0),
         html=html,

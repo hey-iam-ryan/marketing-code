@@ -85,6 +85,22 @@ def valid_plan() -> str:
     return plan_json(hook_entry(), news_entry(), cta_entry())
 
 
+# T070 slice 1: cảnh s1 có ba câu để kiểm mốc cộng dồn của beat.
+BEAT_SCRIPT = json.loads(json.dumps(SCRIPT))
+BEAT_SCRIPT["scenes"][0]["narration"] = "Câu một. Câu hai. Câu ba."
+BEAT_SCENE_DURATIONS = {"s1": 4.0, "s2": 5.0, "s3": 4.0}
+BEAT_SENTENCES = {"s1": [1.0, 1.5, 1.5], "s2": [5.0], "s3": [4.0]}
+
+
+def beat_plan(effect: str = "slide-left") -> str:
+    hook = hook_entry()
+    hook["beats"] = [{"slot": "lines", "sentence": 2, "effect": effect}]
+    news = news_entry()
+    news["beats"] = [{"slot": "asset", "sentence": 1, "effect": "zoom-in"}]
+    return plan_json(hook, news, cta_entry())
+
+
+
 def custom_section(scene_id: str = "s2", inner: str | None = None) -> str:
     body = inner or '<div class="scene-body"><h1 class="headline">Ảnh tin tức</h1></div>'
     return (
@@ -486,6 +502,20 @@ class MotionPromptTest(unittest.TestCase):
         self.assertNotIn(kit["styles.css"].strip()[:400], user)
         self.assertIn("animations.css", kit)
         self.assertNotIn(kit["animations.css"].strip()[:400], user)
+
+    def test_plan_prompt_explains_the_optional_beats(self):
+        prompt = " ".join(MOTION_SYSTEM_PROMPT.split())
+        for item in (
+            '"beats"',
+            "tùy chọn",
+            "tối đa 6",
+            "1-based",
+            "effects",
+            "cảnh custom",
+            "--beat",
+        ):
+            with self.subTest(item=item):
+                self.assertIn(item, prompt)
 
     def test_custom_scene_rules_and_kit_classes_are_in_the_user_message(self):
         user = self.user_payload()
@@ -1500,6 +1530,92 @@ class MotionTest(PackageCase):
             parse_scene_plan("")
         self.assertEqual(parse_scene_plan('```json\n{"scenes": []}\n```'), {"scenes": []})
         self.assertEqual(parse_scene_plan('[{"id": "s1"}]'), {"scenes": [{"id": "s1"}]})
+
+
+class BeatMotionTest(PackageCase):
+    """T070 slice 1: beat theo câu, mốc tính từ thời lượng câu đo được."""
+
+    def run_beats(self, client, **kwargs):
+        return motion_module.run_motion(
+            package_dir=self.package,
+            script=BEAT_SCRIPT,
+            scene_durations=BEAT_SCENE_DURATIONS,
+            client=client,
+            assets=ASSETS,
+            **kwargs,
+        )
+
+    def test_beats_render_offsets_from_the_sentence_durations(self):
+        client = FakeMotionClient([beat_plan()])
+        result = self.run_beats(client, sentence_durations=BEAT_SENTENCES)
+
+        self.assertEqual(result.preset_scenes, ())
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertEqual(result.beat_scenes, ("s1", "s2"))
+        html = (self.package / "composition.html").read_text(encoding="utf-8")
+        self.assertIn('class="headline fx-slide-left" style="--beat: 1.000s"', html)
+        self.assertIn(
+            'class="preset-image anim-zoom fx-zoom-in" style="--beat: 0.000s"', html
+        )
+        expected = [
+            (scene["id"], BEAT_SCENE_DURATIONS[scene["id"]])
+            for scene in BEAT_SCRIPT["scenes"]
+        ]
+        self.assertEqual(static_check.check_html(html, expected), [])
+        self.assertEqual(self.request()["motion"]["beat_scenes"], ["s1", "s2"])
+
+    def test_beats_without_sentence_timing_are_repaired_then_preset(self):
+        client = FakeMotionClient([beat_plan(), beat_plan()])
+        result = self.run_beats(client)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertIn("beat_no_timing", client.calls[1]["messages"][1]["content"])
+        self.assertEqual(result.preset_scenes, ("s1", "s2"))
+        self.assertEqual(result.beat_scenes, ())
+        self.assertNotIn("--beat", result.html)
+        self.assertEqual(self.request()["motion"]["beat_scenes"], [])
+
+    def test_invalid_effect_is_repaired_then_preset(self):
+        client = FakeMotionClient([beat_plan("explode"), beat_plan("explode")])
+        result = self.run_beats(client, sentence_durations=BEAT_SENTENCES)
+
+        self.assertEqual(client.requests_used, 2)
+        self.assertIn("beat_invalid", client.calls[1]["messages"][1]["content"])
+        self.assertEqual(result.preset_scenes, ("s1",))
+        self.assertEqual(result.beat_scenes, ("s2",))
+        self.assertEqual(self.request()["motion"]["beat_scenes"], ["s2"])
+
+    def test_image_override_drops_the_beats_of_the_overridden_scene(self):
+        plan = plan_json(
+            {**hook_entry(), "beats": [{"slot": "lines", "sentence": 1, "effect": "pop"}]},
+            news_entry(),
+            cta_entry(),
+        )
+        client = FakeMotionClient([plan])
+        result = motion_module.run_motion(
+            package_dir=self.package,
+            script=BEAT_SCRIPT,
+            scene_durations=BEAT_SCENE_DURATIONS,
+            client=client,
+            assets=[*ASSETS, "assets/ai-s1.png"],
+            sentence_durations=BEAT_SENTENCES,
+        )
+
+        self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
+        self.assertEqual(result.beat_scenes, ())
+        self.assertNotIn("--beat", result.html)
+        self.assertEqual(self.request()["motion"]["beat_scenes"], [])
+
+    def test_preset_run_records_no_beat_scenes(self):
+        result = motion_module.run_preset(
+            package_dir=self.package,
+            script=SCRIPT,
+            scene_durations=DURATIONS,
+            reason="test",
+            assets=ASSETS,
+        )
+        self.assertEqual(result.beat_scenes, ())
+        self.assertEqual(self.request()["motion"]["beat_scenes"], [])
 
 
 class FrameNotesWiringTest(PackageCase):
