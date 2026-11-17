@@ -65,9 +65,9 @@ Thay vì bắt model viết tay cả `composition.html`, Ops gửi một **kế 
   template, không phải `emphasis`) với `sentence` 1-based trong cảnh và `effect` trong
   danh mục; tối đa 6 beat, mỗi slot một beat. Số câu để chọn nằm trong danh sách
   `sentences` của từng mục `<thoi-luong>` (số `n`, chữ `text` từ `voice.json`, mốc
-  `start_s` trong cảnh); `sentence_counts` là số câu đo được của
-  từng cảnh (từ `voice.json`); thiếu nó thì beats bị từ chối với `beat_no_timing`, và
-  mọi beat sai (kể cả beats trên cảnh `custom`) là `beat_invalid`.
+  `start_s` trong cảnh). `sentence_counts` là số câu đo được của từng cảnh (từ
+  `voice.json`); thiếu nó thì beats bị từ chối với `beat_no_timing`, và mọi beat sai
+  (kể cả beats trên cảnh `custom`) là `beat_invalid`.
 - `render_scene(entry, *, scene_id, start_s, duration_s, assets, sentence_offsets=None)` —
   một `<section class="scene clip scene-safe">`; thân cảnh là `.scene-body` cộng đúng một
   modifier `.tpl-<template>--<variant>`. Mọi chữ được HTML-escape (`quote=True`) và cắt
