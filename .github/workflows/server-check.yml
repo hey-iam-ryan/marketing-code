@@ -36,7 +36,7 @@
 #   Issue một tệp brief-<số>.yaml; thân Issue chỉ là dữ liệu, không đưa vào dòng lệnh. Mỗi brief chạy
 #   dây chuyền chữ hai lần (OLD cwd /app, NEW cwd thư mục tạm với PYTHONPATH=/app) và in Script A/B
 #   kèm tiêu đề, hook, toàn bộ lời kể; đáp án và số liệu cổng ở phần <details>. Tốn ~10 lượt dây
-#   chuyền (~20–40 request model free), mỗi lượt tối đa timeout_seconds/10 (tối thiểu 60 giây).
+#   chuyền (~20–40 request model theo provider dây chuyền chữ đang cấu hình), mỗi lượt tối đa timeout_seconds/10 (tối thiểu 60 giây).
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
