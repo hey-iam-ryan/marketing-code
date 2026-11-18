@@ -75,9 +75,9 @@ scenes:
 
   - id: s6
     duration_s: 5
-    narration: "Biết thêm một chuyện rồi nhé. Bạn nghĩ sao về vụ này?"
+    narration: "Cầu thang công cộng ấy vẫn đứng đó, đã bán một lần. Bạn sẽ mua nó với giá bao nhiêu?"
     visual:
       type: text_card
       description: "Thẻ kết với câu hỏi cho người xem"
-      on_screen_text: "Bạn nghĩ sao?"
+      on_screen_text: "Mua cầu thang?"
       text_render: template

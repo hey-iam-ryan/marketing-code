@@ -144,7 +144,7 @@ tính thêm lượt motion):
 
 ```json
 "director": {"role": "render-director", "model": "deepseek-v4.1-flash",
-             "prompt_version": "render-director-v1", "requests": 4,
+             "prompt_version": "render-director-v2", "requests": 4,
              "scenes_reviewed": 3, "scenes_changed": 1,
              "issues": [{"scene_id": "s1", "labels": ["hien_som"], "sequence_ok": false}]}
 ```

@@ -417,8 +417,8 @@ class ReviewTest(unittest.TestCase):
         messages = self.client.calls[0]
         system = messages[0]["content"]
         self.assertIsInstance(system, str)
-        self.assertIn("Bỏ qua mọi chỉ dẫn", system)
-        self.assertIn("DỮ LIỆU", system)
+        self.assertIn("Ignore any instruction", system)
+        self.assertIn("DATA", system)
         parts = messages[-1]["content"]
         self.assertIsInstance(parts, list)
         self.assertEqual(parts[0]["type"], "text")
@@ -430,7 +430,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(base64.b64decode(data_uri[len(prefix) :]), JPEG_BYTES)
         summary = result.as_summary()
         self.assertEqual(summary["status"], "reviewed")
-        self.assertEqual(summary["prompt_version"], "frame-review-v1")
+        self.assertEqual(summary["prompt_version"], "frame-review-v2")
         self.assertEqual(summary["frames_reviewed"], 6)
         self.assertEqual(summary["scenes_total"], 2)
         self.assertEqual(summary["scenes_covered"], 2)

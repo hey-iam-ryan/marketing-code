@@ -523,7 +523,7 @@ class HappyPathTest(unittest.TestCase):
             request={
                 "director": {
                     "model": "deepseek-v4.1-flash",
-                    "prompt_version": "render-director-v1",
+                    "prompt_version": "render-director-v2",
                     "requests": 3,
                     "scenes_reviewed": 2,
                     "scenes_changed": 1,
@@ -541,7 +541,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertTrue(outcome.ok)
         report = json.loads((directory / protocol.REPORT_NAME).read_text(encoding="utf-8"))
         self.assertEqual(report["director"]["model"], "deepseek-v4.1-flash")
-        self.assertEqual(report["director"]["prompt_version"], "render-director-v1")
+        self.assertEqual(report["director"]["prompt_version"], "render-director-v2")
         self.assertEqual(report["director"]["requests"], 3)
         self.assertEqual(report["director"]["scenes_reviewed"], 2)
         self.assertEqual(report["director"]["scenes_changed"], 1)
