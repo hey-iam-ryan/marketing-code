@@ -249,7 +249,6 @@ import yaml
 work = os.environ.get("PROMPT_AB_WORK") or "/work"
 app_root = os.environ.get("PROMPT_AB_APP_ROOT") or "/app"
 total_timeout, release = int(sys.argv[1]), sys.argv[2]
-per_run = max(60, total_timeout // 10)
 MARKERS = ("=====REPORT-BEGIN=====", "=====REPORT-END=====")
 CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 TITLE_LIMIT = 300
@@ -355,6 +354,8 @@ new_env["PYTHONPATH"] = app_root
 
 brief_dir = os.path.join(work, "briefs")
 names = sorted(n for n in os.listdir(brief_dir) if n.startswith("brief-") and n.endswith(".yaml"))
+# Chia ngân sách theo số lượt thật (2 lượt mỗi brief), không cố định 10 lượt.
+per_run = max(60, total_timeout // max(2, 2 * len(names)))
 if not names:
     print("### So sánh mù prompt writer trên server (A/B): ❌ không có brief trong thư mục tạm")
     sys.exit(1)
