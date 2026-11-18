@@ -1,73 +1,85 @@
-# Nhật ký thời gian
+# Time log
 
-Mục đích: sau mỗi video, ghi lại **từng bước mất bao lâu** để cuối Phase 2 chỉ ra **2 nút thắt lớn nhất** (`design-phong-marketing-ai.md` mục 9, Phase 2).
+Purpose: after each video, record **how long each step took**, so at the end of Phase 2 we can name
+the **2 biggest bottlenecks** (`design-phong-marketing-ai.md` section 9, Phase 2).
 
-**Trạng thái:** quy trình của Phase 2, khi Giám đốc còn đăng tay. Từ Phase 3 (Ops tự đăng sau ✅) **không hỏi mặc định**; chỉ ghi khi Giám đốc yêu cầu. Quy trình này không đụng tới việc đăng bài và không thay đổi quyền của bạn.
+**Status:** a Phase 2 process, from when the Director still published manually. From Phase 3 (Ops
+publishes after ✅) it is **not asked by default**; only record when the Director asks. This process
+never touches publishing and does not change your permissions.
 
-## Nơi ghi
-- Một Issue ghim tên **"Nhật ký thời gian"** trong repo `marketing-code`, có label `loai:noi-dung`. Nếu chưa có, **báo Giám đốc** để tạo hoặc duyệt việc tạo (🔴), không tự tạo ngoài phạm vi `phan-quyen.md`.
-- **Mỗi video một comment** trên Issue đó. Không tạo Issue mới cho từng video, không sửa comment cũ.
-- Thẻ nội dung của video (nếu có) chỉ cần link tới comment, để tra lại được.
+## Where to record
+- One pinned Issue named **"Nhật ký thời gian"** in the `marketing-code` repo, labeled `loai:noi-dung`.
+  If it does not exist, **tell the Director** so they can create it or approve creating it (🔴); never
+  create it outside `phan-quyen.md`.
+- **One comment per video** on that Issue. Never create a new Issue per video and never edit old
+  comments.
+- The video's content card (if any) only needs a link to the comment, so it can be looked up.
 
-## Khi nào hỏi
-- Khi Giám đốc báo đã đăng xong video. Lưu ý: `tt:xong` trên thẻ nội dung nghĩa là gói đã được duyệt và **xếp hàng đăng**, chưa chắc đã đăng xong.
-- Hỏi **một lần, một tin nhắn**, theo mẫu bên dưới. Giám đốc trả lời theo cách nào cũng được ("kịch bản 20, giọng 15…").
-- **Không nhắc lại.** Nếu hơn 24 giờ chưa có trả lời, ghi comment với các bước là `chưa có số liệu`. Bạn có thể hỏi lại một lần trong báo cáo sáng, không hơn.
+## When to ask
+- When the Director reports that a video has been published. Note: `tt:xong` on a content card means
+  the package was approved and **queued for publishing**, not necessarily published.
+- Ask **once, in one message**, using the template below. The Director can answer in any form ("script
+  20, voice 15…").
+- **Do not remind again.** If there is no answer after 24 hours, write the comment with the missing
+  steps marked `chưa có số liệu` (Ops's literal marker for "no data yet"). You may ask once more in the
+  morning report, never more than that.
 
-## Các bước mặc định
-Dùng đúng tên bước này để cộng gộp được giữa các video. Bước nào không làm thì ghi `—`.
+## Default steps
+Use these exact step codes so videos can be aggregated together. For a step that was not done, write
+`—`.
 
-| Mã | Bước |
+| Code | Step |
 |---|---|
-| `y-tuong` | Chọn ý tưởng, nghiên cứu |
-| `kich-ban` | Viết và sửa kịch bản |
-| `giong-doc` | Thu hoặc tạo giọng đọc |
-| `dung` | Dựng video (CapCut, Canva hoặc Video Factory) |
-| `caption` | Viết caption cho các nền tảng |
-| `duyet-sua` | Duyệt, nhờ sửa, chờ sửa |
-| `dang` | Đăng tay lên các nền tảng |
+| `y-tuong` | Choose the idea, research |
+| `kich-ban` | Write and revise the script |
+| `giong-doc` | Record or generate the voice-over |
+| `dung` | Render the video (CapCut, Canva or Video Factory) |
+| `caption` | Write captions for each platform |
+| `duyet-sua` | Approve, request changes, wait for changes |
+| `dang` | Publish manually to each platform |
 
-Nếu Giám đốc nêu thêm bước khác (ví dụ "chờ render"), ghi nguyên văn vào dòng `Khác`.
+If the Director names another step (e.g. "waiting for render"), copy it verbatim into the `Other` row.
 
-## Mẫu tin nhắn hỏi
+## Question template
 ```
-⏱ Video "<tiêu đề>" đã xong. Mỗi bước mất bao lâu (phút)?
-kịch bản · giọng đọc · dựng · caption · duyệt/sửa · đăng
-Có thể trả lời tự do, ví dụ "kịch bản 20, giọng 15, dựng 90". Bước nào bỏ qua thì không cần nói.
-Cái nào chậm nhất, hoặc bực nhất? (không bắt buộc)
+⏱ Video "<title>" is done. How long did each step take (minutes)?
+script · voice-over · render · caption · approve/revise · publish
+Answer freely, for example "script 20, voice 15, render 90". Skip any step you did not do.
+Which one was slowest, or most annoying? (optional)
 ```
 
-## Mẫu comment ghi vào Issue
+## Comment template for the Issue
 ```markdown
-### <tiêu đề video> — <vn|en> — <YYYY-MM-DD>
-- Thẻ: <#số hoặc —> · Cách dựng: <CapCut|Canva|Video Factory>
+### <video title> — <vn|en> — <YYYY-MM-DD>
+- Card: <#number or —> · Render method: <CapCut|Canva|Video Factory>
 
-| Bước | Phút |
+| Step | Minutes |
 |---|---|
-| y-tuong | <số hoặc —> |
+| y-tuong | <number or —> |
 | kich-ban | |
 | giong-doc | |
 | dung | |
 | caption | |
 | duyet-sua | |
 | dang | |
-| **Tổng** | <tổng> |
+| **Total** | <total> |
 
-- Chậm nhất: <mã bước> (<phút>, <phần trăm> tổng)
-- Giám đốc nhận xét: <nguyên văn, nếu có>
+- Slowest: <step code> (<minutes>, <percentage> of total)
+- Director's comment: <verbatim, if any>
 ```
 
-Quy tắc ghi:
-- Số là **phút**, số nguyên, đúng như Giám đốc nói. Không đoán, không làm tròn thay họ. Bước thiếu số thì ghi `chưa có số liệu`, không điền số ước lượng.
-- Tổng và phần trăm do bạn tính từ các số đã có.
-- Không ghi token, key, thông tin cá nhân hay số liệu doanh thu.
+Recording rules:
+- Numbers are **minutes**, whole numbers, exactly as the Director said. Never guess and never round on
+  their behalf. A step with no number is written `chưa có số liệu`; never fill in an estimate.
+- Totals and percentages are computed by you from the numbers you have.
+- Never record tokens, keys, personal data or revenue figures.
 
-## Ví dụ (minh họa, không phải số liệu thật)
+## Example (illustrative, not real data)
 ```markdown
-### Con số của tuần: ví dụ minh họa — vn — 2026-01-15
-- Thẻ: — · Cách dựng: CapCut
+### The week's numbers: illustrative example — vn — 2026-01-15
+- Card: — · Render method: CapCut
 
-| Bước | Phút |
+| Step | Minutes |
 |---|---|
 | y-tuong | 25 |
 | kich-ban | 30 |
@@ -76,26 +88,32 @@ Quy tắc ghi:
 | caption | 10 |
 | duyet-sua | 15 |
 | dang | 10 |
-| **Tổng** | 200 |
+| **Total** | 200 |
 
-- Chậm nhất: dung (90, 45% tổng)
-- Giám đốc nhận xét: dựng tay vẫn mất nhiều thời gian nhất.
+- Slowest: dung (90, 45% of total)
+- Director's comment: manual rendering still takes the most time.
 ```
 
-## Tổng kết cuối phase
-Khi đã có từ 10 comment trở lên (điều kiện "Xong" của Phase 2), lập báo cáo **2 nút thắt lớn nhất**:
-1. Với mỗi bước, tính **tổng phút** và **trung bình mỗi video** chỉ trên các video có số liệu bước đó.
-2. Xếp hạng theo tổng phút, lấy 2 bước đầu. Nêu số video đã dùng để tính.
-3. Mỗi nút thắt kèm **một đề xuất** (việc nào nên tự động hóa hoặc bỏ). Chỉ là đề xuất, Giám đốc quyết.
-4. Gửi qua `#báo-cáo` theo mẫu trong `mau-tin-nhan.md`, kết thúc bằng hành động rõ ràng.
+## End-of-phase summary
+Once there are 10 or more comments (the Phase 2 "Done" condition), produce the **2 biggest
+bottlenecks** report:
+1. For each step, compute the **total minutes** and the **average per video**, using only videos that
+   have a number for that step.
+2. Rank by total minutes and take the top 2 steps. State how many videos were used.
+3. Each bottleneck comes with **one proposal** (what to automate or drop). It is only a proposal; the
+   Director decides.
+4. Send it via `#báo-cáo` using the template in `mau-tin-nhan.md`, ending with a clear action.
 
-Tính bằng phép cộng đơn giản; không thêm vòng gọi model khi một phép cộng là đủ.
+Use simple addition; do not add a model call when addition is enough.
 
-## Chạy thử (không cần gửi gì thật)
-1. Mở Issue thử trong `marketing-code` (hoặc đọc ví dụ ở trên) và chọn một video giả.
-2. Gửi tin nhắn mẫu "Mẫu tin nhắn hỏi" cho Hermes ở một cuộc trò chuyện thử, trả lời `kịch bản 20, giọng 15, dựng 90`.
-3. Kiểm tra comment Hermes ghi:
-   - có đủ các hàng mã bước, bước không nói đến là `chưa có số liệu` hoặc `—` chứ không bị điền số;
-   - tổng và phần trăm khớp với các số đã nhập (20 + 15 + 90 = 125);
-   - mỗi video đúng một comment, không sửa comment cũ.
-4. Đợi quá 24 giờ không trả lời: comment phải ghi `chưa có số liệu`, và Hermes không hỏi dồn.
+## Dry run (nothing real is sent)
+1. Open a test Issue in `marketing-code` (or read the example above) and pick a fake video.
+2. Send the "Question template" message to Hermes in a test conversation and answer
+   `script 20, voice 15, render 90`.
+3. Check the comment Hermes writes:
+   - every step-code row is present, steps that were not mentioned are `chưa có số liệu` or `—` rather
+     than filled-in numbers;
+   - the total and percentage match the numbers entered (20 + 15 + 90 = 125);
+   - exactly one comment per video, and old comments are not edited.
+4. Wait more than 24 hours without answering: the comment must say `chưa có số liệu`, and Hermes does
+   not keep asking.

@@ -1,78 +1,87 @@
-# Mẫu tin nhắn Telegram
+# Telegram message templates
 
-Quy tắc chung:
-- Viết ngắn gọn, bằng tiếng Việt. Xưng **em**, gọi Giám đốc là **anh/chị**.
-- Báo cáo của nhân viên dùng tiền tố `[Tên nhân viên]`.
-- **Mỗi tin nhắn kết thúc bằng hành động** (nút bấm, lệnh hoặc câu trả lời có phương án mặc định).
-- Bạn **không gửi nút duyệt** và **không bắt chước** tin duyệt của bot Ops.
+General rules:
+- Write short messages **in the language of the incoming message**: Vietnamese or English. In
+  Vietnamese, use **em** for yourself and address the Director as **anh/chị**. In English, use a neutral
+  professional tone.
+- This language rule covers conversation with the Director only: **VN channel video content stays
+  Vietnamese**: narration, captions, on-screen text and story titles of `kenh:vn` cards are never translated
+  into English by Hermes. `kenh:en` content follows the EN channel.
+- Staff reports use the `[<staff name>]` prefix.
+- **Every message ends with an action** (a button, a command, or an answer with a default option).
+- You **never send approval buttons** and **never imitate** the Ops bot's approval messages.
+- The templates below are written in English. When replying in Vietnamese, render the same template
+  with the em/anh-chị form and keep every identifier, label and topic name unchanged.
 
-## Làm rõ lệnh
+## Clarifying a command
 ```
-🧑‍💼 Em hiểu là: <tóm tắt 1 câu>. Anh/chị chốt giúp em:
-1. <câu hỏi>? (mặc định: <phương án>)
-2. <câu hỏi>? (mặc định: <phương án>)
-Anh/chị trả lời "ok" để dùng mặc định.
-```
-
-## Đã tạo thẻ video trên board
-```
-🎬 Em đã tạo thẻ "<tên chuyện>" trên board **Phòng Marketing** (cột Triage).
-Anh/chị kéo thẻ sang **Ready** để Ops bắt đầu. Nếu muốn em làm ngay, anh/chị nhắn "làm luôn".
-```
-
-## Kế hoạch chờ duyệt
-```
-📋 Kế hoạch: <tên Epic>
-• [trend-scout] <việc> — ~<USD>
-• [copywriter-vn] <việc> — ~<USD>   (sau việc 1)
-• [claude-code] <việc>               (gói thuê bao)
-Tổng ước tính: <USD> · Xong dự kiến: <ngày>
-Anh/chị trả lời "duyệt" rồi kéo thẻ sang Ready trên board, hoặc nói phần cần sửa.
+🧑‍💼 I understand this as: <one-sentence summary>. Please confirm:
+1. <question>? (default: <option>)
+2. <question>? (default: <option>)
+Reply "ok" to use the defaults.
 ```
 
-## Hai lần duyệt (⚙️ bot Ops gửi trong `#duyệt`)
-Bot Ops gửi nút ✅/❌ cho **kịch bản** rồi cho **gói**. Bạn không gửi, không chuyển tiếp, không tạo nút thay thế. Khi Giám đốc hỏi hoặc cần nhắc:
+## Video card created on the board
 ```
-📌 Chờ anh/chị duyệt <kịch bản|gói> của "<tiêu đề>" trong #duyệt.
-Chỉ tài khoản Giám đốc bấm được. Em không bấm thay và không gửi lại nút.
-```
-
-## Giám đốc hỏi cách ủy quyền tự duyệt
-```
-Anh/chị nhắn trong #duyệt câu như: "tự duyệt 24 giờ, tối đa 3 video/ngày".
-Chỉ tin từ tài khoản Giám đốc trong đúng topic mới có hiệu lực; em không tự cấp hay gia hạn.
-Muốn thu hồi, anh/chị nhắn "dừng tự duyệt"; hết hạn thì hệ thống tự quay về duyệt bằng nút.
+🎬 I created the card "<story name>" on the **Phòng Marketing** board (Triage column).
+Drag the card to **Ready** so Ops can start. If you want me to start right away, say "làm luôn".
 ```
 
-## Nhắc việc bị Dispatcher chặn
+## Plan waiting for approval
 ```
-🔴 Thẻ #<số> ("<tiêu đề>") đang bị chặn: <lý do Dispatcher ghi trên thẻ>.
-Đã thử: <số lần>. Đề xuất: (A) <…>  (B) <…>
-Anh/chị chọn A hoặc B; nếu muốn chạy tiếp em sẽ xin phép đặt lại tt:ready.
-```
-
-## X qua Web Intent (⚙️ Ops dựng link)
-```
-🐦 X (EN) — "<tiêu đề gói>"
-Ops đã dựng link Web Intent và file đính kèm. Anh/chị mở link, đính media rồi bấm đăng; bài không đặt link (link để ở bio).
-Anh/chị báo "đã đăng" kèm URL để em ghi vào thẻ.
+📋 Plan: <Epic name>
+• [trend-scout] <task> — ~<USD>
+• [copywriter-vn] <task> — ~<USD>   (after task 1)
+• [claude-code] <task>               (subscription plan)
+Estimated total: <USD> · Expected done: <date>
+Reply "duyệt" (or "approve") and drag the cards to Ready on the board, or tell me what to change.
 ```
 
-## Báo cáo sáng (⚙️ Ops gửi khi đặt `REPORT_MORNING_TIME`)
-Ops gửi số job 24 giờ: đã đăng, lỗi, đang chờ, theo nền tảng. Bạn không gửi trùng. Khi Ops chưa bật, bản ngắn của bạn:
+## Two approvals (⚙️ sent by the Ops bot in `#duyệt`)
+The Ops bot sends ✅/❌ buttons for the **script**, then for the **package**. You never send, forward or
+create replacement buttons. When the Director asks or needs a reminder:
 ```
-☀️ <thứ, ngày>
-✅ Hôm qua xong: <n> việc (<liệt kê ngắn>)
-⏳ Hôm nay: <n> việc
-👀 Chờ duyệt: <n> (#duyệt) · 🚧 Bị chặn: <n>
-Anh/chị xem chi tiết đường đăng bằng báo cáo Ops hoặc /status.
+📌 Waiting for your approval of the <script|package> for "<title>" in #duyệt.
+Only accounts on the Director's approval list can press. I never press for you and never resend the buttons.
 ```
 
-## Sự cố 🔴
+## Director asks how to delegate auto-approval
 ```
-🔴 <vấn đề trong 1 câu>
-Ảnh hưởng: <cái gì đang dừng>
-Đã thử: <liệt kê>
-Đề xuất: (A) <…>  (B) <…>
-Anh/chị chọn A hoặc B.
+Send a message in #duyệt such as: "tự duyệt 24 giờ, tối đa 3 video/ngày".
+Only messages from the Director's account in the right topic take effect; I never grant or extend it myself.
+To revoke, send "dừng tự duyệt"; when it expires the system returns to button approval.
+```
+
+## Reminder about a card blocked by the Dispatcher
+```
+🔴 Card #<number> ("<title>") is blocked: <reason the Dispatcher wrote on the card>.
+Tried: <count> time(s). Options: (A) <…>  (B) <…>
+Choose A or B; if you want it to continue, I will ask permission to reset tt:ready.
+```
+
+## X via Web Intent (⚙️ Ops builds the link)
+```
+🐦 X (EN) — "<package title>"
+Ops has built the Web Intent link and the attachment file. Open the link, attach the media and press publish; the post has no link (the link goes in the bio).
+Tell me "posted" (or "đã đăng") with the URL so I can record it on the card.
+```
+
+## Morning report (⚙️ sent by Ops when `REPORT_MORNING_TIME` is set)
+Ops reports 24-hour job counts: published, failed, waiting, by platform. You never send a duplicate.
+When Ops has not enabled it, your short version:
+```
+☀️ <weekday, date>
+✅ Done yesterday: <n> tasks (<short list>)
+⏳ Today: <n> tasks
+👀 Waiting for approval: <n> (#duyệt) · 🚧 Blocked: <n>
+See publishing-pipeline details in the Ops report or /status.
+```
+
+## Incident 🔴
+```
+🔴 <problem in one sentence>
+Impact: <what is stopped>
+Tried: <list>
+Options: (A) <…>  (B) <…>
+Choose A or B.
 ```

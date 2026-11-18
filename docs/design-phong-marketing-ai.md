@@ -481,7 +481,7 @@ Mỗi phase ứng với một năng lực rõ ràng: **nói chuyện được �
 |---|---|
 | `.github/workflows/ci.yml` | CI cho mọi PR và push lên `main` |
 | `.github/workflows/deploy.yml` | CD. **Tắt mặc định**, bật bằng biến repo `DEPLOY_ENABLED=true`. Chỉ chạy khi **chủ repo** kích hoạt. Có nút chạy tay để **rollback** về commit bất kỳ |
-| `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Phase hiện tại"), YAML, chuỗi giống token |
+| `scripts/check_repo.py` | Kiểm tra skill (frontmatter, file được nhắc tới, dòng "Current phase"), YAML, chuỗi giống token |
 | `scripts/dashboard_config.py` | Kiểm tra cấu hình dashboard trước deploy và trong verify: flag/profile, IPv4 Tailscale, 1–4 IP riêng biệt, credentials, quyền file |
 | `scripts/deploy.sh` | Tạo release `releases/<sha>`, đổi symlink `current`, chuẩn bị image, `docker compose up --force-recreate` (mount qua `current` chỉ phân giải lúc tạo container), healthcheck, giữ 5 bản, tự rollback |
 | `scripts/deploy-docker.sh` | Kéo image còn thiếu có thử lại/fallback mirror, kéo image nền trong `FROM`, đăng nhập Docker Hub tùy chọn, build bằng docker driver mặc định, thử lại build một lần khi lỗi mạng |
