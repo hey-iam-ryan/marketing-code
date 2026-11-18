@@ -74,10 +74,11 @@ LANGUAGE_MIN_FUNCTION_WORDS = 2
 BANNED_STOCK_PHRASES = (
     "Chuyện này nghe như bịa, nhưng là thật",
     "Bạn sẽ không tin",
-    "Chuyện có thật",
     "Biết thêm một chuyện rồi nhé",
 )
 _D_STROKE = str.maketrans("đĐ", "dD")
+# Chỉ so khớp trong một câu: dấu kết câu và xuống dòng cắt ngữ cảnh trước khi bỏ dấu.
+_SENTENCE_BREAK = re.compile(r"[.!?…\n]+")
 
 
 def _stock_words(text: str) -> tuple[str, ...]:
@@ -90,6 +91,19 @@ def _stock_words(text: str) -> tuple[str, ...]:
 _STOCK_PHRASES = tuple(
     (phrase, _stock_words(phrase)) for phrase in BANNED_STOCK_PHRASES
 )
+
+
+def _stock_hit(text: str) -> str | None:
+    """Tìm câu cố định trong từng câu; không nối từ xuyên dấu kết câu hay xuống dòng."""
+    for sentence in _SENTENCE_BREAK.split(text):
+        words = _stock_words(sentence)
+        for phrase, stock in _STOCK_PHRASES:
+            if any(
+                words[index:index + len(stock)] == stock
+                for index in range(len(words) - len(stock) + 1)
+            ):
+                return phrase
+    return None
 
 
 class TextPipelineError(Exception):
@@ -239,14 +253,16 @@ HOOK AND RETENTION (Channel Bible rules; every short video):
 - First sentence (0-3 seconds) is the most specific, strangest detail of the story (a number,
   an object, an action), taken from a sourced fact; do not open with a generic comment.
 - Banned fixed openers and closers, verbatim (the deterministic gate rejects them in
-  video.hook and in any scene narration): "Chuyện này nghe như bịa, nhưng là thật",
-  "Bạn sẽ không tin", "Chuyện có thật", "Biết thêm một chuyện rồi nhé".
+  video.title, video.hook, scenes[].visual.on_screen_text and in any scene narration):
+  "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin",
+  "Biết thêm một chuyện rồi nhé".
 - Five opener types: shocking number; action already in progress; a line quoted from a source;
   result first, cause after; contrast "everyone believes X, but...". Never use the same opener
-  type in three consecutive videos.
-- Plant an open loop before second 10: an unanswered question (for example "Nhưng điều lạ nhất
-  xảy ra sau đó"). Answer it only at about 70-85% of the duration.
-- End with one of two: a final line that connects back to the first line so viewers want to
+  type in three consecutive videos; this is guidance only, the gate does not check it.
+- Reveal the first twist before second 15 (frame cai-ket-bat-ngo keeps its twist at the end).
+  Right after that reveal, plant a new open loop and pay it off in the last 20% of the video.
+- End with the closing line. That closing line may be the surprising punchline itself, including
+  for cai-ket-bat-ngo; when there is room, add a loop-back to the first line so viewers want to
   rewatch, or a story-specific question that invites comments (not the generic "bạn nghĩ sao?").
 - Every hook detail must match a sourced fact; no exaggeration, no invented numbers.
 
@@ -542,22 +558,36 @@ def _language_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
     ]
 
 
-def _stock_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
-    """Cổng câu mở/kết cố định: hook và lời kể không được chứa câu Giám đốc đã loại."""
-    findings = []
-    for path, value in _viewer_texts(doc):
-        words = _stock_words(value) if isinstance(value, str) else ()
-        hit = next(
-            (
-                phrase
-                for phrase, stock in _STOCK_PHRASES
-                if any(
-                    words[index:index + len(stock)] == stock
-                    for index in range(len(words) - len(stock) + 1)
+def _stock_texts(doc: Mapping[str, Any]) -> list[tuple[str, object]]:
+    """Mọi chữ người xem thấy: tiêu đề, hook, lời kể và chữ trên hình của từng cảnh."""
+    video = doc.get("video")
+    video = video if isinstance(video, Mapping) else {}
+    items: list[tuple[str, object]] = [
+        ("$.video.title", video.get("title")),
+        ("$.video.hook", video.get("hook")),
+    ]
+    scenes = doc.get("scenes")
+    if isinstance(scenes, list):
+        for index, scene in enumerate(scenes):
+            if not isinstance(scene, Mapping):
+                continue
+            items.append((f"$.scenes[{index}].narration", scene.get("narration")))
+            visual = scene.get("visual")
+            if isinstance(visual, Mapping):
+                items.append(
+                    (
+                        f"$.scenes[{index}].visual.on_screen_text",
+                        visual.get("on_screen_text"),
+                    )
                 )
-            ),
-            None,
-        )
+    return items
+
+
+def _stock_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
+    """Cổng câu mở/kết cố định: chữ người xem thấy không được chứa câu Giám đốc đã loại."""
+    findings = []
+    for path, value in _stock_texts(doc):
+        hit = _stock_hit(value) if isinstance(value, str) else None
         if hit is not None:
             findings.append(
                 tools.scene_script.Finding(

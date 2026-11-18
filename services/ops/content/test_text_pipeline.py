@@ -48,9 +48,9 @@ CRITERIA = (
 BANNED_STOCK_PHRASES = (
     "Chuyện này nghe như bịa, nhưng là thật",
     "Bạn sẽ không tin",
-    "Chuyện có thật",
     "Biết thêm một chuyện rồi nhé",
 )
+PLAIN_STORY_PHRASE = "Đây là câu chuyện có thật về một người bán cầu thang."
 WRITER_MODEL = "meta-llama/writer-test:free"
 REVIEWER_MODEL = "qwen/reviewer-test:free"
 
@@ -128,6 +128,12 @@ def script_doc(
 
 def script_text(**kwargs):
     return yaml.safe_dump(script_doc(**kwargs), allow_unicode=True, sort_keys=False)
+
+
+def without_diacritics(text):
+    decomposed = unicodedata.normalize("NFD", text)
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return plain.translate(str.maketrans("đĐ", "dD")).upper()
 
 
 def english_script_text():
@@ -295,15 +301,24 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("do not open with a generic comment", system)
         self.assertIn("five opener types", system.lower())
         self.assertIn("three consecutive videos", system)
-        self.assertIn("before second 10", system)
-        self.assertIn("open loop", system)
-        self.assertIn("70-85%", system)
-        self.assertIn("connects back to the first line", system)
+        self.assertIn("Reveal the first twist before second 15", system)
+        self.assertIn("cai-ket-bat-ngo keeps its twist at the end", system)
+        self.assertIn("plant a new open loop", system)
+        self.assertIn("last 20% of the video", system)
+        self.assertNotIn("70-85%", system)
+        self.assertNotIn("70–85%", system)
+        self.assertNotIn("before second 10", system)
+        self.assertIn("surprising punchline itself", system)
+        self.assertIn("when there is room", system)
+        self.assertIn("loop-back", system)
         self.assertIn("not the generic", system)
         self.assertIn("no exaggeration", system)
         for phrase in BANNED_STOCK_PHRASES:
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, system)
+        self.assertNotIn('"Chuyện có thật"', system)
+        self.assertIn("video.title", system)
+        self.assertIn("visual.on_screen_text", system)
 
     def test_writer_prompt_lists_story_frames_from_scene_script(self):
         system = build_writer_messages(self.brief, self.bible_text)[0]["content"]
@@ -692,21 +707,61 @@ class PipelineTest(unittest.TestCase):
 
     def test_stock_phrase_gate_blocks_each_banned_phrase_in_the_hook(self):
         for phrase in BANNED_STOCK_PHRASES:
-            with self.subTest(phrase=phrase):
-                self.assertEqual(
-                    self.stock_errors(script_doc(hook=phrase)),
-                    [("BG-STOCK", "$.video.hook")],
-                )
+            for value in (phrase, without_diacritics(phrase)):
+                with self.subTest(phrase=phrase, value=value):
+                    self.assertEqual(
+                        self.stock_errors(script_doc(hook=value)),
+                        [("BG-STOCK", "$.video.hook")],
+                    )
 
     def test_stock_phrase_gate_blocks_each_banned_phrase_in_narration(self):
         for phrase in BANNED_STOCK_PHRASES:
-            with self.subTest(phrase=phrase):
-                doc = script_doc()
-                doc["scenes"][1]["narration"] = f"{phrase} Đoạn này kể diễn biến."
-                self.assertEqual(
-                    self.stock_errors(doc),
-                    [("BG-STOCK", "$.scenes[1].narration")],
+            for value in (phrase, without_diacritics(phrase)):
+                with self.subTest(phrase=phrase, value=value):
+                    doc = script_doc()
+                    doc["scenes"][1]["narration"] = f"{value} Đoạn này kể diễn biến."
+                    self.assertEqual(
+                        self.stock_errors(doc),
+                        [("BG-STOCK", "$.scenes[1].narration")],
+                    )
+
+    def test_stock_phrase_gate_blocks_a_banned_phrase_in_the_title(self):
+        doc = script_doc()
+        doc["video"]["title"] = "Bạn sẽ không tin chuyện này"
+        self.assertEqual(
+            self.stock_errors(doc), [("BG-STOCK", "$.video.title")]
+        )
+
+    def test_stock_phrase_gate_blocks_a_banned_phrase_in_on_screen_text(self):
+        doc = script_doc()
+        doc["scenes"][0]["visual"]["on_screen_text"] = "Biết thêm một chuyện rồi nhé"
+        self.assertEqual(
+            self.stock_errors(doc),
+            [("BG-STOCK", "$.scenes[0].visual.on_screen_text")],
+        )
+
+    def test_stock_phrase_gate_matches_inside_one_sentence(self):
+        doc = script_doc(
+            hook="Hôm đó chuyện này nghe như bịa, nhưng là thật với cả làng."
+        )
+        self.assertEqual(
+            self.stock_errors(doc), [("BG-STOCK", "$.video.hook")]
+        )
+
+    def test_stock_phrase_gate_does_not_match_across_sentence_boundaries(self):
+        for separator in (". ", "! ", "? ", "… ", "\n"):
+            with self.subTest(separator=separator):
+                doc = script_doc(
+                    hook=(
+                        "Chuyện này nghe như bịa"
+                        f"{separator}Nhưng là thật thì cả làng đều biết."
+                    )
                 )
+                self.assertEqual(self.stock_errors(doc), [])
+
+    def test_stock_phrase_gate_keeps_a_plain_story_phrase(self):
+        doc = script_doc(hook=PLAIN_STORY_PHRASE)
+        self.assertEqual(self.stock_errors(doc), [])
 
     def test_stock_phrase_gate_ignores_case_and_diacritics(self):
         doc = script_doc(hook="CHUYEN NAY NGHE NHU BIA, NHUNG LA THAT")

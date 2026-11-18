@@ -33,13 +33,13 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 ph
 - Độ dài câu: ngắn, tối đa 15 từ.
 - Mức hài hước: nhẹ, 1–2 câu đùa mỗi video; kết bằng một câu chốt bất ngờ.
 - Từ nên dùng: "hóa ra", "chuyện là thế này", từ đời thường dễ hiểu.
-- Từ cấm: lời tục, từ miệt thị; "sốc", "kinh hoàng", "bạn sẽ không tin" khi nội dung không đúng như vậy; mọi thông tin không có trong nguồn đã kiểm chứng.
+- Từ cấm: lời tục, từ miệt thị; "sốc", "kinh hoàng" khi nội dung không đúng như vậy; "bạn sẽ không tin" (cấm tuyệt đối); mọi thông tin không có trong nguồn đã kiểm chứng.
 
 ## 4. Mở bài, giữ chân và kết bài
-- **Câu đầu tiên (0–3 giây):** là chi tiết cụ thể, kỳ lạ nhất của chuyện (con số, đồ vật, hành động), lấy từ tình tiết đã có nguồn; không mở bằng câu bình luận chung. Cấm các câu mở/kết cố định: "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin", "Chuyện có thật", "Biết thêm một chuyện rồi nhé".
+- **Câu đầu tiên (0–3 giây):** là chi tiết cụ thể, kỳ lạ nhất của chuyện (con số, đồ vật, hành động), lấy từ tình tiết đã có nguồn; không mở bằng câu bình luận chung. Cấm các câu mở/kết cố định: "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin", "Biết thêm một chuyện rồi nhé".
 - **5 kiểu mở**, không dùng cùng một kiểu trong 3 video liên tiếp: con số gây sốc; hành động đang diễn ra; câu nói trích từ nguồn; kết quả trước, nguyên nhân sau; đối lập "ai cũng tin X, nhưng…".
-- **Vòng mở:** trước giây thứ 10 gài một câu hỏi chưa trả lời (ví dụ "Nhưng điều lạ nhất xảy ra sau đó"); chỉ trả lời ở khoảng 70–85% thời lượng.
-- **Kết bài:** chọn một trong hai — câu cuối nối về câu đầu để người xem muốn xem lại, hoặc một câu hỏi riêng của chuyện mời bình luận (không dùng câu chung "bạn nghĩ sao?").
+- **Vòng mở:** hé lộ twist đầu tiên trước giây thứ 15 (khung `cai-ket-bat-ngo` giữ twist ở cuối). Ngay sau khi hé lộ, gài một vòng mở mới (ví dụ "Nhưng điều lạ nhất xảy ra sau đó") và trả lời trong 20% cuối video.
+- **Kết bài:** câu cuối có thể chính là câu chốt bất ngờ, kể cả với khung `cai-ket-bat-ngo`; khi còn chỗ, thêm một câu nối về câu đầu để người xem muốn xem lại, hoặc một câu hỏi riêng của chuyện mời bình luận (không dùng câu chung "bạn nghĩ sao?").
 - **Trung thực ở hook:** mọi chi tiết ở hook phải đúng theo tình tiết có nguồn; không phóng đại, không bịa số.
 - **Chuyển đoạn:** chuyển đoạn bằng câu cụ thể của chuyện, không dùng câu chung lặp lại.
 
@@ -79,7 +79,7 @@ Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các k�
 ## 11. Lịch sử thay đổi
 | Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
 |---|---|---|---|
-| 1.3 | 2026-11-18 | Bỏ câu mở/kết cố định; thêm quy tắc mở bài, vòng mở giữ chân và kết bài theo quyết định của Giám đốc | Issue #374 |
+| 1.3 | 2026-11-18 | Bỏ câu mở/kết cố định; thêm quy tắc mở bài, vòng mở giữ chân và kết bài; căn vòng mở với twist trước giây 15 của Brand Guard | Issue #374 |
 | 1.2 | 2026-11-17 | Thời lượng kể tối đa 3 phút, ưu tiên ngắn gọn, theo quyết định của Giám đốc ngày 17/11/2026 | Issue #294, #307 |
 | 1.1 | 2026-11-15 | Đổi tên kênh thành **B52 Blast** (YouTube `@B52Blast`) theo quyết định của Giám đốc, thay cho Biết Thêm (`@bietthem.x`); chỉ đổi tên và handle, định vị, định dạng, nhân vật dẫn, giọng điệu, trụ cột và quy tắc giữ nguyên | — |
 | 0.1 | 2026-11-11 | Bản nháp đầu theo hướng kể chuyện lạ có thật (Q2) | — |
