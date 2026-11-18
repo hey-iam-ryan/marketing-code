@@ -2,6 +2,7 @@
 id: T072
 title: "[Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script"
 stream: S2
+issue: 374
 status: ready
 wait: []
 ---

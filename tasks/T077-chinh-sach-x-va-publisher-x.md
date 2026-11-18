@@ -2,6 +2,7 @@
 id: T077
 title: "[Hậu] Nghiên cứu chính sách X và dựng Publisher X"
 stream: S4
+issue: 379
 status: ready
 wait: []
 ---

@@ -2,6 +2,7 @@
 id: T074
 title: "[Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh"
 stream: S2
+issue: 376
 status: inbox
 wait: [T059]
 ---

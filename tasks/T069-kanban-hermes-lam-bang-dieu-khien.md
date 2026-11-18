@@ -2,6 +2,7 @@
 id: T069
 title: "[Ryan] Kanban của Hermes làm bảng điều khiển luồng việc"
 stream: S4
+issue: 349
 status: ready
 wait: []
 ---
