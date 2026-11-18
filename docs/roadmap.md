@@ -1,11 +1,11 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 56/70 task xong.
+Tiến độ chung: 56/79 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
-Tiến độ: 9/9
+Tiến độ: 9/10
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -18,10 +18,11 @@ Tiến độ: 9/9
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
 | T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | xong | — | #201 |
+| T073 | [Ryan] Skill copywriting và marketing cho Hermes, dựng từ hook playbook | inbox | T072 | — |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 21/26
+Tiến độ: 21/29
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -51,10 +52,13 @@ Tiến độ: 21/26
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | xong | — | #294 |
 | T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | dang-lam | — | #311 |
 | T070 | Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động | dang-lam | — | #364 |
+| T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | ready | — | — |
+| T074 | [Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh | inbox | T059 | — |
+| T079 | [Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban | ready | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 9/11
+Tiến độ: 9/15
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -69,10 +73,14 @@ Tiến độ: 9/11
 | T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
 | T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | #291 |
+| T071 | [Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b) | ready | — | — |
+| T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | inbox | T072 | — |
+| T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | ready | — | — |
+| T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | ready | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 17/24
+Tiến độ: 17/25
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -100,3 +108,4 @@ Tiến độ: 17/24
 | T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | — |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | — |
 | T069 | [Ryan] Kanban của Hermes làm bảng điều khiển luồng việc | ready | — | — |
+| T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | ready | — | — |
