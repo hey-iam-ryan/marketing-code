@@ -1,4 +1,4 @@
-"""Mount của Video Factory và skill Hermes trong compose (T052, T073).
+"""Mount của Video Factory và các skill Hermes chỉ đọc trong compose (T052).
 
 ``content.motion._load_tool`` nạp ``<VIDEO_FACTORY_DIR>/<name>.py`` bằng importlib, nên
 file nào không được mount chỉ đọc vào ``/app/video-factory`` sẽ làm cả lượt motion ném

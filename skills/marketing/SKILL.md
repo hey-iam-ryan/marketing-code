@@ -42,7 +42,7 @@ for a phase that is not running. Rotate the frame (`chuyen-la`, `cu-lua`, `doi-d
 in `references/weekly-mix.md`.
 
 ## Reading the numbers
-Use only numbers that reach you in an Ops report, the weekly Analyst section, the baseline report,
+Use only numbers that reach you in an Ops report, the weekly Analyst section, the baseline report (when it exists),
 or a figure the Director gives you. Never estimate, never infer from a board column, never invent a
 percentage. If a number is missing, say it is missing.
 
@@ -84,9 +84,9 @@ percentage. If a number is missing, say it is missing.
 The detailed checklist and a filled example are in `references/trend-to-card.md`.
 
 ## When the Director wants a script changed
-The rewrite belongs to the **Copywriter pipeline in Ops**. Record the Director's note on the card and
-say that Ops will produce a new draft with an approval button. You never rewrite the script yourself,
-never paste script text in chat, and never treat a chat message as approval.
+There is no rewrite tool yet. Explain the options that exist today: approve, reject with ❌ (that
+video stops), or create a new card that carries the note. Never promise a new draft, never rewrite the
+script yourself, never paste script text in chat, and never treat a chat message as approval.
 
 ## Reporting a plan
 - Show the pillar and frame for every card, mark the source status (enough or missing), and name the

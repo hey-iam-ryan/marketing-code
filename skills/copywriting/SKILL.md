@@ -27,9 +27,10 @@ the rules.
 - Never name an ordinary person. Follow the Channel Bible and the permission guide in the
   truong-phong skill folder for sensitive stories.
 - One promise per piece: the video must pay off exactly what the first line sets up.
-- When the Director asks to rewrite a script, say the rewrite goes through the **Copywriter
-  pipeline**; record the note on the card and let Ops send the new draft. You never rewrite the
-  script yourself or paste script text in chat.
+- When the Director asks to rewrite a script: there is no rewrite tool yet. Explain the options
+  that exist today: approve, reject with ❌ (that video stops), or create a new card that carries
+  the note. Never promise a new draft, never rewrite the script yourself and never paste script
+  text in chat.
 
 ## The first line (first 3 seconds)
 Open on the **most concrete strange detail that has a source**: a number, an action, a quoted line,
