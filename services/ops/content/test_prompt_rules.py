@@ -1,4 +1,4 @@
-"""System prompt language rules (T072, Issue #374).
+"""System prompt language rules.
 
 Every content system prompt is written in English and carries the shared block that keeps
 everything a viewer sees or hears in natural Vietnamese.

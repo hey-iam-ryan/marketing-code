@@ -51,12 +51,24 @@ STATUS_NEEDS_DIRECTOR = "needs_director"
 _TRAILING_FENCE = re.compile(r"^```[A-Za-z0-9_-]*\s*\n(.*)\n```$", re.DOTALL)
 _BIBLE_VERSION = re.compile(r"\|\s*Phi[eê]n b[aả]n\s*\|\s*([^|\n]+?)\s*\|")
 _BIBLE_DRAFT = re.compile(r"b[aả]n nh[aá]p|\(nh[aá]p\)|\bdraft\b", re.IGNORECASE)
-# Cổng ngôn ngữ: câu đủ nhiều từ mà không có ký tự Latin có dấu nào coi là không phải tiếng Việt.
+# Cổng ngôn ngữ: chỉ nhận chữ riêng của tiếng Việt, không nhận mọi chữ Latin có dấu.
 _LETTER_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 _VIETNAMESE_LETTER = re.compile(
-    r"[\u00c0-\u00ff\u0100-\u017f\u01a0-\u01b0\u1ea0-\u1ef9]"
+    r"[ăâđêôơưĂÂĐÊÔƠƯ"
+    r"àáảãạèéẻẽẹìíỉĩịòóỏõọùúủũụỳýỷỹỵ"
+    r"ÀÁẢÃẠÈÉẺẼẸÌÍỈĨỊÒÓỎÕỌÙÚỦŨỤỲÝỶỸỴ"
+    r"\u1ea0-\u1ef9]"
+)
+# Hư từ tiếng Anh dùng để nhận câu tiếng Anh, so khớp nguyên từ không phân biệt hoa thường.
+_ENGLISH_FUNCTION_WORDS = frozenset(
+    {
+        "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for", "with",
+        "is", "are", "was", "were", "be", "been", "this", "that", "it", "he", "she",
+        "they", "his", "her", "their", "from", "by", "as", "but", "not",
+    }
 )
 LANGUAGE_MIN_WORDS = 4
+LANGUAGE_MIN_FUNCTION_WORDS = 2
 
 
 class TextPipelineError(Exception):
@@ -444,14 +456,25 @@ def _json_serializable_error(doc: Mapping[str, Any]) -> str | None:
 
 
 def _english_only(text: object) -> bool:
-    """Câu có ít nhất 4 từ (2+ chữ cái) và không có ký tự Latin có dấu: coi là tiếng Anh."""
+    """Câu tiếng Anh: đủ từ (2+ chữ cái) và có nhiều hư từ tiếng Anh hơn từ mang chữ Việt.
+
+    Một từ mượn có dấu dùng chung như "café" không đủ để cứu câu tiếng Anh, còn câu có nhiều
+    từ mang chữ Việt vẫn là tiếng Việt. Tên riêng và câu quá ngắn đi qua cổng để giữ nguyên
+    tên riêng, không dịch.
+    """
     if not isinstance(text, str):
         return False
     value = text.strip()
-    words = [word for word in _LETTER_WORD.findall(value) if len(word) >= 2]
-    if len(words) < LANGUAGE_MIN_WORDS:
+    words = _LETTER_WORD.findall(value)
+    if len([word for word in words if len(word) >= 2]) < LANGUAGE_MIN_WORDS:
         return False
-    return _VIETNAMESE_LETTER.search(value) is None
+    function_words = sum(
+        1 for word in words if word.lower() in _ENGLISH_FUNCTION_WORDS
+    )
+    if function_words < LANGUAGE_MIN_FUNCTION_WORDS:
+        return False
+    vietnamese_words = sum(1 for word in words if _VIETNAMESE_LETTER.search(word))
+    return vietnamese_words < function_words
 
 
 def _viewer_texts(doc: Mapping[str, Any]) -> list[tuple[str, object]]:

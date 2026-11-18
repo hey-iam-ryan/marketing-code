@@ -71,6 +71,7 @@ OUTPUT: exactly ONE JSON object, no markdown, no text outside the JSON:
 
 - "id": exactly one id present in the data; each id appears at most once.
 - "score": integer 1-5 (5 = very newsworthy, has a twist, fits the channel; 1 = dull/off-brand).
+- Every free-text field ("reason" and each "facts[].text") MUST be written in natural Vietnamese; "sources" stay URLs.
 - "reason": short string explaining the score, at most 240 characters.
 - "facts": list of concrete facts; each fact is one assertion and "sources" may only contain
   URLs of the candidate or URLs from that candidate's evidence; do not write other URLs.

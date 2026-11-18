@@ -840,7 +840,7 @@ class RecordTest(DirectorCase):
         self.assertEqual(record["render_request_sha256"], "sha256:" + "a" * 64)
         self.assertEqual(record["script_hash"], "sha256:" + "b" * 64)
         self.assertEqual(record["voice_digest"], "sha256:" + "c" * 64)
-        self.assertEqual(record["prompt_version"], "render-director-v1")
+        self.assertEqual(record["prompt_version"], "render-director-v2")
         self.assertIn("checked_at", record)
         self.assertTrue(
             render_director.already_reviewed(record, {}, "sha256:" + "a" * 64)

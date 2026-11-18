@@ -124,6 +124,15 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(facts[0].text, "Tình tiết")
 
 
+class VietnameseFieldTest(unittest.TestCase):
+    def test_prompt_requires_vietnamese_reason_and_fact_text(self):
+        self.assertIn(
+            'Every free-text field ("reason" and each "facts[].text")'
+            " MUST be written in natural Vietnamese",
+            SYSTEM_PROMPT,
+        )
+
+
 class PromptInjectionTest(unittest.TestCase):
     def test_wikipedia_snippet_requires_both_sources(self):
         prompt, _ = build_prompt([ITEM])

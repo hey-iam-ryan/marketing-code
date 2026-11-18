@@ -1,4 +1,4 @@
-"""Shared language rules for the content LLM roles (T072, Issue #374).
+"""Shared language rules for the content LLM roles.
 
 System prompts are written in English because models follow English instructions more
 reliably. Everything a viewer sees or hears stays Vietnamese, so every system prompt embeds

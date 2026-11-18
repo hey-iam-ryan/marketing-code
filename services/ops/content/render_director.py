@@ -82,7 +82,7 @@ from content.prompt_rules import VIETNAMESE_OUTPUT_RULE
 from content.textutil import prompt_safe_text
 
 ROLE = "render-director"
-PROMPT_VERSION = "render-director-v1"
+PROMPT_VERSION = "render-director-v2"
 ENV_ENABLED = "RENDER_DIRECTOR_ENABLED"
 ENV_BUDGET = "RENDER_DIRECTOR_BUDGET_SECONDS"
 ENV_MAX_SCENES = "RENDER_DIRECTOR_MAX_SCENES"

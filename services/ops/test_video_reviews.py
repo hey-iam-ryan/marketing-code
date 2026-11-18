@@ -87,7 +87,7 @@ class StoreFixture(unittest.TestCase):
             "content_id": "vn-0001",
             "account": "youtube-main",
             "model": "deepseek-v4.1-flash",
-            "prompt_version": "frame-review-v1",
+            "prompt_version": "frame-review-v2",
             "status": "reviewed",
             "avg_score": 4.0,
             "frames_reviewed": sum(1 for row in frames if row["status"] == "reviewed"),
@@ -416,7 +416,7 @@ class SaveTest(StoreFixture):
         self.assertEqual(row[0], "vn-0001")
         self.assertEqual(row[1], "youtube-main")
         self.assertEqual(row[2], "deepseek-v4.1-flash")
-        self.assertEqual(row[3], "frame-review-v1")
+        self.assertEqual(row[3], "frame-review-v2")
         self.assertEqual(row[4], "reviewed")
         self.assertIsNone(row[5])
         self.assertEqual(row[6], 4.0)
@@ -748,7 +748,7 @@ class PromptNotesTest(unittest.TestCase):
                 channel=channel_from_content_id(content_id),
                 account=account,
                 model="fake/vision",
-                prompt_version="frame-review-v1",
+                prompt_version="frame-review-v2",
                 status="reviewed",
                 avg_score=3.0,
                 frames_reviewed=1,
@@ -876,7 +876,7 @@ class LatestSummaryTest(unittest.TestCase):
             "content_id": "vn-0001",
             "account": "youtube-main",
             "model": "fake/vision",
-            "prompt_version": "frame-review-v1",
+            "prompt_version": "frame-review-v2",
             "status": "reviewed",
             "avg_score": 4.0,
             "frames_reviewed": sum(1 for row in frames if row["status"] == "reviewed"),
@@ -1075,7 +1075,7 @@ def director_review(**overrides):
     values = {
         "content_id": "vn-0001",
         "model": "deepseek-v4.1-flash",
-        "prompt_version": "render-director-v1",
+        "prompt_version": "render-director-v2",
         "status": "ok",
         "requests": 1,
         "scenes_reviewed": 1,
@@ -1220,7 +1220,7 @@ class DirectorMigrationTest(unittest.TestCase):
                     content_id="vn-0001",
                     account="youtube-main",
                     model="fake/vision",
-                    prompt_version="frame-review-v1",
+                    prompt_version="frame-review-v2",
                     status="reviewed",
                     avg_score=4.0,
                     frames_reviewed=1,
@@ -1313,7 +1313,7 @@ class DirectorSaveTest(StoreFixture):
                 "vn-0001",
                 "vn",
                 "deepseek-v4.1-flash",
-                "render-director-v1",
+                "render-director-v2",
                 "changed",
                 None,
                 3,

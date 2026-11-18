@@ -586,6 +586,74 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual([finding.path for finding in errors], ["$.scenes[0].narration"])
         self.assertEqual(errors[0].code, "BG-LANG")
 
+    def test_language_gate_blocks_english_narration_with_a_shared_accent(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = (
+            "The café opened early and served coffee to every guest."
+        )
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual([finding.path for finding in errors], ["$.scenes[0].narration"])
+        self.assertEqual(errors[0].code, "BG-LANG")
+
+    def test_language_gate_blocks_a_plain_english_sentence(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = (
+            "The man walked into the bank and asked for money"
+        )
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual([finding.path for finding in errors], ["$.scenes[0].narration"])
+        self.assertEqual(errors[0].code, "BG-LANG")
+
+    def test_language_gate_keeps_english_proper_nouns_without_function_words(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = "NASA SpaceX Blue Origin Boeing"
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
+    def test_language_gate_keeps_a_product_name_with_unaccented_vietnamese(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = "iPhone 15 Pro Max ra mat"
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
+    def test_language_gate_keeps_normal_vietnamese_narration(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = (
+            "Người đàn ông bước vào ngân hàng và hỏi vay tiền."
+        )
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
     def test_reviewer_reply_with_a_misspelled_criterion_is_asked_again(self):
         body = json.loads(guard_response(5))
         body["reasons"][-1]["criterion"] = "an-toan-ngu-that"
