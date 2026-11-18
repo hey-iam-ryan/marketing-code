@@ -505,6 +505,12 @@ services:
     profiles: ["video-2-5d"]
     network_mode: none
     read_only: true
+    # Blender + ffmpeg chạy theo lượt trên GPU1 dùng chung; trần RAM gồm cả tmpfs /tmp.
+    mem_limit: ${VIDEO_2_5D_MEM_LIMIT:-4g}
+    # Chỉ user thường trong container: không cần capability nào ngoài bộ mặc định.
+    cap_drop:
+      - ALL
+    pids_limit: 512
     environment:
       NVIDIA_DRIVER_CAPABILITIES: all
       VIDEO_2_5D_DEADLINE_S: ${VIDEO_2_5D_DEADLINE_S:-3600}
@@ -514,13 +520,13 @@ services:
     volumes:
       - content-data:/packages:ro
       - type: bind
-        source: ${WHISPER_MODEL_HOST_DIR:-/home/haukun/marketing-deploy/shared/models/whisper}
+        source: ${WHISPER_MODEL_HOST_DIR:-/srv/marketing/models/whisper}
         target: /models/whisper
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${VIDEO_2_5D_OUT_HOST_DIR:-/home/haukun/marketing-deploy/shared/compare}
+        source: ${VIDEO_2_5D_OUT_HOST_DIR:-/srv/marketing/compare}
         target: /out
         bind:
           create_host_path: false

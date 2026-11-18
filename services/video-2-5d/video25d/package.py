@@ -41,7 +41,11 @@ def load(root, content_id):
         raise ValueError("unsafe voice directory")
     if not isinstance(script, dict) or not isinstance(script.get("scenes"), list) or not script["scenes"]:
         raise ValueError("invalid script scenes")
-    scenes = {scene["id"]: scene for scene in script["scenes"]}
+    scenes = {}
+    for scene in script["scenes"]:
+        if not isinstance(scene, dict) or not isinstance(scene.get("id"), str) or not scene["id"]:
+            raise ValueError("invalid scene")
+        scenes[scene["id"]] = scene
     if len(scenes) != len(script["scenes"]):
         raise ValueError("duplicate scene id")
     items = manifest.get("sentences", [])
@@ -55,6 +59,8 @@ def load(root, content_id):
         narration[scene_id] = [m.group(0).strip() for m in SENTENCE.finditer(text) if m.group(0).strip()]
         offsets[scene_id] = 0
     for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("invalid sentence")
         name = item.get("file", "")
         duration = float(item.get("duration_s", 0))
         if item.get("scene_id") not in scenes or not WAV.fullmatch(name) or not isinstance(item.get("text"), str) or not math.isfinite(duration) or duration <= 0:

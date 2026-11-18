@@ -41,7 +41,7 @@ service. Không copy nguyên file vào repo.
 
 ```
 gói Video Factory (ro)            container video-2-5d (network none, GPU1)              thư mục compare (rw)
-script.yaml, voice.json,  ──>  words.py (faster-whisper, khớp chữ kịch bản)  ──> 
+script.yaml, voice.json,  ──>  words.py (faster-whisper, khớp chữ kịch bản)  ──>
 voice/*.wav, video.mp4         shots.py (shot list theo câu, ~2 s, cắt sớm 0,12 s)
                                chars.py / textures.py (PIL, font Linux)
                                blender/build.py (set + host + camera theo marker)

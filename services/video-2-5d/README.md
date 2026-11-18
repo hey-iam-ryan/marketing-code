@@ -57,15 +57,15 @@ host: scripts/compare_video_pipelines.py ─ docker compose run + lấy mẫu nv
   (`VIDEO_2_5D_GPU`, mặc định `1`) vì GPU0 do service khác giữ.
 - Image `marketing/video-2-5d:0.1.0` build từ `services/video-2-5d/Dockerfile`
   (Blender 4.2.17 LTS tải lúc build, có kiểm tra SHA-256; ffmpeg; font Noto).
-- Model faster-whisper `small` trên host tại
-  `/home/haukun/marketing-deploy/shared/models/whisper` (mount chỉ đọc). Image không
-  chứa model; tải một lần trên host có mạng **sau khi đã build image**:
+- Model faster-whisper `small` trên host tại `/srv/marketing/models/whisper`
+  (`WHISPER_MODEL_HOST_DIR`, mount chỉ đọc). Image không chứa model; tải một lần trên
+  host có mạng **sau khi đã build image** (đổi đường dẫn nếu operator đặt model chỗ khác):
 
 ```sh
-mkdir -p /home/haukun/marketing-deploy/shared/models/whisper
+mkdir -p /srv/marketing/models/whisper
 docker run --rm --user "$(id -u):$(id -g)" \
   -e HF_HUB_OFFLINE=0 -e HF_HUB_DISABLE_XET=1 -e HF_HOME=/tmp/huggingface \
-  -v /home/haukun/marketing-deploy/shared/models/whisper:/models \
+  -v /srv/marketing/models/whisper:/models \
   marketing/video-2-5d:0.1.0 \
   python -c 'from huggingface_hub import snapshot_download; snapshot_download("Systran/faster-whisper-small", local_dir="/models")'
 ```
@@ -77,7 +77,7 @@ Không commit model, media hay file `.env` vào repo.
 Trên host, từ thư mục repo (không cần quyền root):
 
 ```sh
-cd /home/haukun/orca/workspaces/marketing-code/feat-video-2-5d-compare
+cd <thư-mục-repo>
 docker compose -f infra/docker-compose.yml --profile video-2-5d build video-2-5d
 python3 scripts/compare_video_pipelines.py vn-0201
 ```
@@ -85,25 +85,39 @@ python3 scripts/compare_video_pipelines.py vn-0201
 Lệnh cần gói đã `render.done` trong volume `marketing_content-data` (gói được mount
 `:ro`), chạy container `--rm` với `network_mode: none` và rootfs chỉ đọc, lấy mẫu
 `nvidia-smi` + `docker stats` mỗi giây, rồi ghép bản cạnh nhau. `content_id` phải khớp
-`^[a-z0-9][a-z0-9-]{0,63}$`; thư mục kết quả phải trống. Biến môi trường tùy chọn:
+`^[a-z0-9][a-z0-9-]{0,63}$`; thư mục kết quả phải trống. Biến môi trường tùy chọn
+(đặt trong `infra/settings.env` hoặc export trước khi chạy):
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `VIDEO_2_5D_GPU` | `1` | GPU dùng để render và lấy mẫu VRAM |
 | `VIDEO_2_5D_DEADLINE_S` | `3600` | Deadline tổng của lượt dựng trong container |
-| `VIDEO_2_5D_OUT_HOST_DIR` | `/home/haukun/marketing-deploy/shared/compare` | Thư mục kết quả trên host |
+| `VIDEO_2_5D_MEM_LIMIT` | `4g` | Trần RAM của container (`mem_limit`), gồm cả `tmpfs` `/tmp` |
+| `WHISPER_MODEL_HOST_DIR` | `/srv/marketing/models/whisper` | Thư mục model faster-whisper trên host, mount chỉ đọc |
+| `VIDEO_2_5D_OUT_HOST_DIR` | `/srv/marketing/compare` | Thư mục kết quả trên host |
 | `VIDEO_2_5D_UID`, `VIDEO_2_5D_GID` | user chạy lệnh | Quyền ghi thư mục kết quả |
+
+Container bị giới hạn thêm `cap_drop: [ALL]` và `pids_limit: 512`; Blender + ffmpeg
+không cần capability nào ngoài bộ mặc định của user thường.
 
 Kết quả trong `$VIDEO_2_5D_OUT_HOST_DIR/<content_id>/`:
 
 - `video-2-5d.mp4` — bản 2.5D 1080x1920 30 fps;
 - `video-factory.mp4` — bản sao `video.mp4` của gói (chỉ đọc, không sửa gói);
-- `side-by-side.mp4` — ghép cạnh nhau 1080x1920 (mỗi bên 540x960, nhãn "Video Factory"
-  và "2.5D", audio của Video Factory);
+- `side-by-side.mp4` — ghép cạnh nhau 1080x960 (mỗi bên 540x960, giữ nguyên chiều cao
+  nguồn), nhãn "Video Factory" và "2.5D", audio của Video Factory;
 - `report.json` — engine, thời gian từng bước, số shot/frame, độ dài, lệch audio–hình,
   nguồn audio, `ai_disclosure`; có `"internal_comparison_only": true`;
 - `compare.json`, `compare.md` — thông số hai video (độ phân giải, fps, độ dài, dung
   lượng), thời gian dựng, VRAM/RAM đỉnh; cũng có `"internal_comparison_only": true`.
+
+Trong thư mục kết quả chỉ giữ file trên cùng `words.json` (mốc thời gian dùng cho phụ
+đề). `work/` (frame PNG, nhân vật, texture, `scene.json`, `sentences.json`; khoảng 500 MB
+mỗi lượt), `picture.mp4` và `captions.ass` là trung gian nên bị xoá khi lượt dựng thành
+công. Lượt dựng lỗi thì container xoá **toàn bộ** `/out/<content_id>` của lượt đó, vì
+lần chạy sau yêu cầu thư mục kết quả trống; không có gì được ghi vào gói hay volume
+`marketing_content-data`. Bước xoá chỉ chạy trên đường dẫn đã kiểm tra nằm ngay trong
+`/out` (không phải symlink) và dùng `shutil.rmtree` không đi theo symlink bên trong.
 
 `report.json` thiếu cờ `internal_comparison_only: true` thì lệnh so sánh từ chối chạy
 tiếp. Gói gốc được băm trước/sau; nếu đổi, lệnh báo lỗi.

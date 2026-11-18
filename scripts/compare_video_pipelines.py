@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "infra" / "docker-compose.yml"
-DEFAULT_OUT = "/home/haukun/marketing-deploy/shared/compare"
+DEFAULT_OUT = "/srv/marketing/compare"
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z", re.ASCII)
 MEMORY_PATTERN = re.compile(r"\s*([\d.]+)\s*(B|kB|MB|GB|TB|KiB|MiB|GiB|TiB)\s*", re.I)
 

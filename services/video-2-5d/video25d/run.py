@@ -3,12 +3,18 @@ import argparse
 import json
 import math
 import os
+import shutil
+import signal
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 from . import chars, compose, final, package, shots, textures
+
+# File trung gian của một lượt dựng; xoá sau khi thành công để thư mục kết quả chỉ còn
+# video-2-5d.mp4, report.json và words.json.
+INTERMEDIATE_FILES = ("picture.mp4", "captions.ass")
 
 
 def atomic_json(path, value):
@@ -36,22 +42,51 @@ def probe(path, stream, timeout):
     return duration
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--package", required=True)
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-    source = Path(args.package)
-    if source != Path("/packages") / source.name:
-        raise ValueError("package must be /packages/<id>")
+def discard_tree(path, parent):
+    """Delete a directory this run created, without following symlinks."""
+    path = Path(path)
+    parent = Path(parent).resolve(strict=True)
+    if path.is_symlink():
+        raise ValueError("refusing to delete a symlink")
+    resolved = path.resolve()
+    if resolved.parent != parent:
+        raise ValueError("refusing to delete outside output")
+    if resolved.exists():
+        # rmtree bỏ symlink bên trong thay vì đi theo chúng.
+        shutil.rmtree(resolved)
+
+
+def discard_file(path, parent):
+    """Delete an intermediate file of this run, without following symlinks."""
+    path = Path(path)
+    parent = Path(parent).resolve(strict=True)
+    if path.is_symlink():
+        raise ValueError("refusing to delete a symlink")
+    if path.exists():
+        if path.resolve().parent != parent:
+            raise ValueError("refusing to delete outside output")
+        path.unlink()
+
+
+def execute(output, out_root, render_function):
+    """Run one render: discard partial output on failure, intermediates on success.
+
+    `output` phải là thư mục rỗng ngay dưới `out_root` (/out/<id>) trước khi gọi.
+    """
+    try:
+        render_function()
+    except BaseException:
+        # Thư mục dở sẽ chặn lượt sau (yêu cầu /out/<id> rỗng), nên xoá cả lượt này.
+        discard_tree(output, out_root)
+        raise
+    discard_tree(Path(output) / "work", output)
+    for name in INTERMEDIATE_FILES:
+        discard_file(Path(output) / name, output)
+
+
+def render(source, output):
+    """Render the package into an empty output directory; caller owns cleanup."""
     directory, script, manifest, sentences = package.load("/packages", source.name)
-    out_root = Path("/out").resolve(strict=True)
-    output = Path(args.out)
-    if output != Path("/out") / source.name or output.is_symlink():
-        raise ValueError("output must be /out/<id> and not a symlink")
-    output.mkdir(exist_ok=True)
-    if output.resolve().parent != out_root or any(output.iterdir()):
-        raise ValueError("output must be an empty directory inside /out")
     work_dir = output / "work"
     work_dir.mkdir()
     frames = work_dir / "frames"
@@ -115,6 +150,31 @@ def main():
                 "duration_s": video_duration, "audio_duration_s": final_audio_duration,
                 "audio_delta_s": abs(video_duration - final_audio_duration), "audio_source": audio_source,
                 "ai_disclosure": script.get("video", {}).get("ai_disclosure")})
+
+
+def _interrupt(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    # Python là PID 1 trong container nên SIGTERM mặc định bị bỏ qua; đổi thành ngoại lệ
+    # để lượt dựng dở vẫn đi qua bước dọn /out/<id> (docker stop của lệnh so sánh).
+    signal.signal(signal.SIGTERM, _interrupt)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+    source = Path(args.package)
+    if source != Path("/packages") / source.name:
+        raise ValueError("package must be /packages/<id>")
+    out_root = Path("/out").resolve(strict=True)
+    output = Path(args.out)
+    if output != Path("/out") / source.name or output.is_symlink():
+        raise ValueError("output must be /out/<id> and not a symlink")
+    output.mkdir(exist_ok=True)
+    if output.resolve().parent != out_root or any(output.iterdir()):
+        raise ValueError("output must be an empty directory inside /out")
+    execute(output, out_root, lambda: render(source, output))
 
 
 if __name__ == "__main__":

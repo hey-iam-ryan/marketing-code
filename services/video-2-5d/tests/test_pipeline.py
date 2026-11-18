@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from video25d import final, package, shots, words  # noqa: E402
+from video25d import final, package, run, shots, words  # noqa: E402
 
 
 class PackageTests(unittest.TestCase):
@@ -43,6 +43,64 @@ class PackageTests(unittest.TestCase):
             package.load(self.root, "vn-1")
         with self.assertRaises(ValueError):
             package.checked_dir(self.root, "../outside")
+
+    def test_rejects_scene_without_string_id(self):
+        for scene in ("  - text\n", "  - [1, 2]\n", "  - id: [1]\n", "  - id: s1\n  - id: s1\n"):
+            with self.subTest(scene=scene):
+                (self.pkg / "script.yaml").write_text("scenes:\n" + scene, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    package.load(self.root, "vn-1")
+
+    def test_rejects_sentence_that_is_not_mapping(self):
+        for item in ("[1]", "null", '"Xin chào"'):
+            with self.subTest(item=item):
+                (self.pkg / "voice.json").write_text(json.dumps({"sentences": [json.loads(item)]}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    package.load(self.root, "vn-1")
+
+
+class CleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out_root = Path(self.tmp.name) / "out"
+        self.out_root.mkdir()
+        self.output = self.out_root / "vn-1"
+        self.output.mkdir()
+
+    def test_failure_removes_partial_output(self):
+        def render():
+            (self.output / "work" / "frames").mkdir(parents=True)
+            (self.output / "work" / "frames" / "f_0001.png").write_bytes(b"png")
+            (self.output / "words.json").write_text("[]", encoding="utf-8")
+            raise RuntimeError("render failed")
+
+        with self.assertRaisesRegex(RuntimeError, "render failed"):
+            run.execute(self.output, self.out_root, render)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.out_root.iterdir()), [])
+
+    def test_success_keeps_results_and_removes_work_and_intermediates(self):
+        def render():
+            (self.output / "work" / "frames").mkdir(parents=True)
+            for name in ("work/frames/f_0001.png", "picture.mp4", "captions.ass",
+                         "video-2-5d.mp4", "report.json", "words.json"):
+                (self.output / name).write_bytes(b"x")
+
+        run.execute(self.output, self.out_root, render)
+        self.assertEqual(sorted(path.name for path in self.output.iterdir()),
+                         ["report.json", "video-2-5d.mp4", "words.json"])
+
+    def test_refuses_to_follow_symlink_out_of_output(self):
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep", encoding="utf-8")
+        (self.output / "work").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            run.discard_tree(self.output / "work", self.output)
+        self.assertTrue((outside / "keep.txt").is_file())
+        with self.assertRaisesRegex(ValueError, "outside output"):
+            run.discard_tree(outside, self.output)
 
 
 class TimingTests(unittest.TestCase):
