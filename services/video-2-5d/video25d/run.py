@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import chars, compose, final, package, shots, textures
+from . import compose, final, package, shots
 
 # File trung gian của một lượt dựng; xoá sau khi thành công để thư mục kết quả chỉ còn
 # video-2-5d.mp4, report.json và words.json.
@@ -86,6 +86,9 @@ def execute(output, out_root, render_function):
 
 def render(source, output):
     """Render the package into an empty output directory; caller owns cleanup."""
+    # Pillow chỉ có trong image; import ở đây để test dọn thư mục chạy được trên CI không có Pillow.
+    from . import chars, textures
+
     directory, script, manifest, sentences = package.load("/packages", source.name)
     work_dir = output / "work"
     work_dir.mkdir()
