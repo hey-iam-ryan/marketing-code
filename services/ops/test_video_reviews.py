@@ -1551,6 +1551,18 @@ class DirectorNotesTest(unittest.TestCase):
         self.assertIn("2 cảnh", notes)
         self.assertLessEqual(len(notes), MAX_NOTE_CHARS)
 
+    def test_scenes_without_labels_are_not_counted_as_errors(self):
+        self.seed(
+            scenes=[
+                director_scene(scene_id="s1", issues=("hien_som",)),
+                director_scene(scene_id="s2", issues=()),
+            ]
+        )
+        notes = director_notes_for("vn-0001", self.env)
+        self.assertIn("hien_som (1)", notes)
+        self.assertIn("1 cảnh", notes)
+        self.assertNotIn("2 cảnh", notes)
+
     def test_only_scenes_with_a_broken_sequence_are_counted(self):
         self.seed(
             scenes=[

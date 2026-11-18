@@ -4422,8 +4422,9 @@ class VideoFactoryRenderStep:
         Chỉ gọi khi ``RENDER_DIRECTOR_ENABLED`` bật (tức Đạo diễn đã chạy); DB lấy cùng
         biến ``VIDEO_REVIEW_STATE_DB`` với bước review frame. Mọi lỗi (thiếu quyền, đĩa,
         DB hỏng) chỉ thành **một** dòng WARNING: quan sát không bao giờ được đổi
-        ``RenderStatus`` hay chặn bước dựng, và không có lần thử lại vì hạn một vòng của
-        ``director.json`` đã chặn.
+        ``RenderStatus`` và không có lần thử lại vì hạn một vòng của ``director.json`` đã
+        chặn. Lần ghi chạy đồng bộ trong ``status``: DB đang bị tiến trình khác khoá có thể
+        làm lượt này chờ tới ``busy_timeout`` của store (vài giây), không treo.
         """
         try:
             from video_reviews import (  # noqa: PLC0415
@@ -4534,17 +4535,14 @@ class VideoFactoryRenderStep:
             package_paths.write_files_atomically(files)
             for name in package_paths.PRE_DIRECTOR_BACKUP_NAMES:
                 _unlink_quietly(directory / name)
-            # T070 slice 3: hàng `reverted` chỉ là lịch sử; cảnh của lượt `changed` không
-            # bị chép lại (nhãn không bị đếm hai lần khi ghép prompt motion).
+            # T070 slice 3: hàng `reverted` chỉ là lịch sử; cảnh và số liệu của lượt
+            # `changed` không bị chép lại (nhãn và tổng không bị đếm hai lần).
             self._save_director_review(
                 directory,
                 "reverted",
                 model=str(record.get("model") or ""),
                 prompt_version=str(record.get("prompt_version") or ""),
                 reason=reason,
-                requests=record.get("requests") or 0,
-                scenes_reviewed=record.get("scenes_reviewed") or 0,
-                scenes_changed=record.get("scenes_changed") or 0,
             )
         except Exception as exc:
             logging.warning(

@@ -650,19 +650,24 @@ def _collect_director_issue_stats(
     counts: dict[str, int] = {}
     scenes = 0
     for (issues_raw,) in rows:
-        scenes += 1
         try:
             labels = json.loads(issues_raw)
         except (TypeError, ValueError):
             continue
         if not isinstance(labels, list):
             continue
-        for label in labels:
-            if not isinstance(label, str) or not label.strip():
-                continue
-            name = _flatten(label, 64)
-            if not name:
-                continue
+        names = {
+            name
+            for name in (
+                _flatten(label, 64) for label in labels if isinstance(label, str)
+            )
+            if name
+        }
+        # Chỉ đếm cảnh có ít nhất một nhãn, để "N cảnh" khớp với các nhãn được liệt kê.
+        if not names:
+            continue
+        scenes += 1
+        for name in names:
             counts[name] = counts.get(name, 0) + 1
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:cap]
     return {

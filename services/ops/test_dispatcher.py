@@ -5644,6 +5644,11 @@ class RenderDirectorStepTest(unittest.TestCase):
         self.assertEqual(reviews[1]["reason"], "static_check")
         # Chỉ hàng ``changed`` mang cảnh; hàng ``reverted`` không nhân đôi nhãn lỗi.
         self.assertEqual(len(scenes), 1)
+        # Hàng ``reverted`` không chép số liệu của vòng ``changed`` (cộng tổng không đếm hai lần).
+        self.assertEqual(
+            (reviews[1]["requests"], reviews[1]["scenes_reviewed"], reviews[1]["scenes_changed"]),
+            (0, 0, 0),
+        )
 
     def test_a_database_failure_keeps_an_ok_render_done_and_warns(self):
         blocked = pathlib.Path(self.tmp.name) / "blocked.db"

@@ -710,9 +710,16 @@ frame hay câu tóm tắt của người kể chuyện. Hàng được ghi **sau
 `status` trả về. Bật `RENDER_DIRECTOR_NOTES_ENABLED` (mặc định tắt, công tắc riêng) để lượt
 motion đọc `video_reviews.director_notes_for` và ghép **một** khối `<loi-trinh-tu-lap-lai>`
 (lỗi trình tự của **đúng kênh** trong 30 ngày, tối đa 5 nhãn, ≤ 400 ký tự, chỉ cảnh
-`sequence_ok = 0`); công tắc tắt, thiếu DB hoặc DB cũ hơn schema v4 thì prompt giữ nguyên
-từng byte như trước. DB mở read-only như `FRAME_REVIEW_NOTES_ENABLED`; schema v4 nâng được
-file v1/v2/v3 và chạy lại vô hại.
+`sequence_ok = 0` có ít nhất một nhãn); công tắc tắt, thiếu DB hoặc DB cũ hơn schema v4 thì
+prompt giữ nguyên từng byte như trước. DB mở read-only như `FRAME_REVIEW_NOTES_ENABLED`;
+schema v4 nâng được file v1/v2/v3 và chạy lại vô hại. Hàng `reverted` chỉ ghi lý do, số
+request/cảnh bằng 0 để cộng tổng không đếm hai lần vòng `changed` trước đó. Lần ghi chạy đồng
+bộ trong `status`: DB đang bị khoá có thể làm lượt đó chờ tối đa `busy_timeout` (vài giây).
+
+**Nâng schema v4 là một chiều.** Bản Ops cũ (rollback Deploy về commit trước slice 3) từ chối
+mở DB đã lên v4: `run_package` chỉ cảnh báo và vẫn đóng gói, nhưng review frame của bản cũ
+**không lưu** được cho tới khi Ops lên lại bản mới. Ghi chú `FRAME_REVIEW_NOTES_ENABLED` của
+bản cũ vẫn đọc được vì chỉ cần schema ≥ 2.
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
