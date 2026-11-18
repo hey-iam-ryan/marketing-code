@@ -5111,6 +5111,24 @@ def _director_reply(beats=None, scene_id="s1"):
     return json.dumps(payload, ensure_ascii=False)
 
 
+class DirectorSceneRowsTest(unittest.TestCase):
+    """T070 slice 3: a scene without a boolean sequence_ok is never stored as an error."""
+
+    def test_rows_without_a_boolean_sequence_ok_are_dropped(self):
+        import dispatcher as dispatcher_module
+
+        rows = dispatcher_module._director_scene_rows(
+            [
+                {"scene_id": "s1", "labels": ["hien_som"], "sequence_ok": False},
+                {"scene_id": "s2", "labels": ["lo_cau_sau"]},
+                {"scene_id": "s3", "labels": ["khac"], "sequence_ok": "false"},
+                {"scene_id": "s4", "labels": [], "sequence_ok": True},
+            ]
+        )
+        self.assertEqual([row["scene_id"] for row in rows], ["s1", "s4"])
+        self.assertEqual([row["sequence_ok"] for row in rows], [False, True])
+
+
 class RenderDirectorStepTest(unittest.TestCase):
     """T070 slice 2: Đạo diễn dựng xem frame của bản dựng thật, đổi beat tối đa một vòng."""
 

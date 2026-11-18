@@ -41,7 +41,8 @@ chứa ``content_id`` trong cửa sổ ``days`` ngày, tối đa ``limit`` nhãn
 :data:`MAX_NOTE_CHARS` ký tự. Đây là cửa **anh em** của ``prompt_notes_for``: hai công
 tắc, hai câu ghi chú, cùng một DB.
 
-``prompt_notes_for(content_id)`` là cửa đọc duy nhất cho writer/motion: gated bằng
+``prompt_notes_for(content_id)`` là cửa đọc ghi chú lỗi hình cho writer/motion (lỗi
+trình tự của Đạo diễn đọc qua ``director_notes_for``, công tắc riêng): gated bằng
 ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt), mở DB **read-only** (URI ``mode=ro``) nên
 không ghi nội dung DB, và trả chuỗi rỗng thay vì ném khi DB thiếu/hỏng/đang khoá. Ghi chú
 chỉ có khi DB đã ở schema v2: phải chạy ``FRAME_REVIEW_ENABLED`` ít nhất một lần để tạo

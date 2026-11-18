@@ -3937,11 +3937,16 @@ def _director_scene_rows(rows: object) -> list[dict[str, object]]:
         scene_id = item.get("scene_id")
         if not isinstance(scene_id, str) or not scene_id.strip():
             continue
+        sequence_ok = item.get("sequence_ok")
+        # Thiếu/sai kiểu thì bỏ cảnh: đoán ``False`` sẽ biến nhãn của nó thành lỗi trình
+        # tự giả trong prompt motion của cả kênh suốt 30 ngày.
+        if not isinstance(sequence_ok, bool):
+            continue
         labels = item.get("labels")
         result.append(
             {
                 "scene_id": scene_id.strip(),
-                "sequence_ok": item.get("sequence_ok") is True,
+                "sequence_ok": sequence_ok,
                 "issues": [
                     label for label in labels if isinstance(label, str)
                 ]
