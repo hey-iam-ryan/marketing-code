@@ -376,3 +376,4 @@ There are no quiet hours. **Every message must end with a clear action** (a butt
 - `xu-ly-su-co.md`: escalation ladder and post-deploy check questions
 - `mau-tin-nhan.md`: Telegram message templates
 - `nhat-ky-thoi-gian.md`: Phase 2 process, used only when the Director asks
+- **Specialist skills:** use `copywriting` for hooks, titles, captions and CTAs; `marketing` for the weekly mix, trend-to-card ideas and Analyst numbers. Both add no tools or permissions.
