@@ -23,7 +23,26 @@ thêm index ``(content_id, created_at)`` cho truy vấn một lượt review the
 sự kiện ``packaged`` (người kể chuyện phòng ban); bước v3 chỉ tạo index nên nâng được cả
 file v1 lẫn v2 và chạy lại vô hại.
 
-``prompt_notes_for(content_id)`` là cửa đọc duy nhất cho writer/motion: gated bằng
+Schema v4 thêm hai bảng **riêng** cho quan sát của Đạo diễn dựng (T070 slice 3):
+``video_director_reviews`` (một hàng mỗi vòng: model, prompt_version, trạng thái
+``ok``/``changed``/``skipped``/``reverted``, lý do, số request/cảnh) và
+``video_director_scenes`` (một hàng mỗi cảnh đã xem: ``sequence_ok``, nhãn lỗi trong
+danh sách đóng, cảnh có đổi beat không). Bảng riêng thay vì cột ``source`` vì Đạo diễn
+**không có điểm 1–5**: hàng của nó không bao giờ được lẫn vào thống kê frame hay câu tóm
+tắt ``latest_review_summary`` của người kể chuyện. Hai bảng chỉ có số/nhãn, không ảnh và
+không chữ do model viết (Đạo diễn không có câu gợi ý). Bước v4 toàn DDL ``IF NOT EXISTS``
+nên nâng được file v1/v2/v3 và chạy lại vô hại.
+
+``director_notes_for(content_id)`` là cửa đọc cho prompt motion: gated bằng
+``RENDER_DIRECTOR_NOTES_ENABLED`` (mặc định tắt, công tắc riêng của slice 3), mở DB
+**read-only** như ``prompt_notes_for``, cần schema v4, và trả chuỗi rỗng thay vì ném khi
+DB thiếu/hỏng/đang khoá/cũ hơn. Ghi chú chỉ đếm cảnh có ``sequence_ok = 0`` của **kênh**
+chứa ``content_id`` trong cửa sổ ``days`` ngày, tối đa ``limit`` nhãn, cắt còn
+:data:`MAX_NOTE_CHARS` ký tự. Đây là cửa **anh em** của ``prompt_notes_for``: hai công
+tắc, hai câu ghi chú, cùng một DB.
+
+``prompt_notes_for(content_id)`` là cửa đọc ghi chú lỗi hình cho writer/motion (lỗi
+trình tự của Đạo diễn đọc qua ``director_notes_for``, công tắc riêng): gated bằng
 ``FRAME_REVIEW_NOTES_ENABLED`` (mặc định tắt), mở DB **read-only** (URI ``mode=ro``) nên
 không ghi nội dung DB, và trả chuỗi rỗng thay vì ném khi DB thiếu/hỏng/đang khoá. Ghi chú
 chỉ có khi DB đã ở schema v2: phải chạy ``FRAME_REVIEW_ENABLED`` ít nhất một lần để tạo
@@ -72,15 +91,32 @@ from content.textutil import prompt_safe_text
 
 ENV_DB = "VIDEO_REVIEW_STATE_DB"
 ENV_NOTES_ENABLED = "FRAME_REVIEW_NOTES_ENABLED"
+ENV_DIRECTOR_NOTES_ENABLED = "RENDER_DIRECTOR_NOTES_ENABLED"
 DEFAULT_DB_PATH = "/data/video-reviews.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 STATS_VERSION = 1
+DIRECTOR_STATS_VERSION = 1
 DEFAULT_PROMPT_DAYS = 30
 DEFAULT_PROMPT_LABELS = 5
 READ_BUSY_TIMEOUT_MS = 2000
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 FRAME_STATUSES = frozenset({"reviewed", "unreviewed"})
 REVIEW_STATUSES = frozenset({"reviewed", "partial", "review_skipped"})
+# Trạng thái một vòng Đạo diễn dựng (T070 slice 3): ``reverted`` là lượt dựng lại sau
+# Đạo diễn bị lỗi và bản dựng trước đã được trả về.
+DIRECTOR_STATUSES = frozenset({"ok", "changed", "skipped", "reverted"})
+# Phải khớp ``content.render_director.ISSUE_LABELS``; chép literal để đường ghi DB chỉ
+# dùng thư viện chuẩn + ``content.textutil`` (có test đối chiếu hai danh sách).
+DIRECTOR_ISSUE_LABELS = frozenset(
+    {
+        "hien_som",
+        "lo_cau_sau",
+        "canh_dung_yen",
+        "chuyen_canh_gay",
+        "chu_de_hinh",
+        "khac",
+    }
+)
 DEFAULT_RECENT_DAYS = 7
 MAX_RECENT_DAYS = 90
 DEFAULT_RECENT_LIMIT = 5
@@ -185,10 +221,56 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+# T070 slice 3: quan sát của Đạo diễn dựng nằm ở **bảng riêng**, không phải cột
+# ``source`` của bảng frame: Đạo diễn không chấm điểm 1–5 và không viết câu gợi ý, nên
+# hàng của nó không bao giờ được lọt vào thống kê frame hay tóm tắt của người kể chuyện.
+# Mọi câu đều ``IF NOT EXISTS`` nên bước này nâng được file v1/v2/v3 và chạy lại vô hại.
+_SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS video_director_reviews (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_id      TEXT NOT NULL,
+    channel         TEXT NOT NULL DEFAULT '',
+    model           TEXT NOT NULL DEFAULT '',
+    prompt_version  TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL,
+    reason          TEXT,
+    requests        INTEGER NOT NULL DEFAULT 0,
+    scenes_reviewed INTEGER NOT NULL DEFAULT 0,
+    scenes_changed  INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_video_director_reviews_channel_created
+    ON video_director_reviews(channel, created_at);
+CREATE INDEX IF NOT EXISTS idx_video_director_reviews_content_created
+    ON video_director_reviews(content_id, created_at);
+CREATE TABLE IF NOT EXISTS video_director_scenes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id     INTEGER NOT NULL REFERENCES video_director_reviews(id) ON DELETE CASCADE,
+    scene_id      TEXT NOT NULL,
+    sequence_ok   INTEGER NOT NULL DEFAULT 1,
+    issues        TEXT NOT NULL DEFAULT '[]',
+    beats_changed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_video_director_scenes_review
+    ON video_director_scenes(review_id);
+"""
+
+_SCHEMA_V4_STATEMENTS: tuple[str, ...] = tuple(
+    statement.strip() for statement in _SCHEMA_V4.split(";") if statement.strip()
+)
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """Tạo hai bảng quan sát của Đạo diễn dựng; chạy lại được trên file v1/v2/v3."""
+    for statement in _SCHEMA_V4_STATEMENTS:
+        conn.execute(statement)
+
+
 _MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _migrate_v1,
     _migrate_v2,
     _migrate_v3,
+    _migrate_v4,
 )
 
 
@@ -360,6 +442,84 @@ class VideoReviewStore:
         self._conn.execute("COMMIT")
         return review_id
 
+    def save_director_review(
+        self,
+        *,
+        content_id: str,
+        status: str,
+        created_at: float,
+        model: str = "",
+        prompt_version: str = "",
+        requests: int = 0,
+        scenes_reviewed: int = 0,
+        scenes_changed: int = 0,
+        scenes: Sequence[Mapping[str, Any]] = (),
+        reason: str | None = None,
+        channel: str | None = None,
+    ) -> int:
+        """Ghi một vòng quan sát của Đạo diễn dựng + từng cảnh trong **một** transaction.
+
+        Bảng **riêng** (không phải cột ``source`` của bảng frame): Đạo diễn không có
+        điểm 1–5 và không viết câu gợi ý, nên hàng của nó không bao giờ được lẫn vào
+        thống kê frame hay ``latest_review_summary``. ``model``/``prompt_version`` được
+        phép rỗng vì một vòng ``skipped`` có thể dừng trước khi dựng client. Nhãn trong
+        ``scenes[].issues`` chỉ giữ nhãn thuộc :data:`DIRECTOR_ISSUE_LABELS` (model đã
+        bị validate ở bước Đạo diễn); nhãn lạ bị bỏ thay vì ghi rác vào prompt sau này.
+        Không ảnh, không chữ do model viết. Trả ``review_id``.
+        """
+        content = _text(content_id, "content_id", limit=64)
+        channel_name = (
+            channel_from_content_id(content)
+            if channel is None
+            else _text(channel, "channel", limit=64)
+        )
+        if status not in DIRECTOR_STATUSES:
+            raise ValueError(
+                "status phải là một trong: " + ", ".join(sorted(DIRECTOR_STATUSES))
+            )
+        model_name = _optional_text(model, "model", limit=100) or ""
+        prompt = _optional_text(prompt_version, "prompt_version", limit=64) or ""
+        stopped = _optional_text(reason, "reason", limit=MAX_REASON_CHARS)
+        request_count = _count(requests, "requests")
+        reviewed = _count(scenes_reviewed, "scenes_reviewed")
+        changed = _count(scenes_changed, "scenes_changed")
+        created = _finite(created_at, "created_at")
+        rows = [_director_scene_row(item, index) for index, item in enumerate(scenes)]
+
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = self._conn.execute(
+                "INSERT INTO video_director_reviews"
+                " (content_id, channel, model, prompt_version, status, reason,"
+                " requests, scenes_reviewed, scenes_changed, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    content,
+                    channel_name,
+                    model_name,
+                    prompt,
+                    status,
+                    stopped,
+                    request_count,
+                    reviewed,
+                    changed,
+                    created,
+                ),
+            )
+            review_id = int(cursor.lastrowid)
+            if rows:
+                self._conn.executemany(
+                    "INSERT INTO video_director_scenes"
+                    " (review_id, scene_id, sequence_ok, issues, beats_changed)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    [(review_id, *row) for row in rows],
+                )
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+        return review_id
+
     # ------------------------------------------------------------- đọc
 
     def recent_issue_stats(
@@ -466,6 +626,60 @@ def _collect_issue_stats(
     }
 
 
+def _collect_director_issue_stats(
+    conn: sqlite3.Connection,
+    *,
+    channel: str,
+    window_days: int,
+    cap: int,
+    cutoff: float,
+) -> dict[str, Any]:
+    """Đếm nhãn lỗi trình tự trên các cảnh ``sequence_ok = 0`` của một kênh.
+
+    Chỉ cảnh có ``sequence_ok = 0`` mới vào ghi chú prompt motion: đó là các ca "hình
+    lệch lời" Đạo diễn quan sát được, không phải mọi cảnh đã xem. Bảng Đạo diễn không có
+    câu gợi ý nên kết quả chỉ gồm nhãn + số lần.
+    """
+    rows = conn.execute(
+        "SELECT s.issues"
+        " FROM video_director_scenes AS s"
+        " JOIN video_director_reviews AS r ON r.id = s.review_id"
+        " WHERE r.channel = ? AND r.created_at >= ? AND s.sequence_ok = 0"
+        " ORDER BY r.created_at DESC, s.id DESC",
+        (channel, cutoff),
+    ).fetchall()
+    counts: dict[str, int] = {}
+    scenes = 0
+    for (issues_raw,) in rows:
+        try:
+            labels = json.loads(issues_raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(labels, list):
+            continue
+        names = {
+            name
+            for name in (
+                _flatten(label, 64) for label in labels if isinstance(label, str)
+            )
+            if name
+        }
+        # Chỉ đếm cảnh có ít nhất một nhãn, để "N cảnh" khớp với các nhãn được liệt kê.
+        if not names:
+            continue
+        scenes += 1
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:cap]
+    return {
+        "version": DIRECTOR_STATS_VERSION,
+        "channel": channel,
+        "days": window_days,
+        "scenes": scenes,
+        "issues": [{"label": label, "count": count} for label, count in ordered],
+    }
+
+
 def channel_from_content_id(content_id: str) -> str:
     """Kênh = tiền tố trước ``-`` của ``content_id`` (cùng quy ước writer/motion dùng)."""
     text = content_id.strip() if isinstance(content_id, str) else ""
@@ -485,10 +699,24 @@ def db_path_from_env(env: Mapping[str, str]) -> str:
 
 def prompt_notes_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """Công tắc ``FRAME_REVIEW_NOTES_ENABLED``; trống/0/false/no/off là tắt (mặc định)."""
+    return _switch_on(environ, ENV_NOTES_ENABLED)
+
+
+def director_notes_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Công tắc ``RENDER_DIRECTOR_NOTES_ENABLED`` (T070 slice 3); trống/0/... là tắt.
+
+    Công tắc **riêng** của ghi chú lỗi trình tự, độc lập với ``FRAME_REVIEW_NOTES_ENABLED``
+    và với ``RENDER_DIRECTOR_ENABLED`` (Đạo diễn có thể chạy mà chưa ghép ghi chú).
+    """
+    return _switch_on(environ, ENV_DIRECTOR_NOTES_ENABLED)
+
+
+def _switch_on(environ: Mapping[str, str] | None, name: str) -> bool:
+    """Giá trị công tắc đã chuẩn hoá; mapping lạ là tắt."""
     env = os.environ if environ is None else environ
     if not isinstance(env, Mapping):
         return False
-    raw = env.get(ENV_NOTES_ENABLED)
+    raw = env.get(name)
     text = raw.strip().casefold() if isinstance(raw, str) else ""
     return bool(text) and text not in _OFF_VALUES
 
@@ -530,6 +758,48 @@ def prompt_notes_for(
         if stats is None or not stats["issues"]:
             return ""
         return render_issue_notes(stats, max_chars=MAX_NOTE_CHARS)
+    except Exception:
+        return ""
+
+
+def director_notes_for(
+    content_id: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    days: int = DEFAULT_PROMPT_DAYS,
+    limit: int = DEFAULT_PROMPT_LABELS,
+    now: float | None = None,
+) -> str:
+    """Ghi chú lỗi **trình tự** lặp lại của kênh chứa ``content_id`` (T070 slice 3).
+
+    Cửa anh em của :func:`prompt_notes_for`: đọc **bảng riêng của Đạo diễn dựng**, gated
+    bằng ``RENDER_DIRECTOR_NOTES_ENABLED`` (mặc định tắt), và **không bao giờ ném**. Chỉ
+    đếm cảnh có ``sequence_ok = 0`` (hình lệch lời) của đúng **kênh** trong ``days``
+    ngày, tối đa ``limit`` nhãn; không có câu gợi ý vì Đạo diễn không viết câu gợi ý.
+    Trả ``""`` khi công tắc tắt, DB thiếu/chưa ở schema v4/hỏng/đang khoá, hoặc chưa có
+    lỗi trình tự. DB mở **read-only** qua ``ops_status.open_readonly`` nên không ghi nội
+    dung DB; với DB WAL, đọc ``mode=ro`` vẫn có thể cần tạo ``-wal``/``-shm`` trong
+    ``/data`` như ``prompt_notes_for``.
+    """
+    try:
+        env = os.environ if environ is None else environ
+        if not director_notes_enabled(env):
+            return ""
+        if not isinstance(content_id, str) or not content_id.strip():
+            return ""
+        path = db_path_from_env(env)
+        if path == ":memory:" or not Path(path).expanduser().is_file():
+            return ""
+        stats = _read_only_director_stats(
+            path,
+            channel_from_content_id(content_id),
+            days=days,
+            limit=limit,
+            now=now,
+        )
+        if stats is None or not stats["issues"]:
+            return ""
+        return render_director_notes(stats, max_chars=MAX_NOTE_CHARS)
     except Exception:
         return ""
 
@@ -741,6 +1011,86 @@ def _read_only_issue_stats(
         conn.close()
 
 
+def _read_only_director_stats(
+    path: str,
+    channel: str,
+    *,
+    days: int,
+    limit: int,
+    now: float | None,
+) -> dict[str, Any] | None:
+    """Đọc thống kê lỗi trình tự qua ``ops_status.open_readonly``; cần schema v4."""
+    # Import muộn như ``prompt_notes_for``: đường ghi (dispatcher/frame-review) không kéo
+    # theo approvals/telegram.
+    from ops_status import open_readonly  # noqa: PLC0415
+
+    conn = open_readonly(path)
+    if conn is None:
+        return None
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {READ_BUSY_TIMEOUT_MS}")
+        row = conn.execute("PRAGMA user_version").fetchone()
+        if row is None or int(row[0]) < 4:
+            return None
+        window_days = _bounded_int(days, "days", MAX_RECENT_DAYS)
+        cap = _bounded_int(limit, "limit", MAX_RECENT_LIMIT)
+        moment = time.time() if now is None else _finite(now, "now")
+        return _collect_director_issue_stats(
+            conn,
+            channel=channel,
+            window_days=window_days,
+            cap=cap,
+            cutoff=moment - window_days * 86_400,
+        )
+    finally:
+        conn.close()
+
+
+def render_director_notes(
+    stats: Mapping[str, Any], *, max_chars: int = MAX_NOTE_CHARS
+) -> str:
+    """Câu ghi chú ngắn (đã cắt độ dài) về lỗi trình tự lặp lại cho prompt motion.
+
+    Chỉ là **dữ liệu**: nhãn cố định + số cảnh + số lần. Không câu gợi ý (Đạo diễn không
+    viết câu gợi ý), không chữ thô; nơi dùng tự đóng khung dữ liệu khi ghép prompt.
+    """
+    if not isinstance(stats, Mapping):
+        raise TypeError("stats phải là mapping")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError("max_chars phải là số nguyên > 0")
+    issues = stats.get("issues")
+    issues = issues if isinstance(issues, (list, tuple)) else []
+    days = _bounded_int(stats.get("days") or DEFAULT_RECENT_DAYS, "days", MAX_RECENT_DAYS)
+    raw_scenes = stats.get("scenes")
+    scenes = (
+        raw_scenes
+        if isinstance(raw_scenes, int)
+        and not isinstance(raw_scenes, bool)
+        and raw_scenes >= 0
+        else 0
+    )
+    counts: list[tuple[str, int]] = []
+    for item in issues:
+        if not isinstance(item, Mapping):
+            continue
+        label = _flatten(item.get("label"), 64)
+        count = item.get("count")
+        if not label:
+            continue
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            continue
+        counts.append((label, count))
+    if not counts:
+        return _cap(f"Chưa có lỗi trình tự nào được ghi trong {days} ngày.", max_chars)
+    counts.sort(key=lambda item: (-item[1], item[0]))
+    text = (
+        f"Lỗi trình tự thường gặp ({days} ngày, {scenes} cảnh): "
+        + "; ".join(f"{label} ({count})" for label, count in counts)
+        + "."
+    )
+    return _cap(text, max_chars)
+
+
 def render_issue_notes(
     stats: Mapping[str, Any], *, max_chars: int = MAX_NOTE_CHARS
 ) -> str:
@@ -795,9 +1145,6 @@ def render_issue_notes(
         + "."
     )
     return _cap(text, max_chars)
-
-
-# --------------------------------------------------------------------- nội bộ
 
 
 def _text(value: object, name: str, *, limit: int) -> str:
@@ -897,4 +1244,33 @@ def _frame_row(raw: Mapping[str, Any], index: int) -> tuple[Any, ...]:
         suggestion,
         status,
         reason,
+    )
+
+
+def _director_scene_row(raw: Mapping[str, Any], index: int) -> tuple[Any, ...]:
+    """Kiểm một hàng cảnh của Đạo diễn; trả bộ giá trị đã chuẩn hoá cho câu INSERT."""
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"scenes[{index}] phải là object")
+    scene_id = _text(raw.get("scene_id"), f"scenes[{index}].scene_id", limit=64)
+    sequence_ok = raw.get("sequence_ok", True)
+    if not isinstance(sequence_ok, bool):
+        raise ValueError(f"scenes[{index}].sequence_ok phải là true/false")
+    beats_changed = raw.get("beats_changed", False)
+    if not isinstance(beats_changed, bool):
+        raise ValueError(f"scenes[{index}].beats_changed phải là true/false")
+    issues = raw.get("issues", ())
+    if not isinstance(issues, (list, tuple)):
+        raise ValueError(f"scenes[{index}].issues phải là danh sách")
+    labels: list[str] = []
+    for item in issues:
+        if not isinstance(item, str):
+            raise ValueError(f"scenes[{index}].issues chỉ chứa nhãn dạng chuỗi")
+        label = item.strip().casefold()
+        if label in DIRECTOR_ISSUE_LABELS and label not in labels:
+            labels.append(label)
+    return (
+        scene_id,
+        int(sequence_ok),
+        json.dumps(labels, ensure_ascii=False),
+        int(beats_changed),
     )

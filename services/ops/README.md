@@ -699,6 +699,28 @@ dựng: bị loại khỏi `manifest.files`/`package_hash` (như artifact giọn
 không đổi hash gói. `report.json` của bản dựng lại có thêm khối `director` (model,
 prompt_version, requests, scenes_reviewed, scenes_changed, issues).
 
+Mỗi vòng Đạo diễn còn ghi **một hàng** vào DB review của T063 (schema **v4**) để lượt motion
+sau tránh lỗi trình tự lặp lại: `video_director_reviews` (một hàng mỗi vòng: `model`,
+`prompt_version`, trạng thái `ok`/`changed`/`skipped`/`reverted`, lý do, số request/cảnh) và
+`video_director_scenes` (mỗi cảnh đã xem: `sequence_ok`, nhãn lỗi trong danh sách đóng, cảnh
+có đổi beat không). Bảng **riêng**, không dùng cột `source` của bảng frame, vì Đạo diễn
+không chấm điểm 1–5 và không viết câu gợi ý: hàng của nó không bao giờ lọt vào thống kê
+frame hay câu tóm tắt của người kể chuyện. Hàng được ghi **sau** khi gói đã ghi xong; lỗi DB
+(chưa có quyền, đĩa, DB hỏng) chỉ thành một dòng WARNING và **không** đổi trạng thái dựng
+`status` trả về. Bật `RENDER_DIRECTOR_NOTES_ENABLED` (mặc định tắt, công tắc riêng) để lượt
+motion đọc `video_reviews.director_notes_for` và ghép **một** khối `<loi-trinh-tu-lap-lai>`
+(lỗi trình tự của **đúng kênh** trong 30 ngày, tối đa 5 nhãn, ≤ 400 ký tự, chỉ cảnh
+`sequence_ok = 0` có ít nhất một nhãn); công tắc tắt, thiếu DB hoặc DB cũ hơn schema v4 thì
+prompt giữ nguyên từng byte như trước. DB mở read-only như `FRAME_REVIEW_NOTES_ENABLED`;
+schema v4 nâng được file v1/v2/v3 và chạy lại vô hại. Hàng `reverted` chỉ ghi lý do, số
+request/cảnh bằng 0 để cộng tổng không đếm hai lần vòng `changed` trước đó. Lần ghi chạy đồng
+bộ trong `status`: DB đang bị khoá có thể làm lượt đó chờ tối đa `busy_timeout` (vài giây).
+
+**Nâng schema v4 là một chiều.** Bản Ops cũ (rollback Deploy về commit trước slice 3) từ chối
+mở DB đã lên v4: `run_package` chỉ cảnh báo và vẫn đóng gói, nhưng review frame của bản cũ
+**không lưu** được cho tới khi Ops lên lại bản mới. Ghi chú `FRAME_REVIEW_NOTES_ENABLED` của
+bản cũ vẫn đọc được vì chỉ cần schema ≥ 2.
+
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `RENDER_DIRECTOR_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để chạy Đạo diễn sau `render.done` |
@@ -706,6 +728,7 @@ prompt_version, requests, scenes_reviewed, scenes_changed, issues).
 | `RENDER_DIRECTOR_LLM_PROVIDER` | `opencode-go` | `openrouter` hoặc `opencode-go`; với `opencode-go` cần `OPENCODE_API_KEY` và model trong danh sách cho phép |
 | `RENDER_DIRECTOR_BUDGET_SECONDS` | `180` | Ngân sách thời gian một video; giá trị lạ dùng mặc định, ngoài khoảng bị kẹp 30–600 |
 | `RENDER_DIRECTOR_MAX_SCENES` | `8` | Trần số cảnh xem mỗi video, 1–12; ưu tiên cảnh nhiều hơn một câu |
+| `RENDER_DIRECTOR_NOTES_ENABLED` | trống = tắt | Ghép lỗi trình tự lặp lại vào prompt motion (T070 slice 3); cần DB schema v4 do `RENDER_DIRECTOR_ENABLED` tạo/nâng, DB mở read-only, mọi lỗi đọc trả ghi chú rỗng |
 
 Test (`content/test_render_director.py`, `test_dispatcher.py` lớp
 `RenderDirectorStepTest`, `content/test_motion.py` lớp `ScenePlanFileTest`,

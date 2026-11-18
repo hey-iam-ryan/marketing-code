@@ -2,6 +2,7 @@
 
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 """
+import contextlib
 import hashlib
 import json
 import logging
@@ -5110,6 +5111,24 @@ def _director_reply(beats=None, scene_id="s1"):
     return json.dumps(payload, ensure_ascii=False)
 
 
+class DirectorSceneRowsTest(unittest.TestCase):
+    """T070 slice 3: a scene without a boolean sequence_ok is never stored as an error."""
+
+    def test_rows_without_a_boolean_sequence_ok_are_dropped(self):
+        import dispatcher as dispatcher_module
+
+        rows = dispatcher_module._director_scene_rows(
+            [
+                {"scene_id": "s1", "labels": ["hien_som"], "sequence_ok": False},
+                {"scene_id": "s2", "labels": ["lo_cau_sau"]},
+                {"scene_id": "s3", "labels": ["khac"], "sequence_ok": "false"},
+                {"scene_id": "s4", "labels": [], "sequence_ok": True},
+            ]
+        )
+        self.assertEqual([row["scene_id"] for row in rows], ["s1", "s4"])
+        self.assertEqual([row["sequence_ok"] for row in rows], [False, True])
+
+
 class RenderDirectorStepTest(unittest.TestCase):
     """T070 slice 2: Đạo diễn dựng xem frame của bản dựng thật, đổi beat tối đa một vòng."""
 
@@ -5125,6 +5144,8 @@ class RenderDirectorStepTest(unittest.TestCase):
         self.video_factory = (
             pathlib.Path(__file__).resolve().parents[2] / "services" / "video-factory"
         )
+        # T070 slice 3: DB review của T063 nằm trong thư mục tạm của test.
+        self.db_path = str(pathlib.Path(self.tmp.name) / "video-reviews.db")
         from content import motion as motion_module
 
         self.scene_templates = motion_module._load_tool("scene_templates")
@@ -5138,7 +5159,10 @@ class RenderDirectorStepTest(unittest.TestCase):
         self._mark("render.done", self.request_ns + 1)
 
     def make_step(self, *, environ=None, client=None, runner=None, factory=None):
-        env = {"RENDER_DIRECTOR_ENABLED": "1"}
+        env = {
+            "RENDER_DIRECTOR_ENABLED": "1",
+            "VIDEO_REVIEW_STATE_DB": self.db_path,
+        }
         if environ is not None:
             env.update(environ)
         if factory is None:
@@ -5543,3 +5567,141 @@ class RenderDirectorStepTest(unittest.TestCase):
             content_package.render_director = saved
 
         self.assertEqual(status.state, "done")
+
+    # -- T070 slice 3: quan sát của Đạo diễn đi vào DB review của T063 ----------
+
+    def director_rows(self):
+        """Đọc thẳng DB review; trả ``(reviews, scenes)`` dạng dict theo thứ tự ghi."""
+        with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            reviews = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM video_director_reviews ORDER BY id"
+                )
+            ]
+            scenes = [
+                dict(row)
+                for row in conn.execute("SELECT * FROM video_director_scenes ORDER BY id")
+            ]
+        return reviews, scenes
+
+    def test_an_ok_round_is_saved_once_with_its_scenes(self):
+        self.assertEqual(self.step.status(CONTENT_ID, self.token).state, "done")
+
+        reviews, scenes = self.director_rows()
+        self.assertEqual(len(reviews), 1)
+        row = reviews[0]
+        self.assertEqual((row["content_id"], row["channel"]), (CONTENT_ID, "vn"))
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["model"], "deepseek-v4.1-flash")
+        self.assertEqual(row["prompt_version"], "render-director-v1")
+        self.assertIsNone(row["reason"])
+        self.assertEqual(
+            (row["requests"], row["scenes_reviewed"], row["scenes_changed"]),
+            (1, 1, 0),
+        )
+        self.assertEqual(len(scenes), 1)
+        self.assertEqual(
+            (
+                scenes[0]["review_id"],
+                scenes[0]["scene_id"],
+                scenes[0]["sequence_ok"],
+                scenes[0]["issues"],
+                scenes[0]["beats_changed"],
+            ),
+            (row["id"], "s1", 1, "[]", 0),
+        )
+
+        # Lượt status thứ hai không ghi thêm hàng (hạn một vòng).
+        self.step.status(CONTENT_ID, self.token)
+        self.assertEqual(len(self.director_rows()[0]), 1)
+
+    def test_a_changed_round_is_saved_with_the_labels_and_changed_scene(self):
+        reply = json.dumps(
+            {
+                "scene_id": "s1",
+                "sequence_ok": False,
+                "issues": ["hien_som", "lo_cau_sau"],
+                "beats": self.CHANGED_BEATS,
+            }
+        )
+        step = self.make_step(client=_FakeDirectorClient([reply]))
+
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "pending")
+
+        reviews, scenes = self.director_rows()
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["status"], "changed")
+        self.assertEqual(
+            (reviews[0]["scenes_reviewed"], reviews[0]["scenes_changed"]), (1, 1)
+        )
+        self.assertEqual(
+            (scenes[0]["sequence_ok"], scenes[0]["issues"], scenes[0]["beats_changed"]),
+            (0, '["hien_som", "lo_cau_sau"]', 1),
+        )
+
+    def test_a_skipped_round_is_saved_with_its_reason(self):
+        (self.package / "scene_plan.json").unlink()
+
+        self.assertEqual(self.step.status(CONTENT_ID, self.token).state, "done")
+
+        reviews, scenes = self.director_rows()
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual((reviews[0]["status"], reviews[0]["reason"]), ("skipped", "no_plan"))
+        self.assertEqual(scenes, [])
+
+    def test_a_reverted_round_adds_one_reverted_row_without_scenes(self):
+        step = self._run_changed_round()
+        self._fail_after("render.request")
+
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "pending")
+
+        reviews, scenes = self.director_rows()
+        self.assertEqual([row["status"] for row in reviews], ["changed", "reverted"])
+        self.assertEqual(reviews[1]["reason"], "static_check")
+        # Chỉ hàng ``changed`` mang cảnh; hàng ``reverted`` không nhân đôi nhãn lỗi.
+        self.assertEqual(len(scenes), 1)
+        # Hàng ``reverted`` không chép số liệu của vòng ``changed`` (cộng tổng không đếm hai lần).
+        self.assertEqual(
+            (reviews[1]["requests"], reviews[1]["scenes_reviewed"], reviews[1]["scenes_changed"]),
+            (0, 0, 0),
+        )
+
+    def test_a_database_failure_keeps_an_ok_render_done_and_warns(self):
+        blocked = pathlib.Path(self.tmp.name) / "blocked.db"
+        blocked.mkdir()
+        step = self.make_step(environ={"VIDEO_REVIEW_STATE_DB": str(blocked)})
+
+        with self.assertLogs(level="WARNING") as logs:
+            status = step.status(CONTENT_ID, self.token)
+
+        self.assertEqual(status.state, "done")
+        self.assertEqual(self._director()["status"], "ok")
+        self.assertTrue(
+            any("không ghi được nhận xét" in line for line in logs.output), logs.output
+        )
+
+    def test_a_database_failure_keeps_a_changed_round_pending(self):
+        blocked = pathlib.Path(self.tmp.name) / "blocked.db"
+        blocked.mkdir()
+        step = self.make_step(
+            environ={"VIDEO_REVIEW_STATE_DB": str(blocked)},
+            client=_FakeDirectorClient([_director_reply(self.CHANGED_BEATS)]),
+        )
+
+        with self.assertLogs(level="WARNING"):
+            status = step.status(CONTENT_ID, self.token)
+
+        self.assertEqual(status.state, "pending")
+        self.assertIn(
+            "--beat", (self.package / "composition.html").read_text(encoding="utf-8")
+        )
+        self.assertEqual(self._director()["status"], "changed")
+
+    def test_switch_off_creates_no_database_file(self):
+        step = self.make_step(environ={"RENDER_DIRECTOR_ENABLED": "0"})
+
+        self.assertEqual(step.status(CONTENT_ID, self.token).state, "done")
+
+        self.assertFalse(pathlib.Path(self.db_path).exists())
