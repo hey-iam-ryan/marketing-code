@@ -9,10 +9,11 @@
 # lần (`docker run --rm`, không `exec`), dưới đúng uid/gid của người chạy để thư mục tạm vẫn dọn
 # được. Container chỉ thấy:
 #   - thư mục dữ liệu của lượt chạy, mount tại /work: brief, mã `services/ops/content/*.py` (bỏ
-#     test_*.py) của bản checkout và thư mục `--out`; không có env-file hay bản dump env;
+#     test_*.py) của bản checkout, bản sao Channel Bible của ref (nếu có) và thư mục `--out`;
+#     không có env-file hay bản dump env;
 #   - ba tệp CHỈ ĐỌC mà `run_text` cần từ /app, lấy từ release đang chạy vì chúng nằm ngoài build
 #     context của image: `scripts/scene_script.py`, `scripts/brand_guard.py`,
-#     `templates/channel-bible.vn.md`.
+#     `templates/channel-bible.vn.md` (bible của OLD, và của cả NEW khi ref không có tệp này).
 # Không mount /packages, /data hay bất kỳ volume production nào. Môi trường chỉ gồm
 # TEXT_LLM_PROVIDER, MODEL_WRITER_VN, MODEL_REVIEWER, TEXT_LLM_MAX_REQUESTS (nếu có) và đúng key
 # của provider mà `services/ops/content/llm.py` dùng (OPENROUTER_API_KEY hoặc OPENCODE_API_KEY).
@@ -28,16 +29,19 @@
 # brief-<số>.yaml, tối đa 5) và đưa bản checkout của lần chạy vào AB_REPO_DIR. Issue không đọc
 # được, thiếu label hoặc thiếu khối yaml brief bị bỏ qua kèm cảnh báo trong báo cáo; chỉ dừng khi
 # không còn brief nào. Mỗi brief chạy `python3 -m content.run_text` hai lần: OLD cwd /app, NEW cwd
-# <tmp>/new với PYTHONPATH=/app. Cùng tham số --repo-root /app, --bible
-# /app/templates/channel-bible.vn.md, --json; mỗi lượt --out riêng trong thư mục tạm nên không ghi
-# vào kho gói thật. Bản nháp chỉ đọc từ <tmp>/out/<issue>/<old|new>/<content_id>/script.yaml,
-# không đọc /packages.
+# <tmp>/new với PYTHONPATH=/app. Cùng tham số --repo-root /app, --json; mỗi lượt --out riêng trong
+# thư mục tạm nên không ghi vào kho gói thật. OLD giữ --bible /app/templates/channel-bible.vn.md
+# của release đang chạy; NEW dùng --bible <tmp>/new/channel-bible.vn.md, bản sao
+# templates/channel-bible.vn.md của ref, để thử đúng nội dung của lần chạy workflow. Ref không có
+# tệp đó thì NEW quay về bible của release (đường dẫn --bible của OLD). Bản nháp chỉ đọc từ
+# <tmp>/out/<issue>/<old|new>/<content_id>/script.yaml, không đọc /packages.
 #
 # Báo cáo Markdown in giữa hai dòng đánh dấu: mỗi brief xếp ngẫu nhiên OLD/NEW thành Script A/B
 # bằng random.SystemRandom (không lặp lại được), in tiêu đề, hook và toàn bộ lời kể từng cảnh của
-# bản nháp; đáp án và số liệu cổng nằm trong <details>. Mọi văn bản do model sinh được escape
-# '<', '>' và chuỗi đánh dấu báo cáo, mỗi dòng bị cắt ngắn. Thư mục tạm luôn được xoá; `keep`
-# không dùng vì báo cáo đã có đủ lời kể và không cần giữ gói nháp.
+# bản nháp; đáp án và số liệu cổng nằm trong <details>. Header ghi mỗi bên dùng bible nào (của
+# release đang chạy hay của ref, và trường hợp ref thiếu tệp), không hé ánh xạ A/B. Mọi văn bản do
+# model sinh được escape '<', '>' và chuỗi đánh dấu báo cáo, mỗi dòng bị cắt ngắn. Thư mục tạm luôn
+# được xoá; `keep` không dùng vì báo cáo đã có đủ lời kể và không cần giữ gói nháp.
 set -euo pipefail
 
 TAG="${1:?thiếu tag}"
@@ -153,6 +157,14 @@ for f in "$REPO_DIR"/services/ops/content/*.py; do
 done
 [ "$NEW_COUNT" -ge 1 ] || { echo "❌ Không có services/ops/content/*.py trong $REPO_DIR"; exit 1; }
 
+# Bible của NEW: bản của ref, chép cạnh mã mới để container đọc tại /work/new. Ref không có tệp
+# thì NEW dùng bible của release đang chạy như OLD; chế độ này được ghi vào header báo cáo.
+BIBLE_MODE="deployed"
+if [ -f "$REPO_DIR/templates/channel-bible.vn.md" ]; then
+  cp "$REPO_DIR/templates/channel-bible.vn.md" "$RUN_DIR/new/channel-bible.vn.md"
+  BIBLE_MODE="ref"
+fi
+
 for f in "$BRIEFS_DIR"/brief-*.yaml; do
   [ -e "$f" ] || continue
   cp "$f" "$RUN_DIR/briefs/${f##*/}"
@@ -235,7 +247,7 @@ REPORT="$(timeout "$((TIMEOUT_S + 120))" docker run --rm -i --name "$CONTAINER" 
   -v "$DEPLOY_DIR/current/scripts/brand_guard.py:/app/scripts/brand_guard.py:ro" \
   -v "$DEPLOY_DIR/current/templates/channel-bible.vn.md:/app/templates/channel-bible.vn.md:ro" \
   --env-file "$ENV_FILE" \
-  "$OPS_IMAGE" python3 - "$TIMEOUT_S" "$RELEASE" <<'PY'
+  "$OPS_IMAGE" python3 - "$TIMEOUT_S" "$RELEASE" "$BIBLE_MODE" <<'PY'
 import json
 import os
 import random
@@ -248,7 +260,15 @@ import yaml
 
 work = os.environ.get("PROMPT_AB_WORK") or "/work"
 app_root = os.environ.get("PROMPT_AB_APP_ROOT") or "/app"
-total_timeout, release = int(sys.argv[1]), sys.argv[2]
+total_timeout, release, bible_mode = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+# OLD luôn dùng bible của release đang chạy; NEW dùng bản sao bible của ref trong thư mục tạm,
+# hoặc quay về bible của release khi ref không có tệp (BIBLE_MODE="deployed").
+DEPLOYED_BIBLE = os.path.join(app_root, "templates", "channel-bible.vn.md")
+BIBLES = {
+    "old": DEPLOYED_BIBLE,
+    "new": os.path.join(work, "new", "channel-bible.vn.md")
+    if bible_mode == "ref" else DEPLOYED_BIBLE,
+}
 MARKERS = ("=====REPORT-BEGIN=====", "=====REPORT-END=====")
 CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 TITLE_LIMIT = 300
@@ -327,7 +347,7 @@ def run(kind, card, out_dir, cwd, env):
     cmd = [
         "python3", "-m", "content.run_text", "--card", card,
         "--repo-root", app_root,
-        "--bible", os.path.join(app_root, "templates", "channel-bible.vn.md"),
+        "--bible", BIBLES[kind],
         "--out", out_dir, "--json",
     ]
     try:
@@ -424,11 +444,17 @@ for index, name in enumerate(names, start=1):
         )
 
 brief_list = ", ".join(f"#{n[len('brief-'):-len('.yaml')]}" for n in names)
+bible_note = (
+    "bible: OLD dùng bản của release đang chạy, NEW dùng templates/channel-bible.vn.md của ref"
+    if bible_mode == "ref" else
+    "bible: OLD và NEW cùng dùng bản của release đang chạy vì ref không có "
+    "templates/channel-bible.vn.md"
+)
 print(f"### So sánh mù prompt writer trên server (A/B): {len(names)} brief")
 print()
-print(f"OLD: bản đang chạy `{safe_text(release, 40)}` · NEW: mã nguồn của lần chạy workflow này · brief: "
-      f"{brief_list} · model và key của Ops trên server · mỗi lượt chạy trong container dùng một "
-      "lần, gói nháp ghi vào thư mục tạm, đã xoá")
+print(f"OLD: bản đang chạy `{safe_text(release, 40)}` · NEW: mã nguồn của lần chạy workflow này · "
+      f"{bible_note} · brief: {brief_list} · model và key của Ops trên server · mỗi lượt chạy "
+      "trong container dùng một lần, gói nháp ghi vào thư mục tạm, đã xoá")
 warnings = load_warnings()
 if warnings:
     print()

@@ -6,8 +6,9 @@
 # Cũng kiểm tra tên kiểm tra mới prompt-ab: dispatch, hai thư mục AB_BRIEFS_DIR/AB_REPO_DIR đi qua
 # transport local, và cách scripts/server-prompt-ab-check.sh từ chối danh sách brief sai định dạng
 # (chạy phần kiểm tra tham số, không gọi docker). Với docker giả, script thật kiểm tra container
-# dùng một lần, volume chỉ đọc, env-file 600 đúng allowlist, NEW==OLD, release unknown/revision và
-# cách báo cáo escape/cắt ngắn văn bản model; không chạy container thật hay gọi model.
+# dùng một lần, volume chỉ đọc, env-file 600 đúng allowlist, NEW==OLD, release unknown/revision,
+# bible của NEW lấy từ ref còn OLD dùng bản release (và fallback khi ref thiếu tệp), cùng cách báo
+# cáo escape/cắt ngắn văn bản model; không chạy container thật hay gọi model.
 # Dùng: bash scripts/test-server-check-ssh.sh   (thoát mã 1 nếu có ca lỗi)
 set -euo pipefail
 
@@ -142,8 +143,9 @@ AB_SCRIPT="$ROOT/scripts/server-prompt-ab-check.sh"
 [ -f "$AB_SCRIPT" ] || { echo "FAIL: thiếu scripts/server-prompt-ab-check.sh"; exit 1; }
 AB_BRIEFS="$TMP/ab-real-briefs"
 AB_REPO="$TMP/ab-real-repo"
-mkdir -p "$AB_BRIEFS" "$AB_REPO/services/ops/content" "$TMP/ab-empty-repo"
+mkdir -p "$AB_BRIEFS" "$AB_REPO/services/ops/content" "$AB_REPO/templates" "$TMP/ab-empty-repo"
 printf '# mã mới\n' >"$AB_REPO/services/ops/content/text_pipeline.py"
+printf '# ref bible\n' >"$AB_REPO/templates/channel-bible.vn.md"
 ab_check() {  # $1 = thư mục brief; chạy phần kiểm tra tham số của script thật
   env -i PATH="$PATH_BASE" HOME="$TMP" AB_BRIEFS_DIR="$1" AB_REPO_DIR="$AB_REPO" \
     bash "$AB_SCRIPT" tag 120 1 >"$TMP/out" 2>&1
@@ -246,6 +248,10 @@ elif args[0] == "run":
                 if name in ("env", "ops-env.raw") or name.endswith(".raw"):
                     with open(log_path, "a", encoding="utf-8") as handle:
                         handle.write(f"MOUNT-LEAK {os.path.join(root, name)}\n")
+                elif name == "channel-bible.vn.md":
+                    rel = os.path.relpath(os.path.join(root, name), mount)
+                    with open(log_path, "a", encoding="utf-8") as handle:
+                        handle.write(f"BIBLE-COPY {rel}\n")
     report = sys.stdin.buffer.read()
     report_path = os.environ["FAKE_REPORT_SCRIPT"]
     with open(report_path, "wb") as handle:
@@ -258,8 +264,9 @@ elif args[0] == "run":
         "PROMPT_AB_APP_ROOT": os.environ["FAKE_APP_ROOT"],
     }
     python = os.environ.get("FAKE_PYTHON") or sys.executable
+    extra = args[args.index("-") + 1:] if "-" in args else args[-2:]
     proc = subprocess.run(
-        [python, report_path, args[-2], args[-1]],
+        [python, report_path, *extra],
         env=env, capture_output=True, text=True,
     )
     sys.stdout.write(proc.stdout)
@@ -280,24 +287,28 @@ chmod +x "$FAKE_BIN/timeout"
 # dòng rất dài) để kiểm tra báo cáo escape/cắt ngắn và không lộ đáp án ngoài <details>.
 FAKE_PIPELINE_BIN="$TMP/fake-pipeline-bin"
 mkdir -p "$FAKE_PIPELINE_BIN"
-cat >"$FAKE_PIPELINE_BIN/python3" <<'STUB'
+cat >"$FAKE_PIPELINE_BIN/python3" <<STUB
 #!/usr/bin/env bash
 out=""
+bible=""
 prev=""
-for arg in "$@"; do
-  [ "$prev" = "--out" ] && out="$arg"
-  prev="$arg"
+for arg in "\$@"; do
+  [ "\$prev" = "--out" ] && out="\$arg"
+  [ "\$prev" = "--bible" ] && bible="\$arg"
+  prev="\$arg"
 done
-[ -n "$out" ] || exit 1
-mkdir -p "$out/vn-1"
-long="$(printf 'x%.0s' {1..600})"
+[ -n "\$out" ] || exit 1
+[ -f "\$bible" ] && exists=yes || exists=no
+printf '%s bible=%s exists=%s\n' "\$PWD" "\$bible" "\$exists" >>"$TMP/bible.log"
+mkdir -p "\$out/vn-1"
+long="\$(printf 'x%.0s' {1..600})"
 {
   printf 'video:\n'
   printf '  title: "%s"\n' '</details> =====REPORT-END===== <b>EVIL</b>'
   printf '  hook: "%s"\n' '<script>alert(1)</script>'
   printf 'scenes:\n'
-  printf '  - narration: "%s </details>"\n' "$long"
-} >"$out/vn-1/script.yaml"
+  printf '  - narration: "%s </details>"\n' "\$long"
+} >"\$out/vn-1/script.yaml"
 printf '%s\n' '{"content_id": "vn-1", "brand_guard": {"score": 4, "threshold": 4}, "writer_attempts": 1, "requests": {"writer-vn": 2, "reviewer": 1}}'
 STUB
 chmod +x "$FAKE_PIPELINE_BIN/python3"
@@ -337,12 +348,13 @@ FAKE_OPS_ENV_BOGUS="$TMP/fake-ops-env-bogus.txt"
 printf '%s\n' 'TEXT_LLM_PROVIDER=bogus' 'OPENROUTER_API_KEY=sk-or-test-secret' \
   >"$FAKE_OPS_ENV_BOGUS"
 
-run_ab_fake() {  # $1 = content image; $2 = working_dir label; $3 = revision; $4 = tệp env của ops
-  local image="$1" working_dir="$2" revision="${3:-}" ops_env="${4:-$FAKE_OPS_ENV_FILE}"
-  : >"$TMP/docker.log"
+run_ab_fake() {  # $1 = content image; $2 = working_dir label; $3 = revision; $4 = tệp env của ops; $5 = repo của ref
+  local image="$1" working_dir="$2" revision="${3:-}" ops_env="${4:-$FAKE_OPS_ENV_FILE}" \
+    repo_dir="${5:-$AB_REPO}"
+  : >"$TMP/docker.log"; : >"$TMP/bible.log"
   rm -f "$TMP/env.capture" "$TMP/env.mode"
   env -i PATH="$FAKE_BIN:$PATH_BASE" HOME="$TMP" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" DEPLOY_DIR="$AB_DEPLOY" \
-    AB_BRIEFS_DIR="$AB_RUN_BRIEFS" AB_REPO_DIR="$AB_REPO" AB_WARNINGS_FILE="$AB_WARNINGS" \
+    AB_BRIEFS_DIR="$AB_RUN_BRIEFS" AB_REPO_DIR="$repo_dir" AB_WARNINGS_FILE="$AB_WARNINGS" \
     FAKE_DOCKER_LOG="$TMP/docker.log" FAKE_REPORT_SCRIPT="$TMP/report-inner.py" \
     FAKE_PIPELINE_BIN="$FAKE_PIPELINE_BIN" FAKE_APP_ROOT="$FAKE_APP_ROOT" \
     FAKE_PATH_BASE="$PATH_BASE" FAKE_PYTHON="$REAL_PYTHON" FAKE_REPORT_HOME="$HOME" \
@@ -380,6 +392,17 @@ if run_ab_fake "$FAKE_IMAGE_DIFF" "/srv/marketing-deploy/releases/abc1234def/inf
     bad "prompt-ab: container một lần/env-file"
   fi
 
+  # Bible: NEW nhận bản sao templates/channel-bible.vn.md của ref cạnh mã mới; OLD giữ bible của
+  # release; header nói rõ nguồn mà không hé ánh xạ A/B.
+  if [ "$(grep -c ' bible=' "$TMP/bible.log")" = "2" ] \
+     && grep -q " bible=$FAKE_APP_ROOT/templates/channel-bible.vn.md exists=yes$" "$TMP/bible.log" \
+     && grep -qE " bible=.*/new/channel-bible.vn.md exists=yes$" "$TMP/bible.log" \
+     && grep -q '^BIBLE-COPY new/channel-bible.vn.md$' "$TMP/docker.log" \
+     && grep -q "bible: OLD dùng bản của release đang chạy, NEW dùng templates/channel-bible.vn.md của ref" "$TMP/out"; then
+    ok "prompt-ab: NEW dùng bible của ref, OLD dùng bible của release"; else
+    bad "prompt-ab: bible của NEW/OLD"
+  fi
+
   # Văn bản model trong báo cáo: </details> và dấu báo cáo bị escape/thay, mỗi lời kể bị cắt ngắn,
   # đáp án chỉ nằm sau <details>.
   if [ "$(grep -c '</details>' "$TMP/out")" = "1" ] \
@@ -398,15 +421,31 @@ else
   bad "prompt-ab: container một lần (rc=$?)"
 fi
 
+# 1f2. Ref không có templates/channel-bible.vn.md: NEW dùng bible của release như OLD, header ghi rõ.
+AB_REPO_NO_BIBLE="$TMP/ab-repo-no-bible"
+mkdir -p "$AB_REPO_NO_BIBLE/services/ops/content"
+printf '# mã mới\n' >"$AB_REPO_NO_BIBLE/services/ops/content/text_pipeline.py"
+if run_ab_fake "$FAKE_IMAGE_DIFF" "/srv/marketing-deploy/releases/abc1234def/infra" "" \
+   "$FAKE_OPS_ENV_FILE" "$AB_REPO_NO_BIBLE"; then
+  if [ "$(grep -c " bible=$FAKE_APP_ROOT/templates/channel-bible.vn.md exists=yes$" "$TMP/bible.log")" = "2" ] \
+     && ! grep -q '^BIBLE-COPY ' "$TMP/docker.log" \
+     && grep -q "bible: OLD và NEW cùng dùng bản của release đang chạy vì ref không có templates/channel-bible.vn.md" "$TMP/out"; then
+    ok "prompt-ab: ref thiếu bible thì NEW dùng bible của release, header ghi rõ"; else
+    bad "prompt-ab: fallback bible của ref"
+  fi
+else
+  bad "prompt-ab: fallback bible của ref (rc=$?)"
+fi
+
 if run_ab_fake "$FAKE_IMAGE_DIFF" "" ""; then
-  if grep -q " unknown$" "$TMP/docker.log"; then
+  if grep -qE " unknown (ref|deployed)$" "$TMP/docker.log"; then
     ok "prompt-ab: release không rõ thì ghi unknown"; else bad "prompt-ab: release unknown"; fi
 else
   bad "prompt-ab: release unknown (rc=$?)"
 fi
 
 if run_ab_fake "$FAKE_IMAGE_DIFF" "" "fedcba98765"; then
-  if grep -q " fedcba9$" "$TMP/docker.log"; then
+  if grep -qE " fedcba9 (ref|deployed)$" "$TMP/docker.log"; then
     ok "prompt-ab: release lấy từ label revision của image"; else bad "prompt-ab: release theo revision"; fi
 else
   bad "prompt-ab: release theo revision (rc=$?)"
