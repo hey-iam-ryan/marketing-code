@@ -1812,5 +1812,29 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(bad_zone.timezone, mirror.DEFAULT_TIMEZONE)
 
 
+class SummaryViewLinesTest(unittest.TestCase):
+    def test_three_english_view_lines_follow_the_bottleneck(self):
+        body = mirror.build_summary_body({
+            "version": 1,
+            "views": {
+                "published": 6,
+                "avg_view_percentage": 54.25,
+                "avg_view_percentage_videos": 5,
+                "median_views_24h": 120,
+                "views_24h_videos": 4,
+            },
+        })
+        self.assertIn("**Views (7 days):**", body)
+        self.assertIn("- Average % watched: 54.2% (5 videos)", body)
+        self.assertIn("- Median views at 24h: 120 (4 videos)", body)
+        self.assertIn("- Videos published: 6", body)
+
+    def test_missing_numbers_say_no_data_and_no_block_means_no_lines(self):
+        body = mirror.build_summary_body({"version": 1, "views": {"published": 0}})
+        self.assertIn("- Average % watched: no data yet", body)
+        self.assertIn("- Median views at 24h: no data yet", body)
+        self.assertNotIn("Views (7 days)", mirror.build_summary_body({"version": 1}))
+
+
 if __name__ == "__main__":
     unittest.main()

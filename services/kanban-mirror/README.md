@@ -200,6 +200,11 @@ Thẻ ghim **📊 Nút thắt 7 ngày** nằm cùng board, ví dụ:
 
 **Chờ duyệt:** kịch bản trung vị 2 phút, p90 4 phút (3); gói trung vị 15 phút, p90 19 phút (2)
 **Video qua bước:** ✍️ Đang viết 9 · 🎬 Đang dựng 9 · 📌 Chờ đăng 3
+
+**Views (7 days):**
+- Average % watched: 54.2% (5 videos)
+- Median views at 24h: 120 (4 videos)
+- Videos published: 6
 ```
 
 ## Dữ liệu vào
@@ -218,8 +223,12 @@ job còn chạy hoặc kết thúc trong 7 ngày, tối đa 200 job và 50 sự 
 Ops cũng ghi **nguyên tử** `/ops-status/kanban-bottleneck.json`
 (`KANBAN_BOTTLENECK_FILE`) tối đa **15 phút một lần**, đúng dict "Nút thắt" của báo
 cáo tuần (`bottleneck_section_from_env`): bước chậm (trung vị/p90), bước nhiều lần
-thử/lỗi, lỗi hay gặp, thời gian chờ duyệt và số video qua bước. Ops là **người ghi
-duy nhất**; mirror chỉ đọc.
+thử/lỗi, lỗi hay gặp, thời gian chờ duyệt và số video qua bước. Khi Analyst bật, tệp có thêm
+khối `views` (`views_section_from_env`, đọc `ANALYST_DB` chỉ đọc) cho video YouTube đăng trong
+7 ngày: `published`, `avg_view_percentage` (trung bình tỉ lệ xem của snapshot mới nhất),
+`median_views_24h` (trung vị views ở mốc 24h; Analyst không có mốc 48h) và số video có số
+liệu. Mirror hiện ba dòng **tiếng Anh** "Views (7 days)"; thiếu khối thì không có dòng nào.
+Ops là **người ghi duy nhất**; mirror chỉ đọc.
 
 ## Thẻ ghim "Nút thắt 7 ngày"
 

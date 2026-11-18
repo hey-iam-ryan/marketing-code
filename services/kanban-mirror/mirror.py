@@ -1370,6 +1370,27 @@ def _summary_line_counts(section: Mapping[str, Any]) -> str:
     return f"{joined} · bàn giao đăng {published}"
 
 
+def _summary_view_lines(section: Mapping[str, Any]) -> list[str]:
+    """Ba dòng view (tiếng Anh) từ khối ``views`` do Ops ghi; thiếu khối thì không có dòng."""
+    views = section.get("views")
+    if not isinstance(views, Mapping):
+        return []
+    pct = _as_float(views.get("avg_view_percentage"))
+    pct_n = _as_int(views.get("avg_view_percentage_videos")) or 0
+    median = _as_float(views.get("median_views_24h"))
+    median_n = _as_int(views.get("views_24h_videos")) or 0
+    published = _as_int(views.get("published")) or 0
+    return [
+        "",
+        "**Views (7 days):**",
+        "- Average % watched: "
+        + (f"{pct:.1f}% ({pct_n} videos)" if pct is not None else "no data yet"),
+        "- Median views at 24h: "
+        + (f"{median:.0f} ({median_n} videos)" if median is not None else "no data yet"),
+        f"- Videos published: {published}",
+    ]
+
+
 def build_summary_body(section: Mapping[str, Any]) -> str:
     """Thân thẻ ghim "Nút thắt 7 ngày"; chỉ chứa số liệu, không có mốc thời gian."""
     lines = ["**Nút thắt 7 ngày** (cửa sổ báo cáo tuần)"]
@@ -1413,6 +1434,7 @@ def build_summary_body(section: Mapping[str, Any]) -> str:
             f"**Video qua bước:** {_summary_line_counts(section)}",
         ]
     )
+    lines.extend(_summary_view_lines(section))
     return _truncate("\n".join(lines), MAX_BODY_CHARS)
 
 
