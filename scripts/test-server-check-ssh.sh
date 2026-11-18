@@ -340,7 +340,7 @@ run_ab_fake() {  # $1 = content image; $2 = working_dir label; $3 = revision; $4
   local image="$1" working_dir="$2" revision="${3:-}" ops_env="${4:-$FAKE_OPS_ENV_FILE}"
   : >"$TMP/docker.log"
   rm -f "$TMP/env.capture" "$TMP/env.mode"
-  env -i PATH="$FAKE_BIN:$PATH_BASE" HOME="$TMP" DEPLOY_DIR="$AB_DEPLOY" \
+  env -i PATH="$FAKE_BIN:$PATH_BASE" HOME="$TMP" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" DEPLOY_DIR="$AB_DEPLOY" \
     AB_BRIEFS_DIR="$AB_RUN_BRIEFS" AB_REPO_DIR="$AB_REPO" AB_WARNINGS_FILE="$AB_WARNINGS" \
     FAKE_DOCKER_LOG="$TMP/docker.log" FAKE_REPORT_SCRIPT="$TMP/report-inner.py" \
     FAKE_PIPELINE_BIN="$FAKE_PIPELINE_BIN" FAKE_APP_ROOT="$FAKE_APP_ROOT" \
