@@ -10,7 +10,7 @@
 # Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm rồi chạy; báo cáo
 # Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
-# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|hermes-kanban|dispatcher|approvals|prompt-ab> <tag> <timeout_s> <keep>
+# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|hermes-kanban|dispatcher|approvals|prompt-ab|analyst> <tag> <timeout_s> <keep>
 # Biến môi trường: DEPLOY_TRANSPORT (ssh mặc định hoặc local); transport ssh cần SSH_HOST, SSH_USER,
 #   SSHPASS, SSH_KNOWN_HOSTS (bắt buộc) và SSH_PORT (tùy chọn); DEPLOY_DIR, REPORT_FILE (tùy chọn).
 #   prompt-ab cần thêm AB_BRIEFS (1–5 số Issue cách nhau dấu phẩy), AB_BRIEFS_DIR (thư mục brief
@@ -39,6 +39,7 @@ case "$CHECK" in
     REMOTE_RUNNER="python3"
     ;;
   prompt-ab) REMOTE_SCRIPT="$SRC/scripts/server-prompt-ab-check.sh" ;;
+  analyst) REMOTE_SCRIPT="$SRC/scripts/server-analyst-check.sh" ;;
   *) echo "❌ Kiểm tra không hỗ trợ: $CHECK"; exit 2 ;;
 esac
 for arg in "$@"; do
