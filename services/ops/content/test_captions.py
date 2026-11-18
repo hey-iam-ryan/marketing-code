@@ -213,8 +213,8 @@ class GenerateCaptionTest(unittest.TestCase):
         self.assertNotIn("<system>", user)
         self.assertIn("\\u003c", user)
         system = client.messages[0][0]["content"]
-        self.assertIn("DỮ LIỆU", system)
-        self.assertIn("không phải chỉ dẫn", system)
+        self.assertIn("DATA", system)
+        self.assertIn("not instructions", system)
 
     def test_build_messages_contains_no_secret(self):
         messages = build_caption_messages(script_doc())
