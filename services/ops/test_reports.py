@@ -2258,6 +2258,24 @@ class AnalystCollectorTest(unittest.TestCase):
         self.assertTrue(any("Đã thu: 6 video" in line for line in logs.output))
         self.assertTrue(any(line.startswith("WARNING") for line in logs.output))
 
+    def test_non_zero_exit_is_logged_as_an_error(self):
+        def fake_main(argv, *, env, stdout, stderr):
+            print("Thiếu YOUTUBE_REFRESH_TOKEN", file=stderr)
+            return 2
+
+        with mock.patch("analyst.__main__.main", fake_main), \
+                self.assertLogs("reports", level="WARNING") as logs:
+            code = reports._run_analyst_collect({})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(line.startswith("ERROR") and "mã 2" in line for line in logs.output))
+
+    def test_missing_analyst_package_disables_with_one_error(self):
+        with mock.patch.dict(sys.modules, {"analyst.__main__": None}), \
+                self.assertLogs("reports", level="ERROR") as logs:
+            collector = reports._default_analyst_collector({"ANALYST_ENABLED": "1"})
+        self.assertIsNone(collector)
+        self.assertEqual(len(logs.output), 1)
+
     def test_default_collector_follows_analyst_enabled(self):
         self.assertIsNone(reports._default_analyst_collector({}))
         self.assertIsNone(reports._default_analyst_collector({"ANALYST_ENABLED": "0"}))

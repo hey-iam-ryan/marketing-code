@@ -795,6 +795,8 @@ def _run_analyst_collect(env: Mapping[str, str]) -> int:
     for line in err.getvalue().splitlines():
         if line.strip():
             logger.warning("Analyst: %s", line.strip()[:MAX_ANALYST_COLLECT_LOG_CHARS])
+    if code != 0:
+        logger.error("Analyst collect kết thúc với mã %s; xem các dòng Analyst ở trên", code)
     return code
 
 

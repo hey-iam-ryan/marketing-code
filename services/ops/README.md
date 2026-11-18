@@ -2376,8 +2376,9 @@ một thay đổi/tuần và trial đang thử, tuần theo slot báo cáo, prom
   một lượt, lỗi chỉ ghi một dòng log và thử lại sau một giờ. Kết quả từng lượt nằm trong log
   Ops (`Analyst: ...`) và bảng `collector_runs`; Server check `analyst` đọc lại số liệu.
 - Bật trên server: `ANALYST_ENABLED=1`, `ANALYST_DB=/data/analyst.db` và `ANALYST_QUEUES`
-  trỏ tới DB hàng đợi YouTube thật (ví dụ `youtube-main=/data/ops-youtube.db`, đúng đường
-  dẫn trong `APPROVAL_TARGET_QUEUES` của server). Token OAuth của YouTube cần thêm scope
+  trỏ tới DB hàng đợi YouTube thật, lấy đúng đường dẫn trong `APPROVAL_TARGET_QUEUES` của
+  server (server hiện dùng `youtube-main=/data/ops-youtube.db`; mặc định compose là
+  `/data/youtube.db`). Token OAuth của YouTube cần thêm scope
   `yt-analytics.readonly` để có tỉ lệ xem và thời lượng xem; thiếu scope thì vẫn có views.
 - Một tiến trình ghi SQLite (giả định Phase 3); chưa có khóa giữa nhiều tiến trình.
 - API có quota; `collect` chỉ gọi khi có checkpoint đến hạn nên số request tỉ lệ với số
