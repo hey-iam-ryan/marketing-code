@@ -253,6 +253,7 @@ elif args[0] == "run":
     env = {
         "PATH": os.environ["FAKE_PIPELINE_BIN"] + ":" + os.environ["FAKE_PATH_BASE"],
         "HOME": os.environ.get("FAKE_REPORT_HOME") or os.environ.get("HOME", ""),
+        "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
         "PROMPT_AB_WORK": mount,
         "PROMPT_AB_APP_ROOT": os.environ["FAKE_APP_ROOT"],
     }
