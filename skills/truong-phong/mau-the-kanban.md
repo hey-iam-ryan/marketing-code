@@ -37,6 +37,12 @@ Content cards are created **on Hermes's `phong-marketing` board** with `kanban_c
 - <date> — <decision> — (Director / Head of Department)
 ```
 
+## Headings on cards Ops creates
+
+Cards that Ops and the Planner generate still use Vietnamese section headings until the Ops UI moves to
+English: `## Đầu vào` (Inputs), `## Đầu ra mong muốn` (Expected output), `## Tiêu chí nghiệm thu`
+(Acceptance criteria), `## Ghi chú an toàn` (Safety note). Treat both languages as the same sections.
+
 ## Work card
 ```markdown
 # <Verb + result>, e.g. "Write the VN script: iPhone 18 vs Pixel 11"
