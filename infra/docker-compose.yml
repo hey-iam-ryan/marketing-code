@@ -106,6 +106,8 @@ services:
       # Mount ngoài HERMES_HOME (đọc qua skills.external_dirs) để Docker không tạo
       # $HERMES_HOME/skills thuộc root, khiến Hermes không ghi được skill của nó.
       - ../skills/truong-phong:/opt/skills/truong-phong:ro
+      - ../skills/copywriting:/opt/skills/copywriting:ro
+      - ../skills/marketing:/opt/skills/marketing:ro
     # Hermes ở bridge network nội bộ; Caddy host network chuyển tiếp tới địa chỉ cố định
     # 10.250.0.10:9119. Không publish 9119 của Hermes ra host.
     networks:
