@@ -39,8 +39,8 @@ def check_skill(skill_dir: pathlib.Path) -> None:
             continue
         if not (skill_dir / ref).exists():
             err(f"{skill_md}: nhắc tới `{ref}` nhưng file không tồn tại")
-    if skill_dir.name == "truong-phong" and not re.search(r"^## Phase hiện tại: \*\*[1-4]\*\*", text, re.M):
-        err(f"{skill_md}: thiếu dòng '## Phase hiện tại: **N**' (N = 1..4)")
+    if skill_dir.name == "truong-phong" and not re.search(r"^## Current phase: \*\*[1-4]\*\*", text, re.M):
+        err(f"{skill_md}: thiếu dòng '## Current phase: **N**' (N = 1..4)")
 
 
 def check_yaml() -> None:
