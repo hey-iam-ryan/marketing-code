@@ -38,12 +38,14 @@ mọi tệp mở ở chế độ chỉ đọc và không có đường gửi Tel
 from __future__ import annotations
 
 import datetime as dt
+import io
 import logging
 import math
 import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -79,6 +81,9 @@ BOTTLENECK_ENABLED_ENV = "REPORT_BOTTLENECK_ENABLED"
 BOTTLENECK_FILE_ENV = "KANBAN_BOTTLENECK_FILE"
 DEFAULT_BOTTLENECK_FILE = "/ops-status/kanban-bottleneck.json"
 BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS = 900.0
+# Analyst thu checkpoint đến hạn mỗi giờ (mốc 24h/72h/7d/28d sát thời điểm, ít request).
+ANALYST_COLLECT_INTERVAL_SECONDS = 3_600.0
+MAX_ANALYST_COLLECT_LOG_CHARS = 300
 BOTTLENECK_WINDOW_DAYS = 7
 MAX_BOTTLENECK_STEPS = 3
 MAX_BOTTLENECK_ERRORS = 3
@@ -680,9 +685,13 @@ class BottleneckSnapshotWriter:
             [Mapping[str, str], float], Mapping[str, Any] | None
         ]
         | None = None,
+        analyst_collector: "AnalystCollector | None" = None,
+        analyst_auto: bool = True,
     ) -> None:
         if not isinstance(env, Mapping):
             raise TypeError("env phải là mapping")
+        if analyst_collector is not None and not isinstance(analyst_collector, AnalystCollector):
+            raise TypeError("analyst_collector phải là AnalystCollector hoặc None")
         interval = _require_positive("interval_seconds", interval_seconds)
         target = path if path is not None else (
             _env_text(env, BOTTLENECK_FILE_ENV) or DEFAULT_BOTTLENECK_FILE
@@ -694,6 +703,13 @@ class BottleneckSnapshotWriter:
         self._interval = interval
         self._section_source = section_source or bottleneck_section_from_env
         self._last_attempt_at: float | None = None
+        # Ops gọi tick của bộ ghi này mỗi nhịp; Analyst đi cùng để số liệu view trên thẻ ghim
+        # luôn mới mà không cần thêm vòng lặp. Tắt khi ANALYST_ENABLED không bật.
+        self._analyst_collector = (
+            analyst_collector
+            if analyst_collector is not None
+            else (_default_analyst_collector(env) if analyst_auto else None)
+        )
 
     @property
     def path(self) -> str:
@@ -702,6 +718,8 @@ class BottleneckSnapshotWriter:
     def tick(self, now: float) -> bool:
         """Ghi nếu đã quá 15 phút; trả ``True`` khi tệp được ghi."""
         moment = _require_epoch("now", now)
+        if self._analyst_collector is not None:
+            self._analyst_collector.tick(moment)
         if (
             self._last_attempt_at is not None
             and 0 <= moment - self._last_attempt_at < self._interval
@@ -713,6 +731,87 @@ class BottleneckSnapshotWriter:
             return False
         write_bottleneck_snapshot(self._path, section)
         return True
+
+
+class AnalystCollector:
+    """Chạy ``python3 -m analyst collect`` trong thread nền, tối đa mỗi giờ một lần.
+
+    Lời gọi API YouTube có thể chậm nên không chạy trong vòng đăng bài. Mỗi lúc chỉ một
+    lượt; lượt trước chưa xong thì bỏ qua nhịp này. Lỗi chỉ ghi một dòng log và lượt sau
+    (sau ``interval_seconds``) thử lại; ``collect`` tự chỉ gọi checkpoint đã đến hạn.
+    """
+
+    def __init__(
+        self,
+        run: Callable[[], object],
+        *,
+        interval_seconds: float = ANALYST_COLLECT_INTERVAL_SECONDS,
+    ) -> None:
+        if not callable(run):
+            raise TypeError("run phải là hàm gọi được")
+        self._run = run
+        self._interval = _require_positive("interval_seconds", interval_seconds)
+        self._last_start: float | None = None
+        self._thread: threading.Thread | None = None
+
+    def tick(self, now: float) -> bool:
+        """Bắt đầu một lượt thu nếu đến hạn; trả ``True`` khi đã khởi động thread."""
+        moment = _require_epoch("now", now)
+        if self._thread is not None and self._thread.is_alive():
+            return False
+        if self._last_start is not None and 0 <= moment - self._last_start < self._interval:
+            return False
+        self._last_start = moment
+        self._thread = threading.Thread(
+            target=self._safe_run, name="analyst-collect", daemon=True
+        )
+        self._thread.start()
+        return True
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def _safe_run(self) -> None:
+        try:
+            self._run()
+        except Exception:
+            # Không ghi chi tiết: lỗi mạng/OAuth có thể chứa URL hoặc token.
+            logging.getLogger(__name__).error(
+                "Lượt thu số liệu Analyst thất bại; thử lại sau một giờ"
+            )
+
+
+def _run_analyst_collect(env: Mapping[str, str]) -> int:
+    """Một lượt ``analyst collect`` dùng đúng code của CLI; ghi tóm tắt vào log."""
+    from analyst.__main__ import main as analyst_main
+
+    out, err = io.StringIO(), io.StringIO()
+    code = analyst_main(["collect"], env=dict(env), stdout=out, stderr=err)
+    logger = logging.getLogger(__name__)
+    for line in out.getvalue().splitlines():
+        if line.strip():
+            logger.info("Analyst: %s", line.strip()[:MAX_ANALYST_COLLECT_LOG_CHARS])
+    for line in err.getvalue().splitlines():
+        if line.strip():
+            logger.warning("Analyst: %s", line.strip()[:MAX_ANALYST_COLLECT_LOG_CHARS])
+    return code
+
+
+def _default_analyst_collector(env: Mapping[str, str]) -> AnalystCollector | None:
+    """``AnalystCollector`` khi ``ANALYST_ENABLED`` bật và image có gói analyst."""
+    enabled = _env_text(env, "ANALYST_ENABLED").casefold()
+    if enabled not in {"1", "true", "yes", "on"}:
+        return None
+    try:
+        import analyst.__main__  # noqa: F401
+    except Exception:
+        logging.getLogger(__name__).error(
+            "ANALYST_ENABLED bật nhưng image Ops thiếu gói analyst; không thu số liệu"
+        )
+        return None
+    snapshot = dict(env)
+    return AnalystCollector(lambda: _run_analyst_collect(snapshot))
 
 
 def format_message(report: Mapping[str, Any]) -> str:

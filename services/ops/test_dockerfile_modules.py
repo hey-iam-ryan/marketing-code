@@ -42,6 +42,21 @@ class DockerfileModulesTest(unittest.TestCase):
         missing = sorted(f"{name}.py" for name in seen if f"{name}.py" not in copied)
         self.assertEqual(missing, [], f"Dockerfile thiếu COPY: {missing}")
 
+    def test_analyst_package_and_its_imports_are_copied(self):
+        copied = _copied_files()
+        modules = sorted(
+            path for path in (HERE / "analyst").glob("*.py")
+            if not path.name.startswith("test_")
+        )
+        missing = [f"analyst/{path.name}" for path in modules
+                   if f"analyst/{path.name}" not in copied]
+        for path in modules:
+            missing.extend(
+                f"{name}.py" for name in sorted(_local_imports(path))
+                if f"{name}.py" not in copied
+            )
+        self.assertEqual(sorted(set(missing)), [], f"Dockerfile thiếu COPY: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()
