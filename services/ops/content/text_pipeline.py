@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +40,7 @@ from content.prompt_rules import VIETNAMESE_OUTPUT_RULE
 from content.textutil import clean_text
 
 DEFAULT_BIBLE = Path("templates/channel-bible.vn.md")
-WRITER_PROMPT_VERSION = "writer-en-v1"
+WRITER_PROMPT_VERSION = "writer-en-v2"
 PASS_THRESHOLD = 4
 WRITER_MAX_ATTEMPTS = 3  # 1 lần viết + tối đa 2 lần sửa lỗi schema
 REVIEW_OUTPUT_MAX_TOKENS = 4000
@@ -69,6 +70,26 @@ _ENGLISH_FUNCTION_WORDS = frozenset(
 )
 LANGUAGE_MIN_WORDS = 4
 LANGUAGE_MIN_FUNCTION_WORDS = 2
+# Câu mở/kết cố định Giám đốc đã loại: chúng chiếm những giây đầu và lặp lại mọi video.
+BANNED_STOCK_PHRASES = (
+    "Chuyện này nghe như bịa, nhưng là thật",
+    "Bạn sẽ không tin",
+    "Chuyện có thật",
+    "Biết thêm một chuyện rồi nhé",
+)
+_D_STROKE = str.maketrans("đĐ", "dD")
+
+
+def _stock_words(text: str) -> tuple[str, ...]:
+    """NFC rồi bỏ dấu, viết thường và tách từ để so câu cố định không phụ thuộc dấu câu."""
+    value = unicodedata.normalize("NFD", unicodedata.normalize("NFC", text))
+    value = "".join(char for char in value if not unicodedata.combining(char))
+    return tuple(_LETTER_WORD.findall(value.translate(_D_STROKE).casefold()))
+
+
+_STOCK_PHRASES = tuple(
+    (phrase, _stock_words(phrase)) for phrase in BANNED_STOCK_PHRASES
+)
 
 
 class TextPipelineError(Exception):
@@ -213,6 +234,21 @@ PACING (pipeline narration guidance, not the timing rules in the Channel Bible):
 - For story frames except cai-ket-bat-ngo, place a grounded twist/reveal before second 15; do not invent one for surprise.
 - For cai-ket-bat-ngo, keep the expectation reversal at the end; do not force an early twist/reveal.
 - The code computes start_s/end_s after the draft exists. If <bang-thoi-gian> is present, use those marks and do not add duration_s yourself.
+
+HOOK AND RETENTION (Channel Bible rules; every short video):
+- First sentence (0-3 seconds) is the most specific, strangest detail of the story (a number,
+  an object, an action), taken from a sourced fact; do not open with a generic comment.
+- Banned fixed openers and closers, verbatim (the deterministic gate rejects them in
+  video.hook and in any scene narration): "Chuyện này nghe như bịa, nhưng là thật",
+  "Bạn sẽ không tin", "Chuyện có thật", "Biết thêm một chuyện rồi nhé".
+- Five opener types: shocking number; action already in progress; a line quoted from a source;
+  result first, cause after; contrast "everyone believes X, but...". Never use the same opener
+  type in three consecutive videos.
+- Plant an open loop before second 10: an unanswered question (for example "Nhưng điều lạ nhất
+  xảy ra sau đó"). Answer it only at about 70-85% of the duration.
+- End with one of two: a final line that connects back to the first line so viewers want to
+  rewatch, or a story-specific question that invites comments (not the generic "bạn nghĩ sao?").
+- Every hook detail must match a sourced fact; no exaggeration, no invented numbers.
 
 Return only YAML, nothing else."""
 )
@@ -506,6 +542,35 @@ def _language_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
     ]
 
 
+def _stock_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
+    """Cổng câu mở/kết cố định: hook và lời kể không được chứa câu Giám đốc đã loại."""
+    findings = []
+    for path, value in _viewer_texts(doc):
+        words = _stock_words(value) if isinstance(value, str) else ()
+        hit = next(
+            (
+                phrase
+                for phrase, stock in _STOCK_PHRASES
+                if any(
+                    words[index:index + len(stock)] == stock
+                    for index in range(len(words) - len(stock) + 1)
+                )
+            ),
+            None,
+        )
+        if hit is not None:
+            findings.append(
+                tools.scene_script.Finding(
+                    "error",
+                    "BG-STOCK",
+                    path,
+                    f'chứa câu mở/kết cố định "{hit}"; mở bằng chi tiết cụ thể của chuyện '
+                    "và kết bằng câu nối về câu đầu hoặc câu hỏi riêng của chuyện",
+                )
+            )
+    return findings
+
+
 def validate_document(
     tools: RepoTools,
     doc: Mapping[str, Any],
@@ -517,6 +582,7 @@ def validate_document(
     """Chạy cổng xác định của repo + kiểm tra id/kênh/khung khớp brief + ngôn ngữ đầu ra."""
     findings = list(tools.scene_script.validate(doc))
     findings += _language_findings(tools, doc)
+    findings += _stock_findings(tools, doc)
     if history is not None:
         findings += list(tools.scene_script.check_history(doc, history))
     video = doc.get("video")

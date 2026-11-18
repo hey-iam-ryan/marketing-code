@@ -134,7 +134,7 @@ class BibleTest(unittest.TestCase):
 class BibleFileTest(unittest.TestCase):
     def test_load_bible_profile_reads_version_frames_and_segment(self):
         bible = load_bible_profile(BIBLE_PATH)
-        self.assertEqual(bible.version, "1.2")
+        self.assertEqual(bible.version, "1.3")
         self.assertEqual(
             bible.frame_codes,
             ("chuyen-la", "cu-lua", "doi-doi", "cai-ket-bat-ngo", "su-that-dang-sau"),
@@ -147,7 +147,7 @@ class BibleFileTest(unittest.TestCase):
 
     def test_default_settings_read_the_bible_file(self):
         settings = planner_settings_from_env({})
-        self.assertEqual(settings.bible.version, "1.2")
+        self.assertEqual(settings.bible.version, "1.3")
         self.assertEqual(settings.bible.source_path, "templates/channel-bible.vn.md")
 
     def test_missing_bible_falls_back_with_one_warning_naming_only_the_file(self):

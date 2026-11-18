@@ -5,6 +5,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import unicodedata
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -43,6 +44,12 @@ CRITERIA = (
     "an-toan-nguoi-that",
     "hook-3s",
     "twist-15s",
+)
+BANNED_STOCK_PHRASES = (
+    "Chuyện này nghe như bịa, nhưng là thật",
+    "Bạn sẽ không tin",
+    "Chuyện có thật",
+    "Biết thêm một chuyện rồi nhé",
 )
 WRITER_MODEL = "meta-llama/writer-test:free"
 REVIEWER_MODEL = "qwen/reviewer-test:free"
@@ -279,6 +286,25 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("cai-ket-bat-ngo", system)
         self.assertIn("do not force an early twist/reveal", system)
 
+    def test_writer_prompt_carries_hook_and_retention_rules(self):
+        system = build_writer_messages(self.brief, self.bible_text)[0]["content"]
+
+        self.assertIn("HOOK AND RETENTION", system)
+        self.assertIn("0-3 seconds", system)
+        self.assertIn("most specific, strangest detail", system)
+        self.assertIn("do not open with a generic comment", system)
+        self.assertIn("five opener types", system.lower())
+        self.assertIn("three consecutive videos", system)
+        self.assertIn("before second 10", system)
+        self.assertIn("open loop", system)
+        self.assertIn("70-85%", system)
+        self.assertIn("connects back to the first line", system)
+        self.assertIn("not the generic", system)
+        self.assertIn("no exaggeration", system)
+        for phrase in BANNED_STOCK_PHRASES:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, system)
+
     def test_writer_prompt_lists_story_frames_from_scene_script(self):
         system = build_writer_messages(self.brief, self.bible_text)[0]["content"]
         frames = ", ".join(sorted(self.tools.scene_script.STORY_FRAMES))
@@ -493,7 +519,7 @@ class PipelineTest(unittest.TestCase):
 
         directory = self.root / CONTENT_ID
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["bible"]["version"], "1.2")
+        self.assertEqual(report["bible"]["version"], "1.3")
         self.assertFalse(report["bible"]["draft"])
         self.assertEqual(report["status"], "ok")
         self.assertEqual(report["roles"]["writer-vn"]["requests"], 1)
@@ -507,7 +533,7 @@ class PipelineTest(unittest.TestCase):
         self.run_pipeline(writer, reviewer)
         manifest = package.read_manifest(self.root, CONTENT_ID)
         self.assertEqual(manifest["prompt_version"], WRITER_PROMPT_VERSION)
-        self.assertEqual(manifest["prompt_version"], "writer-en-v1")
+        self.assertEqual(manifest["prompt_version"], "writer-en-v2")
         self.assertEqual(manifest["state"], "draft")
         self.assertEqual(manifest["text_pipeline"]["version"], 1)
 
@@ -653,6 +679,52 @@ class PipelineTest(unittest.TestCase):
             history=None,
         )
         self.assertEqual(errors, [])
+
+    def stock_errors(self, doc):
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        return [(error.code, error.path) for error in errors]
+
+    def test_stock_phrase_gate_blocks_each_banned_phrase_in_the_hook(self):
+        for phrase in BANNED_STOCK_PHRASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    self.stock_errors(script_doc(hook=phrase)),
+                    [("BG-STOCK", "$.video.hook")],
+                )
+
+    def test_stock_phrase_gate_blocks_each_banned_phrase_in_narration(self):
+        for phrase in BANNED_STOCK_PHRASES:
+            with self.subTest(phrase=phrase):
+                doc = script_doc()
+                doc["scenes"][1]["narration"] = f"{phrase} Đoạn này kể diễn biến."
+                self.assertEqual(
+                    self.stock_errors(doc),
+                    [("BG-STOCK", "$.scenes[1].narration")],
+                )
+
+    def test_stock_phrase_gate_ignores_case_and_diacritics(self):
+        doc = script_doc(hook="CHUYEN NAY NGHE NHU BIA, NHUNG LA THAT")
+        self.assertEqual(
+            self.stock_errors(doc), [("BG-STOCK", "$.video.hook")]
+        )
+
+    def test_stock_phrase_gate_ignores_nfd_combining_marks(self):
+        doc = script_doc(
+            hook=unicodedata.normalize("NFD", "Biết thêm một chuyện rồi nhé")
+        )
+        self.assertEqual(
+            self.stock_errors(doc), [("BG-STOCK", "$.video.hook")]
+        )
+
+    def test_stock_phrase_gate_keeps_a_concrete_opener(self):
+        doc = script_doc(hook="Năm 1987, thành phố bán một cầu thang với giá 2 đô.")
+        self.assertEqual(self.stock_errors(doc), [])
 
     def test_reviewer_reply_with_a_misspelled_criterion_is_asked_again(self):
         body = json.loads(guard_response(5))
