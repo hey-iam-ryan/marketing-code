@@ -2,6 +2,7 @@
 id: T071
 title: "[Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b)"
 stream: S3
+issue: 373
 status: ready
 wait: []
 ---

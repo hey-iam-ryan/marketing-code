@@ -2,6 +2,7 @@
 id: T058
 title: "[Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn"
 stream: S4
+issue: 289
 status: cho-duyet
 wait: [T056]
 ---

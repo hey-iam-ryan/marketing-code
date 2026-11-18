@@ -2,6 +2,7 @@
 id: T073
 title: "[Ryan] Skill copywriting và marketing cho Hermes, dựng từ hook playbook"
 stream: S1
+issue: 375
 status: inbox
 wait: [T072]
 ---

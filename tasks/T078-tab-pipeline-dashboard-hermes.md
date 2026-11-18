@@ -2,6 +2,7 @@
 id: T078
 title: "[Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit)"
 stream: S3
+issue: 380
 status: ready
 wait: []
 ---

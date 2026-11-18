@@ -2,6 +2,7 @@
 id: T065
 title: "[Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt"
 stream: S4
+issue: 325
 status: xong
 wait: []
 ---

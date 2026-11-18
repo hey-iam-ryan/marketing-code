@@ -2,6 +2,7 @@
 id: T075
 title: "[Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ)"
 stream: S3
+issue: 377
 status: inbox
 wait: [T072]
 ---

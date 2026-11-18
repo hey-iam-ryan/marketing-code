@@ -2,6 +2,7 @@
 id: T079
 title: "[Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban"
 stream: S2
+issue: 381
 status: ready
 wait: []
 ---

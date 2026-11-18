@@ -2,6 +2,7 @@
 id: T076
 title: "[Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ"
 stream: S3
+issue: 378
 status: ready
 wait: []
 ---
