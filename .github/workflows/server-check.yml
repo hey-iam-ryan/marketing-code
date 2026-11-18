@@ -30,6 +30,9 @@
 #   duyệt (không gọi getUpdates), hash token bot trong các container đang chạy để phát hiện hai nơi cùng
 #   đọc một bot, sổ duyệt (yêu cầu chờ, 10 quyết định gần nhất, offset), và log Ops có callback/duyệt.
 #   Không in token, chat id hay nội dung tin nhắn.
+#   Kiểm tra "analyst": số liệu nền của video đã đăng (T079). Trong container ops, mở DB hàng đợi đăng
+#   và DB Analyst ở chế độ chỉ đọc: job theo trạng thái, job đã đăng, snapshot mới nhất của từng video theo
+#   mốc 24h/72h/7d/28d (views, % xem TB, giây xem TB) và 5 lượt collect gần nhất. Không gọi API, không ghi.
 #   Kiểm tra "prompt-ab": so sánh mù (A/B) prompt writer của bản đang chạy (OLD) với prompt của mã
 #   nguồn lần chạy workflow (NEW) trên các brief nội dung thật (#374). Brief lấy từ thân Issue
 #   `loai:noi-dung` do input `briefs` chọn (tối đa 5 số Issue, mặc định 346,347,360,332,345), mỗi
@@ -58,7 +61,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab, analyst]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
