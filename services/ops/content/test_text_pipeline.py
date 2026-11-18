@@ -522,9 +522,9 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(reviewer.requests_used, 0)
         self.assertFalse((self.root / CONTENT_ID).exists())
 
-    def test_language_gate_keeps_a_short_proper_noun_title(self):
+    def test_language_gate_ignores_english_on_screen_text(self):
         doc = script_doc()
-        doc["video"]["title"] = "NASA"
+        doc["scenes"][0]["visual"]["on_screen_text"] = "Leonardo da Vinci"
         _, errors = validate_document(
             self.tools,
             doc,
@@ -533,6 +533,58 @@ class PipelineTest(unittest.TestCase):
             history=None,
         )
         self.assertEqual(errors, [])
+
+    def test_language_gate_ignores_an_english_title(self):
+        doc = script_doc()
+        doc["video"]["title"] = "Napoleon Bonaparte"
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
+    def test_language_gate_keeps_vietnamese_narration_with_an_english_name(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = (
+            "Leonardo da Vinci là một thiên tài thời Phục hưng."
+        )
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
+    def test_language_gate_keeps_a_short_english_hook(self):
+        doc = script_doc(hook="Never give up")
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
+
+    def test_language_gate_blocks_a_fully_english_narration(self):
+        doc = script_doc()
+        doc["scenes"][0]["narration"] = (
+            "This English narration explains the whole scene in detail."
+        )
+        _, errors = validate_document(
+            self.tools,
+            doc,
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual([finding.path for finding in errors], ["$.scenes[0].narration"])
+        self.assertEqual(errors[0].code, "BG-LANG")
 
     def test_reviewer_reply_with_a_misspelled_criterion_is_asked_again(self):
         body = json.loads(guard_response(5))

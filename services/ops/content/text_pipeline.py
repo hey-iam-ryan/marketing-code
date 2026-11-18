@@ -51,12 +51,12 @@ STATUS_NEEDS_DIRECTOR = "needs_director"
 _TRAILING_FENCE = re.compile(r"^```[A-Za-z0-9_-]*\s*\n(.*)\n```$", re.DOTALL)
 _BIBLE_VERSION = re.compile(r"\|\s*Phi[eê]n b[aả]n\s*\|\s*([^|\n]+?)\s*\|")
 _BIBLE_DRAFT = re.compile(r"b[aả]n nh[aá]p|\(nh[aá]p\)|\bdraft\b", re.IGNORECASE)
-# Cổng ngôn ngữ: chuỗi đủ dài mà không có ký tự Latin có dấu nào coi là không phải tiếng Việt.
-_LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
+# Cổng ngôn ngữ: câu đủ nhiều từ mà không có ký tự Latin có dấu nào coi là không phải tiếng Việt.
+_LETTER_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 _VIETNAMESE_LETTER = re.compile(
     r"[\u00c0-\u00ff\u0100-\u017f\u01a0-\u01b0\u1ea0-\u1ef9]"
 )
-LANGUAGE_MIN_LETTERS = 10
+LANGUAGE_MIN_WORDS = 4
 
 
 class TextPipelineError(Exception):
@@ -444,51 +444,38 @@ def _json_serializable_error(doc: Mapping[str, Any]) -> str | None:
 
 
 def _english_only(text: object) -> bool:
-    """Đủ dài mà không có ký tự Latin có dấu: gần như chắc chắn là tiếng Anh, không phải tiếng Việt."""
+    """Câu có ít nhất 4 từ (2+ chữ cái) và không có ký tự Latin có dấu: coi là tiếng Anh."""
     if not isinstance(text, str):
         return False
     value = text.strip()
-    if len(_LETTER.findall(value)) < LANGUAGE_MIN_LETTERS:
+    words = [word for word in _LETTER_WORD.findall(value) if len(word) >= 2]
+    if len(words) < LANGUAGE_MIN_WORDS:
         return False
     return _VIETNAMESE_LETTER.search(value) is None
 
 
 def _viewer_texts(doc: Mapping[str, Any]) -> list[tuple[str, object]]:
-    """Các trường người xem nghe hoặc thấy; ``visual.description`` cố ý viết tiếng Anh."""
+    """Chỉ lời kể và hook; tên riêng trên hình, tiêu đề và nhãn AI không bị cổng ngôn ngữ xét."""
     video = doc.get("video")
     video = video if isinstance(video, Mapping) else {}
-    items: list[tuple[str, object]] = [
-        ("$.video.title", video.get("title")),
-        ("$.video.hook", video.get("hook")),
-    ]
-    disclosure = video.get("ai_disclosure")
-    if isinstance(disclosure, Mapping):
-        items.append(("$.video.ai_disclosure.label", disclosure.get("label")))
+    items: list[tuple[str, object]] = [("$.video.hook", video.get("hook"))]
     scenes = doc.get("scenes")
     if isinstance(scenes, list):
         for index, scene in enumerate(scenes):
             if not isinstance(scene, Mapping):
                 continue
             items.append((f"$.scenes[{index}].narration", scene.get("narration")))
-            visual = scene.get("visual")
-            if isinstance(visual, Mapping):
-                items.append(
-                    (
-                        f"$.scenes[{index}].visual.on_screen_text",
-                        visual.get("on_screen_text"),
-                    )
-                )
     return items
 
 
 def _language_findings(tools: RepoTools, doc: Mapping[str, Any]) -> list[Any]:
-    """Lưới an toàn xác định khi model trả lời kể/chữ trên hình bằng tiếng Anh."""
+    """Lưới an toàn xác định khi model trả lời kể hoặc hook bằng tiếng Anh."""
     return [
         tools.scene_script.Finding(
             "error",
             "BG-LANG",
             path,
-            "phải là tiếng Việt tự nhiên; chuỗi chỉ có chữ Latin không dấu "
+            "phải là tiếng Việt tự nhiên; câu chỉ có chữ Latin không dấu "
             "(giữ nguyên tên riêng, không dịch sang tiếng Anh)",
         )
         for path, value in _viewer_texts(doc)
