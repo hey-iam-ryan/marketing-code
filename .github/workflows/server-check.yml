@@ -30,6 +30,13 @@
 #   duyệt (không gọi getUpdates), hash token bot trong các container đang chạy để phát hiện hai nơi cùng
 #   đọc một bot, sổ duyệt (yêu cầu chờ, 10 quyết định gần nhất, offset), và log Ops có callback/duyệt.
 #   Không in token, chat id hay nội dung tin nhắn.
+#   Kiểm tra "prompt-ab": so sánh mù (A/B) prompt writer của bản đang chạy (OLD) với prompt của mã
+#   nguồn lần chạy workflow (NEW) trên các brief nội dung thật (#374). Brief lấy từ thân Issue
+#   `loai:noi-dung` do input `briefs` chọn (tối đa 5 số Issue, mặc định 346,347,360,332,345), mỗi
+#   Issue một tệp brief-<số>.yaml; thân Issue chỉ là dữ liệu, không đưa vào dòng lệnh. Mỗi brief chạy
+#   dây chuyền chữ hai lần (OLD cwd /app, NEW cwd thư mục tạm với PYTHONPATH=/app) và in Script A/B
+#   kèm tiêu đề, hook, toàn bộ lời kể; đáp án và số liệu cổng ở phần <details>. Tốn ~10 lượt dây
+#   chuyền (~20–40 request model free), mỗi lượt tối đa timeout_seconds/10 (tối thiểu 60 giây).
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -40,7 +47,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
@@ -54,6 +61,10 @@ on:
         description: "Giữ gói thử trên server để xem lại"
         type: boolean
         default: false
+      briefs:
+        description: "prompt-ab: số Issue nội dung cách nhau dấu phẩy (tối đa 5)"
+        required: false
+        default: "346,347,360,332,345"
 
 permissions:
   contents: read
@@ -82,10 +93,72 @@ jobs:
         env:
           ISSUE: ${{ inputs.issue }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
+          CHECK: ${{ inputs.check }}
+          BRIEFS: ${{ inputs.briefs }}
         run: |
           [[ -z "$ISSUE" || "$ISSUE" =~ ^[0-9]+$ ]] || { echo "❌ issue phải là số"; exit 1; }
           [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
             || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
+          if [ "$CHECK" = "prompt-ab" ]; then
+            [[ "$BRIEFS" =~ ^[0-9]+(,[0-9]+){0,4}$ ]] \
+              || { echo "❌ briefs phải là 1–5 số Issue cách nhau dấu phẩy"; exit 1; }
+          fi
+
+      - name: Lấy brief nội dung cho prompt-ab
+        if: inputs.check == 'prompt-ab'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRIEFS: ${{ inputs.briefs }}
+          OUT_DIR: ${{ runner.temp }}/ab-briefs
+        run: |
+          set -euo pipefail
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          IFS=',' read -r -a numbers <<<"$BRIEFS"
+          for n in "${numbers[@]}"; do
+            raw="$(mktemp)"
+            if ! gh issue view "$n" --repo "$GH_REPO" --json body,labels >"$raw"; then
+              echo "❌ Không đọc được Issue #$n"
+              exit 1
+            fi
+            # Thân Issue là dữ liệu: chỉ đọc từ tệp, không eval và không đưa vào dòng lệnh.
+            python3 - "$raw" "$OUT_DIR/brief-$n.yaml" "$n" <<'PY'
+          import json
+          import re
+          import sys
+
+          src, dst, issue = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(src, encoding="utf-8") as handle:
+              data = json.load(handle)
+          labels = {
+              str(item.get("name", ""))
+              for item in data.get("labels") or []
+              if isinstance(item, dict)
+          }
+          if "loai:noi-dung" not in labels:
+              sys.exit(f"❌ Issue #{issue} không có label loai:noi-dung")
+          body = (data.get("body") or "").replace("\r\n", "\n").replace("\r", "\n")
+          fence = re.compile(
+              r"^```(?:yaml|yml|brief|json)[ \t]*\n(.*?)\n```[ \t]*$",
+              re.MULTILINE | re.DOTALL,
+          )
+          for match in fence.finditer(body):
+              text = match.group(1)
+              if "content_id" not in text:
+                  continue
+              raw = text.encode("utf-8")
+              if len(raw) > 64 * 1024:
+                  sys.exit(f"❌ Khối brief của Issue #{issue} dài quá 64 KB")
+              with open(dst, "wb") as handle:
+                  handle.write(raw + b"\n")
+              break
+          else:
+              sys.exit(f"❌ Issue #{issue} thiếu khối ```yaml brief có content_id")
+          PY
+            rm -f "$raw"
+          done
+          echo "✅ Đã lấy ${#numbers[@]} brief cho prompt-ab"
 
       - name: Chạy kiểm tra
         id: run
@@ -97,6 +170,9 @@ jobs:
           CHECK: ${{ inputs.check }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
           KEEP: ${{ inputs.keep_package && '1' || '0' }}
+          AB_BRIEFS: ${{ inputs.check == 'prompt-ab' && inputs.briefs || '' }}
+          AB_BRIEFS_DIR: ${{ inputs.check == 'prompt-ab' && format('{0}/ab-briefs', runner.temp) || '' }}
+          AB_REPO_DIR: ${{ github.workspace }}
         run: ./scripts/server-check-ssh.sh "$CHECK" "check-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
 
       - name: Ghi báo cáo
