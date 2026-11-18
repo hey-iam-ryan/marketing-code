@@ -39,7 +39,9 @@
 #   với PYTHONPATH=/app) trong MỘT container dùng một lần từ image của container ops đang chạy, không
 #   chạy mã trong container production: chỉ mount thư mục tạm và ba tệp chỉ đọc của release
 #   (scripts/scene_script.py, scripts/brand_guard.py, templates/channel-bible.vn.md), không mount
-#   /packages hay /data. Env chỉ gồm provider/model/key của dây chuyền chữ, đọc từ container ops,
+#   /packages hay /data. OLD dùng bible của release đang chạy; NEW dùng bản sao
+#   templates/channel-bible.vn.md của ref chép vào thư mục tạm, và quay về bible của release (header
+#   ghi rõ) khi ref không có tệp đó. Env chỉ gồm provider/model/key của dây chuyền chữ, đọc từ container ops,
 #   ghi vào env-file 600 trong thư mục tạm; không token GitHub/YouTube/Telegram/Facebook. Nếu mã
 #   checkout giống từng byte với /app/content của image thì dừng với thông báo chạy trên nhánh
 #   prompt. Báo cáo in Script A/B xếp ngẫu nhiên (SystemRandom, không lặp lại được) kèm tiêu đề,
