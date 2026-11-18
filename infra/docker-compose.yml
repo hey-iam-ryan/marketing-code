@@ -495,6 +495,42 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # Dựng so sánh một lần; không tham gia các profile vận hành mặc định.
+  video-2-5d:
+    image: marketing/video-2-5d:0.1.0
+    build:
+      context: ..
+      dockerfile: services/video-2-5d/Dockerfile
+    profiles: ["video-2-5d"]
+    network_mode: none
+    read_only: true
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: all
+    tmpfs:
+      - /tmp:size=2g
+    volumes:
+      - content-data:/packages:ro
+      - type: bind
+        source: ${WHISPER_MODEL_HOST_DIR:-/home/haukun/marketing-deploy/shared/models/whisper}
+        target: /models/whisper
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${VIDEO_2_5D_OUT_HOST_DIR:-/home/haukun/marketing-deploy/shared/compare}
+        target: /out
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VIDEO_2_5D_GPU:-1}"]
+              capabilities: [gpu]
+
   # Hai worker dùng chung image và kho gói; GPU1 bật riêng bằng profile image-gpu1.
   image-factory:
     <<: *image-factory

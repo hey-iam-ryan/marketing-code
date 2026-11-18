@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: "Image Docker và spike EEVEE headless trên GPU1"
-status: pending
+status: completed
 dependsOn: []
 ---
 

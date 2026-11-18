@@ -1,7 +1,7 @@
 ---
 title: "Pipeline video 2.5D (Blender) để so sánh với Video Factory"
 description: "Service Docker riêng dựng video 2.5D nhân vật cắt giấy từ cùng gói kịch bản + giọng VieNeu, kèm công cụ so sánh hai pipeline"
-status: pending
+status: in-progress
 priority: P2
 effort: 3d
 issue:
@@ -58,7 +58,7 @@ chỉ khác phần hình; thiếu `video.mp4` thì nối `voice/*.wav` theo `voi
 
 | Phase | Nội dung | Phụ thuộc | Trạng thái |
 |---|---|---|---|
-| [01](phase-01-docker-image-gpu-spike.md) | Image Docker (Blender LTS, faster-whisper, ffmpeg, font VN), compose profile GPU1, spike EEVEE headless | — | pending |
+| [01](phase-01-docker-image-gpu-spike.md) | Image Docker (Blender LTS, faster-whisper, ffmpeg, font VN), compose profile GPU1, spike EEVEE headless | — | completed |
 | [02](phase-02-render-pipeline.md) | Pipeline tổng quát: chữ, shot list, nhân vật, set, render, compose, final | 01 | pending |
 | [03](phase-03-compare-cli.md) | Lệnh so sánh trên host + báo cáo | 02 | pending |
 | [04](phase-04-tests-docs-task.md) | Test, README, AGENTS.md, task T080 + roadmap | 02, 03 | pending |
@@ -85,6 +85,6 @@ chỉ khác phần hình; thiếu `video.mp4` thì nối `voice/*.wav` theo `voi
 | Thời gian dựng dài | Giới hạn `VIDEO_2_5D_DEADLINE_S` (mặc định 3600); report ghi thời gian từng bước |
 | Ops đọc nhầm file lạ trong gói | Không ghi gì vào gói; output ở `shared/compare/<content_id>/` |
 
-## Câu hỏi mở
+## Quyết định 2026-11-18
 
-- Bộ script không có giấy phép: có dùng video 2.5D để đăng thật hay chỉ để so sánh nội bộ?
+Video 2.5D chỉ dùng để so sánh nội bộ, không đăng, do bộ script gốc không có giấy phép.
