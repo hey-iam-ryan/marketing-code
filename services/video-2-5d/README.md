@@ -10,6 +10,7 @@ mạng vào thư mục riêng, sau khi đã build image:
 ```sh
 mkdir -p /home/haukun/marketing-deploy/shared/models/whisper
 docker run --rm --user "$(id -u):$(id -g)" \
+  -e HF_HUB_OFFLINE=0 -e HF_HUB_DISABLE_XET=1 -e HF_HOME=/tmp/huggingface \
   -v /home/haukun/marketing-deploy/shared/models/whisper:/models \
   marketing/video-2-5d:0.1.0 \
   python -c 'from huggingface_hub import snapshot_download; snapshot_download("Systran/faster-whisper-small", local_dir="/models")'

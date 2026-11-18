@@ -59,7 +59,7 @@ chỉ khác phần hình; thiếu `video.mp4` thì nối `voice/*.wav` theo `voi
 | Phase | Nội dung | Phụ thuộc | Trạng thái |
 |---|---|---|---|
 | [01](phase-01-docker-image-gpu-spike.md) | Image Docker (Blender LTS, faster-whisper, ffmpeg, font VN), compose profile GPU1, spike EEVEE headless | — | completed |
-| [02](phase-02-render-pipeline.md) | Pipeline tổng quát: chữ, shot list, nhân vật, set, render, compose, final | 01 | pending |
+| [02](phase-02-render-pipeline.md) | Pipeline tổng quát: chữ, shot list, nhân vật, set, render, compose, final | 01 | completed |
 | [03](phase-03-compare-cli.md) | Lệnh so sánh trên host + báo cáo | 02 | pending |
 | [04](phase-04-tests-docs-task.md) | Test, README, AGENTS.md, task T080 + roadmap | 02, 03 | pending |
 

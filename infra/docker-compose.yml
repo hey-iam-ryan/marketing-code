@@ -498,6 +498,7 @@ services:
   # Dựng so sánh một lần; không tham gia các profile vận hành mặc định.
   video-2-5d:
     image: marketing/video-2-5d:0.1.0
+    user: "${VIDEO_2_5D_UID:-1000}:${VIDEO_2_5D_GID:-1000}"
     build:
       context: ..
       dockerfile: services/video-2-5d/Dockerfile
@@ -506,6 +507,8 @@ services:
     read_only: true
     environment:
       NVIDIA_DRIVER_CAPABILITIES: all
+      VIDEO_2_5D_DEADLINE_S: ${VIDEO_2_5D_DEADLINE_S:-3600}
+      OMP_NUM_THREADS: "2"
     tmpfs:
       - /tmp:size=2g
     volumes:

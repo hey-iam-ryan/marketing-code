@@ -16,9 +16,11 @@ COPY services/video-2-5d/requirements.txt /tmp/requirements.txt
 RUN python -m venv /opt/python-env && /opt/python-env/bin/pip install --no-cache-dir --index-url https://pypi.org/simple -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt && useradd --create-home --uid 1000 video25d
 RUN /opt/python-env/bin/pip install --no-cache-dir --index-url https://pypi.org/simple \
-    huggingface-hub==0.36.0 requests==2.32.5
+    huggingface-hub==0.36.0 requests==2.32.5 av==14.2.0
 ENV PATH="/opt/python-env/bin:/opt/blender:${PATH}" HOME=/tmp HF_HUB_OFFLINE=1
 WORKDIR /app
-COPY services/video-2-5d/ /app/
+COPY services/video-2-5d/spike_eevee.py /app/
+COPY services/video-2-5d/video25d/*.py /app/video25d/
+COPY services/video-2-5d/video25d/blender/scene.py /app/video25d/blender/scene.py
 USER video25d
 CMD ["python", "-m", "video25d.run"]
