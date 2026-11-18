@@ -1,26 +1,32 @@
-# Bảng giao việc
+# Assignment table
 
-Giá trị trong cột "Mã nhân viên chính" dùng cho label `nv:<mã>` trên **Issue bản ghi** (Ops tạo từ thẻ board). Label là nguồn sự thật của dây chuyền; field `Nhân viên` trên GitHub Projects chỉ dùng nếu POC #4 đạt và Giám đốc đổi quy ước.
+Values in the "Primary staff code" column are used for the `nv:<code>` label on the **record Issue**
+(Ops creates it from the board card). Labels are the source of truth for the pipeline; the `Staff`
+field in GitHub Projects is only used if POC #4 passes and the Director changes the convention.
 
-| Loại việc | Mã nhân viên chính | Dự phòng | Ghi chú |
+| Work type | Primary staff code | Backup | Notes |
 |---|---|---|---|
-| Thu trend, nghiên cứu chủ đề, research pack | `trend-scout` | `strategist` | Mọi số liệu phải có nguồn (URL) |
-| Tìm chuyện lạ có thật, kiểm chứng tình tiết | `trend-scout` | `strategist` | Mỗi tình tiết ≥ 2 nguồn độc lập; không lấy video kênh khác làm nguồn |
-| Kế hoạch tuần, chọn góc tiếp cận, chọn khung kịch bản | `strategist` | `copywriter-vn` | Xoay vòng khung kịch bản, không lặp 3 lần liên tiếp |
-| Kịch bản VN (YAML theo cảnh) | `copywriter-vn` | `copywriter-en` | Theo Channel Bible VN |
-| Kịch bản EN (bản địa hóa từ brief, không dịch máy) | `copywriter-en` | `copywriter-vn` | Theo Channel Bible EN |
-| Caption, carousel, thread cho từng nền tảng | `social-editor` | `copywriter-vn` / `copywriter-en` | Không đặt link trong bài X |
-| Thumbnail, slide carousel | `designer` | — | Chữ chèn bằng template |
-| Soát nội dung, nghiệm thu | `brand-guard` | — | **Phải khác hãng model với người viết** |
-| Dựng video từ kịch bản (kể cả thiết kế hiệu ứng) | `video-factory` | — | Trên server: giọng trước → motion → dựng; hiệu ứng do vai trò `motion` trong Ops viết, bạn không viết |
-| Số liệu, báo cáo tuần, bảng điểm nền tảng | `analyst` | `strategist` | X: chỉ đọc số liệu một lần sau 7 ngày |
-| Tính năng lớn cần spec | `claude-code` | `codex` | Claude Code viết spec, rồi tạo thẻ code cho Claude Code / Codex |
-| Template video, giao diện, landing page | `claude-code` | `codex` | Bình luận `@claude` trên Issue |
-| Script, tự động hóa, sửa lỗi, Dispatcher | `codex` | `claude-code` | Bình luận `@codex` trên Issue |
+| Trend collection, topic research, research pack | `trend-scout` | `strategist` | Every figure needs a source (URL) |
+| Find true strange stories, verify claims | `trend-scout` | `strategist` | Each claim ≥ 2 independent sources; never use other channels' videos as a source |
+| Weekly plan, choose the angle, choose the script frame | `strategist` | `copywriter-vn` | Rotate script frames; never repeat the same frame 3 times in a row |
+| VN script (scene-by-scene YAML) | `copywriter-vn` | `copywriter-en` | Follow the VN Channel Bible |
+| EN script (localised from the brief, never machine-translated) | `copywriter-en` | `copywriter-vn` | Follow the EN Channel Bible |
+| Captions, carousels, threads for each platform | `social-editor` | `copywriter-vn` / `copywriter-en` | No links in X posts |
+| Thumbnails, carousel slides | `designer` | — | Text is inserted from a template |
+| Content review, acceptance | `brand-guard` | — | **Must use a different model vendor from the writer** |
+| Render video from the script (including effect design) | `video-factory` | — | On the server: voice → motion → render; effects are written by the `motion` role in Ops, not by you |
+| Metrics, weekly reports, platform scorecards | `analyst` | `strategist` | X: read metrics only once, 7 days after publishing |
+| Large feature that needs a spec | `claude-code` | `codex` | Claude Code writes the spec, then creates code cards for Claude Code / Codex |
+| Video templates, UI, landing page | `claude-code` | `codex` | Comment `@claude` on the Issue |
+| Scripts, automation, bug fixes, Dispatcher | `codex` | `claude-code` | Comment `@codex` on the Issue |
 
-Thẻ nội dung được tạo trên **board Kanban của Hermes**; Ops tạo Issue **`loai:noi-dung`** trong repo **`marketing-code`** làm bản ghi. Thẻ dev của `claude-code`, `codex` vẫn là Issue trong `marketing-code`, có `tt:*` chiếu từ `tasks/` và không có label `loai:noi-dung`.
+Content cards are created on **Hermes's Kanban board**; Ops creates a **`loai:noi-dung`** Issue in the
+**`marketing-code`** repo as the record. Dev cards for `claude-code` and `codex` remain Issues in
+`marketing-code`, carry `tt:*` mirrored from `tasks/`, and do not have the `loai:noi-dung` label.
 
-## Quy tắc chọn
-1. Chọn **nhân viên chính**. Chỉ dùng dự phòng khi xử lý sự cố (xem `xu-ly-su-co.md`).
-2. Việc không có trong bảng: chọn nhân viên gần nhất, đánh dấu `?` trong thẻ, và báo trong báo cáo sáng để Giám đốc bổ sung vào bảng.
-3. Việc có cả phần nội dung lẫn phần code thì **tách thành 2 thẻ**.
+## Selection rules
+1. Choose the **primary staff member**. Use the backup only when handling an incident (see
+   `xu-ly-su-co.md`).
+2. Work that is not in the table: choose the closest staff member, mark `?` on the card, and say so in
+   the morning report so the Director can add it to the table.
+3. Work that has both a content part and a code part is **split into 2 cards**.
