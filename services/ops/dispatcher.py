@@ -547,7 +547,6 @@ class DispatcherJob:
     updated_at: float = 0.0
 
 
-
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dispatcher_jobs (
     content_id      TEXT PRIMARY KEY,
@@ -3927,6 +3926,33 @@ class _ScriptChangedError(StepError):
         self.actual = actual
 
 
+def _director_scene_rows(rows: object) -> list[dict[str, object]]:
+    """Hàng cảnh của ``DirectorOutcome``/``director.json`` → hàng DB của T070 slice 3."""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    result: list[dict[str, object]] = []
+    for item in rows:
+        if not isinstance(item, Mapping):
+            continue
+        scene_id = item.get("scene_id")
+        if not isinstance(scene_id, str) or not scene_id.strip():
+            continue
+        labels = item.get("labels")
+        result.append(
+            {
+                "scene_id": scene_id.strip(),
+                "sequence_ok": item.get("sequence_ok") is True,
+                "issues": [
+                    label for label in labels if isinstance(label, str)
+                ]
+                if isinstance(labels, (list, tuple))
+                else [],
+                "beats_changed": item.get("status") == "changed",
+            }
+        )
+    return result
+
+
 class VideoFactoryRenderStep:
     """Bước dựng ba lượt qua file với worker Video Factory: giọng → motion → dựng.
 
@@ -4340,12 +4366,35 @@ class VideoFactoryRenderStep:
                 _unlink_quietly(directory / protocol.DONE_NAME)
                 _unlink_quietly(directory / protocol.FAILED_NAME)
                 package_paths.write_files_atomically(files)
+                # T070 slice 3: một vòng đổi beat cũng là một quan sát của Đạo diễn.
+                self._save_director_review(
+                    directory,
+                    outcome.status,
+                    model=outcome.model,
+                    prompt_version=outcome.prompt_version,
+                    reason=outcome.reason,
+                    requests=outcome.requests,
+                    scenes_reviewed=outcome.scenes_reviewed,
+                    scenes_changed=outcome.scenes_changed,
+                    scenes=outcome.scenes,
+                )
                 return True
             if outcome.status == render_director.STATUS_SKIPPED:
                 logging.warning(
                     "Đạo diễn dựng %s: bỏ qua (%s)", directory.name, outcome.reason
                 )
             package_paths.write_files_atomically(files)
+            self._save_director_review(
+                directory,
+                outcome.status,
+                model=outcome.model,
+                prompt_version=outcome.prompt_version,
+                reason=outcome.reason,
+                requests=outcome.requests,
+                scenes_reviewed=outcome.scenes_reviewed,
+                scenes_changed=outcome.scenes_changed,
+                scenes=outcome.scenes,
+            )
             return False
         except Exception as exc:
             logging.warning(
@@ -4354,6 +4403,59 @@ class VideoFactoryRenderStep:
                 type(exc).__name__,
             )
             return False
+
+    def _save_director_review(
+        self,
+        directory: Path,
+        status: str,
+        *,
+        model: str = "",
+        prompt_version: str = "",
+        reason: str | None = None,
+        requests: int = 0,
+        scenes_reviewed: int = 0,
+        scenes_changed: int = 0,
+        scenes: object = (),
+    ) -> None:
+        """Ghi một quan sát của Đạo diễn vào DB review của T063 (T070 slice 3).
+
+        Chỉ gọi khi ``RENDER_DIRECTOR_ENABLED`` bật (tức Đạo diễn đã chạy); DB lấy cùng
+        biến ``VIDEO_REVIEW_STATE_DB`` với bước review frame. Mọi lỗi (thiếu quyền, đĩa,
+        DB hỏng) chỉ thành **một** dòng WARNING: quan sát không bao giờ được đổi
+        ``RenderStatus`` hay chặn bước dựng, và không có lần thử lại vì hạn một vòng của
+        ``director.json`` đã chặn.
+        """
+        try:
+            from video_reviews import (  # noqa: PLC0415
+                VideoReviewStore,
+                channel_from_content_id,
+                db_path_from_env,
+            )
+
+            env = self._environ if self._environ is not None else os.environ
+            store = VideoReviewStore(db_path_from_env(env))
+            try:
+                store.save_director_review(
+                    content_id=directory.name,
+                    channel=channel_from_content_id(directory.name),
+                    model=model,
+                    prompt_version=prompt_version,
+                    status=status,
+                    reason=reason,
+                    requests=requests,
+                    scenes_reviewed=scenes_reviewed,
+                    scenes_changed=scenes_changed,
+                    created_at=time.time(),
+                    scenes=_director_scene_rows(scenes),
+                )
+            finally:
+                store.close()
+        except Exception as exc:
+            logging.warning(
+                "Đạo diễn dựng %s: không ghi được nhận xét vào DB review (%s)",
+                directory.name,
+                type(exc).__name__,
+            )
 
     def _maybe_revert_director(
         self,
@@ -4432,6 +4534,18 @@ class VideoFactoryRenderStep:
             package_paths.write_files_atomically(files)
             for name in package_paths.PRE_DIRECTOR_BACKUP_NAMES:
                 _unlink_quietly(directory / name)
+            # T070 slice 3: hàng `reverted` chỉ là lịch sử; cảnh của lượt `changed` không
+            # bị chép lại (nhãn không bị đếm hai lần khi ghép prompt motion).
+            self._save_director_review(
+                directory,
+                "reverted",
+                model=str(record.get("model") or ""),
+                prompt_version=str(record.get("prompt_version") or ""),
+                reason=reason,
+                requests=record.get("requests") or 0,
+                scenes_reviewed=record.get("scenes_reviewed") or 0,
+                scenes_changed=record.get("scenes_changed") or 0,
+            )
         except Exception as exc:
             logging.warning(
                 "Đạo diễn dựng %s: không khôi phục được bản dựng trước (%s)",

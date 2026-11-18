@@ -54,7 +54,7 @@ kế hoạch cảnh JSON (T052) ─> code thêm beat mặc định theo timeline
       `ops.env.example`/`check-deploy-config.sh`; ngân sách thời gian/số lần gọi mỗi video là hạn cứng;
       lỗi mạng/hết quota/hết giờ thì bỏ qua Đạo diễn, ghi `director.json` `status: "skipped"` + `reason`
       và dựng như cũ
-- [ ] **Lưu nhận xét:** kết quả quan sát ghi vào cùng DB review của T063 (bảng mới hoặc cột
+- [x] **Lưu nhận xét:** kết quả quan sát ghi vào cùng DB review của T063 (bảng mới hoặc cột
       `source=director`, có migration), để `prompt_notes_for` đưa lỗi trình tự lặp lại vào prompt motion
 - [x] **Test với LLM giả:** tính mốc beat từ timeline câu, validate/áp JSON, giữ mặc định khi JSON hỏng,
       bỏ qua khi lỗi/hết ngân sách, HTML có beat đạt `static_check`. Unittest `services/ops`,
@@ -81,6 +81,27 @@ khi Đạo diễn vừa ý. Test tiêu biểu: `content/test_render_director.py`
 `services/video-factory/tests/test_worker.py` (khối `director` trong `report.json`).
 Còn lại của slice 3: lưu quan sát vào DB review của T063, prompt notes, và chạy thật trên
 server.
+
+Slice 3 (18/11/2026, nhánh `feat/364-render-director-notes`): quan sát của Đạo diễn được
+lưu vào **cùng DB review của T063** ở schema **v4**, hai bảng **riêng**
+`video_director_reviews` (một hàng mỗi vòng: model, prompt_version, trạng thái
+`ok`/`changed`/`skipped`/`reverted`, lý do, số request/cảnh) và `video_director_scenes`
+(mỗi cảnh đã xem: `sequence_ok`, nhãn lỗi đóng, cảnh có đổi beat không) — bảng riêng vì
+Đạo diễn không có điểm 1–5, nên hàng của nó không lọt vào thống kê frame hay
+`latest_review_summary`. Dispatcher ghi một hàng sau khi gói đã ghi xong (ok/changed/
+skipped) và một hàng `reverted` khi trả bản dựng trước về; lỗi DB chỉ một dòng WARNING,
+không đổi `RenderStatus`, không thử lại. Lượt motion đọc ghi chú qua
+`video_reviews.director_notes_for` — **anh em** của `prompt_notes_for`, công tắc **riêng**
+`RENDER_DIRECTOR_NOTES_ENABLED` (mặc định tắt), read-only, cần schema v4, chỉ đếm cảnh
+`sequence_ok = 0` của đúng kênh trong 30 ngày (≤ 5 nhãn, ≤ 400 ký tự) — rồi ghép **một**
+khối `<loi-trinh-tu-lap-lai>` vào prompt; không có ghi chú thì prompt giữ nguyên từng byte.
+Test tiêu biểu: `test_video_reviews.py` (`DirectorMigrationTest`, `DirectorSaveTest`,
+`DirectorNotesTest`), `test_dispatcher.py` lớp `RenderDirectorStepTest` (các ca
+`test_*_round_is_saved_*`, `test_a_reverted_round_adds_one_reverted_row_without_scenes`,
+`test_a_database_failure_keeps_*`, `test_switch_off_creates_no_database_file`),
+`content/test_motion.py` (`MotionPromptTest` các ca `*_director_notes_*`,
+`DirectorNotesWiringTest`), và `scripts/test-write-ops-env.sh` /
+`scripts/test-check-deploy-config.sh` cho công tắc mới. Còn lại: chạy thật trên server.
 
 Rà soát sau review (17/11/2026, cùng nhánh): lượt dựng lại sau Đạo diễn **không còn làm
 hỏng job**. Lô đổi beat ghi thêm ba bản sao trước Đạo diễn (`composition.pre-director.html`,
@@ -109,4 +130,4 @@ sao không vào `manifest.files`/`package_hash` (`test_run_package.py`).
 `frame_review.extract_frame` của T063. Chạm `services/` nên PR sẽ kích hoạt Deploy; thay đổi
 không chạm luồng duyệt/đăng, nhưng sửa `static_check`/kit nên cần review OpenCode + tự review.
 Model cố định `deepseek-v4.1-flash`; nếu vision không đủ cho contact sheet thì dừng và chờ Giám đốc
-chọn model, không tự đổi. Slice 3 sẽ lưu nhận xét và chạy thật.
+chọn model, không tự đổi. Slice 3 đã lưu nhận xét và ghép ghi chú vào prompt motion; chỉ còn chạy thật trên server.

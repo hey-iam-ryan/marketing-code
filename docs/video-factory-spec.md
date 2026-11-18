@@ -94,7 +94,11 @@ không đổi.
    **không** chặn bước dựng. Lượt dựng lại mà lỗi thì Ops trả composition/kế hoạch/yêu cầu trước Đạo
    diễn về (yêu cầu mang `director_reverted`, `director.json` `status: "reverted"`) và worker dựng lại
    bản cũ đúng một lần; lỗi tiếp theo là lỗi bình thường, không vòng lặp. Lượt dựng lại không tính vào
-   hạn mức motion và không gọi lại model motion.
+   hạn mức motion và không gọi lại model motion. Mỗi vòng Đạo diễn còn ghi một hàng vào DB review của
+   T063 (schema v4: `video_director_reviews` + `video_director_scenes`, bảng riêng vì không có điểm 1–5);
+   bật `RENDER_DIRECTOR_NOTES_ENABLED` (mặc định tắt) để lượt motion sau ghép một khối
+   `<loi-trinh-tu-lap-lai>` gồm lỗi trình tự lặp lại của đúng kênh vào prompt. Lỗi DB chỉ là một dòng
+   WARNING, không đổi trạng thái dựng.
 
 - Worker ghi `video.mp4`, `captions.srt`, `report.json` bằng tên tạm và `os.replace`; chỉ sau đó mới ghi
   `render.done`. File dở dang không bao giờ được tính là xong.
