@@ -1,7 +1,7 @@
 ---
 phase: 4
 title: "Tài liệu, task và kiểm tra cuối"
-status: pending
+status: completed
 dependsOn: [2, 3]
 ---
 
@@ -13,3 +13,10 @@ dependsOn: [2, 3]
 
 ## Kiểm tra
 `python3 scripts/check_repo.py`, `git diff --check`, `python3 scripts/roadmap.py check`, test service, actionlint nếu sửa workflow.
+
+## Kết quả
+`services/video-2-5d/README.md` ghi mục đích so sánh nội bộ, nguồn và giấy phép, Cycles
+CUDA thay EEVEE (`EGL_BAD_MATCH`), cách tải model Whisper, cách chạy và giới hạn.
+`AGENTS.md` thêm `video-2-5d/`; `tasks/T080-pipeline-video-2-5d-de-so-sanh.md` ở trạng
+thái `dang-lam`, không có `issue:`; CI chạy test service (`tests/__init__.py` để
+unittest discover được). Báo cáo lượt chạy thật: [`reports/compare-vn-0201.md`](reports/compare-vn-0201.md).

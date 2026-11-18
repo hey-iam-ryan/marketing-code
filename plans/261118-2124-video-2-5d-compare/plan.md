@@ -60,8 +60,8 @@ chỉ khác phần hình; thiếu `video.mp4` thì nối `voice/*.wav` theo `voi
 |---|---|---|---|
 | [01](phase-01-docker-image-gpu-spike.md) | Image Docker (Blender LTS, faster-whisper, ffmpeg, font VN), compose profile GPU1, spike EEVEE headless | — | completed |
 | [02](phase-02-render-pipeline.md) | Pipeline tổng quát: chữ, shot list, nhân vật, set, render, compose, final | 01 | completed |
-| [03](phase-03-compare-cli.md) | Lệnh so sánh trên host + báo cáo | 02 | pending |
-| [04](phase-04-tests-docs-task.md) | Test, README, AGENTS.md, task T080 + roadmap | 02, 03 | pending |
+| [03](phase-03-compare-cli.md) | Lệnh so sánh trên host + báo cáo | 02 | completed |
+| [04](phase-04-tests-docs-task.md) | Test, README, AGENTS.md, task T080 + roadmap | 02, 03 | completed |
 
 ## Acceptance criteria (toàn plan)
 
@@ -85,6 +85,8 @@ chỉ khác phần hình; thiếu `video.mp4` thì nối `voice/*.wav` theo `voi
 | Thời gian dựng dài | Giới hạn `VIDEO_2_5D_DEADLINE_S` (mặc định 3600); report ghi thời gian từng bước |
 | Ops đọc nhầm file lạ trong gói | Không ghi gì vào gói; output ở `shared/compare/<content_id>/` |
 
-## Quyết định 2026-11-18
+## Quyết định 2026-11-18: chỉ so sánh nội bộ, không đăng
 
 Video 2.5D chỉ dùng để so sánh nội bộ, không đăng, do bộ script gốc không có giấy phép.
+Service không nối vào Ops/`render.request`, luồng duyệt hay Publisher; kết quả và báo cáo
+mang cờ `internal_comparison_only: true`. Không còn câu hỏi mở về phạm vi sử dụng.

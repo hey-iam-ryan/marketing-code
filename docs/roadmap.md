@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 56/79 task xong.
+Tiến độ chung: 56/80 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -22,7 +22,7 @@ Tiến độ: 9/10
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 21/29
+Tiến độ: 21/30
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -55,6 +55,7 @@ Tiến độ: 21/29
 | T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | ready | — | #374 |
 | T074 | [Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh | inbox | T059 | #376 |
 | T079 | [Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban | ready | — | #381 |
+| T080 | [Vuong] Pipeline video 2.5D chỉ để so sánh nội bộ với Video Factory | dang-lam | — | — |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 

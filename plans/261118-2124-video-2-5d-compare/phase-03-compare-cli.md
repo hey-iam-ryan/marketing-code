@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: "Lệnh so sánh hai pipeline"
-status: pending
+status: completed
 dependsOn: [2]
 ---
 
@@ -25,3 +25,9 @@ dependsOn: [2]
 
 ## Kiểm tra
 `python3 -m unittest discover -s scripts -p 'test_*.py'`, `python3 scripts/check_repo.py`.
+
+## Kết quả
+Chạy thật `vn-0201` ngày 2026-11-18: đủ `video-2-5d.mp4`, `video-factory.mp4`,
+`side-by-side.mp4`, `compare.json`, `compare.md`; 2.5D 1080×1920 30 fps, dài 37,44 s,
+lệch audio 0,0067 s; gói không đổi hash. Chi tiết:
+[`reports/compare-vn-0201.md`](reports/compare-vn-0201.md).

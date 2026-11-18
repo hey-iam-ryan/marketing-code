@@ -82,6 +82,7 @@ jobs:
           python3 -m unittest discover -s services/ops -p 'test_*.py'
           python3 -m unittest discover -s services/video-factory -p 'test_*.py'
           python3 -m unittest discover -s services/image-factory -p 'test_*.py'
+          python3 -m unittest discover -s services/video-2-5d -p 'test_*.py'
           python3 -m unittest discover -s services/kanban-mirror -p 'test_*.py'
 
       # Host không có shellcheck và không có sudo để apt-get. Tải bản phát hành chính thức của

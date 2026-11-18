@@ -19,7 +19,7 @@ của `README.md`. Không triển khai thành phần ngoài phạm vi nếu nhi�
 | `docs/credentials.md` | Quản lý credentials; chỉ ghi tên key |
 | `skills/truong-phong/` | Skill vận hành Hermes và phân quyền |
 | `infra/` | Docker Compose, cấu hình mẫu và healthcheck |
-| `services/` | Ops (`ops/`), Video Factory (`video-factory/`), Image Factory (`image-factory/`); mỗi service có README |
+| `services/` | Ops (`ops/`), Video Factory (`video-factory/`), Image Factory (`image-factory/`), Video 2.5D (`video-2-5d/`, chỉ so sánh nội bộ); mỗi service có README |
 | `plans/` | Plan và báo cáo của từng việc lớn; trạng thái phase ghi trong plan |
 | `scripts/` | Kiểm tra repo, secrets, deploy, thông báo, roadmap và cài hook |
 | `.githooks/` | Hook git (pre-push); bật bằng `scripts/install-hooks.sh` |
