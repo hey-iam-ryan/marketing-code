@@ -33,7 +33,8 @@
 #       VIDEO_REVIEW_STATE_DB, FRAME_REVIEW_NOTES_ENABLED (T063 slice 2, mặc định tắt),
 #       MODEL_RENDER_DIRECTOR, RENDER_DIRECTOR_LLM_PROVIDER (mặc định opencode-go; T070),
 #       RENDER_DIRECTOR_ENABLED, RENDER_DIRECTOR_BUDGET_SECONDS, RENDER_DIRECTOR_MAX_SCENES
-#       (T070 slice 2, mặc định tắt).
+#       (T070 slice 2, mặc định tắt), RENDER_DIRECTOR_NOTES_ENABLED (T070 slice 3, mặc định
+#       tắt).
 #     settings.env (đúng allowlist infra/settings.env.managed): TELEGRAM_CHANNEL_CHAT_ID,
 #       TELEGRAM_CHANNEL_TARGET, APPROVAL_ENABLED, APPROVAL_TELEGRAM_CHAT_ID,
 #       APPROVAL_TELEGRAM_THREAD_ID, APPROVAL_STATE_DB, APPROVAL_TARGET_QUEUES,
@@ -165,6 +166,8 @@ jobs:
           RENDER_DIRECTOR_ENABLED: ${{ vars.RENDER_DIRECTOR_ENABLED }}
           RENDER_DIRECTOR_BUDGET_SECONDS: ${{ vars.RENDER_DIRECTOR_BUDGET_SECONDS }}
           RENDER_DIRECTOR_MAX_SCENES: ${{ vars.RENDER_DIRECTOR_MAX_SCENES }}
+          # T070 slice 3: ghép lỗi trình tự lặp lại vào prompt motion (tắt mặc định).
+          RENDER_DIRECTOR_NOTES_ENABLED: ${{ vars.RENDER_DIRECTOR_NOTES_ENABLED }}
           # settings.env — allowlist infra/settings.env.managed (cấu hình không bí mật)
           TELEGRAM_CHANNEL_CHAT_ID: ${{ vars.TELEGRAM_CHANNEL_CHAT_ID }}
           TELEGRAM_CHANNEL_TARGET: ${{ vars.TELEGRAM_CHANNEL_TARGET }}

@@ -141,6 +141,7 @@ RENDER_DIRECTOR_LLM_PROVIDER|Model|0|provider riêng của vai trò render-direc
 RENDER_DIRECTOR_ENABLED|Dispatcher|0|T070 slice 2, Đạo diễn dựng xem frame và chỉnh beat, mặc định tắt
 RENDER_DIRECTOR_BUDGET_SECONDS|Dispatcher|0|T070, ngân sách mỗi video, 30-600 giây, mặc định 180
 RENDER_DIRECTOR_MAX_SCENES|Dispatcher|0|T070, trần cảnh xem mỗi video, 1-12, mặc định 8
+RENDER_DIRECTOR_NOTES_ENABLED|Dispatcher|0|T070 slice 3, ghép lỗi trình tự lặp lại vào prompt motion, mặc định tắt
 OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER, FRAME_REVIEW_LLM_PROVIDER hoặc RENDER_DIRECTOR_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035

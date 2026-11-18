@@ -166,12 +166,13 @@ if [ "$RC" -eq 1 ] && grep -q "DISPATCHER_ENABLED" "$TMP/out" \
 make_fixtures
 for n in FB_PAGE_TOKEN FB_PAGE_ID ANALYST_ENABLED YOUTUBE_REFRESH_TOKEN MODEL_CHEAP \
          MODEL_RENDER_DIRECTOR RENDER_DIRECTOR_ENABLED RENDER_DIRECTOR_BUDGET_SECONDS \
-         RENDER_DIRECTOR_MAX_SCENES; do
+         RENDER_DIRECTOR_MAX_SCENES RENDER_DIRECTOR_NOTES_ENABLED; do
   drop_name "$n"
 done
 run_check owner/marketing-code - 0
 if [ "$RC" -eq 0 ] && grep -q "FB_PAGE_TOKEN" "$TMP/out" && grep -q "MODEL_CHEAP" "$TMP/out" \
    && grep -q "RENDER_DIRECTOR_MAX_SCENES" "$TMP/out" \
+   && grep -q "RENDER_DIRECTOR_NOTES_ENABLED" "$TMP/out" \
    && grep -q "không bắt buộc" "$TMP/out" && no_values; then
   ok "chỉ thiếu tên không bắt buộc: thoát 0"; else bad "chỉ thiếu tên không bắt buộc (rc=$RC)"; fi
 
