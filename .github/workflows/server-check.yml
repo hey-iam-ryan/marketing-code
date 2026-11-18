@@ -30,6 +30,22 @@
 #   duyệt (không gọi getUpdates), hash token bot trong các container đang chạy để phát hiện hai nơi cùng
 #   đọc một bot, sổ duyệt (yêu cầu chờ, 10 quyết định gần nhất, offset), và log Ops có callback/duyệt.
 #   Không in token, chat id hay nội dung tin nhắn.
+#   Kiểm tra "prompt-ab": so sánh mù (A/B) prompt writer của bản đang chạy (OLD) với prompt của mã
+#   nguồn lần chạy workflow (NEW) trên các brief nội dung thật (#374). Brief lấy từ thân Issue
+#   `loai:noi-dung` do input `briefs` chọn (tối đa 5 số Issue, mặc định 346,347,360,332,345), mỗi
+#   Issue một tệp brief-<số>.yaml; Issue không đọc được, thiếu label hoặc thiếu khối yaml brief bị bỏ
+#   qua kèm cảnh báo trong báo cáo, chỉ dừng khi không còn brief nào. Thân Issue chỉ là dữ liệu,
+#   không đưa vào dòng lệnh. Mỗi brief chạy dây chuyền chữ hai lần (OLD cwd /app, NEW cwd thư mục tạm
+#   với PYTHONPATH=/app) trong MỘT container dùng một lần từ image của container ops đang chạy, không
+#   chạy mã trong container production: chỉ mount thư mục tạm và ba tệp chỉ đọc của release
+#   (scripts/scene_script.py, scripts/brand_guard.py, templates/channel-bible.vn.md), không mount
+#   /packages hay /data. Env chỉ gồm provider/model/key của dây chuyền chữ, đọc từ container ops,
+#   ghi vào env-file 600 trong thư mục tạm; không token GitHub/YouTube/Telegram/Facebook. Nếu mã
+#   checkout giống từng byte với /app/content của image thì dừng với thông báo chạy trên nhánh
+#   prompt. Báo cáo in Script A/B xếp ngẫu nhiên (SystemRandom, không lặp lại được) kèm tiêu đề,
+#   hook, toàn bộ lời kể; đáp án và số liệu cổng ở phần <details>; văn bản model được escape và cắt
+#   ngắn. Tốn ~10 lượt dây chuyền (~20–40 request model theo provider dây chuyền chữ đang cấu hình),
+#   mỗi lượt tối đa timeout_seconds/10 (tối thiểu 60 giây).
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -40,7 +56,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
@@ -54,6 +70,10 @@ on:
         description: "Giữ gói thử trên server để xem lại"
         type: boolean
         default: false
+      briefs:
+        description: "prompt-ab: số Issue nội dung cách nhau dấu phẩy (tối đa 5)"
+        required: false
+        default: "346,347,360,332,345"
 
 permissions:
   contents: read
@@ -82,10 +102,96 @@ jobs:
         env:
           ISSUE: ${{ inputs.issue }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
+          CHECK: ${{ inputs.check }}
+          BRIEFS: ${{ inputs.briefs }}
         run: |
           [[ -z "$ISSUE" || "$ISSUE" =~ ^[0-9]+$ ]] || { echo "❌ issue phải là số"; exit 1; }
           [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
             || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
+          if [ "$CHECK" = "prompt-ab" ]; then
+            [[ "$BRIEFS" =~ ^[0-9]+(,[0-9]+){0,4}$ ]] \
+              || { echo "❌ briefs phải là 1–5 số Issue cách nhau dấu phẩy"; exit 1; }
+          fi
+
+      - name: Lấy brief nội dung cho prompt-ab
+        if: inputs.check == 'prompt-ab'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRIEFS: ${{ inputs.briefs }}
+          OUT_DIR: ${{ runner.temp }}/ab-briefs
+          WARNINGS_FILE: ${{ runner.temp }}/ab-warnings.md
+        run: |
+          set -euo pipefail
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          : >"$WARNINGS_FILE"
+          warn() { printf '%s\n' "$*" | tee -a "$WARNINGS_FILE" >&2; }
+          IFS=',' read -r -a numbers <<<"$BRIEFS"
+          kept=0
+          for n in "${numbers[@]}"; do
+            raw="$(mktemp)"
+            if ! gh issue view "$n" --repo "$GH_REPO" --json body,labels >"$raw" 2>"$raw.err"; then
+              warn "Issue #$n: không đọc được Issue (gh lỗi)."
+              rm -f "$raw" "$raw.err"
+              continue
+            fi
+            # Thân Issue là dữ liệu: chỉ đọc từ tệp, không eval và không đưa vào dòng lệnh.
+            rc=0
+            python3 - "$raw" "$OUT_DIR/brief-$n.yaml" "$n" <<'PY' || rc=$?
+          import json
+          import re
+          import sys
+
+          src, dst, issue = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(src, encoding="utf-8") as handle:
+              data = json.load(handle)
+          labels = {
+              str(item.get("name", ""))
+              for item in data.get("labels") or []
+              if isinstance(item, dict)
+          }
+          if "loai:noi-dung" not in labels:
+              print(f"❌ Issue #{issue} không có label loai:noi-dung", file=sys.stderr)
+              sys.exit(3)
+          body = (data.get("body") or "").replace("\r\n", "\n").replace("\r", "\n")
+          fence = re.compile(
+              r"^```(?:yaml|yml|brief|json)[ \t]*\n(.*?)\n```[ \t]*$",
+              re.MULTILINE | re.DOTALL,
+          )
+          for match in fence.finditer(body):
+              text = match.group(1)
+              if "content_id" not in text:
+                  continue
+              raw = text.encode("utf-8")
+              if len(raw) + 1 > 64 * 1024:
+                  print(f"❌ Khối brief của Issue #{issue} dài quá 64 KB", file=sys.stderr)
+                  sys.exit(5)
+              with open(dst, "wb") as handle:
+                  handle.write(raw + b"\n")
+              break
+          else:
+              print(f"❌ Issue #{issue} thiếu khối ```yaml brief có content_id", file=sys.stderr)
+              sys.exit(4)
+          PY
+            rm -f "$raw" "$raw.err"
+            if [ "$rc" -eq 0 ]; then
+              kept=$((kept + 1))
+            elif [ "$rc" -eq 3 ]; then
+              warn "Issue #$n: thiếu label \`loai:noi-dung\`."
+            elif [ "$rc" -eq 4 ]; then
+              warn "Issue #$n: thiếu khối \`\`\`yaml brief có \`content_id\`."
+            elif [ "$rc" -eq 5 ]; then
+              warn "Issue #$n: khối brief dài quá 64 KB."
+            else
+              warn "Issue #$n: brief không dùng được (mã $rc)."
+            fi
+          done
+          if [ "$kept" -eq 0 ]; then
+            echo "❌ Không còn brief hợp lệ để chạy prompt-ab" >&2
+            exit 1
+          fi
+          echo "✅ $kept brief cho prompt-ab"
 
       - name: Chạy kiểm tra
         id: run
@@ -97,6 +203,10 @@ jobs:
           CHECK: ${{ inputs.check }}
           TIMEOUT: ${{ inputs.timeout_seconds }}
           KEEP: ${{ inputs.keep_package && '1' || '0' }}
+          AB_BRIEFS: ${{ inputs.check == 'prompt-ab' && inputs.briefs || '' }}
+          AB_BRIEFS_DIR: ${{ inputs.check == 'prompt-ab' && format('{0}/ab-briefs', runner.temp) || '' }}
+          AB_WARNINGS_FILE: ${{ inputs.check == 'prompt-ab' && format('{0}/ab-warnings.md', runner.temp) || '' }}
+          AB_REPO_DIR: ${{ inputs.check == 'prompt-ab' && github.workspace || '' }}
         run: ./scripts/server-check-ssh.sh "$CHECK" "check-${GITHUB_RUN_NUMBER}" "$TIMEOUT" "$KEEP"
 
       - name: Ghi báo cáo

@@ -10,10 +10,14 @@
 # Script kiểm tra lấy từ repo (không nhận lệnh tự do), được chép vào file tạm rồi chạy; báo cáo
 # Markdown giữa hai dòng đánh dấu được ghi vào REPORT_FILE.
 #
-# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|hermes-kanban|dispatcher|approvals> <tag> <timeout_s> <keep>
+# Dùng: server-check-ssh.sh <voice|brand-guard|hardware|render|image-bench|hermes-skills|hermes-kanban|dispatcher|approvals|prompt-ab> <tag> <timeout_s> <keep>
 # Biến môi trường: DEPLOY_TRANSPORT (ssh mặc định hoặc local); transport ssh cần SSH_HOST, SSH_USER,
 #   SSHPASS, SSH_KNOWN_HOSTS (bắt buộc) và SSH_PORT (tùy chọn); DEPLOY_DIR, REPORT_FILE (tùy chọn).
-#   Không bao giờ in mật khẩu hay giá trị key.
+#   prompt-ab cần thêm AB_BRIEFS (1–5 số Issue cách nhau dấu phẩy), AB_BRIEFS_DIR (thư mục brief
+#   workflow đã tải), AB_REPO_DIR (bản checkout của lần chạy, chứa services/ops/content/*.py) và
+#   tùy chọn AB_WARNINGS_FILE (cảnh báo brief bị bỏ qua, hiện trong báo cáo). Các biến AB_* chỉ
+#   được kiểm tra cho prompt-ab, không ảnh hưởng kiểm tra khác. Không bao giờ in mật khẩu hay giá
+#   trị key.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,31 +38,45 @@ case "$CHECK" in
     REMOTE_SCRIPT="$SRC/scripts/approval_diagnostics.py"
     REMOTE_RUNNER="python3"
     ;;
+  prompt-ab) REMOTE_SCRIPT="$SRC/scripts/server-prompt-ab-check.sh" ;;
   *) echo "❌ Kiểm tra không hỗ trợ: $CHECK"; exit 2 ;;
 esac
 for arg in "$@"; do
   [[ "$arg" =~ ^[a-z0-9-]+$ ]] || { echo "❌ Tham số chỉ gồm chữ thường, số, '-'"; exit 2; }
 done
 
+# prompt-ab: danh sách Issue lấy brief do workflow nhập; chỉ chữ số và dấu phẩy, tối đa 5 số.
+if [ "$CHECK" = "prompt-ab" ]; then
+  [[ "${AB_BRIEFS:-}" =~ ^[0-9]+(,[0-9]+){0,4}$ ]] \
+    || { echo "❌ AB_BRIEFS phải là 1–5 số Issue cách nhau dấu phẩy"; exit 2; }
+fi
+
 TRANSPORT="${DEPLOY_TRANSPORT:-ssh}"
 SSH_PORT="${SSH_PORT:-22}"
 REPORT_FILE="${REPORT_FILE:-server-check-report.md}"
 
-# DEPLOY_DIR an toàn: tuyệt đối, không '.', '..', '//' hay '/' ở cuối; ở transport local phải nằm
-# DƯỚI $HOME (không phải chính $HOME) vì runner chạy bằng chính user sở hữu server.
-validate_deploy_dir() {
-  local dir="$1" part
-  [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DEPLOY_DIR phải là đường dẫn tuyệt đối"
+# Đường dẫn tuyệt đối an toàn: không '.', '..', '//' hay '/' ở cuối. Dùng cho DEPLOY_DIR và
+# hai thư mục chỉ đọc của prompt-ab (brief đã tải, bản checkout của lần chạy).
+validate_abs_path() {
+  local name="$1" dir="$2" part
+  [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$name phải là đường dẫn tuyệt đối"
   case "$dir" in
-    */) die "DEPLOY_DIR không được kết thúc bằng '/': $dir" ;;
+    */) die "$name không được kết thúc bằng '/': $dir" ;;
   esac
   local IFS='/'
   # shellcheck disable=SC2086  # cố ý tách theo '/' để bắt từng thành phần rỗng, '.', '..'
   for part in ${dir#/}; do
     case "$part" in
-      ''|.|..) die "DEPLOY_DIR không được chứa '//', '.' hay '..': $dir" ;;
+      ''|.|..) die "$name không được chứa '//', '.' hay '..': $dir" ;;
     esac
   done
+}
+
+# DEPLOY_DIR: ở transport local phải nằm DƯỚI $HOME (không phải chính $HOME) vì runner chạy
+# bằng chính user sở hữu server.
+validate_deploy_dir() {
+  local dir="$1"
+  validate_abs_path DEPLOY_DIR "$dir"
   if [ "$TRANSPORT" = "local" ]; then
     [ -n "${HOME:-}" ] || die 'Không xác định được $HOME để kiểm tra DEPLOY_DIR'
     case "$dir" in
@@ -89,6 +107,16 @@ if [ -n "${DEPLOY_DIR:-}" ]; then
   validate_deploy_dir "$DEPLOY_DIR"
 fi
 
+# prompt-ab: các thư mục/tệp do workflow truyền chỉ được kiểm tra cho prompt-ab; biến AB_* của
+# job không được làm hỏng hay lọt sang kiểm tra khác.
+AB_ASSIGN=""
+if [ "$CHECK" = "prompt-ab" ]; then
+  [ -z "${AB_BRIEFS_DIR:-}" ] || validate_abs_path AB_BRIEFS_DIR "$AB_BRIEFS_DIR"
+  [ -z "${AB_REPO_DIR:-}" ] || validate_abs_path AB_REPO_DIR "$AB_REPO_DIR"
+  [ -z "${AB_WARNINGS_FILE:-}" ] || validate_abs_path AB_WARNINGS_FILE "$AB_WARNINGS_FILE"
+  AB_ASSIGN="AB_BRIEFS_DIR='${AB_BRIEFS_DIR:-}' AB_REPO_DIR='${AB_REPO_DIR:-}' AB_WARNINGS_FILE='${AB_WARNINGS_FILE:-}'"
+fi
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -111,6 +139,11 @@ else
   for v in HOME PATH USER LOGNAME SHELL TMPDIR LANG LANGUAGE; do
     [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
   done
+  if [ "$CHECK" = "prompt-ab" ]; then
+    for v in AB_BRIEFS_DIR AB_REPO_DIR AB_WARNINGS_FILE; do
+      [ -z "${!v:-}" ] || LOCAL_ENV+=("$v=${!v}")
+    done
+  fi
   while IFS= read -r v; do
     [ -z "$v" ] || LOCAL_ENV+=("$v=${!v}")
   done < <(compgen -v | grep -E '^LC_' || true)
@@ -122,7 +155,7 @@ fi
 # stdin chỉ dùng để chép script; script chạy từ file tạm nên lệnh docker bên trong không đọc
 # nhầm phần còn lại của script. `approvals` là Python, các kiểm tra khác là bash.
 set +e
-rsh "f=\$(mktemp) && cat > \"\$f\" && DEPLOY_DIR='${DEPLOY_DIR:-}' $REMOTE_RUNNER \"\$f\" $*; rc=\$?; rm -f \"\$f\"; exit \$rc" \
+rsh "f=\$(mktemp) && cat > \"\$f\" && DEPLOY_DIR='${DEPLOY_DIR:-}' $AB_ASSIGN $REMOTE_RUNNER \"\$f\" $*; rc=\$?; rm -f \"\$f\"; exit \$rc" \
   <"$REMOTE_SCRIPT" >"$WORK/out.txt" 2>&1
 rc=$?
 set -e
