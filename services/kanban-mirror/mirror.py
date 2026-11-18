@@ -1561,6 +1561,8 @@ class KanbanMirror:
         self._board_identity_checked = False
         self._current_board_checked = False
         self._intake_paths: tuple[Path, Path] | None = None
+        # Trạng thái thẻ đọc được trong nhịp hiện tại (từ lượt intake); ``None`` khi chưa đọc.
+        self._board_status: dict[str, str] | None = None
         self._intake_error_logged = False
 
     def stop(self) -> None:
@@ -1612,6 +1614,7 @@ class KanbanMirror:
         if not self._ensure_board():
             return []
         state = _load_state(self._settings.state_path, self._settings.board)
+        self._board_status = None
         try:
             self._mirror_intake(state)
         except Exception as exc:  # noqa: BLE001 - intake không được làm chết nhịp
@@ -1810,6 +1813,7 @@ class KanbanMirror:
             for task in (_normalize_board_task(raw) for raw in raw_tasks)
             if task is not None
         ]
+        self._board_status = {task.task_id: task.status for task in tasks}
         if not tasks:
             return
         for task in tasks:
@@ -2200,6 +2204,18 @@ class KanbanMirror:
         if not isinstance(record, dict):
             record = {}
             state["summary"] = record
+        task_id = record.get("task_id")
+        if (
+            task_id
+            and self._board_status is not None
+            and self._board_status.get(task_id) == "archived"
+        ):
+            # Thẻ ghim bị lưu trữ (dọn board): sửa thẻ đã lưu trữ thì không ai thấy. Tạo thẻ
+            # mới ở thế hệ kế tiếp; chỉ dựa vào trạng thái "archived" đọc được, không đoán.
+            _LOG.info("thẻ nút thắt %s đã bị lưu trữ; tạo thẻ mới", task_id)
+            cycle = (_as_int(record.get("cycle")) or 1) + 1
+            record.clear()
+            record["cycle"] = cycle
         if not record.get("task_id"):
             cycle = _as_int(record.get("cycle"))
             if cycle is None or cycle < 1:

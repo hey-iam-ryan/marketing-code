@@ -1362,6 +1362,29 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(len(edits), 1)
         self.assertIn("lỗi mới", self.active_tasks("summary:bottleneck")[0]["body"])
 
+    def test_archived_summary_card_is_recreated_in_the_next_cycle(self):
+        self.write_bottleneck({})
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+        first = [
+            task for task in self.cli_state()["tasks"].values()
+            if str(task.get("idempotency", "")).startswith("ops:summary:bottleneck:g1")
+        ]
+        self.assertEqual(len(first), 1)
+        self.set_task_status(first[0]["id"], "archived")
+
+        mirror_service.tick()
+        mirror_service.tick()
+
+        live = [
+            task for task in self.cli_state()["tasks"].values()
+            if str(task.get("idempotency", "")).startswith("ops:summary:bottleneck:g")
+            and task.get("status") != "archived"
+        ]
+        self.assertEqual(len(live), 1)
+        self.assertTrue(live[0]["idempotency"].startswith("ops:summary:bottleneck:g2"))
+        self.assertEqual(live[0]["status"], "triage")
+
     def test_summary_card_works_without_activity_jobs(self):
         self.write_bottleneck({})
         mirror_service = mirror.KanbanMirror(self.settings())
