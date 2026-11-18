@@ -5272,7 +5272,7 @@ class RenderDirectorStepTest(unittest.TestCase):
         self.assertEqual(record["status"], "ok")
         self.assertEqual(record["scenes_reviewed"], 1)
         self.assertEqual(record["scenes_changed"], 0)
-        self.assertEqual(record["prompt_version"], "render-director-v1")
+        self.assertEqual(record["prompt_version"], "render-director-v2")
         self.assertEqual(len(self.client.calls), 1)
         request = json.loads((self.package / "render.request").read_text(encoding="utf-8"))
         self.assertNotIn("director", request)
@@ -5595,7 +5595,7 @@ class RenderDirectorStepTest(unittest.TestCase):
         self.assertEqual((row["content_id"], row["channel"]), (CONTENT_ID, "vn"))
         self.assertEqual(row["status"], "ok")
         self.assertEqual(row["model"], "deepseek-v4.1-flash")
-        self.assertEqual(row["prompt_version"], "render-director-v1")
+        self.assertEqual(row["prompt_version"], "render-director-v2")
         self.assertIsNone(row["reason"])
         self.assertEqual(
             (row["requests"], row["scenes_reviewed"], row["scenes_changed"]),

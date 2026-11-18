@@ -453,7 +453,7 @@ class FrameReviewSummaryTest(NarratorCase):
                 content_id=content_id,
                 account=ACCOUNT,
                 model="fake/vision",
-                prompt_version="frame-review-v1",
+                prompt_version="frame-review-v2",
                 status=status,
                 skip_reason=skip_reason,
                 avg_score=avg_score,
