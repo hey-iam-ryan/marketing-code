@@ -11,6 +11,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -29,7 +30,10 @@ from ops_queue import (  # noqa: E402
     State,
     TransientError,
 )
+import reports  # noqa: E402
 from reports import (  # noqa: E402
+    ANALYST_COLLECT_INTERVAL_SECONDS,
+    AnalystCollector,
     BOTTLENECK_MIN_WRITE_INTERVAL_SECONDS,
     BottleneckSnapshotWriter,
     MAX_MESSAGE_LENGTH,
@@ -2207,6 +2211,99 @@ class BottleneckSnapshotWriterTest(unittest.TestCase):
             ).path,
             "/ops-status/kanban-bottleneck.json",
         )
+
+
+class AnalystCollectorTest(unittest.TestCase):
+    def test_runs_in_background_once_per_interval_and_never_overlaps(self):
+        release = threading.Event()
+        started = []
+
+        def run():
+            started.append(1)
+            release.wait(5)
+
+        collector = AnalystCollector(run)
+        self.assertTrue(collector.tick(NOW))
+        self.assertFalse(collector.tick(NOW + ANALYST_COLLECT_INTERVAL_SECONDS + 1))
+        release.set()
+        collector.join(5)
+        self.assertFalse(collector.tick(NOW + ANALYST_COLLECT_INTERVAL_SECONDS - 1))
+        self.assertTrue(collector.tick(NOW + ANALYST_COLLECT_INTERVAL_SECONDS))
+        collector.join(5)
+        self.assertEqual(len(started), 2)
+
+    def test_failure_logs_one_line_without_details(self):
+        def run():
+            raise RuntimeError("Bearer ya29.secret-token")
+
+        collector = AnalystCollector(run)
+        with self.assertLogs("reports", level="ERROR") as logs:
+            collector.tick(NOW)
+            collector.join(5)
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("secret-token", logs.output[0])
+
+    def test_cli_output_goes_to_the_log(self):
+        def fake_main(argv, *, env, stdout, stderr):
+            self.assertEqual(argv, ["collect"])
+            self.assertEqual(env["ANALYST_DB"], "/data/analyst.db")
+            print("Đã thu: 6 video, 6 checkpoint.", file=stdout)
+            print("Chưa có số liệu kênh", file=stderr)
+            return 0
+
+        with mock.patch("analyst.__main__.main", fake_main), \
+                self.assertLogs("reports", level="INFO") as logs:
+            code = reports._run_analyst_collect({"ANALYST_DB": "/data/analyst.db"})
+        self.assertEqual(code, 0)
+        self.assertTrue(any("Đã thu: 6 video" in line for line in logs.output))
+        self.assertTrue(any(line.startswith("WARNING") for line in logs.output))
+
+    def test_non_zero_exit_is_logged_as_an_error(self):
+        def fake_main(argv, *, env, stdout, stderr):
+            print("Thiếu YOUTUBE_REFRESH_TOKEN", file=stderr)
+            return 2
+
+        with mock.patch("analyst.__main__.main", fake_main), \
+                self.assertLogs("reports", level="WARNING") as logs:
+            code = reports._run_analyst_collect({})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(line.startswith("ERROR") and "mã 2" in line for line in logs.output))
+
+    def test_missing_analyst_package_disables_with_one_error(self):
+        with mock.patch.dict(sys.modules, {"analyst.__main__": None}), \
+                self.assertLogs("reports", level="ERROR") as logs:
+            collector = reports._default_analyst_collector({"ANALYST_ENABLED": "1"})
+        self.assertIsNone(collector)
+        self.assertEqual(len(logs.output), 1)
+
+    def test_default_collector_follows_analyst_enabled(self):
+        self.assertIsNone(reports._default_analyst_collector({}))
+        self.assertIsNone(reports._default_analyst_collector({"ANALYST_ENABLED": "0"}))
+        self.assertIsInstance(
+            reports._default_analyst_collector({"ANALYST_ENABLED": "1"}), AnalystCollector
+        )
+
+    def test_bottleneck_writer_ticks_the_collector_every_call(self):
+        ticks = []
+
+        class Recording(AnalystCollector):
+            def tick(self, now):
+                ticks.append(now)
+                return False
+
+        writer = BottleneckSnapshotWriter(
+            {},
+            path=str(pathlib.Path(tempfile.gettempdir()) / "unused-bottleneck.json"),
+            section_source=lambda _env, _now: None,
+            analyst_collector=Recording(lambda: None),
+        )
+        writer.tick(NOW)
+        writer.tick(NOW + 1)
+        self.assertEqual(ticks, [NOW, NOW + 1])
+
+    def test_bottleneck_writer_has_no_collector_when_analyst_is_off(self):
+        writer = BottleneckSnapshotWriter({}, section_source=lambda _env, _now: None)
+        self.assertIsNone(writer._analyst_collector)
 
 
 class RunnerBottleneckTest(unittest.TestCase):

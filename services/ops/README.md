@@ -2370,12 +2370,16 @@ một thay đổi/tuần và trial đang thử, tuần theo slot báo cáo, prom
 - Bình luận/câu hỏi của khán giả **chưa** trích: `commentThreads.list` cần scope khác
   (`youtube.force-ssl`), nằm ngoài phạm vi và không đáng đổi scope chỉ để làm mục tùy chọn.
 - Bảng điểm nền tảng 4 tuần (mục 8) chưa làm; cần số liệu Meta/X trước.
-- `services/ops/Dockerfile` và `infra/docker-compose.yml` chưa copy/mount gói `analyst/`
-  và chưa nối `runner.py` (ngoài phạm vi review này để tránh xung đột T019/PR #107).
-  Trước khi bật trên server cần thêm `COPY analyst`, biến `ANALYST_*` và một lượt gọi
-  `collect` định kỳ (cron/entrypoint); hiện phần Analyst tự tắt trong image cũ.
-- Thu số liệu định kỳ trong image Ops (wiring `runner.py`) là follow-up có tài liệu, chưa
-  làm trong PR này; `collect` hiện chạy tay/cron trên máy chủ.
+- Image Ops chép gói `analyst/` (`services/ops/Dockerfile`). Khi `ANALYST_ENABLED` bật, Ops
+  chạy `collect` **mỗi giờ** trong một thread nền (`reports.AnalystCollector`, gọi đúng
+  `python3 -m analyst collect`), khởi động từ nhịp của bộ ghi thẻ "Nút thắt"; mỗi lúc chỉ
+  một lượt, lỗi chỉ ghi một dòng log và thử lại sau một giờ. Kết quả từng lượt nằm trong log
+  Ops (`Analyst: ...`) và bảng `collector_runs`; Server check `analyst` đọc lại số liệu.
+- Bật trên server: `ANALYST_ENABLED=1`, `ANALYST_DB=/data/analyst.db` và `ANALYST_QUEUES`
+  trỏ tới DB hàng đợi YouTube thật, lấy đúng đường dẫn trong `APPROVAL_TARGET_QUEUES` của
+  server (server hiện dùng `youtube-main=/data/ops-youtube.db`; mặc định compose là
+  `/data/youtube.db`). Token OAuth của YouTube cần thêm scope
+  `yt-analytics.readonly` để có tỉ lệ xem và thời lượng xem; thiếu scope thì vẫn có views.
 - Một tiến trình ghi SQLite (giả định Phase 3); chưa có khóa giữa nhiều tiến trình.
 - API có quota; `collect` chỉ gọi khi có checkpoint đến hạn nên số request tỉ lệ với số
   video mới, không theo nhịp vòng lặp. Sau 401/quota/429, lượt chạy sau (cron) mới thử
