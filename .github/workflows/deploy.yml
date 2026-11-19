@@ -26,6 +26,8 @@
 #     DEPLOY_ENABLED=true để bật (tắt mặc định), DEPLOY_DIR (mặc định $HOME/marketing-deploy của user
 #     chạy runner), REGISTRY_MIRROR (tùy chọn, host mirror Docker Hub, ví dụ mirror.gcr.io).
 #     Ops (ops.env, không bí mật): MODEL_CHEAP, MODEL_WRITER_VN, MODEL_REVIEWER, MODEL_MOTION,
+#       STORY_LLM_PROVIDER, STORY_MODEL (provider/model riêng cho chấm chuyện; trống là
+#       openrouter và MODEL_CHEAP),
 #       TEXT_LLM_PROVIDER (openrouter mặc định hoặc opencode-go), MOTION_LLM_PROVIDER
 #       (openrouter mặc định hoặc opencode-go; riêng vai trò motion, T052),
 #       MODEL_FRAME_REVIEW, FRAME_REVIEW_LLM_PROVIDER (mặc định opencode-go; T063),
@@ -147,6 +149,8 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           # Ops (ops.env) — tên model, không phải bí mật
           MODEL_CHEAP: ${{ vars.MODEL_CHEAP }}
+          STORY_LLM_PROVIDER: ${{ vars.STORY_LLM_PROVIDER }}
+          STORY_MODEL: ${{ vars.STORY_MODEL }}
           MODEL_WRITER_VN: ${{ vars.MODEL_WRITER_VN }}
           MODEL_REVIEWER: ${{ vars.MODEL_REVIEWER }}
           MODEL_MOTION: ${{ vars.MODEL_MOTION }}

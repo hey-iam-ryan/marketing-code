@@ -65,6 +65,7 @@ export STUB_TRENDS_OUT="### đo trend ok" STUB_STORIES_OUT="stories ok"
 # --- ca 1: cấu hình đủ, key chỉ hiện đã đặt/chưa đặt, đọc trước khi chạy stories -----------
 : >"$TMP/calls"
 export STORY_LLM_PROVIDER="openrouter"
+export STORY_MODEL="story/test-model:free"
 export MODEL_CHEAP="openrouter/test-model:free"
 export TEXT_LLM_PROVIDER="opencode-go"
 export OPENROUTER_API_KEY="sk-or-v1-SECRET-should-not-appear"
@@ -74,6 +75,7 @@ if bash "$SCRIPT" check-1 30 0 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 report_of "$OUT" >"$TMP/report"
 check "chạy xong trả mã 0 (nhận $rc)" '[ "$rc" = "0" ]'
 check "báo cáo có STORY_LLM_PROVIDER" 'grep -q "STORY_LLM_PROVIDER=openrouter" "$TMP/report"'
+check "báo cáo có STORY_MODEL" 'grep -q "STORY_MODEL=story/test-model:free" "$TMP/report"'
 check "báo cáo có MODEL_CHEAP" 'grep -q "MODEL_CHEAP=openrouter/test-model:free" "$TMP/report"'
 check "báo cáo có TEXT_LLM_PROVIDER" 'grep -q "TEXT_LLM_PROVIDER=opencode-go" "$TMP/report"'
 check "key chỉ hiện đã đặt/chưa đặt" \
@@ -91,10 +93,12 @@ fi
 
 # --- ca 2: biến trống hiện mặc định/(trống); key OpenCode đã đặt --------------------------
 : >"$TMP/calls"
-unset STORY_LLM_PROVIDER MODEL_CHEAP TEXT_LLM_PROVIDER OPENROUTER_API_KEY
+unset STORY_LLM_PROVIDER STORY_MODEL MODEL_CHEAP TEXT_LLM_PROVIDER OPENROUTER_API_KEY
 export OPENCODE_API_KEY="opencode-key-not-real"
 if bash "$SCRIPT" check-2 30 0 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 report_of "$OUT" >"$TMP/report"
+check "STORY_MODEL trống hiện dùng MODEL_CHEAP" \
+  'grep -q "STORY_MODEL=(trống, dùng MODEL_CHEAP)" "$TMP/report"'
 check "STORY_LLM_PROVIDER trống hiện mặc định openrouter" \
   'grep -q "STORY_LLM_PROVIDER=(mặc định openrouter)" "$TMP/report"'
 check "MODEL_CHEAP trống hiện (trống)" 'grep -q "MODEL_CHEAP=(trống)" "$TMP/report"'
