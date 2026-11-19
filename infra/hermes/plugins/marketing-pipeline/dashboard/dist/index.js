@@ -31,6 +31,7 @@
     package_review: "Awaiting package approval",
     queued: "Scheduled",
     rejected: "Rejected",
+    unknown: "Unknown",
   };
   var COLUMNS = [
     { key: "new", label: "Writing", states: ["new"] },
@@ -41,7 +42,18 @@
     { key: "package_review", label: "Package approval", states: ["package_review"] },
     { key: "queued", label: "Scheduled", states: ["queued"] },
     { key: "rejected", label: "Rejected", states: ["rejected"] },
+    { key: "unknown", label: "Unknown", states: ["unknown"] },
   ];
+  // Work-in-progress limits from the approved preview. The preview folds
+  // writing, fact check and Brand Guard into one "Writing & checks" column;
+  // this board keeps Writing and Brand Guard apart, so both keep the 3 limit.
+  var WIP_LIMITS = {
+    new: 3,
+    text_done: 3,
+    script_review: 3,
+    rendering: 2,
+    package_review: 3,
+  };
   var SEQUENCE_ACTORS = ["Director", "Hermes", "Ops", "AI staff", "Video Factory", "Publisher"];
   var STATUS_GLYPH = { ok: "✓", run: "•", wait: "…", bad: "✕", todo: "○", missing: "–" };
 
@@ -70,7 +82,7 @@
   }
 
   function normalizeState(value) {
-    return STATE_ORDER.indexOf(value) !== -1 ? value : "new";
+    return stateOrNull(value) || "unknown";
   }
 
   function stateOrNull(value) {
@@ -78,7 +90,7 @@
   }
 
   function isTerminal(state) {
-    return state === "queued" || state === "rejected";
+    return state === "queued" || state === "rejected" || state === "unknown";
   }
 
   function normalizeGuard(raw) {
@@ -124,7 +136,7 @@
     if (minutes === null && stateSince !== null && generatedAt !== null) {
       minutes = Math.max(0, Math.floor((generatedAt - stateSince) / 60));
     }
-    if (minutes === null || minutes < 0) minutes = 0;
+    if (minutes !== null && minutes < 0) minutes = null;
     var active =
       typeof source.active === "boolean" ? source.active : !isTerminal(state);
     var events = [];
@@ -229,7 +241,10 @@
   function buildModel(payload) {
     var safe = isObject(payload) ? payload : {};
     var status =
-      isObject(safe.status) && Array.isArray(safe.status.jobs) ? safe.status : null;
+      isObject(safe.status) &&
+      (Array.isArray(safe.status.jobs) || isObject(safe.status.counts))
+        ? safe.status
+        : null;
     var activity =
       isObject(safe.activity) && Array.isArray(safe.activity.jobs) ? safe.activity : null;
     var generatedAt =
@@ -250,6 +265,7 @@
       version: toNumber(safe.version),
       ok: safe.ok !== false,
       hasData: Boolean(status || activity),
+      hasActivity: Boolean(activity && activity.jobs.length > 0),
       generatedAt: generatedAt,
       problems: problems,
       jobs: jobs,
@@ -270,22 +286,29 @@
   function rejectionFrom(job) {
     var events = Array.isArray(job.events) ? job.events : [];
     for (var index = events.length - 1; index >= 0; index -= 1) {
-      if (events[index].to === "rejected" && events[index].from) {
-        return events[index].from;
+      if (events[index].to === "rejected") {
+        return events[index].from || null;
       }
     }
-    return "queued";
+    return null;
   }
 
   function stateInfo(job) {
     var source = isObject(job) ? job : {};
     var state = normalizeState(source.state);
     var stepState = state === "rejected" ? rejectionFrom(source) : state;
-    var step = Math.max(0, MAIN_STATES.indexOf(stepState)) + 1;
+    var step = null;
+    if (stepState !== null && state !== "unknown") {
+      var stepIndex = MAIN_STATES.indexOf(stepState);
+      if (stepIndex !== -1) step = stepIndex + 1;
+    }
     var column = columnForState(state);
     var status;
     var badge;
-    if (state === "rejected") {
+    if (state === "unknown") {
+      status = "missing";
+      badge = "Unknown";
+    } else if (state === "rejected") {
       status = "bad";
       badge = "Rejected";
     } else if (source.stopped === true) {
@@ -316,7 +339,7 @@
       badge: badge,
       failed: status === "bad",
       waiting: status === "wait",
-      active: source.active !== false,
+      active: state !== "unknown" && source.active !== false,
     };
   }
 
@@ -334,11 +357,24 @@
 
   function minutesInState(job) {
     var minutes = toNumber(isObject(job) ? job.minutes_in_state : null);
-    return minutes === null || minutes < 0 ? 0 : minutes;
+    return minutes === null || minutes < 0 ? null : minutes;
   }
 
   function isLongInState(job) {
-    return minutesInState(job) >= LONG_STATE_MINUTES;
+    var minutes = minutesInState(job);
+    return minutes !== null && minutes >= LONG_STATE_MINUTES;
+  }
+
+  function stateDurationText(job) {
+    var minutes = minutesInState(job);
+    return formatDuration(minutes === null ? null : minutes * 60);
+  }
+
+  function stepText(job) {
+    var info = stateInfo(job);
+    return info.step === null
+      ? "Not recorded yet"
+      : info.step + "/" + info.steps + " · " + info.label;
   }
 
   function titleOf(job) {
@@ -586,11 +622,29 @@
     return Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   }
 
-  function metrics(jobs, generatedAt) {
+  function jobHasActivity(job) {
+    return (
+      toNumber(job.created_at) !== null ||
+      toNumber(job.state_since) !== null ||
+      Boolean(job.publish_link) ||
+      (Array.isArray(job.approvals) && job.approvals.length > 0)
+    );
+  }
+
+  function metrics(jobs, generatedAt, stateCounts, hasActivity) {
     var list = Array.isArray(jobs) ? jobs : [];
-    var published = list.filter(function (job) {
-      return job.state === "queued" && Boolean(job.publish_link);
-    }).length;
+    var counts = isObject(stateCounts) ? stateCounts : null;
+    var activityBacked =
+      hasActivity === false ? false : hasActivity === true ? true : list.some(jobHasActivity);
+    function stateCount(state) {
+      if (counts) {
+        var counted = toNumber(counts[state]);
+        if (counted !== null) return Math.max(0, Math.floor(counted));
+      }
+      return list.filter(function (job) {
+        return job.state === state;
+      }).length;
+    }
     var completed = list.filter(function (job) {
       return job.state === "queued" || job.state === "rejected";
     });
@@ -598,7 +652,6 @@
     completed.forEach(function (job) {
       var start = toNumber(job.created_at);
       var end = toNumber(job.updated_at);
-      if (start === null && toNumber(generatedAt) !== null) start = job.created_at;
       if (start !== null && end !== null) cycles.push(Math.max(0, end - start));
     });
     var medianCycle = medianOf(cycles);
@@ -617,17 +670,61 @@
     }, 0);
     var waitPct =
       cycleTotal > 0 ? Math.min(100, Math.round((waitTotal / cycleTotal) * 100)) : null;
-    var needs = list.filter(needsAttention);
-    var approvalsWaiting = needs.filter(isWaiting).length;
-    var failures = needs.filter(isFailed).length;
-    var running = list.filter(function (job) {
-      return job.active && !needsAttention(job);
-    }).length;
+    var published;
+    var needsYou;
+    var approvalsWaiting;
+    var failures;
+    var running;
+    if (activityBacked) {
+      published = list.filter(function (job) {
+        return job.state === "queued" && Boolean(job.publish_link);
+      }).length;
+      var needs = list.filter(needsAttention);
+      needsYou = needs.length;
+      approvalsWaiting = needs.filter(isWaiting).length;
+      failures = needs.filter(isFailed).length;
+      running = list.filter(function (job) {
+        return stateInfo(job).active && !needsAttention(job);
+      }).length;
+    } else {
+      // The status snapshot has no publish links or approval timestamps, so
+      // derive the strip from its per-state counts instead of reporting zeros.
+      var failedQueued = list.filter(function (job) {
+        return job.state === "queued" && isFailed(job);
+      }).length;
+      published = Math.max(0, stateCount("queued") - failedQueued);
+      var waitingStates = ["script_review", "package_review"];
+      var waitingFromCounts = stateCount("script_review") + stateCount("package_review");
+      var failedWaiting = list.filter(function (job) {
+        return waitingStates.indexOf(job.state) !== -1 && isFailed(job);
+      }).length;
+      approvalsWaiting = Math.max(0, waitingFromCounts - failedWaiting);
+      failures = Math.max(
+        stateCount("rejected"),
+        list.filter(isFailed).length,
+      );
+      needsYou = approvalsWaiting + failures;
+      var activeStates = ["new", "text_done", "rendering", "rendered", "packaged"];
+      var activeCount = activeStates.reduce(function (total, state) {
+        return total + stateCount(state);
+      }, 0);
+      var failedActive = list.filter(function (job) {
+        return activeStates.indexOf(job.state) !== -1 && isFailed(job);
+      }).length;
+      running = Math.max(0, activeCount - failedActive);
+    }
+    var totalCards = list.length;
+    if (!totalCards && counts) {
+      Object.keys(counts).forEach(function (key) {
+        var counted = toNumber(counts[key]);
+        if (counted !== null) totalCards += Math.max(0, Math.floor(counted));
+      });
+    }
     return {
       published7d: published,
       medianCycleSeconds: medianCycle,
       waitPct: waitPct,
-      needsYou: needs.length,
+      needsYou: needsYou,
       approvalsWaiting: approvalsWaiting,
       failures: failures,
       running: running,
@@ -636,9 +733,13 @@
           key: "published",
           label: "Published · 7d",
           value: String(published),
-          detail: published
-            ? published + " with a live publish link"
-            : "No live publish links in the feed yet",
+          detail: activityBacked
+            ? published
+              ? published + " with a live publish link"
+              : "No live publish links in the feed yet"
+            : published
+              ? published + " scheduled cards in the status snapshot"
+              : "No scheduled cards in the status snapshot",
           tone: "ok",
         },
         {
@@ -654,7 +755,7 @@
         {
           key: "needs",
           label: "Needs you",
-          value: String(needs.length),
+          value: String(needsYou),
           detail: approvalsWaiting + " approvals · " + failures + " failures",
           tone: "bad",
         },
@@ -662,7 +763,7 @@
           key: "running",
           label: "Running",
           value: String(running),
-          detail: running + " of " + list.length + " cards active",
+          detail: running + " of " + totalCards + " cards active",
           tone: "run",
         },
       ],
@@ -696,8 +797,8 @@
     });
   }
 
-  function boardView(jobs) {
-    var list = Array.isArray(jobs) ? jobs : [];
+  function boardView(jobs, filters) {
+    var list = filterJobs(Array.isArray(jobs) ? jobs : [], filters);
     return COLUMNS.map(function (column) {
       var lanes = { needs: [], flowing: [] };
       list.forEach(function (job) {
@@ -706,17 +807,21 @@
         lanes[lane].push(job);
       });
       function oldestFirst(left, right) {
-        return minutesInState(right) - minutesInState(left);
+        return (minutesInState(right) || 0) - (minutesInState(left) || 0);
       }
       lanes.needs.sort(oldestFirst);
       lanes.flowing.sort(oldestFirst);
+      var total = lanes.needs.length + lanes.flowing.length;
+      var wip = WIP_LIMITS.hasOwnProperty(column.key) ? WIP_LIMITS[column.key] : null;
       return {
         key: column.key,
         label: column.label,
         states: column.states,
         needs: lanes.needs,
         flowing: lanes.flowing,
-        total: lanes.needs.length + lanes.flowing.length,
+        total: total,
+        wip: wip,
+        over: wip !== null && total > wip,
       };
     });
   }
@@ -1022,6 +1127,7 @@
     STATE_ORDER: STATE_ORDER,
     STATE_LABELS: STATE_LABELS,
     COLUMNS: COLUMNS,
+    WIP_LIMITS: WIP_LIMITS,
     SEQUENCE_ACTORS: SEQUENCE_ACTORS,
     buildModel: buildModel,
     stateInfo: stateInfo,
@@ -1033,6 +1139,8 @@
     isWaiting: isWaiting,
     minutesInState: minutesInState,
     isLongInState: isLongInState,
+    stateDurationText: stateDurationText,
+    stepText: stepText,
     titleOf: titleOf,
     formatDuration: formatDuration,
     formatDateTime: formatDateTime,
@@ -1132,7 +1240,10 @@
       "div",
       {
         className: "mp-track",
-        "aria-label": info.step + " of " + info.steps + " states passed",
+        "aria-label":
+          info.step === null
+            ? "Step not recorded yet"
+            : info.step + " of " + info.steps + " states passed",
       },
       segments,
     );
@@ -1175,7 +1286,7 @@
             className: "mp-age mp-mono" + (long ? " mp-age-late" : ""),
             title: "Time in the current state",
           },
-          MODEL.formatDuration(MODEL.minutesInState(job) * 60),
+          MODEL.stateDurationText(job),
         ),
       ),
     );
@@ -1242,10 +1353,6 @@
   }
 
   function Board(props) {
-    var visible = {};
-    props.visibleJobs.forEach(function (job) {
-      visible[job.content_id] = true;
-    });
     var lanes = [
       {
         key: "needs",
@@ -1268,6 +1375,16 @@
           { key: "head-" + column.key, className: "mp-colhead" },
           h("b", null, column.label),
           h("span", { className: "mp-count mp-mono" }, String(column.total)),
+          column.wip !== null && column.wip !== undefined
+            ? h(
+                "span",
+                {
+                  className: "mp-wip mp-mono" + (column.over ? " mp-wip-over" : ""),
+                  title: "Work-in-progress limit",
+                },
+                column.total + "/" + column.wip,
+              )
+            : null,
         ),
       );
     });
@@ -1282,9 +1399,7 @@
         ),
       );
       props.board.forEach(function (column) {
-        var cards = column[lane.key].filter(function (job) {
-          return visible[job.content_id];
-        });
+        var cards = column[lane.key];
         children.push(
           h(
             "div",
@@ -1660,7 +1775,11 @@
     for (var index = 0; index < positions.length - 1; index += 1) {
       var current = positions[index];
       var next = positions[index + 1];
-      var taken = next.node.index <= nodes.filter(function (node) { return node.current; })[0].index;
+      var currentNodes = nodes.filter(function (node) {
+        return node.current;
+      });
+      var taken =
+        currentNodes.length > 0 && next.node.index <= currentNodes[0].index;
       var line = null;
       if (current.y === next.y) {
         line = {
@@ -2278,9 +2397,9 @@
     if (!job) return null;
     var info = MODEL.stateInfo(job);
     var propsList = [
-      ["State", info.step + "/" + info.steps + " · " + info.label],
+      ["State", MODEL.stepText(job)],
       ["Owner", "Not recorded yet"],
-      ["In this state", MODEL.formatDuration(MODEL.minutesInState(job) * 60)],
+      ["In this state", MODEL.stateDurationText(job)],
       ["Attempts", String(job.step_attempts)],
       ["Brand Guard", MODEL.brandGuardText(job.brand_guard) || "Not recorded yet"],
       ["Updated", MODEL.formatDateTime(job.updated_at)],
@@ -2299,6 +2418,17 @@
         { className: "mp-callout mp-callout-wait" },
         h("b", null, "Waiting on you · " + info.label),
         h("span", null, "Approve or reject in the #duyệt approval topic on Telegram. This tab is read-only."),
+      );
+    } else if (info.state === "unknown") {
+      callout = h(
+        "div",
+        { className: "mp-callout" },
+        h("b", null, "State not recorded yet"),
+        h(
+          "span",
+          null,
+          "The Dispatcher snapshot has no state for this card, so this tab does not guess one.",
+        ),
       );
     } else if (job.state === "queued") {
       callout = h(
@@ -2477,8 +2607,11 @@
       needsMe: needsMe,
       failedOnly: failedOnly,
     });
-    var board = MODEL.boardView(model.jobs);
-    var showMetrics = model.hasData && model.jobs.length > 0;
+    var board = MODEL.boardView(visibleJobs);
+    var hasCounts = Object.keys(model.counts || {}).some(function (key) {
+      return toNumber(model.counts[key]) > 0;
+    });
+    var showMetrics = model.hasData && (model.jobs.length > 0 || hasCounts);
     return h(
       "div",
       { className: "mp-root" },
@@ -2553,16 +2686,24 @@
             },
           })
         : null,
-      showMetrics ? h(MetricStrip, { items: MODEL.metrics(model.jobs, model.generatedAt).items }) : null,
+      showMetrics
+        ? h(MetricStrip, {
+            items: MODEL.metrics(
+              model.jobs,
+              model.generatedAt,
+              model.counts,
+              model.hasActivity,
+            ).items,
+          })
+        : null,
       model.hasData
         ? h(Board, {
             board: board,
-            visibleJobs: visibleJobs,
             selectedId: selectedId,
             onSelect: setSelectedId,
           })
         : null,
-      model.hasData && model.jobs.length === 0
+      model.hasData && model.jobs.length === 0 && !hasCounts
         ? h("p", { className: "mp-muted" }, "No cards in the pipeline yet.")
         : null,
       model.hasData

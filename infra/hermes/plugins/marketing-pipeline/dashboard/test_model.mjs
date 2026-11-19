@@ -124,8 +124,9 @@ test("maps every Dispatcher state to its English label, column and lane", () => 
   }
   assert.deepEqual(
     model.COLUMNS.map((column) => column.key),
-    ["new", "text_done", "script_review", "rendering", "packaged", "package_review", "queued", "rejected"],
+    ["new", "text_done", "script_review", "rendering", "packaged", "package_review", "queued", "rejected", "unknown"],
   );
+  assert.equal(model.COLUMNS[model.COLUMNS.length - 1].label, "Unknown");
 });
 
 test("blocked job shows Blocked in the Needs you lane", () => {
@@ -268,7 +269,7 @@ test("Brand Guard uses the 1-5 scale from the feed", () => {
 
 test("board groups cards under Dispatcher columns and lane split", () => {
   const board = model.boardView(jobs);
-  assert.equal(board.length, 8);
+  assert.equal(board.length, 9);
   const queued = board.find((column) => column.key === "queued");
   assert.equal(queued.flowing.length, 2);
   assert.equal(queued.needs.length, 0);
@@ -277,6 +278,9 @@ test("board groups cards under Dispatcher columns and lane split", () => {
   const packaging = board.find((column) => column.key === "packaged");
   assert.equal(packaging.flowing.length, 1);
   assert.equal(packaging.flowing[0].content_id, "vn-0348");
+  const unknown = board.find((column) => column.key === "unknown");
+  assert.equal(unknown.total, 0);
+  assert.equal(unknown.wip, null);
 });
 
 test("drawer width is clamped between a readable minimum and the viewport", () => {
@@ -287,4 +291,224 @@ test("drawer width is clamped between a readable minimum and the viewport", () =
   assert.equal(model.clampDrawerWidth(800, 600), 600);
   assert.equal(model.clampDrawerWidth("wide", 1600), 680);
   assert.equal(model.clampDrawerWidth(null, 1600), 680);
+});
+
+test("column header counts follow the active filters", () => {
+  const searched = model.boardView(jobs, { query: "video mẫu 2" });
+  assert.equal(
+    searched.reduce((total, column) => total + column.total, 0),
+    1,
+  );
+  assert.equal(searched.find((column) => column.key === "package_review").total, 1);
+  assert.equal(searched.find((column) => column.key === "new").total, 0);
+
+  const needs = model.boardView(jobs, { needsMe: true });
+  assert.equal(
+    needs.reduce((total, column) => total + column.total, 0),
+    5,
+  );
+  assert.equal(needs.find((column) => column.key === "rejected").total, 1);
+  assert.equal(needs.find((column) => column.key === "queued").total, 0);
+
+  const failed = model.boardView(jobs, { failedOnly: true });
+  assert.equal(
+    failed.reduce((total, column) => total + column.total, 0),
+    3,
+  );
+  assert.equal(failed.find((column) => column.key === "new").total, 0);
+});
+
+test("WIP limits live in one model constant and mark over-limit columns", () => {
+  assert.deepEqual(model.WIP_LIMITS, {
+    new: 3,
+    text_done: 3,
+    script_review: 3,
+    rendering: 2,
+    package_review: 3,
+  });
+  const board = model.boardView(jobs);
+  assert.equal(board.find((column) => column.key === "new").wip, 3);
+  assert.equal(board.find((column) => column.key === "new").over, false);
+  assert.equal(board.find((column) => column.key === "rendering").wip, 2);
+  assert.equal(board.find((column) => column.key === "packaged").wip, null);
+  assert.equal(board.find((column) => column.key === "queued").wip, null);
+
+  const crowdedJobs = Array.from({ length: 4 }, (_, index) => ({
+    content_id: "vn-busy-" + index,
+    title: "Sample " + (index + 1),
+    state: "new",
+  }));
+  const writing = model.boardView(crowdedJobs).find((column) => column.key === "new");
+  assert.equal(writing.total, 4);
+  assert.equal(writing.over, true);
+
+  const filtered = model.boardView(crowdedJobs, { query: "Sample 4" });
+  const writingFiltered = filtered.find((column) => column.key === "new");
+  assert.equal(writingFiltered.total, 1);
+  assert.equal(writingFiltered.over, false);
+
+  const css = readFileSync(join(here, "dist/style.css"), "utf8");
+  assert.match(css, /\.mp-wip-over\s*\{[^}]*--color-destructive/);
+});
+
+test("rejected job without events reports an unknown step", () => {
+  const rejected = model.buildModel({
+    version: 1,
+    status: {
+      generated_at: 1000,
+      jobs: [{ content_id: "vn-no-events", state: "rejected" }],
+    },
+  }).jobs[0];
+  const info = model.stateInfo(rejected);
+  assert.equal(info.label, "Rejected");
+  assert.equal(info.badge, "Rejected");
+  assert.equal(info.step, null);
+  assert.equal(model.stepText(rejected), "Not recorded yet");
+});
+
+test("missing or unknown state shows Unknown and stays out of WIP counts", () => {
+  const builtUnknown = model.buildModel({
+    version: 1,
+    status: {
+      generated_at: 1000,
+      jobs: [
+        { content_id: "vn-no-state" },
+        { content_id: "vn-bad-state", state: "drafting" },
+        { content_id: "vn-writing", state: "new" },
+      ],
+    },
+  });
+  for (const contentId of ["vn-no-state", "vn-bad-state"]) {
+    const job = builtUnknown.jobs.find((item) => item.content_id === contentId);
+    const info = model.stateInfo(job);
+    assert.equal(info.label, "Unknown");
+    assert.equal(info.badge, "Unknown");
+    assert.equal(info.column, "unknown");
+    assert.equal(info.step, null);
+    assert.equal(info.status, "missing");
+    assert.equal(model.needsAttention(job), false);
+    assert.equal(model.isFailed(job), false);
+  }
+  const board = model.boardView(builtUnknown.jobs);
+  const unknown = board.find((column) => column.key === "unknown");
+  assert.equal(unknown.total, 2);
+  assert.equal(unknown.wip, null);
+  const writing = board.find((column) => column.key === "new");
+  assert.equal(writing.total, 1);
+  assert.equal(writing.over, false);
+});
+
+test("missing time in state says Not recorded yet instead of <1m", () => {
+  const job = model.buildModel({
+    status: { jobs: [{ content_id: "vn-no-time", state: "new" }] },
+  }).jobs[0];
+  assert.equal(job.minutes_in_state, null);
+  assert.equal(model.minutesInState(job), null);
+  assert.equal(model.stateDurationText(job), "Not recorded yet");
+  assert.equal(model.isLongInState(job), false);
+
+  const recordedZero = model.buildModel({
+    status: { jobs: [{ content_id: "vn-zero", state: "new", minutes_in_state: 0 }] },
+  }).jobs[0];
+  assert.equal(recordedZero.minutes_in_state, 0);
+  assert.equal(model.stateDurationText(recordedZero), "<1m");
+  assert.equal(model.formatDuration(0), "<1m");
+});
+
+test("cards with unknown state or missing step do not break the detail views", () => {
+  const built = model.buildModel({
+    version: 1,
+    status: {
+      generated_at: 2000,
+      jobs: [
+        { content_id: "vn-unknown", card_number: 901 },
+        { content_id: "vn-rejected", card_number: 902, state: "rejected" },
+      ],
+    },
+  });
+  for (const job of built.jobs) {
+    const nodes = model.stateMachineNodes(job);
+    assert.equal(nodes.length, model.MAIN_STATES.length);
+    assert.equal(nodes.filter((node) => node.current).length, 0);
+    assert.doesNotThrow(() => model.flowNodes(job));
+    assert.doesNotThrow(() => model.stepGroups(job, built.generatedAt));
+    assert.doesNotThrow(() => model.auditRows(job));
+    assert.doesNotThrow(() => model.sequenceRows(job));
+    assert.doesNotThrow(() => model.timelineSummary(job, built.generatedAt));
+    assert.doesNotThrow(() => model.checkRows(job));
+  }
+});
+
+test("check result colours are not overridden by the muted small rule", () => {
+  const css = readFileSync(join(here, "dist/style.css"), "utf8");
+  assert.doesNotMatch(css, /(^|\n)\.mp-check-copy small\s*\{/);
+  assert.match(css, /:where\(\.mp-check-copy\) small\s*\{/);
+  for (const tone of ["passed", "failed", "waiting"]) {
+    assert.match(css, new RegExp("\\.mp-tone-text-" + tone + "\\s*\\{"));
+  }
+});
+
+test("metrics fall back to status state counts when activity is missing", () => {
+  const statusOnly = model.buildModel({
+    version: 1,
+    ok: true,
+    status: fixture.status,
+    activity: null,
+    problems: [],
+  });
+  assert.equal(statusOnly.hasData, true);
+  assert.equal(statusOnly.hasActivity, false);
+  const metrics = model.metrics(
+    statusOnly.jobs,
+    statusOnly.generatedAt,
+    statusOnly.counts,
+    statusOnly.hasActivity,
+  );
+  assert.equal(metrics.published7d, 2);
+  assert.equal(metrics.needsYou, 5);
+  assert.equal(metrics.approvalsWaiting, 2);
+  assert.equal(metrics.failures, 3);
+  assert.equal(metrics.running, 2);
+  assert.equal(metrics.medianCycleSeconds, null);
+  assert.equal(metrics.waitPct, null);
+
+  const countsOnly = model.buildModel({
+    version: 1,
+    ok: true,
+    status: { generated_at: 1000, counts: fixture.status.counts },
+    activity: null,
+    problems: [],
+  });
+  assert.equal(countsOnly.hasData, true);
+  assert.deepEqual(countsOnly.jobs, []);
+  const fromCounts = model.metrics(
+    countsOnly.jobs,
+    countsOnly.generatedAt,
+    countsOnly.counts,
+    countsOnly.hasActivity,
+  );
+  assert.equal(fromCounts.published7d, 2);
+  assert.equal(fromCounts.approvalsWaiting, 2);
+  assert.equal(fromCounts.failures, 1);
+  assert.equal(fromCounts.needsYou, 3);
+  assert.equal(fromCounts.running, 4);
+  assert.equal(fromCounts.items[0].value, "2");
+  assert.match(fromCounts.items[0].detail, /status snapshot/);
+
+  const emptyActivity = model.buildModel({
+    version: 1,
+    ok: true,
+    status: fixture.status,
+    activity: { version: 1, generated_at: 1795070400, jobs: [] },
+    problems: [],
+  });
+  assert.equal(emptyActivity.hasActivity, false);
+  const fromEmptyActivity = model.metrics(
+    emptyActivity.jobs,
+    emptyActivity.generatedAt,
+    emptyActivity.counts,
+    emptyActivity.hasActivity,
+  );
+  assert.equal(fromEmptyActivity.published7d, 2);
+  assert.equal(fromEmptyActivity.needsYou, 5);
 });
