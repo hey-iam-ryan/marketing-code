@@ -18,6 +18,7 @@ from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_c
 from content.run_text import run_text
 from content.text_pipeline import (
     DEFAULT_BIBLE,
+    ApprovedMeanwhileError,
     BrandGuardGateError,
     ScriptParseError,
     ScriptValidationError,
@@ -324,7 +325,9 @@ class ScriptDrafts:
         """Trạng thái job Dispatcher cho ``content_id``; ``None`` khi không có job.
 
         Bản trạng thái thiếu, cũ hoặc không đọc được thì từ chối thay vì đoán, vì
-        gửi thêm nút cho job đang chạy sẽ tạo hai yêu cầu duyệt.
+        gửi thêm nút cho job đang chạy sẽ tạo hai yêu cầu duyệt. Job không có trong
+        bản trạng thái cũng bị ``revise_script`` từ chối: job mới chưa kịp vào bản
+        trạng thái hoặc job đã dừng không được phép viết lại.
         """
         try:
             payload = self.dispatcher_jobs()
@@ -508,6 +511,7 @@ class ScriptDrafts:
             reviewer=clients["reviewer"],
             out_root=self._root(),
             revision_hint=note,
+            allow_approved_revision=False,
             revision_count=revision_count,
             revised_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
@@ -515,10 +519,11 @@ class ScriptDrafts:
     def revise_script(self, content_id, note):
         """Viết lại kịch bản đang chờ duyệt theo góp ý; không duyệt, không đăng.
 
-        Job đang ở ``script_review``: Dispatcher tự phát hiện digest đổi và gửi nút
-        mới, nên tool không gửi tin. Gói draft không có job Dispatcher: gửi bằng đúng
-        đường ``send_script_draft``. Lỗi trước lời gọi model hoàn cả hạn mức ngày và
-        hạn mức viết lại của video.
+        Chỉ nhận job Dispatcher đang ở ``script_review`` trong bản trạng thái; job thiếu
+        khỏi bản trạng thái, job đã dừng hoặc gói không còn ``draft`` đều bị từ chối
+        trước khi gọi model. Tool không gửi tin: Dispatcher tự phát hiện digest đổi và
+        gửi nút mới. Lỗi trước lời gọi model hoàn cả hạn mức ngày và hạn mức viết lại
+        của video.
         """
         active = None
         before = {}
@@ -538,42 +543,35 @@ class ScriptDrafts:
                     detail="job khác đang chạy; chờ xong rồi gọi lại",
                 )
             try:
-                if job_state is not None and job_state != SCRIPT_REVIEW_STATE:
+                if job_state != SCRIPT_REVIEW_STATE:
+                    if job_state is None:
+                        detail = (
+                            "không thấy job Dispatcher cho nội dung này trong bản"
+                            " trạng thái; chỉ kịch bản đang chờ duyệt trong dây chuyền"
+                            " (script_review) mới viết lại được; bản nháp cũ muốn sửa"
+                            " thì tạo thẻ mới"
+                        )
+                    else:
+                        detail = (
+                            f"job đang ở trạng thái '{job_state}'; chỉ kịch bản đang"
+                            " chờ duyệt trong dây chuyền (script_review) mới viết lại"
+                            " được; bản nháp cũ muốn sửa thì tạo thẻ mới"
+                        )
                     raise DraftError(
                         "Chỉ viết lại được kịch bản đang chờ duyệt",
-                        stage="state",
-                        detail=(
-                            f"job đang ở trạng thái '{job_state}'; chỉ kịch bản ở"
-                            " trạng thái chờ duyệt (script_review) mới viết lại được"
-                        ),
+                        stage="state", detail=detail,
                     )
                 directory = self._directory(content_id)
                 manifest = package.read_manifest(self._root(), content_id)
-                if job_state is not None:
-                    if manifest.get("state") != "draft":
-                        # Bản trạng thái có thể chậm vài giây so với lúc Giám đốc bấm ✅.
-                        raise DraftError(
-                            "Kịch bản không còn chờ duyệt", stage="state",
-                            detail=(
-                                f"gói đang ở trạng thái '{manifest.get('state')}';"
-                                " không viết lại bản đã được duyệt"
-                            ),
-                        )
-                    sender = None
-                    buttons = "dispatcher"
-                else:
-                    manifest_state = manifest.get("state")
-                    if manifest_state != "draft":
-                        raise DraftError(
-                            "Chỉ viết lại được bản nháp chưa duyệt",
-                            stage="state",
-                            detail=(
-                                f"gói đang ở trạng thái '{manifest_state}'; chỉ bản nháp"
-                                " chưa duyệt (draft) mới viết lại được"
-                            ),
-                        )
-                    sender = self._sender()
-                    buttons = "sent"
+                if manifest.get("state") != "draft":
+                    # Bản trạng thái có thể chậm vài giây so với lúc Giám đốc bấm ✅.
+                    raise DraftError(
+                        "Kịch bản không còn chờ duyệt", stage="state",
+                        detail=(
+                            f"gói đang ở trạng thái '{manifest.get('state')}';"
+                            " không viết lại bản đã được duyệt"
+                        ),
+                    )
                 try:
                     revision_count = int(manifest.get("revision_count") or 0) + 1
                 except (TypeError, ValueError):
@@ -588,8 +586,7 @@ class ScriptDrafts:
                 remaining, day = self._quota(1, day)
                 reserved = True
                 result = self._run_revision(brief, note, active, revision_count)
-                sent = self._send(directory, sender) if sender is not None else 0
-                response = {
+                return {
                     "content_id": result.content_id,
                     "status": result.status,
                     "score": result.brand_guard.get("score"),
@@ -598,19 +595,13 @@ class ScriptDrafts:
                     "revision_count": revision_count,
                     "remaining_revisions_today": remaining_revisions,
                     "remaining_today": remaining,
-                    "buttons": buttons,
-                    "messages_sent": sent,
-                }
-                if sender is None:
-                    response["message"] = (
+                    "buttons": "dispatcher",
+                    "messages_sent": 0,
+                    "message": (
                         "Đã viết lại kịch bản; Ops sẽ gửi nút duyệt mới cho bản này"
                         " trong nhịp Dispatcher kế tiếp (khoảng một phút)."
-                    )
-                else:
-                    response["message"] = (
-                        "Đã viết lại kịch bản và gửi bản nháp mới vào topic duyệt."
-                    )
-                return response
+                    ),
+                }
             except DraftError:
                 raise
             except QuotaExhausted:
@@ -630,6 +621,14 @@ class ScriptDrafts:
                 raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
             except TextPipelineError as exc:
                 raise _invalid("Dây chuyền chữ lỗi", "pipeline", _pipeline_detail(exc)) from None
+            except ApprovedMeanwhileError:
+                raise DraftError(
+                    "Kịch bản đã được duyệt trong lúc viết lại", stage="state",
+                    detail=(
+                        "Giám đốc đã duyệt bản đang có trong lúc model viết;"
+                        " giữ nguyên bản đã duyệt, không ghi bản mới"
+                    ),
+                ) from None
             except package.PackageError as exc:
                 raise _invalid("Gói kịch bản không hợp lệ", "package", _package_detail(exc)) from None
             except ValueError as exc:

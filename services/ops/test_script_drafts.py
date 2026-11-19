@@ -675,7 +675,7 @@ class DraftTest(unittest.TestCase):
     def test_revise_refuses_dispatcher_states_other_than_script_review(self):
         self._seed_draft()
         daily_before, revisions_before = self._quota_totals()
-        for state in ('rendering', 'queued', 'text_done'):
+        for state in ('rendering', 'queued', 'text_done', 'rejected'):
             with self.subTest(state=state):
                 clients = self._use_clients()
                 self._jobs(state)
@@ -683,6 +683,8 @@ class DraftTest(unittest.TestCase):
                     self.service.revise_script('vn-0001', 'đổi hook')
                 self.assertEqual(caught.exception.stage, 'state')
                 self.assertIn(state, caught.exception.detail)
+                self.assertIn('script_review', caught.exception.detail)
+                self.assertIn('thẻ mới', caught.exception.detail)
                 self.assertEqual(clients['writer-vn'].requests_used, 0)
                 self.assertEqual(clients['reviewer'].requests_used, 0)
                 self.assertFalse(caught.exception.quota_consumed)
@@ -699,21 +701,24 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(clients['writer-vn'].requests_used, 0)
         self.assertFalse((self.root / 'state.db').exists())
 
-    def test_revise_non_dispatcher_draft_rewrites_and_sends(self):
+    def test_revise_missing_dispatcher_job_is_refused_without_work(self):
         self._seed_draft()
-        clients = self._use_clients('Hook mới từ ghi chú')
+        daily_before, revisions_before = self._quota_totals()
+        clients = self._use_clients()
         self.service.dispatcher_jobs = lambda: {'ok': True, 'present': True, 'jobs': []}
 
-        result = self.service.revise_script('vn-0001', 'đổi hook sang bức điện giả')
+        with self.assertRaises(DraftError) as caught:
+            self.service.revise_script('vn-0001', 'đổi hook sang bức điện giả')
 
-        self.assertEqual(result['buttons'], 'sent')
-        self.assertEqual(result['messages_sent'], 1)
-        self.assertEqual(clients['writer-vn'].requests_used, 1)
-        self.assertEqual(len(self.transport.calls), 1)
-        body = self.transport.calls[0]['body']
-        self.assertEqual(body['chat_id'], 'test-chat')
-        self.assertIn('BẢN NHÁP CHƯA DUYỆT', body['text'])
-        self.assertIn('gửi bản nháp mới', result['message'])
+        self.assertEqual(caught.exception.stage, 'state')
+        self.assertIn('không thấy job Dispatcher', caught.exception.detail)
+        self.assertIn('script_review', caught.exception.detail)
+        self.assertIn('thẻ mới', caught.exception.detail)
+        self.assertEqual(clients['writer-vn'].requests_used, 0)
+        self.assertEqual(clients['reviewer'].requests_used, 0)
+        self.assertFalse(caught.exception.quota_consumed)
+        self.assertFalse(self.service.lock.locked())
+        self.assertEqual(self._quota_totals(), (daily_before, revisions_before))
 
     def test_revise_fails_closed_when_dispatcher_status_is_unreadable(self):
         self._seed_draft()
@@ -851,14 +856,14 @@ class DraftTest(unittest.TestCase):
         self.assertEqual((directory / 'manifest.json').read_bytes(), manifest_before)
         self.assertFalse(self.service.lock.locked())
 
-    def test_revise_refuses_a_non_draft_package_without_a_job(self):
+    def test_revise_refuses_a_package_no_longer_in_draft(self):
         self._seed_draft()
         manifest = package.read_manifest(self.root / 'packages', 'vn-0001')
         manifest['state'] = 'script_approved'
         package.write_manifest(self.root / 'packages', 'vn-0001', manifest)
         daily_before, revisions_before = self._quota_totals()
         clients = self._use_clients()
-        self.service.dispatcher_jobs = lambda: {'ok': True, 'present': True, 'jobs': []}
+        self._jobs('script_review')
 
         with self.assertRaises(DraftError) as caught:
             self.service.revise_script('vn-0001', 'đổi hook')
@@ -867,3 +872,36 @@ class DraftTest(unittest.TestCase):
         self.assertIn('script_approved', caught.exception.detail)
         self.assertEqual(clients['writer-vn'].requests_used, 0)
         self.assertEqual(self._quota_totals(), (daily_before, revisions_before))
+
+    def test_revise_does_not_overwrite_an_approval_that_lands_mid_rewrite(self):
+        self._seed_draft()
+        root = self.root / 'packages'
+        directory = root / 'vn-0001'
+        script_before = (directory / 'script.yaml').read_bytes()
+        self._jobs('script_review')
+
+        class ApprovingWriter(FakeRole):
+            def reply(self, messages, *, max_tokens=2000, temperature=0.0):
+                answer = super().reply(
+                    messages, max_tokens=max_tokens, temperature=temperature
+                )
+                manifest = package.read_manifest(root, 'vn-0001')
+                manifest['state'] = 'script_approved'
+                package.write_manifest(root, 'vn-0001', manifest)
+                return answer
+
+        self.service.clients = {
+            'writer-vn': ApprovingWriter(WRITER_MODEL, [script_text()], 'writer-vn'),
+            'reviewer': FakeRole(REVIEWER_MODEL, [guard_response()], 'reviewer'),
+        }
+
+        with self.assertRaises(DraftError) as caught:
+            self.service.revise_script('vn-0001', 'đổi hook')
+
+        self.assertEqual(caught.exception.stage, 'state')
+        self.assertIn('đã duyệt', caught.exception.detail)
+        self.assertEqual((directory / 'script.yaml').read_bytes(), script_before)
+        self.assertEqual(
+            package.read_manifest(root, 'vn-0001')['state'], 'script_approved'
+        )
+        self.assertFalse(self.service.lock.locked())

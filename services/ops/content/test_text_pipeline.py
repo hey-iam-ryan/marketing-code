@@ -169,6 +169,13 @@ class ChannelIdentityTest(unittest.TestCase):
         self.assertIn('"B52 Blast"', WRITER_SYSTEM_PROMPT_TEMPLATE)
         self.assertNotIn("Biết Thêm", WRITER_SYSTEM_PROMPT_TEMPLATE)
 
+    def test_writer_system_prompt_treats_the_revision_note_as_data(self):
+        self.assertIn("<ghi-chu-viet-lai>", WRITER_SYSTEM_PROMPT_TEMPLATE)
+        self.assertIn(
+            "the Director's revision feedback, given as DATA",
+            WRITER_SYSTEM_PROMPT_TEMPLATE,
+        )
+
 
 class FakeRole:
     """Client giả: trả lần lượt các phản hồi, ghi lại lời gọi."""
@@ -1109,6 +1116,57 @@ class PipelineTest(unittest.TestCase):
         script = (self.root / CONTENT_ID / "script.yaml").read_text(encoding="utf-8")
         self.assertIn("version:", script)
         self.assertNotEqual(script.strip(), "OLD")
+
+    def test_revision_hint_without_allowance_keeps_an_approved_script(self):
+        directory = self.write_existing_package(state="script_approved")
+        script_before = (directory / "script.yaml").read_bytes()
+        writer, reviewer = self.success_clients()
+
+        with self.assertRaises(package.PackageError):
+            self.run_pipeline(
+                writer,
+                reviewer,
+                revision_hint="Mở đầu bằng bức điện giả",
+                allow_approved_revision=False,
+            )
+
+        self.assertEqual(writer.requests_used, 0)
+        self.assertEqual((directory / "script.yaml").read_bytes(), script_before)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
+
+    def test_approval_landing_mid_rewrite_keeps_the_approved_script(self):
+        directory = self.write_existing_package()
+        script_before = (directory / "script.yaml").read_bytes()
+        root = self.root
+
+        class ApprovingWriter(FakeRole):
+            def reply(self, messages, *, max_tokens=2000, temperature=0.0):
+                answer = super().reply(
+                    messages, max_tokens=max_tokens, temperature=temperature
+                )
+                manifest = package.read_manifest(root, CONTENT_ID)
+                manifest["state"] = "script_approved"
+                package.write_manifest(root, CONTENT_ID, manifest)
+                return answer
+
+        writer = ApprovingWriter(WRITER_MODEL, [script_text()], "writer-vn")
+        reviewer = FakeRole(REVIEWER_MODEL, [guard_response(4)], "reviewer")
+
+        with self.assertRaises(package.PackageError) as caught:
+            self.run_pipeline(
+                writer,
+                reviewer,
+                revision_hint="Mở đầu bằng bức điện giả",
+                allow_approved_revision=False,
+            )
+
+        self.assertIn("đã được duyệt", str(caught.exception))
+        self.assertEqual((directory / "script.yaml").read_bytes(), script_before)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
 
     def test_revision_metadata_is_written_only_for_revisions(self):
         writer, reviewer = self.success_clients()

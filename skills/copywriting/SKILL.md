@@ -29,9 +29,11 @@ the rules.
 - One promise per piece: the video must pay off exactly what the first line sets up.
 - When the Director gives feedback on a script that is waiting for approval, Hermes passes the note
   to Ops with `revise_script(content_id, note)`; the Copywriter writes a fresh draft that goes
-  through Brand Guard and gets new ✅/❌ buttons. Other options are approve, reject with ❌ (that
-  video stops), or create a new card that carries the note. Never rewrite the script yourself and
-  never paste script text in chat. A video can be revised at most 3 times per day.
+  through Brand Guard and gets new ✅/❌ buttons from Ops. Only a script whose Dispatcher job is
+  waiting for approval (`script_review`) can be revised; an old draft outside the pipeline needs a
+  new card that carries the note. Other options are approve, reject with ❌ (that video stops), or
+  create a new card. Never rewrite the script yourself and never paste script text in chat. A video
+  can be revised at most 3 times per day.
 
 ## The first line (first 3 seconds)
 Open on the **most concrete strange detail that has a source**: a number, an action, a quoted line,
