@@ -87,7 +87,7 @@ gọi được thao tác xóa (xem "Hẹn giờ đăng bằng `status.publishAt`
 - Vẫn còn khe rất nhỏ giữa lúc kiểm tra hash và lúc gọi nền tảng; nội dung của một
   `content_id` phải bất biến sau khi duyệt.
 - Vòng lặp đã gắn **Telegram Channel** khi đủ cấu hình T038 (xem mục "Đăng gói đã duyệt
-  lên Telegram Channel"); các nền tảng còn lại chưa gắn. `run_at`/
+  lên Telegram Channel"); YouTube và X Web Intent cũng đã gắn khi đủ cấu hình. `run_at`/
   `next_attempt_at` do nơi gọi truyền vào. `publish_due` chưa lọc theo tài khoản: mỗi
   DB chỉ được gắn một nền tảng, nên hàng đợi gắn Telegram chỉ chứa tài khoản Telegram.
 - `pause()` không hủy job đang `sending` (bài đang gửi dở sẽ hoàn tất) — đúng với
@@ -1287,7 +1287,7 @@ không gọi publisher trực tiếp. Bot dùng chung
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 | `APPROVAL_RESEND_DIR` | `/approval-requests` (compose) | Thư mục volume hẹp giữa `ops-mcp` và Ops cho yêu cầu gửi lại duyệt; để trống thì Ops bỏ qua kênh này. Không phải `ops-data`, không chứa DB duyệt |
 | `APPROVAL_DELEGATION_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật ủy quyền tự duyệt bằng tin nhắn của `TELEGRAM_OWNER_ID`; chỉ khi bật Ops mới xin `message` từ `getUpdates` |
-| `PUBLISH_SLOTS_VN` | trống = đăng ngay | Lịch hẹn giờ YouTube (T075), ví dụ `mon-sun:11:30,19:30`; xem mục "Hẹn giờ đăng bằng `status.publishAt`" |
+| `PUBLISH_SLOTS_VN` | trống = đăng ngay | Lịch YouTube và thời điểm gửi link X, ví dụ `mon-sun:11:30,19:30`; xem mục "Hẹn giờ đăng bằng `status.publishAt`" |
 | `PUBLISH_TIMEZONE_VN` | `Asia/Saigon` | Múi giờ của lịch hẹn giờ; sai múi giờ hoặc sai cú pháp thì phần duyệt tắt (fail closed) |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
@@ -2671,8 +2671,10 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
   hoặc quá dài ⇒ `PermanentError` (dừng, giữ gói). Khi 429, thông điệp ghi `retry_after`
   nếu Telegram trả về.
 - **X Web Intent**: dựng `https://x.com/intent/post?text=<đã mã hóa>` từ đúng nội dung
-  đã duyệt. Giới hạn 280 code point (X thật cân theo trọng số riêng; đây là kiểm tra
-  sớm). Nội dung có `http://`, `https://` hoặc `www.` bị chặn theo D12 (bài X không đặt
+  đã duyệt. Giới hạn 280 ký tự theo trọng số X sau chuẩn hóa NFC, tính chuỗi emoji
+  là 2. Đây là kiểm tra sớm: cờ quốc gia và chuỗi ZWJ không hợp lệ có thể được tính
+  khác trên X; bộ đếm trong ô soạn X là kết quả cuối cùng. Nội dung có `http://`,
+  `https://` hoặc `www.` bị chặn theo D12 (bài X không đặt
   link, link để ở bio). Không tự đính kèm media: người duyệt tự đính tệp rồi bấm đăng.
 
 ### Giới hạn còn lại
@@ -2684,8 +2686,29 @@ print(link.url)   # mở trong trình duyệt, Giám đốc đính kèm media r�
   thì truyền `lookup` đọc từ một chỉ mục do nơi gọi duy trì.
 - Chỉ đăng **một tin chữ**; media, album và chủ đề (topic) chưa hỗ trợ. Tin dài hơn 4096
   ký tự bị chặn, không tự cắt.
-- X: Media và thread chưa hỗ trợ; bộ đếm 280 chỉ là xấp xỉ, X có thể từ chối nếu trọng số
-  thật vượt giới hạn.
+- X: Giám đốc tự đính media và đăng; không hỗ trợ thread hay tự đăng qua API.
+
+### X Web Intent trong runner
+
+Khai `X_INTENT_TARGET` (mặc định `x`) trong `APPROVAL_TARGET_QUEUES` với DB riêng,
+`APPROVAL_ENABLED=1`, `TELEGRAM_CHANNEL_BOT_TOKEN`, `APPROVAL_TELEGRAM_CHAT_ID` và
+`APPROVAL_TELEGRAM_THREAD_ID` theo cấu hình duyệt; `PACKAGES_ROOT` trỏ tới kho gói.
+Khi đủ cấu hình, runner gửi vào topic duyệt link soạn từ `captions/x.txt`, nội dung
+xem trước và tên media tương đối trong manifest. Giám đốc tự đính media rồi bấm đăng;
+bài X không đặt link. Khi có `PUBLISH_SLOTS_VN`, link được gửi đến đúng khung đã chọn;
+không đặt lịch thì gửi ngay. Bấm 🛑 Hủy hẹn giờ trước khung để hủy job X đang chờ;
+lưu trữ thẻ sau khi duyệt không tự hủy job, giống YouTube/Telegram. Thiếu cấu hình tắt binding X
+và ghi một dòng log; các phần khác vẫn chạy. Nếu Ops dừng qua giờ đã hẹn, link X
+sẽ được gửi bù khi Ops chạy lại. Bộ đếm là kiểm tra sớm và có thể khác twitter-text
+với một số ký tự như U+24DC; bộ đếm trong ô soạn X là kết quả cuối cùng. Nếu cấu hình
+sai khiến hàng đợi X dùng chung DB với Telegram Channel, binding Telegram cũng bị tắt.
+
+Telegram không hỗ trợ tra cứu theo khóa: job bị ngắt giữa lúc gửi hoặc cần thử lại sẽ
+fail closed, người vận hành kiểm tra topic trước khi xử lý thủ công. Việc bấm đăng trên
+X vẫn do Giám đốc kiểm soát và không có cơ chế chống bấm hai lần. Tin gồm URL mã hóa,
+xem trước và tên media phải vừa giới hạn 4096 đơn vị UTF-16 của Telegram; nếu vượt,
+job `failed` và không gửi một phần, kể cả khi caption đạt giới hạn X. Lỗi ghi mã gói
+và độ dài tin theo đơn vị UTF-16, không ghi nội dung.
 
 ## Đăng gói đã duyệt lên Telegram Channel (`runner.py`, T038)
 
@@ -2770,8 +2793,7 @@ từ file thật; thiếu/rỗng/hỏng UTF-8/symlink/sai `content_id` → `Perm
   UTF-16 bị `TelegramChannel` chặn (job `failed`), không tự cắt.
 - **Một hàng đợi một nền tảng**: `publish_due` không lọc theo tài khoản, nên DB gắn
   Telegram chỉ được chứa tài khoản Telegram. YouTube đã gắn vào vòng lặp ở T053 (binding
-  thứ hai, DB riêng); X Web Intent (T016) và Facebook Page (T015) **chưa** gắn, tiếp tục
-  chạy tay theo mục của chúng.
+  thứ hai, DB riêng); X Web Intent cũng dùng DB riêng. Facebook Page (T015) chưa gắn.
 - **Không tra cứu được, nên fail closed**: Telegram Bot API không có khóa tra cứu. Job
   còn `sending` sau khi tiến trình chết giữa lúc gửi bị đánh `failed` (không tự đăng lại);
   người vận hành kiểm tra kênh và đăng tay nếu cần. Vì cùng lý do, một job đã lỗi tạm

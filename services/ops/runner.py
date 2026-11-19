@@ -20,19 +20,21 @@ import signal
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Callable, Iterable, Mapping, Protocol
 
 import oauth_refresh
 import package
+import x_intent
 from department_narrator import (
     DepartmentNarrator,
     NarratorSettings,
     NarratorStore,
     department_narrator_settings_from_env,
 )
-from ops_queue import OpsQueue, PermanentError, Platform, TransientError
+from ops_queue import OpsQueue, PermanentError, Platform, TransientError, parse_queue_map
 from approvals import (
     ApprovalService,
     ApprovalStore,
@@ -69,7 +71,10 @@ from reports import (
     pipeline_section_from_env,
     report_settings_from_env,
 )
-from telegram_channel import TelegramChannel, TelegramSender, Transport
+from telegram_channel import (
+    MAX_TEXT_LENGTH as TELEGRAM_MAX_TEXT_LENGTH,
+    TelegramChannel, TelegramSender, Transport, utf16_length,
+)
 from youtube_channel import (
     Transport as YoutubeTransport,
     Video,
@@ -404,6 +409,14 @@ def build_approvals(
         )
         return None
 
+    # Kiểm tra binding trước khi dịch vụ duyệt quét và khôi phục job.
+    x_binding = build_x_intent(
+        env, approvals=SimpleNamespace(account_queues=account_queues),
+        transport=transport, packages_root=root, log_disabled=False,
+    )
+    if x_binding is None:
+        settings = replace(settings, x_intent_target="")
+
     try:
         service = ApprovalService(
             settings,
@@ -439,6 +452,12 @@ def build_approvals(
 def telegram_load_text(
     root: str | os.PathLike[str] | None = None,
 ) -> Callable[[str], str]:
+    return _caption_loader(root, "telegram")
+
+
+def _caption_loader(
+    root: str | os.PathLike[str] | None, platform: str,
+) -> Callable[[str], str]:
     """Trả hàm đọc ``captions/telegram.txt`` của một gói trong kho ``root``.
 
     Đọc thẳng tệp mà ``content.run_package`` ghi (UTF-8, cùng đường dẫn tương đối)
@@ -449,6 +468,8 @@ def telegram_load_text(
     điệp lỗi chỉ có ``content_id``/đường dẫn tương đối, không chứa nội dung hay bí mật.
     """
     base = package.packages_root(root)
+    relpath = f'captions/{platform}.txt'
+    label = 'Telegram' if platform == 'telegram' else 'X'
 
     def load(content_id: str) -> str:
         try:
@@ -458,18 +479,18 @@ def telegram_load_text(
 
         directory = base / content_id
         caption_dir = directory / 'captions'
-        caption = caption_dir / 'telegram.txt'
+        caption = caption_dir / f'{platform}.txt'
         try:
             root_resolved = base.resolve()
             resolved = caption.resolve(strict=True)
         except FileNotFoundError as exc:
             raise PermanentError(
-                f'thiếu caption Telegram của gói {content_id}: {TELEGRAM_CAPTION_RELPATH}'
+                f'thiếu caption {label} của gói {content_id}: {relpath}'
             ) from exc
         except OSError as exc:
             raise PermanentError(
-                f'không đọc được caption Telegram của gói {content_id}:'
-                f' {TELEGRAM_CAPTION_RELPATH}'
+                f'không đọc được caption {label} của gói {content_id}:'
+                f' {relpath}'
             ) from exc
 
         if (
@@ -479,28 +500,28 @@ def telegram_load_text(
             or root_resolved not in resolved.parents
         ):
             raise PermanentError(
-                f'caption Telegram của gói {content_id} thoát khỏi kho gói:'
-                f' {TELEGRAM_CAPTION_RELPATH}'
+                f'caption {label} của gói {content_id} thoát khỏi kho gói:'
+                f' {relpath}'
             )
         try:
             text = caption.read_text(encoding='utf-8')
         except FileNotFoundError as exc:
             raise PermanentError(
-                f'thiếu caption Telegram của gói {content_id}: {TELEGRAM_CAPTION_RELPATH}'
+                f'thiếu caption {label} của gói {content_id}: {relpath}'
             ) from exc
         except UnicodeDecodeError as exc:
             raise PermanentError(
-                f'caption Telegram của gói {content_id} không phải UTF-8:'
-                f' {TELEGRAM_CAPTION_RELPATH}'
+                f'caption {label} của gói {content_id} không phải UTF-8:'
+                f' {relpath}'
             ) from exc
         except OSError as exc:
             raise PermanentError(
-                f'không đọc được caption Telegram của gói {content_id}:'
-                f' {TELEGRAM_CAPTION_RELPATH}'
+                f'không đọc được caption {label} của gói {content_id}:'
+                f' {relpath}'
             ) from exc
         if not text.strip():
             raise PermanentError(
-                f'caption Telegram của gói {content_id} rỗng; không đăng'
+                f'caption {label} của gói {content_id} rỗng; không đăng'
             )
         return text
 
@@ -585,6 +606,24 @@ def build_telegram_channel(
         )
         return None
 
+    x_target = (env.get('X_INTENT_TARGET') or '').strip() or 'x'
+    if x_target != target and x_target in approvals.account_queues:
+        try:
+            queue_paths = parse_queue_map(
+                'APPROVAL_TARGET_QUEUES', env.get('APPROVAL_TARGET_QUEUES') or ''
+            )
+            shared_x_db = (
+                approvals.account_queues[x_target] is queue
+                or Path(queue_paths[x_target]).resolve() == Path(queue_paths[target]).resolve()
+            )
+        except (KeyError, TypeError, ValueError, OSError):
+            shared_x_db = True
+        if shared_x_db:
+            logging.warning(
+                'Đăng Telegram tắt: DB dùng chung với X trong APPROVAL_TARGET_QUEUES'
+            )
+            return None
+
     configured_root = (
         packages_root
         if packages_root is not None
@@ -605,6 +644,93 @@ def build_telegram_channel(
         platform=platform,
         current_hash_of=lambda content_id: package.current_hash_of(content_id, root),
     )
+
+
+class _XIntent:
+    """Gửi link X cho người duyệt qua Telegram sau khi job đến hạn."""
+
+    def __init__(self, sender: TelegramSender, root: str | None) -> None:
+        self._sender = sender
+        self._root = root
+        self._load_text = _caption_loader(root, 'x')
+
+    def find_by_key(self, key: str) -> str | None:
+        return _unverifiable_lookup(key)
+
+    def publish(self, key: str, payload: Mapping[str, str]) -> str:
+        content_id = payload.get('content_id', '')
+        try:
+            manifest = package.read_manifest(self._root, content_id)
+        except package.PackageError as exc:
+            raise PermanentError(f'manifest của gói {content_id} không dùng được') from exc
+        if 'captions/x.txt' not in manifest['files']:
+            raise PermanentError(f'manifest của gói {content_id} không khai captions/x.txt')
+        text = self._load_text(content_id)
+        try:
+            link = x_intent.build_intent_url(text)
+        except x_intent.IntentError as exc:
+            raise PermanentError(f'Không dựng được link X cho gói {content_id}: {exc}') from exc
+        extensions = {'.mp4', '.mov', '.webm', '.jpg', '.jpeg', '.png', '.gif', '.webp'}
+        media = sorted(path for path in manifest['files'] if PurePosixPath(path).suffix.lower() in extensions)
+        message = (f'X: {content_id}\n{link}\n\n{text}\n\n'
+                   f'Media: {", ".join(media) if media else "không có"}\n'
+                   f'{x_intent.MEDIA_NOTE}\nNhắc: bài không đặt link.')
+        length = utf16_length(message)
+        if length > TELEGRAM_MAX_TEXT_LENGTH:
+            raise PermanentError(
+                f'Tin X của gói {content_id} dài {length} đơn vị UTF-16,'
+                f' vượt giới hạn Telegram {TELEGRAM_MAX_TEXT_LENGTH}'
+            )
+        return self._sender.send(message)
+
+
+def build_x_intent(
+    env: Mapping[str, str], *, approvals: _Approvals | None = None,
+    transport: Transport | None = None, packages_root: str | None = None,
+    log_disabled: bool = True,
+) -> _Telegram | None:
+    def warn(message: str, *args: object) -> None:
+        if log_disabled:
+            logging.warning(message, *args)
+
+    target = (env.get('X_INTENT_TARGET') or '').strip() or 'x'
+    other_targets = {
+        (env.get(TELEGRAM_TARGET_ENV) or '').strip() or DEFAULT_TELEGRAM_TARGET,
+        (env.get(YOUTUBE_TARGET_ENV) or '').strip() or DEFAULT_YOUTUBE_TARGET,
+    }
+    if target in other_targets:
+        warn('X Web Intent tắt: X_INTENT_TARGET trùng tài khoản Telegram/YouTube')
+        return None
+    token = (env.get('TELEGRAM_CHANNEL_BOT_TOKEN') or '').strip()
+    chat = (env.get('APPROVAL_TELEGRAM_CHAT_ID') or '').strip()
+    thread_raw = (env.get('APPROVAL_TELEGRAM_THREAD_ID') or '').strip()
+    if approvals is None or target not in approvals.account_queues:
+        warn(
+            'X Web Intent tắt: cần APPROVAL_ENABLED và hàng đợi X trong'
+            ' APPROVAL_TARGET_QUEUES'
+        )
+        return None
+    missing = [name for name, value in (
+        ('TELEGRAM_CHANNEL_BOT_TOKEN', token),
+        ('APPROVAL_TELEGRAM_CHAT_ID', chat),
+    ) if not value]
+    if missing:
+        warn('X Web Intent tắt: thiếu %s', ', '.join(missing))
+        return None
+    try:
+        thread = int(thread_raw) if thread_raw else None
+        sender = TelegramSender(token, chat, message_thread_id=thread, transport=transport)
+        queues = parse_queue_map('APPROVAL_TARGET_QUEUES', env.get('APPROVAL_TARGET_QUEUES') or '')
+        target_path = Path(queues[target]).resolve()
+        if any(name != target and Path(path).resolve() == target_path for name, path in queues.items()):
+            raise ValueError('APPROVAL_TARGET_QUEUES')
+    except (ValueError, TypeError, KeyError, OSError):
+        warn('X Web Intent tắt: cấu hình APPROVAL_TELEGRAM_THREAD_ID hoặc APPROVAL_TARGET_QUEUES không hợp lệ')
+        return None
+    root = packages_root if packages_root is not None else env.get(package.PACKAGES_ROOT_ENV)
+    platform = _XIntent(sender, root or None)
+    return _Telegram(target, approvals.account_queues[target], platform,
+                     lambda content_id: package.current_hash_of(content_id, root or None))
 
 
 def _youtube_package_file(base: Path, content_id: str, relpath: str) -> Path:
@@ -1667,14 +1793,15 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
     ensure_shared_store(environ=settings_env)
     reports = build_reports(settings_env)
     approvals = build_approvals(settings_env)
-    if approvals is not None:
-        # Callback duyệt chạy thread riêng: bước dựng/xếp hàng dài không làm lỡ cửa sổ
-        # answerCallbackQuery của Telegram.
-        approvals.start()
     telegram = build_telegram_channel(settings_env, approvals=approvals)
     youtube = build_youtube_channel(
         settings_env, approvals=approvals, heartbeat=heartbeat
     )
+    x = build_x_intent(settings_env, approvals=approvals)
+    if approvals is not None:
+        # Gắn nền tảng trước khi nhận callback để chọn lịch với đúng khả năng YouTube.
+        # Callback chạy thread riêng để không làm lỡ cửa sổ answerCallbackQuery.
+        approvals.start()
     dispatcher = build_dispatcher(settings_env, approvals=approvals)
     kanban_intake = build_kanban_intake(settings_env)
     bottleneck_writer = build_bottleneck_writer(settings_env)
@@ -1684,7 +1811,7 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
         narrator.start()
     bindings = tuple(
         built.binding
-        for built in (telegram, youtube)
+        for built in (telegram, youtube, x)
         if built is not None
     )
     attached: list[str] = []
@@ -1692,10 +1819,12 @@ def main(heartbeat: Path = HEARTBEAT, env: Mapping[str, str] | None = None) -> N
         attached.append(f'Telegram Channel qua tài khoản {telegram.account}')
     if youtube is not None:
         attached.append(f'YouTube qua tài khoản {youtube.account}')
+    if x is not None:
+        attached.append(f'X Web Intent qua tài khoản {x.account}')
     if not attached:
         logging.info(
             'Ops bắt đầu; chưa gắn nền tảng đăng nào'
-            ' (Telegram Channel/YouTube chưa đủ cấu hình)'
+            ' (Telegram Channel/YouTube/X chưa đủ cấu hình)'
         )
     else:
         logging.info('Ops bắt đầu; đã gắn %s', ' và '.join(attached))

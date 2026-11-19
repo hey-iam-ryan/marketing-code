@@ -7252,3 +7252,136 @@ class ScheduledPublishTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class XScheduleTest(ScheduledPublishTest):
+    def setUp(self):
+        super().setUp()
+        self.x_path = str(pathlib.Path(self.tmp.name) / 'x.db')
+        self.x_queue = OpsQueue(self.x_path)
+        self.addCleanup(self.x_queue.close)
+        self.settings = replace(self.settings, target_queues={'youtube-main': self.queue_path, 'x': self.x_path})
+        self.service = ApprovalService(self.settings, self.store, {'youtube-main': self.queue, 'x': self.x_queue}, bot_token=TOKEN, transport=self.fake, packages_root=str(self.root), clock=lambda: self.now[0])
+        self.addCleanup(self.service.close)
+
+    def test_x_shares_slot_and_occupies_it(self):
+        self.write_package(targets=('youtube-main', 'x'))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertIn('X: link đăng lúc 11:30', '\n'.join(self.texts()))
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.slot(11, 30))
+        self.assertEqual(self.queue.get(CONTENT_ID, 'youtube-main').publish_at, self.slot(11, 30))
+        self.assertEqual(self.service._next_publish_slot(self.now[0]), self.slot(19, 30))
+
+    def test_disabled_x_does_not_reserve_or_promise_a_slot(self):
+        self.service._settings = replace(self.settings, x_intent_target='')
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertNotIn('X: link đăng lúc', '\n'.join(self.texts()))
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.now[0])
+        self.assertEqual(self.service._next_publish_slot(self.now[0]), self.slot(11, 30))
+        self.assertNotIn('🛑', str(self.last_edit_keyboard()))
+
+    def test_x_status_shows_scheduled_time(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertIn('X: link đăng lúc 11:30', '\n'.join(self.texts()))
+        self.assertIn('X: link đăng lúc 11:30', self.store.get_request(request.short_id).status_text)
+
+    def test_recovery_skips_unreadable_other_queue(self):
+        with mock.patch.object(self.queue, 'get', side_effect=sqlite3.OperationalError('unavailable')):
+            with self.assertLogs('approvals', level='WARNING') as logs:
+                job = self.service._approve_with_schedule(
+                    self.x_queue, CONTENT_ID, 'x', 'same-hash', self.now[0]
+                )
+        self.assertEqual(job.run_at, self.slot(11, 30))
+        self.assertIn('youtube-main', '\n'.join(logs.output))
+
+    def test_x_only_waits_and_cancel_stops_it(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.slot(11, 30))
+        self.press(request, ACTION_CANCEL, update_id=3)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.CANCELLED)
+        self.assertIn('link X', self.store.get_request(request.short_id).status_text)
+        self.assertTrue(any('link x' in text.lower() for text in self.texts()))
+        self.assertIsNone(self.store.get_request(request.short_id).cancel_button_until)
+        self.x_queue.publish_due(self.slot(11, 30), FakePlatform(), lambda _: 'hash')
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.CANCELLED)
+
+    def test_x_without_schedule_is_immediate(self):
+        self.service._schedule = None
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.now[0])
+
+    def test_x_no_free_slot_remains_pending(self):
+        self.write_package(targets=('x',))
+        for day in range(7):
+            for hour, minute in ((11, 30), (19, 30)):
+                moment = datetime(2027, 1, 15 + day, hour, minute, tzinfo=SAIGON).timestamp()
+                self.x_queue.approve(f'giu-{day}-{hour}', 'x', 'hash', moment)
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.store.get_request(request.short_id).state, 'pending')
+        self.assertIsNone(self.x_queue.get(CONTENT_ID, 'x'))
+
+    def test_both_targets_use_slot_chosen_at_approval_not_preview(self):
+        self.write_package(targets=('youtube-main', 'x'))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertIn('X: link đăng lúc 11:30', '\n'.join(self.texts()))
+        self.x_queue.approve('vn-9999', 'x', 'hash', self.slot(11, 30))
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.slot(19, 30))
+        self.assertEqual(self.queue.get(CONTENT_ID, 'youtube-main').publish_at, self.slot(19, 30))
+
+    def test_cancel_just_before_slot_stops_queued_x(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.now[0] = self.slot(11, 30) - 1
+        self.press(request, ACTION_CANCEL, update_id=3)
+        platform = FakePlatform()
+        self.x_queue.publish_due(self.slot(11, 30), platform, lambda _: request.package_hash)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.CANCELLED)
+        self.assertEqual(platform.published, [])
+
+    def test_cancel_cannot_stop_x_already_sending(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        conn = sqlite3.connect(self.x_path)
+        try:
+            conn.execute("UPDATE jobs SET state = 'sending' WHERE content_id = ?", (CONTENT_ID,))
+            conn.commit()
+        finally:
+            conn.close()
+        self.now[0] = self.slot(11, 30) - 1
+        self.press(request, ACTION_CANCEL, update_id=3)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.SENDING)
+
+    def test_recovery_uses_existing_youtube_slot(self):
+        self.queue.approve(CONTENT_ID, 'youtube-main', 'same-hash', self.now[0], publish_at=self.slot(11, 30))
+        job = self.service._approve_with_schedule(self.x_queue, CONTENT_ID, 'x', 'same-hash', self.now[0])
+        self.assertEqual(job.run_at, self.slot(11, 30))
+
+    def test_delegated_x_uses_slot_and_withdrawal_cancels(self):
+        self.grant_delegation()
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(self.store.get_request(request.short_id).state, 'approved')
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.slot(11, 30))
+        self.press(request, ACTION_REJECT, update_id=3)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.CANCELLED)
+
+    def test_youtube_recovery_does_not_reuse_another_youtube_slot(self):
+        second = OpsQueue(str(pathlib.Path(self.tmp.name) / 'youtube2.db'))
+        self.addCleanup(second.close)
+        second.attach_platform(ScheduleFakePlatform())
+        self.service._queues['youtube-second'] = second
+        self.queue.approve(CONTENT_ID, 'youtube-main', 'same-hash', self.now[0], publish_at=self.slot(11, 30))
+        job = self.service._approve_with_schedule(second, CONTENT_ID, 'youtube-second', 'same-hash', self.now[0])
+        self.assertEqual(job.publish_at, self.slot(19, 30))

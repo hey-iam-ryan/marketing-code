@@ -420,6 +420,7 @@ class ApprovalSettings:
     delegation_enabled: bool = False
     # T075: lịch đăng YouTube; ``None`` = không đặt PUBLISH_SLOTS_VN, đăng ngay như cũ.
     publish_schedule: "publish_slots.PublishSchedule | None" = None
+    x_intent_target: str = "x"
 
     @property
     def approvers(self) -> frozenset[int]:
@@ -1011,6 +1012,13 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
             " (dạng tài_khoản=đường_dẫn_db, cách nhau bằng dấu phẩy)"
         )
     upload_timeout_raw = _env_text(env, VIDEO_UPLOAD_TIMEOUT_ENV)
+    x_target = _env_text(env, "X_INTENT_TARGET") or "x"
+    other_targets = {
+        _env_text(env, "TELEGRAM_CHANNEL_TARGET") or "telegram-channel",
+        _env_text(env, "YOUTUBE_TARGET") or "youtube-main",
+    }
+    if x_target in other_targets:
+        x_target = ""
     return ApprovalSettings(
         chat_id=chat_id,
         message_thread_id=thread_id,
@@ -1025,6 +1033,7 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
         ),
         delegation_enabled=_enabled(env.get(DELEGATION_ENABLED_ENV)),
         publish_schedule=_publish_schedule_from_env(env),
+        x_intent_target=x_target,
     )
 
 
@@ -4945,15 +4954,19 @@ class ApprovalService:
                 continue
             if current is None:
                 continue
-            if current.publish_at is not None and not allow_remote_delete:
+            if not allow_remote_delete and (current.publish_at is not None or (
+                self._schedule is not None and self._is_x_intent(account)
+                and current.state is State.QUEUED and current.run_at > now
+            )):
                 # Ủy quyền hết hạn: job đã hẹn giờ (đã tải lên hay chưa) vẫn lên đúng
                 # giờ; không xóa, không hủy. Chỉ thu hồi tay của Giám đốc mới đụng.
                 continue
             if scheduled_only:
-                if current.publish_at is None:
+                x_scheduled = self._is_x_intent(account) and current.publish_at is None and current.run_at > now and self._schedule is not None
+                if current.publish_at is None and not x_scheduled:
                     # Job đăng ngay: không phải việc của nút 🛑 Hủy hẹn giờ.
                     continue
-                if current.state in (State.QUEUED, State.FAILED) and current.publish_at <= now:
+                if current.publish_at is not None and current.state in (State.QUEUED, State.FAILED) and current.publish_at <= now:
                     # Khung đã qua nhưng chưa tải lên: lượt đăng sẽ dời sang khung kế
                     # tiếp; nút hủy hẹn giờ chỉ áp cho khung còn ở tương lai.
                     continue
@@ -5922,6 +5935,9 @@ class ApprovalService:
         queue = self._queues.get(account)
         return queue is not None and queue.can_publish_scheduled
 
+    def _is_x_intent(self, account: str) -> bool:
+        return account == self._settings.x_intent_target and account in self._queues
+
     def _next_publish_slot(self, now: float) -> float | None:
         """Khung giờ trống gần nhất, tính cả các job đã xếp/đã hẹn của mọi hàng đợi."""
         schedule = self._schedule
@@ -5938,6 +5954,12 @@ class ApprovalService:
                 for job in jobs
                 if job.publish_at is not None
                 and job.state in (State.QUEUED, State.SENDING, State.SENT)
+            )
+            occupied.extend(
+                job.run_at for job in jobs
+                if self._is_x_intent(job.account) and job.publish_at is None
+                and job.state in (State.QUEUED, State.SENDING)
+                and job.run_at > now
             )
             # Video **đăng ngay** (không có publish_at) vừa lên cũng tính vào khoảng
             # cách tối thiểu: 3 giờ áp cho mọi video, không chỉ video hẹn giờ.
@@ -5959,13 +5981,18 @@ class ApprovalService:
             return None
         names = list(targets)
         scheduled = [name for name in names if self._supports_schedule(name)]
-        if not scheduled:
+        has_x = any(self._is_x_intent(name) for name in names)
+        if not scheduled and not has_x:
             return None
-        label = "Lên lúc" if len(scheduled) == len(names) else "YouTube lên lúc"
         slot = self._next_publish_slot(now)
-        if slot is None:
-            return f"{label}: khung trống gần nhất sau khi duyệt (giờ VN)"
-        return f"{label}: {schedule.describe(slot)}"
+        when = schedule.describe(slot) if slot is not None else "khung trống gần nhất sau khi duyệt (giờ VN)"
+        notes = []
+        if scheduled:
+            label = "Lên lúc" if len(scheduled) == len(names) else "YouTube lên lúc"
+            notes.append(f"{label}: {when}")
+        if has_x:
+            notes.append(f"X: link đăng lúc {when}")
+        return "\n".join(notes)
 
     def _choose_publish_slot(
         self, now: float, accounts: Iterable[str]
@@ -5977,7 +6004,7 @@ class ApprovalService:
         """
         if self._schedule is None:
             return None, False
-        if not any(self._supports_schedule(account) for account in accounts):
+        if not any(self._supports_schedule(account) or self._is_x_intent(account) for account in accounts):
             return None, False
         slot = self._next_publish_slot(now)
         if slot is None:
@@ -5994,8 +6021,8 @@ class ApprovalService:
         if schedule is None:
             return ""
         names = list(accounts) if accounts is not None else list(request.targets or ())
-        moments: list[float] = []
-        scheduled_names = 0
+        youtube_moments: list[float] = []
+        x_moments: list[float] = []
         for account in names:
             queue = self._queues.get(account)
             if queue is None:
@@ -6004,17 +6031,19 @@ class ApprovalService:
                 job = queue.get(request.content_id, account)
             except sqlite3.Error:
                 continue
-            if (
-                job is not None
-                and job.publish_at is not None
-                and job.state in (State.QUEUED, State.SENDING, State.SENT)
-            ):
-                moments.append(job.publish_at)
-                scheduled_names += 1
-        if not moments:
-            return ""
-        label = "Lên lúc" if scheduled_names == len(names) else "YouTube lên lúc"
-        return f" · {label} " + schedule.describe(min(moments))
+            if job is None or job.state not in (State.QUEUED, State.SENDING, State.SENT):
+                continue
+            if job.publish_at is not None:
+                youtube_moments.append(job.publish_at)
+            elif self._is_x_intent(account):
+                x_moments.append(job.run_at)
+        notes = []
+        if youtube_moments:
+            label = "Lên lúc" if len(youtube_moments) == len(names) else "YouTube lên lúc"
+            notes.append(f"{label} {schedule.describe(min(youtube_moments))}")
+        if x_moments:
+            notes.append(f"X: link đăng lúc {schedule.describe(min(x_moments))}")
+        return "".join(f" · {note}" for note in notes)
 
     def _cancel_scheduled_flow(
         self,
@@ -6095,7 +6124,15 @@ class ApprovalService:
         note_text = " ".join(notes)
         if scan.cancelled:
             stamp = datetime.fromtimestamp(now, self._timezone).strftime("%H:%M")
-            status = f"🛑 Đã hủy hẹn giờ lúc {stamp} — video không lên"
+            cancelled_x = any(self._is_x_intent(account) for account in scan.cancelled)
+            cancelled_other = any(not self._is_x_intent(account) for account in scan.cancelled)
+            if cancelled_x and cancelled_other:
+                subject = "video không lên, link X không gửi"
+            elif cancelled_x:
+                subject = "link X không gửi"
+            else:
+                subject = "video không lên"
+            status = f"🛑 Đã hủy hẹn giờ lúc {stamp} — {subject}"
             if notes:
                 status += " (một phần)"
             self._store.set_status_text(short_id, status)
@@ -6120,6 +6157,11 @@ class ApprovalService:
                 if scan.deletions
                 else "Video chưa tải lên nên không có gì trên kênh."
             )
+            if cancelled_x:
+                if cancelled_other:
+                    detail += " Link X chưa gửi và đã hủy."
+                else:
+                    detail = "Link X chưa gửi và đã hủy."
             reply = f"Đã hủy hẹn giờ của {request.content_id}{when}. {detail}"
             if note_text:
                 reply += " " + note_text
@@ -6206,7 +6248,13 @@ class ApprovalService:
                 job = queue.get(request.content_id, account)
             except sqlite3.Error:
                 continue
-            if job is None or job.publish_at is None:
+            if job is None:
+                continue
+            if self._schedule is not None and self._is_x_intent(account) and job.publish_at is None:
+                if job.state in (State.QUEUED, State.SENDING) and job.run_at > now:
+                    return True
+                continue
+            if job.publish_at is None:
                 continue
             if job.state in (State.QUEUED, State.SENDING):
                 return True
@@ -6234,7 +6282,13 @@ class ApprovalService:
                 job = queue.get(request.content_id, account)
             except sqlite3.Error:
                 continue
-            if job is None or job.publish_at is None:
+            if job is None:
+                continue
+            if self._is_x_intent(account) and job.publish_at is None:
+                if self._schedule is not None and job.state is State.QUEUED and job.run_at > now:
+                    moments.append(job.run_at)
+                continue
+            if job.publish_at is None:
                 continue
             if job.state is State.SENT:
                 if job.remote_id and job.publish_at - now >= PUBLISH_CANCEL_GUARD_SECONDS:
@@ -6316,12 +6370,33 @@ class ApprovalService:
         lần sau thử lại, **không** đăng ngay để thay thế lịch đã hứa.
         """
         publish_at: float | None = None
-        if self._schedule is not None and self._supports_schedule(account):
-            publish_at = self._next_publish_slot(now)
+        if self._schedule is not None and (self._supports_schedule(account) or self._is_x_intent(account)):
+            # Khi khôi phục sau crash, dùng lại giờ của job cùng gói đã ghi trước đó.
+            for other, other_queue in self._queues.items():
+                if other == account or not (
+                    self._is_x_intent(account) or self._is_x_intent(other)
+                ):
+                    continue
+                try:
+                    existing = other_queue.get(content_id, other)
+                except sqlite3.Error:
+                    logging.getLogger(__name__).warning(
+                        "Không đọc được hàng đợi của %s khi khôi phục lịch; bỏ qua", other
+                    )
+                    continue
+                if existing is not None and existing.approved_hash == approved_hash and existing.state in (State.QUEUED, State.SENDING, State.SENT):
+                    candidate = existing.publish_at if self._supports_schedule(other) else (existing.run_at if self._is_x_intent(other) else None)
+                    if candidate is not None and candidate > now:
+                        publish_at = candidate
+                        break
+            if publish_at is None:
+                publish_at = self._next_publish_slot(now)
             if publish_at is None:
                 return None
         if publish_at is None:
             return queue.approve(content_id, account, approved_hash, now)
+        if self._is_x_intent(account):
+            return queue.approve(content_id, account, approved_hash, publish_at)
         return queue.approve(
             content_id, account, approved_hash, now, publish_at=publish_at
         )
@@ -6586,7 +6661,9 @@ class ApprovalService:
                 queue = self._queues[account]
                 before = queue.get(request.content_id, account)
                 try:
-                    if account in scheduled_accounts:
+                    if publish_at is not None and self._is_x_intent(account):
+                        job = queue.approve(request.content_id, account, current_hash, publish_at)
+                    elif account in scheduled_accounts:
                         job = queue.approve(
                             request.content_id,
                             account,
