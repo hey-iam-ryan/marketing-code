@@ -3,7 +3,7 @@ id: T071
 title: "[Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b)"
 stream: S3
 issue: 373
-status: ready
+status: dang-lam
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -13,7 +13,7 @@ Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-01-englis
 
 ## Tiêu chí nghiệm thu
 - [ ] 01a: SOUL và skill `truong-phong` bằng tiếng Anh; Hermes trả lời đúng ngôn ngữ người nhắn (thử 1 câu Việt, 1 câu Anh trên Telegram)
-- [ ] `scripts/test-verify-hermes.sh` đạt
+- [x] `scripts/test-verify-hermes.sh` đạt
 - [ ] Phối hợp T055 (#287): Ryan giữ SOUL và skill trong tuần, T055 rebase sau
 - [ ] 01b (sau 2 tuần): tiêu đề Kanban nhận cả tiền tố cũ và mới; callback nút, khóa DB, label GitHub không đổi; cụm tin duyệt có review thứ hai
 
