@@ -10,8 +10,10 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
+import unicodedata
 import unittest
 from contextlib import redirect_stdout
 
@@ -125,6 +127,112 @@ def output_of(report):
     return json.dumps(report, ensure_ascii=False) + "\n" + ys.format_report(report)
 
 
+GOCSPX_SECRET = "GOCSPX-" + "Fk9" * 9  # dựng lúc chạy để không giống secret thật trong repo
+KV_SECRET = "kv-secret-value-123"
+KEY_SECRET = "key-value-secret-456"
+PASSWORD_SECRET = "password-secret-789"
+JSON_CLIENT_SECRET = "json-client-secret-value"
+JSON_REFRESH = "json-refresh-token-value"
+JSON_ACCESS = "json-access-token-value"
+BEARER_SECRET = "bearer-secret-value"
+LONG_TOKEN = "A1b2C3d4" * 4
+
+
+class SanitizeTest(unittest.TestCase):
+    def test_redacts_client_secret_key_values_json_and_bearer(self):
+        raw = (
+            f"Google {GOCSPX_SECRET} "
+            f"YOUTUBE_CLIENT_SECRET={KV_SECRET} "
+            f"OPENROUTER_API_KEY={KEY_SECRET} "
+            f"DB_PASSWORD='{PASSWORD_SECRET}' "
+            'API_TOKEN="quoted secret with spaces" '
+            '{"client_secret": "' + JSON_CLIENT_SECRET + '", '
+            '"refresh_token": "' + JSON_REFRESH + '", '
+            '"access_token": "' + JSON_ACCESS + '"} '
+            f"Authorization: Bearer {BEARER_SECRET} "
+            f"opaque {LONG_TOKEN}"
+        )
+        out = ys.sanitize_text(raw, limit=2000)
+        for secret in (
+            GOCSPX_SECRET,
+            KV_SECRET,
+            KEY_SECRET,
+            PASSWORD_SECRET,
+            "quoted secret with spaces",
+            JSON_CLIENT_SECRET,
+            JSON_REFRESH,
+            JSON_ACCESS,
+            BEARER_SECRET,
+            LONG_TOKEN,
+        ):
+            self.assertNotIn(secret, out)
+        self.assertIn("[token]", out)
+        self.assertIn("[ẩn]", out)
+
+    def test_strips_c0_c1_bidi_and_zero_width_characters(self):
+        raw = "A\x00B\x1fC\x7fD\x85E\u202eF\u200bG\ufeffH\u2066I"
+        out = ys.sanitize_text(raw, limit=100)
+        self.assertFalse(
+            [char for char in out if unicodedata.category(char) in ("Cc", "Cf")],
+            out,
+        )
+        for letter in "ABCDEFGHI":
+            self.assertIn(letter, out)
+
+    def test_report_and_probe_output_never_contain_secret_material(self):
+        dirty = (
+            f"Kênh {GOCSPX_SECRET} YOUTUBE_CLIENT_SECRET={KV_SECRET} "
+            f"OPENROUTER_API_KEY={KEY_SECRET} DB_PASSWORD='{PASSWORD_SECRET}' "
+            '{"client_secret": "' + JSON_CLIENT_SECRET + '", '
+            '"refresh_token": "' + JSON_REFRESH + '", '
+            '"access_token": "' + JSON_ACCESS + '"} '
+            f"Bearer {BEARER_SECRET} {LONG_TOKEN}\x00\u202e\u200b"
+        )
+        report = probe(api=FakeTransport(200, channel_body(title=dirty)))
+        text = output_of(report)
+        for secret in (
+            GOCSPX_SECRET,
+            KV_SECRET,
+            KEY_SECRET,
+            PASSWORD_SECRET,
+            JSON_CLIENT_SECRET,
+            JSON_REFRESH,
+            JSON_ACCESS,
+            BEARER_SECRET,
+            LONG_TOKEN,
+        ):
+            self.assertNotIn(secret, text)
+        self.assertFalse(
+            [
+                char
+                for char in text
+                if unicodedata.category(char) in ("Cc", "Cf")
+                and char not in "\n\t"
+            ],
+            "báo cáo còn ký tự điều khiển",
+        )
+
+    def test_403_message_secrets_never_reach_the_report(self):
+        message = (
+            f"denied {GOCSPX_SECRET} YOUTUBE_CLIENT_SECRET={KV_SECRET} "
+            f'"refresh_token": "{JSON_REFRESH}" Bearer {BEARER_SECRET} {LONG_TOKEN}'
+        )
+        report = probe(
+            api=FakeTransport(
+                403, api_error_body(403, message, ["insufficientPermissions"])
+            )
+        )
+        text = output_of(report)
+        for secret in (
+            GOCSPX_SECRET,
+            KV_SECRET,
+            JSON_REFRESH,
+            BEARER_SECRET,
+            LONG_TOKEN,
+        ):
+            self.assertNotIn(secret, text)
+
+
 class SuccessTest(unittest.TestCase):
     def test_success_reports_channel_fields_and_ok_verdict(self):
         token = FakeTransport(200, token_body(expires_in=3600))
@@ -190,7 +298,90 @@ class SuccessTest(unittest.TestCase):
         self.assertIn("sent=5", body)
 
 
+class QueueTest(unittest.TestCase):
+    def test_unconfigured_target_says_so_explicitly(self):
+        report = probe(
+            env={**BASE_ENV, ys.YOUTUBE_TARGET_ENV: "youtube-other"},
+            queue=lambda _env, _now: {"queues": {}},
+        )
+        self.assertIs(report["queue"]["configured"], False)
+        body = ys.format_report(report)
+        self.assertIn("youtube-other", body)
+        self.assertIn("chưa cấu hình", body)
+        self.assertNotIn("chưa có DB", body)
+
+    def test_missing_db_is_distinct_from_unconfigured(self):
+        report = probe(queue=empty_queue)
+        self.assertTrue(report["queue"]["configured"])
+        self.assertIn("chưa có DB", ys.format_report(report))
+
+    def test_queue_error_is_reported_with_a_short_reason(self):
+        def boom(_env, _now):
+            raise RuntimeError(
+                f"database is locked; GOCSPX {GOCSPX_SECRET}"
+                f" YOUTUBE_CLIENT_SECRET={KV_SECRET}"
+            )
+
+        report = probe(queue=boom)
+        self.assertIn("database is locked", report["queue"]["error"])
+        body = ys.format_report(report)
+        self.assertIn("không đọc được", body)
+        self.assertIn("database is locked", body)
+        self.assertNotIn(GOCSPX_SECRET, body)
+        self.assertNotIn(KV_SECRET, body)
+        self.assertTrue(ys.verdict(report).startswith("✅"))
+
+    def test_unrelated_broken_queue_db_does_not_hide_the_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            youtube_db = pathlib.Path(tmp) / "youtube.db"
+            conn = sqlite3.connect(youtube_db)
+            conn.execute(
+                "CREATE TABLE jobs (content_id TEXT, account TEXT, state TEXT,"
+                " attempts INTEGER, next_attempt_at REAL, last_error TEXT,"
+                " updated_at REAL)"
+            )
+            conn.executemany(
+                "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("a", "youtube-main", "failed", 1, None, "x", 1.0),
+                    ("b", "youtube-main", "failed", 1, None, "y", 2.0),
+                    ("c", "youtube-main", "sent", 0, None, None, 3.0),
+                ],
+            )
+            conn.commit()
+            conn.close()
+            bad_db = pathlib.Path(tmp) / "bad.db"
+            bad_db.write_text("not a sqlite database", encoding="utf-8")
+            env = {
+                ys.YOUTUBE_TARGET_ENV: "youtube-main",
+                "OPS_REPORT_QUEUES": f"other={bad_db},youtube-main={youtube_db}",
+            }
+            queue = ys._queue_report(env, now=1.0)
+        self.assertTrue(queue["configured"])
+        self.assertEqual(queue["counts"], {"failed": 2, "sent": 1})
+        self.assertIsNone(queue["error"])
+
+
 class ApiErrorTest(unittest.TestCase):
+    def test_403_auth_reasons_map_to_token_permission_verdict(self):
+        for reason in (
+            "insufficientPermissions",
+            "authError",
+            "forbidden",
+            "accessNotConfigured",
+        ):
+            with self.subTest(reason=reason):
+                report = probe(
+                    api=FakeTransport(
+                        403,
+                        api_error_body(403, "The request is not authorized.", [reason]),
+                    )
+                )
+                verdict = ys.verdict(report)
+                self.assertTrue(verdict.startswith("❌"), verdict)
+                self.assertIn("quyền", verdict)
+                self.assertNotIn("không rõ", verdict)
+
     def test_403_suspended_is_suspended_verdict(self):
         api = FakeTransport(
             403,
@@ -338,6 +529,26 @@ class MissingConfigTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("❌", stdout.getvalue())
 
+    def test_main_failure_message_is_sanitized(self):
+        dirty = (
+            f"GOCSPX {GOCSPX_SECRET} YOUTUBE_CLIENT_SECRET={KV_SECRET} "
+            f"Bearer {BEARER_SECRET} {LONG_TOKEN}"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            infra = pathlib.Path(tmp) / "current" / "infra"
+            infra.mkdir(parents=True)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                code = ys.main(
+                    [],
+                    env={"DEPLOY_DIR": tmp},
+                    run_in_ops=lambda _infra, docker="docker": (None, dirty),
+                )
+        self.assertEqual(code, 1)
+        text = stdout.getvalue()
+        for secret in (GOCSPX_SECRET, KV_SECRET, BEARER_SECRET, LONG_TOKEN):
+            self.assertNotIn(secret, text)
+
 
 class DockerProbeTest(unittest.TestCase):
     def test_runs_probe_in_ops_with_script_on_stdin(self):
@@ -374,6 +585,39 @@ class DockerProbeTest(unittest.TestCase):
             calls = log.read_text(encoding="utf-8").splitlines()
             self.assertIn("compose ps -q --status running ops", calls[0])
             self.assertIn("compose exec -T ops python3 - --probe", calls[1])
+
+    def test_subprocess_stderr_is_sanitized(self):
+        dirty = (
+            f"GOCSPX {GOCSPX_SECRET} YOUTUBE_CLIENT_SECRET={KV_SECRET} "
+            f"refresh_token={JSON_REFRESH} Bearer {BEARER_SECRET} {LONG_TOKEN}"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            infra = root / "infra"
+            infra.mkdir()
+            stub = root / "docker"
+            stub.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [ "$1 $2" = "compose ps" ]; then echo fake-ops-id; exit 0; fi\n'
+                "cat >/dev/null\n"
+                f"printf '%s\\n' '{dirty}' >&2\n"
+                "exit 2\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            data, error = ys._run_probe_in_ops(
+                infra, docker=str(stub), source="# probe source\n"
+            )
+        self.assertIsNone(data)
+        self.assertIsNotNone(error)
+        for secret in (
+            GOCSPX_SECRET,
+            KV_SECRET,
+            JSON_REFRESH,
+            BEARER_SECRET,
+            LONG_TOKEN,
+        ):
+            self.assertNotIn(secret, error)
 
 
 class ParseProbeTest(unittest.TestCase):

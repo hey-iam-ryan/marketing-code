@@ -45,6 +45,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -68,17 +69,28 @@ CREDENTIAL_ENVS = (
 STATUS_FIELDS = ("privacyStatus", "isLinked", "longUploadsStatus", "madeForKids")
 QUEUE_STATES = ("failed", "sent")
 _OAUTH_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
 _REDACTIONS = (
     (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [ẩn]"),
+    (re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{8,}\b"), "[token]"),
     (re.compile(r"\bya29\.[A-Za-z0-9._-]+"), "[token]"),
     (re.compile(r"\b1//[A-Za-z0-9._-]{10,}"), "[token]"),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{10,}\b"), "[token]"),
     (
         re.compile(
-            r"(?i)\b(access_token|refresh_token|client_secret)\b\s*[=:]\s*\"?[^\s\",}]+"
+            r"(?i)\b([A-Za-z0-9_.-]*(?:secret|token|key|password)"
+            r"[A-Za-z0-9_.-]*)[\"']?\s*[=:]\s*"
+            r"(?:\"[^\"]*\"|'[^']*'|[^\s\"',}]+)"
         ),
         r"\1 [ẩn]",
     ),
-    (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{10,}\b"), "[token]"),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_~+/=-])[A-Za-z0-9_~+/=-]{32,}"
+            r"(?![A-Za-z0-9_~+/=-])"
+        ),
+        "[token]",
+    ),
 )
 _SUSPENDED_MARKERS = ("suspended", "đình chỉ", "tạm ngưng")
 _QUOTA_MARKERS = (
@@ -89,14 +101,28 @@ _QUOTA_MARKERS = (
     "resource_exhausted",
     "quota",
 )
+_AUTH_MARKERS = (
+    "insufficientpermissions",
+    "autherror",
+    "forbidden",
+    "accessnotconfigured",
+)
 
 
 # ------------------------------------------------------------------ làm sạch dữ liệu
 
 
+def _strip_control_characters(text: str) -> str:
+    """Đổi mọi ký tự điều khiển (Cc) và định dạng (Cf) thành khoảng trắng."""
+    return "".join(
+        " " if unicodedata.category(char) in _CONTROL_CATEGORIES else char
+        for char in text
+    )
+
+
 def sanitize_text(value: object, *, limit: int = 200) -> str:
-    """Bỏ token/header và ký tự điều khiển khỏi một giá trị trước khi in."""
-    text = "" if value is None else str(value)
+    """Bỏ ký tự điều khiển, token/secret và header khỏi một giá trị trước khi in."""
+    text = _strip_control_characters("" if value is None else str(value))
     for pattern, replacement in _REDACTIONS:
         text = pattern.sub(replacement, text)
     text = " ".join(text.split())
@@ -295,6 +321,34 @@ def _fetch_channel(
     return result
 
 
+def _queue_target(env: Mapping[str, str]) -> str:
+    raw_target = env.get(YOUTUBE_TARGET_ENV)
+    return (raw_target.strip() if isinstance(raw_target, str) else "") or DEFAULT_TARGET
+
+
+def _read_target_queue(
+    env: Mapping[str, str], _now: float | None = None
+) -> dict[str, Any]:
+    """Đọc đúng DB của hàng đợi đích; DB hàng đợi khác hỏng không ảnh hưởng."""
+    import ops_status
+
+    target = _queue_target(env)
+    queues = ops_status.configured_queues(env)
+    if target not in queues:
+        return {"queues": {}}
+    conn = ops_status.open_readonly(queues[target])
+    if conn is None:
+        return {
+            "queues": {
+                target: {"present": False, "paused": False, "counts": {}}
+            }
+        }
+    try:
+        return {"queues": {target: ops_status._read_queue(conn)}}
+    finally:
+        conn.close()
+
+
 def _queue_report(
     env: Mapping[str, str],
     *,
@@ -302,25 +356,27 @@ def _queue_report(
     collector: Callable[[Mapping[str, str], float], dict] | None = None,
 ) -> dict[str, Any]:
     """Đếm ``failed``/``sent`` của hàng đợi YouTube bằng ``ops_status`` (chỉ đọc)."""
-    raw_target = env.get(YOUTUBE_TARGET_ENV)
-    target = (raw_target.strip() if isinstance(raw_target, str) else "") or DEFAULT_TARGET
+    target = _queue_target(env)
     report: dict[str, Any] = {
         "target": target,
+        "configured": None,
         "present": False,
         "paused": False,
         "counts": None,
         "error": None,
     }
     try:
-        if collector is None:
-            import ops_status
-
-            collector = ops_status.collect_status
-        data = collector(env, time.time() if now is None else float(now))
+        read = collector if collector is not None else _read_target_queue
+        data = read(env, time.time() if now is None else float(now))
         queues = data.get("queues") if isinstance(data, Mapping) else None
-        entry = queues.get(target) if isinstance(queues, Mapping) else None
-        if not isinstance(entry, Mapping):
+        if not isinstance(queues, Mapping):
+            report["error"] = "ops_status không trả về danh sách hàng đợi"
             return report
+        entry = queues.get(target)
+        if not isinstance(entry, Mapping):
+            report["configured"] = False
+            return report
+        report["configured"] = True
         counts_raw = entry.get("counts")
         counts_raw = counts_raw if isinstance(counts_raw, Mapping) else {}
         counts: dict[str, int] = {}
@@ -335,7 +391,9 @@ def _queue_report(
         report["paused"] = bool(entry.get("paused"))
         report["counts"] = counts
     except Exception as exc:
-        report["error"] = type(exc).__name__
+        report["error"] = sanitize_text(
+            f"{type(exc).__name__}: {exc}", limit=160
+        )
     return report
 
 
@@ -418,6 +476,8 @@ def verdict(report: Mapping[str, Any]) -> str:
             return "❌ tài khoản YouTube đang bị đình chỉ (upload sẽ hỏng)"
         if any(marker in blob for marker in _QUOTA_MARKERS):
             return "⚠️ không rõ (YouTube báo hết hạn mức, thử lại sau)"
+        if any(marker in blob for marker in _AUTH_MARKERS):
+            return "❌ token hoặc quyền YouTube không hợp lệ (kiểm tra scope/API)"
         return "⚠️ không rõ (YouTube từ chối HTTP 403)"
     if isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300:
         if channel.get("id"):
@@ -452,7 +512,7 @@ def _format_token(token: Mapping[str, Any], missing: Sequence[str]) -> str:
         parts.append(f"HTTP {status}")
     code = token.get("error_code")
     if isinstance(code, str) and code:
-        parts.append(f"mã OAuth `{code}`")
+        parts.append(f"mã OAuth `{sanitize_text(code, limit=60)}`")
     if token.get("kind") == "transient":
         parts.append("lỗi tạm thời")
     return " · ".join(parts)
@@ -468,6 +528,8 @@ def _format_channel(channel: Mapping[str, Any], missing: Sequence[str]) -> list[
     if status is None:
         detail = channel.get("error") or "không rõ"
         return [f"- Gọi `channels.list`: ❌ không có mã HTTP ({sanitize_text(detail, limit=80)})."]
+    if isinstance(status, bool) or not isinstance(status, int):
+        return ["- Gọi `channels.list`: ❌ mã HTTP không hợp lệ."]
     lines.append(f"- Gọi `channels.list`: HTTP {status}")
     if channel.get("error"):
         lines.append(f"- ❌ {sanitize_text(channel.get('error'), limit=120)}")
@@ -482,7 +544,8 @@ def _format_channel(channel: Mapping[str, Any], missing: Sequence[str]) -> list[
         lines.append(
             "- `status`: "
             + " · ".join(
-                f"`{name}`={_yes_no(value) if isinstance(value, bool) else sanitize_text(value, limit=40)}"
+                f"`{sanitize_text(name, limit=40)}`="
+                f"{_yes_no(value) if isinstance(value, bool) else sanitize_text(value, limit=40)}"
                 for name, value in fields.items()
             )
         )
@@ -503,12 +566,26 @@ def _format_queue(queue: object) -> str:
         return "- Hàng đợi YouTube: bỏ qua (không đọc được `ops_status`)."
     target = sanitize_text(queue.get("target") or DEFAULT_TARGET, limit=40)
     if queue.get("error"):
-        return f"- Hàng đợi `{target}`: ⚠️ không đọc được (bỏ qua)."
+        return (
+            f"- Hàng đợi `{target}`: ⚠️ không đọc được:"
+            f" {sanitize_text(queue.get('error'), limit=160)}."
+        )
+    if queue.get("configured") is False:
+        return (
+            f"- Hàng đợi `{target}`: chưa cấu hình (không có trong"
+            " `OPS_REPORT_QUEUES`/`APPROVAL_TARGET_QUEUES`)."
+        )
     if not queue.get("present"):
         return f"- Hàng đợi `{target}`: chưa có DB (chưa đăng lần nào)."
     counts = queue.get("counts")
     counts = counts if isinstance(counts, Mapping) else {}
-    parts = [f"{state}={counts.get(state, 0)}" for state in QUEUE_STATES]
+    parts: list[str] = []
+    for state in QUEUE_STATES:
+        value = counts.get(state, 0)
+        parts.append(
+            f"{state}="
+            f"{value if isinstance(value, int) and not isinstance(value, bool) else 0}"
+        )
     suffix = " · đang tạm dừng" if queue.get("paused") else ""
     return f"- Hàng đợi `{target}`: " + " · ".join(parts) + suffix
 
@@ -518,7 +595,15 @@ def format_report(report: Mapping[str, Any]) -> str:
     token = report.get("token")
     token = token if isinstance(token, Mapping) else {}
     missing = report.get("missing")
-    missing = [str(item) for item in missing] if isinstance(missing, (list, tuple)) else []
+    missing = (
+        [
+            sanitize_text(item, limit=60)
+            for item in missing
+            if sanitize_text(item, limit=60)
+        ]
+        if isinstance(missing, (list, tuple))
+        else []
+    )
     lines = [f"### Kênh YouTube: {verdict(report)}", ""]
     lines.append(f"- Làm mới access token: {_format_token(token, missing)}")
     channel = report.get("channel")
