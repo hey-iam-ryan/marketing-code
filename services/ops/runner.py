@@ -650,11 +650,16 @@ class _XIntent:
 
     def publish(self, key: str, payload: Mapping[str, str]) -> str:
         content_id = payload.get('content_id', '')
+        try:
+            manifest = package.read_manifest(self._root, content_id)
+        except package.PackageError as exc:
+            raise PermanentError(f'manifest của gói {content_id} không dùng được') from exc
+        if 'captions/x.txt' not in manifest['files']:
+            raise PermanentError(f'manifest của gói {content_id} không khai captions/x.txt')
         text = self._load_text(content_id)
         try:
             link = x_intent.build_intent_url(text)
-            manifest = package.read_manifest(self._root, content_id)
-        except (x_intent.IntentError, package.PackageError) as exc:
+        except x_intent.IntentError as exc:
             raise PermanentError(f'Không dựng được link X cho gói {content_id}') from exc
         extensions = {'.mp4', '.mov', '.webm', '.jpg', '.jpeg', '.png', '.gif', '.webp'}
         media = sorted(path for path in manifest['files'] if PurePosixPath(path).suffix.lower() in extensions)

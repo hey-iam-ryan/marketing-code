@@ -1,5 +1,6 @@
 """Test X binding with a fake transport and package files."""
 import pathlib
+import logging
 import tempfile
 import unittest
 from unittest import mock
@@ -7,7 +8,7 @@ from unittest import mock
 import package
 import runner
 from ops_queue import OpsQueue, PermanentError
-from test_runner_telegram import FakeTransport, TOKEN
+from test_runner_telegram import FakeTransport, TOKEN, UnauthorizedTransport
 
 
 class XIntentBindingTest(unittest.TestCase):
@@ -37,6 +38,19 @@ class XIntentBindingTest(unittest.TestCase):
     def build(self):
         return runner.build_x_intent(self.config, approvals=self.approvals, transport=self.transport)
 
+    def update_caption_hash(self):
+        manifest = package.read_manifest(self.packages, 'vn-0001')
+        manifest['files'] = package.collect_file_hashes(
+            self.packages, 'vn-0001', ['captions/x.txt', 'video.mp4']
+        )
+        package.write_manifest(self.packages, 'vn-0001', manifest)
+
+    def test_no_job_before_approval_means_no_link(self):
+        binding = self.build()
+        self.queue.publish_due(100, binding.platform, binding.current_hash_of)
+        self.assertIsNone(self.queue.get('vn-0001', 'x'))
+        self.assertEqual(self.transport.calls, [])
+
     def test_approved_job_sends_plain_text_with_intent_and_media_once(self):
         binding = self.build()
         digest = package.current_hash_of('vn-0001', self.packages)
@@ -64,6 +78,72 @@ class XIntentBindingTest(unittest.TestCase):
         with self.assertRaises(PermanentError):
             self.build().platform.publish('key', {'content_id': 'vn-0001'})
         self.assertFalse(self.transport.calls)
+
+    def test_missing_and_invalid_utf8_caption_fail_without_leaking_path(self):
+        caption = self.packages / 'vn-0001/captions/x.txt'
+        for invalid in ('missing', 'invalid-utf8'):
+            with self.subTest(invalid=invalid):
+                if invalid == 'missing':
+                    caption.unlink()
+                else:
+                    caption.write_bytes(b'\xff')
+                with self.assertRaises(PermanentError) as error:
+                    self.build().platform.publish('key', {'content_id': 'vn-0001'})
+                self.assertNotIn(str(self.packages), str(error.exception))
+                self.assertNotIn(TOKEN, str(error.exception))
+                self.assertEqual(self.transport.calls, [])
+
+    def test_caption_with_url_fails_job_without_sending(self):
+        caption = self.packages / 'vn-0001/captions/x.txt'
+        caption.write_text('Xem https://example.test', encoding='utf-8')
+        self.update_caption_hash()
+        binding = self.build()
+        self.queue.approve('vn-0001', 'x', binding.current_hash_of('vn-0001'), 1)
+        self.queue.publish_due(1, binding.platform, binding.current_hash_of)
+        job = self.queue.get('vn-0001', 'x')
+        self.assertEqual(job.state.value, 'failed')
+        self.assertNotIn('example.test', job.last_error)
+        self.assertNotIn(str(self.packages), job.last_error)
+        self.assertEqual(self.transport.calls, [])
+
+    def test_failed_send_does_not_log_token_or_package_path(self):
+        transport = UnauthorizedTransport()
+        binding = runner.build_x_intent(self.config, approvals=self.approvals, transport=transport)
+        self.queue.approve('vn-0001', 'x', binding.current_hash_of('vn-0001'), 1)
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Capture()
+        logging.getLogger().addHandler(handler)
+        try:
+            self.queue.publish_due(1, binding.platform, binding.current_hash_of)
+        finally:
+            logging.getLogger().removeHandler(handler)
+        job = self.queue.get('vn-0001', 'x')
+        self.assertEqual(job.state.value, 'failed')
+        self.assertEqual(transport.calls, 1)
+        for output in [job.last_error, *records]:
+            self.assertNotIn(TOKEN, output)
+            self.assertNotIn(str(self.packages), output)
+
+    def test_caption_missing_from_approved_manifest_is_not_sent(self):
+        manifest = package.read_manifest(self.packages, 'vn-0001')
+        del manifest['files']['captions/x.txt']
+        package.write_manifest(self.packages, 'vn-0001', manifest)
+        binding = self.build()
+        self.queue.approve('vn-0001', 'x', binding.current_hash_of('vn-0001'), 1)
+        (self.packages / 'vn-0001/captions/x.txt').write_text(
+            'Nội dung bị đổi sau duyệt', encoding='utf-8'
+        )
+        self.queue.publish_due(1, binding.platform, binding.current_hash_of)
+        job = self.queue.get('vn-0001', 'x')
+        self.assertEqual(job.state.value, 'failed')
+        self.assertNotIn('Nội dung bị đổi sau duyệt', job.last_error)
+        self.assertNotIn(str(self.packages), job.last_error)
+        self.assertEqual(self.transport.calls, [])
 
     def test_missing_or_shared_queue_disables_binding(self):
         with self.assertLogs(level='WARNING') as logs:
@@ -131,6 +211,32 @@ class XIntentBindingTest(unittest.TestCase):
         self.assertIs(bindings[0][0], self.queue)
         self.assertTrue(any('X Web Intent' in line for line in logs.output))
         self.assertTrue(all(TOKEN not in line for line in logs.output))
+
+    def test_main_preserves_telegram_and_youtube_bindings_without_x(self):
+        self.approvals.account_queues = {'telegram-channel': mock.Mock(), 'youtube-main': mock.Mock()}
+        self.approvals.start = mock.Mock()
+        self.approvals.close = mock.Mock()
+        self.config['APPROVAL_TARGET_QUEUES'] = (
+            f'telegram-channel={self.tmp.name}/telegram.db,youtube-main={self.tmp.name}/youtube.db'
+        )
+        telegram = mock.Mock(account='telegram-channel', binding=('telegram',))
+        youtube = mock.Mock(account='youtube-main', binding=('youtube',))
+        with mock.patch.object(runner, 'ensure_shared_store'), \
+             mock.patch.object(runner, 'build_reports', return_value=None), \
+             mock.patch.object(runner, 'build_approvals', return_value=self.approvals), \
+             mock.patch.object(runner, 'build_telegram_channel', return_value=telegram), \
+             mock.patch.object(runner, 'build_youtube_channel', return_value=youtube), \
+             mock.patch.object(runner, 'build_dispatcher', return_value=None), \
+             mock.patch.object(runner, 'build_kanban_intake', return_value=None), \
+             mock.patch.object(runner, 'build_bottleneck_writer', return_value=None), \
+             mock.patch.object(runner, 'build_department_narrator', return_value=None), \
+             mock.patch.object(runner, 'run_loop') as loop, \
+             self.assertLogs(level='WARNING') as logs:
+            runner.main(pathlib.Path(self.tmp.name) / 'heartbeat', env=self.config)
+        self.assertEqual(loop.call_args.args[0], (telegram.binding, youtube.binding))
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn(TOKEN, logs.output[0])
+        self.assertNotIn(self.tmp.name, logs.output[0])
 
     def test_x_target_cannot_reuse_youtube_or_telegram_account(self):
         for target in ('youtube-main', 'telegram-channel'):

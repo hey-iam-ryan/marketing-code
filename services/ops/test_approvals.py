@@ -7303,6 +7303,40 @@ class XScheduleTest(ScheduledPublishTest):
         self.assertEqual(self.store.get_request(request.short_id).state, 'pending')
         self.assertIsNone(self.x_queue.get(CONTENT_ID, 'x'))
 
+    def test_both_targets_use_slot_chosen_at_approval_not_preview(self):
+        self.write_package(targets=('youtube-main', 'x'))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertIn('X: link đăng lúc 11:30', '\n'.join(self.texts()))
+        self.x_queue.approve('vn-9999', 'x', 'hash', self.slot(11, 30))
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.slot(19, 30))
+        self.assertEqual(self.queue.get(CONTENT_ID, 'youtube-main').publish_at, self.slot(19, 30))
+
+    def test_cancel_just_before_slot_stops_queued_x(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.now[0] = self.slot(11, 30) - 1
+        self.press(request, ACTION_CANCEL, update_id=3)
+        platform = FakePlatform()
+        self.x_queue.publish_due(self.slot(11, 30), platform, lambda _: request.package_hash)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.CANCELLED)
+        self.assertEqual(platform.published, [])
+
+    def test_cancel_cannot_stop_x_already_sending(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        conn = sqlite3.connect(self.x_path)
+        try:
+            conn.execute("UPDATE jobs SET state = 'sending' WHERE content_id = ?", (CONTENT_ID,))
+            conn.commit()
+        finally:
+            conn.close()
+        self.now[0] = self.slot(11, 30) - 1
+        self.press(request, ACTION_CANCEL, update_id=3)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').state, State.SENDING)
+
     def test_recovery_uses_existing_youtube_slot(self):
         self.queue.approve(CONTENT_ID, 'youtube-main', 'same-hash', self.now[0], publish_at=self.slot(11, 30))
         job = self.service._approve_with_schedule(self.x_queue, CONTENT_ID, 'x', 'same-hash', self.now[0])
