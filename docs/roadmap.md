@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 59/81 task xong.
+Tiến độ chung: 60/81 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -60,7 +60,7 @@ Tiến độ: 24/31
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 9/15
+Tiến độ: 10/15
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ Tiến độ: 9/15
 | T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | #291 |
 | T071 | [Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b) | dang-lam | — | #373 |
 | T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | dang-lam | T072 | #377 |
-| T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | ready | — | #378 |
+| T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | xong | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
@@ -110,4 +110,4 @@ Tiến độ: 17/25
 | T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | #327 |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | #328 |
 | T069 | [Ryan] Kanban của Hermes làm bảng điều khiển luồng việc | ready | — | #349 |
-| T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | ready | — | #379 |
+| T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | dang-lam | — | #379 |
