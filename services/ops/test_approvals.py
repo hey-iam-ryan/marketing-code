@@ -6443,11 +6443,11 @@ class ScheduledPublishTest(unittest.TestCase):
     def slot(self, hour, minute):
         return datetime(2027, 1, 15, hour, minute, tzinfo=SAIGON).timestamp()
 
-    def write_package(self, content_id=CONTENT_ID):
+    def write_package(self, content_id=CONTENT_ID, targets=("youtube-main",)):
         return write_package(
             self.root,
             content_id=content_id,
-            targets=("youtube-main",),
+            targets=targets,
             qa={"version": 1, "passed": True, "rules": list(QA_RULES_OK)},
             report=json.loads(json.dumps(AUTO_REPORT)),
             disclosure=dict(AUTO_DISCLOSURE),
@@ -6951,6 +6951,279 @@ class ScheduledPublishTest(unittest.TestCase):
         self.assertEqual(
             self.queue.get(CONTENT_ID, "youtube-main").publish_at,
             self.slot(19, 30),
+        )
+
+    def test_cancel_status_edit_runs_outside_the_delegation_lock(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+        seen = []
+        original = self.service._edit_status
+
+        def spy(*args, **kwargs):
+            seen.append(self.service._delegation_lock._is_owned())
+            return original(*args, **kwargs)
+
+        self.service._edit_status = spy
+        self.addCleanup(setattr, self.service, "_edit_status", original)
+        self.now[0] = self.forget_at + 600
+
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        self.assertTrue(seen, "không sửa tin nhắn nào")
+        self.assertEqual(seen, [False] * len(seen))
+
+    def test_cancel_replay_is_safe(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+        self.now[0] = self.forget_at + 600
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        self.press(request, ACTION_CANCEL, update_id=4)
+
+        self.assertEqual(self.platform.cancelled, ["video-1"])
+        self.assertEqual(len(self.queue.scheduled_cancellations()), 1)
+        self.assertTrue(
+            any(
+                "Không còn video nào đang hẹn giờ" in text
+                for text in self.texts()
+            ),
+            self.texts(),
+        )
+
+    def test_cancel_on_a_pending_request_is_refused(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+
+        self.press(request, ACTION_CANCEL, update_id=2)
+
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertTrue(
+            any(
+                "không còn hẹn giờ để hủy" in str(answer.get("text"))
+                for answer in self.fake.answers
+            ),
+            self.fake.answers,
+        )
+
+    def test_cancel_on_a_non_scheduled_request_does_nothing(self):
+        queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops-no-sched.db"))
+        self.addCleanup(queue.close)
+        platform = ScheduleFakePlatform()
+        queue.attach_platform(platform)
+        store = ApprovalStore(
+            str(pathlib.Path(self.tmp.name) / "approvals-no-sched.db")
+        )
+        self.addCleanup(store.close)
+        service = ApprovalService(
+            replace(self.settings, publish_schedule=None),
+            store,
+            {"youtube-main": queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+        )
+        self.addCleanup(service.close)
+        self.write_package()
+        request = service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2, service=service)
+        self.assertEqual(
+            queue.get(CONTENT_ID, "youtube-main").state, State.QUEUED
+        )
+
+        self.press(request, ACTION_CANCEL, update_id=3, service=service)
+
+        # Job đăng ngay không có publish_at: nút 🛑 không được hủy nó.
+        self.assertEqual(
+            queue.get(CONTENT_ID, "youtube-main").state, State.QUEUED
+        )
+        self.assertEqual(platform.cancelled, [])
+        self.assertTrue(
+            any(
+                "Không còn video nào đang hẹn giờ" in text
+                for text in self.texts()
+            ),
+            self.texts(),
+        )
+
+    def test_cancel_from_another_chat_is_refused(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+
+        self.fake.updates.append(
+            callback_update(
+                3,
+                callback_data(ACTION_CANCEL, request.kind, request.short_id),
+                message_id=int(request.message_id or 7),
+                chat_id="-1009999999999",
+            )
+        )
+        self.service.tick(self.now[0])
+
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.assertTrue(
+            any(
+                "không có quyền" in str(answer.get("text"))
+                for answer in self.fake.answers
+            ),
+            self.fake.answers,
+        )
+
+    def test_cancel_never_touches_an_unscheduled_target(self):
+        # Gói có hai đích: YouTube hẹn giờ + Telegram đăng ngay. 🛑 chỉ hủy phần hẹn giờ.
+        telegram_path = str(pathlib.Path(self.tmp.name) / "telegram.db")
+        telegram_queue = OpsQueue(telegram_path)
+        self.addCleanup(telegram_queue.close)
+        # Nền tảng chữ: không có cancel_scheduled, nên không được hẹn giờ.
+        telegram_queue.attach_platform(FakePlatform())
+        settings = replace(
+            self.settings,
+            target_queues={
+                "youtube-main": self.queue_path,
+                "telegram-channel": telegram_path,
+            },
+        )
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"youtube-main": self.queue, "telegram-channel": telegram_queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+        )
+        self.addCleanup(service.close)
+        self.write_package(targets=("youtube-main", "telegram-channel"))
+        request = service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2, service=service)
+        youtube = self.queue.get(CONTENT_ID, "youtube-main")
+        telegram = telegram_queue.get(CONTENT_ID, "telegram-channel")
+        self.assertEqual(youtube.state, State.QUEUED)
+        self.assertIsNotNone(youtube.publish_at)
+        self.assertEqual(telegram.state, State.QUEUED)
+        self.assertIsNone(telegram.publish_at)
+
+        self.now[0] = self.forget_at + 600
+        self.press(request, ACTION_CANCEL, update_id=3, service=service)
+
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.CANCELLED)
+        self.assertEqual(
+            telegram_queue.get(CONTENT_ID, "telegram-channel").state,
+            State.QUEUED,
+        )
+        self.assertEqual(telegram_queue.scheduled_cancellations(), [])
+
+    def test_cancel_reports_a_mixed_result(self):
+        second_path = str(pathlib.Path(self.tmp.name) / "youtube-second.db")
+        second_queue = OpsQueue(second_path)
+        self.addCleanup(second_queue.close)
+        second_platform = ScheduleFakePlatform()
+        second_queue.attach_platform(second_platform)
+        settings = replace(
+            self.settings,
+            target_queues={
+                "youtube-main": self.queue_path,
+                "youtube-second": second_path,
+            },
+        )
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"youtube-main": self.queue, "youtube-second": second_queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+        )
+        self.addCleanup(service.close)
+        self.write_package(targets=("youtube-main", "youtube-second"))
+        request = service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2, service=service)
+        self.queue.publish_due(
+            self.now[0], self.platform, lambda cid: request.package_hash
+        )
+        second_queue.publish_due(
+            self.now[0], second_platform, lambda cid: request.package_hash
+        )
+        # Đích thứ hai sát giờ (2 phút): không hủy được, còn đích đầu vẫn hủy được.
+        conn = sqlite3.connect(second_path)
+        try:
+            conn.execute(
+                "UPDATE jobs SET publish_at = ? WHERE content_id = ?",
+                (self.now[0] + 120, CONTENT_ID),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.now[0] = self.forget_at + 600
+        self.press(request, ACTION_CANCEL, update_id=3, service=service)
+
+        self.assertEqual(self.platform.cancelled, ["video-1"])
+        self.assertEqual(
+            self.queue.get(CONTENT_ID, "youtube-main").state, State.CANCELLED
+        )
+        self.assertEqual(
+            second_queue.get(CONTENT_ID, "youtube-second").state, State.SENT
+        )
+        fresh = self.store.get_request(request.short_id)
+        self.assertIn("Đã hủy hẹn giờ", fresh.status_text or "")
+        self.assertIn("(một phần)", fresh.status_text or "")
+        reply = "\n".join(self.texts())
+        self.assertIn("Đã hủy hẹn giờ của", reply)
+        self.assertIn("Đã đăng hoặc đã sát giờ nên không hủy", reply)
+
+    def test_delegation_expiry_leaves_a_queued_scheduled_job_alone(self):
+        self.grant_delegation("tự duyệt 1 giờ", message_id=7300)
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.QUEUED)
+        records: list[logging.LogRecord] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Capture()
+        logging.getLogger().addHandler(handler)
+        self.addCleanup(logging.getLogger().removeHandler, handler)
+
+        # Hết hạn trước khi tải lên: job đã hẹn giờ vẫn phải lên, không bị hủy.
+        self.now[0] = self.forget_at + 3601
+        self.service.tick(self.now[0])
+        self.assertFalse(
+            any("Giữ tự duyệt" in record.getMessage() for record in records),
+            [record.getMessage() for record in records],
+        )
+
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.QUEUED)
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(self.queue.scheduled_cancellations(), [])
+
+        # Lượt đăng kế tiếp tải lên và báo link; yêu cầu tự đóng, nhịp sau không quét.
+        self.publish_due()
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.service.report_published(self.now[0])
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+        self.now[0] += 10
+        self.service.tick(self.now[0])
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.assertFalse(
+            any("Giữ tự duyệt" in record.getMessage() for record in records),
+            [record.getMessage() for record in records],
         )
 
     def press(self, request, action, *, update_id, service=None, from_id=OWNER):

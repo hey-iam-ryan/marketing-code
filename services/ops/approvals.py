@@ -4865,8 +4865,15 @@ class ApprovalService:
                 # chỉ thu hồi tay của Giám đốc mới xóa. Yêu cầu đã đóng mà không có
                 # thu hồi tay thì không còn gì để quét.
                 allow_delete = reason == DELEGATION_REVOKED
-                if not allow_delete and request.settled_at is not None:
-                    continue
+                if not allow_delete:
+                    if request.settled_at is not None:
+                        continue
+                    if self._has_future_scheduled_job(request, now):
+                        # Ủy quyền **hết hạn**: video đã duyệt và đã hẹn vẫn lên đúng
+                        # giờ; không xóa, không hủy job nào. Đóng yêu cầu để bước quét
+                        # thôi đọc lại và không ghi log mỗi nhịp.
+                        self._settle_if_done(request.short_id, now)
+                        continue
                 scan = self._scan_cancellations_locked(
                     request, now, allow_remote_delete=allow_delete
                 )
@@ -4895,6 +4902,7 @@ class ApprovalService:
         now: float,
         *,
         allow_remote_delete: bool = True,
+        scheduled_only: bool = False,
     ) -> "_CancellationScan":
         """Quét việc hủy của một yêu cầu **trong khóa**: cục bộ xong, xóa chỉ xếp hàng.
 
@@ -4903,7 +4911,10 @@ class ApprovalService:
         chạy **sau khi nhả khóa** bằng ``_execute_deletions``, đúng quy tắc không gọi
         mạng dưới ``_delegation_lock``. ``allow_remote_delete=False`` dùng cho ủy quyền
         **hết hạn**: video đã duyệt và đã tải lên vẫn lên đúng giờ, chỉ thu hồi tay của
-        Giám đốc mới xóa.
+        Giám đốc mới xóa; mọi job có ``publish_at`` (kể cả chưa tải lên) không bị đụng.
+        ``scheduled_only=True`` dùng cho nút 🛑 Hủy hẹn giờ: chỉ xét job có
+        ``publish_at``, không bao giờ hủy job đăng ngay (không có ``publish_at``);
+        job ``queued`` đã qua khung cũng để ``publish_due`` dời khung, không hủy.
 
         Trả ``(cancelled, published, deletions, delete_failures, unresolved)`` trong
         ``_CancellationScan``: ``cancelled`` là tài khoản đã sang ``cancelled``;
@@ -4934,6 +4945,18 @@ class ApprovalService:
                 continue
             if current is None:
                 continue
+            if current.publish_at is not None and not allow_remote_delete:
+                # Ủy quyền hết hạn: job đã hẹn giờ (đã tải lên hay chưa) vẫn lên đúng
+                # giờ; không xóa, không hủy. Chỉ thu hồi tay của Giám đốc mới đụng.
+                continue
+            if scheduled_only:
+                if current.publish_at is None:
+                    # Job đăng ngay: không phải việc của nút 🛑 Hủy hẹn giờ.
+                    continue
+                if current.state in (State.QUEUED, State.FAILED) and current.publish_at <= now:
+                    # Khung đã qua nhưng chưa tải lên: lượt đăng sẽ dời sang khung kế
+                    # tiếp; nút hủy hẹn giờ chỉ áp cho khung còn ở tương lai.
+                    continue
             owns_current = recorded is not None and _is_recorded_job(
                 current, recorded
             )
@@ -4953,7 +4976,10 @@ class ApprovalService:
                     and current.publish_at is not None
                     and current.remote_id
                 ):
-                    if allow_remote_delete:
+                    if (
+                        allow_remote_delete
+                        and current.publish_at - now >= PUBLISH_CANCEL_GUARD_SECONDS
+                    ):
                         # Video đã tải lên và đang hẹn giờ: hủy trước giờ là xóa hẳn
                         # video trên kênh (T075); lời gọi mạng chạy sau khi nhả khóa.
                         scan.deletions.append(
@@ -4965,7 +4991,7 @@ class ApprovalService:
                             )
                         )
                     else:
-                        # Ủy quyền hết hạn: không xóa video đã duyệt, nó vẫn lên giờ.
+                        # Hết hạn ủy quyền hoặc sát giờ: video vẫn lên, không xóa.
                         scan.published.append(
                             f"{account} ({current.remote_id or current.state.value})"
                         )
@@ -6025,7 +6051,9 @@ class ApprovalService:
                     content_id=fresh.content_id,
                     authorized=True,
                 )
-            scan = self._scan_cancellations_locked(fresh, now)
+            scan = self._scan_cancellations_locked(
+                fresh, now, scheduled_only=True
+            )
         # Trả lời callback trước lời gọi xóa (có thể tới 15 giây), ngoài khóa.
         self._answer(callback_id, PROCESSING_TEXT)
         # Xóa video đã hẹn là lời gọi mạng: chạy ngoài ``_delegation_lock``.
@@ -6044,19 +6072,69 @@ class ApprovalService:
         fallback_text: str | None,
         notifications: list[Callable[[], None]],
     ) -> CallbackOutcome:
-        """Hạ kết quả nút 🛑 trong khóa: sổ + dòng trạng thái + trả lời trung thực."""
+        """Hạ kết quả nút 🛑 trong khóa: sổ + dòng trạng thái + trả lời trung thực.
+
+        Không gọi Telegram ở đây: ``_edit_status``/``_reply_to_request``/gỡ nút đều đi
+        qua ``_defer_notification`` và chỉ chạy sau khi nhả ``_delegation_lock``. Kết quả
+        hỗn hợp được báo đủ: phần đã hủy vẫn ghi sổ và đổi dòng trạng thái, phần đã
+        đăng/không xóa được nêu riêng — nhánh "đã đăng" không che mất lần xóa thành công.
+        """
         logger = logging.getLogger(__name__)
         short_id = request.short_id
+        notes: list[str] = []
+        if scan.delete_failures:
+            notes.append(self._delete_failure_text(request, scan))
+        if scan.published:
+            notes.append(
+                "Đã đăng hoặc đã sát giờ nên không hủy: "
+                + ", ".join(scan.published)
+                + "."
+            )
         if scan.unresolved:
+            notes.append("Một phần chưa hủy được; bấm 🛑 lại sau.")
+        note_text = " ".join(notes)
+        if scan.cancelled:
+            stamp = datetime.fromtimestamp(now, self._timezone).strftime("%H:%M")
+            status = f"🛑 Đã hủy hẹn giờ lúc {stamp} — video không lên"
+            if notes:
+                status += " (một phần)"
+            self._store.set_status_text(short_id, status)
+            keep_button = bool(scan.delete_failures or scan.unresolved)
+            cancel_until = (
+                self._scheduled_cancel_until(request, now) if keep_button else None
+            )
+            if not keep_button:
+                self._store.clear_cancel_button(short_id)
             self._defer_notification(
                 notifications,
-                lambda: self._reply_to_request(
+                lambda: self._edit_status(
                     request,
-                    f"Chưa hủy được video đã hẹn của {request.content_id};"
-                    " bấm 🛑 lại sau.",
+                    status,
+                    fallback_text=fallback_text,
+                    cancel_until=cancel_until,
                 ),
             )
-            outcome = "cancel_failed"
+            when = self._cancelled_slot_text(scan)
+            detail = (
+                "Video đã xóa khỏi YouTube, sẽ không lên."
+                if scan.deletions
+                else "Video chưa tải lên nên không có gì trên kênh."
+            )
+            reply = f"Đã hủy hẹn giờ của {request.content_id}{when}. {detail}"
+            if note_text:
+                reply += " " + note_text
+            self._defer_notification(
+                notifications, lambda: self._reply_to_request(request, reply)
+            )
+            for account in scan.cancelled:
+                try:
+                    self._store.mark_job_notified(short_id, account, now)
+                except sqlite3.Error:
+                    logger.warning(
+                        "Không ghi được mốc báo link của %s; bỏ qua", short_id
+                    )
+            self._settle_if_done(short_id, now)
+            outcome = "cancelled" if not notes else "cancelled_partial"
         elif scan.delete_failures:
             text = self._delete_failure_text(request, scan)
             self._defer_notification(
@@ -6074,34 +6152,16 @@ class ApprovalService:
             )
             self._clear_cancel_button(request, notifications)
             outcome = "already_published"
-        elif scan.cancelled:
-            stamp = datetime.fromtimestamp(now, self._timezone).strftime("%H:%M")
-            status = f"🛑 Đã hủy hẹn giờ lúc {stamp} — video không lên"
-            self._edit_status(request, status, fallback_text=fallback_text)
-            self._store.set_status_text(short_id, status)
-            self._store.clear_cancel_button(short_id)
-            when = self._cancelled_slot_text(scan)
-            detail = (
-                "Video đã xóa khỏi YouTube, sẽ không lên."
-                if scan.deletions
-                else "Video chưa tải lên nên không có gì trên kênh."
-            )
+        elif scan.unresolved:
             self._defer_notification(
                 notifications,
                 lambda: self._reply_to_request(
                     request,
-                    f"Đã hủy hẹn giờ của {request.content_id}{when}. {detail}",
+                    f"Chưa hủy được video đã hẹn của {request.content_id};"
+                    " bấm 🛑 lại sau.",
                 ),
             )
-            for account in scan.cancelled:
-                try:
-                    self._store.mark_job_notified(short_id, account, now)
-                except sqlite3.Error:
-                    logger.warning(
-                        "Không ghi được mốc báo link của %s; bỏ qua", short_id
-                    )
-            self._settle_if_done(short_id, now)
-            outcome = "cancelled"
+            outcome = "cancel_failed"
         else:
             self._defer_notification(
                 notifications,
@@ -6126,6 +6186,33 @@ class ApprovalService:
             return ""
         moment = min(item.publish_at for item in scan.deletions)
         return f", bỏ khung {schedule.describe(moment)}"
+
+    def _has_future_scheduled_job(
+        self, request: ApprovalRequest, now: float
+    ) -> bool:
+        """Yêu cầu còn job hẹn giờ sẽ lên trong tương lai (đã tải lên hay chưa).
+
+        Job ``queued``/``sending`` có ``publish_at`` luôn được tính: nếu khung đã qua,
+        ``publish_due`` sẽ dời sang khung kế tiếp trước khi tải lên. Job ``sent`` chỉ
+        tính khi khung còn ở tương lai — khung đã qua nghĩa là video đã lên.
+        """
+        recorded = {job.account for job in self._store.jobs_for(request.short_id)}
+        accounts = set(request.targets or ()) | recorded
+        for account in accounts:
+            queue = self._queues.get(account)
+            if queue is None:
+                continue
+            try:
+                job = queue.get(request.content_id, account)
+            except sqlite3.Error:
+                continue
+            if job is None or job.publish_at is None:
+                continue
+            if job.state in (State.QUEUED, State.SENDING):
+                return True
+            if job.state is State.SENT and job.publish_at > now:
+                return True
+        return False
 
     def _scheduled_cancel_until(
         self, request: ApprovalRequest, now: float

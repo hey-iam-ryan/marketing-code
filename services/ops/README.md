@@ -2848,17 +2848,23 @@ nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUT
   (hủy cục bộ, chưa có video trên kênh) lẫn khi đã `sent` (xóa video trên YouTube). Nó
   biến mất sau khi hủy, khi video đã tới giờ đăng (nhịp quét gỡ bằng
   `editMessageReplyMarkup`, mốc lưu ở `cancel_button_until` nên khởi động lại vẫn gỡ
-  đúng), hoặc khi không còn khung hẹn.
+  đúng), hoặc khi không còn khung hẹn. Nút **chỉ** hủy job có `publish_at` (đã hẹn
+  giờ); job đăng ngay không bao giờ bị nút này hủy, kể cả trong gói nhiều đích. Kết quả
+  hỗn hợp được báo đủ: phần đã hủy vẫn ghi sổ và đổi dòng trạng thái (`(một phần)`), phần
+  đã đăng/không xóa được nêu riêng — nhánh "đã đăng" không che mất lần xóa thành công.
 - **Hủy trước giờ đăng**: nút 🛑, ❌ trên một yêu cầu đã tự duyệt, và **thu hồi tay** của
   Giám đốc đều đi qua `OpsQueue.cancel_scheduled()`: `DELETE /youtube/v3/videos` xóa video
   đã hẹn, chỉ khi nền tảng trả về bình thường (404 = đã không còn) job mới sang `cancelled`
   và một dòng được ghi vào `scheduled_cancellations` trong DB hàng đợi (append-only:
   content, account, video id, publish_at, lúc hủy, lý do; mỗi video tối đa một dòng kể cả
   khi bấm hai lần). Sát giờ hơn **5 phút** thì không xóa (video có thể đã lên).
-  **Ủy quyền hết hạn thì KHÔNG xóa**: video đã duyệt và đã tải lên vẫn lên đúng giờ; chỉ
-  thu hồi tay mới xóa. Việc xóa chạy **ngoài** `_delegation_lock` (quét trong khóa, gọi
-  mạng ngoài khóa, ghi sổ trong giao dịch ngắn) và có timeout riêng **15 giây**, không
-  dùng `YOUTUBE_UPLOAD_TIMEOUT_SECONDS`. Thu hồi sau khi yêu cầu đã đóng (`settled_at`,
+  **Ủy quyền hết hạn thì KHÔNG xóa và KHÔNG hủy job hẹn giờ** (kể cả job còn `queued`,
+  chưa tải lên): video đã duyệt vẫn lên đúng giờ và yêu cầu được đóng (`settle`) để bước
+  quét thôi đọc lại mỗi nhịp; chỉ thu hồi tay mới xóa. Việc xóa chạy **ngoài**
+  `_delegation_lock` (quét trong khóa, gọi mạng ngoài khóa, ghi sổ trong giao dịch ngắn;
+  cả lời sửa dòng trạng thái cũng chỉ chạy sau khi nhả khóa) và có timeout riêng **15
+  giây**, không dùng `YOUTUBE_UPLOAD_TIMEOUT_SECONDS`. Thu hồi sau khi yêu cầu đã đóng
+  (`settled_at`,
   đã báo link) vẫn xóa được vì bước quét gồm yêu cầu đã đóng còn job hẹn giờ tương lai.
   Không bao giờ đánh dấu đã hủy khi video còn trên kênh.
 - **Quyền OAuth cho việc hủy**: `videos.delete` cần scope **`youtube.force-ssl`** (hoặc
