@@ -1437,5 +1437,294 @@ class IntakeStatusTest(unittest.TestCase):
         self.assertNotIn("mã thoát 1", text)
 
 
+class FakeScheduledPlatform(FakePlatform):
+    """Nền tảng giả thêm ``cancel_scheduled`` để hủy video đã hẹn (T075)."""
+
+    def __init__(self):
+        self.deleted = []
+
+    def cancel_scheduled(self, remote_id):
+        self.deleted.append(remote_id)
+
+
+class ScheduledPublishStatusTest(unittest.TestCase):
+    """Video hẹn giờ và sổ hủy hẹn trong trạng thái Ops (T075), đọc chỉ đọc."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.queue_db = str(self.root / "ops.db")
+        self.env = {
+            "DISPATCHER_STATE_DB": str(self.root / "missing-dispatcher.db"),
+            "APPROVAL_STATE_DB": str(self.root / "missing-approvals.db"),
+            "OPS_REPORT_QUEUES": f"youtube-main={self.queue_db}",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------------ dữ liệu
+
+    def build_scheduled(self):
+        """Một job hẹn giờ còn lên, một job đã hủy, một job đã qua giờ, một job đăng ngay."""
+        queue = OpsQueue(self.queue_db, max_retries=0)
+        platform = FakeScheduledPlatform()
+        try:
+            queue.approve(
+                "vn-1001", "youtube-main", "h1",
+                run_at=NOW - 60, publish_at=NOW + 3600,
+            )
+            queue.approve(
+                "vn-1002", "youtube-main", "h2",
+                run_at=NOW - 60, publish_at=NOW + 7200,
+            )
+            queue.approve(
+                "vn-1003", "youtube-main", "h3",
+                run_at=NOW - 60, publish_at=NOW - 3600,
+            )
+            queue.approve(
+                "vn-1004", "youtube-main", "h4", run_at=NOW + 3600
+            )
+            hashes = {
+                "vn-1001": "h1",
+                "vn-1002": "h2",
+                "vn-1003": "h3",
+                "vn-1004": "h4",
+            }
+            queue.publish_due(NOW, platform, lambda cid: hashes.get(cid))
+            queue.attach_platform(platform)
+            self.assertIsNotNone(
+                queue.cancel_scheduled("vn-1002", "youtube-main", NOW, reason=RAW_ERROR)
+            )
+        finally:
+            queue.close()
+        return platform
+
+    def insert_cancellation(
+        self, content_id, account, publish_at, cancelled_at, reason="cancel"
+    ):
+        """Ghi thẳng một dòng sổ khi test cần dữ liệu không đi qua ``cancel_scheduled``."""
+        conn = sqlite3.connect(self.queue_db)
+        try:
+            conn.execute(
+                "INSERT INTO scheduled_cancellations"
+                " (content_id, account, remote_id, publish_at, cancelled_at, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (content_id, account, "remote-x", publish_at, cancelled_at, reason),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def create_old_schema(self, with_ledger=False, with_publish_at=False):
+        """DB hàng đợi kiểu trước T075: không cột ``publish_at``, không sổ hủy."""
+        columns = [
+            "content_id TEXT NOT NULL",
+            "account TEXT NOT NULL",
+            "approved_hash TEXT NOT NULL",
+            "state TEXT NOT NULL",
+            "remote_id TEXT",
+            "attempts INTEGER NOT NULL DEFAULT 0",
+            "next_attempt_at REAL NOT NULL",
+            "run_at REAL NOT NULL",
+            "last_error TEXT",
+            "updated_at REAL NOT NULL",
+        ]
+        if with_publish_at:
+            columns.append("publish_at REAL")
+        conn = sqlite3.connect(self.queue_db)
+        try:
+            conn.execute(
+                "CREATE TABLE jobs ("
+                + ", ".join(columns)
+                + ", PRIMARY KEY (content_id, account))"
+            )
+            conn.execute(
+                "INSERT INTO jobs (content_id, account, approved_hash, state,"
+                " attempts, next_attempt_at, run_at, updated_at"
+                + (", publish_at" if with_publish_at else "")
+                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?"
+                + (", ?" if with_publish_at else "")
+                + ")",
+                (
+                    ("vn-0901", "youtube-main", "h1", "queued", 0,
+                     NOW - 60, NOW - 60, NOW - 60)
+                    + ((NOW + 3600,) if with_publish_at else ())
+                ),
+            )
+            if with_ledger:
+                conn.execute(
+                    "CREATE TABLE scheduled_cancellations ("
+                    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    " content_id TEXT NOT NULL, account TEXT NOT NULL,"
+                    " remote_id TEXT NOT NULL, publish_at REAL NOT NULL,"
+                    " cancelled_at REAL NOT NULL, reason TEXT NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT INTO scheduled_cancellations"
+                    " (content_id, account, remote_id, publish_at, cancelled_at, reason)"
+                    " VALUES ('vn-0902', 'youtube-main', 'remote-9', ?, ?, 'cancel')",
+                    (NOW + 7200, NOW - 300),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ tiện ích
+
+    def run_status(self, argv=None):
+        return ops_status.main(
+            [] if argv is None else argv,
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=self.out,
+            stderr=self.err,
+        )
+
+    def status_json(self):
+        code = self.run_status(["--json"])
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertEqual(self.err.getvalue(), "")
+        return json.loads(self.out.getvalue())
+
+    def scheduled(self):
+        return self.status_json()["queues"]["youtube-main"]["scheduled"]
+
+    def local_time(self, epoch):
+        return dt.datetime.fromtimestamp(epoch, ZoneInfo("Asia/Saigon")).strftime(
+            "%d/%m/%Y %H:%M"
+        )
+
+    def fingerprint(self, path):
+        data = pathlib.Path(path).read_bytes()
+        stat = pathlib.Path(path).stat()
+        return hashlib.sha256(data).hexdigest(), stat.st_mtime_ns
+
+    # ------------------------------------------------------------------ JSON
+
+    def test_json_shows_upcoming_publishes_and_the_cancellation_ledger(self):
+        self.build_scheduled()
+
+        scheduled = self.scheduled()
+
+        self.assertEqual(
+            scheduled["upcoming"],
+            [
+                {
+                    "content_id": "vn-1001",
+                    "account": "youtube-main",
+                    "state": "sent",
+                    "publish_at": NOW + 3600,
+                }
+            ],
+        )
+        self.assertEqual(len(scheduled["cancellations"]), 1)
+        cancellation = scheduled["cancellations"][0]
+        self.assertEqual(cancellation["content_id"], "vn-1002")
+        self.assertEqual(cancellation["account"], "youtube-main")
+        self.assertEqual(cancellation["publish_at"], NOW + 7200)
+        self.assertEqual(cancellation["cancelled_at"], NOW)
+        self.assertEqual(cancellation["outcome"], "cancelled")
+        self.assertEqual(
+            cancellation["reason"], "gọi [url] lỗi tại [path] [token]"
+        )
+
+    def test_cancellation_window_is_seven_days_newest_first(self):
+        self.build_scheduled()
+        self.insert_cancellation(
+            "vn-0901", "youtube-main", NOW - 1000, NOW - 8 * 86400
+        )
+        self.insert_cancellation(
+            "vn-0902", "youtube-main", NOW - 1000, NOW - 5
+        )
+
+        cancellations = self.scheduled()["cancellations"]
+
+        self.assertEqual(
+            [row["content_id"] for row in cancellations], ["vn-1002", "vn-0902"]
+        )
+        self.assertEqual(
+            {row["content_id"]: row["outcome"] for row in cancellations},
+            {"vn-1002": "cancelled", "vn-0902": "missing"},
+        )
+
+    def test_cancellation_outcome_shows_a_later_publish_attempt(self):
+        self.build_scheduled()
+        queue = OpsQueue(self.queue_db, max_retries=0)
+        platform = FakeScheduledPlatform()
+        try:
+            queue.approve(
+                "vn-1002", "youtube-main", "h2b",
+                run_at=NOW - 60, publish_at=NOW + 10800,
+            )
+            queue.publish_due(NOW, platform, lambda content_id: "h2b")
+        finally:
+            queue.close()
+
+        (cancellation,) = self.scheduled()["cancellations"]
+
+        self.assertEqual(cancellation["outcome"], "sent")
+
+    def test_old_queue_without_schedule_columns_omits_the_section(self):
+        self.create_old_schema()
+
+        data = self.status_json()
+
+        self.assertIs(data["queues"]["youtube-main"]["present"], True)
+        self.assertNotIn("scheduled", data["queues"]["youtube-main"])
+
+    def test_missing_publish_at_column_keeps_the_ledger(self):
+        self.create_old_schema(with_ledger=True)
+
+        scheduled = self.scheduled()
+
+        self.assertNotIn("upcoming", scheduled)
+        self.assertEqual(len(scheduled["cancellations"]), 1)
+        self.assertEqual(scheduled["cancellations"][0]["content_id"], "vn-0902")
+        self.assertEqual(scheduled["cancellations"][0]["outcome"], "missing")
+
+    def test_reading_scheduled_data_leaves_the_database_unchanged(self):
+        self.build_scheduled()
+        before = self.fingerprint(self.queue_db)
+
+        self.status_json()
+
+        self.assertEqual(self.fingerprint(self.queue_db), before)
+        conn = ops_status.open_readonly(self.queue_db)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("CREATE TABLE should_not_exist (value TEXT)")
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ văn bản
+
+    def test_text_output_shows_scheduled_publishes_and_cancellations(self):
+        self.build_scheduled()
+
+        code = self.run_status()
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        text = self.out.getvalue()
+        self.assertIn("Hẹn giờ: 1 video", text)
+        self.assertIn(
+            f"- vn-1001 · youtube-main · lên {self.local_time(NOW + 3600)} · sent",
+            text,
+        )
+        self.assertIn("Hủy hẹn 7 ngày qua: 1", text)
+        self.assertIn(
+            f"- vn-1002 · hủy {self.local_time(NOW)}"
+            " · lý do: gọi [url] lỗi tại [path] [token]"
+            " · kết quả: đã hủy, video không lên",
+            text,
+        )
+        self.assertNotIn("https://", text)
+        self.assertNotIn("/srv/", text)
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", text)
+
+
 if __name__ == "__main__":
     unittest.main()

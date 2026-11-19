@@ -19,6 +19,10 @@ Chạy trong thư mục ``services/ops`` (hoặc trong container Ops)::
 thời gian đăng theo từng nền tảng (``jobs``), rồi cộng theo mã bước của
 ``skills/truong-phong/nhat-ky-thoi-gian.md`` (T036).
 
+Hàng đợi đăng có dữ liệu T075 (cột ``jobs.publish_at``, bảng ``scheduled_cancellations``)
+thì trạng thái in thêm video hẹn giờ còn lên và 7 ngày hủy hẹn gần nhất; DB cũ thiếu
+cột/bảng thì phần đó vắng mặt, không phải lỗi.
+
 Mã thoát: ``0`` bình thường (kể cả timeline thiếu số liệu); ``1`` khi có job lỗi hoặc
 đã dừng sau số lần thử tối đa (dùng cho script); ``2`` khi cấu hình hoặc DB không đọc
 được.
@@ -135,6 +139,19 @@ _INTAKE_STATE_LABELS = {
     "other": "khác",
 }
 _INTAKE_RECENT_LIMIT = 10
+# Sổ hủy hẹn giờ (T075): chỉ hiện các lần hủy trong 7 ngày gần nhất.
+SCHEDULED_CANCELLATION_WINDOW_SECONDS = 7 * 86_400
+_SCHEDULED_LEDGER_COLUMNS = frozenset(
+    {"id", "content_id", "account", "publish_at", "cancelled_at", "reason"}
+)
+_SCHEDULED_OUTCOME_LABELS = {
+    "cancelled": "đã hủy, video không lên",
+    "sent": "job hiện tại: sent (đã tải lên)",
+    "queued": "job mới đang chờ",
+    "sending": "job mới đang gửi",
+    "failed": "job mới lỗi",
+    "missing": "không còn job",
+}
 
 
 def _env_text(env: Mapping[str, str], name: str) -> str:
@@ -475,7 +492,76 @@ def _read_approvals(
     return result
 
 
-def _read_queue(conn: sqlite3.Connection | None) -> dict[str, Any]:
+def _cancellation_outcome(
+    conn: sqlite3.Connection, content_id: str, account: str
+) -> str:
+    """Kết quả hiện tại của một lần hủy: trạng thái job cùng content/tài khoản.
+
+    Job đã hủy là ``cancelled``; nếu nội dung được duyệt lại sau đó thì đây là trạng
+    thái của lần duyệt mới (``sent``/``queued``/…). Không còn job thì ``missing``.
+    """
+    row = conn.execute(
+        "SELECT state FROM jobs WHERE content_id = ? AND account = ?",
+        (content_id, account),
+    ).fetchone()
+    if row is None:
+        return "missing"
+    return str(row["state"])
+
+
+def _read_scheduled(
+    conn: sqlite3.Connection, now: float
+) -> dict[str, Any] | None:
+    """Video hẹn giờ còn lên và sổ hủy hẹn 7 ngày (T075); DB cũ trả ``None``.
+
+    ``upcoming`` đọc ``jobs.publish_at`` còn ở tương lai (bỏ job ``cancelled`` — job đã
+    hủy giữ nguyên mốc cũ nhưng sẽ không lên). ``cancellations`` đọc bảng append-only
+    ``scheduled_cancellations``, mới nhất trước; ``outcome`` là trạng thái job hiện tại
+    của cùng content/tài khoản. Thiếu cột ``publish_at`` hoặc thiếu bảng sổ thì phần đó
+    vắng mặt; thiếu cả hai thì cả khóa ``scheduled`` vắng mặt, không phải lỗi.
+    """
+    scheduled: dict[str, Any] = {}
+    if "publish_at" in _columns(conn, "jobs"):
+        rows = conn.execute(
+            "SELECT content_id, account, state, publish_at FROM jobs"
+            " WHERE publish_at IS NOT NULL AND publish_at > ?"
+            " AND state <> 'cancelled'"
+            " ORDER BY publish_at, content_id, account",
+            (now,),
+        ).fetchall()
+        scheduled["upcoming"] = [
+            {
+                "content_id": str(row["content_id"]),
+                "account": str(row["account"]),
+                "state": str(row["state"]),
+                "publish_at": float(row["publish_at"]),
+            }
+            for row in rows
+        ]
+    if _SCHEDULED_LEDGER_COLUMNS <= _columns(conn, "scheduled_cancellations"):
+        rows = conn.execute(
+            "SELECT content_id, account, publish_at, cancelled_at, reason"
+            " FROM scheduled_cancellations WHERE cancelled_at >= ?"
+            " ORDER BY cancelled_at DESC, id DESC",
+            (now - SCHEDULED_CANCELLATION_WINDOW_SECONDS,),
+        ).fetchall()
+        scheduled["cancellations"] = [
+            {
+                "content_id": str(row["content_id"]),
+                "account": str(row["account"]),
+                "publish_at": float(row["publish_at"]),
+                "cancelled_at": float(row["cancelled_at"]),
+                "reason": _clean_error(row["reason"]) or "không rõ",
+                "outcome": _cancellation_outcome(
+                    conn, str(row["content_id"]), str(row["account"])
+                ),
+            }
+            for row in rows
+        ]
+    return scheduled or None
+
+
+def _read_queue(conn: sqlite3.Connection | None, now: float) -> dict[str, Any]:
     result: dict[str, Any] = {
         "present": conn is not None,
         "paused": False,
@@ -517,6 +603,9 @@ def _read_queue(conn: sqlite3.Connection | None) -> dict[str, Any]:
                 "last_error": _clean_error(row["last_error"]),
             }
         )
+    scheduled = _read_scheduled(conn, now)
+    if scheduled is not None:
+        result["scheduled"] = scheduled
     return result
 
 
@@ -904,7 +993,7 @@ def collect_status(
     for name in sorted(queues):
         conn = open_readonly(queues[name])
         try:
-            queue_statuses[name] = _read_queue(conn)
+            queue_statuses[name] = _read_queue(conn, now)
         finally:
             if conn is not None:
                 conn.close()
@@ -1529,6 +1618,46 @@ def format_human(status: Mapping[str, Any]) -> str:
             if job["last_error"]:
                 parts.append(str(job["last_error"]))
             lines.append("  - " + " · ".join(parts))
+        scheduled = queue.get("scheduled")
+        if isinstance(scheduled, Mapping):
+            upcoming = scheduled.get("upcoming") or []
+            if upcoming:
+                lines.append(f"  Hẹn giờ: {len(upcoming)} video")
+                for item in upcoming:
+                    lines.append(
+                        "  - "
+                        + " · ".join(
+                            (
+                                str(item["content_id"]),
+                                str(item["account"]),
+                                "lên "
+                                + _format_time(float(item["publish_at"]), tz),
+                                str(item["state"]),
+                            )
+                        )
+                    )
+            else:
+                lines.append("  Hẹn giờ: không có video nào")
+            cancellations = scheduled.get("cancellations") or []
+            if cancellations:
+                lines.append(f"  Hủy hẹn 7 ngày qua: {len(cancellations)}")
+                for item in cancellations:
+                    outcome = str(item["outcome"])
+                    lines.append(
+                        "  - "
+                        + " · ".join(
+                            (
+                                str(item["content_id"]),
+                                "hủy "
+                                + _format_time(float(item["cancelled_at"]), tz),
+                                "lý do: " + str(item["reason"]),
+                                "kết quả: "
+                                + _SCHEDULED_OUTCOME_LABELS.get(outcome, outcome),
+                            )
+                        )
+                    )
+            else:
+                lines.append("  Hủy hẹn 7 ngày qua: không có")
 
     lines.append("")
     lines.extend(_format_intake_block(status.get("intake") or {}, tz))
