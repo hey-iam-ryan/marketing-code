@@ -109,6 +109,19 @@ if [ -s "$CHECK_ENV_FILE" ] \
    && ! grep -qE '^(PACKAGES_ROOT|VIDEO_FACTORY_DIR|TELEGRAM_BOT_TOKEN)=' "$CHECK_ENV_FILE"; then
   ok "local: kiểm tra chạy trong môi trường sạch (không lộ secret/biến settings.env)"; else bad "local: môi trường sạch"; fi
 
+# 1b2. youtube: kiểm tra Python (REMOTE_RUNNER=python3) được dispatch qua transport local.
+cat >"$REPO/scripts/youtube_status.py" <<'STUB'
+import sys
+print("=====REPORT-BEGIN=====")
+print("### youtube ok " + " ".join(sys.argv[1:]))
+print("=====REPORT-END=====")
+STUB
+chmod +x "$REPO/scripts/youtube_status.py"
+if run_local youtube check-yt 120 0 \
+   && grep -q "youtube ok check-yt 120 0" "$TMP/report.md" \
+   && [ ! -s "$TMP/forbidden.log" ]; then
+  ok "youtube: dispatch bằng python3, chạy tại chỗ, không SSH"; else bad "youtube: dispatch"; fi
+
 # 1c. prompt-ab: tên kiểm tra mới được dispatch và hai thư mục đi qua transport local.
 mkdir -p "$TMP/ab-briefs" "$TMP/ab-repo"
 if run_local_ab "346,347,360,332,345" "$TMP/ab-briefs" "$TMP/ab-repo" check-ab 120 1 \
