@@ -404,6 +404,28 @@
   box-shadow: -8px 0 24px color-mix(in srgb, var(--color-background, #0c2420) 55%, transparent);
 }
 
+.mp-drawer-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+
+.mp-drawer-resize:hover,
+.mp-drawer-resize:focus-visible {
+  background: color-mix(in srgb, var(--color-ring, #e9dfc4) 35%, transparent);
+  outline: none;
+}
+
+body.mp-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
 .mp-drawer-head {
   display: grid;
   gap: 8px;
