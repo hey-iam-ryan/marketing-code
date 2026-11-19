@@ -154,7 +154,9 @@ python3 -m content stories --limit 10 --top 5
 ```
 
 - `STORY_LLM_PROVIDER` chọn `openrouter` (mặc định, model `:free` hỗ trợ JSON mode) hoặc
-  `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`).
+  `opencode-go` (model trong danh sách cho phép, dùng `OPENCODE_API_KEY`). `STORY_MODEL`
+  đặt model riêng cho chấm chuyện, trống thì dùng `MODEL_CHEAP`; nhờ đó chuyện chạy OpenCode Go
+  trong khi caption và analyst vẫn dùng `MODEL_CHEAP` trên OpenRouter.
   `STORY_LLM_MAX_REQUESTS` (mặc định 2,
   tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 16000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
@@ -3617,7 +3619,7 @@ thứ hai trong lúc lượt đầu còn chạy nhận ngay `stage: busy` thay v
 `stage`/`detail` như các tool trên (`request`, `config`, `model_config`, `model_quota`, `model`,
 `pipeline`, `io`), không chép thông điệp gốc của model/mạng và không bao giờ trả key. Khi deploy
 chế độ file, `deploy.sh` chép thêm các tên biến `MODEL_CHEAP`, `STORY_LLM_PROVIDER`,
-`STORY_LLM_MAX_REQUESTS` và `STORY_LLM_MAX_TOKENS` từ `ops.env` vào `ops-mcp.env`. Compose truyền
+`STORY_MODEL`, `STORY_LLM_MAX_REQUESTS` và `STORY_LLM_MAX_TOKENS` từ `ops.env` vào `ops-mcp.env`. Compose truyền
 `STORY_TREND_*`, `STORY_RSS_FEEDS`, `STORY_FEED_BUDGET_SECONDS` và `STORY_GDELT_ENABLED` từ
 `settings.env` vào riêng service `ops-mcp` cho tool này (service `ops` không có các dòng đó trong
 compose).

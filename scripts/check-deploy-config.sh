@@ -129,6 +129,8 @@ MODEL_REVIEWER|Model|0|
 MODEL_MOTION|Model|0|
 TEXT_LLM_PROVIDER|Model|0|
 MOTION_LLM_PROVIDER|Model|0|provider riêng của vai trò motion, mặc định openrouter
+STORY_LLM_PROVIDER|Model|0|provider riêng của chấm chuyện, mặc định openrouter
+STORY_MODEL|Model|0|model riêng của chấm chuyện, trống thì dùng MODEL_CHEAP
 MODEL_FRAME_REVIEW|Model|0|T063, model vision của vai trò frame-review
 FRAME_REVIEW_LLM_PROVIDER|Model|0|provider riêng của vai trò frame-review, mặc định opencode-go
 FRAME_REVIEW_MAX_REQUESTS|Model|0|trần request mỗi video, 1-24, mặc định 18
@@ -142,7 +144,7 @@ RENDER_DIRECTOR_ENABLED|Dispatcher|0|T070 slice 2, Đạo diễn dựng xem fram
 RENDER_DIRECTOR_BUDGET_SECONDS|Dispatcher|0|T070, ngân sách mỗi video, 30-600 giây, mặc định 180
 RENDER_DIRECTOR_MAX_SCENES|Dispatcher|0|T070, trần cảnh xem mỗi video, 1-12, mặc định 8
 RENDER_DIRECTOR_NOTES_ENABLED|Dispatcher|0|T070 slice 3, ghép lỗi trình tự lặp lại vào prompt motion, mặc định tắt
-OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER, FRAME_REVIEW_LLM_PROVIDER hoặc RENDER_DIRECTOR_LLM_PROVIDER=opencode-go
+OPENCODE_API_KEY|Model|0|chỉ khi TEXT_LLM_PROVIDER, MOTION_LLM_PROVIDER, STORY_LLM_PROVIDER, FRAME_REVIEW_LLM_PROVIDER hoặc RENDER_DIRECTOR_LLM_PROVIDER=opencode-go
 YOUTUBE_CLIENT_ID|YouTube|0|bắt buộc từ T035
 YOUTUBE_CLIENT_SECRET|YouTube|0|bắt buộc từ T035
 YOUTUBE_REFRESH_TOKEN|YouTube|0|bắt buộc từ T035

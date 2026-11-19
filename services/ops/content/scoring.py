@@ -33,6 +33,9 @@ from content.textutil import clean_text
 
 ENV_API_KEY = "OPENROUTER_API_KEY"
 ENV_MODEL = "MODEL_CHEAP"
+# Model riêng cho chấm chuyện; trống thì dùng ENV_MODEL. Tách ra để chọn provider khác
+# (vd OpenCode Go) mà không đổi MODEL_CHEAP của caption và analyst (luôn gọi OpenRouter).
+ENV_STORY_MODEL = "STORY_MODEL"
 ENV_PROVIDER = "STORY_LLM_PROVIDER"
 ENV_MAX_REQUESTS = "STORY_LLM_MAX_REQUESTS"
 ENV_MAX_TOKENS = "STORY_LLM_MAX_TOKENS"
@@ -286,7 +289,8 @@ def client_from_env(
         raise ModelConfigError(f"{ENV_PROVIDER} phải là openrouter hoặc opencode-go")
     key_env = PROVIDERS[provider]["key_env"]
     api_key = str(env.get(key_env) or "").strip()
-    model = str(env.get(ENV_MODEL) or "").strip()
+    model_env = ENV_STORY_MODEL if str(env.get(ENV_STORY_MODEL) or "").strip() else ENV_MODEL
+    model = str(env.get(model_env) or "").strip()
     if not api_key:
         raise ModelConfigError(f"thiếu {key_env} (đặt trong ops.env ngoài repo, quyền 600)")
     if not model:
@@ -294,7 +298,7 @@ def client_from_env(
             "model OpenRouter dạng <hãng>/<model>:free"
             if provider == "openrouter" else "model OpenCode Go"
         )
-        raise ModelConfigError(f"thiếu {ENV_MODEL} ({hint})")
+        raise ModelConfigError(f"thiếu {ENV_STORY_MODEL} hoặc {ENV_MODEL} ({hint})")
     raw_max = str(env.get(ENV_MAX_REQUESTS) or "").strip()
     max_requests = DEFAULT_MAX_REQUESTS
     if raw_max:
@@ -309,14 +313,25 @@ def client_from_env(
             max_tokens = int(raw_tokens)
         except ValueError:
             raise ModelConfigError(f"{ENV_MAX_TOKENS} phải là số nguyên") from None
-    return OpenRouterClient(
-        transport or default_transport(),
-        api_key=api_key,
-        model=model,
-        max_requests=max_requests,
-        max_tokens=max_tokens,
-        provider=provider,
-    )
+    try:
+        return OpenRouterClient(
+            transport or default_transport(),
+            api_key=api_key,
+            model=model,
+            max_requests=max_requests,
+            max_tokens=max_tokens,
+            provider=provider,
+        )
+    except ModelConfigError as exc:
+        if model_env == ENV_MODEL:
+            if provider == "openrouter":
+                raise
+            # Đừng gợi ý sửa MODEL_CHEAP: caption và analyst luôn gọi OpenRouter.
+            raise ModelConfigError(
+                f"{exc}; với {ENV_PROVIDER}={provider}, đặt {ENV_STORY_MODEL} thay vì sửa {ENV_MODEL}"
+            ) from None
+        # Lỗi model của vai trò cheap ghi tên MODEL_CHEAP; chỉ đúng biến người vận hành đã đặt.
+        raise ModelConfigError(str(exc).replace(ENV_MODEL, model_env)) from None
 
 
 def score_candidates(

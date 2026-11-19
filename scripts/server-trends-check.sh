@@ -53,9 +53,10 @@ def is_set(name):
 
 
 print(
-    "STORY_LLM_PROVIDER={} · MODEL_CHEAP={} · TEXT_LLM_PROVIDER={} · "
+    "STORY_LLM_PROVIDER={} · STORY_MODEL={} · MODEL_CHEAP={} · TEXT_LLM_PROVIDER={} · "
     "OPENROUTER_API_KEY={} · OPENCODE_API_KEY={}".format(
         value("STORY_LLM_PROVIDER", "(mặc định openrouter)"),
+        value("STORY_MODEL", "(trống, dùng MODEL_CHEAP)"),
         value("MODEL_CHEAP", "(trống)"),
         value("TEXT_LLM_PROVIDER", "(mặc định openrouter)"),
         is_set("OPENROUTER_API_KEY"),
