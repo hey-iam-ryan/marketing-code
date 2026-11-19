@@ -15,11 +15,11 @@ qua kiểm tra/sửa như trước. Vai trò `motion` chạy được trên Open
 Kế hoạch chi tiết: [`plans/261115-1800-motion-json-plan-deepseek/plan.md`](../plans/261115-1800-motion-json-plan-deepseek/plan.md).
 
 ## Tiêu chí nghiệm thu
-- [ ] `MOTION_LLM_PROVIDER` (`openrouter` mặc định | `opencode-go`) chọn provider cho vai trò `motion`; `MODEL_MOTION=deepseek-v4.1-flash` chạy qua OpenCode Go với JSON mode; biến này đi qua deploy vào `ops.env`
-- [ ] Video Factory có bộ dựng cảnh xác định từ JSON (10 template kit, mỗi template 2–3 biến thể bố cục), escape mọi chữ, HTML dựng ra luôn đạt `static_check`
-- [ ] Motion gửi prompt JSON gọn (danh mục template + slot, không dump toàn bộ kit), parse/validate kế hoạch, dựng cảnh template bằng code; cảnh `custom` viết HTML tự do, kiểm tra và sửa tối đa 2 lần, còn lỗi thì preset
-- [ ] Kế hoạch không hợp lệ (JSON hỏng, id/template/slot sai) được sửa một lần, vẫn hỏng thì cảnh đó dùng preset; hết hạn mức thì không ghi file dở như trước
-- [ ] `render.request`/`report.json` ghi số cảnh template/custom/preset; test với LLM giả; unittest `services/ops`, `services/video-factory`, `scripts` đều đạt
+- [x] `MOTION_LLM_PROVIDER` (`openrouter` mặc định | `opencode-go`) chọn provider cho vai trò `motion`; `MODEL_MOTION=deepseek-v4.1-flash` chạy qua OpenCode Go với JSON mode; biến này đi qua deploy vào `ops.env`
+- [x] Video Factory có bộ dựng cảnh xác định từ JSON (10 template kit, mỗi template 2–3 biến thể bố cục), escape mọi chữ, HTML dựng ra luôn đạt `static_check`
+- [x] Motion gửi prompt JSON gọn (danh mục template + slot, không dump toàn bộ kit), parse/validate kế hoạch, dựng cảnh template bằng code; cảnh `custom` viết HTML tự do, kiểm tra và sửa tối đa 2 lần, còn lỗi thì preset
+- [x] Kế hoạch không hợp lệ (JSON hỏng, id/template/slot sai) được sửa một lần, vẫn hỏng thì cảnh đó dùng preset; hết hạn mức thì không ghi file dở như trước
+- [x] `render.request`/`report.json` ghi số cảnh template/custom/preset; test với LLM giả; unittest `services/ops`, `services/video-factory`, `scripts` đều đạt
 - [ ] Render thử trên server bằng deepseek-v4.1-flash, Giám đốc xem video thấy cảnh đa dạng hơn bản trước
 
 ## Ghi chú
