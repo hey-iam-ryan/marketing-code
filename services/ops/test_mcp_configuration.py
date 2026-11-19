@@ -138,9 +138,26 @@ class MCPConfigurationTest(unittest.TestCase):
         ops = hermes['mcp_servers']['ops']
         self.assertEqual(ops['url'], 'http://ops-mcp:8765/mcp')
         self.assertEqual(ops['timeout'], 900)
-        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
+        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval', 'find_trending_stories'})
         self.assertEqual(
             service['environment']['SCRIPT_REVISE_DAILY_LIMIT'],
             '${SCRIPT_REVISE_DAILY_LIMIT:-3}',
+        )
+        self.assertEqual(
+            service['environment']['TREND_STORIES_CACHE_MINUTES'],
+            '${TREND_STORIES_CACHE_MINUTES:-120}',
+        )
+        self.assertEqual(
+            service['environment']['TREND_STORIES_DAILY_LIMIT'],
+            '${TREND_STORIES_DAILY_LIMIT:-6}',
+        )
+        self.assertEqual(
+            service['environment']['STORY_TREND_ENABLED'],
+            '${STORY_TREND_ENABLED:-1}',
+        )
+        # ops-mcp.env không có credential YouTube, nên chỉ service này tắt nguồn đó.
+        self.assertEqual(
+            service['environment']['STORY_TREND_YOUTUBE'],
+            '${STORY_TREND_YOUTUBE:-0}',
         )
         self.assertIn('mcp-ops', hermes['platform_toolsets']['telegram'])

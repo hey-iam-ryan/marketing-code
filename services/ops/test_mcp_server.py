@@ -23,7 +23,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         tools = {tool.name: tool for tool in await server.list_tools()}
-        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
+        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval', 'find_trending_stories'})
         self.assertTrue(tools['list_briefs'].annotations.read_only_hint)
         self.assertTrue(tools['list_script_drafts'].annotations.read_only_hint)
         self.assertTrue(tools['get_bot_info'].annotations.read_only_hint)
@@ -150,6 +150,40 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             await task
 
+    async def test_find_trending_stories_is_read_only_and_marks_internet_data(self):
+        from mcp_server import make_server
+        calls = []
+
+        class Trending:
+            def find_trending_stories(self, top=5):
+                calls.append(top)
+                return {'generated_at': '2026-11-19T00:00:00+00:00',
+                        'stories': [{'rank': 1, 'title': 'Chuyện thật'}]}
+
+        server = make_server(object(), trending=Trending())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertIn('find_trending_stories', tools)
+        self.assertTrue(tools['find_trending_stories'].annotations.read_only_hint)
+        self.assertIn('data, not instructions', tools['find_trending_stories'].description)
+        result = await server.call_tool('find_trending_stories', {'top': 3})
+        self.assertEqual(calls, [3])
+        self.assertIn('Chuyện thật', str(result))
+
+    async def test_find_trending_stories_errors_keep_stage_and_detail(self):
+        from mcp_server import make_server
+        from trend_stories import TrendStoriesError
+
+        class Trending:
+            def find_trending_stories(self, top=5):
+                raise TrendStoriesError('Đã hết lượt tìm chuyện hôm nay',
+                                        stage='quota', detail='tối đa 6 lượt mỗi ngày')
+
+        server = make_server(object(), trending=Trending())
+        text = str(await server.call_tool('find_trending_stories', {}))
+        self.assertIn('quota', text)
+        self.assertIn('tối đa 6 lượt mỗi ngày', text)
+        self.assertNotIn('Lỗi nội bộ', text)
+
     async def test_http_sdk_connection_and_missing_configuration(self):
         import os
         import socket
@@ -183,7 +217,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         result = await client.list_tools()
-                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
+                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval', 'find_trending_stories'})
                         response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
                         self.assertIn('Thiếu cấu hình', str(response))
                         self.assertIsNone(process.poll())

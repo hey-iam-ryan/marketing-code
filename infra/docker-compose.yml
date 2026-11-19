@@ -401,6 +401,33 @@ services:
       SCRIPT_DRAFT_DAILY_SEND_LIMIT: ${SCRIPT_DRAFT_DAILY_SEND_LIMIT:-10}
       SCRIPT_REVISE_DAILY_LIMIT: ${SCRIPT_REVISE_DAILY_LIMIT:-3}
       SCRIPT_DRAFT_STATE_DB: ${SCRIPT_DRAFT_STATE_DB:-/data/script-drafts.db}
+      # Tool find_trending_stories chạy đúng dây chuyền chuyện của Ops. Các biến nguồn
+      # và xu hướng lấy theo tên từ settings.env; key/model nằm trong ops-mcp.env
+      # (deploy.sh chỉ chép tên biến cần thiết, không đặt giá trị bí mật ở đây).
+      STORY_RSS_FEEDS: ${STORY_RSS_FEEDS:-}
+      STORY_FEED_BUDGET_SECONDS: ${STORY_FEED_BUDGET_SECONDS:-90}
+      STORY_GDELT_ENABLED: ${STORY_GDELT_ENABLED:-1}
+      STORY_TREND_ENABLED: ${STORY_TREND_ENABLED:-1}
+      STORY_TREND_WEIGHT: ${STORY_TREND_WEIGHT:-0.3}
+      STORY_TREND_REGIONS: ${STORY_TREND_REGIONS:-US,GB,VN,IN,JP,KR,CA,AU,PH,SG}
+      # ops-mcp.env không chép credential YouTube (YOUTUBE_* chỉ nằm trong ops.env của
+      # service ops), nên nguồn này mặc định tắt riêng cho ops-mcp; thiếu credential thì
+      # pipeline vẫn chỉ cảnh báo và bỏ qua nguồn.
+      STORY_TREND_YOUTUBE: ${STORY_TREND_YOUTUBE:-0}
+      STORY_TREND_GOOGLE_TRENDS: ${STORY_TREND_GOOGLE_TRENDS:-1}
+      STORY_TREND_REDDIT: ${STORY_TREND_REDDIT:-0}
+      STORY_TREND_NEWS: ${STORY_TREND_NEWS:-1}
+      STORY_TREND_WIKIPEDIA: ${STORY_TREND_WIKIPEDIA:-1}
+      STORY_TREND_REDDIT_SUBREDDITS: ${STORY_TREND_REDDIT_SUBREDDITS:-}
+      STORY_TREND_NEWS_FEEDS: ${STORY_TREND_NEWS_FEEDS:-}
+      STORY_TREND_WIKIPEDIA_PROJECTS: ${STORY_TREND_WIKIPEDIA_PROJECTS:-}
+      STORY_TREND_TOTAL_TIMEOUT: ${STORY_TREND_TOTAL_TIMEOUT:-}
+      STORY_TREND_REQUEST_TIMEOUT: ${STORY_TREND_REQUEST_TIMEOUT:-}
+      # Hạn mức của tool: cache lượt thành công (phút), số lượt chạy thật mỗi ngày và
+      # hạn cứng một lượt (giây, dưới timeout 900 giây của MCP).
+      TREND_STORIES_CACHE_MINUTES: ${TREND_STORIES_CACHE_MINUTES:-120}
+      TREND_STORIES_DAILY_LIMIT: ${TREND_STORIES_DAILY_LIMIT:-6}
+      TREND_STORIES_RUN_TIMEOUT_SECONDS: ${TREND_STORIES_RUN_TIMEOUT_SECONDS:-600}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
       # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
       # không có quyền ghi vào DB duyệt hay hàng đợi đăng.

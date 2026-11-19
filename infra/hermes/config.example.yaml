@@ -70,6 +70,6 @@ mcp_servers:
     url: http://ops-mcp:8765/mcp
     timeout: 900
     tools:
-      include: [list_briefs, list_script_drafts, list_dispatcher_jobs, get_bot_info, create_script_draft, send_script_draft, revise_script, resend_approval]
+      include: [list_briefs, list_script_drafts, list_dispatcher_jobs, get_bot_info, create_script_draft, send_script_draft, revise_script, resend_approval, find_trending_stories]
       prompts: false
       resources: false
