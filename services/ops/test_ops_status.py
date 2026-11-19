@@ -7,6 +7,7 @@ và bảo đảm không ghi (byte/mtime không đổi, ghi qua kết nối bị 
 
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 """
+import datetime as dt
 import hashlib
 import io
 import json
@@ -16,10 +17,12 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import dispatcher  # noqa: E402
+import kanban_intake  # noqa: E402
 import ops_status  # noqa: E402
 from approvals import ApprovalStore  # noqa: E402
 from dispatcher import DispatcherStore  # noqa: E402
@@ -1080,6 +1083,358 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertEqual(self.out.getvalue(), "")
                 self.assertIn("python3 -m ops_status", self.err.getvalue())
+
+
+INTAKE_HEADING = "Thẻ từ board (Kanban intake, KANBAN_INTAKE_STATE_DB)"
+
+
+class IntakeStatusTest(unittest.TestCase):
+    """Sổ nhận thẻ Kanban trong trạng thái Ops (T069), đọc chỉ đọc."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.intake_db = str(self.root / "ops-kanban-intake.db")
+        self.dispatcher_db = str(self.root / "ops-dispatcher.db")
+        self.env = {
+            "KANBAN_INTAKE_STATE_DB": self.intake_db,
+            "DISPATCHER_STATE_DB": self.dispatcher_db,
+            "APPROVAL_STATE_DB": str(self.root / "ops-approvals.db"),
+            "OPS_REPORT_QUEUES": f"ops={self.root / 'ops.db'}",
+            "REPORT_TIMEZONE": "Asia/Saigon",
+        }
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------------ dữ liệu
+
+    def create_schema(self):
+        store = kanban_intake.IntakeStore(self.intake_db)
+        store.close()
+
+    def insert(
+        self, task_id, issue_number, content_id, state, created_at, updated_at
+    ):
+        conn = sqlite3.connect(self.intake_db)
+        try:
+            conn.execute(
+                "INSERT INTO kanban_intake"
+                " (task_id, issue_number, content_id, state, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (task_id, issue_number, content_id, state, created_at, updated_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def build_rejected_job(self, content_id="vn-0400", card_number=400):
+        store = DispatcherStore(self.dispatcher_db, clock=lambda: NOW - 600)
+        try:
+            store.create(content_id=content_id, card_number=card_number, now=NOW - 600)
+            self.assertTrue(
+                store.update(
+                    content_id,
+                    expected_state=dispatcher.NEW,
+                    new_state=dispatcher.REJECTED,
+                    now=NOW - 300,
+                    reason="Thẻ đã đóng",
+                )
+            )
+        finally:
+            store.close()
+
+    # ------------------------------------------------------------------ tiện ích
+
+    def run_status(self, argv=None):
+        return ops_status.main(
+            [] if argv is None else argv,
+            env=self.env,
+            clock=lambda: NOW,
+            stdout=self.out,
+            stderr=self.err,
+        )
+
+    def status_json(self):
+        code = self.run_status(["--json"])
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertEqual(self.err.getvalue(), "")
+        return json.loads(self.out.getvalue())
+
+    def local_time(self, epoch):
+        return dt.datetime.fromtimestamp(epoch, ZoneInfo("Asia/Saigon")).strftime(
+            "%d/%m/%Y %H:%M"
+        )
+
+    # ------------------------------------------------------------------ DB thiếu
+
+    def test_missing_database_reports_no_data_without_error(self):
+        data = self.status_json()
+
+        intake = data["intake"]
+        self.assertIs(intake["present"], False)
+        self.assertEqual(
+            intake["counts"],
+            {
+                "created": 0,
+                "cancelled": 0,
+                "rejected": 0,
+                "error": 0,
+                "other": 0,
+            },
+        )
+        self.assertEqual(intake["total"], 0)
+        self.assertEqual(intake["recent"], [])
+        self.assertEqual(
+            intake["duplicates"], {"issue_numbers": [], "content_ids": []}
+        )
+        self.assertEqual(intake["cancelled"], [])
+        self.assertFalse(pathlib.Path(self.intake_db).exists())
+
+        self.out = io.StringIO()
+        code = self.run_status()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn(f"{INTAKE_HEADING}: chưa có", self.out.getvalue())
+
+        # JSON cũ vẫn còn nguyên và version không đổi khi chỉ thêm khóa.
+        self.assertEqual(data["version"], 1)
+        for key in ("generated_at", "timezone", "failing", "dispatcher", "approvals"):
+            self.assertIn(key, data)
+        self.assertEqual(set(data["queues"]), {"ops"})
+
+    def test_missing_table_is_empty_instead_of_an_error(self):
+        sqlite3.connect(self.intake_db).close()
+
+        data = self.status_json()
+
+        self.assertIs(data["intake"]["present"], True)
+        self.assertEqual(data["intake"]["total"], 0)
+        self.assertEqual(data["intake"]["recent"], [])
+
+        self.out = io.StringIO()
+        code = self.run_status()
+        self.assertEqual(code, 0, self.err.getvalue())
+        self.assertIn(f"{INTAKE_HEADING}: 0 thẻ", self.out.getvalue())
+        self.assertIn("Chưa có thẻ nào.", self.out.getvalue())
+
+    def test_unreadable_intake_db_does_not_break_status(self):
+        pathlib.Path(self.intake_db).write_bytes(b"not a sqlite database at all" * 100)
+        code = self.run_status(["--json"])
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        self.assertIn("dispatcher", data)
+        self.assertEqual(data["intake"]["error"], "unreadable")
+
+    def test_cancelled_list_is_capped(self):
+        self.create_schema()
+        for index in range(15):
+            self.insert(
+                f"t_{index:02d}", 500 + index, f"vn-{500 + index:04d}",
+                "cancelled", NOW - 1000 + index, NOW - 500 + index,
+            )
+        data = ops_status.collect_status(self.env, NOW)
+        self.assertEqual(len(data["intake"]["cancelled"]), 10)
+        self.assertEqual(data["intake"]["counts"]["cancelled"], 15)
+
+    def test_default_database_path_comes_from_kanban_intake(self):
+        self.create_schema()
+        self.insert("t_a", 10, "vn-0010", "created", NOW - 60, NOW - 60)
+        del self.env["KANBAN_INTAKE_STATE_DB"]
+
+        with mock.patch.object(
+            kanban_intake, "DEFAULT_STATE_DB", self.intake_db
+        ):
+            data = self.status_json()
+
+        self.assertIs(data["intake"]["present"], True)
+        self.assertEqual(data["intake"]["total"], 1)
+
+    # ------------------------------------------------------------------ số liệu
+
+    def test_state_counts_and_last_ten_ordering(self):
+        self.create_schema()
+        for index in range(12):
+            self.insert(
+                f"t_{index:02d}",
+                200 + index,
+                f"vn-{index:04d}",
+                "created",
+                NOW - 5000 + index,
+                NOW - 1000 + index * 60,
+            )
+
+        data = self.status_json()
+
+        intake = data["intake"]
+        self.assertIs(intake["present"], True)
+        self.assertEqual(intake["total"], 12)
+        self.assertEqual(intake["counts"]["created"], 12)
+        self.assertEqual(intake["counts"]["other"], 0)
+        self.assertEqual(len(intake["recent"]), 10)
+        self.assertEqual(
+            [record["task_id"] for record in intake["recent"]],
+            [f"t_{index:02d}" for index in range(11, 1, -1)],
+        )
+        newest = intake["recent"][0]
+        self.assertEqual(newest["issue_number"], 211)
+        self.assertEqual(newest["content_id"], "vn-0011")
+        self.assertEqual(newest["created_at"], NOW - 5000 + 11)
+        self.assertEqual(newest["updated_at"], NOW - 1000 + 11 * 60)
+
+    def test_unknown_states_are_counted_as_other(self):
+        self.create_schema()
+        for index, state in enumerate(
+            ("created", "cancelled", "rejected", "error", "mystery")
+        ):
+            self.insert(f"t_{index}", 300 + index, None, state, NOW, NOW + index)
+
+        intake = self.status_json()["intake"]
+
+        self.assertEqual(intake["total"], 5)
+        self.assertEqual(
+            intake["counts"],
+            {
+                "created": 1,
+                "cancelled": 1,
+                "rejected": 1,
+                "error": 1,
+                "other": 1,
+            },
+        )
+
+    def test_duplicate_issue_numbers_and_content_ids_are_reported(self):
+        self.create_schema()
+        self.insert("t_a", 500, "vn-0500", "created", NOW - 40, NOW - 40)
+        self.insert("t_b", 500, "vn-0501", "created", NOW - 30, NOW - 30)
+        self.insert("t_c", 501, "vn-0501", "created", NOW - 20, NOW - 20)
+        self.insert("t_d", 502, None, "created", NOW - 10, NOW - 10)
+        self.insert("t_e", 503, None, "created", NOW, NOW)
+
+        intake = self.status_json()["intake"]
+
+        self.assertEqual(
+            intake["duplicates"]["issue_numbers"],
+            [{"issue_number": 500, "task_ids": ["t_a", "t_b"]}],
+        )
+        self.assertEqual(
+            intake["duplicates"]["content_ids"],
+            [{"content_id": "vn-0501", "task_ids": ["t_b", "t_c"]}],
+        )
+
+    def test_cancelled_records_show_the_dispatcher_job_state(self):
+        self.create_schema()
+        self.build_rejected_job()
+        self.insert("t_k1", 400, "vn-0400", "cancelled", NOW - 90, NOW - 60)
+        self.insert("t_k2", 401, "vn-0401", "cancelled", NOW - 90, NOW - 30)
+        self.insert("t_k3", 402, None, "cancelled", NOW - 90, NOW - 20)
+        self.insert("t_k4", 403, "vn-0403", "created", NOW - 90, NOW - 10)
+
+        data = self.status_json()
+
+        cancelled = data["intake"]["cancelled"]
+        self.assertEqual(
+            [(item["task_id"], item["dispatcher_state"]) for item in cancelled],
+            [("t_k2", None), ("t_k1", "rejected")],
+        )
+        self.out = io.StringIO()
+        code = self.run_status()
+        self.assertEqual(code, 0, self.err.getvalue())
+        text = self.out.getvalue()
+        self.assertIn("Đã hủy: t_k1 · vn-0400 · Dispatcher: rejected", text)
+        self.assertIn("Đã hủy: t_k2 · vn-0401 · Dispatcher: không có job", text)
+        self.assertNotIn("Đã hủy: t_k3", text)
+
+    # ------------------------------------------------------------------ an toàn
+
+    def test_card_titles_and_bodies_never_leak_and_recent_fields_are_fixed(self):
+        self.create_schema()
+        self.insert("t_a", 600, "vn-0600", "created", NOW - 60, NOW - 60)
+        conn = sqlite3.connect(self.intake_db)
+        try:
+            conn.execute("CREATE TABLE kanban_cards (title TEXT, body TEXT)")
+            conn.execute(
+                "INSERT INTO kanban_cards VALUES (?, ?)",
+                ("TIÊU-ĐỀ-BÍ-MẬT", "THÂN-THẺ-BÍ-MẬT"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        data = self.status_json()
+
+        self.assertEqual(
+            set(data["intake"]["recent"][0]),
+            {
+                "task_id",
+                "issue_number",
+                "content_id",
+                "state",
+                "created_at",
+                "updated_at",
+            },
+        )
+        self.out = io.StringIO()
+        self.assertEqual(self.run_status(), 0, self.err.getvalue())
+        dumped = json.dumps(data, ensure_ascii=False) + self.out.getvalue()
+        self.assertNotIn("TIÊU-ĐỀ-BÍ-MẬT", dumped)
+        self.assertNotIn("THÂN-THẺ-BÍ-MẬT", dumped)
+
+    def test_reading_the_ledger_leaves_the_database_unchanged(self):
+        self.create_schema()
+        self.insert("t_a", 700, "vn-0700", "created", NOW - 60, NOW - 60)
+        before = self.fingerprint(self.intake_db)
+
+        self.status_json()
+
+        self.assertEqual(self.fingerprint(self.intake_db), before)
+        conn = ops_status.open_readonly(self.intake_db)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("CREATE TABLE should_not_exist (value TEXT)")
+        finally:
+            conn.close()
+
+    def fingerprint(self, path):
+        data = pathlib.Path(path).read_bytes()
+        stat = pathlib.Path(path).stat()
+        return hashlib.sha256(data).hexdigest(), stat.st_mtime_ns
+
+    # ------------------------------------------------------------------ văn bản
+
+    def test_text_output_has_the_vietnamese_intake_block(self):
+        self.create_schema()
+        self.build_rejected_job()
+        self.insert("t_k1", 400, "vn-0400", "cancelled", NOW - 120, NOW - 60)
+        self.insert("t_c1", 401, "vn-0401", "created", NOW - 60, NOW)
+
+        code = self.run_status()
+
+        self.assertEqual(code, 0, self.err.getvalue())
+        text = self.out.getvalue()
+        self.assertIn(f"{INTAKE_HEADING}: 2 thẻ", text)
+        self.assertIn(
+            "Theo trạng thái: đã tạo: 1 · đã hủy: 1 · bị từ chối: 0"
+            " · lỗi: 0 · khác: 0",
+            text,
+        )
+        self.assertIn("Gần nhất:", text)
+        self.assertIn(
+            f"- t_c1 · Issue #401 · vn-0401 · created"
+            f" · tạo {self.local_time(NOW - 60)}"
+            f" · cập nhật {self.local_time(NOW)}",
+            text,
+        )
+        self.assertIn(
+            f"- t_k1 · Issue #400 · vn-0400 · cancelled"
+            f" · tạo {self.local_time(NOW - 120)}"
+            f" · cập nhật {self.local_time(NOW - 60)}",
+            text,
+        )
+        self.assertIn("Đã hủy: t_k1 · vn-0400 · Dispatcher: rejected", text)
+        self.assertIn("Trùng số Issue/content_id: không có", text)
+        self.assertNotIn("mã thoát 1", text)
 
 
 if __name__ == "__main__":

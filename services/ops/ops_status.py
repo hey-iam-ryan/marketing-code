@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import approvals
 import dispatcher
+import kanban_intake
 from dispatcher import _sanitize_error_detail
 from ops_queue import State, parse_queue_map
 
@@ -73,6 +74,7 @@ TIMEZONE_ENV = "REPORT_TIMEZONE"
 DEFAULT_TIMEZONE = "Asia/Saigon"
 DISPATCHER_DB_ENV = "DISPATCHER_STATE_DB"
 APPROVAL_DB_ENV = "APPROVAL_STATE_DB"
+INTAKE_DB_ENV = "KANBAN_INTAKE_STATE_DB"
 MAX_STEP_ATTEMPTS_ENV = dispatcher.MAX_STEP_ATTEMPTS_ENV
 STATUS_FILE_ENV = dispatcher.STATUS_FILE_ENV
 DEFAULT_STATUS_FILE = dispatcher.DEFAULT_STATUS_FILE
@@ -121,6 +123,18 @@ _TIMELINE_APPROVAL_COLUMNS = frozenset(
 _TIMELINE_QUEUE_COLUMNS = frozenset(
     {"content_id", "account", "state", "run_at", "updated_at", "remote_id"}
 )
+_INTAKE_COLUMNS = frozenset(
+    {"task_id", "issue_number", "content_id", "state", "created_at", "updated_at"}
+)
+_INTAKE_STATES = ("created", "cancelled", "rejected", "error")
+_INTAKE_STATE_LABELS = {
+    "created": "đã tạo",
+    "cancelled": "đã hủy",
+    "rejected": "bị từ chối",
+    "error": "lỗi",
+    "other": "khác",
+}
+_INTAKE_RECENT_LIMIT = 10
 
 
 def _env_text(env: Mapping[str, str], name: str) -> str:
@@ -506,6 +520,126 @@ def _read_queue(conn: sqlite3.Connection | None) -> dict[str, Any]:
     return result
 
 
+def _read_intake(conn: sqlite3.Connection | None) -> dict[str, Any]:
+    """Sổ nhận thẻ Kanban: đếm theo trạng thái, 10 bản ghi cuối và trùng lặp.
+
+    Chỉ đọc cột định danh của ``kanban_intake``. Tiêu đề/thân thẻ không nằm trong DB
+    này, nên trạng thái không bao giờ chép nội dung thẻ ra ngoài. DB chưa có hoặc
+    chưa có bảng được coi là chưa có số liệu, không phải lỗi.
+    """
+    counts = {state: 0 for state in _INTAKE_STATES}
+    counts["other"] = 0
+    result: dict[str, Any] = {
+        "present": conn is not None,
+        "counts": counts,
+        "total": 0,
+        "recent": [],
+        "duplicates": {"issue_numbers": [], "content_ids": []},
+        "cancelled": [],
+    }
+    if conn is None:
+        return result
+    if not _require_columns(conn, "kanban_intake", _INTAKE_COLUMNS):
+        return result
+
+    result["total"] = int(
+        conn.execute("SELECT COUNT(*) FROM kanban_intake").fetchone()[0]
+    )
+    for row in conn.execute(
+        "SELECT state, COUNT(*) AS n FROM kanban_intake GROUP BY state"
+    ):
+        state = str(row["state"])
+        result["counts"][state if state in _INTAKE_STATES else "other"] += int(
+            row["n"]
+        )
+
+    result["recent"] = [
+        {
+            "task_id": str(row["task_id"]),
+            "issue_number": int(row["issue_number"]),
+            "content_id": (
+                None if row["content_id"] is None else str(row["content_id"])
+            ),
+            "state": str(row["state"]),
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+        }
+        for row in conn.execute(
+            "SELECT task_id, issue_number, content_id, state, created_at,"
+            " updated_at FROM kanban_intake"
+            " ORDER BY updated_at DESC, task_id LIMIT ?",
+            (_INTAKE_RECENT_LIMIT,),
+        )
+    ]
+
+    by_issue: dict[int, list[str]] = {}
+    by_content: dict[str, list[str]] = {}
+    for row in conn.execute(
+        "SELECT task_id, issue_number, content_id, state FROM kanban_intake"
+        " ORDER BY updated_at DESC, task_id"
+    ):
+        task_id = str(row["task_id"])
+        by_issue.setdefault(int(row["issue_number"]), []).append(task_id)
+        content_id = row["content_id"]
+        if not isinstance(content_id, str) or not content_id:
+            continue
+        by_content.setdefault(content_id, []).append(task_id)
+        if (
+            str(row["state"]) == "cancelled"
+            and len(result["cancelled"]) < _INTAKE_RECENT_LIMIT
+        ):
+            result["cancelled"].append(
+                {
+                    "task_id": task_id,
+                    "issue_number": int(row["issue_number"]),
+                    "content_id": content_id,
+                    "dispatcher_state": None,
+                }
+            )
+
+    result["duplicates"]["issue_numbers"] = [
+        {"issue_number": number, "task_ids": sorted(task_ids)}
+        for number, task_ids in sorted(by_issue.items())
+        if len(task_ids) > 1
+    ]
+    result["duplicates"]["content_ids"] = [
+        {"content_id": content_id, "task_ids": sorted(task_ids)}
+        for content_id, task_ids in sorted(by_content.items())
+        if len(task_ids) > 1
+    ]
+    return result
+
+
+def _attach_intake_dispatcher_states(
+    intake: dict[str, Any], conn: sqlite3.Connection | None
+) -> None:
+    """Gắn trạng thái job Dispatcher cho thẻ đã hủy có ``content_id``.
+
+    "Lưu trữ thẻ" phải dừng job: trạng thái mong đợi là ``rejected`` (hoặc job không
+    còn). Job chưa có trong DB Dispatcher hiện ``null``/``không có job``.
+    """
+    records = intake.get("cancelled") or []
+    if conn is None or not records:
+        return
+    if not _require_columns(
+        conn, "dispatcher_jobs", frozenset({"content_id", "state"})
+    ):
+        return
+    content_ids = sorted({str(record["content_id"]) for record in records})
+    placeholders = ",".join("?" for _ in content_ids)
+    try:
+        rows = conn.execute(
+            "SELECT content_id, state FROM dispatcher_jobs"
+            f" WHERE content_id IN ({placeholders})",
+            content_ids,
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    states = {str(row["content_id"]): str(row["state"]) for row in rows}
+    for record in records:
+        record["dispatcher_state"] = states.get(str(record["content_id"]))
+
+
 class DispatcherStatusError(Exception):
     """Bản trạng thái không đọc/không hiểu được; ``code`` cho máy đọc.
 
@@ -733,10 +867,28 @@ def collect_status(
         _env_text(env, DISPATCHER_DB_ENV) or dispatcher.DEFAULT_STATE_DB
     )
     approval_path = _env_text(env, APPROVAL_DB_ENV) or approvals.DEFAULT_STATE_DB
+    intake_path = (
+        _env_text(env, INTAKE_DB_ENV) or kanban_intake.DEFAULT_STATE_DB
+    )
+
+    # Sổ intake chỉ là phần phụ: DB hỏng hay không đọc được không được làm mất cả
+    # trạng thái Dispatcher/duyệt mà báo cáo sáng và Hermes cần.
+    conn = None
+    try:
+        conn = open_readonly(intake_path)
+        intake_status = _read_intake(conn)
+    except sqlite3.Error:
+        intake_status = _read_intake(None)
+        intake_status["present"] = True
+        intake_status["error"] = "unreadable"
+    finally:
+        if conn is not None:
+            conn.close()
 
     conn = open_readonly(dispatcher_path)
     try:
         dispatcher_status = _read_dispatcher(conn, now, max_attempts)
+        _attach_intake_dispatcher_states(intake_status, conn)
     finally:
         if conn is not None:
             conn.close()
@@ -766,6 +918,7 @@ def collect_status(
         "timezone": tz_name,
         "failing": failing,
         "dispatcher": dispatcher_status,
+        "intake": intake_status,
         "approvals": approval_status,
         "queues": queue_statuses,
     }
@@ -1216,6 +1369,67 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
+    """Khối ngắn "Thẻ từ board" của sổ nhận thẻ Kanban, nhãn tiếng Việt."""
+    if not data.get("present"):
+        return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): chưa có"]
+    if data.get("error"):
+        return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): ❌ không đọc được sổ"]
+    counts = data.get("counts") or {}
+    lines = [
+        f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}):"
+        f" {int(data.get('total', 0))} thẻ",
+        "  Theo trạng thái: "
+        + _counts_line(
+            {
+                label: int(counts.get(state, 0))
+                for state, label in _INTAKE_STATE_LABELS.items()
+            }
+        ),
+    ]
+    recent = data.get("recent") or []
+    if recent:
+        lines.append("  Gần nhất:")
+        for record in recent:
+            lines.append(
+                "  - "
+                + " · ".join(
+                    (
+                        str(record["task_id"]),
+                        f"Issue #{record['issue_number']}",
+                        str(record["content_id"] or "không có content_id"),
+                        str(record["state"]),
+                        "tạo " + _format_time(float(record["created_at"]), tz),
+                        "cập nhật "
+                        + _format_time(float(record["updated_at"]), tz),
+                    )
+                )
+            )
+    else:
+        lines.append("  Chưa có thẻ nào.")
+
+    for record in data.get("cancelled") or []:
+        state = record.get("dispatcher_state") or "không có job"
+        lines.append(
+            f"  Đã hủy: {record['task_id']} · {record['content_id']}"
+            f" · Dispatcher: {state}"
+        )
+
+    duplicates = data.get("duplicates") or {}
+    duplicate_lines = [
+        f"  Trùng số Issue #{item['issue_number']}: "
+        + ", ".join(str(task_id) for task_id in item["task_ids"])
+        for item in duplicates.get("issue_numbers") or []
+    ]
+    duplicate_lines.extend(
+        f"  Trùng content_id {item['content_id']}: "
+        + ", ".join(str(task_id) for task_id in item["task_ids"])
+        for item in duplicates.get("content_ids") or []
+    )
+    lines.extend(duplicate_lines or ["  Trùng số Issue/content_id: không có"])
+    return lines
+
+
 def format_human(status: Mapping[str, Any]) -> str:
     tz = ZoneInfo(str(status["timezone"]))
     lines = [
@@ -1315,6 +1529,9 @@ def format_human(status: Mapping[str, Any]) -> str:
             if job["last_error"]:
                 parts.append(str(job["last_error"]))
             lines.append("  - " + " · ".join(parts))
+
+    lines.append("")
+    lines.extend(_format_intake_block(status.get("intake") or {}, tz))
 
     if status["failing"]:
         lines.extend(
