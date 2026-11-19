@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 56/80 task xong.
+Tiến độ chung: 57/80 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -22,7 +22,7 @@ Tiến độ: 9/10
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
-Tiến độ: 21/30
+Tiến độ: 22/30
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -52,7 +52,7 @@ Tiến độ: 21/30
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | xong | — | #294 |
 | T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | dang-lam | — | #311 |
 | T070 | Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động | dang-lam | — | #364 |
-| T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | dang-lam | — | #374 |
+| T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | xong | — | #374 |
 | T074 | [Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh | inbox | T059 | #376 |
 | T079 | [Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban | ready | — | #381 |
 | T080 | [Vuong] Pipeline video 2.5D chỉ để so sánh nội bộ với Video Factory | dang-lam | — | — |
