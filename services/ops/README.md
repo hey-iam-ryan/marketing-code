@@ -2926,10 +2926,10 @@ nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUT
   đã báo link) vẫn xóa được vì bước quét gồm yêu cầu đã đóng còn job hẹn giờ tương lai.
   Không bao giờ đánh dấu đã hủy khi video còn trên kênh.
 - **Quyền OAuth cho việc hủy**: `videos.delete` cần scope **`youtube.force-ssl`** (hoặc
-  `youtube`); `youtube.upload` + `youtube.readonly` **không đủ**. Thiếu scope thì lời gọi
-  xóa là `PermanentError` và Ops trả lời trung thực: "Không xóa được video đã hẹn … video
-  vẫn lên lúc HH:MM — cần scope youtube.force-ssl (hoặc youtube) cho videos.delete", nút 🛑
-  giữ nguyên để Giám đốc thử lại sau khi cấp scope.
+  `youtube`), thay cho `youtube.upload` + `youtube.readonly`; hai scope cũ **không đủ**.
+  Thiếu scope thì lời gọi xóa là `PermanentError` và Ops trả lời trung thực: "Không xóa
+  được video đã hẹn … video vẫn lên lúc HH:MM — cần scope youtube.force-ssl (hoặc youtube)
+  cho videos.delete", nút 🛑 giữ nguyên để Giám đốc thử lại sau khi cấp scope.
 - **Không đổi luồng duyệt**: vẫn chỉ Ops xếp hàng sau khi Giám đốc bấm ✅ hoặc ủy quyền hợp
   lệ; AI và Hermes không có đường nào đặt `publish_at`.
 - **Triển khai**: đặt `PUBLISH_SLOTS_VN`/`PUBLISH_TIMEZONE_VN` trong `shared/settings.env`
@@ -3304,7 +3304,12 @@ Nội dung in ra:
   cùng số đã quyết định trong ngày địa phương. `expire` không ghi mốc thời gian nên số
   `expired` là tổng hiện tại, không phải "hôm nay".
 - **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
-  thử, lần thử kế tiếp và `last_error` đã làm sạch.
+  thử, lần thử kế tiếp và `last_error` đã làm sạch. DB hàng đợi có dữ liệu T075 thì thêm
+  khối **Hẹn giờ** (job còn `publish_at` ở tương lai: `content_id`, tài khoản, giờ lên
+  theo `REPORT_TIMEZONE`, trạng thái) và **Hủy hẹn 7 ngày qua** (sổ append-only
+  `scheduled_cancellations`: `content_id`, lúc hủy, lý do đã làm sạch, kết quả hiện tại
+  của job cùng content/tài khoản). DB cũ thiếu cột `publish_at`/bảng sổ thì khóa
+  `scheduled` vắng mặt, không phải lỗi.
 - **Thẻ từ board (Kanban intake)**: sổ `kanban_intake` đọc chỉ đọc, gồm số bản ghi theo
   trạng thái (hiện Ops chỉ ghi `created`/`cancelled`; thẻ bị từ chối do trần hay trùng chỉ có trong log;
   giá trị khác gộp `other`), tổng số, 10
@@ -3406,7 +3411,18 @@ mạng, không đọc file key.
       "failed": [
         {"content_id": "vn-0002", "account": "telegram-channel", "attempts": 6,
          "next_attempt_at": 1762810000.0, "last_error": "[url]"}
-      ]
+      ],
+      "scheduled": {
+        "upcoming": [
+          {"content_id": "vn-0001", "account": "youtube-main", "state": "sent",
+           "publish_at": 1762813800.0}
+        ],
+        "cancellations": [
+          {"content_id": "vn-0003", "account": "youtube-main",
+           "publish_at": 1762813800.0, "cancelled_at": 1762809000.0,
+           "reason": "cancel", "outcome": "cancelled"}
+        ]
+      }
     }
   }
 }
@@ -3417,6 +3433,14 @@ mạng, không đọc file key.
 - `counts` của `intake` luôn có đủ `created`, `cancelled`, `rejected`, `error`, `other`;
   `recent` sắp mới nhất trước và tối đa 10 dòng. `dispatcher_state` là `null` khi không
   tìm thấy job của `content_id` đã hủy. Chỉ thêm khóa `intake` nên `version` giữ nguyên 1.
+- `scheduled` (T075) chỉ có khi DB hàng đợi có cột `jobs.publish_at` hoặc bảng
+  `scheduled_cancellations`; DB cũ không có thì khóa này **vắng mặt**, không phải lỗi.
+  `upcoming` sắp theo `publish_at` (epoch giây; in người đọc đổi sang `REPORT_TIMEZONE`)
+  và bỏ job `cancelled`. `cancellations` là 7 ngày gần nhất, mới nhất trước; `outcome` là
+  trạng thái job hiện tại của cùng `content_id`/`account`: `cancelled` (video không lên),
+  `sent` (đã tải lên lại), `queued`/`sending`/`failed` (lần duyệt mới đang chạy),
+  `missing` (không còn job). `reason` làm sạch như `last_error`. Khóa thêm vào nên
+  `version` vẫn là 1.
 - `age_seconds` là số giây kể từ lần chuyển trạng thái gần nhất, tính tại `generated_at`.
 - `last_error` đã làm sạch; `null` khi không có. `next_attempt_at` là epoch giây.
 - DB thiếu: `present: false` và các danh sách rỗng, **không** phải lỗi. `failing` là cờ
