@@ -291,7 +291,7 @@ run_case "dashboard dùng chung profile video" 0 "Kết quả: 19 đạt, 0 lỗ
 CASE="$TMP/case-dashboard-no-profile"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' "$CASE/shared/settings.env"
+sed -i.bak 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' "$CASE/shared/settings.env"
 run_case "dashboard bật thiếu profile bị bắt" 1 "❌ Dashboard: flag và profile nhất quán" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
   "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \

@@ -185,7 +185,7 @@ run_case "settings.env cũ chỉ có HERMES_DASHBOARD=0: rc 0" 0 \
 CASE="$TMP/case-export-indent"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-sed -i \
+sed -i.bak \
   -e 's/^HERMES_DASHBOARD=/export HERMES_DASHBOARD=/' \
   -e 's/^COMPOSE_PROFILES=/export COMPOSE_PROFILES=/' \
   -e 's/^HERMES_DASHBOARD_BIND_IP=/  HERMES_DASHBOARD_BIND_IP=/' \
@@ -200,7 +200,7 @@ run_case "dashboard bật với export/thụt lề: rc 0 và kiểm Caddy" 0 \
 CASE="$TMP/case-export-wildcard"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-sed -i \
+sed -i.bak \
   -e 's/^HERMES_DASHBOARD=/export HERMES_DASHBOARD=/' \
   -e 's/^COMPOSE_PROFILES=/export COMPOSE_PROFILES=/' \
   -e 's/^HERMES_DASHBOARD_BIND_IP=/export HERMES_DASHBOARD_BIND_IP=/' \
