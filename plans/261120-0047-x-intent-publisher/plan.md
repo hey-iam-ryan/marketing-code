@@ -33,6 +33,8 @@ tên tệp media cần tự đính kèm. Giám đốc mở link, đính media, b
    (gồm ZWJ U+200D, bộ chọn biến thể U+FE0E/U+FE0F, dấu tông da U+1F3FB–U+1F3FF, keycap U+20E3)
    tính là 2. Ví dụ: chữ tiếng Việt có dấu dựng sẵn như "ệ" (U+1EC7) nặng 2, nên 141 ký tự "ệ"
    bị từ chối, 140 thì đạt. `build_intent_url` dùng bộ đếm mới; thông báo lỗi nêu số đã cân.
+   Bộ đếm là kiểm tra sớm: cờ quốc gia và chuỗi ZWJ không hợp lệ có thể bị tính khác X;
+   bộ đếm trong ô soạn X là kết quả cuối cùng.
 2. Có Platform X (`find_by_key`, `publish`) đọc `captions/x.txt` trong `PACKAGES_ROOT` với cùng
    mức chặn symlink/thoát kho như caption Telegram (dùng lại helper, không chép code), dựng link,
    gửi `sendMessage` vào chat duyệt (`APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`
@@ -40,7 +42,9 @@ tên tệp media cần tự đính kèm. Giám đốc mở link, đính media, b
    Telegram (`_unverifiable_lookup`), nên chết giữa lúc gửi không gửi lặp.
 3. Tin nhắn có: link, nội dung xem trước, danh sách tệp media của gói (chỉ tên tương đối, không
    đường dẫn trên đĩa), `MEDIA_NOTE`, và câu nhắc "bài không đặt link". Link không qua
-   `parse_mode` HTML/Markdown để tránh lỗi escape (gửi chữ thuần hoặc nút URL).
+   `parse_mode` HTML/Markdown để tránh lỗi escape (gửi chữ thuần hoặc nút URL). Nếu tin
+   vượt 4096 đơn vị UTF-16 của Telegram, job `failed`, không gửi một phần; lỗi ghi mã gói
+   và độ dài, không ghi nội dung.
 4. Runner dựng binding X khi có tài khoản đích `X_INTENT_TARGET` (mặc định `x`) trong
    `APPROVAL_TARGET_QUEUES`; thiếu thì log một dòng rồi bỏ qua. Binding vào `run_loop` cùng
    Telegram/YouTube; log khởi động liệt kê X.
@@ -48,7 +52,9 @@ tên tệp media cần tự đính kèm. Giám đốc mở link, đính media, b
    khung đã chọn cho lượt đó (cùng khung với YouTube nếu gói có cả hai), nên link đến đúng giờ.
    Không bật lịch thì gửi ngay như hành vi hiện tại của Telegram. Hết khung trong tầm nhìn thì giữ
    chờ như YouTube, không gửi ngay thay thế. Job X đang chờ khung được tính là đã chiếm khung.
-   Lưu trữ thẻ/hủy trước giờ thì job X đang `queued` bị hủy, không gửi link.
+   Trước giờ, Giám đốc bấm 🛑 Hủy hẹn giờ thì job X đang `queued` bị hủy, không gửi link;
+   kết quả được ghi nhận như hủy job YouTube chưa tải lên. Lưu trữ thẻ sau duyệt không
+   tự hủy job, giống hành vi hiện tại của YouTube/Telegram.
 6. Tin duyệt ghi giờ đến của link X khi có lịch (ví dụ "X: link đăng lúc 19:30 thứ Năm (giờ VN)").
 7. README của Ops (mục Telegram Channel và X Web Intent) và `docs/dry-run-t019.md` dòng X được
    cập nhật: X đã gắn vào runner, biến môi trường cần đặt.

@@ -25,15 +25,14 @@ tự đăng bài.
 | Nền tảng | Cách chạy trong dry-run | Trạng thái |
 |---|---|---|
 | Telegram Channel | Tự động: duyệt trong topic `#duyệt` → `OpsQueue` → `runner.py` đăng chữ | Đã gắn runner (T038, PR #140) |
-| YouTube | Riêng tư, một video, qua `scripts/ops-publish-trial.py` | Client có (T014) nhưng **chưa gắn** vào vòng lặp `runner.py` |
-| X | Web Intent: Ops dựng link, Giám đốc tự đính media rồi bấm đăng | Có bộ dựng link (T016) nhưng **chưa gắn** vào `runner.py` |
+| YouTube | Riêng tư, một video, qua `scripts/ops-publish-trial.py` hoặc runner | Đã gắn `runner.py` (T053); cần cấu hình OAuth và DB riêng |
+| X | Web Intent: Ops gửi link sau duyệt, Giám đốc tự đính media rồi bấm đăng | Đã gắn `runner.py`; cần DB X riêng và cấu hình duyệt |
 | Facebook | — | **Ngoài phạm vi** (T015 hoãn, quyết định D5) |
 
 - **YouTube luôn riêng tư** (`privacyStatus=private`). D2 (audit API YouTube) còn chờ, nên
   dry-run **không** đăng công khai, không gỡ cờ riêng tư.
-- Telegram Channel là đường tự động duy nhất. Vì vậy tiêu chí "một gói đi trọn" được
-  chứng minh đầy đủ nhất trên Telegram; YouTube và X dùng đường thử riêng, vẫn qua đúng
-  hàng đợi/duyệt và vẫn ghi bằng chứng.
+- Telegram Channel đăng tự động; X gửi link sau duyệt và Giám đốc tự hoàn tất bài đăng.
+  YouTube và X cần ghi bằng chứng chạy thật cho từng đường.
 - `publish_due` chưa lọc theo tài khoản. Hàng đợi `/data/ops.db` trong tuần này **chỉ** được
   chứa tài khoản `telegram-channel` (không trộn job YouTube/Facebook).
 
@@ -390,26 +389,16 @@ vì project chưa audit (D2), ghi lại hiện tượng và **không** đổi sa
 
 ### Ngày 4 — X Web Intent
 
-Dựng link từ đúng caption đã duyệt; lệnh chỉ in link, không gọi mạng, không đăng:
+Cấu hình `APPROVAL_ENABLED=1`, `TELEGRAM_CHANNEL_BOT_TOKEN`,
+`APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `TELEGRAM_OWNER_ID`,
+`PACKAGES_ROOT` và thêm
+`x=/data/ops-x.db` (DB riêng) vào `APPROVAL_TARGET_QUEUES`. Nếu dùng tên đích khác,
+đặt `X_INTENT_TARGET` tương ứng. Đặt `PUBLISH_SLOTS_VN` nếu cần gửi link theo khung.
 
-```sh
-cd ~/marketing-deploy/current/infra
-docker compose exec -T ops python3 - <<'PY'
-from pathlib import Path
-
-from x_intent import build_intent
-
-content_id = "vn-0001"
-text = Path("/packages", content_id, "captions/x.txt").read_text(encoding="utf-8")
-link = build_intent(content_id, text)
-print(link.url)
-PY
-```
-
-Giám đốc mở link, tự đính media đã duyệt rồi bấm đăng trên X. Không dán link vào bài (D12);
-link để ở bio. **Đạt:** bài trên X khớp caption đã duyệt, không có link trong bài, chỉ đăng
-một lần; ghi URL bài và giờ đăng. Đây là đường thủ công: không có khóa chống trùng tự động,
-nên người chạy phải tự xác nhận không bấm đăng hai lần.
+Duyệt gói có đích X, chờ tin trong topic duyệt. Giám đốc mở link, tự đính media đã duyệt
+rồi bấm đăng trên X. Không dán link vào bài (D12); link để ở bio. **Đạt:** link đến đúng
+giờ, bài khớp caption đã duyệt, không có link trong bài và chỉ đăng một lần; ghi URL bài
+và giờ đăng. Người vận hành tự xác nhận không bấm đăng hai lần.
 
 ### Ngày 5 — Tắt máy giữa chừng (crash test)
 
@@ -620,12 +609,11 @@ Không sửa `docs/roadmap.md` bằng tay và không tick tiêu chí trong Issue
 
 ## 11. Giới hạn còn lại
 
-- YouTube và X **chưa gắn** vào `runner.py`: không có job tự động cho hai nền tảng này. Muốn
-  tự động hoàn toàn phải làm T014/T016 nối runner (ngoài phạm vi T019).
+- X đã gắn vào `runner.py` để gửi link, còn thao tác đính media và đăng do Giám đốc thực hiện.
 - Đường duyệt tay `ApprovalService.post_request` chưa được chạy thử trên server; nếu dùng
   Dispatcher thì cần bật cờ và token GitHub.
 - Telegram không có chỉ mục `khóa → message_id`: job `sending` bị ngắt được đánh `failed`,
   không tự đăng lại. Đây là fail-closed, không phải đăng trùng.
-- X Web Intent không có khóa chống trùng; việc không đăng hai lần do người vận hành kiểm.
+- X Web Intent fail closed nếu không xác minh được tin đã gửi; việc không bấm đăng hai lần trên X do người vận hành kiểm.
 - `publish_due` chưa lọc theo tài khoản: không trộn job của nền tảng khác vào `/data/ops.db`.
 - Facebook ngoài phạm vi (D5); YouTube vẫn riêng tư (D2 chưa audit xong).
