@@ -56,7 +56,7 @@ Thêm trong PR này:
 - `RestartAfterCrashTest.test_transient_lookup_keeps_sending_until_reconciled` — mất mạng
   lúc tra cứu thì giữ `sending`, không đăng; tra được lại mới đăng đúng một lần.
 - `RestartAfterCrashTest.test_unverifiable_lookup_fails_closed_without_republishing`
-- `RestartAfterCrashTest.test_crash_before_the_claim_leaves_the_job_for_the_next_run`
+- `RestartAfterCrashTest.test_crash_before_the_claim_leaves_the_job_for_the_next_run` (chỉ kiểm job chưa claim vẫn còn cho lượt sau; không giả lập tắt máy thật)
 
 Hợp đồng có chủ đích, không đổi: Telegram Bot API không tra cứu được theo khóa, nên runner
 gắn `_unverifiable_lookup` (`services/ops/runner.py:524`) và `recover_inflight`
@@ -81,7 +81,7 @@ Thêm trong PR này:
 - `MorningReportScheduleTest.test_morning_fires_once_per_local_day_in_the_configured_timezone`
   — cấu hình `Asia/Tokyo`, mốc 07:30; trước giờ, đúng giờ, sau giờ, và ngày kế tiếp.
 - `MorningReportScheduleTest.test_schedule_uses_configured_timezone_not_the_host_clock`
-  — 07:30 JST là 22:30 UTC hôm trước; chứng minh không dùng giờ máy.
+  — 07:30 JST là 22:30 UTC hôm trước; kiểm theo múi giờ cấu hình (nếu máy chạy test cũng ở JST thì test này không phân biệt được).
 - `MorningReportScheduleTest.test_one_report_per_day_for_a_seven_day_dry_run_across_restarts`
   — 7 ngày, mở lại state DB mỗi ngày, đúng một báo cáo/ngày.
 - `MorningReportScheduleTest.test_report_timezone_is_read_from_environment`
@@ -105,8 +105,8 @@ tuần chạy thật cần theo dõi trường hợp hiếm này.
 Thêm trong PR này:
 
 - `NoSecretsInOpsCodeTest.test_ops_production_modules_have_no_secret_like_literals` — quét
-  các mô-đun production trong `services/ops/` (trừ `test_*.py`) theo cùng bộ mẫu với
-  `check_repo.py`; đây là chốt cục bộ, còn kiểm tra toàn repo vẫn là check_repo + gitleaks.
+  các mô-đun production trong `services/ops/` (trừ `test_*.py`) theo bộ mẫu gần giống
+  `check_repo.py` (chỉ file cấp đầu, không gồm thư mục con); đây là chốt cục bộ, còn kiểm tra toàn repo vẫn là check_repo + gitleaks.
 
 ## Vẫn cần tuần dry-run thật
 
@@ -123,4 +123,4 @@ Thêm trong PR này:
 4. **(4) Bí mật:** chạy `scripts/check_repo.py` + gitleaks trên `main` sau merge; xác nhận
    `shared/secrets/ops.env` quyền 600, thư mục 700; Issue #27/ảnh/log không có token hay ID chat.
 
-Chưa tick tiêu chí nào trong `tasks/T019-*.md`; việc tick thuộc tuần chạy thật.
+PR này không tick thêm tiêu chí nào trong `tasks/T019-*.md` (tiêu chí đã tick từ trước giữ nguyên); việc tick còn lại thuộc tuần chạy thật.

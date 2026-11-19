@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import package  # noqa: E402
-from ops_queue import OpsQueue, PermanentError, State, TransientError  # noqa: E402
+from ops_queue import OpsQueue, PermanentError, State, TransientError, job_key  # noqa: E402
 from reports import (  # noqa: E402
     ReportKind,
     ReportRunner,
@@ -187,6 +187,15 @@ class OnePackageOnePublishTest(QueueFixture):
         self.assertEqual(self.platform.publish_calls, 2)
         self.assertEqual(
             {job.account for job in self.queue.list_jobs()}, {ACCOUNT, 'telegram-main'}
+        )
+        # Khóa chống trùng phải gồm tài khoản: nếu chỉ theo nội dung, lúc khôi phục sau
+        # khi máy tắt, tài khoản thứ hai sẽ nhận nhầm remote_id của tài khoản thứ nhất.
+        self.assertNotEqual(
+            job_key(CONTENT_ID, ACCOUNT),
+            job_key(CONTENT_ID, 'telegram-main'),
+        )
+        self.assertEqual(
+            len({job_key(job.content_id, job.account) for job in self.queue.list_jobs()}), 2
         )
 
 
