@@ -15,6 +15,7 @@ Nơi gọi dừng job, không gọi thêm và không dùng model dự phòng.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -313,6 +314,23 @@ def _provider_error_message(raw: object) -> str:
     return _clean_provider_text(message)
 
 
+# T059 follow-up: OpenRouter trả 404 với thông điệp này khi model tồn tại nhưng không
+# endpoint nào hỗ trợ response_format (JSON mode). Marker so khớp không phân biệt hoa thường.
+_NO_ENDPOINT_PARAMETERS_MARKER = (
+    "no endpoints found that can handle the requested parameters"
+)
+
+
+# Chỉ vai trò ``cheap`` (stories/scoring) được gửi lại không JSON mode: các vai trò có hạn giờ
+# theo cảnh/frame (frame-review, render-director, motion) không được nhân đôi thời gian chờ.
+_JSON_MODE_FALLBACK_ROLES = frozenset({"cheap"})
+
+
+def _json_mode_unsupported(raw: object) -> bool:
+    """404 của OpenRouter báo không endpoint nào nhận tham số của request (JSON mode)."""
+    return _NO_ENDPOINT_PARAMETERS_MARKER in _provider_error_message(raw).casefold()
+
+
 def _request_limit(role: str) -> int:
     """Trần cứng số request của một vai trò (frame-review cần nhiều hơn dây chuyền chữ)."""
     if role == "frame-review":
@@ -414,6 +432,9 @@ class ChatClient:
         self._session_id = str(uuid.uuid4()) if self._session_header else None
         self._reasoning_effort = reasoning_effort
         self._requests = 0
+        # Sau một lần OpenRouter báo không endpoint nào nhận JSON mode, client này không gửi
+        # response_format nữa để không phí request vào cùng một 404.
+        self._json_mode_disabled = False
 
     def __repr__(self) -> str:
         return (
@@ -479,6 +500,9 @@ class ChatClient:
         ``timeout`` là hạn **riêng của lời gọi này** (ví dụ phần ngân sách còn lại của
         bước review frame). Nó chỉ siết thêm: timeout hiệu dụng là giá trị nhỏ hơn giữa
         nó và timeout transport của client, nên không lời gọi nào vượt ngân sách nơi gọi.
+
+        Khi OpenRouter trả 404 báo không endpoint nào nhận ``response_format`` (JSON mode),
+        lời gọi được gửi lại **một lần** không JSON mode; lần gửi lại tính vào trần request.
         """
         if not messages:
             raise ValueError("messages không được rỗng")
@@ -500,9 +524,147 @@ class ChatClient:
                 f"dừng để {budget}"
             )
         self._requests += 1
-        payload = {
+        if self._json_mode_disabled:
+            response_format = None
+        payload = self._build_payload(
+            normalised,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            response_format=response_format,
+        )
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # Cloudflare của OpenCode chặn User-Agent mặc định của urllib (lỗi 1010).
+            "User-Agent": USER_AGENT,
+        }
+        if self._session_header:
+            headers[self._session_header] = self._session_id
+        quota = "model free" if self._provider == "openrouter" else "OpenCode Go"
+        stop = "không gọi tầng trả phí" if self._provider == "openrouter" else "không gọi dự phòng"
+        json_mode_fallback_used = False
+        while True:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            try:
+                status, raw = self._transport(
+                    "POST",
+                    self._api_url,
+                    headers,
+                    body,
+                    effective_timeout,
+                    MAX_RESPONSE_BYTES,
+                )
+            except Exception as exc:
+                # Không kèm ngoại lệ gốc: transport có thể giữ header (chứa key) trong thông điệp.
+                raise ModelError(f"lỗi mạng khi gọi {self._provider_name}: {type(exc).__name__}") from None
+            if status in (402, 429):
+                raise QuotaExhausted(
+                    f"vai trò {self._role} gặp HTTP {status}: hết hạn mức {quota}; dừng, {stop}"
+                )
+            if status != 200:
+                if _raw_quota_hint(raw):
+                    raise QuotaExhausted(
+                        f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức {quota}; dừng, {stop}"
+                    )
+                # T059: nêu provider, model và thông điệp thật của provider để phân biệt lỗi
+                # model id/đường dẫn với lỗi tham số; không kết luận JSON mode là nguyên nhân.
+                message = (
+                    f"vai trò {self._role} gặp HTTP {status} từ {self._provider_name} "
+                    f"(model {_clean_provider_text(self._model)})"
+                )
+                detail = _redact_secrets(_provider_error_message(raw), self._api_key)
+                if detail:
+                    message += f": {detail}"
+                if (
+                    status == 404
+                    and response_format is not None
+                    and not json_mode_fallback_used
+                ):
+                    message += (
+                        "; một khả năng: model không tồn tại hoặc không hỗ trợ "
+                        "response_format (JSON mode) hay tham số khác của request"
+                    )
+                # T059 follow-up: model free tồn tại nhưng không endpoint nào nhận JSON mode.
+                # Gửi lại một lần đúng request không response_format, tính vào trần request.
+                if (
+                    status == 404
+                    and response_format is not None
+                    and not json_mode_fallback_used
+                    and self._provider == "openrouter"
+                    and self._role in _JSON_MODE_FALLBACK_ROLES
+                    and _json_mode_unsupported(raw)
+                    and self._requests < self._max_requests
+                ):
+                    logging.getLogger(__name__).warning(
+                        "vai trò %s: OpenRouter 404 vì không endpoint nào nhận JSON mode "
+                        "(model %s); gửi lại một lần không response_format",
+                        self._role,
+                        _clean_provider_text(self._model),
+                    )
+                    self._requests += 1
+                    json_mode_fallback_used = True
+                    self._json_mode_disabled = True
+                    payload = self._build_payload(
+                        normalised,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        response_format=None,
+                    )
+                    continue
+                raise ModelError(message)
+            if not isinstance(raw, (bytes, bytearray)):
+                raise ModelError(f"{self._provider_name} trả thân không phải bytes")
+            try:
+                envelope = json.loads(bytes(raw).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ModelError(f"phản hồi {self._provider_name} không phải JSON hợp lệ") from None
+            if not isinstance(envelope, dict):
+                raise ModelError(f"phản hồi {self._provider_name} không phải object JSON")
+            if envelope.get("error"):
+                if _is_quota_error(envelope.get("error")):
+                    raise QuotaExhausted(
+                        f"vai trò {self._role} báo hết hạn mức {quota}; dừng, {stop}"
+                    )
+                raise ModelError(f"{self._provider_name} báo lỗi cho request")
+            try:
+                choice = envelope["choices"][0]
+                content = choice["message"]["content"]
+            except (KeyError, IndexError, TypeError):
+                raise ModelError(f"phản hồi {self._provider_name} thiếu choices[0].message.content") from None
+            if (
+                (not isinstance(content, str) or not content.strip())
+                and choice.get("finish_reason") == "length"
+            ):
+                usage = envelope.get("usage")
+                details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+                reasoning_tokens = details.get("reasoning_tokens") if isinstance(details, dict) else None
+                count = (
+                    f" (reasoning_tokens: {reasoning_tokens})"
+                    if type(reasoning_tokens) is int and reasoning_tokens >= 0
+                    else ""
+                )
+                if max_tokens is None:
+                    raise ModelError(f"model chạm giới hạn đầu ra của provider{count}; hãy đổi model")
+                raise ModelError(
+                    f"model dùng hết max_tokens{count}; hãy tăng ngân sách hoặc đổi model"
+                )
+            if not isinstance(content, str):
+                raise ModelError("nội dung model không phải chuỗi")
+            return content
+
+    def _build_payload(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        max_tokens: int | None,
+        temperature: float,
+        response_format: Mapping[str, object] | None,
+    ) -> dict[str, object]:
+        """Thân request chat; JSON mode kèm ``provider.require_parameters`` như cũ."""
+        payload: dict[str, object] = {
             "model": self._model,
-            "messages": normalised,
+            "messages": messages,
             "temperature": temperature,
         }
         if max_tokens is not None:
@@ -513,93 +675,7 @@ class ChatClient:
             payload["response_format"] = dict(response_format)
             if self._provider == "openrouter":
                 payload["provider"] = {"require_parameters": True}
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            # Cloudflare của OpenCode chặn User-Agent mặc định của urllib (lỗi 1010).
-            "User-Agent": USER_AGENT,
-        }
-        if self._session_header:
-            headers[self._session_header] = self._session_id
-        try:
-            status, raw = self._transport(
-                "POST",
-                self._api_url,
-                headers,
-                body,
-                effective_timeout,
-                MAX_RESPONSE_BYTES,
-            )
-        except Exception as exc:
-            # Không kèm ngoại lệ gốc: transport có thể giữ header (chứa key) trong thông điệp.
-            raise ModelError(f"lỗi mạng khi gọi {self._provider_name}: {type(exc).__name__}") from None
-        quota = "model free" if self._provider == "openrouter" else "OpenCode Go"
-        stop = "không gọi tầng trả phí" if self._provider == "openrouter" else "không gọi dự phòng"
-        if status in (402, 429):
-            raise QuotaExhausted(
-                f"vai trò {self._role} gặp HTTP {status}: hết hạn mức {quota}; dừng, {stop}"
-            )
-        if status != 200:
-            if _raw_quota_hint(raw):
-                raise QuotaExhausted(
-                    f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức {quota}; dừng, {stop}"
-                )
-            # T059: nêu provider, model và thông điệp thật của provider để phân biệt lỗi
-            # model id/đường dẫn với lỗi tham số; không kết luận JSON mode là nguyên nhân.
-            message = (
-                f"vai trò {self._role} gặp HTTP {status} từ {self._provider_name} "
-                f"(model {_clean_provider_text(self._model)})"
-            )
-            detail = _redact_secrets(_provider_error_message(raw), self._api_key)
-            if detail:
-                message += f": {detail}"
-            if status == 404 and response_format is not None:
-                message += (
-                    "; một khả năng: model không tồn tại hoặc không hỗ trợ "
-                    "response_format (JSON mode) hay tham số khác của request"
-                )
-            raise ModelError(message)
-        if not isinstance(raw, (bytes, bytearray)):
-            raise ModelError(f"{self._provider_name} trả thân không phải bytes")
-        try:
-            envelope = json.loads(bytes(raw).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ModelError(f"phản hồi {self._provider_name} không phải JSON hợp lệ") from None
-        if not isinstance(envelope, dict):
-            raise ModelError(f"phản hồi {self._provider_name} không phải object JSON")
-        if envelope.get("error"):
-            if _is_quota_error(envelope.get("error")):
-                raise QuotaExhausted(
-                    f"vai trò {self._role} báo hết hạn mức {quota}; dừng, {stop}"
-                )
-            raise ModelError(f"{self._provider_name} báo lỗi cho request")
-        try:
-            choice = envelope["choices"][0]
-            content = choice["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise ModelError(f"phản hồi {self._provider_name} thiếu choices[0].message.content") from None
-        if (
-            (not isinstance(content, str) or not content.strip())
-            and choice.get("finish_reason") == "length"
-        ):
-            usage = envelope.get("usage")
-            details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
-            reasoning_tokens = details.get("reasoning_tokens") if isinstance(details, dict) else None
-            count = (
-                f" (reasoning_tokens: {reasoning_tokens})"
-                if type(reasoning_tokens) is int and reasoning_tokens >= 0
-                else ""
-            )
-            if max_tokens is None:
-                raise ModelError(f"model chạm giới hạn đầu ra của provider{count}; hãy đổi model")
-            raise ModelError(
-                f"model dùng hết max_tokens{count}; hãy tăng ngân sách hoặc đổi model"
-            )
-        if not isinstance(content, str):
-            raise ModelError("nội dung model không phải chuỗi")
-        return content
+        return payload
 
 
 def model_vendor(model: str) -> str:

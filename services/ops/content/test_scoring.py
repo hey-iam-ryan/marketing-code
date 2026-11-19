@@ -24,7 +24,7 @@ from content.scoring import (  # noqa: E402
     parse_scores,
     score_candidates,
 )
-from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
+from content.test_support import FakeTransport, json_body, openrouter_envelope  # noqa: E402
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 API_KEY = "test-key-not-real"
@@ -265,6 +265,41 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(ModelOutputError):
             score_candidates(client, [ITEM], attempts=2)
         self.assertEqual(len(transport.calls), 2)
+
+
+class JsonModeFallbackTest(unittest.TestCase):
+    """T059 follow-up: scoring tự chạy được khi model free không có endpoint cho JSON mode."""
+
+    def test_404_without_parameter_endpoints_retries_without_json_mode(self):
+        pending = [
+            (
+                404,
+                json_body({
+                    "error": {
+                        "message": (
+                            "No endpoints found that can handle the requested "
+                            "parameters. Try another model."
+                        )
+                    }
+                }),
+            ),
+            (200, json_body(openrouter_envelope(json.dumps(VALID)))),
+        ]
+        transport = FakeTransport()
+        transport.add_callable(API_URL, lambda call: pending.pop(0))
+        client = OpenRouterClient(
+            transport, api_key=API_KEY, model=MODEL, max_requests=2
+        )
+        with self.assertLogs("content.llm", level="WARNING"):
+            scores = client.score([ITEM])
+        self.assertEqual(scores[0][0], "c1")
+        self.assertEqual(scores[0][1], 4)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(client.requests_used, 2)
+        first = json.loads(transport.calls[0]["body"])
+        retry = json.loads(transport.calls[1]["body"])
+        self.assertEqual(first["response_format"], {"type": "json_object"})
+        self.assertNotIn("response_format", retry)
 
 
 class EnvTest(unittest.TestCase):
