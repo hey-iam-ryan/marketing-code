@@ -2,6 +2,7 @@
 id: T082
 title: "[Hậu] POC đẩy video vào hộp thư TikTok"
 stream: S3
+issue: 431
 status: dang-lam
 wait: []
 ---
