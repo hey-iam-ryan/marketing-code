@@ -324,7 +324,12 @@ def client_from_env(
         )
     except ModelConfigError as exc:
         if model_env == ENV_MODEL:
-            raise
+            if provider == "openrouter":
+                raise
+            # Đừng gợi ý sửa MODEL_CHEAP: caption và analyst luôn gọi OpenRouter.
+            raise ModelConfigError(
+                f"{exc}; với {ENV_PROVIDER}={provider}, đặt {ENV_STORY_MODEL} thay vì sửa {ENV_MODEL}"
+            ) from None
         # Lỗi model của vai trò cheap ghi tên MODEL_CHEAP; chỉ đúng biến người vận hành đã đặt.
         raise ModelConfigError(str(exc).replace(ENV_MODEL, model_env)) from None
 

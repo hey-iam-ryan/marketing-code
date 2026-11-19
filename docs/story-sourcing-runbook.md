@@ -128,7 +128,9 @@ fi
 
   Chạy lệnh từ thư mục Compose trên máy vận hành; lưu output và mã thoát theo mục 2.
   Đổi lâu dài bằng GitHub Variable `STORY_LLM_PROVIDER` và `STORY_MODEL` (Deploy ghi vào
-  `ops.env`), không đặt model OpenCode Go vào `MODEL_CHEAP`: biến đó còn dùng cho caption
+  `ops.env`; xóa Variable không xóa dòng đã ghi, muốn quay về `MODEL_CHEAP` thì đặt Variable
+  `STORY_LLM_PROVIDER=openrouter` và sửa dòng `STORY_MODEL` trên server), không đặt model
+  OpenCode Go vào `MODEL_CHEAP`: biến đó còn dùng cho caption
   (`content/run_package.py`) và đề xuất của analyst (`analyst/weekly.py`), hai chỗ này luôn
   gọi OpenRouter nên sẽ báo lỗi cấu hình nếu gặp model OpenCode Go.
 - Chuyển chuyện đã duyệt sang T032 (cùng thư mục `services/ops`): `--content-id` là **bắt

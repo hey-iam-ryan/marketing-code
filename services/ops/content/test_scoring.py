@@ -342,6 +342,12 @@ class EnvTest(unittest.TestCase):
             client_from_env(FakeTransport(), environ={**env, ENV_STORY_MODEL: "unsupported"})
         self.assertIn(ENV_STORY_MODEL, str(ctx.exception))
 
+    def test_opencode_go_without_story_model_points_to_story_model(self):
+        env = {ENV_PROVIDER: "opencode-go", ENV_MODEL: MODEL, "OPENCODE_API_KEY": API_KEY}
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ=env)
+        self.assertIn(ENV_STORY_MODEL, str(ctx.exception))
+
     def test_blank_story_model_falls_back_to_model_cheap(self):
         transport = FakeTransport().add(API_URL, 200, openrouter_envelope(json.dumps(VALID)))
         env = {ENV_API_KEY: API_KEY, ENV_MODEL: MODEL, ENV_STORY_MODEL: "  "}
