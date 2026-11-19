@@ -168,6 +168,22 @@
   color: var(--color-muted-foreground, #8fa69c);
 }
 
+.mp-wip {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border, #2a564d);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--color-muted-foreground, #8fa69c);
+  white-space: nowrap;
+}
+
+.mp-wip-over {
+  color: var(--color-destructive, #f0726a);
+  border-color: var(--color-destructive, #f0726a);
+  background: color-mix(in srgb, var(--color-destructive, #f0726a) 15%, transparent);
+}
+
 .mp-lanehead {
   grid-column: 1 / -1;
   display: flex;
@@ -358,7 +374,8 @@
   color: var(--color-destructive, #f0726a);
   background: color-mix(in srgb, var(--color-destructive, #f0726a) 15%, transparent);
 }
-.mp-badge-todo {
+.mp-badge-todo,
+.mp-badge-missing {
   color: var(--color-muted-foreground, #8fa69c);
   background: color-mix(in srgb, var(--color-muted-foreground, #8fa69c) 10%, transparent);
 }
@@ -759,7 +776,7 @@ body.mp-resizing {
   font-weight: 700;
 }
 
-.mp-check-copy small {
+:where(.mp-check-copy) small {
   display: block;
   font-size: 11.5px;
   color: var(--color-muted-foreground, #8fa69c);
@@ -782,7 +799,8 @@ body.mp-resizing {
 }
 .mp-tone-todo,
 .mp-tone-missing,
-.mp-tone-not_recorded {
+.mp-tone-not_recorded,
+.mp-tone-not_reached {
   color: var(--color-muted-foreground, #8fa69c);
 }
 
