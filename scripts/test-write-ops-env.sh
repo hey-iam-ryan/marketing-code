@@ -142,11 +142,15 @@ sed -n '/^write_ops_mcp_env() /,/^}/p' "$ROOT/scripts/deploy.sh" >"$TMP/write_op
 source "$TMP/write_ops_mcp_env.sh"
 printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
   'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \
-  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=excluded' \
+  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=cheap' \
+  'STORY_LLM_PROVIDER=openrouter' 'STORY_LLM_MAX_REQUESTS=2' \
+  'STORY_LLM_MAX_TOKENS=16000' 'MODEL_MOTION=excluded' \
   'PLANNER_GITHUB_TOKEN=fake-private' 'TELEGRAM_OWNER_ID=123' >"$TMP/source-fixture"
 printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
   'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \
-  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' >"$TMP/expected-fixture"
+  'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=cheap' \
+  'STORY_LLM_PROVIDER=openrouter' 'STORY_LLM_MAX_REQUESTS=2' \
+  'STORY_LLM_MAX_TOKENS=16000' >"$TMP/expected-fixture"
 if write_ops_mcp_env "$TMP/source-fixture" "$TMP/output-fixture" >"$TMP/out" 2>&1 \
    && cmp -s "$TMP/expected-fixture" "$TMP/output-fixture" \
    && [ "$(perm "$TMP/output-fixture")" = 600 ] && [ ! -s "$TMP/out" ]; then

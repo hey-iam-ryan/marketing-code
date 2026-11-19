@@ -59,7 +59,7 @@ write_ops_mcp_env() {  # $1 = ops.env, $2 = ops-mcp.env
   tmp="$(mktemp "${target}.tmp.XXXXXX")"
   chmod 600 "$tmp"
   if [ -f "$source" ]; then
-    if ! awk -F= '$1 ~ /^(TELEGRAM_CHANNEL_BOT_TOKEN|OPENROUTER_API_KEY|OPENCODE_API_KEY|MODEL_WRITER_VN|MODEL_REVIEWER|TEXT_LLM_PROVIDER|TEXT_LLM_MAX_REQUESTS)$/ { print }' "$source" >"$tmp"; then
+    if ! awk -F= '$1 ~ /^(TELEGRAM_CHANNEL_BOT_TOKEN|OPENROUTER_API_KEY|OPENCODE_API_KEY|MODEL_WRITER_VN|MODEL_REVIEWER|MODEL_CHEAP|TEXT_LLM_PROVIDER|TEXT_LLM_MAX_REQUESTS|STORY_LLM_PROVIDER|STORY_LLM_MAX_REQUESTS|STORY_LLM_MAX_TOKENS)$/ { print }' "$source" >"$tmp"; then
       rm -f "$tmp"
       return 1
     fi
