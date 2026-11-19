@@ -1,7 +1,7 @@
 ---
 phase: 02
 title: "Đối chiếu tin RSS bằng GDELT DOC 2.0"
-status: pending
+status: completed
 risk: medium-high
 ---
 

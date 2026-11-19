@@ -1,7 +1,7 @@
 ---
 phase: 01
 title: "Danh mục nguồn và tỉ lệ Wikipedia"
-status: pending
+status: completed
 risk: medium
 ---
 

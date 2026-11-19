@@ -16,7 +16,9 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 | `MODEL_CHEAP` | có | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
 | `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 16000 |
-| `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay bộ mặc định, cách nhau dấu phẩy |
+| `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay toàn bộ danh mục mặc định, cách nhau dấu phẩy |
+| `STORY_FEED_BUDGET_SECONDS` | không | Tổng thời gian đọc feed RSS mỗi lượt, mặc định 90 giây |
+| `STORY_GDELT_ENABLED` | không | `1` (mặc định) tra GDELT để đối chiếu tin RSS; `0` tắt |
 
 Key và model nằm trong file key **ngoài repo**, mặc định
 `$HOME/marketing-deploy/shared/secrets/ops.env`, quyền `600`. Không `cat`, không `echo`,
@@ -84,15 +86,24 @@ fi
   `exit=` với bảng ở mục 3.
 - `--limit 10 --top 5` là mặc định của CLI; ghi rõ để không nhầm với lượt thử.
 - **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
-- Nguồn mặc định: Wikipedia ("On this day", "Featured", "Random") và RSS BBC World,
-  Guardian World, NPR World. Đổi bằng `--rss <url>` (lặp lại được) hoặc
-  `STORY_RSS_FEEDS`; bỏ ứng viên Wikipedia bằng `--no-wikipedia` (vẫn tra Wikipedia
+- Nguồn mặc định: danh mục khoảng 25 feed RSS/Atom chia bốn nhóm (tin quốc tế, khoa học và
+  khám phá, lịch sử và văn hóa, báo Việt Nam), xem `DEFAULT_RSS_CATALOG` trong
+  `services/ops/content/sources.py`. Ứng viên được xen kẽ giữa các nhóm, feed đứng đầu mỗi nhóm
+  đổi theo ngày. Wikipedia ("On this day" rồi "Featured") chiếm tối đa `round(limit × 0,2)` ứng
+  viên (2 với `--limit 10`) và chỉ lấp thêm chỗ trống khi thiếu tin báo. Đọc feed tuần tự trong
+  `STORY_FEED_BUDGET_SECONDS`; hết ngân sách thì bỏ các feed còn lại kèm một cảnh báo. Đổi bằng
+  `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS` (thay toàn bộ danh mục); bỏ ứng viên Wikipedia bằng `--no-wikipedia` (vẫn tra Wikipedia
   API để lấy nguồn đối chiếu cho tin RSS); chọn ngày bằng
   `--today YYYY-MM-DD`.
 - Với ứng viên Wikipedia, code lấy wikitext qua Action API, chọn tối đa 8 tham chiếu
   khác tên miền và đưa tiêu đề nguồn cùng câu chứa tham chiếu vào dữ liệu chấm. Với ứng viên
-  RSS, code đối chiếu tối đa 3 tin cùng sự kiện từ các feed khác tên miền đã đọc, rồi thêm
-  tối đa 3 kết quả tìm kiếm Wikipedia. Không tải nội dung trang đích; trùng khớp tiêu đề
+  RSS, code đối chiếu theo thứ tự: (1) tối đa 3 tin cùng sự kiện từ các feed khác tên miền đã
+  đọc; (2) nếu bước 1 không có gì và `STORY_GDELT_ENABLED` khác `0`, tra GDELT DOC 2.0 API
+  (miễn phí, không key) và giữ tối đa 3 bài khớp tiêu đề, khác tên miền, không bị chặn, không
+  thuộc danh sách site UGC/thông cáo `GDELT_EXCLUDED_DOMAINS` (`content/gdelt.py`); (3) tối đa
+  3 kết quả tìm kiếm Wikipedia. Lỗi ở bước 2 hoặc 3 chỉ là cảnh báo, không làm mất bằng chứng
+  của bước khác. Request GDELT cách nhau tối thiểu 5,5 giây; phản hồi giới hạn tần suất được thử
+  lại một lần. Không tải nội dung trang đích; trùng khớp tiêu đề
   không bảo đảm các nguồn xác nhận cùng tình tiết.
   Trong mỗi feed, tin có đối chiếu được ưu tiên chọn trước; thứ tự pool không đổi. Danh sách
   ứng viên bỏ tin trùng sự kiện với tin đã chọn; bản ở báo kia chỉ làm nguồn đối chiếu. Heuristic
@@ -152,7 +163,7 @@ vẫn phải mở nguồn và kiểm tra nội dung khi duyệt.
 | `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
 | `2` | Cấu hình model sai: `STORY_LLM_PROVIDER` không hợp lệ, thiếu key của provider hoặc `MODEL_CHEAP`, model OpenRouter không có hậu tố `:free`, model OpenCode Go không được phép, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
 
-Lỗi riêng của một nguồn (Wikipedia/RSS) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
+Lỗi riêng của một nguồn (Wikipedia/RSS/GDELT) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
 khi không còn ứng viên nào thì mới có mã `1`. Cảnh báo `nguồn đối chiếu cho c<ID>`
 nghĩa là không lấy được nguồn đối chiếu của ứng viên đó; ứng viên vẫn được chấm. Cảnh báo
 `đủ 2 nguồn khác tên miền trong danh sách nguồn đã lấy` cho biết ứng viên bị loại vì không

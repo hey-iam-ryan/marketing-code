@@ -1,7 +1,7 @@
 ---
 phase: 03
 title: "Tài liệu, task và chạy thật"
-status: pending
+status: in-progress
 risk: low
 ---
 

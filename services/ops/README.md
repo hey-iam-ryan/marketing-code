@@ -156,8 +156,11 @@ python3 -m content stories --limit 10 --top 5
   tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 16000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
-- Nguồn mặc định: Wikipedia "On this day"/"Featured"/"Random" và RSS BBC World, Guardian
-  World, NPR World. Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b`.
+- Nguồn mặc định (T081): danh mục `DEFAULT_RSS_CATALOG` trong `content/sources.py`, khoảng 25
+  feed thuộc bốn nhóm (tin quốc tế, khoa học, lịch sử và văn hóa, báo Việt Nam), xen kẽ giữa các
+  nhóm và xoay feed đầu theo ngày. Wikipedia "On this day"/"Featured" tối đa `round(limit × 0,2)`
+  ứng viên, chỉ lấp thêm khi thiếu tin báo. Đọc feed trong `STORY_FEED_BUDGET_SECONDS` (mặc định
+  90). Đổi feed bằng `--rss <url>` (lặp lại được) hoặc `STORY_RSS_FEEDS=a,b` (thay toàn bộ danh mục).
 - **Nguồn xu hướng (plan `261116-0956` phase 01):** mặc định bật, mỗi nguồn tắt được bằng
   cấu hình; lỗi của từng nước/geo/subreddit/feed chỉ thêm cảnh báo và bỏ qua phần đó, không
   làm hỏng lượt chạy. Cả lượt lấy trend có ngân sách thời gian tổng
@@ -207,8 +210,10 @@ python3 -m content stories --limit 10 --top 5
     mạng xã hội/Google không chiếm suất của ứng viên kiểm chứng được.
 - `--today YYYY-MM-DD`, `--language en`, `--no-wikipedia` (bỏ ứng viên Wikipedia, vẫn tra
   Wikipedia API lấy nguồn đối chiếu), `--max-requests N`, `--json`.
-- Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc và
-  tối đa 3 kết quả tìm kiếm Wikipedia. Ứng viên Wikipedia có tối đa 8 tham chiếu khác tên
+- Ứng viên RSS được đối chiếu tối đa 3 tin cùng sự kiện từ feed khác tên miền đã đọc; nếu
+  không có, tra GDELT DOC 2.0 API (`content/gdelt.py`, tắt bằng `STORY_GDELT_ENABLED=0`) và giữ
+  tối đa 3 bài khớp tiêu đề ở tên miền khác, bỏ site UGC/thông cáo; sau đó thêm tối đa 3 kết
+  quả tìm kiếm Wikipedia. Lỗi GDELT hoặc tìm kiếm Wikipedia chỉ là cảnh báo. Ứng viên Wikipedia có tối đa 8 tham chiếu khác tên
   miền, kèm tiêu đề nguồn và câu chứa tham chiếu từ wikitext. Code không tải trang đích;
   các kết quả cần được kiểm tra nội dung khi duyệt. Tin RSS có đối chiếu được ưu tiên chọn
   trong từng feed, và danh sách ứng viên bỏ tin trùng sự kiện với tin đã chọn (bản ở báo kia

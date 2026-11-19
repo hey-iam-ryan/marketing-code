@@ -1,6 +1,6 @@
 ---
 title: "Đa dạng nguồn chuyện uy tín, giảm phụ thuộc Wikipedia"
-status: pending
+status: in-progress
 level: rui-ro
 branch: feat/diversify-story-sources
 created: 2026-11-19
@@ -35,9 +35,9 @@ task: T081
 
 | # | Phase | File chính | Phụ thuộc | Trạng thái |
 |---|---|---|---|---|
-| 1 | [Danh mục nguồn và tỉ lệ Wikipedia](phase-01-source-catalog-and-wikipedia-share.md) | `content/sources.py`, `planner/settings.py` | — | pending |
-| 2 | [Đối chiếu bằng GDELT](phase-02-gdelt-corroboration.md) | `content/gdelt.py` (mới), `content/corroborate.py`, `content/http.py`, `content/__main__.py` | — (khác file phase 1) | pending |
-| 3 | [Tài liệu, task và chạy thật](phase-03-docs-task-and-live-run.md) | docs, `infra/settings.env.example`, `tasks/T081-*.md` | 1, 2 | pending |
+| 1 | [Danh mục nguồn và tỉ lệ Wikipedia](phase-01-source-catalog-and-wikipedia-share.md) | `content/sources.py`, `planner/settings.py` | — | completed |
+| 2 | [Đối chiếu bằng GDELT](phase-02-gdelt-corroboration.md) | `content/gdelt.py` (mới), `content/corroborate.py`, `content/http.py`, `content/__main__.py` | — (khác file phase 1) | completed |
+| 3 | [Tài liệu, task và chạy thật](phase-03-docs-task-and-live-run.md) | docs, `infra/settings.env.example`, `tasks/T081-*.md` | 1, 2 | in-progress |
 
 Phase 1 và 2 không sửa trùng file nên có thể giao 2 worker cook song song. Phase 2 chỉ import `Candidate`,
 `same_event`, `title_words` có sẵn từ `sources.py`, không phụ thuộc thay đổi của phase 1.
