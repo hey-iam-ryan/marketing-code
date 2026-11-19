@@ -5631,11 +5631,10 @@ class ApprovalService:
                             content_id=fresh.content_id,
                             authorized=True,
                         )
-                    self._defer_notification(
-                        notifications,
-                        lambda: self._answer(callback_id, PROCESSING_TEXT),
-                    )
                     fresh = self._store.get_request(short_id) or fresh
+                # Trả lời callback trước bước chậm (xóa video đã hẹn có thể tới 15 giây):
+                # ngoài khóa, và trước khi ``_reject_locked`` gọi mạng.
+                self._answer(callback_id, PROCESSING_TEXT)
                 return self._reject_locked(
                     fresh,
                     from_id,
@@ -6026,11 +6025,9 @@ class ApprovalService:
                     content_id=fresh.content_id,
                     authorized=True,
                 )
-            self._defer_notification(
-                notifications,
-                lambda: self._answer(callback_id, PROCESSING_TEXT),
-            )
             scan = self._scan_cancellations_locked(fresh, now)
+        # Trả lời callback trước lời gọi xóa (có thể tới 15 giây), ngoài khóa.
+        self._answer(callback_id, PROCESSING_TEXT)
         # Xóa video đã hẹn là lời gọi mạng: chạy ngoài ``_delegation_lock``.
         self._execute_deletions(scan, now)
         with self._delegation_lock:
