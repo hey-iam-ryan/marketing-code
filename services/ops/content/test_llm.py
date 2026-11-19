@@ -25,7 +25,7 @@ from content.llm import (  # noqa: E402
     model_vendor,
     role_client_from_env,
 )
-from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
+from content.test_support import FakeTransport, json_body, openrouter_envelope  # noqa: E402
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 API_KEY = "test-key-not-real"
@@ -575,6 +575,113 @@ class HttpErrorDiagnosticsTest(unittest.TestCase):
         self.assertIn("OpenCode Go", message)
         self.assertIn("deepseek-v4.1-flash", message)
         self.assertIn("Unknown model", message)
+
+
+NO_ENDPOINTS_PARAMETERS = "No endpoints found that can handle the requested parameters"
+
+
+class JsonModeFallbackTest(unittest.TestCase):
+    """404 do JSON mode không được endpoint nào hỗ trợ: gửi lại một lần, không JSON mode."""
+
+    def _transport(self, *responses):
+        transport = FakeTransport()
+        pending = [
+            (status, raw if isinstance(raw, bytes) else json_body(raw))
+            for status, raw in responses
+        ]
+        transport.add_callable(API_URL, lambda call: pending.pop(0))
+        return transport
+
+    def test_fallback_returns_second_reply_and_logs_one_warning(self):
+        transport = self._transport(
+            (404, {"error": {"message": f"{NO_ENDPOINTS_PARAMETERS}."}}),
+            (200, openrouter_envelope("kết quả lần hai")),
+        )
+        client = make_client(transport)
+        with self.assertLogs("content.llm", level="WARNING") as logs:
+            content = client.complete(
+                "hệ thống", "người dùng", response_format={"type": "json_object"}
+            )
+        self.assertEqual(content, "kết quả lần hai")
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(client.requests_used, 2)
+        self.assertEqual(len(logs.output), 1)
+        for secret in ("hệ thống", "người dùng", API_KEY):
+            self.assertNotIn(secret, logs.output[0])
+
+    def test_retry_payload_is_the_plain_request_without_json_mode(self):
+        transport = self._transport(
+            (404, {"error": {"message": f"{NO_ENDPOINTS_PARAMETERS}."}}),
+            (200, openrouter_envelope("ok")),
+        )
+        with self.assertLogs("content.llm", level="WARNING"):
+            make_client(transport).complete(
+                "system", "user", response_format={"type": "json_object"}
+            )
+        first = json.loads(transport.calls[0]["body"])
+        retry = json.loads(transport.calls[1]["body"])
+        self.assertEqual(first["response_format"], {"type": "json_object"})
+        self.assertEqual(first["provider"], {"require_parameters": True})
+        self.assertNotIn("response_format", retry)
+        self.assertNotIn("provider", retry)
+        self.assertEqual(retry["messages"], first["messages"])
+        self.assertEqual(retry["model"], first["model"])
+
+    def test_cap_exhausted_raises_the_original_error_without_retry(self):
+        transport = self._transport(
+            (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+        )
+        client = make_client(transport, max_requests=1)
+        with self.assertRaises(ModelError) as ctx:
+            client.complete("system", "user", response_format={"type": "json_object"})
+        self.assertIn("HTTP 404", str(ctx.exception))
+        self.assertIn(NO_ENDPOINTS_PARAMETERS, str(ctx.exception))
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(client.requests_used, 1)
+
+    def test_other_404_messages_are_not_retried(self):
+        for message in ("No endpoints found for this model", "Not Found"):
+            with self.subTest(message=message):
+                transport = self._transport((404, {"error": {"message": message}}))
+                client = make_client(transport)
+                with self.assertRaises(ModelError):
+                    client.complete(
+                        "system", "user", response_format={"type": "json_object"}
+                    )
+                self.assertEqual(len(transport.calls), 1)
+                self.assertEqual(client.requests_used, 1)
+
+    def test_second_failure_keeps_todays_model_error(self):
+        transport = self._transport(
+            (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+            (404, {"error": {"message": "still no endpoints"}}),
+        )
+        client = make_client(transport)
+        with self.assertLogs("content.llm", level="WARNING"):
+            with self.assertRaises(ModelError) as ctx:
+                client.complete(
+                    "system", "user", response_format={"type": "json_object"}
+                )
+        self.assertIn("still no endpoints", str(ctx.exception))
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(client.requests_used, 2)
+
+    def test_opencode_go_never_takes_the_fallback(self):
+        transport = self._transport(
+            (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+        )
+        client = ChatClient(
+            transport,
+            api_key=API_KEY,
+            model="deepseek-v4.1-flash",
+            provider="opencode-go",
+            max_requests=2,
+        )
+        with self.assertRaises(ModelError) as ctx:
+            client.complete("system", "user", response_format={"type": "json_object"})
+        self.assertIn("OpenCode Go", str(ctx.exception))
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(client.requests_used, 1)
 
 
 class MotionProviderTest(unittest.TestCase):
