@@ -999,7 +999,23 @@
     return rows;
   }
 
+  var DRAWER_DEFAULT_WIDTH = 680;
+  var DRAWER_MIN_WIDTH = 420;
+  var DRAWER_STORAGE_KEY = "marketing-pipeline.drawerWidth";
+
+  // Width of the detail drawer: at least readable, never wider than the viewport
+  // minus a strip of board on wide screens; full width on small screens.
+  function clampDrawerWidth(value, viewport) {
+    var width = typeof value === "number" && isFinite(value) ? value : DRAWER_DEFAULT_WIDTH;
+    var view = typeof viewport === "number" && isFinite(viewport) && viewport > 0 ? viewport : width;
+    var max = view <= 760 ? view : view - 80;
+    var min = Math.min(DRAWER_MIN_WIDTH, max);
+    return Math.round(Math.max(min, Math.min(width, max)));
+  }
+
   var MODEL = {
+    DRAWER_DEFAULT_WIDTH: DRAWER_DEFAULT_WIDTH,
+    clampDrawerWidth: clampDrawerWidth,
     EMPTY_MESSAGE: EMPTY_MESSAGE,
     LONG_STATE_MINUTES: LONG_STATE_MINUTES,
     MAIN_STATES: MAIN_STATES,
@@ -2185,8 +2201,64 @@
     ["audit", "Audit"],
   ];
 
+  function readDrawerWidth() {
+    try {
+      var saved = Number(window.localStorage.getItem(DRAWER_STORAGE_KEY));
+      return saved > 0 ? saved : DRAWER_DEFAULT_WIDTH;
+    } catch (error) {
+      return DRAWER_DEFAULT_WIDTH;
+    }
+  }
+
+  function saveDrawerWidth(width) {
+    try {
+      window.localStorage.setItem(DRAWER_STORAGE_KEY, String(width));
+    } catch (error) {
+      // Storage can be blocked; the width then lasts only for this page.
+    }
+  }
+
   function Drawer(props) {
     var job = props.job;
+    var sized = useState(function () {
+      return clampDrawerWidth(readDrawerWidth(), window.innerWidth);
+    });
+    var drawerWidth = sized[0];
+    var setDrawerWidth = sized[1];
+    function startResize(event) {
+      if (event.button !== undefined && event.button !== 0) return;
+      event.preventDefault();
+      var latest = drawerWidth;
+      function onMove(moveEvent) {
+        latest = clampDrawerWidth(window.innerWidth - moveEvent.clientX, window.innerWidth);
+        setDrawerWidth(latest);
+      }
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        document.body.classList.remove("mp-resizing");
+        saveDrawerWidth(latest);
+      }
+      document.body.classList.add("mp-resizing");
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    }
+    function resizeByKey(event) {
+      var step = event.shiftKey ? 80 : 20;
+      var next = null;
+      if (event.key === "ArrowLeft") next = drawerWidth + step;
+      else if (event.key === "ArrowRight") next = drawerWidth - step;
+      if (next === null) return;
+      event.preventDefault();
+      next = clampDrawerWidth(next, window.innerWidth);
+      setDrawerWidth(next);
+      saveDrawerWidth(next);
+    }
+    function resetWidth() {
+      var next = clampDrawerWidth(DRAWER_DEFAULT_WIDTH, window.innerWidth);
+      setDrawerWidth(next);
+      saveDrawerWidth(next);
+    }
     var selectedTab = useState("flow");
     var tab = selectedTab[0];
     var setTab = selectedTab[1];
@@ -2267,7 +2339,20 @@
           role: "dialog",
           "aria-modal": "true",
           "aria-label": "Details for " + MODEL.titleOf(job),
+          style: { width: drawerWidth + "px" },
         },
+        h("div", {
+          className: "mp-drawer-resize",
+          role: "separator",
+          "aria-orientation": "vertical",
+          "aria-label": "Resize details panel",
+          "aria-valuenow": drawerWidth,
+          tabIndex: 0,
+          title: "Drag to resize · double-click to reset",
+          onPointerDown: startResize,
+          onDoubleClick: resetWidth,
+          onKeyDown: resizeByKey,
+        }),
         h(
           "div",
           { className: "mp-drawer-head" },

@@ -278,3 +278,13 @@ test("board groups cards under Dispatcher columns and lane split", () => {
   assert.equal(packaging.flowing.length, 1);
   assert.equal(packaging.flowing[0].content_id, "vn-0348");
 });
+
+test("drawer width is clamped between a readable minimum and the viewport", () => {
+  assert.equal(model.DRAWER_DEFAULT_WIDTH, 680);
+  assert.equal(model.clampDrawerWidth(900, 1600), 900);
+  assert.equal(model.clampDrawerWidth(200, 1600), 420);
+  assert.equal(model.clampDrawerWidth(1580, 1600), 1520);
+  assert.equal(model.clampDrawerWidth(800, 600), 600);
+  assert.equal(model.clampDrawerWidth("wide", 1600), 680);
+  assert.equal(model.clampDrawerWidth(null, 1600), 680);
+});
