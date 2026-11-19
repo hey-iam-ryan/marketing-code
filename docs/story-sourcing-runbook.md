@@ -13,7 +13,8 @@ Chạy trên máy Giám đốc (Python 3.12, như CI), tại thư mục `service
 |---|---|---|
 | `STORY_LLM_PROVIDER` | không | `openrouter` (mặc định) hoặc `opencode-go` |
 | `OPENROUTER_API_KEY` / `OPENCODE_API_KEY` | có | Key của provider đã chọn. Chỉ đi trong header `Authorization`, không vào prompt/log/lỗi |
-| `MODEL_CHEAP` | có | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
+| `STORY_MODEL` | không | Model id riêng cho chấm chuyện; trống thì dùng `MODEL_CHEAP`. Trên server đặt `STORY_LLM_PROVIDER=opencode-go`, `STORY_MODEL=deepseek-v4.1-flash` |
+| `MODEL_CHEAP` | có nếu thiếu `STORY_MODEL` | Model id của provider đã chọn; OpenRouter yêu cầu hậu tố `:free` và hỗ trợ JSON mode (`response_format`), OpenCode Go yêu cầu model trong danh sách cho phép |
 | `STORY_LLM_MAX_REQUESTS` | không | Trần request mỗi lượt, 1–5, mặc định 2 |
 | `STORY_LLM_MAX_TOKENS` | không | Trần token mỗi request chấm, 1000–32000, mặc định 16000 |
 | `STORY_RSS_FEEDS` | không | Feed RSS/Atom thay toàn bộ danh mục mặc định, cách nhau dấu phẩy |
@@ -117,17 +118,19 @@ fi
   báo lỗi (trường hợp xấu nhất khoảng 17 phút cho 13 request); khi đó dừng và chạy lại sau.
 - Một lượt tốn 1–2 request model (mặc định `STORY_LLM_MAX_REQUESTS=2`, tối đa 5).
   OpenRouter chỉ nhận model `:free` hỗ trợ JSON mode; không có fallback trả phí.
-- Để thử riêng một lượt trong container Ops, thay tên model bằng model OpenCode Go được
-  phép và dùng key `OPENCODE_API_KEY` đã có trong môi trường container:
+- Để thử riêng một lượt trong container Ops với provider/model khác, đặt hai biến bằng `-e`
+  (ví dụ OpenCode Go, dùng key `OPENCODE_API_KEY` đã có trong môi trường container):
 
   ```sh
-  docker compose exec -T -e STORY_LLM_PROVIDER=opencode-go -e MODEL_CHEAP=deepseek-v4.1-flash ops \
+  docker compose exec -T -e STORY_LLM_PROVIDER=opencode-go -e STORY_MODEL=deepseek-v4.1-flash ops \
     python3 -m content stories --limit 10 --top 5 --json
   ```
 
   Chạy lệnh từ thư mục Compose trên máy vận hành; lưu output và mã thoát theo mục 2.
-  Chỉ đổi provider/model bằng `-e` cho từng lệnh như trên, không ghi `STORY_LLM_PROVIDER`
-  hay `MODEL_CHEAP` của OpenCode Go vào `ops.env`: `MODEL_CHEAP` còn dùng cho caption
+  Đổi lâu dài bằng GitHub Variable `STORY_LLM_PROVIDER` và `STORY_MODEL` (Deploy ghi vào
+  `ops.env`; xóa Variable không xóa dòng đã ghi, muốn quay về `MODEL_CHEAP` thì đặt Variable
+  `STORY_LLM_PROVIDER=openrouter` và sửa dòng `STORY_MODEL` trên server), không đặt model
+  OpenCode Go vào `MODEL_CHEAP`: biến đó còn dùng cho caption
   (`content/run_package.py`) và đề xuất của analyst (`analyst/weekly.py`), hai chỗ này luôn
   gọi OpenRouter nên sẽ báo lỗi cấu hình nếu gặp model OpenCode Go.
 - Chuyển chuyện đã duyệt sang T032 (cùng thư mục `services/ops`): `--content-id` là **bắt
@@ -161,7 +164,7 @@ vẫn phải mở nguồn và kiểm tra nội dung khi duyệt.
 |---|---|
 | `0` | Có ít nhất một chuyện đủ điều kiện |
 | `1` | Không có chuyện nào đủ điều kiện (kể cả khi không lấy được ứng viên nào), hoặc lượt chấm lỗi: mạng/HTTP, quota hoặc chạm trần request, đầu ra model sai schema, lỗi giá trị/đọc-ghi |
-| `2` | Cấu hình model sai: `STORY_LLM_PROVIDER` không hợp lệ, thiếu key của provider hoặc `MODEL_CHEAP`, model OpenRouter không có hậu tố `:free`, model OpenCode Go không được phép, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
+| `2` | Cấu hình model sai: `STORY_LLM_PROVIDER` không hợp lệ, thiếu key của provider hoặc cả `STORY_MODEL` lẫn `MODEL_CHEAP`, model OpenRouter không có hậu tố `:free`, model OpenCode Go không được phép, `STORY_LLM_MAX_REQUESTS` hoặc `STORY_LLM_MAX_TOKENS` sai, hoặc tham số CLI sai (argparse) |
 
 Lỗi riêng của một nguồn (Wikipedia/RSS/GDELT) chỉ là cảnh báo `⚠️` và lượt chạy tiếp tục; chỉ
 khi không còn ứng viên nào thì mới có mã `1`. Cảnh báo `nguồn đối chiếu cho c<ID>`

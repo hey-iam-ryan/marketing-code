@@ -2,6 +2,7 @@
 id: T081
 title: "Đa dạng nguồn chuyện uy tín, giảm phụ thuộc Wikipedia"
 stream: S2
+issue: 418
 status: dang-lam
 wait: []
 ---

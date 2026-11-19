@@ -13,6 +13,7 @@ from content.scoring import (  # noqa: E402
     ENV_MAX_TOKENS,
     ENV_MODEL,
     ENV_PROVIDER,
+    ENV_STORY_MODEL,
     BudgetExceeded,
     ModelConfigError,
     ModelError,
@@ -327,6 +328,31 @@ class EnvTest(unittest.TestCase):
             client_from_env(FakeTransport(), environ={**env, ENV_MODEL: ""})
         self.assertIn(ENV_MODEL, str(ctx.exception))
         self.assertNotIn(":free", str(ctx.exception))
+
+    def test_story_model_overrides_model_cheap(self):
+        url = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        transport = FakeTransport().add(url, 200, openrouter_envelope(json.dumps(VALID)))
+        env = {
+            ENV_PROVIDER: "opencode-go", ENV_STORY_MODEL: "deepseek-v4.1-flash",
+            ENV_MODEL: MODEL, "OPENCODE_API_KEY": API_KEY,
+        }
+        client_from_env(transport, environ=env).score([ITEM])
+        self.assertEqual(json.loads(transport.calls[0]["body"])["model"], "deepseek-v4.1-flash")
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ={**env, ENV_STORY_MODEL: "unsupported"})
+        self.assertIn(ENV_STORY_MODEL, str(ctx.exception))
+
+    def test_opencode_go_without_story_model_points_to_story_model(self):
+        env = {ENV_PROVIDER: "opencode-go", ENV_MODEL: MODEL, "OPENCODE_API_KEY": API_KEY}
+        with self.assertRaises(ModelConfigError) as ctx:
+            client_from_env(FakeTransport(), environ=env)
+        self.assertIn(ENV_STORY_MODEL, str(ctx.exception))
+
+    def test_blank_story_model_falls_back_to_model_cheap(self):
+        transport = FakeTransport().add(API_URL, 200, openrouter_envelope(json.dumps(VALID)))
+        env = {ENV_API_KEY: API_KEY, ENV_MODEL: MODEL, ENV_STORY_MODEL: "  "}
+        client_from_env(transport, environ=env).score([ITEM])
+        self.assertEqual(json.loads(transport.calls[0]["body"])["model"], MODEL)
 
     def test_empty_provider_defaults_to_openrouter(self):
         transport = FakeTransport().add(API_URL, 200, openrouter_envelope(json.dumps(VALID)))

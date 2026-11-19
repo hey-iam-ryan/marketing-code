@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 60/81 task xong.
+Tiến độ chung: 60/82 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -56,11 +56,11 @@ Tiến độ: 24/31
 | T074 | [Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh | inbox | T059 | #376 |
 | T079 | [Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban | ready | — | #381 |
 | T080 | [Vuong] Pipeline video 2.5D chỉ để so sánh nội bộ với Video Factory | xong | — | #394 |
-| T081 | Đa dạng nguồn chuyện uy tín, giảm phụ thuộc Wikipedia | dang-lam | — | — |
+| T081 | Đa dạng nguồn chuyện uy tín, giảm phụ thuộc Wikipedia | dang-lam | — | #418 |
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 10/15
+Tiến độ: 10/16
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -79,6 +79,7 @@ Tiến độ: 10/15
 | T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | dang-lam | T072 | #377 |
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | xong | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
+| T082 | [Hậu] POC đẩy video vào hộp thư TikTok | dang-lam | — | #431 |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
