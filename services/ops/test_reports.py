@@ -2306,6 +2306,74 @@ class AnalystCollectorTest(unittest.TestCase):
         self.assertIsNone(writer._analyst_collector)
 
 
+class ViewsSectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = pathlib.Path(self.tmp.name) / "analyst.db"
+        from analyst.store import AnalystStore  # noqa: F401  (schema only)
+        store = AnalystStore(str(self.db))
+        store.close()
+        conn = sqlite3.connect(self.db)
+        rows = [
+            # video, published (days ago), {checkpoint: (views, pct, captured days ago)}
+            ("a", 1, {"24h": (100, 50.0, 0)}),
+            ("b", 3, {"24h": (300, 40.0, 2), "72h": (500, 60.0, 0)}),
+            ("c", 2, {}),
+            ("old", 10, {"24h": (9999, 99.0, 9)}),
+        ]
+        for video, days, snaps in rows:
+            conn.execute(
+                "INSERT INTO videos (platform, video_id, account, title, published_at)"
+                " VALUES ('youtube', ?, 'youtube-main', ?, ?)",
+                (video, video, NOW - days * 86400),
+            )
+            for checkpoint, (views, pct, ago) in snaps.items():
+                conn.execute(
+                    "INSERT INTO snapshots (platform, video_id, checkpoint, captured_at, views,"
+                    " avg_view_percentage, statistics_status, analytics_status)"
+                    " VALUES ('youtube', ?, ?, ?, ?, ?, 'ok', 'ok')",
+                    (video, checkpoint, NOW - ago * 86400, views, pct),
+                )
+        conn.commit()
+        conn.close()
+        self.env = {"ANALYST_ENABLED": "1", "ANALYST_DB": str(self.db)}
+
+    def test_three_numbers_cover_videos_published_in_7_days(self):
+        views = reports.views_section_from_env(self.env, NOW)
+        self.assertEqual(views, {
+            "published": 3,
+            "avg_view_percentage": 55.0,
+            "avg_view_percentage_videos": 2,
+            "median_views_24h": 200,
+            "views_24h_videos": 2,
+        })
+
+    def test_off_or_missing_db_gives_none(self):
+        self.assertIsNone(reports.views_section_from_env({"ANALYST_DB": str(self.db)}, NOW))
+        self.assertIsNone(reports.views_section_from_env(
+            {"ANALYST_ENABLED": "1", "ANALYST_DB": str(self.db) + ".missing"}, NOW))
+
+    def test_writer_adds_views_and_writes_them_without_a_bottleneck_section(self):
+        path = pathlib.Path(self.tmp.name) / "bottleneck.json"
+        writer = BottleneckSnapshotWriter(
+            {}, path=str(path), section_source=lambda _env, _now: None,
+            views_source=lambda _env, _now: {"published": 2},
+        )
+        self.assertTrue(writer.tick(NOW))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["views"], {"published": 2})
+
+        writer = BottleneckSnapshotWriter(
+            {}, path=str(path),
+            section_source=lambda _env, _now: {"version": 1, "published": 4},
+            views_source=lambda _env, _now: None,
+        )
+        self.assertTrue(writer.tick(NOW))
+        self.assertNotIn("views", json.loads(path.read_text(encoding="utf-8")))
+
+
 class RunnerBottleneckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

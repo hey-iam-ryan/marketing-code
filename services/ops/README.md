@@ -1160,6 +1160,11 @@ lỗi và quyết định nào trong cửa sổ thì khối bị bỏ qua với 
 chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bình thường. `REPORT_BOTTLENECK_ENABLED=0`
 tắt hẳn khối này.
 
+Khi `ANALYST_ENABLED` bật, tệp nút thắt có thêm khối `views` (`views_section_from_env`, đọc
+`ANALYST_DB` bằng `mode=ro`) cho video YouTube đăng trong 7 ngày: số video, trung bình tỉ lệ xem
+và trung vị views ở mốc 24h. Có khối `views` mà chưa có số liệu Dispatcher thì Ops vẫn ghi tệp
+(chỉ `version`, `generated_at`, `timezone`, `views`) để thẻ ghim hiện số view.
+
 ### Phần "Việc dev" trong tin nhắn (chỉ báo cáo sáng)
 
 Báo cáo sáng có thêm khối ngắn để Giám đốc theo dõi việc dev ngay trên Telegram, không

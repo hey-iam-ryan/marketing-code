@@ -654,6 +654,70 @@ def bottleneck_section_from_env(
     return section
 
 
+def views_section_from_env(
+    env: Mapping[str, str], now: float
+) -> dict[str, Any] | None:
+    """Số liệu view 7 ngày cho thẻ ghim, đọc ``ANALYST_DB`` ở chế độ chỉ đọc.
+
+    Chỉ tính video YouTube đăng trong cửa sổ 7 ngày (cùng cửa sổ phần "Nút thắt"):
+    ``published`` là số video; ``avg_view_percentage`` là trung bình tỉ lệ xem của snapshot
+    mới nhất từng video (bỏ video chưa có số); ``median_views_24h`` là trung vị views ở mốc
+    24h (Analyst không có mốc 48h). ``None`` khi Analyst tắt, chưa có DB hoặc đọc lỗi.
+    """
+    if not isinstance(env, Mapping):
+        raise TypeError("env phải là mapping")
+    if _env_text(env, "ANALYST_ENABLED").casefold() not in {"1", "true", "yes", "on"}:
+        return None
+    db_path = _env_text(env, "ANALYST_DB")
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    now_value = _require_epoch("now", now)
+    timezone = _env_text(env, ops_status.TIMEZONE_ENV) or DEFAULT_TIMEZONE
+    try:
+        window_start = _bottleneck_window_start(now_value, _require_timezone(timezone))
+        conn = sqlite3.connect(f"file:{quote(db_path)}?mode=ro", uri=True, timeout=5)
+        try:
+            videos = conn.execute(
+                "SELECT video_id FROM videos WHERE platform = 'youtube'"
+                " AND published_at >= ? AND published_at <= ?",
+                (window_start, now_value),
+            ).fetchall()
+            percentages: list[float] = []
+            views_24h: list[float] = []
+            for (video_id,) in videos:
+                latest = conn.execute(
+                    "SELECT avg_view_percentage FROM snapshots WHERE platform = 'youtube'"
+                    " AND video_id = ? AND avg_view_percentage IS NOT NULL"
+                    " ORDER BY captured_at DESC LIMIT 1",
+                    (video_id,),
+                ).fetchone()
+                if latest is not None:
+                    percentages.append(float(latest[0]))
+                day = conn.execute(
+                    "SELECT views FROM snapshots WHERE platform = 'youtube'"
+                    " AND video_id = ? AND checkpoint = '24h' AND views IS NOT NULL",
+                    (video_id,),
+                ).fetchone()
+                if day is not None:
+                    views_24h.append(float(day[0]))
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError):
+        logging.getLogger(__name__).debug("Bỏ số liệu view; không đọc được DB Analyst")
+        return None
+    return {
+        "published": len(videos),
+        "avg_view_percentage": (
+            round(sum(percentages) / len(percentages), 1) if percentages else None
+        ),
+        "avg_view_percentage_videos": len(percentages),
+        "median_views_24h": (
+            round(_percentile(views_24h, 0.5)) if views_24h else None
+        ),
+        "views_24h_videos": len(views_24h),
+    }
+
+
 def write_bottleneck_snapshot(path: str, payload: Mapping[str, Any]) -> None:
     """Ghi số liệu nút thắt nguyên tử cho kanban-mirror (Ops là người ghi duy nhất).
 
@@ -687,6 +751,8 @@ class BottleneckSnapshotWriter:
         | None = None,
         analyst_collector: "AnalystCollector | None" = None,
         analyst_auto: bool = True,
+        views_source: Callable[[Mapping[str, str], float], Mapping[str, Any] | None]
+        | None = None,
     ) -> None:
         if not isinstance(env, Mapping):
             raise TypeError("env phải là mapping")
@@ -702,6 +768,7 @@ class BottleneckSnapshotWriter:
         self._path = target.strip()
         self._interval = interval
         self._section_source = section_source or bottleneck_section_from_env
+        self._views_source = views_source or views_section_from_env
         self._last_attempt_at: float | None = None
         # Ops gọi tick của bộ ghi này mỗi nhịp; Analyst đi cùng để số liệu view trên thẻ ghim
         # luôn mới mà không cần thêm vòng lặp. Tắt khi ANALYST_ENABLED không bật.
@@ -727,9 +794,17 @@ class BottleneckSnapshotWriter:
             return False
         self._last_attempt_at = moment
         section = self._section_source(self._env, moment)
-        if section is None:
+        views = self._views_source(self._env, moment)
+        if section is None and views is None:
             return False
-        write_bottleneck_snapshot(self._path, section)
+        payload = dict(section) if section is not None else {
+            "version": BOTTLENECK_FORMAT_VERSION,
+            "generated_at": moment,
+            "timezone": _env_text(self._env, ops_status.TIMEZONE_ENV) or DEFAULT_TIMEZONE,
+        }
+        if views is not None:
+            payload["views"] = dict(views)
+        write_bottleneck_snapshot(self._path, payload)
         return True
 
 
