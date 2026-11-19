@@ -3584,13 +3584,22 @@ công được cache trên đĩa tại `TREND_STORIES_CACHE_FILE` (mặc định
 `/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120);
 lượt trúng cache trả `cached: true` kèm tuổi cache và không gọi model. Mỗi lượt chạy thật bị giới
 hạn `TREND_STORIES_DAILY_LIMIT` (1–50, mặc định 6) theo `REPORT_TIMEZONE`, đếm trong bảng
-`daily_trend_stories` của `TREND_STORIES_STATE_DB` (mặc định `/data/trend-stories.db`); hết lượt
-trả lỗi `stage: quota` trước khi chạy. Lỗi khác trả `stage`/`detail` như các tool trên
-(`request`, `config`, `model_config`, `model_quota`, `model`, `pipeline`, `io`), không chép thông
-điệp gốc của model/mạng và không bao giờ trả key. Khi deploy chế độ file, `deploy.sh` chép thêm
-các tên biến `MODEL_CHEAP`, `STORY_LLM_PROVIDER`, `STORY_LLM_MAX_REQUESTS` và
-`STORY_LLM_MAX_TOKENS` từ `ops.env` vào `ops-mcp.env`; các biến `STORY_TREND_*`, `STORY_RSS_FEEDS`,
-`STORY_FEED_BUDGET_SECONDS` và `STORY_GDELT_ENABLED` đi từ `settings.env` như service `ops`.
+`daily_trend_stories` của `TREND_STORIES_STATE_DB` (mặc định `/data/trend-stories.db`); chỉ khi
+chạm trần tool mới trả `stage: quota`. Lỗi đọc/ghi DB là `stage: storage`, còn hạn mức hoặc múi
+giờ sai là `stage: config`, để Hermes không báo nhầm "hết lượt hôm nay". Một lượt chạy thật có
+hạn cứng `TREND_STORIES_RUN_TIMEOUT_SECONDS` (1–899, mặc định 600, dưới timeout 900 giây của
+MCP); quá hạn tool trả `stage: timeout`, không ghi cache và giữ lượt hạn mức đã dùng. Lượt gọi
+thứ hai trong lúc lượt đầu còn chạy nhận ngay `stage: busy` thay vì chờ. Lỗi khác trả
+`stage`/`detail` như các tool trên (`request`, `config`, `model_config`, `model_quota`, `model`,
+`pipeline`, `io`), không chép thông điệp gốc của model/mạng và không bao giờ trả key. Khi deploy
+chế độ file, `deploy.sh` chép thêm các tên biến `MODEL_CHEAP`, `STORY_LLM_PROVIDER`,
+`STORY_LLM_MAX_REQUESTS` và `STORY_LLM_MAX_TOKENS` từ `ops.env` vào `ops-mcp.env`. Compose truyền
+`STORY_TREND_*`, `STORY_RSS_FEEDS`, `STORY_FEED_BUDGET_SECONDS` và `STORY_GDELT_ENABLED` từ
+`settings.env` vào riêng service `ops-mcp` cho tool này (service `ops` không có các dòng đó trong
+compose).
+`ops-mcp.env` cũng không chép credential YouTube (`YOUTUBE_*` chỉ nằm trong `ops.env` của service
+`ops`), nên compose đặt `STORY_TREND_YOUTUBE=0` mặc định cho `ops-mcp`; nếu bật mà thiếu
+credential thì nguồn YouTube chỉ cảnh báo và bị bỏ qua, không làm hỏng lượt chạy.
 
 `brief_id` là giá trị `brief_id` do `list_briefs` trả về (tên file không đuôi). Nếu không có
 file trùng nhưng đúng một brief hợp lệ có `content_id` bằng giá trị truyền vào, tool dùng brief

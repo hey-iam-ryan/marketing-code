@@ -6,6 +6,7 @@ thư mục tạm. Lượt chạy thật dùng đúng ``source_stories`` như l�
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -52,6 +53,10 @@ def run_of(count=2):
     )
 
 
+class Client:
+    requests_used = 0
+
+
 class FakeClock:
     def __init__(self, now=NOW):
         self.now = now
@@ -83,9 +88,6 @@ class Base(unittest.TestCase):
 
     def make(self, *, run=None, **extra):
         calls = self.calls
-
-        class Client:
-            requests_used = 0
 
         def fake_pipeline(top, client, transport):
             calls.append(top)
@@ -170,9 +172,6 @@ class FindTrendingStoriesTest(Base):
     def test_default_pipeline_uses_the_stories_command_path(self):
         captured = {}
 
-        class Client:
-            requests_used = 0
-
         transport = object()
 
         def fake_source(transport_arg, client_arg, **kwargs):
@@ -202,6 +201,83 @@ class FindTrendingStoriesTest(Base):
         self.assertIsNone(captured["rss_feeds"])
         self.assertEqual(result["top"], 3)
 
+    def test_run_past_the_deadline_returns_timeout_without_cache(self):
+        def slow(top, client, transport):
+            self.clock.advance(601)
+            return run_of(1)
+
+        service = TrendStories(
+            self.env(TREND_STORIES_RUN_TIMEOUT_SECONDS="600"),
+            client=Client(),
+            clock=self.clock,
+            pipeline=slow,
+        )
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1)
+
+        self.assertEqual(caught.exception.stage, "timeout")
+        self.assertIn("600", caught.exception.detail)
+        self.assertFalse((self.root / "cache.json").exists())
+
+        self.calls = []
+
+        def ok(top, client, transport):
+            self.calls.append(top)
+            return run_of(1)
+
+        service.pipeline = ok
+        result = service.find_trending_stories(top=1)
+        self.assertEqual(result["top"], 1)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_concurrent_call_gets_busy_while_a_run_holds_the_lock(self):
+        started, release = threading.Event(), threading.Event()
+
+        def slow(top, client, transport):
+            started.set()
+            release.wait(5)
+            return run_of(1)
+
+        service = TrendStories(
+            self.env(), client=Client(), clock=self.clock, pipeline=slow
+        )
+        thread = threading.Thread(target=service.find_trending_stories, kwargs={"top": 1})
+        thread.start()
+        try:
+            self.assertTrue(started.wait(5))
+            with self.assertRaises(TrendStoriesError) as caught:
+                service.find_trending_stories(top=1)
+            self.assertEqual(caught.exception.stage, "busy")
+        finally:
+            release.set()
+            thread.join(5)
+
+    def test_invalid_daily_limit_is_a_config_error(self):
+        service = self.make(TREND_STORIES_DAILY_LIMIT="six")
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1)
+
+        self.assertEqual(caught.exception.stage, "config")
+        self.assertEqual(self.calls, [])
+
+    def test_database_failure_is_storage_not_quota(self):
+        (self.root / "state.db").mkdir()
+        service = self.make()
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1)
+
+        self.assertEqual(caught.exception.stage, "storage")
+        self.assertNotIn("hết lượt", str(caught.exception).casefold())
+        self.assertEqual(self.calls, [])
+
+    def test_invalid_run_timeout_is_a_config_error(self):
+        service = self.make(TREND_STORIES_RUN_TIMEOUT_SECONDS="0")
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1)
+
+        self.assertEqual(caught.exception.stage, "config")
+        self.assertEqual(self.calls, [])
+
     def test_pipeline_error_keeps_no_exception_text_or_key(self):
         def boom():
             raise RuntimeError("OPENROUTER_API_KEY=sk-or-v1-secret-value")
@@ -217,9 +293,6 @@ class FindTrendingStoriesTest(Base):
         self.assertNotIn("sk-or-v1-secret-value", error.detail or "")
 
     def test_quota_is_refunded_when_the_pipeline_fails_before_any_request(self):
-        class Client:
-            requests_used = 0
-
         def boom():
             raise RuntimeError("hỏng trước khi gọi model")
 

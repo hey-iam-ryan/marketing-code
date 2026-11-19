@@ -30,11 +30,14 @@ DEFAULT_CACHE_MINUTES = 120
 MAX_CACHE_MINUTES = 1440
 DEFAULT_DAILY_LIMIT = 6
 MAX_DAILY_LIMIT = 50
+DEFAULT_RUN_TIMEOUT_SECONDS = 600
+MAX_RUN_TIMEOUT_SECONDS = 899
 
 CACHE_FILE_ENV = "TREND_STORIES_CACHE_FILE"
 STATE_DB_ENV = "TREND_STORIES_STATE_DB"
 CACHE_MINUTES_ENV = "TREND_STORIES_CACHE_MINUTES"
 DAILY_LIMIT_ENV = "TREND_STORIES_DAILY_LIMIT"
+RUN_TIMEOUT_ENV = "TREND_STORIES_RUN_TIMEOUT_SECONDS"
 
 
 class TrendStoriesError(Exception):
@@ -98,6 +101,37 @@ class TrendStories:
             )
         return max(1, min(MAX_TOP, value))
 
+    def _run_timeout(self):
+        raw = str(
+            self.settings.get(RUN_TIMEOUT_ENV) or DEFAULT_RUN_TIMEOUT_SECONDS
+        ).strip()
+        try:
+            seconds = float(raw)
+        except ValueError:
+            raise TrendStoriesError(
+                "Cấu hình thời gian chạy không hợp lệ", stage="config",
+                detail=(
+                    f"{RUN_TIMEOUT_ENV} phải là số giây trong khoảng"
+                    f" 1–{MAX_RUN_TIMEOUT_SECONDS}"
+                ),
+            ) from None
+        if not math.isfinite(seconds) or not 1 <= seconds <= MAX_RUN_TIMEOUT_SECONDS:
+            raise TrendStoriesError(
+                "Cấu hình thời gian chạy không hợp lệ", stage="config",
+                detail=(
+                    f"{RUN_TIMEOUT_ENV} phải trong khoảng"
+                    f" 1–{MAX_RUN_TIMEOUT_SECONDS} giây (dưới hạn MCP 900 giây)"
+                ),
+            )
+        return seconds
+
+    @staticmethod
+    def _timeout_error(seconds):
+        return TrendStoriesError(
+            "Lượt tìm chuyện quá thời gian cho phép", stage="timeout",
+            detail=f"quá {seconds:g} giây; chưa ghi cache, thử lại sau",
+        )
+
     def _cache_path(self):
         return Path(
             self.settings.get(CACHE_FILE_ENV) or "/data/trend-stories-cache.json"
@@ -146,14 +180,35 @@ class TrendStories:
     # ---------------------------------------------------------- hạn mức theo ngày
 
     def _quota(self, delta, day=None):
+        """Đếm lượt chạy thật trong ngày.
+
+        Chỉ trả ``stage=quota`` khi đã chạm trần; lỗi cấu hình là ``config`` và lỗi
+        đọc/ghi SQLite là ``storage`` để Hermes không báo nhầm "hết lượt hôm nay".
+        """
+        raw = str(self.settings.get(DAILY_LIMIT_ENV) or DEFAULT_DAILY_LIMIT).strip()
         try:
-            limit = int(
-                str(self.settings.get(DAILY_LIMIT_ENV) or DEFAULT_DAILY_LIMIT).strip()
+            limit = int(raw)
+        except ValueError:
+            raise TrendStoriesError(
+                "Cấu hình hạn mức không hợp lệ", stage="config",
+                detail=f"{DAILY_LIMIT_ENV} phải là số nguyên 1–{MAX_DAILY_LIMIT}",
+            ) from None
+        if not 1 <= limit <= MAX_DAILY_LIMIT:
+            raise TrendStoriesError(
+                "Cấu hình hạn mức không hợp lệ", stage="config",
+                detail=f"{DAILY_LIMIT_ENV} phải trong khoảng 1–{MAX_DAILY_LIMIT}",
             )
-            if not 1 <= limit <= MAX_DAILY_LIMIT:
-                raise ValueError()
+        try:
             zone = ZoneInfo(self.settings.get("REPORT_TIMEZONE") or "Asia/Saigon")
-            day = day or datetime.fromtimestamp(float(self.clock()), zone).date().isoformat()
+            day = day or datetime.fromtimestamp(
+                float(self.clock()), zone
+            ).date().isoformat()
+        except Exception:
+            raise TrendStoriesError(
+                "Cấu hình múi giờ hạn mức không hợp lệ", stage="config",
+                detail="kiểm tra REPORT_TIMEZONE",
+            ) from None
+        try:
             db = self._state_db()
             db.parent.mkdir(parents=True, exist_ok=True)
             with sqlite3.connect(db, timeout=10) as con:
@@ -182,7 +237,8 @@ class TrendStories:
             raise
         except Exception:
             raise TrendStoriesError(
-                "Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota"
+                "Không đọc hoặc ghi được hạn mức", stage="storage",
+                detail="kiểm tra quyền ghi và dung lượng đĩa của DB hạn mức",
             ) from None
 
     def _refund(self, day):
@@ -229,6 +285,32 @@ class TrendStories:
             gdelt_enabled=str(env.get("STORY_GDELT_ENABLED") or "1").strip() != "0",
             feed_budget_seconds=feed_budget,
         )
+
+    def _pipeline_with_deadline(self, pipeline, top, client, transport, started, timeout):
+        """Chạy pipeline trong luồng nền và trả lỗi ``timeout`` đúng hạn.
+
+        Luồng nền là daemon, không ghi cache hay hạn mức; quá hạn thì bị bỏ lại (mỗi
+        request mạng vẫn có timeout riêng) để lượt gọi MCP không treo quá ``timeout``.
+        """
+        outcome = {}
+
+        def target():
+            try:
+                outcome["run"] = pipeline(top, client, transport)
+            except Exception as exc:
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=target, name="trend-stories-run", daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.05)
+            if float(self.clock()) - started >= timeout:
+                raise self._timeout_error(timeout)
+        if float(self.clock()) - started >= timeout:
+            raise self._timeout_error(timeout)
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["run"]
 
     @staticmethod
     def _translate(error):
@@ -283,8 +365,8 @@ class TrendStories:
                 return self._from_cache(cache, top, age)
         if not self.lock.acquire(blocking=False):
             raise TrendStoriesError(
-                "Đang có một lượt tìm chuyện", stage="request",
-                detail="lượt khác đang chạy; chờ xong rồi gọi lại",
+                "Đang có một lượt tìm chuyện (busy)", stage="busy",
+                detail="lượt khác đang chạy; thử lại sau khi lượt đó xong",
             )
         try:
             now = float(self.clock())
@@ -294,18 +376,31 @@ class TrendStories:
                 if age < minutes * 60:
                     return self._from_cache(cache, top, age)
 
+            run_timeout = self._run_timeout()
             remaining, day = self._quota(1)
             transport = self.transport or gdelt_throttled(
                 wikimedia_throttled(default_transport())
             )
+            started = float(self.clock())
             try:
                 client = self.client or client_from_env(transport, environ=self.settings)
             except Exception as exc:
                 self._refund(day)
                 raise self._translate(exc) from None
             before = int(getattr(client, "requests_used", 0))
+            pipeline = self.pipeline or self._default_pipeline
             try:
-                run = (self.pipeline or self._default_pipeline)(top, client, transport)
+                run = self._pipeline_with_deadline(
+                    pipeline, top, client, transport, started, run_timeout
+                )
+            except TrendStoriesError as exc:
+                # Timeout giữ lượt hạn mức (đã thực sự chạy) nhưng không ghi cache;
+                # lỗi cấu hình trước lời gọi model vẫn được hoàn lượt.
+                if exc.stage != "timeout" and int(
+                    getattr(client, "requests_used", before)
+                ) <= before:
+                    self._refund(day)
+                raise
             except Exception as exc:
                 if int(getattr(client, "requests_used", before)) <= before:
                     self._refund(day)

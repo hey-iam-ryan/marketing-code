@@ -145,6 +145,7 @@ printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or'
   'TEXT_LLM_PROVIDER=opencode-go' 'TEXT_LLM_MAX_REQUESTS=3' 'MODEL_CHEAP=cheap' \
   'STORY_LLM_PROVIDER=openrouter' 'STORY_LLM_MAX_REQUESTS=2' \
   'STORY_LLM_MAX_TOKENS=16000' 'MODEL_MOTION=excluded' \
+  'YOUTUBE_CLIENT_ID=excluded' 'YOUTUBE_REFRESH_TOKEN=excluded' \
   'PLANNER_GITHUB_TOKEN=fake-private' 'TELEGRAM_OWNER_ID=123' >"$TMP/source-fixture"
 printf '%s\n' 'TELEGRAM_CHANNEL_BOT_TOKEN=fake-bot' 'OPENROUTER_API_KEY=fake-or' \
   'OPENCODE_API_KEY=fake-oc' 'MODEL_WRITER_VN=writer' 'MODEL_REVIEWER=reviewer' \

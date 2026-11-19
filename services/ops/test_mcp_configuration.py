@@ -155,4 +155,9 @@ class MCPConfigurationTest(unittest.TestCase):
             service['environment']['STORY_TREND_ENABLED'],
             '${STORY_TREND_ENABLED:-1}',
         )
+        # ops-mcp.env không có credential YouTube, nên chỉ service này tắt nguồn đó.
+        self.assertEqual(
+            service['environment']['STORY_TREND_YOUTUBE'],
+            '${STORY_TREND_YOUTUBE:-0}',
+        )
         self.assertIn('mcp-ops', hermes['platform_toolsets']['telegram'])
