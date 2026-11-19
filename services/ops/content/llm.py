@@ -274,6 +274,22 @@ def _clean_provider_text(value: str) -> str:
     return " ".join(text.split())[:MAX_PROVIDER_ERROR_CHARS]
 
 
+_TOKEN_LIKE = re.compile(r"[A-Za-z0-9_-]{32,}")
+
+
+def _redact_secrets(text: str, api_key: str) -> str:
+    """Che key của chính client và mọi chuỗi dài giống token trong thông điệp provider.
+
+    Provider hoặc proxy có thể lặp lại key/thân request trong ``error.message``; thông điệp
+    lỗi đi ra stderr, log và báo cáo Server check nên không được mang key.
+    """
+    if not text:
+        return text
+    if api_key:
+        text = text.replace(api_key, "[đã che]")
+    return _TOKEN_LIKE.sub("[đã che]", text)
+
+
 def _provider_error_message(raw: object) -> str:
     """Đọc ``error.message`` trong thân JSON của provider; dạng khác trả chuỗi rỗng.
 
@@ -536,7 +552,7 @@ class ChatClient:
                 f"vai trò {self._role} gặp HTTP {status} từ {self._provider_name} "
                 f"(model {_clean_provider_text(self._model)})"
             )
-            detail = _provider_error_message(raw)
+            detail = _redact_secrets(_provider_error_message(raw), self._api_key)
             if detail:
                 message += f": {detail}"
             if status == 404 and response_format is not None:

@@ -501,6 +501,31 @@ class HttpErrorDiagnosticsTest(unittest.TestCase):
             make_client(transport).complete("system", "user")
         self.assertNotIn(API_KEY, str(ctx.exception))
 
+    def test_key_echoed_in_provider_message_is_redacted(self):
+        payload = {"error": {"message": f"invalid key {API_KEY} for this route"}}
+        transport = FakeTransport().add(API_URL, 401, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertNotIn(API_KEY, message)
+        self.assertIn("invalid key", message)
+
+    def test_token_like_text_in_provider_message_is_redacted(self):
+        token = "sk-or-v1-" + "a1B2c3D4" * 6
+        payload = {"error": {"message": f"bad credential {token}"}}
+        transport = FakeTransport().add(API_URL, 401, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertNotIn(token, str(ctx.exception))
+
+    def test_model_slug_in_provider_message_survives_redaction(self):
+        slug = "meta-llama/llama-3.3-70b-instruct:free"
+        payload = {"error": {"message": f"No endpoints found for {slug}."}}
+        transport = FakeTransport().add(API_URL, 404, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertIn(slug, str(ctx.exception))
+
     def test_non_json_error_body_is_not_echoed(self):
         transport = FakeTransport().add(API_URL, 502, b"<html>SECRET bad gateway</html>")
         with self.assertRaises(ModelError) as ctx:
