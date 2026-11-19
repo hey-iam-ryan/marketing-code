@@ -1,0 +1,789 @@
+{
+  "version": 1,
+  "ok": true,
+  "status": {
+    "version": 1,
+    "generated_at": 1795070400,
+    "counts": {
+      "new": 1,
+      "text_done": 1,
+      "script_review": 1,
+      "rendering": 1,
+      "rendered": 0,
+      "packaged": 1,
+      "package_review": 1,
+      "queued": 2,
+      "rejected": 1
+    },
+    "jobs": [
+      {
+        "content_id": "vn-0343",
+        "card_number": 343,
+        "state": "script_review",
+        "active": true,
+        "minutes_in_state": 4200,
+        "step_attempts": 1,
+        "stopped": false,
+        "last_error": null,
+        "updated_at": 1794818400
+      },
+      {
+        "content_id": "vn-0346",
+        "card_number": 346,
+        "state": "package_review",
+        "active": true,
+        "minutes_in_state": 2640,
+        "step_attempts": 0,
+        "stopped": false,
+        "last_error": null,
+        "updated_at": 1794912000
+      },
+      {
+        "content_id": "vn-0345",
+        "card_number": 345,
+        "state": "rendering",
+        "active": true,
+        "minutes_in_state": 75,
+        "step_attempts": 2,
+        "stopped": false,
+        "last_error": "Scene 5: text shows before narration",
+        "updated_at": 1795065900
+      },
+      {
+        "content_id": "vn-0344",
+        "card_number": 344,
+        "state": "text_done",
+        "active": true,
+        "minutes_in_state": 7170,
+        "step_attempts": 5,
+        "stopped": true,
+        "last_error": "Brand Guard 2/5 below threshold 3",
+        "updated_at": 1794640200
+      },
+      {
+        "content_id": "vn-0347",
+        "card_number": 347,
+        "state": "new",
+        "active": true,
+        "minutes_in_state": 30,
+        "step_attempts": 0,
+        "stopped": false,
+        "last_error": null,
+        "updated_at": 1795068600
+      },
+      {
+        "content_id": "vn-0348",
+        "card_number": 348,
+        "state": "packaged",
+        "active": true,
+        "minutes_in_state": 1230,
+        "step_attempts": 0,
+        "stopped": false,
+        "last_error": null,
+        "updated_at": 1794996600
+      },
+      {
+        "content_id": "vn-0341",
+        "card_number": 341,
+        "state": "rejected",
+        "active": false,
+        "minutes_in_state": 270,
+        "step_attempts": 1,
+        "stopped": false,
+        "last_error": "Director rejected the script",
+        "updated_at": 1795054200
+      }
+    ]
+  },
+  "activity": {
+    "version": 1,
+    "generated_at": 1795070400,
+    "window_seconds": 604800,
+    "truncated": false,
+    "jobs": [
+      {
+        "content_id": "vn-0343",
+        "card_number": 343,
+        "title": "Lý Thường Kiệt — đánh sang nước lớn trước",
+        "state": "script_review",
+        "active": true,
+        "stopped": false,
+        "step_attempts": 1,
+        "last_error": null,
+        "state_since": 1794818400,
+        "created_at": 1794811200,
+        "updated_at": 1794818400,
+        "brand_guard": {
+          "score": 3,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "pending",
+            "sent_at": 1794818400,
+            "decided_at": null,
+            "wait_seconds": null
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 101,
+            "at": 1794811200,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 102,
+            "at": 1794814800,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 3600
+          },
+          {
+            "id": 103,
+            "at": 1794818400,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 3600
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0346",
+        "card_number": 346,
+        "title": "Leonardo da Vinci — thiên tài hoàn thành ít",
+        "state": "package_review",
+        "active": true,
+        "stopped": false,
+        "step_attempts": 0,
+        "last_error": null,
+        "state_since": 1794912000,
+        "created_at": 1794897600,
+        "updated_at": 1794912000,
+        "brand_guard": {
+          "score": 4,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "approved",
+            "sent_at": 1794901200,
+            "decided_at": 1794904800,
+            "wait_seconds": 3600
+          },
+          {
+            "kind": "package",
+            "state": "pending",
+            "sent_at": 1794912000,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 201,
+            "at": 1794897600,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 202,
+            "at": 1794899400,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 1800
+          },
+          {
+            "id": 203,
+            "at": 1794901200,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 204,
+            "at": 1794904800,
+            "from": "script_review",
+            "to": "rendering",
+            "note": "Script approved",
+            "seconds": 3600
+          },
+          {
+            "id": 205,
+            "at": 1794908400,
+            "from": "rendering",
+            "to": "rendered",
+            "note": "Video rendered",
+            "seconds": 3600
+          },
+          {
+            "id": 206,
+            "at": 1794910200,
+            "from": "rendered",
+            "to": "packaged",
+            "note": "Package built",
+            "seconds": 1800
+          },
+          {
+            "id": 207,
+            "at": 1794912000,
+            "from": "packaged",
+            "to": "package_review",
+            "note": "Package approval buttons sent",
+            "seconds": 1800
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0345",
+        "card_number": 345,
+        "title": "Nguyễn Trãi — bản tuyên ngôn và vụ án",
+        "state": "rendering",
+        "active": true,
+        "stopped": false,
+        "step_attempts": 2,
+        "last_error": "Scene 5: text shows before narration",
+        "state_since": 1795065900,
+        "created_at": 1795063200,
+        "updated_at": 1795065900,
+        "brand_guard": {
+          "score": 4,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "approved",
+            "sent_at": 1795064400,
+            "decided_at": 1795065900,
+            "wait_seconds": 1500
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 301,
+            "at": 1795063200,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 302,
+            "at": 1795063800,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 600
+          },
+          {
+            "id": 303,
+            "at": 1795064400,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 600
+          },
+          {
+            "id": 304,
+            "at": 1795065900,
+            "from": "script_review",
+            "to": "rendering",
+            "note": "Script approved",
+            "seconds": 1500
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0344",
+        "card_number": 344,
+        "title": "Trần Hưng Đạo — thắng trận lớn nhất rồi trả lại đất",
+        "state": "text_done",
+        "active": true,
+        "stopped": true,
+        "step_attempts": 5,
+        "last_error": "Brand Guard 2/5 below threshold 3",
+        "state_since": 1794640200,
+        "created_at": 1794638400,
+        "updated_at": 1794640200,
+        "brand_guard": {
+          "score": 2,
+          "threshold": 3,
+          "passed": false
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 401,
+            "at": 1794638400,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 402,
+            "at": 1794640200,
+            "from": "new",
+            "to": "text_done",
+            "note": "Brand Guard scored the draft",
+            "seconds": 1800
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0347",
+        "card_number": 347,
+        "title": "Napoleon — không hề lùn",
+        "state": "new",
+        "active": true,
+        "stopped": false,
+        "step_attempts": 0,
+        "last_error": null,
+        "state_since": 1795068600,
+        "created_at": 1795068600,
+        "updated_at": 1795068600,
+        "brand_guard": null,
+        "approvals": [
+          {
+            "kind": "script",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 501,
+            "at": 1795068600,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0348",
+        "card_number": 348,
+        "title": "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối",
+        "state": "packaged",
+        "active": true,
+        "stopped": false,
+        "step_attempts": 0,
+        "last_error": null,
+        "state_since": 1794996600,
+        "created_at": 1794984000,
+        "updated_at": 1794996600,
+        "brand_guard": {
+          "score": 5,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "approved",
+            "sent_at": 1794987600,
+            "decided_at": 1794991200,
+            "wait_seconds": 3600
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 601,
+            "at": 1794984000,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 602,
+            "at": 1794985800,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 1800
+          },
+          {
+            "id": 603,
+            "at": 1794987600,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 604,
+            "at": 1794991200,
+            "from": "script_review",
+            "to": "rendering",
+            "note": "Script approved",
+            "seconds": 3600
+          },
+          {
+            "id": 605,
+            "at": 1794994800,
+            "from": "rendering",
+            "to": "rendered",
+            "note": "Video rendered",
+            "seconds": 3600
+          },
+          {
+            "id": 606,
+            "at": 1794996600,
+            "from": "rendered",
+            "to": "packaged",
+            "note": "Package built",
+            "seconds": 1800
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0360",
+        "card_number": 360,
+        "title": "AI slop — triệu view, không ai là tác giả",
+        "state": "queued",
+        "active": false,
+        "stopped": false,
+        "step_attempts": 0,
+        "last_error": null,
+        "state_since": 1794742800,
+        "created_at": 1794724800,
+        "updated_at": 1794742800,
+        "brand_guard": {
+          "score": 4,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "approved",
+            "sent_at": 1794728400,
+            "decided_at": 1794730200,
+            "wait_seconds": 1800
+          },
+          {
+            "kind": "package",
+            "state": "approved",
+            "sent_at": 1794739200,
+            "decided_at": 1794744600,
+            "wait_seconds": 5400
+          }
+        ],
+        "publish_link": "https://www.youtube.com/watch?v=abc123",
+        "events": [
+          {
+            "id": 701,
+            "at": 1794724800,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 702,
+            "at": 1794726600,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 1800
+          },
+          {
+            "id": 703,
+            "at": 1794728400,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 704,
+            "at": 1794732000,
+            "from": "script_review",
+            "to": "rendering",
+            "note": "Script approved",
+            "seconds": 3600
+          },
+          {
+            "id": 705,
+            "at": 1794735600,
+            "from": "rendering",
+            "to": "rendered",
+            "note": "Video rendered",
+            "seconds": 3600
+          },
+          {
+            "id": 706,
+            "at": 1794737400,
+            "from": "rendered",
+            "to": "packaged",
+            "note": "Package built",
+            "seconds": 1800
+          },
+          {
+            "id": 707,
+            "at": 1794739200,
+            "from": "packaged",
+            "to": "package_review",
+            "note": "Package approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 708,
+            "at": 1794742800,
+            "from": "package_review",
+            "to": "queued",
+            "note": "Package approved and scheduled",
+            "seconds": 3600
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0332",
+        "card_number": 332,
+        "title": "Barry Marshall tự uống H. pylori — nhận Nobel",
+        "state": "queued",
+        "active": false,
+        "stopped": false,
+        "step_attempts": 0,
+        "last_error": null,
+        "state_since": 1794570000,
+        "created_at": 1794552000,
+        "updated_at": 1794570000,
+        "brand_guard": {
+          "score": 5,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "approved",
+            "sent_at": 1794555600,
+            "decided_at": 1794559200,
+            "wait_seconds": 3600
+          },
+          {
+            "kind": "package",
+            "state": "approved",
+            "sent_at": 1794566400,
+            "decided_at": 1794570000,
+            "wait_seconds": 3600
+          }
+        ],
+        "publish_link": "https://www.youtube.com/watch?v=def456",
+        "events": [
+          {
+            "id": 801,
+            "at": 1794552000,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 802,
+            "at": 1794553800,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 1800
+          },
+          {
+            "id": 803,
+            "at": 1794555600,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 804,
+            "at": 1794559200,
+            "from": "script_review",
+            "to": "rendering",
+            "note": "Script approved",
+            "seconds": 3600
+          },
+          {
+            "id": 805,
+            "at": 1794562800,
+            "from": "rendering",
+            "to": "rendered",
+            "note": "Video rendered",
+            "seconds": 3600
+          },
+          {
+            "id": 806,
+            "at": 1794564600,
+            "from": "rendered",
+            "to": "packaged",
+            "note": "Package built",
+            "seconds": 1800
+          },
+          {
+            "id": 807,
+            "at": 1794566400,
+            "from": "packaged",
+            "to": "package_review",
+            "note": "Package approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 808,
+            "at": 1794570000,
+            "from": "package_review",
+            "to": "queued",
+            "note": "Package approved and scheduled",
+            "seconds": 3600
+          }
+        ],
+        "events_truncated": false
+      },
+      {
+        "content_id": "vn-0341",
+        "card_number": 341,
+        "title": "Nghề dạy làm giàu — chuyện thật kể giùm",
+        "state": "rejected",
+        "active": false,
+        "stopped": false,
+        "step_attempts": 1,
+        "last_error": "Director rejected the script",
+        "state_since": 1795054200,
+        "created_at": 1795048800,
+        "updated_at": 1795054200,
+        "brand_guard": {
+          "score": 3,
+          "threshold": 3,
+          "passed": true
+        },
+        "approvals": [
+          {
+            "kind": "script",
+            "state": "rejected",
+            "sent_at": 1795052400,
+            "decided_at": 1795054200,
+            "wait_seconds": 1800
+          },
+          {
+            "kind": "package",
+            "state": null,
+            "sent_at": null,
+            "decided_at": null,
+            "wait_seconds": null
+          }
+        ],
+        "publish_link": null,
+        "events": [
+          {
+            "id": 901,
+            "at": 1795048800,
+            "from": null,
+            "to": "new",
+            "note": "Card created",
+            "seconds": null
+          },
+          {
+            "id": 902,
+            "at": 1795050600,
+            "from": "new",
+            "to": "text_done",
+            "note": "Script draft ready",
+            "seconds": 1800
+          },
+          {
+            "id": 903,
+            "at": 1795052400,
+            "from": "text_done",
+            "to": "script_review",
+            "note": "Approval buttons sent",
+            "seconds": 1800
+          },
+          {
+            "id": 904,
+            "at": 1795054200,
+            "from": "script_review",
+            "to": "rejected",
+            "note": "Director rejected the script",
+            "seconds": 1800
+          }
+        ],
+        "events_truncated": false
+      }
+    ]
+  },
+  "problems": []
+}

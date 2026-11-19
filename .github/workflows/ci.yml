@@ -85,6 +85,7 @@ jobs:
           python3 -m unittest discover -s services/video-2-5d -p 'test_*.py'
           python3 -m unittest discover -s services/kanban-mirror -p 'test_*.py'
           python3 -m unittest discover -s infra/hermes/plugins/marketing-pipeline/dashboard -p 'test_*.py'
+          node --test infra/hermes/plugins/marketing-pipeline/dashboard/test_model.mjs
 
       # Host không có shellcheck và không có sudo để apt-get. Tải bản phát hành chính thức của
       # koalaman/shellcheck v0.10.0 vào $RUNNER_TEMP và kiểm tra sha256 ghim ngay trong workflow;

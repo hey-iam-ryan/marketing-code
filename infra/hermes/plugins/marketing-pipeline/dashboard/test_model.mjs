@@ -1,0 +1,280 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture = JSON.parse(readFileSync(join(here, "fixtures/jobs.json"), "utf8"));
+
+async function loadPlugin() {
+  const registered = [];
+  const React = {
+    Fragment: "Fragment",
+    createElement() {
+      return null;
+    },
+    useState() {
+      return [null, () => {}];
+    },
+    useEffect() {},
+    useMemo(fn) {
+      return fn();
+    },
+    useCallback(fn) {
+      return fn;
+    },
+    useRef() {
+      return { current: null };
+    },
+  };
+  globalThis.window = {
+    __HERMES_PLUGIN_SDK__: {
+      React,
+      hooks: {
+        useState: React.useState,
+        useEffect: React.useEffect,
+        useMemo: React.useMemo,
+        useCallback: React.useCallback,
+        useRef: React.useRef,
+      },
+      components: {},
+      fetchJSON() {
+        return Promise.resolve(fixture);
+      },
+      utils: {},
+    },
+    __HERMES_PLUGINS__: {
+      register(name, component) {
+        registered.push({ name, component });
+      },
+      registerSlot() {},
+    },
+  };
+  const imported = await import(pathToFileURL(join(here, "dist/index.js")).href);
+  const model =
+    globalThis.__MARKETING_PIPELINE_MODEL__ ||
+    (imported.default && imported.default.model);
+  return { model, registered };
+}
+
+const { model, registered } = await loadPlugin();
+const built = model.buildModel(fixture);
+const jobs = built.jobs;
+const jobById = (contentId) => jobs.find((job) => job.content_id === contentId);
+
+test("registers the tab component and exports the pure model", () => {
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].name, "marketing-pipeline");
+  assert.equal(typeof registered[0].component, "function");
+  assert.equal(typeof model.buildModel, "function");
+  assert.equal(model.EMPTY_MESSAGE, "No pipeline data yet");
+});
+
+test("missing feed reports no data instead of inventing jobs", () => {
+  for (const payload of [null, undefined, {}, { version: 1, ok: true, status: null, activity: null, problems: [] }]) {
+    const empty = model.buildModel(payload);
+    assert.equal(empty.hasData, false);
+    assert.deepEqual(empty.jobs, []);
+    assert.deepEqual(empty.problems, []);
+  }
+});
+
+test("feed problems are kept as a small notice and do not hide the rest", () => {
+  const partial = model.buildModel({
+    version: 1,
+    ok: false,
+    status: fixture.status,
+    activity: null,
+    problems: [{ source: "dispatcher-activity.json", reason: "missing" }],
+  });
+  assert.equal(partial.hasData, true);
+  assert.equal(partial.jobs.length, fixture.status.jobs.length);
+  assert.deepEqual(partial.problems, [
+    { source: "dispatcher-activity.json", reason: "missing" },
+  ]);
+});
+
+test("merges status and activity into one card per content id", () => {
+  assert.equal(jobs.length, 9);
+  assert.equal(new Set(jobs.map((job) => job.content_id)).size, jobs.length);
+  const queued = jobById("vn-0360");
+  assert.equal(queued.title, "AI slop — triệu view, không ai là tác giả");
+  assert.equal(queued.publish_link, "https://www.youtube.com/watch?v=abc123");
+  assert.equal(queued.minutes_in_state, 5460);
+  assert.equal(jobById("vn-0347").title, "Napoleon — không hề lùn");
+});
+
+test("maps every Dispatcher state to its English label, column and lane", () => {
+  const expected = {
+    new: ["Writing", "new"],
+    text_done: ["Brand Guard", "text_done"],
+    script_review: ["Awaiting script approval", "script_review"],
+    rendering: ["Producing", "rendering"],
+    rendered: ["Packaging", "packaged"],
+    packaged: ["Packaging", "packaged"],
+    package_review: ["Awaiting package approval", "package_review"],
+    queued: ["Scheduled", "queued"],
+    rejected: ["Rejected", "rejected"],
+  };
+  for (const [state, [label, column]] of Object.entries(expected)) {
+    const info = model.stateInfo({ state, active: state !== "queued" && state !== "rejected" });
+    assert.equal(info.label, label, state);
+    assert.equal(info.column, column, state);
+  }
+  assert.deepEqual(
+    model.COLUMNS.map((column) => column.key),
+    ["new", "text_done", "script_review", "rendering", "packaged", "package_review", "queued", "rejected"],
+  );
+});
+
+test("blocked job shows Blocked in the Needs you lane", () => {
+  const job = jobById("vn-0344");
+  const info = model.stateInfo(job);
+  assert.equal(info.status, "bad");
+  assert.equal(info.badge, "Blocked");
+  assert.equal(info.lane, "needs");
+  assert.equal(model.isFailed(job), true);
+  assert.equal(model.needsAttention(job), true);
+  assert.equal(job.last_error, "Brand Guard 2/5 below threshold 3");
+});
+
+test("job waiting for script approval is Needs you, not Failed", () => {
+  const job = jobById("vn-0343");
+  const info = model.stateInfo(job);
+  assert.equal(info.status, "wait");
+  assert.equal(info.badge, "Needs you");
+  assert.equal(info.lane, "needs");
+  assert.equal(model.isWaiting(job), true);
+  assert.equal(model.isFailed(job), false);
+  const approval = model.checkRows(job).find((row) => row.key === "script_approval");
+  assert.equal(approval.state, "waiting");
+  assert.match(approval.result, /Waiting/);
+  assert.equal(model.isLongInState(job), true);
+  assert.equal(model.isLongInState(jobById("vn-0347")), false);
+});
+
+test("rejected job points at the state where the Director rejected it", () => {
+  const job = jobById("vn-0341");
+  const info = model.stateInfo(job);
+  assert.equal(info.badge, "Rejected");
+  assert.equal(info.status, "bad");
+  assert.equal(info.lane, "needs");
+  assert.equal(model.isFailed(job), true);
+  assert.equal(info.step, 3);
+});
+
+test("search matches title, card number and content id, ignoring case", () => {
+  assert.equal(model.filterJobs(jobs, { query: "leonardo" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "LEONARDO" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "#346" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "vn-0347" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "không" }).length, 3);
+  assert.equal(model.filterJobs(jobs, { query: "not-a-card" }).length, 0);
+  assert.equal(model.filterJobs(jobs, { query: "  " }).length, jobs.length);
+});
+
+test("Needs me and Failed only filters use the lane split", () => {
+  const needs = model
+    .filterJobs(jobs, { needsMe: true })
+    .map((job) => job.content_id)
+    .sort();
+  assert.deepEqual(needs, ["vn-0341", "vn-0343", "vn-0344", "vn-0345", "vn-0346"]);
+
+  const failed = model
+    .filterJobs(jobs, { failedOnly: true })
+    .map((job) => job.content_id)
+    .sort();
+  assert.deepEqual(failed, ["vn-0341", "vn-0344", "vn-0345"]);
+
+  const combined = model.filterJobs(jobs, { needsMe: true, failedOnly: true });
+  assert.equal(combined.length, 3);
+});
+
+test("metrics come from the feed only", () => {
+  const metrics = model.metrics(jobs, built.generatedAt);
+  assert.equal(metrics.published7d, 2);
+  assert.equal(metrics.needsYou, 5);
+  assert.equal(metrics.approvalsWaiting, 2);
+  assert.equal(metrics.failures, 3);
+  assert.equal(metrics.running, 2);
+  assert.equal(metrics.medianCycleSeconds, 18000);
+  assert.equal(metrics.waitPct, 39);
+  assert.equal(model.formatDuration(18000), "5h");
+  assert.equal(model.formatDuration(5400), "1h 30m");
+  assert.equal(model.formatDuration(30), "<1m");
+  assert.equal(model.formatDuration(null), "Not recorded yet");
+  assert.deepEqual(
+    metrics.items.map((item) => item.key),
+    ["published", "cycle", "needs", "running"],
+  );
+});
+
+test("timeline segments come from job_events and separate waiting", () => {
+  const job = jobById("vn-0343");
+  const segments = model.timelineSegments(job, built.generatedAt);
+  assert.equal(segments.length, 3);
+  assert.equal(segments[0].state, "new");
+  assert.equal(segments[0].seconds, 3600);
+  assert.equal(segments[1].state, "text_done");
+  assert.equal(segments[2].state, "script_review");
+  assert.equal(segments[2].waiting, true);
+  assert.equal(segments[2].status, "wait");
+  assert.equal(
+    segments.reduce((total, segment) => total + segment.seconds, 0),
+    259200,
+  );
+  const summary = model.timelineSummary(job, built.generatedAt);
+  assert.equal(summary.waitSeconds, 252000);
+  assert.equal(summary.workSeconds, 7200);
+  assert.equal(summary.waitPct, 97);
+});
+
+test("check rows show recorded gates and say Not recorded yet for the rest", () => {
+  const rows = model.checkRows(jobById("vn-0346"));
+  assert.deepEqual(
+    rows.map((row) => row.key),
+    ["fact_check", "brand_guard", "frame_review", "package_qa", "script_approval", "package_approval"],
+  );
+  for (const key of ["fact_check", "frame_review", "package_qa"]) {
+    const row = rows.find((item) => item.key === key);
+    assert.equal(row.state, "not_recorded");
+    assert.equal(row.result, "Not recorded yet");
+  }
+  const script = rows.find((row) => row.key === "script_approval");
+  assert.equal(script.state, "passed");
+  assert.match(script.result, /Approved/);
+  assert.match(script.result, /1h/);
+  const packageApproval = rows.find((row) => row.key === "package_approval");
+  assert.equal(packageApproval.state, "waiting");
+  assert.match(packageApproval.result, /Waiting/);
+});
+
+test("Brand Guard uses the 1-5 scale from the feed", () => {
+  const good = model.checkRows(jobById("vn-0346")).find((row) => row.key === "brand_guard");
+  assert.equal(good.state, "passed");
+  assert.match(good.result, /4\/5/);
+  assert.match(good.result, /threshold 3\/5/);
+  assert.doesNotMatch(good.result, /\/10/);
+
+  const below = model.checkRows(jobById("vn-0344")).find((row) => row.key === "brand_guard");
+  assert.equal(below.state, "failed");
+  assert.match(below.result, /2\/5/);
+
+  const missing = model.checkRows(jobById("vn-0347")).find((row) => row.key === "brand_guard");
+  assert.equal(missing.state, "not_recorded");
+  assert.equal(missing.result, "Not recorded yet");
+});
+
+test("board groups cards under Dispatcher columns and lane split", () => {
+  const board = model.boardView(jobs);
+  assert.equal(board.length, 8);
+  const queued = board.find((column) => column.key === "queued");
+  assert.equal(queued.flowing.length, 2);
+  assert.equal(queued.needs.length, 0);
+  const rejected = board.find((column) => column.key === "rejected");
+  assert.equal(rejected.needs.length, 1);
+  const packaging = board.find((column) => column.key === "packaged");
+  assert.equal(packaging.flowing.length, 1);
+  assert.equal(packaging.flowing[0].content_id, "vn-0348");
+});

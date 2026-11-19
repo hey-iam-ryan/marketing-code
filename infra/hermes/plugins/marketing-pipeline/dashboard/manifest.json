@@ -1,0 +1,14 @@
+{
+  "name": "marketing-pipeline",
+  "label": "Pipeline",
+  "description": "Read-only view of every marketing video moving through the Dispatcher.",
+  "icon": "Activity",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/pipeline",
+    "position": "after:kanban"
+  },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}
