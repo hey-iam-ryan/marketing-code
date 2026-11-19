@@ -539,6 +539,12 @@
 
 .mp-svgwrap svg {
   display: block;
+  color: var(--color-card-foreground, #e9dfc4);
+}
+
+/* SVG text has no inherited colour; without this, labels without a status colour render black. */
+.mp-svgwrap text {
+  fill: currentColor;
 }
 
 .mp-svg-node {
