@@ -584,7 +584,10 @@ def _read_intake(conn: sqlite3.Connection | None) -> dict[str, Any]:
         if not isinstance(content_id, str) or not content_id:
             continue
         by_content.setdefault(content_id, []).append(task_id)
-        if str(row["state"]) == "cancelled":
+        if (
+            str(row["state"]) == "cancelled"
+            and len(result["cancelled"]) < _INTAKE_RECENT_LIMIT
+        ):
             result["cancelled"].append(
                 {
                     "task_id": task_id,
@@ -868,9 +871,16 @@ def collect_status(
         _env_text(env, INTAKE_DB_ENV) or kanban_intake.DEFAULT_STATE_DB
     )
 
-    conn = open_readonly(intake_path)
+    # Sổ intake chỉ là phần phụ: DB hỏng hay không đọc được không được làm mất cả
+    # trạng thái Dispatcher/duyệt mà báo cáo sáng và Hermes cần.
+    conn = None
     try:
+        conn = open_readonly(intake_path)
         intake_status = _read_intake(conn)
+    except sqlite3.Error:
+        intake_status = _read_intake(None)
+        intake_status["present"] = True
+        intake_status["error"] = "unreadable"
     finally:
         if conn is not None:
             conn.close()
@@ -1363,6 +1373,8 @@ def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
     """Khối ngắn "Thẻ từ board" của sổ nhận thẻ Kanban, nhãn tiếng Việt."""
     if not data.get("present"):
         return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): chưa có"]
+    if data.get("error"):
+        return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): ❌ không đọc được sổ"]
     counts = data.get("counts") or {}
     lines = [
         f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}):"

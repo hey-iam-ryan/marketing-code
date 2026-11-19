@@ -3162,11 +3162,13 @@ Nội dung in ra:
 - **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
   thử, lần thử kế tiếp và `last_error` đã làm sạch.
 - **Thẻ từ board (Kanban intake)**: sổ `kanban_intake` đọc chỉ đọc, gồm số bản ghi theo
-  trạng thái (`created`/`cancelled`/`rejected`/`error`, còn lại gộp `other`), tổng số, 10
+  trạng thái (hiện Ops chỉ ghi `created`/`cancelled`; thẻ bị từ chối do trần hay trùng chỉ có trong log;
+  giá trị khác gộp `other`), tổng số, 10
   thẻ cập nhật gần nhất (`task_id`, số Issue, `content_id`, trạng thái, `created_at`,
   `updated_at` — không có tiêu đề/thân thẻ), số Issue hoặc `content_id` bị gán cho nhiều
   `task_id`, và trạng thái job Dispatcher của từng thẻ `cancelled` có `content_id` để thấy
-  "lưu trữ thẻ" đã dừng job (`rejected`) hay job không còn. DB thiếu hiện `chưa có`.
+  "lưu trữ thẻ" đã dừng job (`rejected`) hay job không còn (tối đa 10 thẻ). DB thiếu hiện `chưa có`;
+  DB hỏng hiện `không đọc được sổ` mà không làm hỏng phần còn lại.
 
 ### Cấu hình (biến môi trường)
 
@@ -3174,7 +3176,7 @@ Nội dung in ra:
 |---|---|---|
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher cần xem |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt |
-| `KANBAN_INTAKE_STATE_DB` | `/data/ops-kanban-intake.db` | DB sổ nhận thẻ Kanban cần xem |
+| `KANBAN_INTAKE_STATE_DB` | `/data/ops-kanban-intake.db` | DB sổ nhận thẻ Kanban cần xem; Ops luôn ghi vào đường dẫn mặc định, chỉ đổi biến này khi đọc thử bản sao |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Map `tên=đường_dẫn_DB` của hàng đợi đăng, cách nhau bằng dấu phẩy |
 | `APPROVAL_TARGET_QUEUES` | — | Map `tài_khoản=đường_dẫn_DB`; DB nào chưa có trong `OPS_REPORT_QUEUES` được thêm theo tên tài khoản, cùng đường dẫn chỉ hiện một lần |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "đã dừng sau N lần thử" của Dispatcher; phải là số nguyên >= 1 |

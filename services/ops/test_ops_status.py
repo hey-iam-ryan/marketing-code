@@ -1219,6 +1219,25 @@ class IntakeStatusTest(unittest.TestCase):
         self.assertIn(f"{INTAKE_HEADING}: 0 thẻ", self.out.getvalue())
         self.assertIn("Chưa có thẻ nào.", self.out.getvalue())
 
+    def test_unreadable_intake_db_does_not_break_status(self):
+        pathlib.Path(self.intake_db).write_bytes(b"not a sqlite database at all" * 100)
+        code = self.run_status(["--json"])
+        self.assertEqual(code, 0, self.err.getvalue())
+        data = json.loads(self.out.getvalue())
+        self.assertIn("dispatcher", data)
+        self.assertEqual(data["intake"]["error"], "unreadable")
+
+    def test_cancelled_list_is_capped(self):
+        self.create_schema()
+        for index in range(15):
+            self.insert(
+                f"t_{index:02d}", 500 + index, f"vn-{500 + index:04d}",
+                "cancelled", NOW - 1000 + index, NOW - 500 + index,
+            )
+        data = ops_status.collect_status(self.env, NOW)
+        self.assertEqual(len(data["intake"]["cancelled"]), 10)
+        self.assertEqual(data["intake"]["counts"]["cancelled"], 15)
+
     def test_default_database_path_comes_from_kanban_intake(self):
         self.create_schema()
         self.insert("t_a", 10, "vn-0010", "created", NOW - 60, NOW - 60)

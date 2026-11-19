@@ -113,7 +113,7 @@ else:
 PY
 
 PROBE_OUT="$(docker compose exec -T ops python3 -c "$PROBE" 2>&1 | tail -n 20 | cut -c1-400 | redact)"
-STATUS_OUT="$(docker compose exec -T ops python3 -m ops_status 2>&1 | tail -n 40 | cut -c1-300 | redact)"
+STATUS_OUT="$(docker compose exec -T ops python3 -m ops_status 2>&1 | tail -n 70 | cut -c1-300 | redact)"
 LOGS="$(docker compose logs --no-color --since 24h ops 2>&1 \
   | grep -i 'dispatcher' | sed -E 's/^[^|]*\| *//' | cut -c1-240 \
   | sort | uniq -c | sort -rn | head -n 20 | redact)"
