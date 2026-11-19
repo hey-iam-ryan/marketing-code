@@ -67,6 +67,7 @@ jobs:
           bash scripts/test-roadmap-pr.sh
           bash scripts/test-roadmap-add-to-project.sh
           bash scripts/test-verify-hermes.sh
+          bash scripts/test-server-hermes-skills-check.sh
           bash scripts/test-healthcheck.sh
           bash scripts/test-ops-preflight.sh
           bash scripts/test-write-hermes-env.sh
