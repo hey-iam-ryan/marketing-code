@@ -660,7 +660,8 @@ def views_section_from_env(
     """Số liệu view 7 ngày cho thẻ ghim, đọc ``ANALYST_DB`` ở chế độ chỉ đọc.
 
     Chỉ tính video YouTube đăng trong cửa sổ 7 ngày (cùng cửa sổ phần "Nút thắt"):
-    ``published`` là số video; ``avg_view_percentage`` là trung bình tỉ lệ xem của snapshot
+    ``published`` là số video (bỏ video đã có snapshot mà chưa lần nào đọc được thống kê,
+    tức YouTube không còn phục vụ); ``avg_view_percentage`` là trung bình tỉ lệ xem của snapshot
     mới nhất từng video (bỏ video chưa có số); ``median_views_24h`` là trung vị views ở mốc
     24h (Analyst không có mốc 48h). ``None`` khi Analyst tắt, chưa có DB hoặc đọc lỗi.
     """
@@ -677,9 +678,16 @@ def views_section_from_env(
         window_start = _bottleneck_window_start(now_value, _require_timezone(timezone))
         conn = sqlite3.connect(f"file:{quote(db_path)}?mode=ro", uri=True, timeout=5)
         try:
+            # Bỏ video YouTube không còn phục vụ: đã có snapshot nhưng chưa lần nào đọc được
+            # thống kê (vd. kênh cũ bị đóng ngày 2026-11-19). Video mới chưa tới mốc 24h (chưa
+            # có snapshot) vẫn được tính.
             videos = conn.execute(
-                "SELECT video_id FROM videos WHERE platform = 'youtube'"
-                " AND published_at >= ? AND published_at <= ?",
+                "SELECT v.video_id FROM videos v WHERE v.platform = 'youtube'"
+                " AND v.published_at >= ? AND v.published_at <= ?"
+                " AND (NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.platform = v.platform"
+                " AND s.video_id = v.video_id)"
+                " OR EXISTS (SELECT 1 FROM snapshots s WHERE s.platform = v.platform"
+                " AND s.video_id = v.video_id AND s.statistics_status = 'ok'))",
                 (window_start, now_value),
             ).fetchall()
             percentages: list[float] = []

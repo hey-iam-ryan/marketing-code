@@ -2321,6 +2321,7 @@ class ViewsSectionTest(unittest.TestCase):
             ("b", 3, {"24h": (300, 40.0, 2), "72h": (500, 60.0, 0)}),
             ("c", 2, {}),
             ("old", 10, {"24h": (9999, 99.0, 9)}),
+            ("gone", 2, {"24h": (None, None, 1)}),
         ]
         for video, days, snaps in rows:
             conn.execute(
@@ -2329,17 +2330,19 @@ class ViewsSectionTest(unittest.TestCase):
                 (video, video, NOW - days * 86400),
             )
             for checkpoint, (views, pct, ago) in snaps.items():
+                status = "ok" if views is not None else "unavailable"
                 conn.execute(
                     "INSERT INTO snapshots (platform, video_id, checkpoint, captured_at, views,"
                     " avg_view_percentage, statistics_status, analytics_status)"
-                    " VALUES ('youtube', ?, ?, ?, ?, ?, 'ok', 'ok')",
-                    (video, checkpoint, NOW - ago * 86400, views, pct),
+                    " VALUES ('youtube', ?, ?, ?, ?, ?, ?, ?)",
+                    (video, checkpoint, NOW - ago * 86400, views, pct, status, status),
                 )
         conn.commit()
         conn.close()
         self.env = {"ANALYST_ENABLED": "1", "ANALYST_DB": str(self.db)}
 
     def test_three_numbers_cover_videos_published_in_7_days(self):
+        # "gone" (chỉ có snapshot unavailable, như video của kênh đã bị đóng) không được tính.
         views = reports.views_section_from_env(self.env, NOW)
         self.assertEqual(views, {
             "published": 3,
