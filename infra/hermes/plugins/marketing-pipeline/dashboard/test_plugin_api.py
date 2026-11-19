@@ -141,7 +141,7 @@ class ReadSnapshotTest(TempFilesTest):
         self.assertEqual(problem, {"source": "status", "reason": "invalid_json"})
 
     def test_bad_version_is_rejected(self) -> None:
-        for version in (0, 2, "1", 1.0, True):
+        for version in (0, -1, "1", 1.0, True):
             with self.subTest(version=repr(version)):
                 path = self.write_json(
                     "version.json", {"version": version, "jobs": []}
@@ -151,6 +151,14 @@ class ReadSnapshotTest(TempFilesTest):
                 self.assertEqual(
                     problem, {"source": "activity", "reason": "bad_version"}
                 )
+
+    def test_newer_version_is_accepted(self) -> None:
+        # Ops may add fields and bump the version; this reader ignores unknown fields.
+        document = dict(status_document(), version=2, extra_field={"x": 1})
+        path = self.write_json("status.json", document)
+        payload, problem = plugin_api.read_snapshot(path, "status")
+        self.assertIsNone(problem)
+        self.assertEqual(payload, document)
 
     def test_valid_file_is_returned_unchanged(self) -> None:
         document = status_document()
@@ -229,13 +237,17 @@ class JobPayloadTest(TempFilesTest):
             plugin_api.build_job_payload("missing-id", status_path, activity_path)
         )
 
-    def test_activity_missing_returns_none(self) -> None:
+    def test_status_only_job_is_returned(self) -> None:
+        # A job that failed long ago can drop out of the 7-day activity window but
+        # still be listed in the status snapshot.
         status_path = self.write_json("status.json", status_document())
-        self.assertIsNone(
-            plugin_api.build_job_payload(
-                CONTENT_ID, status_path, str(self.tmp / "gone.json")
-            )
+        payload = plugin_api.build_job_payload(
+            CONTENT_ID, status_path, str(self.tmp / "gone.json")
         )
+        self.assertIsNotNone(payload)
+        assert payload is not None
+        self.assertIsNone(payload["job"])
+        self.assertEqual(payload["status"], status_document()["jobs"][0])
 
 
 class ContentIdTest(unittest.TestCase):

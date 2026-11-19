@@ -82,7 +82,8 @@ def parse_snapshot(raw: bytes, source: str) -> Tuple[Optional[Snapshot], Optiona
     version = data.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         return None, _problem(source, PROBLEM_BAD_VERSION)
-    if version != SCHEMA_VERSION:
+    # Ops bumps the version when it adds fields; older readers ignore unknown fields.
+    if version < SCHEMA_VERSION:
         return None, _problem(source, PROBLEM_BAD_VERSION)
     if not isinstance(data.get("jobs"), list):
         return None, _problem(source, PROBLEM_INVALID_JSON)
@@ -134,17 +135,18 @@ def build_jobs_payload(status_path: str, activity_path: str) -> Dict[str, Any]:
 def build_job_payload(
     content_id: str, status_path: str, activity_path: str
 ) -> Optional[Dict[str, Any]]:
-    """Một job theo ``content_id``; ``None`` khi dòng thời gian thiếu hoặc không có job."""
+    """Một job theo ``content_id`` từ dòng thời gian và/hoặc bản trạng thái.
+
+    Job lỗi đã ra khỏi cửa sổ 7 ngày của dòng thời gian vẫn có trong bản trạng thái,
+    khi đó ``job`` là ``None``. Trả ``None`` khi cả hai nguồn đều không có job.
+    """
     activity, _ = read_snapshot(activity_path, SOURCE_ACTIVITY)
-    job = _find_job(activity, content_id)
-    if job is None:
-        return None
     status, _ = read_snapshot(status_path, SOURCE_STATUS)
-    return {
-        "version": SCHEMA_VERSION,
-        "job": job,
-        "status": _find_job(status, content_id),
-    }
+    job = _find_job(activity, content_id)
+    status_job = _find_job(status, content_id)
+    if job is None and status_job is None:
+        return None
+    return {"version": SCHEMA_VERSION, "job": job, "status": status_job}
 
 
 # Hermes yêu cầu một ``router`` cấp module. Máy chạy unit test có thể không cài
