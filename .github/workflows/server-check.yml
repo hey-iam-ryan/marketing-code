@@ -37,6 +37,14 @@
 #   Kiểm tra "trends": đo nguồn xu hướng (T074) bằng `python3 -m content.trends --report` (ứng viên theo
 #   nguồn/nước, cảnh báo theo nguồn) rồi chạy thật `stories --limit 10 --top 5` một lần (nghiệm thu T059),
 #   chỉ in, không `--apply` nên không tạo Issue. timeout_seconds áp cho mỗi lệnh.
+#   Kiểm tra "youtube": kênh YouTube còn đăng được không, chỉ đọc. Trong container ops, làm mới access
+#   token bằng đường `oauth_refresh` có sẵn rồi gọi MỘT lần
+#   `GET /youtube/v3/channels?part=status,snippet&mine=true`; báo mã HTTP, tiêu đề/id kênh, các trường
+#   `status`, và với 403 thì `error.errors[].reason` cùng thông điệp ngắn đã làm sạch (phân biệt tài khoản
+#   bị đình chỉ, hết hạn mức, lỗi xác thực). Kèm số job `failed`/`sent` của hàng đợi `YOUTUBE_TARGET`
+#   (mặc định `youtube-main`) đọc bằng `ops_status` (`mode=ro`), và một dòng kết luận. Không tải video lên,
+#   không đổi hàng đợi, không in token/client secret/refresh token/header Authorization/thân phản hồi thô;
+#   thiếu credential thì báo "chưa cấu hình" và thoát 0.
 #   Kiểm tra "prompt-ab": so sánh mù (A/B) prompt writer của bản đang chạy (OLD) với prompt của mã
 #   nguồn lần chạy workflow (NEW) trên các brief nội dung thật (#374). Brief lấy từ thân Issue
 #   `loai:noi-dung` do input `briefs` chọn (tối đa 5 số Issue, mặc định 346,347,360,332,345), mỗi
@@ -65,7 +73,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab, analyst, trends]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab, analyst, trends, youtube]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"
