@@ -1,6 +1,8 @@
 """Test nguồn xu hướng: YouTube, Google Trends, Reddit, báo lạ/khoa học và cách gộp điểm."""
+import io
 import json
 import pathlib
+from contextlib import redirect_stdout
 import sys
 import time
 import unittest
@@ -13,8 +15,11 @@ from content import http as http_module  # noqa: E402
 from content.http import USER_AGENT  # noqa: E402
 from content.sources import Candidate, SourceError  # noqa: E402
 from content.test_support import FakeTransport  # noqa: E402
+from content import trends as trends_module  # noqa: E402
 from content.trends import (  # noqa: E402
     TrendConfig,
+    TrendFetchResult,
+    build_trend_report,
     fetch_google_trends,
     fetch_reddit_trends,
     fetch_trend_candidates,
@@ -591,6 +596,59 @@ class TimeoutBudgetTest(unittest.TestCase):
         self.assertTrue(
             any("hết thời gian" in warning for warning in result.warnings)
         )
+
+
+
+class TrendReportTest(unittest.TestCase):
+    def candidate(self, title, *sources):
+        return Candidate(
+            title=title, summary="", url=f"https://example.org/{len(title)}",
+            publisher="x", trend_score=0.5, trend_sources=sources,
+        )
+
+    def test_counts_per_label_multi_source_and_warnings_per_family(self):
+        result = TrendFetchResult(
+            (
+                self.candidate("A", "YouTube US", "Google Trends US"),
+                self.candidate("B", "YouTube US"),
+                self.candidate("C", "Reddit r/todayilearned"),
+            ),
+            (
+                "Reddit r/nottheonion: HTTP 403",
+                "Reddit r/interestingasfuck: HTTP 403",
+                "Google Trends JP: hết ngân sách thời gian, bỏ phần còn lại",
+                "BBC: RSS lỗi | xyz",
+            ),
+        )
+        report = build_trend_report(result, TrendConfig(regions=("US", "JP")), 12.34)
+
+        self.assertIn("nước: US, JP", report)
+        self.assertIn("chạy 12.3 s", report)
+        self.assertIn("Ứng viên sau gộp: 3 · nhiều nguồn (≥ 2 nhãn): 1 · cảnh báo: 4", report)
+        self.assertIn("| YouTube | YouTube US | 2 |", report)
+        self.assertIn("| Google Trends | Google Trends US | 1 |", report)
+        self.assertIn("| Reddit | 2 | Reddit r/nottheonion: HTTP 403;", report)
+        self.assertIn("| Báo/RSS | 1 | BBC: RSS lỗi / xyz |", report)
+        self.assertIn("| YouTube | 0 | — |", report)
+
+    def test_cli_requires_report_flag_and_prints_the_report(self):
+        out = io.StringIO()
+        with mock.patch.object(trends_module, "fetch_trend_candidates",
+                               return_value=TrendFetchResult((), ("Reddit r/x: HTTP 403",))), \
+                redirect_stdout(out):
+            self.assertEqual(trends_module.main([], environ={}), 2)
+            self.assertEqual(trends_module.main(["--report"], environ={}), 0)
+        self.assertIn("Ứng viên sau gộp: 0", out.getvalue())
+        self.assertIn("| Reddit | 1 |", out.getvalue())
+
+    def test_cli_reports_bad_config_without_fetching(self):
+        out = io.StringIO()
+        with mock.patch.object(trends_module, "fetch_trend_candidates") as fetch, \
+                redirect_stdout(out):
+            code = trends_module.main(["--report"], environ={"STORY_TREND_REGIONS": "USA"})
+        self.assertEqual(code, 2)
+        fetch.assert_not_called()
+        self.assertIn("Cấu hình trend không hợp lệ", out.getvalue())
 
 
 if __name__ == "__main__":
