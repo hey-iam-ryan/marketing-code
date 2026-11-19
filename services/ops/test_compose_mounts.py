@@ -4,7 +4,8 @@
 file nào không được mount chỉ đọc vào ``/app/video-factory`` sẽ làm cả lượt motion ném
 ``VideoFactoryToolsError`` trong container và mọi video thành preset (0 request).
 Skill của Hermes cũng phải mount chỉ đọc dưới ``/opt/skills`` để
-``skills.external_dirs`` thấy đủ ba skill.
+``skills.external_dirs`` thấy đủ ba skill. Plugin tab Pipeline của dashboard và volume
+``ops-status`` cũng phải mount chỉ đọc vào service ``hermes``.
 
 Chạy: python3 -m unittest discover -s services/ops -p 'test_*.py'
 """
@@ -23,6 +24,10 @@ HERMES_SKILL_MOUNTS = (
     "../skills/copywriting:/opt/skills/copywriting:ro",
     "../skills/marketing:/opt/skills/marketing:ro",
 )
+HERMES_PIPELINE_PLUGIN_MOUNT = (
+    "./hermes/plugins/marketing-pipeline:/opt/hermes/plugins/marketing-pipeline:ro"
+)
+HERMES_PIPELINE_STATUS_MOUNT = "ops-status:/ops-status:ro"
 
 _LOAD_TOOL_RE = re.compile(r'_load_tool\(\s*"([A-Za-z0-9_.-]+)"\s*\)')
 
@@ -121,6 +126,44 @@ class HermesSkillMountTest(unittest.TestCase):
             if volume.startswith("../skills/"):
                 with self.subTest(volume=volume):
                     self.assertTrue(volume.endswith(":ro"), f"{volume} phải mount chỉ đọc")
+
+
+class HermesPipelinePluginMountTest(unittest.TestCase):
+    """Dashboard Hermes đọc plugin Pipeline và bản trạng thái Ops, chỉ đọc.
+
+    Plugin phải nằm trong thư mục plugin đóng gói của image (``/opt/hermes/plugins``),
+    không mount vào ``/opt/data`` (HERMES_HOME) để Docker không tạo thư mục root trong
+    home dùng chung. Volume ``ops-status`` vẫn do Ops ghi; Hermes chỉ đọc.
+    """
+
+    def test_plugin_is_mounted_read_only(self):
+        self.assertIn(HERMES_PIPELINE_PLUGIN_MOUNT, service_volume_lines("hermes"))
+
+    def test_plugin_is_not_mounted_into_hermes_home(self):
+        for volume in service_volume_lines("hermes"):
+            if "marketing-pipeline" in volume:
+                with self.subTest(volume=volume):
+                    self.assertNotIn("/opt/data", volume)
+
+    def test_ops_status_is_mounted_read_only(self):
+        self.assertIn(HERMES_PIPELINE_STATUS_MOUNT, service_volume_lines("hermes"))
+
+    def test_pipeline_mounts_are_read_only(self):
+        for volume in service_volume_lines("hermes"):
+            if "marketing-pipeline" in volume or volume.startswith("ops-status:"):
+                with self.subTest(volume=volume):
+                    self.assertTrue(volume.endswith(":ro"), f"{volume} phải mount chỉ đọc")
+
+    def test_status_file_env_points_at_the_read_only_mount(self):
+        text = compose_text()
+        self.assertIn(
+            "PIPELINE_STATUS_FILE: ${PIPELINE_STATUS_FILE:-/ops-status/dispatcher-status.json}",
+            text,
+        )
+        self.assertIn(
+            "PIPELINE_ACTIVITY_FILE: ${PIPELINE_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}",
+            text,
+        )
 
 
 if __name__ == "__main__":
