@@ -28,7 +28,8 @@ fallback_model:
 # Skill truong-phong chỉ dùng kanban_create để tạo thẻ nội dung ở Triage (hoặc ở
 # Ready khi Giám đốc nói rõ "làm luôn"), chỉ đọc bằng kanban_show/kanban_list; không
 # dùng complete/block/unblock/archive hay đổi thẻ có sẵn.
-# HERMES_KANBAN_DISPATCH_IN_GATEWAY=false nên board không tự chạy agent.
+# HERMES_KANBAN_DISPATCH_IN_GATEWAY=false và mục `kanban:` bên dưới nên board
+# không tự chạy agent.
 platform_toolsets:
   cli: [skills, todo, mcp-github, kanban]
   telegram: [skills, todo, mcp-github, mcp-ops, kanban]
@@ -38,6 +39,20 @@ platform_toolsets:
 # https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/reference/toolsets-reference.md
 agent:
   disabled_toolsets: [terminal, file, code_execution]
+
+# Kanban chỉ là bề mặt điều khiển (D4): Ops sở hữu công việc, Hermes không bao giờ
+# nhận/reclaim/khởi chạy agent cho thẻ. Compose đã đặt
+# HERMES_KANBAN_DISPATCH_IN_GATEWAY=false; khai báo dưới đây là chốt chặn thứ hai
+# nếu biến môi trường bị bỏ sót. `dispatch_profiles: []` fail-closed: home này không
+# nhận thẻ cho bất kỳ assignee nào, kể cả khi ai đó chạy `hermes kanban dispatch`
+# hoặc bấm "Nudge dispatcher" trên dashboard. `auto_decompose: false` đặt pill
+# "Orchestration: Manual" và tắt decomposer LLM cho thẻ Triage.
+# https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/features/kanban.md
+kanban:
+  dispatch_in_gateway: false
+  review_dispatch: false
+  auto_decompose: false
+  dispatch_profiles: []
 
 # GitHub remote MCP: https://github.com/github/github-mcp-server#remote-github-mcp-server
 # Chỉ Issue, comment và đọc label; issue_write gán label cho Issue.
