@@ -172,6 +172,7 @@ class RssTest(unittest.TestCase):
                 self.assertEqual(len(result.candidates), 2)
                 self.assertEqual(len(result.warnings), 1)
                 self.assertIn("DOCTYPE hoặc ENTITY", result.warnings[0])
+                self.assertIn("bad.example.org", result.warnings[0])
 
     def test_invalid_feed_url_rejected_before_network(self):
         transport = FakeTransport()
