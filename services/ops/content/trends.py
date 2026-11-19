@@ -64,6 +64,9 @@ from content.sources import (
 YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
 GOOGLE_TRENDS_RSS_URL = "https://trends.google.com/trending/rss"
 REDDIT_TOP_URL = "https://www.reddit.com/r/{subreddit}/top.json"
+WIKIPEDIA_TOP_URL = (
+    "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/{project}/all-access/{day}"
+)
 MAX_TREND_WEIGHT = 2.0
 TREND_SOURCE_BOOST = 0.1
 
@@ -71,7 +74,10 @@ DEFAULT_TREND_WEIGHT = 0.3
 DEFAULT_TREND_TOTAL_TIMEOUT = 60.0
 DEFAULT_TREND_REQUEST_TIMEOUT = 10.0
 MAX_TREND_TIMEOUT = 600.0
-DEFAULT_TREND_REGIONS = ("US", "GB", "VN", "IN", "JP", "KR")
+# CA, AU, PH, SG thêm ngày 2026-11-19 (T074): nước nói tiếng Anh cho chuyện lạ toàn cầu.
+DEFAULT_TREND_REGIONS = ("US", "GB", "VN", "IN", "JP", "KR", "CA", "AU", "PH", "SG")
+# Dự án Wikipedia cho "bài được xem nhiều nhất hôm qua" (Wikimedia REST, không cần key).
+DEFAULT_TREND_WIKIPEDIA_PROJECTS = ("en.wikipedia", "vi.wikipedia")
 DEFAULT_TREND_SUBREDDITS = ("nottheonion", "todayilearned", "interestingasfuck")
 DEFAULT_TREND_NEWS_FEEDS = (
     "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
@@ -93,6 +99,8 @@ ENV_TREND_REDDIT = "STORY_TREND_REDDIT"
 ENV_TREND_SUBREDDITS = "STORY_TREND_REDDIT_SUBREDDITS"
 ENV_TREND_NEWS = "STORY_TREND_NEWS"
 ENV_TREND_NEWS_FEEDS = "STORY_TREND_NEWS_FEEDS"
+ENV_TREND_WIKIPEDIA = "STORY_TREND_WIKIPEDIA"
+ENV_TREND_WIKIPEDIA_PROJECTS = "STORY_TREND_WIKIPEDIA_PROJECTS"
 ENV_YOUTUBE_ACCESS_TOKEN = "YOUTUBE_ANALYST_ACCESS_TOKEN"
 ENV_YOUTUBE_REFRESH_TOKEN = "YOUTUBE_REFRESH_TOKEN"
 ENV_YOUTUBE_CLIENT_ID = "YOUTUBE_CLIENT_ID"
@@ -102,6 +110,9 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 _REGION_RE = re.compile(r"^[A-Z]{2}$")
 _SUBREDDIT_RE = re.compile(r"^[A-Za-z0-9_]{2,21}$")
+_WIKI_PROJECT_RE = re.compile(r"^[a-z][a-z-]{1,11}\.wikipedia$")
+# Trang không phải chủ đề: trang chính, trang đặc biệt và không gian tên (có dấu ":").
+_WIKI_SKIP = frozenset({"Main_Page", "Trang_Chính", "-"})
 _DECLARATION_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 
 
@@ -159,15 +170,19 @@ class TrendConfig:
     regions: tuple[str, ...] = DEFAULT_TREND_REGIONS
     youtube: bool = True
     google_trends: bool = True
-    reddit: bool = True
+    # Reddit tắt mặc định: Server check `trends` ngày 2026-11-19 nhận HTTP 403 cho cả ba
+    # subreddit từ server. Bật lại bằng STORY_TREND_REDDIT=1 nếu mạng khác cho phép.
+    reddit: bool = False
     reddit_subreddits: tuple[str, ...] = DEFAULT_TREND_SUBREDDITS
     news: bool = True
     news_feeds: tuple[str, ...] = DEFAULT_TREND_NEWS_FEEDS
+    wikipedia: bool = True
+    wikipedia_projects: tuple[str, ...] = DEFAULT_TREND_WIKIPEDIA_PROJECTS
     total_timeout: float = DEFAULT_TREND_TOTAL_TIMEOUT
     request_timeout: float = DEFAULT_TREND_REQUEST_TIMEOUT
 
     def __post_init__(self) -> None:
-        for name in ("enabled", "youtube", "google_trends", "reddit", "news"):
+        for name in ("enabled", "youtube", "google_trends", "reddit", "news", "wikipedia"):
             if not isinstance(getattr(self, name), bool):
                 raise TrendConfigError(f"{name} phải là true/false")
         if isinstance(self.weight, bool) or not isinstance(self.weight, (int, float)):
@@ -190,6 +205,11 @@ class TrendConfig:
             if not isinstance(region, str) or not _REGION_RE.fullmatch(region):
                 raise TrendConfigError(
                     f"{ENV_TREND_REGIONS} phải là mã nước hai chữ cái, ví dụ US,GB,VN"
+                )
+        for project in self.wikipedia_projects:
+            if not isinstance(project, str) or not _WIKI_PROJECT_RE.fullmatch(project):
+                raise TrendConfigError(
+                    f"{ENV_TREND_WIKIPEDIA_PROJECTS} nhận dạng en.wikipedia,vi.wikipedia"
                 )
         for subreddit in self.reddit_subreddits:
             if not isinstance(subreddit, str) or not _SUBREDDIT_RE.fullmatch(subreddit):
@@ -220,16 +240,23 @@ class TrendConfig:
         )
         raw_feeds = _env_text(env, ENV_TREND_NEWS_FEEDS)
         feeds = _split_list(raw_feeds) if raw_feeds else DEFAULT_TREND_NEWS_FEEDS
+        raw_projects = _env_text(env, ENV_TREND_WIKIPEDIA_PROJECTS)
+        projects = (
+            tuple(dict.fromkeys(part.lower() for part in _split_list(raw_projects)))
+            if raw_projects else DEFAULT_TREND_WIKIPEDIA_PROJECTS
+        )
         return cls(
             enabled=_env_flag(env, ENV_TREND_ENABLED, True),
             weight=weight,
             regions=regions,
             youtube=_env_flag(env, ENV_TREND_YOUTUBE, True),
             google_trends=_env_flag(env, ENV_TREND_GOOGLE, True),
-            reddit=_env_flag(env, ENV_TREND_REDDIT, True),
+            reddit=_env_flag(env, ENV_TREND_REDDIT, False),
             reddit_subreddits=subreddits,
             news=_env_flag(env, ENV_TREND_NEWS, True),
             news_feeds=feeds,
+            wikipedia=_env_flag(env, ENV_TREND_WIKIPEDIA, True),
+            wikipedia_projects=projects,
             total_timeout=_env_seconds(
                 env, ENV_TREND_TOTAL_TIMEOUT, DEFAULT_TREND_TOTAL_TIMEOUT
             ),
@@ -602,6 +629,76 @@ def fetch_reddit_trends(
     return found
 
 
+def fetch_wikipedia_trends(
+    transport: Transport,
+    projects: Sequence[str],
+    *,
+    now: float | None = None,
+    limit: int = MAX_ITEMS_PER_SOURCE,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
+    budget: _TimeBudget | None = None,
+) -> list[Candidate]:
+    """Bài Wikipedia được xem nhiều nhất hôm qua (UTC) theo từng dự án; lỗi một dự án chỉ cảnh báo.
+
+    Wikimedia REST ``pageviews/top`` miễn phí, không cần key; số liệu một ngày có sau nửa đêm
+    UTC nên luôn đọc ngày hôm qua. Bỏ trang chính và trang có không gian tên (``Special:`` ...).
+    Link bài Wikipedia chỉ là tín hiệu chủ đề như các nguồn trend khác.
+    """
+    moment = time.time() if now is None else float(now)
+    day = time.strftime("%Y/%m/%d", time.gmtime(moment - 86_400))
+    found: list[Candidate] = []
+    for project in projects:
+        label = f"Wikipedia {project.split('.', 1)[0]}"
+        window = _request_window(budget, timeout, warnings, "Wikipedia")
+        if window is None:
+            break
+        request_timeout, request_deadline = window
+        url = WIKIPEDIA_TOP_URL.format(project=project, day=day)
+        try:
+            payload = fetch_json(
+                transport,
+                url,
+                headers=_headers(),
+                timeout=request_timeout,
+                deadline=request_deadline,
+            )
+        except HttpError as exc:
+            _record_failure(warnings, f"{label}: {exc}")
+            continue
+        items = payload.get("items") if isinstance(payload, dict) else None
+        articles = (
+            items[0].get("articles")
+            if isinstance(items, list) and items and isinstance(items[0], dict)
+            else None
+        )
+        if not isinstance(articles, list):
+            _record_failure(warnings, f"{label}: thiếu danh sách 'articles'")
+            continue
+        names = [
+            entry["article"]
+            for entry in articles
+            if isinstance(entry, dict)
+            and isinstance(entry.get("article"), str)
+            and ":" not in entry["article"]
+            and entry["article"] not in _WIKI_SKIP
+        ][: max(0, limit)]
+        scores = _rank_scores(len(names))
+        for index, name in enumerate(names):
+            title = name.replace("_", " ")
+            candidate = _candidate(
+                title,
+                title,
+                f"https://{project}.org/wiki/{urllib.parse.quote(name)}",
+                label,
+                trend_score=scores[index],
+                trend_sources=(label,),
+            )
+            if candidate is not None:
+                found.append(candidate)
+    return found
+
+
 def fetch_trend_news(
     transport: Transport,
     feeds: Sequence[str],
@@ -760,6 +857,14 @@ def fetch_trend_candidates(
             ))
         except SourceError as exc:
             warnings.append(str(exc))
+    if config.wikipedia and config.wikipedia_projects:
+        items.extend(fetch_wikipedia_trends(
+            transport,
+            config.wikipedia_projects,
+            timeout=timeout,
+            warnings=warnings,
+            budget=budget,
+        ))
     if config.news and config.news_feeds:
         items.extend(fetch_trend_news(
             transport,
@@ -778,7 +883,7 @@ def fetch_trend_candidates(
 
 MAX_REPORT_WARNINGS_PER_FAMILY = 3
 MAX_REPORT_WARNING_CHARS = 160
-_FAMILIES = ("YouTube", "Google Trends", "Reddit")
+_FAMILIES = ("YouTube", "Google Trends", "Reddit", "Wikipedia")
 
 
 def _family(label: str) -> str:
@@ -811,7 +916,8 @@ def build_trend_report(result: TrendFetchResult, config: TrendConfig, elapsed: f
     enabled = [
         name for name, on in (
             ("YouTube", config.youtube), ("Google Trends", config.google_trends),
-            ("Reddit", config.reddit), ("Báo/RSS", config.news),
+            ("Reddit", config.reddit), ("Wikipedia", config.wikipedia),
+            ("Báo/RSS", config.news),
         ) if on
     ]
     lines = [
