@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 60/82 task xong.
+Tiến độ chung: 61/82 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -83,7 +83,7 @@ Tiến độ: 10/16
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 17/25
+Tiến độ: 18/25
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -111,4 +111,4 @@ Tiến độ: 17/25
 | T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | #327 |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | #328 |
 | T069 | [Ryan] Kanban của Hermes làm bảng điều khiển luồng việc | ready | — | #349 |
-| T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | dang-lam | — | #379 |
+| T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | xong | — | #379 |

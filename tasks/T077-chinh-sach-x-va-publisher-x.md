@@ -3,7 +3,7 @@ id: T077
 title: "[Hậu] Nghiên cứu chính sách X và dựng Publisher X"
 stream: S4
 issue: 379
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -13,8 +13,8 @@ Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-06-hau-ti
 
 ## Tiêu chí nghiệm thu
 - [x] Báo cáo có link nguồn và ngày kiểm
-- [ ] Publisher X qua API chỉ làm khi Giám đốc duyệt chi phí; không làm bot trả lời
-- [ ] Chỉ Publisher đăng sau duyệt; credentials ngoài repo, quyền 600; review hai lớp nếu chạm luồng đăng
+- [x] Publisher X qua API chỉ làm khi Giám đốc duyệt chi phí; không làm bot trả lời
+- [x] Chỉ Publisher đăng sau duyệt; credentials ngoài repo, quyền 600; review hai lớp nếu chạm luồng đăng
 
 ## Ghi chú
 Tuần làm việc 19–25/11/2026 theo `plans/261118-0946-english-ui-skills-trends-schedule/plan.md` (mục "Chia việc 1 tuần" và "Ranh giới file trong tuần").

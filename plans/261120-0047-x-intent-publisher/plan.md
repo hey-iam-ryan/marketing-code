@@ -1,6 +1,6 @@
 ---
 title: "Gắn X Web Intent vào Ops theo khung giờ (T077)"
-status: in-progress
+status: completed
 risk: high
 issue: 379
 branch: feat/x-intent-publisher
