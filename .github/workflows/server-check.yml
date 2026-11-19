@@ -34,6 +34,9 @@
 #   Kiểm tra "analyst": số liệu nền của video đã đăng (T079). Trong container ops, mở DB hàng đợi đăng
 #   và DB Analyst ở chế độ chỉ đọc: job theo trạng thái, job đã đăng, snapshot mới nhất của từng video theo
 #   mốc 24h/72h/7d/28d (views, % xem TB, giây xem TB) và 5 lượt collect gần nhất. Không gọi API, không ghi.
+#   Kiểm tra "trends": đo nguồn xu hướng (T074) bằng `python3 -m content.trends --report` (ứng viên theo
+#   nguồn/nước, cảnh báo theo nguồn) rồi chạy thật `stories --limit 10 --top 5` một lần (nghiệm thu T059),
+#   chỉ in, không `--apply` nên không tạo Issue. timeout_seconds áp cho mỗi lệnh.
 #   Kiểm tra "prompt-ab": so sánh mù (A/B) prompt writer của bản đang chạy (OLD) với prompt của mã
 #   nguồn lần chạy workflow (NEW) trên các brief nội dung thật (#374). Brief lấy từ thân Issue
 #   `loai:noi-dung` do input `briefs` chọn (tối đa 5 số Issue, mặc định 346,347,360,332,345), mỗi
@@ -62,7 +65,7 @@ on:
       check:
         description: "Kiểm tra cần chạy"
         type: choice
-        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab, analyst]
+        options: [voice, brand-guard, hardware, render, image-bench, hermes-skills, hermes-kanban, dispatcher, approvals, prompt-ab, analyst, trends]
         default: voice
       issue:
         description: "Số Issue nhận báo cáo (để trống = không comment)"

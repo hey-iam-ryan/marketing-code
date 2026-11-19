@@ -772,3 +772,98 @@ def fetch_trend_candidates(
     merged = merge_candidates(items)
     merged.sort(key=lambda item: (-item.trend_score, item.title.casefold()))
     return TrendFetchResult(tuple(merged), tuple(warnings))
+
+
+# ------------------------------------------------------------------ đo nguồn (T074)
+
+MAX_REPORT_WARNINGS_PER_FAMILY = 3
+MAX_REPORT_WARNING_CHARS = 160
+_FAMILIES = ("YouTube", "Google Trends", "Reddit")
+
+
+def _family(label: str) -> str:
+    """Nhóm nguồn của một nhãn ``trend_sources`` hoặc một cảnh báo."""
+    for family in _FAMILIES:
+        if label.startswith(family):
+            return family
+    return "Báo/RSS"
+
+
+def build_trend_report(result: TrendFetchResult, config: TrendConfig, elapsed: float) -> str:
+    """Báo cáo Markdown số ứng viên theo nguồn/nước và cảnh báo theo nguồn; không có bí mật.
+
+    Đếm trên ứng viên **đã gộp**: một ứng viên có nhiều nhãn được tính cho mỗi nhãn, nên
+    tổng theo nhãn có thể lớn hơn số ứng viên. "Nhiều nguồn" là ứng viên có từ 2 nhãn trở lên,
+    tức tín hiệu tốc độ lan (velocity) của phase 04.
+    """
+    by_label: dict[str, int] = {}
+    multi = 0
+    for candidate in result.candidates:
+        labels = tuple(dict.fromkeys(candidate.trend_sources))
+        if len(labels) >= 2:
+            multi += 1
+        for label in labels:
+            by_label[label] = by_label.get(label, 0) + 1
+    warnings_by_family: dict[str, list[str]] = {}
+    for message in result.warnings:
+        warnings_by_family.setdefault(_family(message), []).append(message)
+
+    enabled = [
+        name for name, on in (
+            ("YouTube", config.youtube), ("Google Trends", config.google_trends),
+            ("Reddit", config.reddit), ("Báo/RSS", config.news),
+        ) if on
+    ]
+    lines = [
+        f"Nguồn bật: {', '.join(enabled) or 'không có'} · nước: {', '.join(config.regions)}"
+        f" · ngân sách {config.total_timeout:g} s · chạy {elapsed:.1f} s",
+        f"Ứng viên sau gộp: {len(result.candidates)} · nhiều nguồn (≥ 2 nhãn): {multi}"
+        f" · cảnh báo: {len(result.warnings)}",
+        "",
+        "| Nguồn | Nhãn | Ứng viên |",
+        "|---|---|---|",
+    ]
+    for label, count in sorted(by_label.items(), key=lambda item: (_family(item[0]), -item[1], item[0])):
+        lines.append(f"| {_family(label)} | {label} | {count} |")
+    if not by_label:
+        lines.append("| — | — | 0 |")
+    lines.extend(["", "| Nguồn | Cảnh báo | Ví dụ |", "|---|---|---|"])
+    for family in (*_FAMILIES, "Báo/RSS"):
+        messages = warnings_by_family.get(family, [])
+        examples = "; ".join(
+            message.replace("|", "/")[:MAX_REPORT_WARNING_CHARS]
+            for message in messages[:MAX_REPORT_WARNINGS_PER_FAMILY]
+        )
+        lines.append(f"| {family} | {len(messages)} | {examples or '—'} |")
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
+    """``python3 -m content.trends --report``: một lượt lấy trend chỉ đọc rồi in báo cáo nguồn."""
+    import argparse
+
+    from content.http import default_transport
+
+    parser = argparse.ArgumentParser(
+        prog="python3 -m content.trends",
+        description="Đo nguồn xu hướng: một lượt lấy trend chỉ đọc, in số ứng viên theo nguồn.",
+    )
+    parser.add_argument("--report", action="store_true", help="in báo cáo nguồn (bắt buộc)")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if not args.report:
+        parser.print_usage()
+        return 2
+    env = os.environ if environ is None else environ
+    try:
+        config = TrendConfig.from_env(env)
+    except TrendConfigError as exc:
+        print(f"Cấu hình trend không hợp lệ: {exc}")
+        return 2
+    started = time.monotonic()
+    result = fetch_trend_candidates(default_transport(), config, environ=env)
+    print(build_trend_report(result, config, time.monotonic() - started))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
