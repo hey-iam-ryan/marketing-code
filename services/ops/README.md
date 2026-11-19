@@ -165,7 +165,8 @@ python3 -m content stories --limit 10 --top 5
   `STORY_TREND_REQUEST_TIMEOUT` (mặc định 10 giây, không vượt `--timeout` của lượt chạy),
   nên một nguồn chậm không treo cả lượt chạy hàng phút.
   - YouTube `videos.list?chart=mostPopular` theo từng nước trong `STORY_TREND_REGIONS`
-    (mặc định `US,GB,VN,IN,JP,KR`; khoảng 1 đơn vị hạn mức mỗi lần gọi). Dùng lại luồng
+    (mặc định `US,GB,VN,IN,JP,KR,CA,AU,PH,SG`; CA, AU, PH, SG thêm ngày 2026-11-19; khoảng 1 đơn
+    vị hạn mức mỗi lần gọi). Dùng lại luồng
     OAuth sẵn có: `YOUTUBE_REFRESH_TOKEN` + `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET`
     (fallback `YOUTUBE_ANALYST_ACCESS_TOKEN`), chỉ đọc theo **tên** biến. Thiếu credentials
     thì nguồn này cảnh báo và bỏ qua.
@@ -175,7 +176,13 @@ python3 -m content stories --limit 10 --top 5
     `interestingasfuck` (đổi bằng `STORY_TREND_REDDIT_SUBREDDITS`). User-Agent chung, không
     tên người dùng; gọi tuần tự từng subreddit để tôn trọng rate limit. Lần kiểm 2026-11-16
     từ mạng của worker, Reddit trả HTTP 403 cho mọi User-Agent thử được, nên nguồn này có
-    thể chỉ cảnh báo trên một số dải mạng; nó vẫn bật mặc định và không chặn nguồn khác.
+    thể chỉ cảnh báo trên một số dải mạng. Server check `trends` ngày 2026-11-19 cũng nhận HTTP
+    403 từ server cho cả ba subreddit, nên nguồn này **tắt mặc định** (`STORY_TREND_REDDIT=1`
+    để bật lại).
+  - Wikipedia most-viewed: Wikimedia REST `pageviews/top/<dự án>/all-access/<hôm qua UTC>`
+    cho `STORY_TREND_WIKIPEDIA_PROJECTS` (mặc định `en.wikipedia,vi.wikipedia`), miễn phí,
+    không cần key. Bỏ trang chính và trang có không gian tên (`Special:` ...). Tắt bằng
+    `STORY_TREND_WIKIPEDIA=0`.
   - RSS mục tin lạ/khoa học đã kiểm sống ngày 2026-11-16: BBC Science & Environment,
     Guardian Science, NPR Science, VnExpress Chuyện lạ, VietnamNet Khoa học, Tuổi Trẻ
     Khoa học. Nguồn chết đã bỏ: VnExpress `khoa-hoc` (302), Dân trí khoa học (404), Thanh
@@ -189,7 +196,9 @@ python3 -m content stories --limit 10 --top 5
     `trend_score`. Top in thêm cột xu hướng và dòng `Nguồn xu hướng`; `--json`/`--save` có
     thêm `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
     về nguồn cũ; tắt từng nguồn bằng `STORY_TREND_YOUTUBE=0`,
-    `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`.
+    `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`,
+    `STORY_TREND_WIKIPEDIA=0`. Đo số ứng viên theo nguồn bằng Server check `trends`
+    (`python3 -m content.trends --report`).
   - **Kiểm chứng 2 nguồn không đổi:** chuyện hot mà fact không đủ 2 tên miền độc lập vẫn bị
     loại; ứng viên Reddit/YouTube/Google Trends chỉ là tín hiệu chủ đề, không phải nguồn
     kiểm chứng. Link YouTube watch, permalink Reddit và link Google Trends explore không

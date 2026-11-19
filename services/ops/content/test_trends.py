@@ -22,6 +22,7 @@ from content.trends import (  # noqa: E402
     build_trend_report,
     fetch_google_trends,
     fetch_reddit_trends,
+    fetch_wikipedia_trends,
     fetch_trend_candidates,
     fetch_trend_news,
     fetch_youtube_trends,
@@ -253,6 +254,44 @@ class RedditTrendTest(unittest.TestCase):
         self.assertIn("403", str(caught.exception))
 
 
+WIKI_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/"
+WIKI_PAYLOAD = {
+    "items": [{
+        "articles": [
+            {"article": "Main_Page", "views": 9},
+            {"article": "Special:Search", "views": 8},
+            {"article": "Leonid_meteor_shower", "views": 7},
+            {"article": "Trang_Chính", "views": 6},
+            {"article": "Tháp_Eiffel", "views": 5},
+        ],
+    }],
+}
+
+
+class WikipediaTrendTest(unittest.TestCase):
+    def test_yesterday_top_skips_main_and_special_pages(self):
+        transport = FakeTransport().add(WIKI_URL, 200, WIKI_PAYLOAD)
+        now = 1_795_100_000.0  # 2026-11-19 UTC
+        items = fetch_wikipedia_trends(transport, ("en.wikipedia",), now=now)
+
+        self.assertEqual([item.title for item in items], ["Leonid meteor shower", "Tháp Eiffel"])
+        self.assertEqual(items[0].url, "https://en.wikipedia.org/wiki/Leonid_meteor_shower")
+        self.assertEqual(items[0].trend_sources, ("Wikipedia en",))
+        self.assertEqual(items[0].trend_score, 1.0)
+        call = transport.calls[0]
+        self.assertTrue(call["url"].endswith("/top/en.wikipedia/all-access/2026/11/18"))
+        self.assertEqual(call["headers"]["User-Agent"], USER_AGENT)
+
+    def test_http_error_only_warns(self):
+        transport = FakeTransport().add(WIKI_URL, 404, b"no data")
+        warnings = []
+        items = fetch_wikipedia_trends(
+            transport, ("vi.wikipedia",), now=1_795_100_000.0, warnings=warnings
+        )
+        self.assertEqual(items, [])
+        self.assertTrue(warnings[0].startswith("Wikipedia vi:"))
+
+
 class TrendNewsTest(unittest.TestCase):
     def test_news_rss_keeps_publisher_and_adds_trend_label(self):
         transport = FakeTransport().add(FEED_URL, 200, FEED_RSS)
@@ -332,7 +371,12 @@ class TrendConfigTest(unittest.TestCase):
         config = TrendConfig.from_env({})
         self.assertTrue(config.enabled)
         self.assertEqual(config.weight, 0.3)
-        self.assertEqual(config.regions, ("US", "GB", "VN", "IN", "JP", "KR"))
+        self.assertEqual(
+            config.regions, ("US", "GB", "VN", "IN", "JP", "KR", "CA", "AU", "PH", "SG")
+        )
+        self.assertFalse(config.reddit)
+        self.assertTrue(config.wikipedia)
+        self.assertEqual(config.wikipedia_projects, ("en.wikipedia", "vi.wikipedia"))
         self.assertEqual(config.total_timeout, 60.0)
         self.assertEqual(config.request_timeout, 10.0)
 
@@ -361,6 +405,8 @@ class TrendConfigTest(unittest.TestCase):
             {"STORY_TREND_WEIGHT": "-1"},
             {"STORY_TREND_REGIONS": "USA"},
             {"STORY_TREND_REDDIT_SUBREDDITS": "bad name"},
+            {"STORY_TREND_WIKIPEDIA_PROJECTS": "en.wikipedia.org"},
+            {"STORY_TREND_WIKIPEDIA": "maybe"},
             {"STORY_TREND_YOUTUBE": "maybe"},
             {"STORY_TREND_TOTAL_TIMEOUT": "abc"},
             {"STORY_TREND_TOTAL_TIMEOUT": "0"},
@@ -539,6 +585,7 @@ class TimeoutBudgetTest(unittest.TestCase):
             google_trends=True,
             reddit=False,
             news=False,
+            wikipedia=False,
             regions=("US",),
             total_timeout=7.0,
             request_timeout=2.0,
