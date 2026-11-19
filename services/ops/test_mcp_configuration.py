@@ -138,5 +138,9 @@ class MCPConfigurationTest(unittest.TestCase):
         ops = hermes['mcp_servers']['ops']
         self.assertEqual(ops['url'], 'http://ops-mcp:8765/mcp')
         self.assertEqual(ops['timeout'], 900)
-        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+        self.assertEqual(set(ops['tools']['include']), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
+        self.assertEqual(
+            service['environment']['SCRIPT_REVISE_DAILY_LIMIT'],
+            '${SCRIPT_REVISE_DAILY_LIMIT:-3}',
+        )
         self.assertIn('mcp-ops', hermes['platform_toolsets']['telegram'])

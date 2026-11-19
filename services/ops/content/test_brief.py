@@ -7,7 +7,12 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from content.brief import BriefError, brief_json, load_brief  # noqa: E402
+from content.brief import (  # noqa: E402
+    BriefError,
+    brief_json,
+    load_brief,
+    load_package_brief,
+)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 SAMPLE = REPO_ROOT / "templates" / "brief.example.yaml"
@@ -111,6 +116,18 @@ class LoadBriefTest(unittest.TestCase):
         self.assertGreaterEqual(len(brief.claims), 2)
         for claim in brief.claims:
             self.assertGreaterEqual(len(set(claim.sources)), 2)
+
+    def test_package_brief_round_trips_and_checks_content_id(self):
+        brief = load_brief(SAMPLE)
+        directory = self.dir / brief.content_id
+        directory.mkdir()
+        (directory / "brief.json").write_text(brief_json(brief), encoding="utf-8")
+
+        loaded = load_package_brief(directory, content_id=brief.content_id)
+
+        self.assertEqual(loaded.as_dict(), brief.as_dict())
+        with self.assertRaises(BriefError):
+            load_package_brief(directory, content_id="vn-0002")
 
     def test_missing_content_id_is_rejected(self):
         data = dict(CARD)

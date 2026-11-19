@@ -262,3 +262,13 @@ def load_brief(
 def brief_json(brief: Brief) -> str:
     """Nội dung ``brief.json`` ổn định (khóa theo thứ tự, UTF-8, xuống dòng cuối)."""
     return json.dumps(brief.as_dict(), ensure_ascii=False, indent=2) + "\n"
+
+
+def load_package_brief(
+    package_dir: str | Path, *, content_id: str | None = None
+) -> Brief:
+    """Đọc ``brief.json`` đã ghi trong gói và kiểm tra đúng gói khi có ``content_id``."""
+    brief = load_brief(Path(package_dir) / "brief.json")
+    if content_id is not None and brief.content_id != content_id:
+        raise BriefError("content_id trong brief.json không khớp gói")
+    return brief
