@@ -2,7 +2,8 @@
 id: T080
 title: "[Vuong] Pipeline video 2.5D chỉ để so sánh nội bộ với Video Factory"
 stream: S2
-status: dang-lam
+issue: 394
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
