@@ -2036,6 +2036,9 @@ tệp lại để nhịp sau thử lại. Kết quả bị ghi đè khi cùng `t
   (job chuyển `rejected`, lý do "Thẻ đã đóng"). Hủy lần hai không đóng/bình luận lặp.
   Hủy lỗi (GitHub/DB) ghi kết quả `error` và **giữ tệp yêu cầu** để nhịp sau thử lại,
   không báo nhầm `created`.
+- **Trạng thái**: `python3 -m ops_status` đọc chỉ đọc sổ này và in khối "Thẻ từ board
+  (Kanban intake)" — đếm theo trạng thái, 10 thẻ cuối, trùng số Issue/`content_id`, và
+  trạng thái job Dispatcher của thẻ đã hủy. Không đọc tiêu đề/thân thẻ và không ghi DB.
 - **Dữ liệu, không phải chỉ dẫn**: tiêu đề/mô tả thẻ nằm trong khối mã `text` có hàng
   rào đúng mẫu `content.cards`; mention `@`, từ khoá `Closes/Fixes/Resolves #N` và tham
   chiếu `#N`/`owner/repo#N` bị vô hiệu hoá (chèn ký tự vô hình) nên không ping hay đóng
@@ -3158,6 +3161,12 @@ Nội dung in ra:
   `expired` là tổng hiện tại, không phải "hôm nay".
 - **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
   thử, lần thử kế tiếp và `last_error` đã làm sạch.
+- **Thẻ từ board (Kanban intake)**: sổ `kanban_intake` đọc chỉ đọc, gồm số bản ghi theo
+  trạng thái (`created`/`cancelled`/`rejected`/`error`, còn lại gộp `other`), tổng số, 10
+  thẻ cập nhật gần nhất (`task_id`, số Issue, `content_id`, trạng thái, `created_at`,
+  `updated_at` — không có tiêu đề/thân thẻ), số Issue hoặc `content_id` bị gán cho nhiều
+  `task_id`, và trạng thái job Dispatcher của từng thẻ `cancelled` có `content_id` để thấy
+  "lưu trữ thẻ" đã dừng job (`rejected`) hay job không còn. DB thiếu hiện `chưa có`.
 
 ### Cấu hình (biến môi trường)
 
@@ -3165,6 +3174,7 @@ Nội dung in ra:
 |---|---|---|
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | DB Dispatcher cần xem |
 | `APPROVAL_STATE_DB` | `/data/ops-approvals.db` | DB yêu cầu duyệt |
+| `KANBAN_INTAKE_STATE_DB` | `/data/ops-kanban-intake.db` | DB sổ nhận thẻ Kanban cần xem |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Map `tên=đường_dẫn_DB` của hàng đợi đăng, cách nhau bằng dấu phẩy |
 | `APPROVAL_TARGET_QUEUES` | — | Map `tài_khoản=đường_dẫn_DB`; DB nào chưa có trong `OPS_REPORT_QUEUES` được thêm theo tên tài khoản, cùng đường dẫn chỉ hiện một lần |
 | `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "đã dừng sau N lần thử" của Dispatcher; phải là số nguyên >= 1 |
@@ -3216,6 +3226,23 @@ mạng, không đọc file key.
       }
     ]
   },
+  "intake": {
+    "present": true,
+    "counts": {"created": 2, "cancelled": 1, "rejected": 0, "error": 0, "other": 0},
+    "total": 3,
+    "recent": [
+      {"task_id": "t_ab12", "issue_number": 204, "content_id": "vn-0001",
+       "state": "created", "created_at": 1762809000.0, "updated_at": 1762809000.0}
+    ],
+    "duplicates": {
+      "issue_numbers": [{"issue_number": 204, "task_ids": ["t_ab12", "t_cd34"]}],
+      "content_ids": [{"content_id": "vn-0001", "task_ids": ["t_ab12", "t_cd34"]}]
+    },
+    "cancelled": [
+      {"task_id": "t_ef56", "issue_number": 205, "content_id": "vn-0002",
+       "dispatcher_state": "rejected"}
+    ]
+  },
   "approvals": {
     "present": true,
     "pending": [
@@ -3241,6 +3268,9 @@ mạng, không đọc file key.
 
 - `counts` của Dispatcher luôn có đủ chín trạng thái; `counts` hàng đợi luôn có đủ năm
   trạng thái (kể cả 0). `queues` sắp theo tên; `failed` sắp theo `updated_at`.
+- `counts` của `intake` luôn có đủ `created`, `cancelled`, `rejected`, `error`, `other`;
+  `recent` sắp mới nhất trước và tối đa 10 dòng. `dispatcher_state` là `null` khi không
+  tìm thấy job của `content_id` đã hủy. Chỉ thêm khóa `intake` nên `version` giữ nguyên 1.
 - `age_seconds` là số giây kể từ lần chuyển trạng thái gần nhất, tính tại `generated_at`.
 - `last_error` đã làm sạch; `null` khi không có. `next_attempt_at` là epoch giây.
 - DB thiếu: `present: false` và các danh sách rỗng, **không** phải lỗi. `failing` là cờ
