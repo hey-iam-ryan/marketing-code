@@ -13,7 +13,7 @@ Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-03-hermes
 
 ## Tiêu chí nghiệm thu
 - [x] Mỗi `SKILL.md` dưới 120 dòng; không thêm công cụ; Hermes vẫn không đăng
-- [ ] Mount chỉ đọc + `skills.external_dirs`; sửa `infra/hermes/config.example.yaml` sau khi PR của T078 merge
+- [x] Mount chỉ đọc + `skills.external_dirs`; sửa `infra/hermes/config.example.yaml` sau khi PR của T078 merge
 - [ ] Server check `hermes` thấy 3 skill; Hermes viết 3 hook đúng định dạng Shorts
 
 ## Ghi chú
