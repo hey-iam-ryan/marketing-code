@@ -111,8 +111,12 @@ for name in sorted({name for name in names if isinstance(name, str)}):
 PY
 )"
 OPS_TOOLS_RC=$?
-OPS_SERVED="$(printf '%s\n' "$OPS_TOOLS_RAW" | tr -d '\r' \
-  | grep -E '^[A-Za-z0-9_.-]+$' | LC_ALL=C sort -u || true)"
+# Chỉ tin danh sách tool khi lệnh thành công; stderr lẫn vào (vd "Killed") không được thành tên tool.
+OPS_SERVED=""
+if [ "$OPS_TOOLS_RC" -eq 0 ]; then
+  OPS_SERVED="$(printf '%s\n' "$OPS_TOOLS_RAW" | tr -d '\r' \
+    | grep -E '^[A-Za-z0-9_.-]+$' | LC_ALL=C sort -u || true)"
+fi
 
 # Allowlist đọc từ config.yaml đang mount trong container hermes; không cần PyYAML (flow list).
 OPS_ALLOW_RAW="$(
@@ -188,7 +192,10 @@ if [ "$OPS_TOOLS_RC" -eq 0 ] && [ "$OPS_ALLOW_RC" -eq 0 ] && [ -n "$OPS_ALLOW" ]
   OPS_MISSING_VIEW="không có"
   if [ -n "$OPS_MISSING" ]; then OPS_MISSING_VIEW="❌ $OPS_MISSING"; fi
 fi
-OPS_EXTRA_VIEW="không có"
+OPS_EXTRA_VIEW="không xác định"
+if [ "$OPS_TOOLS_RC" -eq 0 ] && [ "$OPS_ALLOW_RC" -eq 0 ] && [ -n "$OPS_ALLOW" ]; then
+  OPS_EXTRA_VIEW="không có"
+fi
 if [ -n "$OPS_EXTRA" ]; then OPS_EXTRA_VIEW="ℹ️ $OPS_EXTRA"; fi
 
 found="❓"

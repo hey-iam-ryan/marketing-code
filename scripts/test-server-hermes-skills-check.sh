@@ -168,6 +168,13 @@ run_case "ops-mcp không chạy → ❌, vẫn in báo cáo skill" 0 "❌ ops MC
 assert_out "lỗi ops-mcp vẫn in mục hermes skills list" '**`hermes skills list`**'
 assert_out "lỗi ops-mcp vẫn in skill truong-phong" "truong-phong"
 
+CASE="$TMP/case-killed"
+make_fixture "$CASE"
+run_case "lỗi một từ không bị coi là tool" 0 "❌ ops MCP không trả lời:" "$CASE" \
+  "STUB_OPS_RC=137" "STUB_OPS_ERR=Killed"
+assert_out "không có tool khi ops-mcp lỗi" "Tool server trả về (0):"
+assert_out "tool thừa không xác định khi không so được" "(chỉ thông tin): không xác định"
+
 CASE="$TMP/case-error"
 make_fixture "$CASE"
 run_case "tools/list lỗi mạng → ❌ kèm lý do ngắn" 0 "❌ ops MCP không trả lời:" "$CASE" \
