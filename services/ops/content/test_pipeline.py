@@ -254,6 +254,16 @@ class PipelineTest(unittest.TestCase):
         model_call = next(call for call in transport.calls if call["url"] == API_URL)
         self.assertIn("https://guardian.example/a", model_call["body"].decode())
 
+    def test_gdelt_failure_warning_keeps_wikipedia_evidence(self):
+        feed = "https://bbc.example/feed"
+        transport = FakeTransport().add(feed, 200, "<rss><channel><item><title>Government signs Paris climate deal</title><link>https://bbc.example/a</link></item></channel></rss>")
+        transport.add("https://api.gdeltproject.org/", 200, b"rate limited")
+        transport.add(WIKIPEDIA_SEARCH, 200, {"query": {"search": [{"title": "Paris"}]}})
+        client = make_client(transport, scores(row("c1", 5, [{"text": "Deal", "sources": ["https://bbc.example/a", "https://en.wikipedia.org/wiki/Paris"]}])))
+        run = source_stories(transport, client, limit=1, rss_feeds=[feed], include_wikipedia=False)
+        self.assertEqual(len(run.stories), 1)
+        self.assertTrue(any("nguồn đối chiếu cho c1: GDELT:" in warning for warning in run.warnings))
+
     def trend_transport(self):
         transport = FakeTransport()
         transport.add(REDDIT_URL, 200, REDDIT)
@@ -425,7 +435,7 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(run.candidates_seen, 0)
         self.assertEqual(run.stories, ())
         self.assertTrue(run.warnings)
-        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(len(transport.calls), 2)
         self.assertTrue(
             all(
                 "wikimedia.org" in call["url"] or "wikipedia.org" in call["url"]

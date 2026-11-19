@@ -256,5 +256,31 @@ class HttpTest(unittest.TestCase):
                     fetch_bytes(FakeTransport(), "GET", "https://example.org/a", max_bytes=value)
 
 
+class GdeltThrottleTest(unittest.TestCase):
+    def test_pacing_retry_and_other_hosts(self):
+        from content.http import gdelt_throttled
+        now = [0.0]
+        sleeps = []
+        sent = []
+        def sleep(value):
+            sleeps.append(value)
+            now[0] += value
+        def transport(method, url, headers, data, timeout, max_bytes):
+            sent.append((url, now[0]))
+            return 200, b'{}'
+        wrapped = gdelt_throttled(transport, sleep=sleep, clock=lambda: now[0])
+        args = ("GET", "https://api.gdeltproject.org/a", {}, None, 1, 100)
+        wrapped(*args)
+        wrapped("GET", "https://example.org/a", {}, None, 1, 100)
+        wrapped(*args)
+        self.assertEqual(sleeps, [5.5])
+        self.assertEqual(sent[-1][1] - sent[0][1], 5.5)
+        responses = iter(((200, b"limit"), (200, b'{}')))
+        sleeps.clear()
+        wrapped = gdelt_throttled(lambda *args: next(responses), sleep=sleep, clock=lambda: now[0], retry_delay=2)
+        self.assertEqual(wrapped(*args), (200, b'{}'))
+        self.assertEqual(sleeps, [2, 3.5])
+
+
 if __name__ == "__main__":
     unittest.main()

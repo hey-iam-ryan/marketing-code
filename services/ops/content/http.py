@@ -171,6 +171,38 @@ def wikimedia_throttled(
     return wrapped
 
 
+def gdelt_throttled(
+    transport: Transport,
+    *,
+    min_interval: float = 5.5,
+    retry_delay: float = 10.0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Transport:
+    """Giãn nhịp GDELT và thử lại một lần khi HTTP 200 trả văn bản."""
+    last_sent: float | None = None
+
+    def wrapped(method, url, headers, data, timeout, max_bytes):
+        nonlocal last_sent
+        if (urllib.parse.urlsplit(url).hostname or "").lower() != "api.gdeltproject.org":
+            return transport(method, url, headers, data, timeout, max_bytes)
+        for attempt in range(2):
+            if last_sent is not None:
+                remaining = min_interval - (clock() - last_sent)
+                if remaining > 0:
+                    sleep(remaining)
+            last_sent = clock()
+            result = transport(method, url, headers, data, timeout, max_bytes)
+            status, body = result
+            if (status != 200 or not isinstance(body, (bytes, bytearray))
+                    or body.lstrip().startswith(b"{") or attempt):
+                return result
+            sleep(retry_delay)
+        return result
+
+    return wrapped
+
+
 def fetch_bytes(
     transport: Transport,
     method: str,

@@ -5,6 +5,8 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content.domains import source_host  # noqa: E402
+from content.sources import DEFAULT_RSS_FEEDS  # noqa: E402
 from planner.labels import DEFAULT_CONTENT_REPO  # noqa: E402
 from planner.settings import (  # noqa: E402
     BibleFrame,
@@ -33,6 +35,7 @@ class PlannerSettingsTest(unittest.TestCase):
         self.assertEqual(settings.slot_budget_usd, 0.0)
         self.assertIsNone(settings.rss_feeds)
         self.assertIn("wikipedia.org", settings.allowed_domains)
+        self.assertTrue({source_host(feed) for feed in DEFAULT_RSS_FEEDS} <= set(settings.allowed_domains))
 
     def test_env_overrides(self):
         settings = planner_settings_from_env(

@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 from content.domains import source_host
 from content.http import HttpError, Transport, fetch_json
-from content.policy import is_blocked_domain
+from content.gdelt import excluded_domain, search_articles
+from content.policy import is_blocked_domain, is_verification_source
 from content.sources import (Candidate, SourceError, WIKIPEDIA_API_BASE, _headers, _safe_url,
                              TITLE_STOPWORDS, _wikipedia_page_url, same_event, strip_html, title_words)
 from content.textutil import clean_text
@@ -165,8 +166,27 @@ def _rss_evidence(candidate: Candidate, pool: Sequence[Candidate]) -> list[Evide
 
 
 def evidence_for(transport: Transport, candidate: Candidate, *, language: str, timeout: float,
-                 pool: Sequence[Candidate] = ()) -> tuple[Evidence, ...]:
+                 pool: Sequence[Candidate] = (), gdelt_enabled: bool = True,
+                 warnings: list[str] | None = None) -> tuple[Evidence, ...]:
     wiki = source_host(candidate.url) == "wikipedia.org"
+    evidence = [] if wiki else _rss_evidence(candidate, pool)
+    errors = []
+    if not wiki and not evidence and gdelt_enabled:
+        try:
+            articles = search_articles(transport, candidate.title, timeout=timeout)
+            seen = {source_host(candidate.url)}
+            for article in articles:
+                host = source_host(article.url)
+                if (not host or host in seen or len(article.url) > 500
+                        or excluded_domain(article.url) or not is_verification_source(article.url)
+                        or not same_event(candidate.title, article.title)):
+                    continue
+                seen.add(host)
+                evidence.append(Evidence(article.url, article.title, ""))
+                if len(evidence) == 3:
+                    break
+        except SourceError as exc:
+            errors.append(str(exc))
     params = {"action": "query", "format": "json", "formatversion": "2"}
     if wiki:
         path = urllib.parse.urlparse(candidate.url).path
@@ -179,12 +199,17 @@ def evidence_for(transport: Transport, candidate: Candidate, *, language: str, t
     url = f"{WIKIPEDIA_API_BASE.format(language=language)}?{urllib.parse.urlencode(params)}"
     try:
         payload = fetch_json(transport, url, headers=_headers(), timeout=timeout)
-    except HttpError as exc:
-        raise SourceError(f"Wikipedia đối chiếu: {exc}") from None
-    if not isinstance(payload, dict) or not isinstance(payload.get("query"), dict):
-        raise SourceError("Wikipedia đối chiếu: thiếu query")
-    query = payload["query"]
-    evidence = [] if wiki else _rss_evidence(candidate, pool)
+        if not isinstance(payload, dict) or not isinstance(payload.get("query"), dict):
+            raise SourceError("Wikipedia đối chiếu: thiếu query")
+        query = payload["query"]
+        if not wiki and not isinstance(query.get("search"), list):
+            raise SourceError("Wikipedia đối chiếu: search không hợp lệ")
+    except (HttpError, SourceError) as exc:
+        error = f"Wikipedia đối chiếu: {exc}" if isinstance(exc, HttpError) else str(exc)
+        if wiki:
+            raise SourceError(error) from None
+        errors.append(error)
+        query = {"search": []}
     if wiki:
         pages = query.get("pages")
         if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
@@ -232,4 +257,9 @@ def evidence_for(transport: Transport, candidate: Candidate, *, language: str, t
         found.append(Evidence(url, clean_text(item.title), clean_text(item.snippet)))
         if len(found) == MAX_EVIDENCE_PER_CANDIDATE:
             break
+    if errors:
+        if not found:
+            raise SourceError("; ".join(errors))
+        if warnings is not None:
+            warnings.extend(errors)
     return tuple(found)

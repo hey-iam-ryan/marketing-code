@@ -138,3 +138,64 @@ class EvidenceTest(unittest.TestCase):
         for status, body in ((500, b""), (200, b"invalid"), (200, {}), (200, {"query": {"search": {}}})):
             with self.subTest(body=body), self.assertRaises(SourceError):
                 evidence_for(FakeTransport().add(API, status, body), candidate, language="en", timeout=20)
+
+
+class GdeltEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.candidate = Candidate("Government signs Paris climate deal", "", "https://bbc.example/a", "BBC")
+        self.title = "Leaders sign Paris climate deal"
+        self.gdelt = "https://api.gdeltproject.org/"
+
+    def run_evidence(self, fake, **kwargs):
+        return evidence_for(fake, self.candidate, language="en", timeout=1, **kwargs)
+
+    def test_filters_and_caps_gdelt_only(self):
+        urls = ["https://bbc.example/other", "https://youtube.com/a", "https://news.google.com/a",
+                "https://foo.blogspot.com/a", "https://baijiahao.baidu.com/a", "https://miragenews.com/a",
+                "https://good.example/a", "https://sub.good.example/b", "https://second.example/a",
+                "https://third.example/a", "https://fourth.example/a"]
+        articles = [{"url": url, "title": self.title} for url in urls]
+        articles.insert(6, {"url": "https://wrong.example/a", "title": "Completely unrelated article"})
+        fake = FakeTransport().add(self.gdelt, 200, {"articles": articles}).add(API, 200, {"query": {"search": []}})
+        result = self.run_evidence(fake)
+        self.assertEqual([item.url for item in result], ["https://good.example/a", "https://second.example/a", "https://third.example/a"])
+        self.assertTrue(all(item.snippet == "" for item in result))
+        self.assertTrue(fake.calls[0]["url"].startswith(self.gdelt))
+
+    def test_pool_skips_gdelt_and_survives_wikipedia_failure(self):
+        for url in ("https://foo.blogspot.com/a", "https://baijiahao.baidu.com/a", "https://miragenews.com/a"):
+            with self.subTest(url=url):
+                pool = [Candidate(self.title, "summary", url, "Publisher")]
+                fake = FakeTransport().add(API, 500, b"")
+                warnings = []
+                result = self.run_evidence(fake, pool=pool, warnings=warnings)
+                self.assertEqual([item.url for item in result], [url])
+                self.assertTrue(warnings and "Wikipedia" in warnings[0])
+                self.assertFalse(any(call["url"].startswith(self.gdelt) for call in fake.calls))
+
+    def test_gdelt_evidence_survives_wikipedia_failure(self):
+        fake = FakeTransport().add(self.gdelt, 200, {"articles": [{"url": "https://other.example/a", "title": self.title}]}).add(API, 500, b"")
+        warnings = []
+        result = self.run_evidence(fake, warnings=warnings)
+        self.assertEqual([item.url for item in result], ["https://other.example/a"])
+        self.assertTrue(warnings and "Wikipedia" in warnings[0])
+
+    def test_gdelt_failure_keeps_wikipedia_and_warns(self):
+        from content.http import gdelt_throttled
+        fake = FakeTransport().add(self.gdelt, 200, b"Please limit requests").add(API, 200, {"query": {"search": [{"title": "Paris"}]}})
+        sleeps = []
+        wrapped = gdelt_throttled(fake, sleep=sleeps.append, clock=lambda: 0, retry_delay=10, min_interval=0)
+        warnings = []
+        result = self.run_evidence(wrapped, warnings=warnings)
+        self.assertEqual([item.url for item in result], ["https://en.wikipedia.org/wiki/Paris"])
+        self.assertEqual(sleeps, [10])
+        self.assertEqual(sum(call["url"].startswith(self.gdelt) for call in fake.calls), 2)
+        self.assertTrue(warnings and "GDELT" in warnings[0])
+
+    def test_failures_without_evidence_raise_and_disabled_skips(self):
+        fake = FakeTransport().add(self.gdelt, 500, b"").add(API, 500, b"")
+        with self.assertRaisesRegex(SourceError, "GDELT.*Wikipedia"):
+            self.run_evidence(fake)
+        fake = FakeTransport().add(API, 200, {"query": {"search": []}})
+        self.assertEqual(self.run_evidence(fake, gdelt_enabled=False), ())
+        self.assertEqual(len(fake.calls), 1)
