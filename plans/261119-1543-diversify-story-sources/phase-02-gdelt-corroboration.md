@@ -43,10 +43,16 @@ repo vẫn luôn bị từ chối, dừng và hỏi Giám đốc; không giả U
 4. **Công tắc:** `STORY_GDELT_ENABLED` (mặc định `1`) đọc ở `__main__`, truyền qua `source_stories(..., gdelt_enabled=…)` tới
    `evidence_for`. Giá trị `0` thì hành vi giống hệt hiện tại. Thêm `STORY_FEED_BUDGET_SECONDS` vào `__main__` nếu phase 1
    chưa nối (phối hợp: phase 1 chỉ thêm tham số ở `fetch_candidates`, phase 2 sở hữu `__main__.py` và `pipeline.py`).
-5. Không đổi prompt chấm điểm, `factcheck`, điều kiện 2 nguồn.
+5. **Chặn site UGC và tự đăng cho GDELT:** hằng `GDELT_EXCLUDED_DOMAINS` trong `gdelt.py`, so khớp cả tên miền con.
+   Danh sách tối thiểu: `baijiahao.baidu.com`, `medium.com`, `substack.com`, `blogspot.com`, `wordpress.com`, `tumblr.com`,
+   `quora.com`, `pinterest.com`, `linkedin.com`, `instagram.com`, `reddit.com`, `prnewswire.com`, `globenewswire.com`,
+   `businesswire.com`, `einpresswire.com`, `miragenews.com`, `newswire.com`, `openpr.com`. Chỉ áp cho kết quả GDELT;
+   không đổi `policy.BLOCKED_DOMAINS` và không ảnh hưởng feed RSS hay tham chiếu Wikipedia.
+6. Không đổi prompt chấm điểm, `factcheck`, điều kiện 2 nguồn.
 
 ## Tiêu chí nghiệm thu
 - [ ] Test: tin RSS không có cặp trong pool, GDELT trả 1 bài khớp `same_event` ở tên miền khác thì evidence có URL đó.
+- [ ] Test: kết quả GDELT ở `foo.blogspot.com`, `baijiahao.baidu.com`, `miragenews.com` bị bỏ; cùng tên miền đó trong pool RSS không bị ảnh hưởng.
 - [ ] Test: kết quả GDELT cùng host ứng viên, host bị chặn, `news.google.com`, tiêu đề không khớp đều bị bỏ.
 - [ ] Test: GDELT trả text giới hạn tần suất 2 lần thì có cảnh báo và vẫn còn bằng chứng tìm kiếm Wikipedia.
 - [ ] Test: tìm kiếm Wikipedia lỗi nhưng pool có bằng chứng thì không raise, trả bằng chứng pool.

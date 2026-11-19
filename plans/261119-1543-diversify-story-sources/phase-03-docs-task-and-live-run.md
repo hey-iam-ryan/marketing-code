@@ -19,7 +19,7 @@ risk: low
 - Task T081: stream S2, `status: dang-lam` khi mở PR (hoặc theo quy ước trong `docs/issue-tracking.md`); tiêu chí lấy từ `plan.md`.
 - Không chạy deploy hoặc gửi thông báo thật.
 
-## Chạy thật (master, sau khi Giám đốc cho phép; không giao worker)
+## Chạy thật (master, Giám đốc đã cho phép 2026-11-19; không giao worker)
 Trên server, chạy `python3 -m content stories --limit 10 --top 5 --json` một lần trước khi merge (bản `main`)
 và một lần sau khi deploy (bản mới). Ghi vào Issue T081: số ứng viên theo tên miền và nhóm, số ứng viên Wikipedia, số chuyện
 qua kiểm chứng, số request GDELT/OpenRouter, các cảnh báo. Không ghi bí mật hay nội dung thô của bài.
