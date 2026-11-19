@@ -18,7 +18,7 @@ Tiến độ: 9/10
 | T007 | [Ryan] Chuẩn bị nội dung song song (kênh YouTube, chủ đề, thu âm giọng, CapCut) | xong | — | #13 |
 | T025 | Script kiểm chứng ràng buộc an toàn của Hermes sau deploy | xong | — | #51 |
 | T043 | Khôi phục skill truong-phong trên Hermes: tìm nguyên nhân mount/quét skill và giữ quy tắc trong SOUL | xong | — | #201 |
-| T073 | [Ryan] Skill copywriting và marketing cho Hermes, dựng từ hook playbook | inbox | T072 | #375 |
+| T073 | [Ryan] Skill copywriting và marketing cho Hermes, dựng từ hook playbook | cho-duyet | T072 | #375 |
 
 ## S2 — Phase 2: AI xử lý nội dung (đăng tay) (#8) — dang-lam
 
@@ -52,7 +52,7 @@ Tiến độ: 21/30
 | T062 | [Hậu] Hình AI cho mọi cảnh có thể và bật SDXL trong luồng dựng | xong | — | #294 |
 | T063 | Review video cuối theo từng frame bằng deepseek-v4.1-flash, lưu nhận xét vào SQLite | dang-lam | — | #311 |
 | T070 | Đạo diễn dựng deepseek-v4.1-flash: quan sát frame, đúng trình tự, motion linh động | dang-lam | — | #364 |
-| T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | ready | — | #374 |
+| T072 | [Ryan] Prompt làm video bằng tiếng Anh, lời kể tiếng Việt, hook theo playbook và công cụ revise_script | dang-lam | — | #374 |
 | T074 | [Vuong] Mở rộng nguồn trend theo số đo và đề xuất thẻ từ bình luận của kênh | inbox | T059 | #376 |
 | T079 | [Vuong] Số liệu nền view và 3 dòng view trên thẻ ghim Kanban | ready | — | #381 |
 | T080 | [Vuong] Pipeline video 2.5D chỉ để so sánh nội bộ với Video Factory | dang-lam | — | — |
@@ -74,7 +74,7 @@ Tiến độ: 9/15
 | T039 | CI cập nhật env của Ops trên server khi deploy (merge, không ghi đè) | xong | — | #147 |
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
 | T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | #291 |
-| T071 | [Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b) | ready | — | #373 |
+| T071 | [Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b) | dang-lam | — | #373 |
 | T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | inbox | T072 | #377 |
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | ready | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | ready | — | #380 |
