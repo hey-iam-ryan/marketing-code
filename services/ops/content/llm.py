@@ -321,6 +321,11 @@ _NO_ENDPOINT_PARAMETERS_MARKER = (
 )
 
 
+# Chỉ vai trò ``cheap`` (stories/scoring) được gửi lại không JSON mode: các vai trò có hạn giờ
+# theo cảnh/frame (frame-review, render-director, motion) không được nhân đôi thời gian chờ.
+_JSON_MODE_FALLBACK_ROLES = frozenset({"cheap"})
+
+
 def _json_mode_unsupported(raw: object) -> bool:
     """404 của OpenRouter báo không endpoint nào nhận tham số của request (JSON mode)."""
     return _NO_ENDPOINT_PARAMETERS_MARKER in _provider_error_message(raw).casefold()
@@ -427,6 +432,9 @@ class ChatClient:
         self._session_id = str(uuid.uuid4()) if self._session_header else None
         self._reasoning_effort = reasoning_effort
         self._requests = 0
+        # Sau một lần OpenRouter báo không endpoint nào nhận JSON mode, client này không gửi
+        # response_format nữa để không phí request vào cùng một 404.
+        self._json_mode_disabled = False
 
     def __repr__(self) -> str:
         return (
@@ -516,6 +524,8 @@ class ChatClient:
                 f"dừng để {budget}"
             )
         self._requests += 1
+        if self._json_mode_disabled:
+            response_format = None
         payload = self._build_payload(
             normalised,
             max_tokens=max_tokens,
@@ -566,7 +576,11 @@ class ChatClient:
                 detail = _redact_secrets(_provider_error_message(raw), self._api_key)
                 if detail:
                     message += f": {detail}"
-                if status == 404 and response_format is not None:
+                if (
+                    status == 404
+                    and response_format is not None
+                    and not json_mode_fallback_used
+                ):
                     message += (
                         "; một khả năng: model không tồn tại hoặc không hỗ trợ "
                         "response_format (JSON mode) hay tham số khác của request"
@@ -578,6 +592,7 @@ class ChatClient:
                     and response_format is not None
                     and not json_mode_fallback_used
                     and self._provider == "openrouter"
+                    and self._role in _JSON_MODE_FALLBACK_ROLES
                     and _json_mode_unsupported(raw)
                     and self._requests < self._max_requests
                 ):
@@ -589,6 +604,7 @@ class ChatClient:
                     )
                     self._requests += 1
                     json_mode_fallback_used = True
+                    self._json_mode_disabled = True
                     payload = self._build_payload(
                         normalised,
                         max_tokens=max_tokens,

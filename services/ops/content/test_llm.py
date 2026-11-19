@@ -583,6 +583,11 @@ NO_ENDPOINTS_PARAMETERS = "No endpoints found that can handle the requested para
 class JsonModeFallbackTest(unittest.TestCase):
     """404 do JSON mode không được endpoint nào hỗ trợ: gửi lại một lần, không JSON mode."""
 
+    def _client(self, transport, *, max_requests=2, role="cheap"):
+        return ChatClient(
+            transport, api_key=API_KEY, model=WRITER, max_requests=max_requests, role=role
+        )
+
     def _transport(self, *responses):
         transport = FakeTransport()
         pending = [
@@ -597,7 +602,7 @@ class JsonModeFallbackTest(unittest.TestCase):
             (404, {"error": {"message": f"{NO_ENDPOINTS_PARAMETERS}."}}),
             (200, openrouter_envelope("kết quả lần hai")),
         )
-        client = make_client(transport)
+        client = self._client(transport)
         with self.assertLogs("content.llm", level="WARNING") as logs:
             content = client.complete(
                 "hệ thống", "người dùng", response_format={"type": "json_object"}
@@ -615,7 +620,7 @@ class JsonModeFallbackTest(unittest.TestCase):
             (200, openrouter_envelope("ok")),
         )
         with self.assertLogs("content.llm", level="WARNING"):
-            make_client(transport).complete(
+            self._client(transport).complete(
                 "system", "user", response_format={"type": "json_object"}
             )
         first = json.loads(transport.calls[0]["body"])
@@ -631,7 +636,7 @@ class JsonModeFallbackTest(unittest.TestCase):
         transport = self._transport(
             (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
         )
-        client = make_client(transport, max_requests=1)
+        client = self._client(transport, max_requests=1)
         with self.assertRaises(ModelError) as ctx:
             client.complete("system", "user", response_format={"type": "json_object"})
         self.assertIn("HTTP 404", str(ctx.exception))
@@ -643,7 +648,7 @@ class JsonModeFallbackTest(unittest.TestCase):
         for message in ("No endpoints found for this model", "Not Found"):
             with self.subTest(message=message):
                 transport = self._transport((404, {"error": {"message": message}}))
-                client = make_client(transport)
+                client = self._client(transport)
                 with self.assertRaises(ModelError):
                     client.complete(
                         "system", "user", response_format={"type": "json_object"}
@@ -656,7 +661,7 @@ class JsonModeFallbackTest(unittest.TestCase):
             (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
             (404, {"error": {"message": "still no endpoints"}}),
         )
-        client = make_client(transport)
+        client = self._client(transport)
         with self.assertLogs("content.llm", level="WARNING"):
             with self.assertRaises(ModelError) as ctx:
                 client.complete(
@@ -665,6 +670,47 @@ class JsonModeFallbackTest(unittest.TestCase):
         self.assertIn("still no endpoints", str(ctx.exception))
         self.assertEqual(len(transport.calls), 2)
         self.assertEqual(client.requests_used, 2)
+
+    def test_json_mode_stays_off_for_the_rest_of_the_client(self):
+        transport = self._transport(
+            (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+            (200, openrouter_envelope("lần một")),
+            (200, openrouter_envelope("lần hai")),
+        )
+        client = self._client(transport, max_requests=3)
+        with self.assertLogs("content.llm", level="WARNING"):
+            client.complete("system", "user", response_format={"type": "json_object"})
+        self.assertEqual(
+            client.complete("system", "user", response_format={"type": "json_object"}),
+            "lần hai",
+        )
+        self.assertNotIn("response_format", json.loads(transport.calls[2]["body"]))
+        self.assertEqual(client.requests_used, 3)
+
+    def test_roles_other_than_cheap_never_take_the_fallback(self):
+        for role in ("motion", "frame-review", "render-director", "test"):
+            with self.subTest(role=role):
+                transport = self._transport(
+                    (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+                )
+                client = self._client(transport, role=role)
+                with self.assertRaises(ModelError):
+                    client.complete(
+                        "system", "user", response_format={"type": "json_object"}
+                    )
+                self.assertEqual(len(transport.calls), 1)
+
+    def test_failed_retry_does_not_blame_json_mode(self):
+        transport = self._transport(
+            (404, {"error": {"message": NO_ENDPOINTS_PARAMETERS}}),
+            (404, {"error": {"message": "still no endpoints"}}),
+        )
+        with self.assertLogs("content.llm", level="WARNING"):
+            with self.assertRaises(ModelError) as ctx:
+                self._client(transport).complete(
+                    "system", "user", response_format={"type": "json_object"}
+                )
+        self.assertNotIn("response_format", str(ctx.exception))
 
     def test_opencode_go_never_takes_the_fallback(self):
         transport = self._transport(
