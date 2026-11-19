@@ -266,6 +266,7 @@
       ok: safe.ok !== false,
       hasData: Boolean(status || activity),
       hasActivity: Boolean(activity && activity.jobs.length > 0),
+      hasJobs: jobs.length > 0,
       generatedAt: generatedAt,
       problems: problems,
       jobs: jobs,
@@ -305,10 +306,7 @@
     var column = columnForState(state);
     var status;
     var badge;
-    if (state === "unknown") {
-      status = "missing";
-      badge = "Unknown";
-    } else if (state === "rejected") {
+    if (state === "rejected") {
       status = "bad";
       badge = "Rejected";
     } else if (source.stopped === true) {
@@ -317,6 +315,9 @@
     } else if (source.last_error) {
       status = "bad";
       badge = "Failed";
+    } else if (state === "unknown") {
+      status = "missing";
+      badge = "Unknown";
     } else if (state === "script_review" || state === "package_review") {
       status = "wait";
       badge = "Needs you";
@@ -452,6 +453,46 @@
     return null;
   }
 
+  var GATE_STEPS = {
+    brand_guard: 2,
+    script_approval: 3,
+    package_approval: 7,
+  };
+
+  function eventsReached(job, state) {
+    var events = Array.isArray(job.events) ? job.events : [];
+    for (var index = 0; index < events.length; index += 1) {
+      if (events[index].from === state || events[index].to === state) return true;
+    }
+    return false;
+  }
+
+  function approvalRecorded(approval) {
+    return Boolean(
+      approval &&
+        (approval.state !== null ||
+          approval.sent_at !== null ||
+          approval.decided_at !== null),
+    );
+  }
+
+  // Whether the card is far enough along for this gate. Null means the
+  // recorded history cannot prove either way, so the row stays unrecorded.
+  function gateReached(job, gate) {
+    var info = stateInfo(job);
+    if (gate === "brand_guard") {
+      if (normalizeGuard(job.brand_guard)) return true;
+      if (eventsReached(job, "text_done")) return true;
+    } else {
+      var kind = gate === "script_approval" ? "script" : "package";
+      if (approvalRecorded(approvalFor(job, kind))) return true;
+      var state = gate === "script_approval" ? "script_review" : "package_review";
+      if (eventsReached(job, state)) return true;
+    }
+    if (info.step !== null) return info.step >= GATE_STEPS[gate];
+    return null;
+  }
+
   function approvalFor(job, kind) {
     var approvals = Array.isArray(job.approvals) ? job.approvals : [];
     for (var index = 0; index < approvals.length; index += 1) {
@@ -469,7 +510,13 @@
       result: "Not recorded yet",
     };
     var approval = approvalFor(job, kind);
-    if (!approval || !approval.state) return row;
+    if (!approval || !approval.state) {
+      if (gateReached(job, row.key) === false) {
+        row.state = "not_reached";
+        row.result = "Not reached";
+      }
+      return row;
+    }
     var waited =
       approval.wait_seconds !== null
         ? " · waited " + formatDuration(approval.wait_seconds)
@@ -495,6 +542,14 @@
   function checkRows(job) {
     var guardText = brandGuardText(job.brand_guard);
     var guardState = brandGuardState(job.brand_guard);
+    var guardReached = gateReached(job, "brand_guard");
+    var guardRowState = guardState
+      ? guardState
+      : guardReached === false
+        ? "not_reached"
+        : "not_recorded";
+    var guardRowResult =
+      guardText || (guardReached === false ? "Not reached" : "Not recorded yet");
     return [
       {
         key: "fact_check",
@@ -507,8 +562,8 @@
         key: "brand_guard",
         label: "Brand Guard",
         rule: "Score at or above the threshold (1–5 scale)",
-        state: guardState || "not_recorded",
-        result: guardText || "Not recorded yet",
+        state: guardRowState,
+        result: guardRowResult,
       },
       {
         key: "frame_review",
@@ -687,23 +742,19 @@
         return stateInfo(job).active && !needsAttention(job);
       }).length;
     } else {
-      // The status snapshot has no publish links or approval timestamps, so
-      // derive the strip from its per-state counts instead of reporting zeros.
-      var failedQueued = list.filter(function (job) {
-        return job.state === "queued" && isFailed(job);
-      }).length;
-      published = Math.max(0, stateCount("queued") - failedQueued);
+      // The status snapshot has no publish links, and its counts are all-time:
+      // terminal jobs drop off the board, so 7-day KPIs cannot be claimed.
+      published = null;
+      failures = null;
+      needsYou = null;
       var waitingStates = ["script_review", "package_review"];
       var waitingFromCounts = stateCount("script_review") + stateCount("package_review");
       var failedWaiting = list.filter(function (job) {
         return waitingStates.indexOf(job.state) !== -1 && isFailed(job);
       }).length;
-      approvalsWaiting = Math.max(0, waitingFromCounts - failedWaiting);
-      failures = Math.max(
-        stateCount("rejected"),
-        list.filter(isFailed).length,
-      );
-      needsYou = approvalsWaiting + failures;
+      approvalsWaiting = list.length
+        ? Math.max(0, waitingFromCounts - failedWaiting)
+        : null;
       var activeStates = ["new", "text_done", "rendering", "rendered", "packaged"];
       var activeCount = activeStates.reduce(function (total, state) {
         return total + stateCount(state);
@@ -711,7 +762,7 @@
       var failedActive = list.filter(function (job) {
         return activeStates.indexOf(job.state) !== -1 && isFailed(job);
       }).length;
-      running = Math.max(0, activeCount - failedActive);
+      running = list.length ? Math.max(0, activeCount - failedActive) : null;
     }
     var totalCards = list.length;
     if (!totalCards && counts) {
@@ -732,15 +783,13 @@
         {
           key: "published",
           label: "Published · 7d",
-          value: String(published),
+          value: published !== null ? String(published) : "Not recorded yet",
           detail: activityBacked
             ? published
               ? published + " with a live publish link"
               : "No live publish links in the feed yet"
-            : published
-              ? published + " scheduled cards in the status snapshot"
-              : "No scheduled cards in the status snapshot",
-          tone: "ok",
+            : "Publish links and dates are not in the status snapshot",
+          tone: published !== null ? "ok" : "missing",
         },
         {
           key: "cycle",
@@ -755,16 +804,24 @@
         {
           key: "needs",
           label: "Needs you",
-          value: String(needsYou),
-          detail: approvalsWaiting + " approvals · " + failures + " failures",
-          tone: "bad",
+          value: needsYou !== null ? String(needsYou) : "Not recorded yet",
+          detail:
+            failures !== null
+              ? approvalsWaiting + " approvals · " + failures + " failures"
+              : approvalsWaiting !== null
+                ? approvalsWaiting + " approvals · failures Not recorded yet"
+                : "No cards to count in the status snapshot",
+          tone: needsYou !== null ? "bad" : "missing",
         },
         {
           key: "running",
           label: "Running",
-          value: String(running),
-          detail: running + " of " + totalCards + " cards active",
-          tone: "run",
+          value: running !== null ? String(running) : "—",
+          detail:
+            running !== null
+              ? running + " of " + totalCards + " cards active"
+              : "No cards to count in the status snapshot",
+          tone: running !== null ? "run" : "missing",
         },
       ],
     };
@@ -798,8 +855,15 @@
   }
 
   function boardView(jobs, filters) {
-    var list = filterJobs(Array.isArray(jobs) ? jobs : [], filters);
-    return COLUMNS.map(function (column) {
+    var all = Array.isArray(jobs) ? jobs : [];
+    var list = filterJobs(all, filters);
+    var columns = COLUMNS.filter(function (column) {
+      if (column.key !== "unknown") return true;
+      return all.some(function (job) {
+        return job.state === "unknown";
+      });
+    });
+    return columns.map(function (column) {
       var lanes = { needs: [], flowing: [] };
       list.forEach(function (job) {
         if (column.states.indexOf(job.state) === -1) return;
@@ -812,6 +876,10 @@
       lanes.needs.sort(oldestFirst);
       lanes.flowing.sort(oldestFirst);
       var total = lanes.needs.length + lanes.flowing.length;
+      var wipTotal = 0;
+      all.forEach(function (job) {
+        if (column.states.indexOf(job.state) !== -1) wipTotal += 1;
+      });
       var wip = WIP_LIMITS.hasOwnProperty(column.key) ? WIP_LIMITS[column.key] : null;
       return {
         key: column.key,
@@ -820,8 +888,9 @@
         needs: lanes.needs,
         flowing: lanes.flowing,
         total: total,
+        wipTotal: wipTotal,
         wip: wip,
-        over: wip !== null && total > wip,
+        over: wip !== null && wipTotal > wip,
       };
     });
   }
@@ -1220,6 +1289,7 @@
     if (state === "passed") return "Passed";
     if (state === "failed") return "Failed";
     if (state === "waiting") return "Waiting";
+    if (state === "not_reached") return "Not reached";
     return "Not recorded";
   }
 
@@ -1382,7 +1452,7 @@
                   className: "mp-wip mp-mono" + (column.over ? " mp-wip-over" : ""),
                   title: "Work-in-progress limit",
                 },
-                column.total + "/" + column.wip,
+                column.wipTotal + "/" + column.wip,
               )
             : null,
         ),
@@ -1426,7 +1496,18 @@
     return h(
       "div",
       { className: "mp-boardwrap" },
-      h("div", { className: "mp-board" }, children),
+      h(
+        "div",
+        {
+          className: "mp-board",
+          style: {
+            gridTemplateColumns:
+              "repeat(" + props.board.length + ", minmax(192px, 1fr))",
+            minWidth: props.board.length * 200 + "px",
+          },
+        },
+        children,
+      ),
     );
   }
 
@@ -2196,7 +2277,7 @@
       h(
         "p",
         { className: "mp-hint" },
-        "Six gates. Values come from the feed; gates the Dispatcher does not write yet say Not recorded yet instead of guessing.",
+        "Six gates. Values come from the feed; gates the Dispatcher does not write say Not recorded yet, and gates the card has not reached say Not reached.",
       ),
       h(
         "div",
@@ -2208,7 +2289,15 @@
             h(
               "span",
               { className: "mp-check-icon mp-tone-" + row.state },
-              row.state === "waiting" ? "…" : row.state === "passed" ? "✓" : row.state === "failed" ? "✕" : "–",
+              row.state === "waiting"
+                ? "…"
+                : row.state === "passed"
+                  ? "✓"
+                  : row.state === "failed"
+                    ? "✕"
+                    : row.state === "not_reached"
+                      ? "○"
+                      : "–",
             ),
             h(
               "div",
@@ -2217,7 +2306,12 @@
               h("small", null, row.rule),
               h(
                 "small",
-                { className: row.state === "not_recorded" ? "mp-muted" : "mp-tone-text-" + row.state },
+                {
+                  className:
+                    row.state === "not_recorded" || row.state === "not_reached"
+                      ? "mp-muted"
+                      : "mp-tone-text-" + row.state,
+                },
                 row.result,
               ),
             ),
@@ -2608,10 +2702,7 @@
       failedOnly: failedOnly,
     });
     var board = MODEL.boardView(visibleJobs);
-    var hasCounts = Object.keys(model.counts || {}).some(function (key) {
-      return toNumber(model.counts[key]) > 0;
-    });
-    var showMetrics = model.hasData && (model.jobs.length > 0 || hasCounts);
+    var showMetrics = model.hasData && model.hasJobs;
     return h(
       "div",
       { className: "mp-root" },
@@ -2696,17 +2787,17 @@
             ).items,
           })
         : null,
-      model.hasData
+      model.hasData && model.hasJobs
         ? h(Board, {
             board: board,
             selectedId: selectedId,
             onSelect: setSelectedId,
           })
         : null,
-      model.hasData && model.jobs.length === 0 && !hasCounts
+      model.hasData && !model.hasJobs
         ? h("p", { className: "mp-muted" }, "No cards in the pipeline yet.")
         : null,
-      model.hasData
+      model.hasData && model.hasJobs
         ? h(
             "div",
             { className: "mp-legend" },

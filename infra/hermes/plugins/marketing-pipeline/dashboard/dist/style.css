@@ -142,8 +142,8 @@
 
 .mp-board {
   display: grid;
-  grid-template-columns: repeat(9, minmax(192px, 1fr));
-  min-width: 1800px;
+  grid-template-columns: repeat(8, minmax(192px, 1fr));
+  min-width: 1600px;
 }
 
 .mp-colhead {
@@ -799,7 +799,8 @@ body.mp-resizing {
 }
 .mp-tone-todo,
 .mp-tone-missing,
-.mp-tone-not_recorded {
+.mp-tone-not_recorded,
+.mp-tone-not_reached {
   color: var(--color-muted-foreground, #8fa69c);
 }
 
