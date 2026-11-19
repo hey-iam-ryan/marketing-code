@@ -104,7 +104,7 @@
       {
         "content_id": "vn-0343",
         "card_number": 343,
-        "title": "Lý Thường Kiệt — đánh sang nước lớn trước",
+        "title": "Video mẫu 1",
         "state": "script_review",
         "active": true,
         "stopped": false,
@@ -166,7 +166,7 @@
       {
         "content_id": "vn-0346",
         "card_number": 346,
-        "title": "Leonardo da Vinci — thiên tài hoàn thành ít",
+        "title": "Video mẫu 2",
         "state": "package_review",
         "active": true,
         "stopped": false,
@@ -260,7 +260,7 @@
       {
         "content_id": "vn-0345",
         "card_number": 345,
-        "title": "Nguyễn Trãi — bản tuyên ngôn và vụ án",
+        "title": "Video mẫu 3",
         "state": "rendering",
         "active": true,
         "stopped": false,
@@ -330,7 +330,7 @@
       {
         "content_id": "vn-0344",
         "card_number": 344,
-        "title": "Trần Hưng Đạo — thắng trận lớn nhất rồi trả lại đất",
+        "title": "Video mẫu 4",
         "state": "text_done",
         "active": true,
         "stopped": true,
@@ -384,7 +384,7 @@
       {
         "content_id": "vn-0347",
         "card_number": 347,
-        "title": "Napoleon — không hề lùn",
+        "title": "Video mẫu 5",
         "state": "new",
         "active": true,
         "stopped": false,
@@ -426,7 +426,7 @@
       {
         "content_id": "vn-0348",
         "card_number": 348,
-        "title": "Vì sao giải Nobel của Einstein không phải cho thuyết tương đối",
+        "title": "Video mẫu 6",
         "state": "packaged",
         "active": true,
         "stopped": false,
@@ -512,7 +512,7 @@
       {
         "content_id": "vn-0360",
         "card_number": 360,
-        "title": "AI slop — triệu view, không ai là tác giả",
+        "title": "Video mẫu 7",
         "state": "queued",
         "active": false,
         "stopped": false,
@@ -614,7 +614,7 @@
       {
         "content_id": "vn-0332",
         "card_number": 332,
-        "title": "Barry Marshall tự uống H. pylori — nhận Nobel",
+        "title": "Video mẫu 8",
         "state": "queued",
         "active": false,
         "stopped": false,
@@ -716,7 +716,7 @@
       {
         "content_id": "vn-0341",
         "card_number": 341,
-        "title": "Nghề dạy làm giàu — chuyện thật kể giùm",
+        "title": "Video mẫu 9",
         "state": "rejected",
         "active": false,
         "stopped": false,

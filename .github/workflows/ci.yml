@@ -47,6 +47,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
       - name: Skill, YAML, dấu hiệu bí mật
         run: |
           pip install --quiet -r services/ops/requirements.txt

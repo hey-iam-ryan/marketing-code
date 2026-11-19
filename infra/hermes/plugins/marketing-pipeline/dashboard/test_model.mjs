@@ -99,10 +99,10 @@ test("merges status and activity into one card per content id", () => {
   assert.equal(jobs.length, 9);
   assert.equal(new Set(jobs.map((job) => job.content_id)).size, jobs.length);
   const queued = jobById("vn-0360");
-  assert.equal(queued.title, "AI slop — triệu view, không ai là tác giả");
+  assert.equal(queued.title, "Video mẫu 7");
   assert.equal(queued.publish_link, "https://www.youtube.com/watch?v=abc123");
   assert.equal(queued.minutes_in_state, 5460);
-  assert.equal(jobById("vn-0347").title, "Napoleon — không hề lùn");
+  assert.equal(jobById("vn-0347").title, "Video mẫu 5");
 });
 
 test("maps every Dispatcher state to its English label, column and lane", () => {
@@ -165,11 +165,11 @@ test("rejected job points at the state where the Director rejected it", () => {
 });
 
 test("search matches title, card number and content id, ignoring case", () => {
-  assert.equal(model.filterJobs(jobs, { query: "leonardo" }).length, 1);
-  assert.equal(model.filterJobs(jobs, { query: "LEONARDO" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "video mẫu 2" }).length, 1);
+  assert.equal(model.filterJobs(jobs, { query: "VIDEO MẪU 2" }).length, 1);
   assert.equal(model.filterJobs(jobs, { query: "#346" }).length, 1);
   assert.equal(model.filterJobs(jobs, { query: "vn-0347" }).length, 1);
-  assert.equal(model.filterJobs(jobs, { query: "không" }).length, 3);
+  assert.equal(model.filterJobs(jobs, { query: "mẫu" }).length, jobs.length);
   assert.equal(model.filterJobs(jobs, { query: "not-a-card" }).length, 0);
   assert.equal(model.filterJobs(jobs, { query: "  " }).length, jobs.length);
 });

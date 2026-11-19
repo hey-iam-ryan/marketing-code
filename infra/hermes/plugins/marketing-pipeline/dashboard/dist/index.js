@@ -492,13 +492,13 @@
         job,
         "script",
         "Script approval",
-        "Director approves the script in #approvals",
+        "Director approves the script in the #duyệt topic",
       ),
       approvalRow(
         job,
         "package",
         "Package approval",
-        "Director approves the package in #approvals",
+        "Director approves the package in the #duyệt topic",
       ),
     ];
   }
@@ -2226,7 +2226,7 @@
         "div",
         { className: "mp-callout mp-callout-wait" },
         h("b", null, "Waiting on you · " + info.label),
-        h("span", null, "Approve or reject in the #approvals topic on Telegram. This tab is read-only."),
+        h("span", null, "Approve or reject in the #duyệt approval topic on Telegram. This tab is read-only."),
       );
     } else if (job.state === "queued") {
       callout = h(
