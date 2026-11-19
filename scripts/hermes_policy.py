@@ -43,12 +43,13 @@ CHECK_LABELS = (
 
 
 def _yaml_bool(raw: str, key: str) -> bool:
-    value = raw.strip().strip("'\"")
-    if value.lower() in {"true", "yes", "on", "1"}:
+    # Chỉ nhận bool YAML thật, không nháy: Hermes coi chuỗi "false" là truthy.
+    value = raw.strip()
+    if value.lower() == "true":
         return True
-    if value.lower() in {"false", "no", "off", "0"}:
+    if value.lower() == "false":
         return False
-    raise ValueError(f"kanban.{key} phải là true hoặc false")
+    raise ValueError(f"kanban.{key} phải là true hoặc false (không đặt trong nháy)")
 
 
 def _strip_comment(text: str) -> str:

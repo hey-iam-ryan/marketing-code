@@ -111,6 +111,15 @@ class HermesPolicyTest(unittest.TestCase):
         results = self.check(GOOD.replace("dispatch_in_gateway: false", "dispatch_in_gateway: true"))
         self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
 
+    def test_kanban_quoted_false_rejected(self):
+        # Hermes reads a quoted "false" as a non-empty string, which is truthy.
+        for quoted in ('"false"', "'false'", '"0"', "no", "0", "~"):
+            with self.subTest(value=quoted):
+                results = self.check(
+                    GOOD.replace("dispatch_in_gateway: false", "dispatch_in_gateway: " + quoted)
+                )
+                self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
+
     def test_kanban_dispatch_missing_rejected(self):
         text = GOOD.replace("  dispatch_in_gateway: false\n", "")
         results = self.check(text)
