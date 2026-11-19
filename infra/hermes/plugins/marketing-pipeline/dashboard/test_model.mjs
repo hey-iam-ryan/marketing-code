@@ -278,10 +278,20 @@ test("gates ahead of the card say Not reached", () => {
   assert.equal(writing.find((row) => row.key === "script_approval").state, "not_reached");
   assert.equal(writing.find((row) => row.key === "package_approval").state, "not_reached");
 
-  for (const key of ["fact_check", "frame_review", "package_qa"]) {
+  // The fact check runs during writing, so a producing card has passed it;
+  // the packaging gates are still ahead of a card that is only rendering.
+  const factCheck = producing.find((row) => row.key === "fact_check");
+  assert.equal(factCheck.state, "not_recorded");
+  assert.equal(factCheck.result, "Not recorded yet");
+  for (const key of ["frame_review", "package_qa"]) {
     const row = producing.find((item) => item.key === key);
-    assert.equal(row.state, "not_recorded");
-    assert.equal(row.result, "Not recorded yet");
+    assert.equal(row.state, "not_reached");
+    assert.equal(row.result, "Not reached");
+  }
+  for (const key of ["fact_check", "frame_review", "package_qa"]) {
+    const row = writing.find((item) => item.key === key);
+    assert.equal(row.state, "not_reached");
+    assert.equal(row.result, "Not reached");
   }
 
   const arrivedWithoutData = model.checkRows({
@@ -579,4 +589,225 @@ test("metrics fall back to status state counts when activity is missing", () => 
   );
   assert.equal(fromEmptyActivity.published7d, null);
   assert.equal(fromEmptyActivity.failures, null);
+});
+
+test("normalizes the additive pipeline fields from the feed", () => {
+  const built = model.buildModel({
+    version: 1,
+    activity: {
+      version: 1,
+      generated_at: 2000,
+      jobs: [
+        {
+          content_id: "vn-9001",
+          card_number: 901,
+          state: "packaged",
+          actor: "ops",
+          script_hash: "sha256:aaaa",
+          package_hash: "sha256:bbbb",
+          videoId: null,
+          publishAt: null,
+          gates: {
+            fact_check: {
+              recorded: true,
+              outcome: "passed",
+              attempt: 1,
+              detail: "1/1 claims with two independent sources",
+              actor: "ops",
+              at: 1000,
+            },
+            package_qa: {
+              recorded: true,
+              outcome: "failed",
+              attempt: 2,
+              detail: "2 rules · 1 errors · 0 warnings",
+              actor: "ops",
+              at: 1500,
+            },
+            frame_review: {
+              recorded: true,
+              outcome: "skipped",
+              attempt: 1,
+              detail: "skipped: disabled",
+              actor: "ops",
+              at: null,
+            },
+          },
+          steps: [
+            {
+              id: 1,
+              at: 1100,
+              step: "voice",
+              outcome: "ok",
+              attempt: 1,
+              detail: "3 scenes",
+              actor: "video-factory",
+            },
+            {
+              id: 2,
+              at: 1200,
+              step: "package_qa",
+              outcome: "failed",
+              attempt: 2,
+              detail: "2 errors",
+              actor: "ops",
+            },
+          ],
+          steps_truncated: false,
+          events: [],
+          approvals: [],
+        },
+      ],
+    },
+  });
+
+  const job = built.jobs[0];
+  assert.equal(job.actor, "ops");
+  assert.equal(job.script_hash, "sha256:aaaa");
+  assert.equal(job.package_hash, "sha256:bbbb");
+  assert.equal(job.steps.length, 2);
+  assert.equal(job.steps[0].step, "voice");
+  assert.equal(job.steps[0].actor, "video-factory");
+  assert.equal(job.gates.package_qa.outcome, "failed");
+  assert.equal(job.gates.package_qa.attempt, 2);
+  assert.equal(job.gates.frame_review.outcome, "skipped");
+  assert.equal(job.steps_truncated, false);
+  assert.equal(job.video_id, null);
+  assert.equal(job.publish_at, null);
+});
+
+test("check rows read the recorded gate results", () => {
+  const job = {
+    state: "package_review",
+    events: [
+      { id: 1, at: 1, from: "script_review", to: "rendering" },
+      { id: 2, at: 2, from: "rendering", to: "rendered" },
+      { id: 3, at: 3, from: "rendered", to: "packaged" },
+      { id: 4, at: 4, from: "packaged", to: "package_review" },
+    ],
+    approvals: [],
+    gates: {
+      fact_check: {
+        recorded: true,
+        outcome: "passed",
+        detail: "2/2 claims with two independent sources",
+        attempt: 1,
+      },
+      frame_review: {
+        recorded: true,
+        outcome: "skipped",
+        detail: "skipped: disabled",
+        attempt: 1,
+      },
+      package_qa: {
+        recorded: true,
+        outcome: "failed",
+        detail: "2 rules · 1 errors · 0 warnings",
+        attempt: 2,
+      },
+    },
+  };
+  const rows = model.checkRows(job);
+  const fact = rows.find((row) => row.key === "fact_check");
+  assert.equal(fact.state, "passed");
+  assert.match(fact.result, /Passed/);
+  assert.match(fact.result, /2\/2 claims/);
+  const frame = rows.find((row) => row.key === "frame_review");
+  assert.equal(frame.state, "skipped");
+  assert.match(frame.result, /Skipped/);
+  const qa = rows.find((row) => row.key === "package_qa");
+  assert.equal(qa.state, "failed");
+  assert.match(qa.result, /2 rules/);
+  assert.match(qa.result, /attempt 2/);
+});
+
+test("audit rows include sub-steps with actor and evidence", () => {
+  const job = {
+    content_id: "vn-9002",
+    card_number: 902,
+    state: "packaged",
+    script_hash: "sha256:aaaa",
+    package_hash: "sha256:bbbb",
+    video_id: "abc123",
+    events: [
+      { id: 1, at: 10, from: null, to: "new", note: "Card created", actor: "hermes" },
+    ],
+    approvals: [],
+    steps: [
+      {
+        id: 11,
+        at: 20,
+        step: "voice",
+        outcome: "ok",
+        attempt: 1,
+        detail: "3 scenes",
+        actor: "video-factory",
+      },
+      {
+        id: 12,
+        at: 30,
+        step: "package_qa",
+        outcome: "passed",
+        attempt: 1,
+        detail: "6 rules",
+        actor: "ops",
+      },
+      {
+        id: 13,
+        at: 40,
+        step: "frame_review",
+        outcome: "skipped",
+        attempt: 1,
+        detail: "skipped: disabled",
+        actor: "ops",
+      },
+    ],
+    updated_at: 50,
+  };
+  const rows = model.auditRows(job);
+  const voice = rows.find((row) => row.action.indexOf("Voice-over") === 0);
+  assert.equal(voice.actor, "Video Factory");
+  assert.equal(voice.result, "Passed");
+  assert.equal(voice.evidence, "sha256:aaaa");
+  assert.equal(voice.note, "3 scenes");
+  const qa = rows.find((row) => row.action.indexOf("Package QA") === 0);
+  assert.equal(qa.actor, "Ops");
+  assert.equal(qa.evidence, "sha256:bbbb");
+  const frame = rows.find((row) => row.action.indexOf("Frame review") === 0);
+  assert.equal(frame.result, "Skipped");
+  const created = rows.find((row) => row.action === "Card created");
+  assert.equal(created.actor, "Hermes");
+});
+
+test("audit evidence uses the published video id when known", () => {
+  const job = {
+    content_id: "vn-9003",
+    card_number: 903,
+    state: "queued",
+    video_id: "abc123",
+    events: [
+      { id: 1, at: 10, from: "package_review", to: "queued", actor: "publisher" },
+    ],
+    approvals: [],
+    steps: [],
+    updated_at: 20,
+  };
+  const rows = model.auditRows(job);
+  const queued = rows.find((row) => row.action.endsWith("Scheduled"));
+  assert.equal(queued.actor, "Publisher");
+  assert.equal(queued.evidence, "abc123");
+});
+
+test("step groups read the sub-step log", () => {
+  const job = jobById("vn-0345");
+  const groups = model.stepGroups(job, built.generatedAt);
+  const rows = groups.reduce((all, group) => all.concat(group.rows), []);
+  const voice = rows.find((row) => row.label === "Voice-over");
+  assert.equal(voice.status, "ok");
+  assert.match(voice.note, /Passed/);
+  const render = rows.find((row) => row.label === "Render video");
+  assert.equal(render.status, "run");
+  const frame = rows.find((row) => row.label === "Frame review");
+  assert.equal(frame.status, "missing");
+  assert.equal(frame.note, "Not recorded yet");
 });

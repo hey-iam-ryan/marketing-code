@@ -84,7 +84,8 @@ def parse_snapshot(raw: bytes, source: str) -> Tuple[Optional[Snapshot], Optiona
     version = data.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         return None, _problem(source, PROBLEM_BAD_VERSION)
-    # Ops bumps the version when it adds fields; older readers ignore unknown fields.
+    # Ops keeps version 1 and adds fields additively (kanban-mirror rejects any other
+    # version); this reader also accepts a higher version if one ever appears.
     if version < SCHEMA_VERSION:
         return None, _problem(source, PROBLEM_BAD_VERSION)
     if not isinstance(data.get("jobs"), list):
