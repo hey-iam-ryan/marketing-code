@@ -140,10 +140,12 @@ class StoriesCliTest(unittest.TestCase):
         default, wrapped, injected = object(), object(), FakeTransport()
         with unittest.mock.patch("content.__main__.default_transport", return_value=default) as make_default, \
              unittest.mock.patch("content.__main__.wikimedia_throttled", return_value=wrapped) as throttle, \
+             unittest.mock.patch("content.__main__.gdelt_throttled", side_effect=lambda value: value) as gdelt_throttle, \
              unittest.mock.patch("content.__main__._run_stories", return_value=0) as run:
             self.assertEqual(main(["stories"], environ={}), 0)
             make_default.assert_called_once_with()
             throttle.assert_called_once_with(default)
+            gdelt_throttle.assert_called_once_with(wrapped)
             self.assertIs(run.call_args.kwargs["transport"], wrapped)
             self.assertEqual(main(["stories"], transport=injected, environ={}), 0)
             self.assertEqual(make_default.call_count, 1)
@@ -160,6 +162,28 @@ class StoriesCliTest(unittest.TestCase):
             err=err,
         )
         return code, out.getvalue(), err.getvalue()
+
+    def test_gdelt_can_be_disabled(self):
+        for setting in ("0", "1"):
+            with self.subTest(setting=setting):
+                transport = FakeTransport().add(FEED_URL, 200, RSS.replace("Chuyện RSS", "Government signs Paris climate deal"))
+                transport.add(WIKIPEDIA_SEARCH, 200, {"query": {"search": [{"title": "News"}]}})
+                transport.add(API_URL, 200, openrouter_envelope(json.dumps(SCORES)))
+                self.run_cli(["stories", "--limit", "1", "--no-wikipedia", "--rss", FEED_URL],
+                             transport=transport, environ={**env(), "STORY_GDELT_ENABLED": setting})
+                self.assertTrue(any(call["url"].startswith(WIKIPEDIA_SEARCH) for call in transport.calls))
+                self.assertEqual(any(call["url"].startswith("https://api.gdeltproject.org/") for call in transport.calls), setting == "1")
+
+    def test_feed_budget_configuration(self):
+        with unittest.mock.patch("content.__main__.source_stories", return_value=unittest.mock.Mock(warnings=(), stories=())) as source:
+            self.run_cli(["stories"], environ={**env(), "STORY_FEED_BUDGET_SECONDS": "12.5"})
+            self.assertEqual(source.call_args.kwargs["feed_budget_seconds"], 12.5)
+        for value in ("0", "nan", "oops"):
+            fake = FakeTransport()
+            code, _, err = self.run_cli(["stories"], transport=fake, environ={**env(), "STORY_FEED_BUDGET_SECONDS": value})
+            self.assertEqual(code, 2)
+            self.assertIn("STORY_FEED_BUDGET_SECONDS", err)
+            self.assertFalse(fake.calls)
 
     def test_unknown_story_provider_exits_2_without_network(self):
         transport = FakeTransport()

@@ -104,6 +104,8 @@ def source_stories(
     attempts: int = 2,
     trend_config: "TrendConfig | None" = None,
     environ: Mapping[str, str] | None = None,
+    gdelt_enabled: bool = True,
+    feed_budget_seconds: float = 90,
 ) -> StoryRun:
     """Chạy trọn một lượt; chỉ trả ``Story`` đã qua schema và fact check.
 
@@ -130,6 +132,7 @@ def source_stories(
         timeout=timeout,
         trend_config=trend_config,
         environ=environ,
+        feed_budget_seconds=feed_budget_seconds,
     )
     candidates = list(fetched.candidates)
     warnings = list(fetched.warnings)
@@ -139,7 +142,11 @@ def source_stories(
     evidence = []
     for index, candidate in enumerate(candidates):
         try:
-            evidence.append(evidence_for(transport, candidate, language=language, timeout=timeout, pool=fetched.pool))
+            candidate_warnings: list[str] = []
+            evidence.append(evidence_for(transport, candidate, language=language, timeout=timeout,
+                                         pool=fetched.pool, gdelt_enabled=gdelt_enabled,
+                                         warnings=candidate_warnings))
+            warnings.extend(f"nguồn đối chiếu cho c{index + 1}: {warning}" for warning in candidate_warnings)
         except SourceError as exc:
             warnings.append(f"nguồn đối chiếu cho c{index + 1}: {exc}")
             evidence.append(())

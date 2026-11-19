@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import date
 from pathlib import Path
 from content import assets
-from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport, wikimedia_throttled
+from content.http import DEFAULT_TIMEOUT_SECONDS, Transport, default_transport, gdelt_throttled, wikimedia_throttled
 from content.pipeline import DEFAULT_CANDIDATES, DEFAULT_TOP, StoryRun, source_stories
 from content.scoring import (
     ENV_MAX_REQUESTS,
@@ -160,6 +161,13 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
     if args.max_requests is not None:
         environ = {**environ, ENV_MAX_REQUESTS: str(args.max_requests)}
     try:
+        feed_budget = float(environ.get("STORY_FEED_BUDGET_SECONDS", "90"))
+        if not math.isfinite(feed_budget) or feed_budget <= 0:
+            raise ValueError("STORY_FEED_BUDGET_SECONDS phải là số hữu hạn > 0")
+    except ValueError:
+        print("❌ STORY_FEED_BUDGET_SECONDS phải là số hữu hạn > 0", file=err)
+        return 2
+    try:
         trend_config = TrendConfig.from_env(environ)
     except ValueError as exc:
         print(f"❌ {exc}", file=err)
@@ -183,6 +191,8 @@ def _run_stories(args, *, transport: Transport, environ: dict[str, str], out, er
             timeout=args.timeout,
             trend_config=trend_config,
             environ=environ,
+            gdelt_enabled=environ.get("STORY_GDELT_ENABLED", "1").strip() != "0",
+            feed_budget_seconds=feed_budget,
         )
     except (ScoringError, OSError, ValueError) as exc:
         print(f"❌ {exc}", file=err)
@@ -398,7 +408,7 @@ def main(
     environment = dict(os.environ if environ is None else environ)
     output = out or sys.stdout
     errors = err or sys.stderr
-    real_transport = wikimedia_throttled(default_transport()) if transport is None else transport
+    real_transport = gdelt_throttled(wikimedia_throttled(default_transport())) if transport is None else transport
 
     if args.command == "stories":
         return _run_stories(
