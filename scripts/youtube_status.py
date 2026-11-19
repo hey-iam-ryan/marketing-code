@@ -327,7 +327,7 @@ def _queue_target(env: Mapping[str, str]) -> str:
 
 
 def _read_target_queue(
-    env: Mapping[str, str], _now: float | None = None
+    env: Mapping[str, str], now: float | None = None
 ) -> dict[str, Any]:
     """Đọc đúng DB của hàng đợi đích; DB hàng đợi khác hỏng không ảnh hưởng."""
     import ops_status
@@ -344,7 +344,8 @@ def _read_target_queue(
             }
         }
     try:
-        return {"queues": {target: ops_status._read_queue(conn)}}
+        moment = time.time() if now is None else float(now)
+        return {"queues": {target: ops_status._read_queue(conn, moment)}}
     finally:
         conn.close()
 
