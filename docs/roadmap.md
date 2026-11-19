@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 60/81 task xong.
+Tiến độ chung: 60/82 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -60,7 +60,7 @@ Tiến độ: 24/31
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 10/15
+Tiến độ: 10/16
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -79,6 +79,7 @@ Tiến độ: 10/15
 | T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | dang-lam | T072 | #377 |
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | xong | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
+| T082 | [Hậu] POC đẩy video vào hộp thư TikTok | dang-lam | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
