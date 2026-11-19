@@ -87,6 +87,9 @@ Các ràng buộc này quyết định phần lớn yêu cầu ở mục 5. Chí
 - API tính phí theo từng lượt gọi (mua credit trước, không có gói thuê bao): tạo 1 bài $0.015, tạo bài có URL $0.200, đọc 1 bài $0.005, Trends $0.010/lượt.
 - Cách hợp lệ để phần mềm hỗ trợ đăng mà không tốn phí là Web Intent: một link mở khung soạn bài đã điền sẵn chữ, hashtag, URL; người dùng tự bấm đăng. Web Intent không đính kèm được ảnh/video, nên với bài ảnh và video người dùng phải tự đính kèm file.
 - Một bài X đính kèm được tối đa 4 ảnh.
+- Không có gói miễn phí. Console có giới hạn chi tiêu theo chu kỳ (chạm trần thì request bị chặn). Với trần 5 USD/tháng, API đủ khoảng 333 bài không link.
+- Developer Agreement (bản 27/04/2026) cấm dùng X API/X Content để huấn luyện hoặc fine-tune model nền tảng. Developer Policy yêu cầu dịch vụ có thao tác ghi theo Automation Rules: xin đồng ý trước khi trả lời/DM tự động, không đăng nội dung giống nhau trên nhiều tài khoản. Developer Guidelines yêu cầu tài khoản tự động bật nhãn "Automated", ghi rõ trong bio, gắn với tài khoản người thật và chỉ dùng API chính thức.
+- Về bot trả lời bằng AI, các nguồn mâu thuẫn: Developer Guidelines ghi không cần X chấp thuận bằng văn bản nếu theo Automation Rules, còn nguồn phụ dẫn Help Center (bản 04/2026) ghi cần X chấp thuận trước. Sản phẩm không làm bot trả lời. Chưa có trang chính sách gốc xác nhận nhãn "Made with AI" của X (kiểm ngày 20/11/2026).
 - Hệ quả: không thể đăng tự động lên X với chi phí 0. Mặc định dùng Đăng hỗ trợ qua Web Intent; đăng qua API là tùy chọn BYOK có trần chi tiêu. Không lấy trend từ X ở cấu hình mặc định.
 
 **YouTube**
@@ -104,7 +107,8 @@ Các ràng buộc này quyết định phần lớn yêu cầu ở mục 5. Chí
 - TikTok không chấp nhận app dạng "công cụ đăng lên các tài khoản do bạn hoặc team quản lý"; app phải hướng tới đại chúng. Vì vậy app riêng của từng người dùng gần như không thể qua audit.
 - Direct Post bắt buộc UX: hiện tên tài khoản đích; người dùng tự chọn quyền riêng tư, không có giá trị mặc định; tùy chọn bình luận/duet/stitch mặc định tắt; có bản xem trước; người dùng đồng ý rõ ràng trước khi gửi; có phần khai báo nội dung thương mại.
 - Khoảng 15 bài/ngày/tài khoản (dùng chung cho mọi app). Phải giữ bí mật `client_secret`. App không được chèn tên thương hiệu, logo, watermark, link hay chữ quảng cáo vào content gửi lên TikTok. Có cờ `is_aigc` để gắn nhãn AI.
-- Có chế độ Upload: đẩy video vào hộp thư TikTok, người dùng tự hoàn tất và đăng trong app (app cần được duyệt scope `video.upload`).
+- Có chế độ Upload: đẩy video vào hộp thư TikTok, người dùng tự hoàn tất và đăng trong app (app cần được duyệt scope `video.upload`). Tối đa 5 bản chờ đăng trong 24 giờ cho mỗi người dùng, 6 request/phút/token. Tài liệu Upload không ghi giới hạn riêng cho app chưa audit, nên việc đăng công khai từ hộp thư cần xác nhận bằng POC. Endpoint Upload không có `is_aigc`; người dùng tự bật nhãn AI trong app khi hoàn tất bài.
+- MCP TikTok (kiểm ngày 20/11/2026): bản chạy cục bộ (`tiktok-mcp`, `tiktok-agent-publisher`) giữ token trên máy nhưng gắn vào agent thì LLM có quyền gọi lệnh đăng; bản hosted (Blotato, TimeToPost) giữ OAuth token trên máy chủ bên thứ ba và thu phí. Không bản nào hợp ràng buộc chỉ Publisher đăng sau duyệt; nếu cần, Publisher gọi thẳng Content Posting API.
 - API hỗ trợ cả bài ảnh (photo post, nhiều ảnh). Video tải thẳng từ máy được (`FILE_UPLOAD`), nhưng ảnh chỉ được gửi qua URL công khai thuộc domain đã xác minh với TikTok (`PULL_FROM_URL`). Đăng bài ảnh qua API vì vậy cần domain và hosting công khai, tức là phát sinh phí. Bài ảnh không có duet/stitch.
 - Hệ quả: không đăng công khai tự động được ở cấu hình mặc định, cho cả video lẫn bài ảnh. Mặc định dùng Đăng hỗ trợ. Direct Post công khai chỉ khả thi khi bên bán sở hữu một app đã audit và giữ `client_secret` trên máy chủ (với bài ảnh còn cần thêm domain đã xác minh), trái với NT-2 (xem Q4).
 
@@ -494,6 +498,7 @@ Thông tin từ các nguồn dưới đây đã được diễn đạt lại. Tr
 - [Hermes Agent: yêu cầu ngữ cảnh tối thiểu 64K (issue #23949)](https://github.com/NousResearch/hermes-agent/issues/23949)
 - [X API: bảng giá pay-per-use](https://docs.x.com/x-api/getting-started/pricing)
 - [X: Web Intent](https://docs.x.com/x-for-websites/post-button/guides/web-intent)
+- [X: Developer Agreement](https://docs.x.com/developer-terms/agreement), [Developer Policy](https://docs.x.com/developer-terms/policy), [Developer Guidelines](https://docs.x.com/developer-guidelines) (truy cập 20/11/2026)
 - [YouTube Data API: hạn mức (quota)](https://developers.google.com/youtube/v3/determine_quota_cost)
 - [YouTube Data API: videos.insert](https://developers.google.com/youtube/v3/docs/videos/insert)
 - [YouTube: API không có endpoint cho bài đăng cộng đồng (thảo luận trong Postiz, issue #537)](https://github.com/gitroomhq/postiz-app/issues/537)
@@ -502,6 +507,8 @@ Thông tin từ các nguồn dưới đây đã được diễn đạt lại. Tr
 - [TikTok: Direct Post API reference](https://developers.tiktok.com/doc/content-posting-api-reference-direct-post)
 - [TikTok: Upload](https://developers.tiktok.com/doc/content-posting-api-get-started-upload-content)
 - [TikTok: Content Sharing Guidelines](https://developers.tiktok.com/doc/content-sharing-guidelines)
+- [TikTok: Upload video API reference](https://developers.tiktok.com/doc/content-posting-api-reference-upload-video) (truy cập 20/11/2026)
+- Chi tiết và so sánh MCP TikTok: `plans/reports/research-261120-0009-tiktok-mcp-x-policy.md`
 - [Google Trends API (alpha)](https://developers.google.com/search/apis/trends)
 - [Google Trends RSS (VN)](https://trends.google.com/trending/rss?geo=VN)
 - [Luật Trí tuệ nhân tạo 134/2025/QH15: tóm tắt theo điều](https://casrai.org/guides/vietnam-ai-law-134-2025)

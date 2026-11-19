@@ -3,7 +3,7 @@ id: T077
 title: "[Hậu] Nghiên cứu chính sách X và dựng Publisher X"
 stream: S4
 issue: 379
-status: ready
+status: dang-lam
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -12,7 +12,7 @@ Nghiên cứu Automation Rules và Developer Agreement hiện hành của X, quy
 Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-06-hau-tiktok-x-research.md`.
 
 ## Tiêu chí nghiệm thu
-- [ ] Báo cáo có link nguồn và ngày kiểm
+- [x] Báo cáo có link nguồn và ngày kiểm
 - [ ] Publisher X qua API chỉ làm khi Giám đốc duyệt chi phí; không làm bot trả lời
 - [ ] Chỉ Publisher đăng sau duyệt; credentials ngoài repo, quyền 600; review hai lớp nếu chạm luồng đăng
 
