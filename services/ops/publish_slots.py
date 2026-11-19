@@ -58,10 +58,14 @@ class ScheduleError(ValueError):
 
 @dataclass(frozen=True)
 class PublishSchedule:
-    """Khung giờ đã kiểm: mỗi thứ có danh sách ``(giờ, phút)`` đã sắp xếp."""
+    """Khung giờ đã kiểm, bất biến và hashable: 7 phần tử, mỗi thứ một tuple giờ.
+
+    ``slots[weekday]`` là tuple ``(giờ, phút)`` đã sắp xếp (0 = thứ Hai). Dùng tuple
+    thay mapping để lịch băm được và so sánh được trong test/cấu hình.
+    """
 
     timezone: str
-    slots_by_weekday: Mapping[int, tuple[tuple[int, int], ...]]
+    slots: tuple[tuple[tuple[int, int], ...], ...]
     _zone: ZoneInfo = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -73,18 +77,12 @@ class PublishSchedule:
             raise ScheduleError(
                 f"không biết múi giờ {self.timezone!r} của {TIMEZONE_ENV}"
             ) from None
-        if not isinstance(self.slots_by_weekday, Mapping):
-            raise ScheduleError("khung giờ phải là mapping theo thứ")
-        slots: dict[int, tuple[tuple[int, int], ...]] = {}
-        for weekday, times in self.slots_by_weekday.items():
-            if (
-                isinstance(weekday, bool)
-                or not isinstance(weekday, int)
-                or weekday not in range(7)
-            ):
-                raise ScheduleError(f"thứ {weekday!r} không hợp lệ (0 = thứ Hai..6 = Chủ Nhật)")
+        if not isinstance(self.slots, tuple) or len(self.slots) != 7:
+            raise ScheduleError("khung giờ phải là tuple đủ 7 thứ (0 = thứ Hai..6 = Chủ Nhật)")
+        checked: list[tuple[tuple[int, int], ...]] = []
+        for weekday, times in enumerate(self.slots):
             if not isinstance(times, tuple):
-                raise ScheduleError("khung giờ của một thứ phải là tuple")
+                raise ScheduleError(f"khung giờ của thứ {weekday} phải là tuple")
             for value in times:
                 if (
                     not isinstance(value, tuple)
@@ -95,13 +93,15 @@ class PublishSchedule:
                 hour, minute = value
                 if hour not in range(24) or minute not in range(60):
                     raise ScheduleError(f"khung giờ {hour:02d}:{minute:02d} không hợp lệ")
-            slots[weekday] = tuple(sorted(times))
-        object.__setattr__(self, "slots_by_weekday", slots)
+            checked.append(tuple(sorted(times)))
+        object.__setattr__(self, "slots", tuple(checked))
         object.__setattr__(self, "_zone", zone)
 
     def slots_for(self, weekday: int) -> tuple[tuple[int, int], ...]:
         """Các khung giờ của một thứ (0 = thứ Hai); thứ không khai báo thì rỗng."""
-        return tuple(self.slots_by_weekday.get(weekday, ()))
+        if weekday not in range(7):
+            raise ScheduleError(f"thứ {weekday!r} không hợp lệ (0..6)")
+        return self.slots[weekday]
 
     def next_slot(
         self, now: float, occupied: Iterable[float] = ()
@@ -126,9 +126,7 @@ class PublishSchedule:
 
     def with_timezone(self, timezone_name: str) -> "PublishSchedule":
         """Bản sao của lịch với múi giờ khác, giữ nguyên khung giờ đã đọc."""
-        return PublishSchedule(
-            timezone=timezone_name, slots_by_weekday=self.slots_by_weekday
-        )
+        return PublishSchedule(timezone=timezone_name, slots=self.slots)
 
     def describe(self, epoch: float) -> str:
         """Câu giờ đăng theo múi giờ của lịch, ví dụ ``19:30 thứ Năm 19/11 (giờ VN)``."""
@@ -144,7 +142,7 @@ def parse_schedule(value: str) -> PublishSchedule:
     """
     if not isinstance(value, str) or not value.strip():
         raise ScheduleError(f"{SLOTS_ENV} rỗng")
-    slots: dict[int, tuple[tuple[int, int], ...]] = {}
+    slots: list[tuple[tuple[int, int], ...]] = [() for _ in range(7)]
     for raw_group in value.split(";"):
         group = raw_group.strip()
         if not group:
@@ -158,9 +156,9 @@ def parse_schedule(value: str) -> PublishSchedule:
         times = _parse_times(times_part.strip())
         for weekday in weekdays:
             slots[weekday] = times
-    if not slots:
+    if not any(slots):
         raise ScheduleError(f"{SLOTS_ENV} không có khung giờ nào")
-    return PublishSchedule(timezone=DEFAULT_TIMEZONE, slots_by_weekday=slots)
+    return PublishSchedule(timezone=DEFAULT_TIMEZONE, slots=tuple(slots))
 
 
 def _parse_days(value: str) -> tuple[int, ...]:

@@ -2737,7 +2737,9 @@ chối `search.list`/`videos.list` với lỗi 403 `insufficientPermissions`, n�
 `recover_inflight` không đối chiếu được và cơ chế chống đăng trùng thành vô dụng — một lần
 tiến trình chết giữa upload sẽ dẫn tới video thứ hai. Vì `YOUTUBE_REFRESH_TOKEN` dùng chung
 với Analyst, hãy cấp đủ cả ba scope trong cùng một consent (chi tiết:
-`docs/credentials.md`).
+`docs/credentials.md`). **T075 cần thêm `youtube.force-ssl`** (hoặc `youtube`) cho
+`videos.delete`: `youtube.upload` + `youtube.readonly` không xóa được video đã hẹn, và
+Ops sẽ báo đúng là không xóa được thay vì coi như đã hủy.
 
 - **Dùng chung hàng đợi với phần duyệt**: binding lấy đúng đối tượng `OpsQueue` mà
   `build_approvals()` mở cho tài khoản đích, không mở kết nối thứ hai trên cùng DB.
@@ -2815,10 +2817,12 @@ nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUT
 
 - **Chọn khung giờ** (`publish_slots.py`): chỉ chọn khung còn cách hiện tại ít nhất 15
   phút (đủ thời gian tải lên; YouTube đòi `publishAt` ở tương lai), bỏ qua khung đã có
-  job khác chiếm và khung cách video đã hẹn dưới 3 giờ. Nhờ vậy trần mỗi ngày đúng bằng
-  số khung đã khai báo và hai video không sát nhau, kể cả khi cấu hình khai hai khung quá
-  gần. Hết 7 ngày mà không còn khung thì lần bấm ✅ **không** xếp hàng và trả lời rõ: yêu
-  cầu vẫn `pending`, không bao giờ đăng ngay để thay cho lịch đã hứa.
+  job khác chiếm và khung cách **mọi** video vừa đăng/hẹn trong 3 giờ qua dưới 3 giờ —
+  kể cả video **đăng ngay** (không có `publish_at`) vừa lên. Vì vậy trần mỗi ngày bằng
+  số khung **dùng được** sau luật 3 giờ, không phải một con số cứng: khai hai khung sát
+  nhau thì chỉ khung đầu dùng được, phần còn lại dồn sang ngày sau. Hết 7 ngày mà không
+  còn khung thì lần bấm ✅ **không** xếp hàng và trả lời rõ: yêu cầu vẫn `pending`, không
+  bao giờ đăng ngay để thay cho lịch đã hứa.
 - **Quy đổi giờ**: khung đọc theo `PUBLISH_TIMEZONE_VN` (mặc định `Asia/Saigon`) rồi gửi
   `status.publishAt` dạng RFC 3339 UTC (`2026-11-19T12:30:00Z` cho 19:30 giờ VN). Sai cú
   pháp, sai múi giờ hoặc giờ không hợp lệ làm `approval_settings_from_env()` ném
@@ -2829,28 +2833,51 @@ nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUT
   tư, YouTube tự công khai đúng mốc, nên access token hết hạn trước giờ đăng không ảnh
   hưởng gì (không có lời gọi nào lúc đó). Thiếu/sai dạng `publishAt` là `PermanentError`
   trước khi gọi mạng.
-- **Job lỡ khung**: nếu tới lượt tải lên mà khung đã qua (Ops tắt giữa chừng, lỗi tạm thời
-  được thử lại muộn), `_publish_at_for_delivery` dời job sang khung trống kế tiếp, ghi mốc
-  mới vào DB rồi mới tải lên — không đăng ngay và không để YouTube từ chối `publishAt` đã
-  qua.
+- **Job lỡ khung**: nếu tới lượt tải lên mà khung đã qua **hoặc còn dưới 15 phút** (Ops
+  tắt giữa chừng, lỗi tạm thời được thử lại muộn), `_publish_at_for_delivery` dời job
+  sang khung trống kế tiếp, ghi mốc mới vào DB rồi mới tải lên — không đăng ngay và không
+  để YouTube từ chối `publishAt` đã qua/quá sát.
 - **Tin duyệt**: tin yêu cầu có dòng `Lên lúc: 19:30 thứ Năm 19/11 (giờ VN)` (dự kiến, tính
   lúc gửi); sau khi duyệt, dòng trạng thái thêm `· Lên lúc …` với khung **thật** đã xếp,
   cho cả duyệt tay và tự duyệt. Lời báo link của gói tự duyệt ghi thêm
   `— hẹn lên lúc …` khi video chưa tới giờ.
-- **Hủy trước giờ đăng**: dùng đúng đường hủy hiện có (Giám đốc ❌ một yêu cầu đã tự duyệt,
-  hoặc thu hồi ủy quyền). Job `sent` có `publish_at` được `OpsQueue.cancel_scheduled()`
-  gọi `DELETE /youtube/v3/videos` để xóa video đã hẹn; chỉ khi nền tảng trả về bình thường
-  (404 = đã không còn) job mới sang `cancelled` và một dòng được ghi vào bảng
-  `scheduled_cancellations` trong DB hàng đợi (append-only: content, account, video id,
-  publish_at, lúc hủy, lý do). Sát giờ hơn 60 giây thì **không** xóa (video có thể đã lên);
-  lỗi tạm thời giữ job và yêu cầu để nhịp sau thử lại; lỗi hẳn trả lời là video vẫn có thể
-  lên. Không bao giờ đánh dấu đã hủy khi video còn trên kênh.
+- **Nút 🛑 Hủy hẹn giờ**: tin duyệt còn nút một dòng `🛑 Hủy hẹn giờ` trong suốt thời
+  gian job đang chờ/hẹn giờ. **Chỉ `TELEGRAM_OWNER_ID`** bấm được (người trong
+  `APPROVAL_APPROVER_IDS` vẫn ❌ được nhưng không thấy nút này tác dụng), và callback phải
+  đến từ đúng tin duyệt trong đúng chat/topic. Nút còn tác dụng cả khi job mới `queued`
+  (hủy cục bộ, chưa có video trên kênh) lẫn khi đã `sent` (xóa video trên YouTube). Nó
+  biến mất sau khi hủy, khi video đã tới giờ đăng (nhịp quét gỡ bằng
+  `editMessageReplyMarkup`, mốc lưu ở `cancel_button_until` nên khởi động lại vẫn gỡ
+  đúng), hoặc khi không còn khung hẹn.
+- **Hủy trước giờ đăng**: nút 🛑, ❌ trên một yêu cầu đã tự duyệt, và **thu hồi tay** của
+  Giám đốc đều đi qua `OpsQueue.cancel_scheduled()`: `DELETE /youtube/v3/videos` xóa video
+  đã hẹn, chỉ khi nền tảng trả về bình thường (404 = đã không còn) job mới sang `cancelled`
+  và một dòng được ghi vào `scheduled_cancellations` trong DB hàng đợi (append-only:
+  content, account, video id, publish_at, lúc hủy, lý do; mỗi video tối đa một dòng kể cả
+  khi bấm hai lần). Sát giờ hơn **5 phút** thì không xóa (video có thể đã lên).
+  **Ủy quyền hết hạn thì KHÔNG xóa**: video đã duyệt và đã tải lên vẫn lên đúng giờ; chỉ
+  thu hồi tay mới xóa. Việc xóa chạy **ngoài** `_delegation_lock` (quét trong khóa, gọi
+  mạng ngoài khóa, ghi sổ trong giao dịch ngắn) và có timeout riêng **15 giây**, không
+  dùng `YOUTUBE_UPLOAD_TIMEOUT_SECONDS`. Thu hồi sau khi yêu cầu đã đóng (`settled_at`,
+  đã báo link) vẫn xóa được vì bước quét gồm yêu cầu đã đóng còn job hẹn giờ tương lai.
+  Không bao giờ đánh dấu đã hủy khi video còn trên kênh.
+- **Quyền OAuth cho việc hủy**: `videos.delete` cần scope **`youtube.force-ssl`** (hoặc
+  `youtube`); `youtube.upload` + `youtube.readonly` **không đủ**. Thiếu scope thì lời gọi
+  xóa là `PermanentError` và Ops trả lời trung thực: "Không xóa được video đã hẹn … video
+  vẫn lên lúc HH:MM — cần scope youtube.force-ssl (hoặc youtube) cho videos.delete", nút 🛑
+  giữ nguyên để Giám đốc thử lại sau khi cấp scope.
 - **Không đổi luồng duyệt**: vẫn chỉ Ops xếp hàng sau khi Giám đốc bấm ✅ hoặc ủy quyền hợp
   lệ; AI và Hermes không có đường nào đặt `publish_at`.
+- **Triển khai**: đặt `PUBLISH_SLOTS_VN`/`PUBLISH_TIMEZONE_VN` trong `shared/settings.env`
+  trên server rồi khởi động lại Ops (compose truyền hai biến với mặc định rỗng). Một giá
+  trị sai làm **phần duyệt tắt hẳn** (fail closed): log có dòng "Duyệt Telegram tắt" và
+  không có nút duyệt nào; sửa biến rồi khởi động lại. Rollback: bỏ `PUBLISH_SLOTS_VN` để
+  quay về đăng ngay.
 - **Giới hạn**: chỉ YouTube (Facebook hẹn giờ, nút "Đổi giờ", khung 21:00 và đề xuất khung
   của Analyst để sau). `/pause` hủy mọi job `queued` — job đã hẹn nhưng chưa tải lên cũng
   bị hủy và phải duyệt lại; video đã hẹn trên YouTube vẫn nằm trên kênh và phải xóa trong
-  YouTube Studio nếu không dùng đường ❌/thu hồi ủy quyền.
+  YouTube Studio nếu không dùng nút 🛑/❌/thu hồi ủy quyền. Lưu trữ thẻ trên board Kanban
+  chưa nối vào đường hủy (việc tiếp theo).
 
 ### Chạy test
 
@@ -2858,14 +2885,14 @@ nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUT
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
 
-`test_publish_slots.py` (28 test) phủ cú pháp lịch (khoảng thứ vòng qua Chủ Nhật, giờ
+`test_publish_slots.py` (30 test) phủ cú pháp lịch (khoảng thứ vòng qua Chủ Nhật, giờ
 sai, trùng giờ, múi giờ lạ), chọn khung (khung đã qua, khung sát giờ, trần mỗi ngày,
 khoảng cách tối thiểu, hết tầm nhìn), quy đổi RFC 3339 UTC và câu giờ tiếng Việt; phần
 hẹn giờ trong `test_ops_queue.py`/`test_approvals.py`/`test_runner_youtube.py` phủ job
 mang `publish_at`, dời khung khi lỡ giờ, hủy trước giờ (xóa video + sổ), sát giờ, lỗi
 xóa, 401 khi xóa và "không đặt `PUBLISH_SLOTS_VN` thì đăng ngay như cũ".
 
-`test_runner_youtube.py` (63 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
+`test_runner_youtube.py` (66 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
 hình → binding YouTube dùng lại `OpsQueue` của phần duyệt và `main` gắn **hai** binding
 (đúng đường dẫn heartbeat); thiếu từng bí mật/thiếu hàng đợi/trùng DB của **bất kỳ** tài
 khoản khác/`public` khi chưa cho phép/privacy sai/hai giới hạn sai → không binding + đúng

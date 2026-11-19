@@ -444,6 +444,26 @@ class PublishAtTest(BaseTest):
             payload["publish_at"], publish_slots.format_rfc3339_utc(job.publish_at)
         )
 
+    def test_slot_inside_lead_time_is_moved_at_delivery(self):
+        import publish_slots
+
+        schedule = publish_slots.parse_schedule("mon-sun:11:30,19:30")
+        self.queue.set_publish_schedule(schedule)
+        # 10:00 giờ VN, publishAt chỉ còn 5 phút nữa: YouTube sẽ từ chối mốc quá sát.
+        now = 1_795_057_200.0  # 2026-11-19 10:00 ICT
+        self.queue.approve(
+            CONTENT, ACCOUNT, HASH, run_at=0, publish_at=now + 300
+        )
+        self.queue.publish_due(now, self.platform, self.current_hash)
+
+        job = self.queue.get(CONTENT, ACCOUNT)
+        self.assertEqual(job.state, State.SENT)
+        self.assertGreaterEqual(job.publish_at, now + publish_slots.MIN_LEAD_SECONDS)
+        _, payload = self.platform.published[0]
+        self.assertEqual(
+            payload["publish_at"], publish_slots.format_rfc3339_utc(job.publish_at)
+        )
+
     def test_retry_keeps_future_publish_at(self):
         future = self.SLOT
         self.queue.approve(CONTENT, ACCOUNT, HASH, run_at=0, publish_at=future)
@@ -567,6 +587,57 @@ class ScheduledCancelTest(BaseTest):
         self.assertEqual(platform.cancelled, [])
         self.assertEqual(self.queue.get(CONTENT, ACCOUNT).state, State.SENT)
         self.assertEqual(self.queue.scheduled_cancellations(), [])
+
+    def test_guard_is_five_minutes(self):
+        platform = self.CancellingPlatform()
+        self.platform = platform
+        self.queue.attach_platform(platform)
+        self.sent_scheduled_job()
+
+        # 4 phút trước giờ đăng: vẫn trong vùng bảo vệ 5 phút.
+        self.assertIsNone(
+            self.queue.cancel_scheduled(CONTENT, ACCOUNT, self.SLOT - 240)
+        )
+        self.assertEqual(platform.cancelled, [])
+
+        # 6 phút trước giờ đăng: đã ngoài vùng bảo vệ, xóa được.
+        job = self.queue.cancel_scheduled(CONTENT, ACCOUNT, self.SLOT - 360)
+        self.assertIsNotNone(job)
+        self.assertEqual(job.state, State.CANCELLED)
+        self.assertEqual(platform.cancelled, ["remote-1"])
+
+    def test_concurrent_cancel_still_records_and_returns_cancelled(self):
+        import sqlite3
+
+        class RacingPlatform(self.CancellingPlatform):
+            """Job bị một đường khác hủy ngay trong lúc lời gọi xóa đang chạy."""
+
+            def cancel_scheduled(self, remote_id):
+                conn = sqlite3.connect(self._db_path)
+                try:
+                    conn.execute(
+                        "UPDATE jobs SET state = 'cancelled'"
+                        " WHERE content_id = ? AND account = ?",
+                        (CONTENT, ACCOUNT),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                super().cancel_scheduled(remote_id)
+
+        platform = RacingPlatform()
+        platform._db_path = self.db_path
+        self.platform = platform
+        self.queue.attach_platform(platform)
+        self.sent_scheduled_job()
+
+        job = self.queue.cancel_scheduled(CONTENT, ACCOUNT, self.NOW)
+
+        self.assertIsNotNone(job)
+        self.assertEqual(job.state, State.CANCELLED)
+        # Video đã xóa thật nên sổ phải có đúng một dòng, không báo nhầm "đã đăng".
+        (entry,) = self.queue.scheduled_cancellations()
+        self.assertEqual(entry.remote_id, "remote-1")
 
     def test_refuses_when_publish_time_already_passed(self):
         platform = self.CancellingPlatform()

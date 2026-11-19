@@ -29,6 +29,7 @@ import approvals  # noqa: E402
 import package  # noqa: E402
 from approvals import (  # noqa: E402
     ACTION_APPROVE,
+    ACTION_CANCEL,
     ACTION_REJECT,
     KIND_PACKAGE,
     KIND_SCRIPT,
@@ -4915,7 +4916,7 @@ class ApprovalDelegationTest(unittest.TestCase):
 
         swept = {
             row.short_id
-            for row in self.store.delegated_requests_for_sweep()
+            for row in self.store.delegated_requests_for_sweep(self.now[0])
         }
         self.assertNotIn(request.short_id, swept)
         self.assertIsNotNone(
@@ -4931,7 +4932,7 @@ class ApprovalDelegationTest(unittest.TestCase):
             request.short_id,
             {
                 row.short_id
-                for row in self.store.delegated_requests_for_sweep()
+                for row in self.store.delegated_requests_for_sweep(self.now[0])
             },
         )
 
@@ -4964,7 +4965,7 @@ class ApprovalDelegationTest(unittest.TestCase):
         )
         self.assertNotIn(
             request.short_id,
-            {row.short_id for row in self.store.delegated_requests_for_sweep()},
+            {row.short_id for row in self.store.delegated_requests_for_sweep(self.now[0])},
         )
         self.assertEqual(
             len(self.fake.bodies("editMessageText")), edits_before
@@ -5043,7 +5044,7 @@ class ApprovalDelegationTest(unittest.TestCase):
             request.short_id,
             {
                 row.short_id
-                for row in self.store.delegated_requests_for_sweep()
+                for row in self.store.delegated_requests_for_sweep(self.now[0])
             },
         )
 
@@ -6420,6 +6421,7 @@ class ScheduledPublishTest(unittest.TestCase):
             target_queues={"youtube-main": self.queue_path},
             state_db=str(pathlib.Path(self.tmp.name) / "approvals.db"),
             delegation_enabled=True,
+            approver_ids=frozenset({APPROVER}),
             publish_schedule=approvals.publish_slots.parse_schedule(
                 "mon-sun:11:30,19:30"
             ),
@@ -6465,10 +6467,10 @@ class ScheduledPublishTest(unittest.TestCase):
     def texts(self):
         return [body.get("text", "") for body in self.fake.bodies("sendMessage")]
 
-    def grant_delegation(self):
+    def grant_delegation(self, text="tự duyệt 1 ngày", message_id=7001):
         self.service._handle_owner_message(
             message_update(
-                1, "tự duyệt 1 ngày", message_id=7001, date=int(self.now[0])
+                1, text, message_id=message_id, date=int(self.now[0])
             )["message"],
             self.now[0],
         )
@@ -6660,15 +6662,319 @@ class ScheduledPublishTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             approval_settings_from_env(env)
 
-    def press(self, request, action, *, update_id, service=None):
+    def test_manual_approval_keeps_an_owner_cancel_button(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+
+        self.press(request, ACTION_APPROVE, update_id=2)
+
+        buttons = [button for row in self.last_edit_keyboard() for button in row]
+        self.assertEqual(
+            [button["callback_data"] for button in buttons],
+            [self.callback_for(request, ACTION_CANCEL)],
+        )
+        self.assertEqual(buttons[0]["text"], approvals.CANCEL_BUTTON_TEXT)
+        self.assertEqual(
+            self.store.get_request(request.short_id).cancel_button_until,
+            self.slot(11, 30),
+        )
+
+    def test_owner_cancel_button_deletes_the_scheduled_video(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.now[0] = self.forget_at + 600
+
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        self.assertEqual(self.platform.cancelled, ["video-1"])
+        self.assertEqual(
+            self.queue.get(CONTENT_ID, "youtube-main").state, State.CANCELLED
+        )
+        (entry,) = self.queue.scheduled_cancellations()
+        self.assertEqual(entry.reason, "cancel")
+        fresh = self.store.get_request(request.short_id)
+        self.assertEqual(fresh.state, "approved")
+        self.assertIsNone(fresh.cancel_button_until)
+        self.assertIn("Đã hủy hẹn giờ", fresh.status_text or "")
+        self.assertEqual(self.last_edit_keyboard(), [])
+        self.assertTrue(
+            any("Đã hủy hẹn giờ" in text for text in self.texts()), self.texts()
+        )
+
+    def test_owner_cancel_button_also_cancels_a_queued_job(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        # Chưa tải lên: nút vẫn hủy được, không cần gọi YouTube.
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.QUEUED)
+
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(
+            self.queue.get(CONTENT_ID, "youtube-main").state, State.CANCELLED
+        )
+        self.assertEqual(self.queue.scheduled_cancellations(), [])
+        self.assertIsNone(
+            self.store.get_request(request.short_id).cancel_button_until
+        )
+
+    def test_only_the_owner_can_use_the_cancel_button(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+
+        self.press(request, ACTION_CANCEL, update_id=3, from_id=APPROVER)
+
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.assertTrue(
+            any("Chỉ Giám đốc" in str(answer.get("text")) for answer in self.fake.answers),
+            self.fake.answers,
+        )
+
+    def test_cancel_button_is_removed_after_publish_time(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).cancel_button_until
+        )
+
+        self.now[0] = self.slot(11, 30) + 1
+        self.service.tick(self.now[0])
+
+        self.assertIsNone(
+            self.store.get_request(request.short_id).cancel_button_until
+        )
+        markup = self.fake.bodies("editMessageReplyMarkup")
+        self.assertTrue(markup)
+        self.assertEqual(markup[-1]["reply_markup"]["inline_keyboard"], [])
+
+    def test_no_cancel_button_without_schedule(self):
+        queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops-noschedule.db"))
+        self.addCleanup(queue.close)
+        queue.attach_platform(ScheduleFakePlatform())
+        store = ApprovalStore(
+            str(pathlib.Path(self.tmp.name) / "approvals-noschedule.db")
+        )
+        self.addCleanup(store.close)
+        service = ApprovalService(
+            replace(self.settings, publish_schedule=None),
+            store,
+            {"youtube-main": queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+        )
+        self.addCleanup(service.close)
+        self.write_package()
+        request = service.post_request(CONTENT_ID)
+
+        self.press(request, ACTION_APPROVE, update_id=2, service=service)
+
+        buttons = [button for row in self.last_edit_keyboard() for button in row]
+        self.assertEqual(buttons, [])
+        self.assertIsNone(store.get_request(request.short_id).cancel_button_until)
+
+    def test_auto_approved_notice_keeps_the_cancel_button(self):
+        self.grant_delegation()
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "approved"
+        )
+
+        buttons = [button for row in self.last_edit_keyboard() for button in row]
+        self.assertEqual(
+            [button["callback_data"] for button in buttons],
+            [self.callback_for(request, ACTION_CANCEL)],
+        )
+
+    def test_delegation_expiry_does_not_delete_the_scheduled_video(self):
+        self.grant_delegation("tự duyệt 1 giờ", message_id=7100)
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.publish_due()
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+
+        # Quá hạn ủy quyền nhưng video còn hẹn 11:30: video vẫn phải lên.
+        self.now[0] = self.forget_at + 3601
+        self.service.tick(self.now[0])
+
+        self.assertEqual(self.platform.cancelled, [])
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+        self.assertEqual(self.queue.scheduled_cancellations(), [])
+
+    def test_revoke_after_publish_notice_still_deletes_the_video(self):
+        self.grant_delegation()
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.publish_due()
+        self.now[0] = self.forget_at + 60
+        # Báo link đóng yêu cầu (settled_at) trước khi Giám đốc thu hồi.
+        self.service.report_published(self.now[0])
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).settled_at
+        )
+
+        self.now[0] = self.forget_at + 600
+        self.service._handle_owner_message(
+            message_update(
+                2, "dừng tự duyệt", message_id=7101, date=int(self.now[0])
+            )["message"],
+            self.now[0],
+        )
+
+        self.assertEqual(self.platform.cancelled, ["video-1"])
+        self.assertEqual(
+            self.queue.get(CONTENT_ID, "youtube-main").state, State.CANCELLED
+        )
+        (entry,) = self.queue.scheduled_cancellations()
+        self.assertEqual(entry.remote_id, "video-1")
+
+    def test_delete_failure_says_the_video_still_goes_live(self):
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+        self.platform.cancel_error = PermanentError("HTTP 403 insufficient scope")
+
+        self.now[0] = self.forget_at + 600
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        reply = "\n".join(self.texts())
+        self.assertIn("Không xóa được video đã hẹn", reply)
+        self.assertIn("force-ssl", reply)
+        self.assertIn("11:30 thứ Sáu 15/01 (giờ VN)", reply)
+        self.assertNotIn("không thể từ chối nữa", reply)
+        # Nút còn lại để Giám đốc thử lại sau khi cấp scope.
+        self.assertIsNotNone(
+            self.store.get_request(request.short_id).cancel_button_until
+        )
+        self.assertEqual(self.queue.get(CONTENT_ID, "youtube-main").state, State.SENT)
+
+    def test_no_network_call_happens_under_the_delegation_lock(self):
+        service = self.service
+        started_under_lock = []
+
+        class LockCheckingPlatform(ScheduleFakePlatform):
+            def cancel_scheduled(self, remote_id):
+                started_under_lock.append(
+                    service._delegation_lock._is_owned()
+                )
+                super().cancel_scheduled(remote_id)
+
+        platform = LockCheckingPlatform()
+        self.platform = platform
+        self.queue.attach_platform(platform)
+        self.write_package()
+        request = service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.publish_due()
+
+        self.now[0] = self.forget_at + 600
+        self.press(request, ACTION_CANCEL, update_id=3)
+
+        self.assertEqual(started_under_lock, [False])
+        self.assertEqual(platform.cancelled, ["video-1"])
+
+    def test_reject_text_is_unchanged_without_a_schedule(self):
+        queue = OpsQueue(str(pathlib.Path(self.tmp.name) / "ops-text.db"))
+        self.addCleanup(queue.close)
+        platform = ScheduleFakePlatform()
+        queue.attach_platform(platform)
+        store = ApprovalStore(
+            str(pathlib.Path(self.tmp.name) / "approvals-text.db")
+        )
+        self.addCleanup(store.close)
+        service = ApprovalService(
+            replace(self.settings, publish_schedule=None),
+            store,
+            {"youtube-main": queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+        )
+        self.addCleanup(service.close)
+        service._handle_owner_message(
+            message_update(
+                1, "tự duyệt 1 ngày", message_id=7200, date=int(self.now[0])
+            )["message"],
+            self.now[0],
+        )
+        self.write_package()
+        request = service.post_request(CONTENT_ID)
+        queue.approve(CONTENT_ID, "youtube-main", request.package_hash, run_at=0)
+        queue.publish_due(self.now[0], platform, lambda cid: request.package_hash)
+
+        self.press(request, ACTION_REJECT, update_id=2, service=service)
+
+        self.assertTrue(
+            any(
+                text
+                == f"Yêu cầu {CONTENT_ID} đã được đăng hoặc đang gửi;"
+                " không thể từ chối nữa."
+                for text in self.texts()
+            ),
+            self.texts(),
+        )
+
+    def test_recent_immediate_publish_counts_toward_the_gap(self):
+        # Một video đăng ngay (không publish_at) vừa lên 1 phút trước: khung 11:30
+        # chỉ cách 1,5 giờ nên phải nhảy sang 19:30.
+        self.queue.approve(
+            "vn-0000", "youtube-main", "hash-cu", run_at=0
+        )
+        with mock.patch(
+            "ops_queue.time.time", return_value=self.forget_at
+        ):
+            self.queue.approve("vn-0000", "youtube-main", "hash-cu", run_at=0)
+            self.queue.publish_due(
+                self.forget_at, self.platform, lambda cid: "hash-cu"
+            )
+        self.assertEqual(
+            self.queue.get("vn-0000", "youtube-main").state, State.SENT
+        )
+
+        self.now[0] = self.forget_at + 60
+        self.write_package()
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+
+        self.assertEqual(
+            self.queue.get(CONTENT_ID, "youtube-main").publish_at,
+            self.slot(19, 30),
+        )
+
+    def press(self, request, action, *, update_id, service=None, from_id=OWNER):
         self.fake.updates.append(
             callback_update(
                 update_id,
                 callback_data(action, request.kind, request.short_id),
                 message_id=int(request.message_id or 7),
+                from_id=from_id,
             )
         )
         (service or self.service).tick(self.now[0])
+
+    def last_edit_keyboard(self):
+        bodies = [
+            body
+            for body in self.fake.bodies("editMessageText")
+            if "reply_markup" in body
+        ]
+        self.assertTrue(bodies, "chưa có lần sửa tin nào")
+        return bodies[-1]["reply_markup"]["inline_keyboard"]
+
+    def callback_for(self, request, action):
+        return callback_data(action, request.kind, request.short_id)
 
 
 if __name__ == "__main__":

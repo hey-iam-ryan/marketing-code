@@ -1209,6 +1209,8 @@ class CancelScheduledTest(YoutubeEnvTest):
         self.assertEqual(
             call['headers']['Authorization'], f'Bearer {ACCESS_TOKEN}'
         )
+        # Timeout riêng cho xóa (15 giây), không phải timeout tải lên 120 giây.
+        self.assertEqual(call['timeout'], 15.0)
         self.assertEqual(
             transport.metadata()['status'].get('publishAt'), '2027-01-15T08:00:00Z'
         )

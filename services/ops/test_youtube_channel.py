@@ -198,6 +198,32 @@ class DeleteTest(YoutubeChannelTestCase):
         self.assertIn("/youtube/v3/videos?", call["url"])
         self.assertIn("id=vid-1", call["url"])
         self.assertEqual(call["headers"]["Authorization"], "Bearer " + TOKEN)
+        # Xóa là lời gọi ngắn: 15 giây, không dùng chung timeout tải lên 120 giây.
+        self.assertEqual(call["timeout"], 15.0)
+
+    def test_delete_timeout_can_be_configured(self):
+        api = FakeApi(self.delete_handler(204))
+        channel = YoutubeChannel(
+            TOKEN,
+            lambda content_id: self.video(),
+            transport=api,
+            timeout_seconds=120,
+            delete_timeout_seconds=5,
+        )
+        channel.delete("vid-1")
+        self.assertEqual(api.calls[0]["timeout"], 5.0)
+
+    def test_upload_keeps_its_own_timeout(self):
+        api = FakeApi()
+        channel = YoutubeChannel(
+            TOKEN,
+            lambda content_id: self.video(),
+            transport=api,
+            timeout_seconds=90,
+            delete_timeout_seconds=5,
+        )
+        channel.publish("k", {"content_id": "c"})
+        self.assertEqual(api.calls[0]["timeout"], 90.0)
 
     def test_delete_of_missing_video_is_success(self):
         api = FakeApi(self.delete_handler(404, api_error("not found", "videoNotFound", "videoNotFound")))

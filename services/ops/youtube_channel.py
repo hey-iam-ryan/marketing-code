@@ -48,6 +48,8 @@ from ops_queue import PermanentError, TransientError
 
 DEFAULT_API_BASE = "https://www.googleapis.com"
 DEFAULT_TIMEOUT_SECONDS = 120.0
+# Xóa một video là lời gọi ngắn; không dùng chung timeout tải lên 120 giây.
+DEFAULT_DELETE_TIMEOUT_SECONDS = 15.0
 DEFAULT_PRIVACY_STATUS = "private"
 DEFAULT_CATEGORY_ID = "22"  # People & Blogs
 DEFAULT_MIME_TYPE = "video/mp4"
@@ -158,6 +160,7 @@ class YoutubeChannel:
         *,
         api_base: str = DEFAULT_API_BASE,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        delete_timeout_seconds: float = DEFAULT_DELETE_TIMEOUT_SECONDS,
         transport: Transport | None = None,
         privacy_status: str = DEFAULT_PRIVACY_STATUS,
         allow_public: bool = False,
@@ -173,6 +176,8 @@ class YoutubeChannel:
             raise ValueError("load_video phải là hàm gọi được")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds phải > 0")
+        if delete_timeout_seconds <= 0:
+            raise ValueError("delete_timeout_seconds phải > 0")
         if max_upload_bytes <= 0:
             raise ValueError("max_upload_bytes phải > 0")
         if not 1 <= search_max_results <= MAX_SEARCH_RESULTS:
@@ -195,6 +200,7 @@ class YoutubeChannel:
         self._load_video = load_video
         self._api_base = api_base.rstrip("/")
         self._timeout = float(timeout_seconds)
+        self._delete_timeout = float(delete_timeout_seconds)
         self._transport = transport or _urllib_transport
         self._privacy = privacy_status
         self._category_id = category_id
@@ -292,6 +298,7 @@ class YoutubeChannel:
             f"/youtube/v3/videos?{query}",
             {"Authorization": f"Bearer {self._token}"},
             None,
+            timeout=self._delete_timeout,
         )
         if status == 404:
             return
@@ -482,11 +489,14 @@ class YoutubeChannel:
         body: bytes | None,
         *,
         absolute: bool = False,
+        timeout: float | None = None,
     ) -> tuple[int, Mapping[str, str], bytes]:
         url = url_or_path if absolute else f"{self._api_base}{url_or_path}"
         message = ""
         try:
-            return self._transport(method, url, headers, body, self._timeout)
+            return self._transport(
+                method, url, headers, body, self._timeout if timeout is None else timeout
+            )
         except (
             urllib.error.URLError,
             TimeoutError,

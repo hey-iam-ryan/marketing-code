@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Iterator, Mapping, Protocol
 
-from publish_slots import MIN_LEAD_SECONDS, PublishSchedule, format_rfc3339_utc
+from publish_slots import (
+    MIN_GAP_SECONDS,
+    MIN_LEAD_SECONDS,
+    PublishSchedule,
+    format_rfc3339_utc,
+)
 
 
 class State(str, Enum):
@@ -86,7 +91,7 @@ def parse_queue_map(label: str, value: str) -> dict[str, str]:
 
 
 # Gần giờ đăng hơn mức này thì không xóa video đã hẹn nữa: YouTube có thể đã cho lên.
-PUBLISH_CANCEL_GUARD_SECONDS = 60.0
+PUBLISH_CANCEL_GUARD_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -354,34 +359,75 @@ class OpsQueue:
         canceller = getattr(platform, "cancel_scheduled", None) if platform else None
         if not callable(canceller):
             return None
+        # Gọi mạng **ngoài** mọi khóa của hàng đợi: thao tác xóa chậm không được chặn
+        # publish_due hay đường duyệt. Video đã xóa xong thì phần ghi DB dưới đây ngắn.
         canceller(job.remote_id)
 
         with self._lock, self._tx() as conn:
-            cur = conn.execute(
-                "UPDATE jobs SET state = 'cancelled', updated_at = ?"
-                " WHERE content_id = ? AND account = ? AND state = 'sent'"
-                " AND remote_id = ? AND publish_at = ?",
-                (time.time(), content_id, account, job.remote_id, job.publish_at),
-            )
-            if cur.rowcount != 1:
-                # Job vừa đổi trạng thái giữa lúc gọi nền tảng: không ghi sổ sai.
+            current_row = self._row(conn, content_id, account)
+            if current_row is None:
+                # Job biến mất trong lúc xóa: video đã xóa, chỉ còn ghi sổ.
+                self._record_cancellation(
+                    conn, content_id, account, job.remote_id, job.publish_at, now,
+                    reason,
+                )
+                return None
+            current = self._to_job(current_row)
+            if current.state is not State.SENT:
+                # Một đường khác đã đổi job trong lúc xóa (ví dụ bấm hủy hai lần):
+                # video đã xóa thật, nên ghi sổ và trả trạng thái huỷ hiện tại thay vì
+                # báo nhầm là "đã đăng".
+                self._record_cancellation(
+                    conn, content_id, account, job.remote_id, job.publish_at, now,
+                    reason,
+                )
+                if current.state is State.CANCELLED:
+                    return current
                 return None
             conn.execute(
-                "INSERT INTO scheduled_cancellations"
-                " (content_id, account, remote_id, publish_at, cancelled_at, reason)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    content_id,
-                    account,
-                    job.remote_id,
-                    job.publish_at,
-                    now,
-                    reason.strip(),
-                ),
+                "UPDATE jobs SET state = 'cancelled', updated_at = ?"
+                " WHERE content_id = ? AND account = ? AND state = 'sent'"
+                " AND remote_id = ?",
+                (time.time(), content_id, account, job.remote_id),
+            )
+            self._record_cancellation(
+                conn, content_id, account, job.remote_id,
+                current.publish_at if current.publish_at is not None else job.publish_at,
+                now, reason,
             )
             row = self._row(conn, content_id, account)
         assert row is not None
         return self._to_job(row)
+
+    @staticmethod
+    def _record_cancellation(
+        conn: sqlite3.Connection,
+        content_id: str,
+        account: str,
+        remote_id: str,
+        publish_at: float,
+        now: float,
+        reason: str,
+    ) -> None:
+        """Ghi sổ đúng một dòng cho mỗi video đã xóa (bấm hủy hai lần không nhân đôi)."""
+        conn.execute(
+            "INSERT INTO scheduled_cancellations"
+            " (content_id, account, remote_id, publish_at, cancelled_at, reason)"
+            " SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS ("
+            "  SELECT 1 FROM scheduled_cancellations"
+            "  WHERE content_id = ? AND account = ? AND remote_id = ?)",
+            (
+                content_id,
+                account,
+                remote_id,
+                float(publish_at),
+                float(now),
+                reason.strip(),
+                content_id,
+                account,
+                remote_id,
+            ),
+        )
 
     def scheduled_cancellations(self) -> list[ScheduledCancellation]:
         """Sổ hủy video đã hẹn, cũ nhất trước; chỉ đọc."""
@@ -555,7 +601,7 @@ class OpsQueue:
         if schedule is None:
             return publish_at
         replacement = schedule.next_slot(
-            now, self._future_publish_times(exclude=job)
+            now, self._future_publish_times(exclude=job, now=now)
         )
         if replacement is None:
             raise TransientError(
@@ -567,16 +613,29 @@ class OpsQueue:
             )
         return replacement
 
-    def _future_publish_times(self, *, exclude: Job) -> list[float]:
-        """Các mốc đăng đã chiếm còn hiệu lực, trừ chính job đang xét."""
+    def _future_publish_times(self, *, exclude: Job, now: float) -> list[float]:
+        """Các mốc đăng đã chiếm còn hiệu lực, trừ chính job đang xét.
+
+        Gồm cả job **đăng ngay** (không có ``publish_at``) vừa lên trong 3 giờ qua:
+        khoảng cách tối thiểu áp cho mọi video, không chỉ video hẹn giờ.
+        """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT publish_at FROM jobs WHERE publish_at IS NOT NULL"
-                " AND state IN ('queued','sending','sent')"
-                " AND NOT (content_id = ? AND account = ?)",
+                "SELECT publish_at, updated_at FROM jobs WHERE ("
+                " (publish_at IS NOT NULL AND state IN ('queued','sending','sent'))"
+                " OR (publish_at IS NULL AND state = 'sent')"
+                " ) AND NOT (content_id = ? AND account = ?)",
                 (exclude.content_id, exclude.account),
             ).fetchall()
-        return [float(row["publish_at"]) for row in rows]
+        moments: list[float] = []
+        for row in rows:
+            if row["publish_at"] is not None:
+                moments.append(float(row["publish_at"]))
+                continue
+            published_at = float(row["updated_at"])
+            if now - published_at < MIN_GAP_SECONDS:
+                moments.append(published_at)
+        return moments
 
     def _update_publish_at(self, job: Job, publish_at: float) -> bool:
         with self._lock, self._tx() as conn:

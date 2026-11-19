@@ -247,9 +247,20 @@ class FormatTest(unittest.TestCase):
 
 
 class ImmutabilityTest(unittest.TestCase):
-    def test_schedule_rejects_unknown_weekday_slot(self):
+    def test_schedule_rejects_wrong_number_of_weekdays(self):
         with self.assertRaises(ScheduleError):
-            PublishSchedule(timezone="Asia/Saigon", slots_by_weekday={7: ((11, 30),)})
+            PublishSchedule(timezone="Asia/Saigon", slots=(((11, 30),),))
+
+    def test_schedule_is_hashable(self):
+        first = parse_schedule("mon-sun:11:30,19:30")
+        second = parse_schedule("mon-sun:11:30,19:30")
+        self.assertEqual(first, second)
+        self.assertEqual(hash(first), hash(second))
+        self.assertEqual(len({first, second}), 1)
+
+    def test_slots_for_rejects_unknown_weekday(self):
+        with self.assertRaises(ScheduleError):
+            parse_schedule("mon-sun:11:30").slots_for(7)
 
 
 if __name__ == "__main__":
