@@ -118,6 +118,8 @@ YOUTUBE_TOKEN_EXPIRY_MARGIN_SECONDS = 300.0
 # cho một lần đọc (dưới mặc định 256 MiB của client).
 YOUTUBE_DEFAULT_MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 YOUTUBE_DEFAULT_UPLOAD_TIMEOUT_SECONDS = 120.0
+# Xóa video đã hẹn là lời gọi ngắn; đường hủy không được giữ khóa/luồng 120 giây.
+YOUTUBE_DELETE_TIMEOUT_SECONDS = 15.0
 # search.list chỉ có 100 lượt/ngày mà recover_inflight hỏi lại mỗi 10 giây: giãn nhịp tra
 # cứu trên cùng một khóa để một job kẹt không đốt hết hạn mức.
 YOUTUBE_LOOKUP_MIN_INTERVAL_SECONDS = 300.0
@@ -935,6 +937,7 @@ class _RefreshingYoutube:
         transport: YoutubeTransport | None = None,
         max_upload_bytes: int = YOUTUBE_DEFAULT_MAX_UPLOAD_BYTES,
         timeout_seconds: float = YOUTUBE_DEFAULT_UPLOAD_TIMEOUT_SECONDS,
+        delete_timeout_seconds: float = YOUTUBE_DELETE_TIMEOUT_SECONDS,
         heartbeat: str | os.PathLike[str] | None = None,
         heartbeat_interval_seconds: float = YOUTUBE_HEARTBEAT_INTERVAL_SECONDS,
         heartbeat_max_seconds: float = YOUTUBE_HEARTBEAT_MAX_SECONDS,
@@ -955,6 +958,8 @@ class _RefreshingYoutube:
             raise ValueError('max_upload_bytes phải > 0')
         if timeout_seconds <= 0:
             raise ValueError('timeout_seconds phải > 0')
+        if delete_timeout_seconds <= 0:
+            raise ValueError('delete_timeout_seconds phải > 0')
         if lookup_interval_seconds < 0:
             raise ValueError('lookup_interval_seconds phải >= 0')
         if heartbeat_interval_seconds <= 0 or heartbeat_max_seconds <= 0:
@@ -968,6 +973,7 @@ class _RefreshingYoutube:
         self._transport = transport
         self._max_upload_bytes = int(max_upload_bytes)
         self._timeout_seconds = float(timeout_seconds)
+        self._delete_timeout_seconds = float(delete_timeout_seconds)
         self._heartbeat = heartbeat
         self._heartbeat_interval = float(heartbeat_interval_seconds)
         self._heartbeat_max = float(heartbeat_max_seconds)
@@ -1002,6 +1008,7 @@ class _RefreshingYoutube:
             transport=self._transport,
             max_upload_bytes=self._max_upload_bytes,
             timeout_seconds=self._timeout_seconds,
+            delete_timeout_seconds=self._delete_timeout_seconds,
             contains_synthetic_media=False,
         )
 
@@ -1045,6 +1052,23 @@ class _RefreshingYoutube:
                     raise
             self._tokens.invalidate()
             return self._channel().publish(key, payload)
+
+    def cancel_scheduled(self, remote_id: str) -> None:
+        """Xóa video đã hẹn giờ khi Giám đốc hủy trước giờ đăng (T075).
+
+        Cùng cách chống 401 như ``publish``: token có thể bị thu hồi giữa chừng, làm mới
+        rồi thử lại **một** lần. Lỗi vẫn còn thì ném nguyên để đường hủy không đánh dấu
+        đã hủy khi video còn trên kênh.
+        """
+        with self._busy():
+            try:
+                self._channel().delete(remote_id)
+                return
+            except PermanentError as exc:
+                if not _is_http_401(exc):
+                    raise
+            self._tokens.invalidate()
+            self._channel().delete(remote_id)
 
     def _throttle_lookup(self, key: str) -> None:
         """Giãn nhịp tra cứu cùng một khóa (search.list chỉ 100 lượt/ngày)."""
@@ -1267,6 +1291,9 @@ def build_youtube_channel(
         heartbeat=heartbeat,
         clock=clock,
     )
+    # Đường hủy chạy từ thread duyệt, không có lượt publish_due nào: gắn nền tảng vào
+    # hàng đợi để hủy trước giờ đăng xóa được video đã hẹn (T075).
+    queue.attach_platform(platform)
     return _YouTube(
         account=target,
         queue=queue,

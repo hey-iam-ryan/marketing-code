@@ -124,6 +124,152 @@ class YoutubeChannelTestCase(unittest.TestCase):
         )
 
 
+class PublishAtTest(YoutubeChannelTestCase):
+    """T075: giờ đăng theo lịch vào ``status.publishAt``, luôn riêng tư."""
+
+    SLOT = "2026-11-19T12:30:00Z"
+
+    def metadata(self, api):
+        return json.loads(api.calls[0]["body"].decode("utf-8"))
+
+    def test_publish_at_goes_into_status_as_utc(self):
+        api = FakeApi()
+        self.channel(api).publish(
+            "youtube-main::content-1",
+            {"content_id": "content-1", "publish_at": self.SLOT},
+        )
+
+        status = self.metadata(api)["status"]
+        self.assertEqual(status["publishAt"], self.SLOT)
+        self.assertEqual(status["privacyStatus"], "private")
+
+    def test_publish_at_forces_private_even_when_config_allows_public(self):
+        api = FakeApi()
+        channel = self.channel(api, privacy_status="public", allow_public=True)
+
+        channel.publish("k", {"content_id": "c", "publish_at": self.SLOT})
+
+        self.assertEqual(self.metadata(api)["status"]["privacyStatus"], "private")
+
+    def test_without_publish_at_status_has_no_publish_at(self):
+        api = FakeApi()
+        self.channel(api).publish("k", {"content_id": "c"})
+
+        status = self.metadata(api)["status"]
+        self.assertNotIn("publishAt", status)
+        self.assertEqual(status["privacyStatus"], "private")
+
+    def test_invalid_publish_at_is_blocked_before_network(self):
+        for value in (
+            "2026-11-19T12:30:00+07:00",
+            "2026-11-19 12:30:00",
+            "2026-11-19T12:30:00",
+            "19/11/2026 19:30",
+            "2026-13-40T12:30:00Z",
+            1795093200,
+        ):
+            with self.subTest(value=value):
+                api = FakeApi()
+                with self.assertRaises(PermanentError):
+                    self.channel(api).publish(
+                        "k", {"content_id": "c", "publish_at": value}
+                    )
+                self.assertEqual(api.calls, [])
+
+
+class DeleteTest(YoutubeChannelTestCase):
+    """T075: xóa video đã hẹn khi Giám đốc hủy trước giờ đăng."""
+
+    def delete_handler(self, status, payload=None):
+        def handler(method, url, headers, body):
+            if method == "DELETE":
+                return status, {}, b"" if payload is None else json.dumps(payload).encode()
+            raise AssertionError(f"lời gọi không mong đợi: {method} {url}")
+
+        return handler
+
+    def test_delete_calls_youtube_with_video_id(self):
+        api = FakeApi(self.delete_handler(204))
+        self.channel(api).delete("vid-1")
+
+        self.assertEqual(len(api.calls), 1)
+        call = api.calls[0]
+        self.assertEqual(call["method"], "DELETE")
+        self.assertIn("/youtube/v3/videos?", call["url"])
+        self.assertIn("id=vid-1", call["url"])
+        self.assertEqual(call["headers"]["Authorization"], "Bearer " + TOKEN)
+        # Xóa là lời gọi ngắn: 15 giây, không dùng chung timeout tải lên 120 giây.
+        self.assertEqual(call["timeout"], 15.0)
+
+    def test_delete_timeout_can_be_configured(self):
+        api = FakeApi(self.delete_handler(204))
+        channel = YoutubeChannel(
+            TOKEN,
+            lambda content_id: self.video(),
+            transport=api,
+            timeout_seconds=120,
+            delete_timeout_seconds=5,
+        )
+        channel.delete("vid-1")
+        self.assertEqual(api.calls[0]["timeout"], 5.0)
+
+    def test_upload_keeps_its_own_timeout(self):
+        api = FakeApi()
+        channel = YoutubeChannel(
+            TOKEN,
+            lambda content_id: self.video(),
+            transport=api,
+            timeout_seconds=90,
+            delete_timeout_seconds=5,
+        )
+        channel.publish("k", {"content_id": "c"})
+        self.assertEqual(api.calls[0]["timeout"], 90.0)
+
+    def test_delete_of_missing_video_is_success(self):
+        api = FakeApi(self.delete_handler(404, api_error("not found", "videoNotFound", "videoNotFound")))
+        self.channel(api).delete("vid-1")
+
+    def test_delete_rejects_empty_id_before_network(self):
+        api = FakeApi()
+        with self.assertRaises(PermanentError):
+            self.channel(api).delete("")
+        with self.assertRaises(PermanentError):
+            self.channel(api).delete("   ")
+        self.assertEqual(api.calls, [])
+
+    def test_delete_transient_errors(self):
+        for status, reason in ((500, "backendError"), (429, "rateLimitExceeded"), (403, "quotaExceeded")):
+            with self.subTest(status=status):
+                api = FakeApi(
+                    self.delete_handler(status, api_error("lỗi", reason, reason))
+                )
+                with self.assertRaises(TransientError):
+                    self.channel(api).delete("vid-1")
+
+    def test_delete_permanent_error(self):
+        api = FakeApi(
+            self.delete_handler(403, api_error("forbidden", "forbidden", "forbidden"))
+        )
+        with self.assertRaises(PermanentError):
+            self.channel(api).delete("vid-1")
+
+    def test_delete_error_does_not_leak_token(self):
+        def handler(method, url, headers, body):
+            return (
+                400,
+                {},
+                json.dumps(
+                    api_error("bad " + headers["Authorization"], "badRequest", "badRequest")
+                ).encode(),
+            )
+
+        api = FakeApi(handler)
+        with self.assertRaises(PermanentError) as caught:
+            self.channel(api).delete("vid-1")
+        self.assertNotIn(TOKEN, str(caught.exception))
+        self.assertNotIn(TOKEN, traceback_text(caught.exception))
+
+
 class PublishTest(YoutubeChannelTestCase):
     def test_uploads_private_video_and_returns_video_id(self):
         api = FakeApi()

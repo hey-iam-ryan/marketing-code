@@ -190,6 +190,10 @@ services:
       # Trần dung lượng video (byte) và timeout mạng (giây); sai giá trị thì tắt binding.
       YOUTUBE_MAX_UPLOAD_BYTES: ${YOUTUBE_MAX_UPLOAD_BYTES:-134217728}
       YOUTUBE_UPLOAD_TIMEOUT_SECONDS: ${YOUTUBE_UPLOAD_TIMEOUT_SECONDS:-120}
+      # Hẹn giờ đăng YouTube (T075); mặc định TRỐNG = đăng ngay như cũ. Giá trị đặt trong
+      # shared/settings.env trên server; hai biến này chưa nằm trong settings.env.managed.
+      PUBLISH_SLOTS_VN: ${PUBLISH_SLOTS_VN:-}
+      PUBLISH_TIMEZONE_VN: ${PUBLISH_TIMEZONE_VN:-}
       # Dispatcher (T033); mặc định tắt. Token GitHub dùng PLANNER_GITHUB_TOKEN trong ops.env.
       DISPATCHER_ENABLED: ${DISPATCHER_ENABLED:-}
       DISPATCHER_GITHUB_REPO: ${DISPATCHER_GITHUB_REPO:-}

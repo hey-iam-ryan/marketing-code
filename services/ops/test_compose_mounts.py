@@ -166,5 +166,19 @@ class HermesPipelinePluginMountTest(unittest.TestCase):
         )
 
 
+class OpsSchedulingEnvTest(unittest.TestCase):
+    """T075: hai biến hẹn giờ đi vào container Ops với mặc định rỗng (đăng ngay như cũ).
+
+    Thiếu dòng passthrough thì biến đặt trong ``shared/settings.env`` không tới được tiến
+    trình Ops; mặc định phải rỗng để production giữ hành vi đăng ngay cho tới khi chủ dự án
+    đặt giá trị.
+    """
+
+    def test_publish_schedule_env_is_passed_through_with_empty_default(self):
+        text = compose_text()
+        self.assertIn("PUBLISH_SLOTS_VN: ${PUBLISH_SLOTS_VN:-}", text)
+        self.assertIn("PUBLISH_TIMEZONE_VN: ${PUBLISH_TIMEZONE_VN:-}", text)
+
+
 if __name__ == "__main__":
     unittest.main()

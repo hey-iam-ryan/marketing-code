@@ -17,6 +17,11 @@ Mặc định ``privacyStatus=private`` (tiêu chí T014: đăng thử video ri�
 (Q5: video đăng từ project chưa audit có bị khóa riêng tư không) **chưa có kết luận**,
 nên ``public`` bị chặn trừ khi nơi gọi bật rõ ràng ``allow_public=True``.
 
+T075: khi payload có ``publish_at`` (RFC 3339 UTC do hàng đợi chọn từ lịch đăng), client
+gửi ``status.publishAt`` **và** luôn dùng ``privacyStatus=private`` — YouTube chỉ nhận
+hẹn giờ cho video riêng tư và tự chuyển công khai đúng mốc. ``delete`` gỡ một video đã
+hẹn khi Giám đốc hủy trước giờ đăng.
+
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 7 và mục 9 Phase 3.
 
 Ví dụ::
@@ -30,17 +35,21 @@ Ví dụ::
 from __future__ import annotations
 
 import json
+import re
 import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from ops_queue import PermanentError, TransientError
 
 DEFAULT_API_BASE = "https://www.googleapis.com"
 DEFAULT_TIMEOUT_SECONDS = 120.0
+# Xóa một video là lời gọi ngắn; không dùng chung timeout tải lên 120 giây.
+DEFAULT_DELETE_TIMEOUT_SECONDS = 15.0
 DEFAULT_PRIVACY_STATUS = "private"
 DEFAULT_CATEGORY_ID = "22"  # People & Blogs
 DEFAULT_MIME_TYPE = "video/mp4"
@@ -92,6 +101,10 @@ Transport = Callable[
     [str, str, Mapping[str, str], bytes | None, float],
     tuple[int, Mapping[str, str], bytes],
 ]
+
+# publishAt phải là RFC 3339 UTC (hàng đợi đã quy đổi từ giờ Việt Nam); YouTube từ chối
+# mốc đã qua hoặc thiếu múi giờ, nên kiểm trước khi gọi mạng.
+_RFC3339_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 def _urllib_transport(
@@ -147,6 +160,7 @@ class YoutubeChannel:
         *,
         api_base: str = DEFAULT_API_BASE,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        delete_timeout_seconds: float = DEFAULT_DELETE_TIMEOUT_SECONDS,
         transport: Transport | None = None,
         privacy_status: str = DEFAULT_PRIVACY_STATUS,
         allow_public: bool = False,
@@ -162,6 +176,8 @@ class YoutubeChannel:
             raise ValueError("load_video phải là hàm gọi được")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds phải > 0")
+        if delete_timeout_seconds <= 0:
+            raise ValueError("delete_timeout_seconds phải > 0")
         if max_upload_bytes <= 0:
             raise ValueError("max_upload_bytes phải > 0")
         if not 1 <= search_max_results <= MAX_SEARCH_RESULTS:
@@ -184,6 +200,7 @@ class YoutubeChannel:
         self._load_video = load_video
         self._api_base = api_base.rstrip("/")
         self._timeout = float(timeout_seconds)
+        self._delete_timeout = float(delete_timeout_seconds)
         self._transport = transport or _urllib_transport
         self._privacy = privacy_status
         self._category_id = category_id
@@ -244,19 +261,48 @@ class YoutubeChannel:
     # ---------------------------------------------------------------- đăng bài
 
     def publish(self, key: str, payload: Mapping[str, str]) -> str:
-        """Tải video lên và trả ``video_id``; ném TransientError/PermanentError khi lỗi."""
+        """Tải video lên và trả ``video_id``; ném TransientError/PermanentError khi lỗi.
+
+        ``payload["publish_at"]`` (tùy chọn, RFC 3339 UTC) biến lần tải lên thành hẹn
+        giờ: video vào kênh ở trạng thái riêng tư và YouTube tự công khai đúng mốc.
+        """
         self._require_key(key)
         content_id = payload.get("content_id", "")
         if not isinstance(content_id, str) or not content_id.strip():
             raise PermanentError("payload thiếu content_id")
+        publish_at = _publish_at_value(content_id, payload.get("publish_at"))
 
         video = self._load_video_safely(content_id)
         if not isinstance(video, Video):
             raise PermanentError(f"nội dung {content_id} không phải Video")
-        metadata, mime_type, body = self._prepare(content_id, key, video)
+        metadata, mime_type, body = self._prepare(
+            content_id, key, video, publish_at=publish_at
+        )
 
         location = self._start_session(metadata, mime_type, len(body))
         return self._upload(location, body, mime_type)
+
+    def delete(self, video_id: str) -> None:
+        """Xóa một video đã tải lên (dùng khi hủy lịch trước giờ đăng).
+
+        ``404`` được coi là thành công: video đã không còn trên kênh, mục tiêu đã đạt.
+        Lỗi khác phân loại như mọi lời gọi khác; nơi gọi chỉ được đánh dấu đã hủy sau
+        khi lời gọi này trả về bình thường.
+        """
+        if not isinstance(video_id, str) or not video_id.strip():
+            raise PermanentError("mã video YouTube rỗng")
+        query = urllib.parse.urlencode({"id": video_id.strip()})
+        status, response_headers, raw = self._call(
+            "xóa video đã hẹn",
+            "DELETE",
+            f"/youtube/v3/videos?{query}",
+            {"Authorization": f"Bearer {self._token}"},
+            None,
+            timeout=self._delete_timeout,
+        )
+        if status == 404:
+            return
+        self._check("xóa video đã hẹn", status, response_headers, raw)
 
     def _load_video_safely(self, content_id: str) -> object:
         """Gọi ``load_video`` và biến mọi ngoại lệ lạ thành lỗi hẳn.
@@ -284,7 +330,12 @@ class YoutubeChannel:
         raise error from None
 
     def _prepare(
-        self, content_id: str, key: str, video: Video
+        self,
+        content_id: str,
+        key: str,
+        video: Video,
+        *,
+        publish_at: str | None = None,
     ) -> tuple[dict[str, object], str, bytes]:
         """Kiểm tra nội dung (lỗi hẳn) rồi đọc tệp video; không gọi mạng."""
         if not isinstance(video.contains_synthetic_media, bool):
@@ -329,10 +380,14 @@ class YoutubeChannel:
                 "selfDeclaredMadeForKids": bool(video.made_for_kids),
             },
         }
+        status = metadata["status"]
+        assert isinstance(status, dict)
+        if publish_at is not None:
+            # Hẹn giờ chỉ hợp lệ với video riêng tư; YouTube tự chuyển công khai đúng mốc.
+            status["privacyStatus"] = PRIVACY_PRIVATE
+            status["publishAt"] = publish_at
         if video.contains_synthetic_media or self._contains_synthetic_media:
-            status = metadata["status"]
-            if isinstance(status, dict):
-                status["containsSyntheticMedia"] = True
+            status["containsSyntheticMedia"] = True
         return metadata, mime_type, body
 
     def _read_file(self, content_id: str, file_path: object) -> bytes:
@@ -434,11 +489,14 @@ class YoutubeChannel:
         body: bytes | None,
         *,
         absolute: bool = False,
+        timeout: float | None = None,
     ) -> tuple[int, Mapping[str, str], bytes]:
         url = url_or_path if absolute else f"{self._api_base}{url_or_path}"
         message = ""
         try:
-            return self._transport(method, url, headers, body, self._timeout)
+            return self._transport(
+                method, url, headers, body, self._timeout if timeout is None else timeout
+            )
         except (
             urllib.error.URLError,
             TimeoutError,
@@ -523,6 +581,31 @@ def _with_marker(description: str, key: str) -> str:
     if not description.strip():
         return marker
     return f"{description.rstrip()}\n\n{marker}"
+
+
+def _publish_at_value(content_id: str, value: object) -> str | None:
+    """Kiểm ``publish_at`` trong payload: RFC 3339 UTC viết hoa ``Z``, hoặc ``None``.
+
+    Thông điệp lỗi chỉ nêu ``content_id`` và dạng mong đợi, không chép giá trị lạ vào log.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PermanentError(
+            f"publish_at của {content_id} phải là chuỗi RFC 3339 UTC"
+        )
+    text = value.strip()
+    if _RFC3339_UTC_RE.fullmatch(text) is None:
+        raise PermanentError(
+            f"publish_at của {content_id} phải có dạng YYYY-MM-DDTHH:MM:SSZ (UTC)"
+        )
+    try:
+        datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise PermanentError(
+            f"publish_at của {content_id} không phải mốc thời gian hợp lệ"
+        ) from None
+    return text
 
 
 def _clean_tags(content_id: str, tags: object) -> tuple[str, ...]:

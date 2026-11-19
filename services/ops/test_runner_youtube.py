@@ -158,6 +158,8 @@ class FakeTransport:
         if parsed.path.endswith('/youtube/v3/search'):
             return self._unauthorized_or(200, {}, self._search_body())
         if parsed.path.endswith('/youtube/v3/videos'):
+            if method == 'DELETE':
+                return self._unauthorized_or(204, {}, b'')
             return 200, {}, self._videos_body()
         raise AssertionError(f'không có phản hồi cho {url}')
 
@@ -214,6 +216,15 @@ class FakeTransport:
     @property
     def upload_calls(self) -> list[dict]:
         return [call for call in self.calls if call['url'].startswith(UPLOAD_SESSION)]
+
+    @property
+    def delete_calls(self) -> list[dict]:
+        return [
+            call
+            for call in self.calls
+            if call['method'] == 'DELETE'
+            and urllib.parse.urlsplit(call['url']).path.endswith('/youtube/v3/videos')
+        ]
 
     def metadata(self) -> dict:
         return json.loads(self.session_calls[0]['body'].decode('utf-8'))
@@ -1162,6 +1173,67 @@ class MainWiringTest(YoutubeEnvTest):
             if 'YOUTUBE_REFRESH_TOKEN' in record.getMessage()
         ]
         self.assertEqual(len(named), 1)
+
+
+class CancelScheduledTest(YoutubeEnvTest):
+    """T075: binding YouTube gắn vào hàng đợi để hủy trước giờ đăng xóa được video."""
+
+    SLOT = 1_800_000_000.0
+    NOW = SLOT - 3600
+
+    def published_scheduled(self, transport):
+        built = self.build(transport=transport)
+        self.assertIsNotNone(built)
+        return built
+
+    def test_build_attaches_a_platform_that_can_delete(self):
+        built = self.build(transport=FakeTransport())
+
+        self.assertTrue(built.queue.can_publish_scheduled)
+
+    def test_cancel_scheduled_deletes_the_video_on_youtube(self):
+        transport = FakeTransport()
+        built = self.build(transport=transport)
+        built.queue.approve(
+            CONTENT_ID, ACCOUNT, self.manifest['package_hash'], run_at=0,
+            publish_at=self.SLOT,
+        )
+        built.queue.publish_due(1.0, built.platform, built.current_hash_of)
+        self.assertEqual(built.queue.get(CONTENT_ID, ACCOUNT).state, State.SENT)
+
+        job = built.queue.cancel_scheduled(CONTENT_ID, ACCOUNT, self.NOW)
+
+        self.assertEqual(job.state, State.CANCELLED)
+        (call,) = transport.delete_calls
+        self.assertIn(f'id={VIDEO_ID}', call['url'])
+        self.assertEqual(
+            call['headers']['Authorization'], f'Bearer {ACCESS_TOKEN}'
+        )
+        # Timeout riêng cho xóa (15 giây), không phải timeout tải lên 120 giây.
+        self.assertEqual(call['timeout'], 15.0)
+        self.assertEqual(
+            transport.metadata()['status'].get('publishAt'), '2027-01-15T08:00:00Z'
+        )
+
+    def test_cancel_scheduled_refreshes_the_token_once_on_401(self):
+        transport = FakeTransport()
+        built = self.build(transport=transport)
+        built.queue.approve(
+            CONTENT_ID, ACCOUNT, self.manifest['package_hash'], run_at=0,
+            publish_at=self.SLOT,
+        )
+        built.queue.publish_due(1.0, built.platform, built.current_hash_of)
+        tokens_before = len(transport.token_calls)
+        # Token hết hạn ngay trước lời gọi xóa: lần xóa đầu nhận 401.
+        transport.unauthorized_attempts = 1
+
+        built.queue.cancel_scheduled(CONTENT_ID, ACCOUNT, self.NOW)
+
+        self.assertGreater(len(transport.token_calls), tokens_before)
+        self.assertEqual(len(transport.delete_calls), 2)
+        self.assertEqual(
+            built.queue.get(CONTENT_ID, ACCOUNT).state, State.CANCELLED
+        )
 
 
 if __name__ == '__main__':
