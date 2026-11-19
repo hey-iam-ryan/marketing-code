@@ -1,28 +1,40 @@
-"""Nghiệp vụ tạo và gửi kịch bản nháp, độc lập MCP."""
+"""Nghiệp vụ tạo, viết lại và gửi kịch bản nháp, độc lập MCP."""
 import json
 import re
 import sqlite3
 import threading
-from datetime import datetime
+import time
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import approval_resend
+import ops_status
 import package
-from content.brief import BriefError, load_brief
+from content.brief import BriefError, load_brief, load_package_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
 from content.run_text import run_text
 from content.text_pipeline import (
+    DEFAULT_BIBLE,
     BrandGuardGateError,
     ScriptParseError,
     ScriptValidationError,
     TextPipelineError,
     ToolingError,
+    bible_info,
+    load_repo_tools,
+    run_text_pipeline,
 )
+from content.textutil import clean_text
 from ops_queue import PermanentError, TransientError
 from script_review import ScriptReviewFormatError, send_script_review
 from telegram_channel import TelegramSender
+
+MAX_REVISION_NOTE_CHARS = 500
+# Trạng thái trong bản JSON của Dispatcher (xem ``dispatcher.SCRIPT_REVIEW``).
+SCRIPT_REVIEW_STATE = "script_review"
 
 _FINDING = re.compile(r"^\[([A-Za-z0-9_-]+)\]\s+(\$[A-Za-z0-9_.\[\]-]*):")
 # Chỉ tên trường ở đầu thông điệp brief được dùng lại; phần sau bị bỏ.
@@ -118,12 +130,16 @@ def _brief_reason(error):
 
 
 class ScriptDrafts:
-    def __init__(self, environ, *, llm_transport=None, telegram_transport=None, clients=None, clock=None):
+    def __init__(self, environ, *, llm_transport=None, telegram_transport=None, clients=None,
+                 clock=None, dispatcher_jobs=None):
         self.settings = dict(environ)
         self.llm_transport = llm_transport
         self.telegram_transport = telegram_transport
         self.clients = clients
         self.clock = clock or (lambda tz: datetime.now(tz))
+        self.dispatcher_jobs = dispatcher_jobs or (
+            lambda: ops_status.collect_dispatcher_jobs(self.settings, time.time())
+        )
         self.lock = threading.Lock()
 
     def _root(self):
@@ -233,6 +249,111 @@ class ScriptDrafts:
             raise
         except Exception:
             raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota") from None
+
+    def _revision_quota(self, delta, content_id, day=None):
+        """Đếm lượt viết lại theo từng ``content_id`` trong ngày, cùng DB hạn mức."""
+        try:
+            limit = int(self.settings.get("SCRIPT_REVISE_DAILY_LIMIT") or "3")
+            if not 1 <= limit <= 50:
+                raise ValueError()
+            zone = ZoneInfo(self.settings.get("REPORT_TIMEZONE") or "Asia/Saigon")
+            day = day or self.clock(zone).astimezone(zone).date().isoformat()
+            db = Path(self.settings.get("SCRIPT_DRAFT_STATE_DB") or "/data/script-drafts.db")
+            db.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(db, timeout=10) as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS daily_revisions ("
+                    "day TEXT NOT NULL, content_id TEXT NOT NULL, count INTEGER NOT NULL,"
+                    " PRIMARY KEY (day, content_id))"
+                )
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute(
+                    "SELECT count FROM daily_revisions WHERE day = ? AND content_id = ?",
+                    (day, content_id),
+                ).fetchone()
+                count = row[0] if row else 0
+                if delta > 0 and count >= limit:
+                    raise DraftError(
+                        "Đã hết lượt viết lại kịch bản cho video này hôm nay",
+                        stage="quota",
+                        detail=f"tối đa {limit} lượt mỗi video mỗi ngày; thử lại sau 00:00",
+                    )
+                count = max(0, count + delta)
+                con.execute(
+                    "INSERT INTO daily_revisions (day, content_id, count) VALUES (?, ?, ?)"
+                    " ON CONFLICT(day, content_id) DO UPDATE SET count=excluded.count",
+                    (day, content_id, count),
+                )
+            return limit - count, day
+        except DraftError:
+            raise
+        except Exception:
+            raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota") from None
+
+    @staticmethod
+    def _revision_content_id(value):
+        try:
+            return package.validate_content_id(value)
+        except (package.PackageError, TypeError):
+            raise DraftError(
+                "Mã nội dung không hợp lệ", stage="content_id",
+                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+            ) from None
+
+    @staticmethod
+    def _revision_note(note):
+        if not isinstance(note, str):
+            raise DraftError(
+                "Ghi chú viết lại không hợp lệ", stage="request",
+                detail="note phải là chuỗi",
+            )
+        text = clean_text(note)
+        if not text:
+            raise DraftError(
+                "Ghi chú viết lại không được rỗng", stage="request",
+                detail="nhập ghi chú ngắn theo yêu cầu của Giám đốc",
+            )
+        if len(text) > MAX_REVISION_NOTE_CHARS:
+            raise DraftError(
+                "Ghi chú viết lại quá dài", stage="request",
+                detail=f"tối đa {MAX_REVISION_NOTE_CHARS} ký tự sau khi gộp khoảng trắng",
+            )
+        return text
+
+    def _dispatcher_job_state(self, content_id):
+        """Trạng thái job Dispatcher cho ``content_id``; ``None`` khi không có job.
+
+        Bản trạng thái thiếu, cũ hoặc không đọc được thì từ chối thay vì đoán, vì
+        gửi thêm nút cho job đang chạy sẽ tạo hai yêu cầu duyệt.
+        """
+        try:
+            payload = self.dispatcher_jobs()
+        except ops_status.DispatcherStatusError:
+            raise DraftError(
+                "Không đọc được trạng thái Ops", stage="state",
+                detail="bản trạng thái Dispatcher thiếu hoặc không hợp lệ; kiểm tra Ops đang chạy rồi thử lại",
+            ) from None
+        except Exception:
+            raise DraftError(
+                "Không đọc được trạng thái Ops", stage="state",
+                detail="chưa đọc được bản trạng thái Dispatcher; kiểm tra Ops đang chạy rồi thử lại",
+            ) from None
+        if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+            raise DraftError(
+                "Không đọc được trạng thái Ops", stage="state",
+                detail="bản trạng thái Dispatcher thiếu hoặc cũ; kiểm tra Ops đang chạy rồi thử lại",
+            )
+        jobs = payload.get("jobs")
+        if not isinstance(jobs, list):
+            raise DraftError(
+                "Không đọc được trạng thái Ops", stage="state",
+                detail="bản trạng thái Dispatcher không có danh sách job hợp lệ",
+            )
+        for job in jobs:
+            if isinstance(job, Mapping) and job.get("content_id") == content_id:
+                state = job.get("state")
+                return state if isinstance(state, str) else None
+        return None
 
     def list_briefs(self):
         root = Path(self.settings.get("BRIEFS_DIR") or "/briefs")
@@ -362,6 +483,200 @@ class ScriptDrafts:
             if exc.requests is None:
                 exc.requests = self._requests_used(active, before)
                 exc.quota_consumed = bool(reserved and not released)
+            if quota_warning and exc.quota_warning is None:
+                exc.quota_warning = quota_warning
+            raise
+
+    def _run_revision(self, brief, note, clients, revision_count):
+        """Chạy lại dây chuyền chữ với góp ý là dữ liệu; chỉ trả kết quả khi đã ghi gói."""
+        repo_root = Path(self.settings.get("OPS_REPO_ROOT") or "/app")
+        bible_path = repo_root / DEFAULT_BIBLE
+        try:
+            bible_text = bible_path.read_text(encoding="utf-8")
+        except OSError:
+            raise TextPipelineError("không đọc được Channel Bible") from None
+        if not bible_text.strip():
+            raise TextPipelineError("Channel Bible rỗng")
+        tools = load_repo_tools(repo_root)
+        return run_text_pipeline(
+            brief=brief,
+            bible_text=bible_text,
+            bible=bible_info(bible_text, bible_path, repo_root),
+            history=None,
+            tools=tools,
+            writer=clients["writer-vn"],
+            reviewer=clients["reviewer"],
+            out_root=self._root(),
+            revision_hint=note,
+            revision_count=revision_count,
+            revised_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+
+    def revise_script(self, content_id, note):
+        """Viết lại kịch bản đang chờ duyệt theo góp ý; không duyệt, không đăng.
+
+        Job đang ở ``script_review``: Dispatcher tự phát hiện digest đổi và gửi nút
+        mới, nên tool không gửi tin. Gói draft không có job Dispatcher: gửi bằng đúng
+        đường ``send_script_draft``. Lỗi trước lời gọi model hoàn cả hạn mức ngày và
+        hạn mức viết lại của video.
+        """
+        active = None
+        before = {}
+        reserved = False
+        revision_reserved = False
+        released = False
+        revision_released = False
+        quota_warning = None
+        day = None
+        try:
+            content_id = self._revision_content_id(content_id)
+            note = self._revision_note(note)
+            job_state = self._dispatcher_job_state(content_id)
+            if not self.lock.acquire(blocking=False):
+                raise DraftError(
+                    "Đang có một job tạo kịch bản", stage="request",
+                    detail="job khác đang chạy; chờ xong rồi gọi lại",
+                )
+            try:
+                if job_state is not None and job_state != SCRIPT_REVIEW_STATE:
+                    raise DraftError(
+                        "Chỉ viết lại được kịch bản đang chờ duyệt",
+                        stage="state",
+                        detail=(
+                            f"job đang ở trạng thái '{job_state}'; chỉ kịch bản ở"
+                            " trạng thái chờ duyệt (script_review) mới viết lại được"
+                        ),
+                    )
+                directory = self._directory(content_id)
+                manifest = package.read_manifest(self._root(), content_id)
+                if job_state is not None:
+                    if manifest.get("state") != "draft":
+                        # Bản trạng thái có thể chậm vài giây so với lúc Giám đốc bấm ✅.
+                        raise DraftError(
+                            "Kịch bản không còn chờ duyệt", stage="state",
+                            detail=(
+                                f"gói đang ở trạng thái '{manifest.get('state')}';"
+                                " không viết lại bản đã được duyệt"
+                            ),
+                        )
+                    sender = None
+                    buttons = "dispatcher"
+                else:
+                    manifest_state = manifest.get("state")
+                    if manifest_state != "draft":
+                        raise DraftError(
+                            "Chỉ viết lại được bản nháp chưa duyệt",
+                            stage="state",
+                            detail=(
+                                f"gói đang ở trạng thái '{manifest_state}'; chỉ bản nháp"
+                                " chưa duyệt (draft) mới viết lại được"
+                            ),
+                        )
+                    sender = self._sender()
+                    buttons = "sent"
+                try:
+                    revision_count = int(manifest.get("revision_count") or 0) + 1
+                except (TypeError, ValueError):
+                    revision_count = 1
+                brief = load_package_brief(directory, content_id=content_id)
+                active = self.clients or build_text_clients(
+                    self.llm_transport or default_transport(), environ=self.settings)
+                before = {role: int(getattr(client, "requests_used", 0))
+                          for role, client in active.items()}
+                remaining_revisions, day = self._revision_quota(1, content_id)
+                revision_reserved = True
+                remaining, day = self._quota(1, day)
+                reserved = True
+                result = self._run_revision(brief, note, active, revision_count)
+                sent = self._send(directory, sender) if sender is not None else 0
+                response = {
+                    "content_id": result.content_id,
+                    "status": result.status,
+                    "score": result.brand_guard.get("score"),
+                    "passed": result.passed,
+                    "requests": result.requests,
+                    "revision_count": revision_count,
+                    "remaining_revisions_today": remaining_revisions,
+                    "remaining_today": remaining,
+                    "buttons": buttons,
+                    "messages_sent": sent,
+                }
+                if sender is None:
+                    response["message"] = (
+                        "Đã viết lại kịch bản; Ops sẽ gửi nút duyệt mới cho bản này"
+                        " trong nhịp Dispatcher kế tiếp (khoảng một phút)."
+                    )
+                else:
+                    response["message"] = (
+                        "Đã viết lại kịch bản và gửi bản nháp mới vào topic duyệt."
+                    )
+                return response
+            except DraftError:
+                raise
+            except QuotaExhausted:
+                raise DraftError("Đã hết hạn mức model", stage="model_quota",
+                                 detail="model miễn phí báo hết hạn mức; chờ hạn mức reset rồi thử lại") from None
+            except ModelConfigError:
+                raise DraftError("Cấu hình model không hợp lệ", stage="model_config",
+                                 detail="kiểm tra biến model, key và trần request của writer/reviewer") from None
+            except BriefError as exc:
+                raise _invalid("Brief trong gói không hợp lệ", "brief", _brief_detail(exc)) from None
+            except package.InvalidContentIdError:
+                raise _invalid("Brief trong gói không hợp lệ", "brief",
+                               "content_id không đúng định dạng vn-NNNN") from None
+            except BrandGuardGateError as exc:
+                raise _invalid("Brand Guard chặn kịch bản", "brand_guard", _finding_detail(exc)) from None
+            except ScriptValidationError as exc:
+                raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
+            except TextPipelineError as exc:
+                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _pipeline_detail(exc)) from None
+            except package.PackageError as exc:
+                raise _invalid("Gói kịch bản không hợp lệ", "package", _package_detail(exc)) from None
+            except ValueError as exc:
+                text = str(exc)
+                if text.startswith("frame "):
+                    detail = "frame không thuộc danh sách khung cho phép"
+                elif text.startswith("threshold "):
+                    detail = "ngưỡng Brand Guard phải trong khoảng 1–5"
+                else:
+                    detail = "giá trị không hợp lệ trong dây chuyền chữ"
+                raise _invalid("Dữ liệu kịch bản không hợp lệ", "pipeline", detail) from None
+            except LLMError:
+                raise DraftError("Lỗi model khi viết lại kịch bản", stage="model",
+                                 detail="model trả lỗi, hết ngân sách hoặc không phản hồi; xem log Ops") from None
+            except OSError:
+                raise DraftError("Lỗi đọc hoặc ghi dữ liệu", stage="io",
+                                 detail="kiểm tra quyền ghi kho gói và dung lượng đĩa") from None
+            finally:
+                try:
+                    if active and self._requests_used(active, before) == 0:
+                        if reserved:
+                            try:
+                                self._quota(-1, day)
+                            except DraftError:
+                                quota_warning = (
+                                    "không hoàn được lượt hạn mức ngày; kiểm tra DB hạn mức"
+                                )
+                            else:
+                                released = True
+                        if revision_reserved:
+                            try:
+                                self._revision_quota(-1, content_id, day)
+                            except DraftError:
+                                quota_warning = quota_warning or (
+                                    "không hoàn được lượt viết lại; kiểm tra DB hạn mức"
+                                )
+                            else:
+                                revision_released = True
+                finally:
+                    self.lock.release()
+        except DraftError as exc:
+            if exc.requests is None:
+                exc.requests = self._requests_used(active, before)
+                exc.quota_consumed = bool(
+                    (reserved and not released)
+                    or (revision_reserved and not revision_released)
+                )
             if quota_warning and exc.quota_warning is None:
                 exc.quota_warning = quota_warning
             raise

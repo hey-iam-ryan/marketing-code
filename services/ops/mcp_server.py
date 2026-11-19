@@ -69,6 +69,10 @@ def make_server(service, *, dispatcher_jobs=None):
     async def send_script_draft(content_id: str) -> dict:
         return await invoke(service.send_script_draft, content_id)
 
+    @server.tool(description="Ask Ops to rewrite a script that is waiting for approval, using the Director's feedback note. Calls the paid model once; Ops re-runs Brand Guard and the Director gets new approval buttons. Never approves or publishes. Errors include stage, detail, requests and quota_consumed.")
+    async def revise_script(content_id: str, note: str) -> dict:
+        return await invoke(service.revise_script, content_id, note)
+
     @server.tool(description="Xin Ops đăng lại nút duyệt đang chờ cho content_id; không duyệt, không xếp hàng đăng. Lỗi trả thêm stage và detail.")
     async def resend_approval(content_id: str) -> dict:
         return await invoke(service.resend_approval, content_id)

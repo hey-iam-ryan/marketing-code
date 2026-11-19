@@ -1110,6 +1110,32 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("version:", script)
         self.assertNotEqual(script.strip(), "OLD")
 
+    def test_revision_metadata_is_written_only_for_revisions(self):
+        writer, reviewer = self.success_clients()
+        self.run_pipeline(writer, reviewer)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertNotIn("revision_count", manifest)
+        self.assertNotIn("revised_at", manifest)
+
+        writer, reviewer = self.success_clients()
+        self.run_pipeline(
+            writer,
+            reviewer,
+            revision_hint="Mở đầu bằng bức điện giả",
+            revision_count=2,
+            revised_at="2026-11-19T10:00:00+00:00",
+        )
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(manifest["state"], "draft")
+        self.assertEqual(manifest["revision_count"], 2)
+        self.assertEqual(manifest["revised_at"], "2026-11-19T10:00:00+00:00")
+
+    def test_revision_count_rejects_invalid_values(self):
+        writer, reviewer = self.success_clients()
+        with self.assertRaises(ValueError):
+            self.run_pipeline(writer, reviewer, revision_count=-1)
+        self.assertEqual(writer.requests_used, 0)
+
     def test_revision_hint_is_passed_as_escaped_data(self):
         hint = "Giọng thật 72.5 giây, cần viết lại kịch bản ngắn hơn"
         messages = build_writer_messages(

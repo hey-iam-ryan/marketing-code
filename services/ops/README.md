@@ -3376,6 +3376,13 @@ trả lời "video có đang được dựng/đóng gói không"; trạng thái 
 kịch bản chỉ nghĩa là kịch bản đã duyệt, không đổi trong lúc dựng/gói.
 `create_script_draft(brief_id)` gọi model, tạo gói và gửi bản nháp cùng điểm Brand Guard vào
 `#duyệt`. `send_script_draft(content_id)` gửi lại bản đã có mà không gọi model.
+`revise_script(content_id, note)` viết lại kịch bản đang chờ duyệt theo góp ý của Giám đốc:
+`note` là dữ liệu trong prompt Copywriter, đã lọc ký tự điều khiển và giới hạn 500 ký tự; chạy
+lại cổng xác định và Brand Guard rồi ghi đè bản nháp cũ (chỉ khi gói còn `draft`). Với job đang
+ở `script_review`, tool không gửi tin: Dispatcher thấy digest `script.yaml` đổi, hủy yêu cầu cũ
+và đăng nút mới ở nhịp kế tiếp; gói draft không có job Dispatcher được gửi bằng đúng đường
+`send_script_draft`. Tool không duyệt, không xếp hàng đăng. Trần viết lại là
+`SCRIPT_REVISE_DAILY_LIMIT` (1–50, mặc định 3) cho mỗi `content_id` mỗi ngày.
 `resend_approval(content_id)` xin Ops gửi lại **nút duyệt** đang chờ cho `content_id` (dạng
 `<channel>-<số>`); tool chỉ ghi yêu cầu vào volume `approval-requests-data`, chờ tối đa 30
 giây để Ops trả lời, rồi báo `resend_requested` (nút mới sẽ xuất hiện trong khoảng một
@@ -3402,8 +3409,9 @@ Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường s
 }
 ```
 
-- `stage` cho biết bước hỏng: `request` (job bận), `config` (thiếu đích gửi hoặc token),
-  `brief` (mã brief sai/không tìm thấy hoặc đọc/validate brief), `quota` (hạn mức ngày),
+- `stage` cho biết bước hỏng: `request` (job bận hoặc `note` sai), `config` (thiếu đích gửi hoặc
+  token), `content_id` (mã nội dung sai), `brief` (mã brief sai/không tìm thấy hoặc đọc/validate
+  brief), `state` (job/gói không còn ở bước được viết lại), `quota` (hạn mức ngày),
   `model_config`, `model_quota`, `model`, `script` (schema/pacing của kịch bản), `brand_guard`
   (cổng xác định), `pipeline` (dây chuyền, gồm lỗi YAML/Channel Bible), `package`, `send` hoặc `io`.
 - `detail` ngắn và an toàn: chỉ gồm chữ cố định do code viết, tên trường/đường dẫn trường của
@@ -3416,7 +3424,10 @@ Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường s
   nằm ở `error`/`stage`/`detail` và lượt vẫn bị tính.
 
 Phản hồi thành công giữ nguyên các khóa cũ: `content_id`, `status`, `score`, `passed`,
-`requests` (số request theo vai trò), `messages_sent`, `remaining_today`.
+`requests` (số request theo vai trò), `messages_sent`, `remaining_today`. `revise_script` trả
+thêm `revision_count`, `remaining_revisions_today`, `buttons` (`dispatcher` khi Ops tự đăng nút,
+`sent` khi tool gửi) và `message`. Manifest của gói viết lại có `revision_count` (tăng mỗi lần)
+và `revised_at` (ISO) cạnh `prompt_version` để Analyst tách nhóm.
 `get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
 duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
@@ -3449,7 +3460,9 @@ Dispatcher. Link topic dạng
 cấu hình model và key trong `ops.env` theo mục dây chuyền chữ. `SCRIPT_DRAFT_DAILY_LIMIT`
 (1–50, mặc định 5) giới hạn lượt tạo mỗi ngày theo `REPORT_TIMEZONE` (mặc định Asia/Saigon).
 `SCRIPT_DRAFT_DAILY_SEND_LIMIT` (1–50, mặc định 10) giới hạn lượt gọi gửi lại thành công mỗi ngày;
-gửi kèm khi tạo không tính vào hạn mức gửi lại, lỗi gửi được hoàn lượt. Nếu một lượt lỗi sau khi
+gửi kèm khi tạo không tính vào hạn mức gửi lại, lỗi gửi được hoàn lượt.
+`SCRIPT_REVISE_DAILY_LIMIT` (1–50, mặc định 3) giới hạn lượt viết lại cho mỗi `content_id` mỗi
+ngày; lỗi trước lời gọi model hoàn cả lượt viết lại lẫn lượt tạo chung. Nếu một lượt lỗi sau khi
 gửi được một phần, các tin đã gửi vẫn tồn tại. `SCRIPT_DRAFT_STATE_DB` lưu các bộ đếm (mặc định
 `/data/script-drafts.db`). Mỗi lần chỉ chạy một
 job, `TEXT_LLM_MAX_REQUESTS` vẫn giới hạn request từng vai trò; không tự gọi lại khi lỗi.

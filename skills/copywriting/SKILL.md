@@ -27,10 +27,11 @@ the rules.
 - Never name an ordinary person. Follow the Channel Bible and the permission guide in the
   truong-phong skill folder for sensitive stories.
 - One promise per piece: the video must pay off exactly what the first line sets up.
-- When the Director asks to rewrite a script: there is no rewrite tool yet. Explain the options
-  that exist today: approve, reject with ❌ (that video stops), or create a new card that carries
-  the note. Never promise a new draft, never rewrite the script yourself and never paste script
-  text in chat.
+- When the Director gives feedback on a script that is waiting for approval, Hermes passes the note
+  to Ops with `revise_script(content_id, note)`; the Copywriter writes a fresh draft that goes
+  through Brand Guard and gets new ✅/❌ buttons. Other options are approve, reject with ❌ (that
+  video stops), or create a new card that carries the note. Never rewrite the script yourself and
+  never paste script text in chat. A video can be revised at most 3 times per day.
 
 ## The first line (first 3 seconds)
 Open on the **most concrete strange detail that has a source**: a number, an action, a quoted line,

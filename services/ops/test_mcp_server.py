@@ -18,16 +18,36 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def list_script_drafts(self): return {'drafts': []}
             def create_script_draft(self, brief_id): return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def revise_script(self, content_id, note): return {'content_id': content_id, 'note': note}
             def resend_approval(self, content_id): return {'content_id': content_id, 'status': 'resend_requested'}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
         tools = {tool.name: tool for tool in await server.list_tools()}
-        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+        self.assertEqual(set(tools), {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
         self.assertTrue(tools['list_briefs'].annotations.read_only_hint)
         self.assertTrue(tools['list_script_drafts'].annotations.read_only_hint)
         self.assertTrue(tools['get_bot_info'].annotations.read_only_hint)
         result = await server.call_tool('create_script_draft', {'brief_id': 'x'})
         self.assertIn('x', str(result))
+
+    async def test_revise_script_tool_calls_the_service(self):
+        from mcp_server import make_server
+        calls = []
+
+        class Fake:
+            def revise_script(self, content_id, note):
+                calls.append((content_id, note))
+                return {'content_id': content_id, 'buttons': 'dispatcher'}
+
+        server = make_server(Fake())
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        self.assertIn('revise_script', tools)
+        self.assertIn('rewrite a script', tools['revise_script'].description)
+        result = await server.call_tool(
+            'revise_script', {'content_id': 'vn-0201', 'note': 'đổi hook'}
+        )
+        self.assertEqual(calls, [('vn-0201', 'đổi hook')])
+        self.assertIn('dispatcher', str(result))
 
     async def test_dispatcher_status_tool_is_read_only(self):
         from mcp_server import make_server
@@ -46,6 +66,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def list_script_drafts(self): return {'drafts': []}
             def create_script_draft(self, brief_id): return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def revise_script(self, content_id, note): return {'content_id': content_id, 'note': note}
             def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake(), dispatcher_jobs=status)
@@ -71,6 +92,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             def list_script_drafts(self): return {'drafts': []}
             def create_script_draft(self, brief_id): return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def revise_script(self, content_id, note): return {'content_id': content_id, 'note': note}
             def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake(), dispatcher_jobs=status)
@@ -94,6 +116,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 error.quota_warning = 'không hoàn được lượt hạn mức ngày'
                 raise error
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def revise_script(self, content_id, note): return {'content_id': content_id, 'note': note}
             def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
@@ -114,6 +137,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 release.wait(5)
                 return {'content_id': brief_id}
             def send_script_draft(self, content_id): return {'content_id': content_id}
+            def revise_script(self, content_id, note): return {'content_id': content_id, 'note': note}
             def resend_approval(self, content_id): return {'content_id': content_id}
             def get_bot_info(self): return {'review_chat_status': 'member'}
         server = make_server(Fake())
@@ -159,7 +183,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(read, write) as client:
                         await client.initialize()
                         result = await client.list_tools()
-                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'resend_approval'})
+                        self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval'})
                         response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
                         self.assertIn('Thiếu cấu hình', str(response))
                         self.assertIsNone(process.poll())
