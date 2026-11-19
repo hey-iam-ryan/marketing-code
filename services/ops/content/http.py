@@ -179,7 +179,7 @@ def gdelt_throttled(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> Transport:
-    """Giãn nhịp GDELT và thử lại một lần khi HTTP 200 trả văn bản."""
+    """Giãn nhịp GDELT; thử lại một lần khi bị giới hạn (HTTP 429 hoặc 200 trả văn bản)."""
     last_sent: float | None = None
 
     def wrapped(method, url, headers, data, timeout, max_bytes):
@@ -194,8 +194,11 @@ def gdelt_throttled(
             last_sent = clock()
             result = transport(method, url, headers, data, timeout, max_bytes)
             status, body = result
-            if (status != 200 or not isinstance(body, (bytes, bytearray))
-                    or body.lstrip().startswith(b"{") or attempt):
+            limited = status == 429 or (
+                status == 200 and isinstance(body, (bytes, bytearray))
+                and not body.lstrip().startswith(b"{")
+            )
+            if not limited or attempt:
                 return result
             sleep(retry_delay)
         return result

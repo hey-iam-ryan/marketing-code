@@ -159,7 +159,7 @@ python3 -m content stories --limit 10 --top 5
   tối đa 5) chặn số request mỗi lượt; `STORY_LLM_MAX_TOKENS` (1000–32000, mặc định 16000)
   giới hạn token mỗi request chấm. Key chỉ đi trong header `Authorization`, không vào
   prompt, log hay thông điệp lỗi.
-- Nguồn mặc định (T081): danh mục `DEFAULT_RSS_CATALOG` trong `content/sources.py`, khoảng 25
+- Nguồn mặc định (T081): danh mục `DEFAULT_RSS_CATALOG` trong `content/sources.py`, khoảng 22
   feed thuộc bốn nhóm (tin quốc tế, khoa học, lịch sử và văn hóa, báo Việt Nam), xen kẽ giữa các
   nhóm và xoay feed đầu theo ngày. Wikipedia "On this day"/"Featured" tối đa `round(limit × 0,2)`
   ứng viên, chỉ lấp thêm khi thiếu tin báo. Đọc feed trong `STORY_FEED_BUDGET_SECONDS` (mặc định

@@ -86,7 +86,7 @@ fi
   `exit=` với bảng ở mục 3.
 - `--limit 10 --top 5` là mặc định của CLI; ghi rõ để không nhầm với lượt thử.
 - **Không** bật `set -x` và không chạy `env`/`printenv` sau khi nạp file key.
-- Nguồn mặc định: danh mục khoảng 25 feed RSS/Atom chia bốn nhóm (tin quốc tế, khoa học và
+- Nguồn mặc định: danh mục khoảng 22 feed RSS/Atom chia bốn nhóm (tin quốc tế, khoa học và
   khám phá, lịch sử và văn hóa, báo Việt Nam), xem `DEFAULT_RSS_CATALOG` trong
   `services/ops/content/sources.py`. Ứng viên được xen kẽ giữa các nhóm, feed đứng đầu mỗi nhóm
   đổi theo ngày. Wikipedia ("On this day" rồi "Featured") chiếm tối đa `round(limit × 0,2)` ứng
@@ -102,8 +102,8 @@ fi
   (miễn phí, không key) và giữ tối đa 3 bài khớp tiêu đề, khác tên miền, không bị chặn, không
   thuộc danh sách site UGC/thông cáo `GDELT_EXCLUDED_DOMAINS` (`content/gdelt.py`); (3) tối đa
   3 kết quả tìm kiếm Wikipedia. Lỗi ở bước 2 hoặc 3 chỉ là cảnh báo, không làm mất bằng chứng
-  của bước khác. Request GDELT cách nhau tối thiểu 5,5 giây; phản hồi giới hạn tần suất được thử
-  lại một lần. Không tải nội dung trang đích; trùng khớp tiêu đề
+  của bước khác. Request GDELT cách nhau tối thiểu 5,5 giây; phản hồi giới hạn tần suất (HTTP 429 hoặc
+  HTTP 200 trả văn bản) được thử lại một lần sau 10 giây. Không tải nội dung trang đích; trùng khớp tiêu đề
   không bảo đảm các nguồn xác nhận cùng tình tiết.
   Trong mỗi feed, tin có đối chiếu được ưu tiên chọn trước; thứ tự pool không đổi. Danh sách
   ứng viên bỏ tin trùng sự kiện với tin đã chọn; bản ở báo kia chỉ làm nguồn đối chiếu. Heuristic

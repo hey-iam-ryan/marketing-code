@@ -281,6 +281,21 @@ class GdeltThrottleTest(unittest.TestCase):
         self.assertEqual(wrapped(*args), (200, b'{}'))
         self.assertEqual(sleeps, [2, 3.5])
 
+    def test_retries_once_after_429(self):
+        from content.http import gdelt_throttled
+        args = ("GET", "https://api.gdeltproject.org/a", {}, None, 1, 100)
+        for statuses, expected in (((429, 200), (200, b'{}')), ((429, 429, 200), (429, b"limit"))):
+            with self.subTest(statuses=statuses):
+                responses = iter((status, b'{}' if status == 200 else b"limit") for status in statuses)
+                sleeps = []
+                wrapped = gdelt_throttled(lambda *args: next(responses), sleep=sleeps.append,
+                                          clock=lambda: 0.0, retry_delay=10, min_interval=0)
+                self.assertEqual(wrapped(*args), expected)
+                self.assertEqual(sleeps, [10])
+        responses = iter(((500, b"err"), (200, b'{}')))
+        wrapped = gdelt_throttled(lambda *args: next(responses), sleep=lambda _: None, clock=lambda: 0.0)
+        self.assertEqual(wrapped(*args), (500, b"err"))
+
 
 if __name__ == "__main__":
     unittest.main()

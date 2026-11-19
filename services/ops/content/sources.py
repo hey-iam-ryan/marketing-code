@@ -101,19 +101,16 @@ DEFAULT_RSS_CATALOG = (
     ("world", "https://feeds.npr.org/1004/rss.xml"),
     ("world", "https://www.aljazeera.com/xml/rss/all.xml"),
     ("world", "https://rss.dw.com/rdf/rss-en-all"),
-    ("world", "https://www.france24.com/en/rss"),
     ("world", "https://www.abc.net.au/news/feed/51120/rss.xml"),
-    ("world", "https://www.cbc.ca/webfeed/rss/rss-world"),
-    ("science", "https://www.nature.com/nature.rss"),
     ("science", "https://www.science.org/rss/news_current.xml"),
     ("science", "https://www.nasa.gov/news-release/feed/"),
-    ("science", "https://www.sciencedaily.com/rss/top/science.xml"),
     ("science", "https://www.livescience.com/feeds.xml"),
-    ("science", "https://phys.org/rss-feed/"),
+    ("science", "https://www.popsci.com/feed/"),
     ("science", "https://www.theguardian.com/science/rss"),
     ("science", "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"),
-    ("culture", "https://www.smithsonianmag.com/rss/latest_articles/"),
     ("culture", "https://www.atlasobscura.com/feeds/latest"),
+    ("culture", "https://feeds.npr.org/1008/rss.xml"),
+    ("culture", "https://www.openculture.com/feed"),
     ("culture", "https://theconversation.com/global/articles.atom"),
     ("vietnam", "https://vnexpress.net/rss/the-gioi.rss"),
     ("vietnam", "https://vnexpress.net/rss/khoa-hoc-cong-nghe.rss"),
@@ -426,12 +423,14 @@ def _atom_link(node: ET.Element) -> str:
 
 
 def _parse_feed(text: str, feed_url: str) -> list[Candidate]:
+    host = urllib.parse.urlsplit(feed_url).hostname or feed_url
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
-        raise SourceError("RSS/Atom không hợp lệ: không cho phép DOCTYPE hoặc ENTITY")
+        # Thường là trang HTML chặn bot thay cho feed; nêu host để biết feed nào cần bỏ.
+        raise SourceError(f"RSS/Atom không hợp lệ ({host}): không cho phép DOCTYPE hoặc ENTITY")
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
-        raise SourceError(f"RSS/Atom không hợp lệ: {exc}") from None
+        raise SourceError(f"RSS/Atom không hợp lệ ({host}): {exc}") from None
 
     publisher = ""
     entries: list[ET.Element] = []
