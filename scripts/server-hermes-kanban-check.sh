@@ -7,7 +7,9 @@
 # boards, create, edit, comment, block, unblock, complete, request-review, list, show, runs, assign,
 # archive (lệnh thiếu ghi "không có"), board hiện có (`boards list --json` nếu image hỗ trợ), số task
 # theo trạng thái từ `list --json` (chỉ đếm, không in thân task), phần `kanban:` của config.yaml đang
-# mount, và việc bộ điều phối trong gateway có bật hay không.
+# mount, và việc bộ điều phối trong gateway có bật hay không. Kiểm thêm tab Pipeline: danh sách
+# `GET /api/dashboard/plugins` có `marketing-pipeline` (bỏ qua nếu dashboard tắt) và container Hermes
+# đọc được `/ops-status/dispatcher-status.json` (chỉ in kích thước, không in nội dung).
 # Không tạo board/task, không dispatch, không ghi gì trên server; không đọc file key, không in biến
 # môi trường hay giá trị bí mật.
 set -uo pipefail
@@ -169,6 +171,34 @@ DASH_HTTP="$(hx sh -c 'p=${HERMES_DASHBOARD_PORT:-9119}; if command -v curl >/de
 DASH_PROCS="$(hx sh -c 'ps -eo args 2>/dev/null | grep -i dashboard | grep -v grep | cut -c1-120 | head -n 5' | redact)"
 [ -n "$DASH_PROCS" ] || DASH_PROCS="không thấy tiến trình dashboard trong container hermes"
 
+# Plugin Pipeline có trong danh sách plugin không. Dashboard tắt thì bỏ qua kèm ghi chú;
+# dashboard bật nhưng cần đăng nhập (401/403) cũng chỉ ghi nhận, không coi là lỗi plugin.
+DASH_ENABLED="$(hx sh -c 'v=${HERMES_DASHBOARD:-}; case "$v" in ""|0|false|no|off) echo off ;; *) echo on ;; esac' \
+  | tail -n1 | redact)"
+PIPELINE_PLUGIN="bỏ qua: dashboard đang tắt (HERMES_DASHBOARD không bật)"
+if [ "$DASH_ENABLED" = "on" ]; then
+  PIPELINE_PLUGIN="$(hx sh -c 'p=${HERMES_DASHBOARD_PORT:-9119};
+    if ! command -v curl >/dev/null 2>&1; then echo "không có curl trong container"; exit 0; fi
+    code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" "http://127.0.0.1:$p/api/dashboard/plugins")
+    if [ "$code" != "200" ]; then
+      echo "dashboard trả HTTP $code cho /api/dashboard/plugins (có thể cần đăng nhập) — chưa xác nhận được plugin"
+      exit 0
+    fi
+    if curl -s -m 5 "http://127.0.0.1:$p/api/dashboard/plugins" | grep -q "marketing-pipeline"; then
+      echo "✅ có marketing-pipeline trong /api/dashboard/plugins"
+    else
+      echo "❌ KHÔNG thấy marketing-pipeline trong /api/dashboard/plugins"
+    fi' 2>&1 | head -n 3 | redact)"
+fi
+
+# Quyền đọc bản trạng thái Ops từ container Hermes. Chỉ in đường dẫn container và kích
+# thước; tuyệt đối không in nội dung (có thể chứa lỗi vận hành của job).
+OPS_STATUS="$(hx sh -c 'f=${PIPELINE_STATUS_FILE:-/ops-status/dispatcher-status.json};
+  if [ ! -e "$f" ]; then echo "❌ không thấy $f"; exit 0; fi
+  if [ ! -r "$f" ]; then echo "❌ không đọc được $f"; exit 0; fi
+  size=$(wc -c <"$f" | tr -d " ")
+  echo "✅ đọc được $f (${size} byte; không in nội dung)"' 2>&1 | head -n 2 | redact)"
+
 echo "=====REPORT-BEGIN====="
 cat <<EOF
 ### Kiểm Kanban Hermes (T067): ${verdict}
@@ -232,6 +262,14 @@ $DASH_PROCS
 - Mã HTTP trong container (không gửi đăng nhập):
 \`\`\`
 $DASH_HTTP
+\`\`\`
+- Plugin \`marketing-pipeline\` trong \`GET /api/dashboard/plugins\`:
+\`\`\`
+$PIPELINE_PLUGIN
+\`\`\`
+- Hermes đọc bản trạng thái Ops (chỉ kích thước, không nội dung):
+\`\`\`
+$OPS_STATUS
 \`\`\`
 EOF
 echo "=====REPORT-END====="

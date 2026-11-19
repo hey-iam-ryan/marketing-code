@@ -95,6 +95,9 @@ services:
       # gateway để Hermes không bao giờ nhận/reclaim/khởi chạy agent cho thẻ phản
       # chiếu. Đây là chốt chặn thứ nhất; mirror cũng không bao giờ đặt thẻ ở ready.
       HERMES_KANBAN_DISPATCH_IN_GATEWAY: "false"
+      # Tab Pipeline chỉ đọc hai bản JSON Ops ghi trên volume ops-status (mount bên dưới).
+      PIPELINE_STATUS_FILE: ${PIPELINE_STATUS_FILE:-/ops-status/dispatcher-status.json}
+      PIPELINE_ACTIVITY_FILE: ${PIPELINE_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
     volumes:
       # Chính sách tool và MCP là file chỉ đọc, cập nhật qua PR.
       - ./hermes/config.example.yaml:${HERMES_HOME_IN_CONTAINER:-/opt/data}/config.yaml:ro
@@ -108,6 +111,13 @@ services:
       - ../skills/truong-phong:/opt/skills/truong-phong:ro
       - ../skills/copywriting:/opt/skills/copywriting:ro
       - ../skills/marketing:/opt/skills/marketing:ro
+      # Plugin tab Pipeline của dashboard: mount vào thư mục plugin đóng gói của image
+      # (/opt/hermes/plugins), KHÔNG vào /opt/data (HERMES_HOME) để Docker không tạo
+      # thư mục thuộc root trong home dùng chung. Chỉ đọc, sửa qua PR.
+      - ./hermes/plugins/marketing-pipeline:/opt/hermes/plugins/marketing-pipeline:ro
+      # Bản trạng thái + dòng thời gian của Dispatcher. Ops là người ghi duy nhất;
+      # Hermes chỉ đọc để hiển thị tab Pipeline.
+      - ops-status:/ops-status:ro
     # Hermes ở bridge network nội bộ; Caddy host network chuyển tiếp tới địa chỉ cố định
     # 10.250.0.10:9119. Không publish 9119 của Hermes ra host.
     networks:
