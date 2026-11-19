@@ -56,6 +56,38 @@
   };
   var SEQUENCE_ACTORS = ["Director", "Hermes", "Ops", "AI staff", "Video Factory", "Publisher"];
   var STATUS_GLYPH = { ok: "✓", run: "•", wait: "…", bad: "✕", todo: "○", missing: "–" };
+  // T078: names and labels for the additive feed fields (gates, steps, actor).
+  var GATE_KEYS = [
+    "fact_check",
+    "brand_guard",
+    "frame_review",
+    "package_qa",
+    "script_approval",
+    "package_approval",
+  ];
+  var STEP_LABELS = {
+    voice: "Voice-over",
+    motion: "Images + motion",
+    frame_review: "Frame review",
+    render_director: "Edit direction",
+    render: "Render video",
+    factcheck: "Fact check",
+    package_qa: "Package QA",
+  };
+  var ACTOR_LABELS = {
+    hermes: "Hermes",
+    copywriter: "Copywriter",
+    ops: "Ops",
+    director: "Director",
+    "video-factory": "Video Factory",
+    publisher: "Publisher",
+  };
+  var STEP_OUTCOME_WORDS = {
+    ok: "Passed",
+    failed: "Failed",
+    skipped: "Skipped",
+    started: "Running",
+  };
 
   function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -125,7 +157,92 @@
       to: stateOrNull(raw.to),
       note: cleanText(raw.note),
       seconds: toNumber(raw.seconds),
+      actor: cleanText(raw.actor),
     };
+  }
+
+  function normalizeGate(raw) {
+    if (!isObject(raw)) return null;
+    var outcome = cleanText(raw.outcome);
+    return {
+      recorded: raw.recorded === true || outcome !== null,
+      outcome: outcome,
+      attempt: toNumber(raw.attempt),
+      detail: cleanText(raw.detail),
+      actor: cleanText(raw.actor),
+      at: toNumber(raw.at),
+      score: intInRange(raw.score, 1, 5),
+      threshold: intInRange(raw.threshold, 1, 5),
+      wait_seconds: toNumber(raw.wait_seconds),
+    };
+  }
+
+  function normalizeGates(raw) {
+    if (!isObject(raw)) return null;
+    var gates = {};
+    var found = false;
+    GATE_KEYS.forEach(function (key) {
+      var gate = normalizeGate(raw[key]);
+      if (gate) {
+        gates[key] = gate;
+        found = true;
+      }
+    });
+    return found ? gates : null;
+  }
+
+  function normalizeStep(raw) {
+    if (!isObject(raw)) return null;
+    var at = toNumber(raw.at);
+    if (at === null) return null;
+    return {
+      id: toNumber(raw.id),
+      at: at,
+      step: cleanText(raw.step) || "unknown",
+      outcome: cleanText(raw.outcome),
+      attempt: toNumber(raw.attempt),
+      detail: cleanText(raw.detail),
+      actor: cleanText(raw.actor),
+    };
+  }
+
+  function normalizeSteps(raw) {
+    if (!Array.isArray(raw)) return [];
+    var steps = [];
+    raw.forEach(function (item) {
+      var step = normalizeStep(item);
+      if (step) steps.push(step);
+    });
+    steps.sort(function (left, right) {
+      return left.at - right.at;
+    });
+    return steps;
+  }
+
+  function actorLabel(value) {
+    var key = cleanText(value);
+    if (!key) return null;
+    return ACTOR_LABELS[key] || key;
+  }
+
+  function stepLabel(step) {
+    return STEP_LABELS[step] || step;
+  }
+
+  function outcomeWord(outcome) {
+    return STEP_OUTCOME_WORDS[outcome] || null;
+  }
+
+  function latestStep(job, step) {
+    var steps = Array.isArray(job.steps) ? job.steps : [];
+    for (var index = steps.length - 1; index >= 0; index -= 1) {
+      if (steps[index].step === step) return steps[index];
+    }
+    return null;
+  }
+
+  function gateFor(job, key) {
+    return job.gates && isObject(job.gates[key]) ? job.gates[key] : null;
   }
 
   function normalizeJob(raw, generatedAt) {
@@ -174,9 +291,17 @@
       state_since: stateSince,
       created_at: toNumber(source.created_at),
       updated_at: toNumber(source.updated_at),
+      actor: cleanText(source.actor),
+      script_hash: cleanText(source.script_hash),
+      package_hash: cleanText(source.package_hash),
+      video_id: cleanText(source.videoId),
+      publish_at: toNumber(source.publishAt),
       brand_guard: normalizeGuard(source.brand_guard),
+      gates: normalizeGates(source.gates),
       approvals: approvals,
       publish_link: cleanText(source.publish_link),
+      steps: normalizeSteps(source.steps),
+      steps_truncated: source.steps_truncated === true,
       events: events,
       events_truncated: source.events_truncated === true,
     };
@@ -210,10 +335,20 @@
       if (detail.approvals !== undefined) combined.approvals = detail.approvals;
       if (detail.brand_guard !== undefined) combined.brand_guard = detail.brand_guard;
       if (detail.publish_link !== undefined) combined.publish_link = detail.publish_link;
+      if (detail.actor !== undefined) combined.actor = detail.actor;
+      if (detail.script_hash !== undefined) combined.script_hash = detail.script_hash;
+      if (detail.package_hash !== undefined) combined.package_hash = detail.package_hash;
+      if (detail.gates !== undefined) combined.gates = detail.gates;
+      if (detail.steps !== undefined) combined.steps = detail.steps;
+      if (detail.videoId !== undefined) combined.videoId = detail.videoId;
+      if (detail.publishAt !== undefined) combined.publishAt = detail.publishAt;
       if (detail.created_at !== undefined) combined.created_at = detail.created_at;
       if (detail.state_since !== undefined) combined.state_since = detail.state_since;
       if (detail.events_truncated !== undefined) {
         combined.events_truncated = detail.events_truncated;
+      }
+      if (detail.steps_truncated !== undefined) {
+        combined.steps_truncated = detail.steps_truncated;
       }
       if (raw.updated_at === undefined) combined.updated_at = detail.updated_at;
       merged.push(normalizeJob(combined, generatedAt));
@@ -454,7 +589,10 @@
   }
 
   var GATE_STEPS = {
+    fact_check: 2,
     brand_guard: 2,
+    frame_review: 5,
+    package_qa: 5,
     script_approval: 3,
     package_approval: 7,
   };
@@ -483,6 +621,10 @@
     if (gate === "brand_guard") {
       if (normalizeGuard(job.brand_guard)) return true;
       if (eventsReached(job, "text_done")) return true;
+    } else if (gate === "fact_check") {
+      if (eventsReached(job, "text_done")) return true;
+    } else if (gate === "frame_review" || gate === "package_qa") {
+      if (eventsReached(job, "rendered") || eventsReached(job, "packaged")) return true;
     } else {
       var kind = gate === "script_approval" ? "script" : "package";
       if (approvalRecorded(approvalFor(job, kind))) return true;
@@ -539,6 +681,48 @@
     return row;
   }
 
+  function gateRow(job, key, label, rule) {
+    var gate = gateFor(job, key);
+    var row = {
+      key: key,
+      label: label,
+      rule: rule,
+      state: "not_recorded",
+      result: "Not recorded yet",
+    };
+    if (gate && gate.recorded && gate.outcome) {
+      var state =
+        gate.outcome === "passed"
+          ? "passed"
+          : gate.outcome === "failed"
+            ? "failed"
+            : gate.outcome === "skipped"
+              ? "skipped"
+              : "not_recorded";
+      var head =
+        state === "passed"
+          ? "Passed"
+          : state === "failed"
+            ? "Failed"
+            : state === "skipped"
+              ? "Skipped"
+              : "Recorded";
+      var parts = [head];
+      if (gate.detail) parts.push(gate.detail);
+      if (gate.attempt !== null && gate.attempt > 1) {
+        parts.push("attempt " + gate.attempt);
+      }
+      row.state = state;
+      row.result = parts.join(" · ");
+      return row;
+    }
+    if (gateReached(job, key) === false) {
+      row.state = "not_reached";
+      row.result = "Not reached";
+    }
+    return row;
+  }
+
   function checkRows(job) {
     var guardText = brandGuardText(job.brand_guard);
     var guardState = brandGuardState(job.brand_guard);
@@ -551,13 +735,12 @@
     var guardRowResult =
       guardText || (guardReached === false ? "Not reached" : "Not recorded yet");
     return [
-      {
-        key: "fact_check",
-        label: "Fact check",
-        rule: "Every claim has at least two independent sources",
-        state: "not_recorded",
-        result: "Not recorded yet",
-      },
+      gateRow(
+        job,
+        "fact_check",
+        "Fact check",
+        "Every claim has at least two independent sources",
+      ),
       {
         key: "brand_guard",
         label: "Brand Guard",
@@ -565,20 +748,18 @@
         state: guardRowState,
         result: guardRowResult,
       },
-      {
-        key: "frame_review",
-        label: "Frame review",
-        rule: "Visuals appear on the matching narration line",
-        state: "not_recorded",
-        result: "Not recorded yet",
-      },
-      {
-        key: "package_qa",
-        label: "Package QA",
-        rule: "AI label, image and music licences, pinned hashes",
-        state: "not_recorded",
-        result: "Not recorded yet",
-      },
+      gateRow(
+        job,
+        "frame_review",
+        "Frame review",
+        "Visuals appear on the matching narration line",
+      ),
+      gateRow(
+        job,
+        "package_qa",
+        "Package QA",
+        "AI label, image and music licences, pinned hashes",
+      ),
       approvalRow(
         job,
         "script",
@@ -913,6 +1094,20 @@
     return actors[key] || "Ops";
   }
 
+  function evidenceForEvent(job, event) {
+    if (event.to === "queued" && job.video_id) return job.video_id;
+    if (event.to === "packaged") return job.package_hash || null;
+    if (event.to === "rendered") return job.script_hash || null;
+    return null;
+  }
+
+  function evidenceForStep(job, step) {
+    if (step === "package_qa" || step === "frame_review") {
+      return job.package_hash || null;
+    }
+    return job.script_hash || null;
+  }
+
   function auditRows(job) {
     var rows = [];
     (job.events || []).forEach(function (event) {
@@ -925,11 +1120,23 @@
       rows.push({
         key: "event-" + (event.id !== null ? event.id : event.at),
         at: event.at,
-        actor: actorForEvent(event),
+        actor: actorLabel(event.actor) || actorForEvent(event),
         action: action,
         result: event.to === "rejected" ? "Rejected" : event.to === "queued" ? "Scheduled" : "Recorded",
         note: event.note,
-        evidence: "Not recorded yet",
+        evidence: evidenceForEvent(job, event) || "Not recorded yet",
+      });
+    });
+    (job.steps || []).forEach(function (step) {
+      var word = outcomeWord(step.outcome);
+      rows.push({
+        key: "step-" + (step.id !== null ? step.id : step.at + "-" + step.step),
+        at: step.at,
+        actor: actorLabel(step.actor) || "Ops",
+        action: stepLabel(step.step) + (word ? " · " + word.toLowerCase() : ""),
+        result: word || "Recorded",
+        note: step.detail,
+        evidence: evidenceForStep(job, step.step) || "Not recorded yet",
       });
     });
     (job.approvals || []).forEach(function (approval) {
@@ -954,7 +1161,9 @@
           approval.wait_seconds !== null
             ? "Waited " + formatDuration(approval.wait_seconds)
             : null,
-        evidence: "Not recorded yet",
+        evidence:
+          (approval.kind === "script" ? job.script_hash : job.package_hash) ||
+          "Not recorded yet",
       });
     });
     var guard = brandGuardText(job.brand_guard);
@@ -966,7 +1175,7 @@
         action: "Brand Guard scored the script",
         result: guard,
         note: null,
-        evidence: "Not recorded yet",
+        evidence: job.script_hash || "Not recorded yet",
       });
     }
     rows.sort(function (left, right) {
@@ -1045,12 +1254,33 @@
       });
       return found ? formatDuration(total) : null;
     }
-    function row(label, state, note, states) {
+    function substepStatus(substep) {
+      if (!substep) return "missing";
+      if (substep.outcome === "ok") return "ok";
+      if (substep.outcome === "failed") return "bad";
+      if (substep.outcome === "started") return "run";
+      return "missing";
+    }
+    function substepNote(substep) {
+      if (!substep) return "Not recorded yet";
+      var parts = [outcomeWord(substep.outcome) || "Recorded"];
+      if (substep.detail) parts.push(substep.detail);
+      if (substep.attempt !== null && substep.attempt > 1) {
+        parts.push("attempt " + substep.attempt);
+      }
+      return parts.join(" · ");
+    }
+    function row(label, state, note, states, stepName) {
+      var substep = stepName ? latestStep(job, stepName) : null;
       return {
         key: label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
         label: label,
-        status: state ? stepStatusFor(job, state) : "missing",
-        note: note || null,
+        status: stepName
+          ? substepStatus(substep)
+          : state
+            ? stepStatusFor(job, state)
+            : "missing",
+        note: stepName ? substepNote(substep) : note || null,
         duration: states ? durationFor(states) : null,
       };
     }
@@ -1068,7 +1298,7 @@
         title: "Script",
         rows: [
           row("Writing", "new", null, ["new"]),
-          row("Fact check", null, "Not recorded yet"),
+          row("Fact check", null, null, null, "factcheck"),
           row("Brand Guard", "text_done", null, ["text_done"]),
         ],
       },
@@ -1082,11 +1312,11 @@
         title: "Production",
         rows: [
           row("Producing", "rendering", null, ["rendering"]),
-          row("Voice-over", null, "Not recorded yet"),
-          row("Images + motion", null, "Not recorded yet"),
-          row("Frame review", null, "Not recorded yet"),
-          row("Edit direction", null, "Not recorded yet"),
-          row("Render video", null, "Not recorded yet"),
+          row("Voice-over", null, null, null, "voice"),
+          row("Images + motion", null, null, null, "motion"),
+          row("Frame review", null, null, null, "frame_review"),
+          row("Edit direction", null, null, null, "render_director"),
+          row("Render video", null, null, null, "render"),
         ],
       },
       {
@@ -1094,7 +1324,7 @@
         title: "Packaging",
         rows: [
           row("Packaging", "packaged", null, ["rendered", "packaged"]),
-          row("Package QA", null, "Not recorded yet"),
+          row("Package QA", null, null, null, "package_qa"),
         ],
       },
       {
@@ -1213,6 +1443,9 @@
     titleOf: titleOf,
     formatDuration: formatDuration,
     formatDateTime: formatDateTime,
+    actorLabel: actorLabel,
+    stepLabel: stepLabel,
+    latestStep: latestStep,
     brandGuardText: brandGuardText,
     brandGuardState: brandGuardState,
     checkRows: checkRows,
@@ -1289,6 +1522,7 @@
     if (state === "passed") return "Passed";
     if (state === "failed") return "Failed";
     if (state === "waiting") return "Waiting";
+    if (state === "skipped") return "Skipped";
     if (state === "not_reached") return "Not reached";
     return "Not recorded";
   }
@@ -1323,6 +1557,7 @@
     var job = props.job;
     var info = MODEL.stateInfo(job);
     var long = MODEL.isLongInState(job);
+    var actor = MODEL.actorLabel(job.actor);
     return h(
       "button",
       {
@@ -1349,7 +1584,7 @@
       h(
         "div",
         { className: "mp-card-foot" },
-        h("span", { className: "mp-step-label" }, info.label),
+        h("span", { className: "mp-step-label" }, info.label + (actor ? " · " + actor : "")),
         h(
           "span",
           {
@@ -1806,7 +2041,7 @@
       h(
         "p",
         { className: "mp-hint" },
-        "Each box is a group of steps; connectors show dependency order, like a GitHub Actions run graph. Sub-steps the feed does not record yet say Not recorded yet.",
+        "Each box is a group of steps; connectors show dependency order, like a GitHub Actions run graph. Sub-steps come from the Dispatcher step log; steps it has not recorded yet say Not recorded yet.",
       ),
       h("div", { className: "mp-graph-scroll" }, h("div", { className: "mp-graph" }, children)),
     );
@@ -2264,7 +2499,7 @@
       h(
         "p",
         { className: "mp-hint" },
-        "Striped amber bars are time waiting for the Director; solid bars are time the AI staff and code spent working. Segments come from job_events; sub-steps are not recorded yet.",
+        "Striped amber bars are time waiting for the Director; solid bars are time the AI staff and code spent working. Segments come from the Dispatcher state log; per-step detail is in the Steps tab.",
       ),
     );
   }
@@ -2334,7 +2569,7 @@
       h(
         "p",
         { className: "mp-hint" },
-        "Who did what, when, with what result. Hashes, callbacks and file names are not in the feed yet, so evidence says Not recorded yet.",
+        "Who did what, when, with what result. Evidence shows the script or package hash a row belongs to, and the published video id when the Dispatcher knows it.",
       ),
       props.job.events_truncated
         ? h(

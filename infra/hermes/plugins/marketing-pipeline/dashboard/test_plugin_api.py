@@ -160,6 +160,38 @@ class ReadSnapshotTest(TempFilesTest):
         self.assertIsNone(problem)
         self.assertEqual(payload, document)
 
+    def test_feed_with_pipeline_gates_and_steps_is_accepted(self) -> None:
+        # T078: the activity feed stays at version 1 and adds gates/steps/hashes
+        # additively. The reader must pass those fields through unchanged.
+        job = dict(
+            activity_document()["jobs"][0],
+            script_hash="sha256:" + "a" * 64,
+            package_hash="sha256:" + "b" * 64,
+            actor="ops",
+            videoId="abc123",
+            publishAt=1700000000.0,
+            gates={
+                "fact_check": {"recorded": True, "outcome": "passed"},
+                "package_qa": {"recorded": True, "outcome": "failed"},
+            },
+            steps=[{"step": "voice", "outcome": "ok", "attempt": 1}],
+            steps_truncated=False,
+        )
+        document = dict(activity_document(), jobs=[job])
+        path = self.write_json("activity.json", document)
+
+        payload, problem = plugin_api.read_snapshot(path, "activity")
+
+        self.assertIsNone(problem)
+        assert payload is not None
+        self.assertEqual(payload["version"], 1)
+        stored = payload["jobs"][0]
+        self.assertEqual(stored["script_hash"], "sha256:" + "a" * 64)
+        self.assertEqual(stored["gates"]["package_qa"]["outcome"], "failed")
+        self.assertEqual(stored["steps"][0]["step"], "voice")
+        self.assertEqual(stored["videoId"], "abc123")
+        self.assertEqual(stored["publishAt"], 1700000000.0)
+
     def test_valid_file_is_returned_unchanged(self) -> None:
         document = status_document()
         path = self.write_json("status.json", document)

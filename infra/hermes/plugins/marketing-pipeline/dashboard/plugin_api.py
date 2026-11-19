@@ -6,7 +6,9 @@ tác duyệt/đăng vẫn nằm ở Telegram.
 
 Quy ước an toàn:
 
-* Chỉ chấp nhận schema ``version: 1`` và tệp tối đa 2 MiB (chặn tệp phình/độc).
+* Chỉ chấp nhận schema ``version`` >= 1 (Ops thêm trường mà không đổi version; feed
+  mới hơn cũng đọc được vì trường lạ bị bỏ qua) và tệp tối đa 2 MiB (chặn tệp
+  phình/độc).
 * Mọi lỗi được trả bằng mã cố định (``missing``, ``too_large``, ...), không trả
   đường dẫn tuyệt đối, giá trị biến môi trường hay văn bản ngoại lệ.
 * Đọc tệp trong ``asyncio.to_thread`` để không chặn event loop của gateway
@@ -82,7 +84,8 @@ def parse_snapshot(raw: bytes, source: str) -> Tuple[Optional[Snapshot], Optiona
     version = data.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
         return None, _problem(source, PROBLEM_BAD_VERSION)
-    # Ops bumps the version when it adds fields; older readers ignore unknown fields.
+    # Ops keeps version 1 and adds fields additively (kanban-mirror rejects any other
+    # version); this reader also accepts a higher version if one ever appears.
     if version < SCHEMA_VERSION:
         return None, _problem(source, PROBLEM_BAD_VERSION)
     if not isinstance(data.get("jobs"), list):

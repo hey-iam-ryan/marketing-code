@@ -325,7 +325,43 @@
             "seconds": 1500
           }
         ],
-        "events_truncated": false
+        "events_truncated": false,
+        "actor": "video-factory",
+        "script_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "package_hash": null,
+        "videoId": null,
+        "publishAt": null,
+        "gates": null,
+        "steps": [
+          {
+            "id": 401,
+            "at": 1795066200,
+            "step": "voice",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": "3 scenes",
+            "actor": "video-factory"
+          },
+          {
+            "id": 402,
+            "at": 1795066500,
+            "step": "motion",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": "6 scenes",
+            "actor": "video-factory"
+          },
+          {
+            "id": 403,
+            "at": 1795066800,
+            "step": "render",
+            "outcome": "started",
+            "attempt": 1,
+            "detail": null,
+            "actor": "video-factory"
+          }
+        ],
+        "steps_truncated": false
       },
       {
         "content_id": "vn-0344",
@@ -507,7 +543,120 @@
             "seconds": 1800
           }
         ],
-        "events_truncated": false
+        "events_truncated": false,
+        "actor": "ops",
+        "script_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "package_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "videoId": null,
+        "publishAt": null,
+        "gates": {
+          "fact_check": {
+            "recorded": true,
+            "outcome": "passed",
+            "attempt": 1,
+            "detail": "2/2 claims with two independent sources",
+            "actor": "ops",
+            "at": 1794985800,
+            "score": null,
+            "threshold": null
+          },
+          "brand_guard": {
+            "recorded": true,
+            "outcome": "passed",
+            "attempt": null,
+            "detail": null,
+            "actor": "ops",
+            "at": null,
+            "score": 5,
+            "threshold": 3
+          },
+          "frame_review": {
+            "recorded": true,
+            "outcome": "skipped",
+            "attempt": 1,
+            "detail": "skipped: disabled",
+            "actor": "ops",
+            "at": 1794996600,
+            "score": null,
+            "threshold": null
+          },
+          "package_qa": {
+            "recorded": true,
+            "outcome": "passed",
+            "attempt": 1,
+            "detail": "6 rules · 0 errors · 0 warnings",
+            "actor": "ops",
+            "at": 1794996600,
+            "score": null,
+            "threshold": null
+          },
+          "script_approval": {
+            "recorded": true,
+            "outcome": "approved",
+            "attempt": null,
+            "detail": null,
+            "actor": "director",
+            "at": 1794991200,
+            "wait_seconds": 3600
+          },
+          "package_approval": {
+            "recorded": false,
+            "outcome": null,
+            "attempt": null,
+            "detail": null,
+            "actor": "director",
+            "at": null,
+            "wait_seconds": null
+          }
+        },
+        "steps": [
+          {
+            "id": 501,
+            "at": 1794994800,
+            "step": "voice",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": "3 scenes",
+            "actor": "video-factory"
+          },
+          {
+            "id": 502,
+            "at": 1794995000,
+            "step": "motion",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": "6 scenes",
+            "actor": "video-factory"
+          },
+          {
+            "id": 503,
+            "at": 1794995200,
+            "step": "render",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": null,
+            "actor": "video-factory"
+          },
+          {
+            "id": 504,
+            "at": 1794996600,
+            "step": "package_qa",
+            "outcome": "ok",
+            "attempt": 1,
+            "detail": "6 rules · 0 errors · 0 warnings",
+            "actor": "ops"
+          },
+          {
+            "id": 505,
+            "at": 1794996600,
+            "step": "frame_review",
+            "outcome": "skipped",
+            "attempt": 1,
+            "detail": "skipped: disabled",
+            "actor": "ops"
+          }
+        ],
+        "steps_truncated": false
       },
       {
         "content_id": "vn-0360",

@@ -21,3 +21,12 @@ Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-07-hermes
 Tuần làm việc 19–25/11/2026 theo `plans/261118-0946-english-ui-skills-trends-schedule/plan.md` (mục "Chia việc 1 tuần" và "Ranh giới file trong tuần").
 
 Tiến độ 19/11: plugin, API chỉ đọc, mount và tab đã chạy trên server (#400, #401; Server check `hermes-kanban` thấy `marketing-pipeline`). Còn: Ops ghi bước con, kết quả cổng và hash vào feed (`dispatcher.py`, Max); kiểm nhãn "Orchestration: Auto".
+
+Tiến độ 19/11 (tiếp, nhánh `feat/380-pipeline-feed`): Ops đã ghi bước con, kết quả cổng và hash bằng chứng vào feed.
+
+- Bảng mới `job_step_events` (append-only, tạo bằng `CREATE TABLE IF NOT EXISTS` nên DB cũ mở lên có bảng mới mà không mất job) thay vì thêm dòng vào `job_events`: `reports.py` (phần Nút thắt), `department_narrator.py` và `kanban-mirror` coi **mỗi** dòng `job_events` là một lần chuyển trạng thái, nên dòng cùng trạng thái sẽ làm hỏng số liệu nút thắt và bắn tin thừa lên Telegram. Orchestrator đã chốt hướng này (option 1) sau khi đo lại hai premise của plan.
+- Bước con ghi được: `voice`, `motion`, `frame_review`, `render_director`, `render`, `factcheck` (thẻ brief, chỉ ghi nhận), `package_qa`. Lỗi ghi bước con chỉ là WARNING, không đổi bước chính; `detail` đi qua bộ lọc làm sạch của feed trước khi lưu.
+- Feed giữ `version: 1` và thêm trường theo kiểu cộng thêm: `gates` (6 cổng), `steps` (tối đa 40 bước con mỗi job), `script_hash`, `package_hash`, `actor`, `videoId`/`publishAt`. Tăng version chờ `kanban-mirror` nhận `>=` (service của Vuong); `publishAt` chờ `runner.py` trả mapping (T075).
+- AC "Feed mới có version" **chưa tick**: phần "version mới" hoãn có lý do (xem trên), hai phần còn lại ("consumer cũ vẫn đọc được", "bước chỉ thấy trong `content/` thêm sau khi T072 merge") đã đạt.
+
+Vòng review 19/11 (Claude Sonnet + OpenCode), đã sửa 9 phát hiện: lỗi QA có tên luật trong `last_error` thay vì JSON cắt cụt; ghi cổng đóng gói/factcheck không làm hỏng bước chính (chỉ WARNING); feed có ngân sách byte 1,5 MB (cắt bước con job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ); tab đọc `gates`/`steps`/`actor`/hash/`videoId`/`publishAt` (Checks, Steps, Audit, thẻ); `attempt` là số lần thử (`step_attempts + 1`); đủ vai cho mọi cặp chuyển trạng thái; README khớp code (Brand Guard không có `at`, job `rejected` không có `actor`); link từ mapping chỉ nhận `http(s)`.

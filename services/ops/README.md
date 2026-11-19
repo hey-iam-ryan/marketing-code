@@ -1677,7 +1677,7 @@ tối đa một bước nặng **thành công**, nhưng job kế tiếp vẫn đ
 | `DISPATCHER_INTERVAL_SECONDS` | `90` | Nhịp quét/bước; kẹp trong 60–120 giây |
 | `DISPATCHER_STATE_DB` | `/data/ops-dispatcher.db` | SQLite trên volume `ops-data`: job, bước đã xong, lỗi |
 | `DISPATCHER_STATUS_FILE` | `/ops-status/dispatcher-status.json` | Bản JSON trạng thái cho `ops-mcp`, ghi nguyên tử mỗi nhịp trên volume `ops-status`; cùng biến ở service `ops` và `ops-mcp`, ops-mcp mount chỉ đọc |
-| `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Dòng thời gian 7 ngày cho service `kanban-mirror`: tối đa 200 job, 50 sự kiện mỗi job, kèm số giây từng bước, lần thử, lỗi/Brand Guard/duyệt/link đã làm sạch; cùng volume `ops-status`, Ops là người ghi duy nhất. Tệp được làm mới tối đa 30 giây/lần; sự kiện đọc có `LIMIT` và manifest gói được cache theo `(mtime, size)` để volume chậm không chặn nhịp Dispatcher |
+| `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Dòng thời gian 7 ngày cho service `kanban-mirror` và tab Pipeline (T078): tối đa 200 job, 50 sự kiện và 40 bước con mỗi job, kèm số giây từng bước, lần thử, lỗi/Brand Guard/duyệt/link đã làm sạch, sáu cổng, hash kịch bản/gói, vai thực hiện và `videoId`/`publishAt` khi biết; cùng volume `ops-status`, Ops là người ghi duy nhất. Tệp được làm mới tối đa 30 giây/lần; sự kiện đọc có `LIMIT` và manifest gói được cache theo `(mtime, size)` để volume chậm không chặn nhịp Dispatcher |
 | `DISPATCHER_REPO_ROOT` | suy ra từ file (image: `/app`) | Nơi có `scripts/` và `content/` cho bước chữ/đóng gói |
 | `PLANNER_GITHUB_TOKEN` | — | **Tên** token trong `ops.env`, fine-grained chỉ `marketing-code`, quyền Issues: Read and write, không Contents |
 | `PACKAGES_ROOT` | `/packages` | Kho gói dùng chung với Video Factory (T031) |
@@ -1882,6 +1882,47 @@ luận; các label `nv:*`/`kenh:*`/`loai:noi-dung` được giữ nguyên. Thẻ
   `render:status`/`render:done` từ DB trước được dọn).
 - **Thời gian**: tối đa một bước nặng **thành công** mỗi nhịp 60–120 giây; duyệt và kiểm
   tra dựng chạy trước bước nặng; job lỗi không chặn job phía sau.
+
+### Feed cho tab Pipeline (T078)
+
+Tab Pipeline của dashboard Hermes đọc hai tệp trên volume `ops-status`. T078 bổ sung dữ
+liệu **theo kiểu cộng thêm**: `dispatcher-activity.json` giữ `version: 1`, chỉ thêm
+trường mới, nên `kanban-mirror` (kiểm tra `version != 1`) và mọi consumer cũ vẫn đọc
+được. Việc tăng version chờ tới khi `kanban-mirror` nhận `>=` (việc riêng của service đó).
+
+- **Bảng `job_step_events`** (cùng DB `DISPATCHER_STATE_DB`, append-only, tạo bằng
+  `CREATE TABLE IF NOT EXISTS` nên DB cũ mở lên có bảng mới mà không mất job): mỗi dòng
+  là một lần quan sát bước con — `content_id`, `at`, `state` (trạng thái job lúc quan
+  sát), `step`, `outcome` (`started`/`ok`/`failed`/`skipped`), `attempt`, `detail` đã làm
+  sạch, `ref` (mốc chống trùng: mtime marker hoặc digest giọng/kịch bản). Bước con ghi
+  **bảng riêng, không vào `job_events`**: `reports.py` (nút thắt), `department_narrator.py`
+  và `kanban-mirror` coi mỗi dòng `job_events` là một lần chuyển trạng thái, nên dòng
+  cùng trạng thái sẽ làm hỏng số liệu và bắn tin thừa.
+- **Bước con được ghi**: `voice` (bắt đầu, xong, lỗi), `motion` (model hoặc preset),
+  `frame_review`, `render_director` (bỏ qua/đạt/đổi beat/khôi phục), `render` (bắt đầu,
+  xong, lỗi), `factcheck` (thẻ brief: mỗi tình tiết cần ≥2 tên miền nguồn, chỉ ghi nhận,
+  không chặn bước chữ), `package_qa` (kết quả QA của lượt đóng gói). Lỗi ghi bước con chỉ
+  là WARNING, không đổi bước chính; nhịp sau ghi lại đúng lần quan sát mới (cùng
+  `step`/`outcome`/`ref`/`attempt` thì bỏ qua).
+- **Mỗi job trong feed thêm**: `gates` (sáu cổng: `fact_check`, `brand_guard`,
+  `frame_review`, `package_qa`, `script_approval`, `package_approval`; mỗi cổng có
+  `recorded`, `outcome`, `attempt`, `detail`, `actor`, `at`), `steps` (tối đa 40 bước con
+  mới nhất, `steps_truncated` khi cắt), `script_hash`, `package_hash`, `actor` (vai đang
+  giữ job: `copywriter`/`ops`/`director`/`video-factory`/`publisher`; job `rejected` có
+  `actor: null` vì không suy ra được vai từ trạng thái), `videoId` và `publishAt` khi biết.
+  Mỗi sự kiện chuyển trạng thái cũng có `actor`. `publish_link` giữ nguyên nghĩa cũ;
+  reader đăng có thể trả chuỗi `remote_id` (YouTube: mã video) hoặc mapping
+  `{link, video_id, published_at, account}` — chỉ link `http(s)` được nhận, và
+  `runner.py` nâng cấp sau (T075). Cổng Brand Guard không có `at` (manifest không ghi mốc
+  riêng cho điểm), nên `at` của cổng này là `null`. `attempt` là **lần thử** của bước
+  (`dispatcher_jobs.step_attempts + 1`): lần đầu 1, mỗi lần thử lại sau lỗi 2, 3…
+- **Ngân sách tệp**: `dispatcher-activity.json` luôn dưới `ACTIVITY_FEED_MAX_BYTES`
+  (1,5 MB, chừa biên so với 2 MiB mà plugin chấp nhận): quá ngân sách thì cắt bước con
+  của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ — plugin bỏ **toàn bộ** nguồn nếu
+  tệp vượt 2 MiB.
+- **Làm sạch**: `detail` đi qua cùng bộ lọc của feed trước khi lưu (không URL, đường dẫn
+  tuyệt đối, token, chat id, user id) và được lọc lại khi đọc; hash chỉ là `sha256:…`,
+  `videoId` là mã công khai. Không có nguyên văn tin nhắn duyệt.
 
 ### Chạy test
 

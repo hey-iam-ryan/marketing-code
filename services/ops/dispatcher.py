@@ -97,6 +97,9 @@ ACTIVITY_MAX_EVENTS_PER_JOB = 50
 # Dòng thời gian chỉ cần đủ tươi để người xem board thấy tiến độ; ghi mỗi nhịp
 # (90 giây) làm đọc manifest và fsync trên volume chậm chặn cả Dispatcher.
 ACTIVITY_MIN_INTERVAL_SECONDS = 30.0
+# Plugin chỉ đọc tệp ≤ 2 MiB (MAX_FILE_BYTES); vượt là bỏ **cả** nguồn, nên feed tự
+# giữ dưới ngân sách này: cắt bước con trước, rồi sự kiện, cuối cùng bỏ job cũ.
+ACTIVITY_FEED_MAX_BYTES = 1_500_000
 MAX_MANIFEST_CACHE_ENTRIES = 256
 MAX_CARD_TITLE_CHARS = 200
 MAX_FEED_TITLE_CHARS = 80
@@ -113,6 +116,44 @@ MAX_BACKOFF_SECONDS = 3600.0
 MAX_ERROR_CHARS = 600
 MAX_CARD_ERROR_CHARS = 200
 MAX_SUMMARY_CHARS = 3500
+
+# Bước con của một job (T078). Ghi vào bảng riêng ``job_step_events``, **không** vào
+# ``job_events``: mọi reader cũ của ``job_events`` (reports.py, department_narrator.py,
+# kanban-mirror qua feed) coi mỗi dòng là một lần chuyển trạng thái, nên thêm dòng
+# cùng trạng thái sẽ làm hỏng số liệu nút thắt và bắn tin thừa lên Telegram.
+STEP_VOICE = "voice"
+STEP_MOTION = "motion"
+STEP_FRAME_REVIEW = "frame_review"
+STEP_RENDER_DIRECTOR = "render_director"
+STEP_RENDER = "render"
+STEP_FACTCHECK = "factcheck"
+STEP_PACKAGE_QA = "package_qa"
+STEP_NAMES = frozenset(
+    {
+        STEP_VOICE,
+        STEP_MOTION,
+        STEP_FRAME_REVIEW,
+        STEP_RENDER_DIRECTOR,
+        STEP_RENDER,
+        STEP_FACTCHECK,
+        STEP_PACKAGE_QA,
+    }
+)
+STEP_OUTCOME_STARTED = "started"
+STEP_OUTCOME_OK = "ok"
+STEP_OUTCOME_FAILED = "failed"
+STEP_OUTCOME_SKIPPED = "skipped"
+STEP_OUTCOMES = frozenset(
+    {
+        STEP_OUTCOME_STARTED,
+        STEP_OUTCOME_OK,
+        STEP_OUTCOME_FAILED,
+        STEP_OUTCOME_SKIPPED,
+    }
+)
+MAX_STEP_DETAIL_CHARS = 200
+MAX_FEED_STEPS_PER_JOB = 40
+
 _RENDER_TIMEOUT_ERROR = "video-factory chưa trả kết quả sau "
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _BRIEF_FENCE_RE = re.compile(
@@ -292,9 +333,15 @@ class TextResult:
 
 @dataclass(frozen=True)
 class PackageResult:
-    """Kết quả bước đóng gói: hash gói ``state: packaged``."""
+    """Kết quả bước đóng gói: hash gói ``state: packaged``.
+
+    ``qa``/``frame_review`` là báo cáo cổng của chính lượt đóng gói này (T078); bước
+    giả hoặc đường chạy lại sau khi chết có thể để trống, feed khi đó ghi "chưa có".
+    """
 
     package_hash: str
+    qa: Mapping[str, Any] | None = None
+    frame_review: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -520,6 +567,26 @@ class JobEvent:
 
 
 @dataclass(frozen=True)
+class StepEvent:
+    """Một dòng append-only của ``job_step_events``: một lần quan sát bước con.
+
+    Bảng riêng để ``job_events`` vẫn chỉ là chuỗi chuyển trạng thái; reader cũ
+    (reports, department_narrator, kanban-mirror) không đọc bảng này. ``ref`` là mốc
+    của lần quan sát (mtime marker, digest giọng/kịch bản) để nhịp sau không ghi trùng.
+    """
+
+    content_id: str
+    at: float
+    state: str
+    step: str
+    outcome: str
+    attempt: int = 1
+    detail: str | None = None
+    ref: str | None = None
+    id: int = 0
+
+
+@dataclass(frozen=True)
 class DispatcherJob:
     content_id: str
     card_number: int
@@ -603,9 +670,24 @@ CREATE TABLE IF NOT EXISTS job_events (
     note        TEXT
 );
 
+CREATE TABLE IF NOT EXISTS job_step_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_id  TEXT NOT NULL,
+    at          REAL NOT NULL,
+    state       TEXT NOT NULL,
+    step        TEXT NOT NULL,
+    outcome     TEXT NOT NULL,
+    attempt     INTEGER NOT NULL DEFAULT 1,
+    detail      TEXT,
+    ref         TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_state ON dispatcher_jobs(state);
 
 CREATE INDEX IF NOT EXISTS idx_job_events_content ON job_events(content_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_job_step_events_content
+    ON job_step_events(content_id, id);
 """
 
 _LAST_TICK_KEY = "last_tick"
@@ -894,6 +976,153 @@ class DispatcherStore:
                 from_state=row["from_state"],
                 to_state=row["to_state"],
                 note=row["note"],
+                id=int(row["id"]),
+            )
+            for row in rows
+        ]
+
+    def record_step_event(
+        self,
+        content_id: str,
+        *,
+        step: str,
+        outcome: str,
+        detail: object = None,
+        ref: object = None,
+    ) -> bool:
+        """Ghi một lần quan sát bước con (append-only, bảng ``job_step_events``).
+
+        ``attempt`` là **lần thử** của bước: ``dispatcher_jobs.step_attempts + 1``, nên
+        lần đầu là 1 và mỗi lần Dispatcher thử lại sau lỗi là 2, 3… Trả ``False`` khi
+        job chưa tồn tại hoặc đúng lần thử đó đã ghi cùng ``step``/``outcome``/``ref``
+        (nhịp sau chỉ đọc lại, không sinh dòng trùng). ``detail`` được làm sạch bằng
+        cùng bộ lọc của feed trước khi lưu: không URL, đường dẫn tuyệt đối, token hay
+        chat id.
+        """
+        if not isinstance(content_id, str) or not content_id:
+            raise ValueError("content_id phải là chuỗi không rỗng")
+        if step not in STEP_NAMES:
+            raise ValueError(f"bước con không hợp lệ: {step!r}")
+        if outcome not in STEP_OUTCOMES:
+            raise ValueError(f"kết quả bước con không hợp lệ: {outcome!r}")
+        if ref is not None and not isinstance(ref, str):
+            raise TypeError("ref phải là chuỗi hoặc None")
+        text = (
+            None
+            if detail is None
+            else _sanitize_feed_text(detail, limit=MAX_STEP_DETAIL_CHARS) or None
+        )
+        with self._lock, self._tx() as conn:
+            row = conn.execute(
+                "SELECT state, step_attempts FROM dispatcher_jobs"
+                " WHERE content_id = ?",
+                (content_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            state = str(row["state"])
+            # Lần thử của bước theo bộ đếm Dispatcher: lần đầu là 1, sau mỗi lần
+            # ``_hold`` là 2, 3… nên 5 lần lỗi giống nhau vẫn hiện 5 lần thử.
+            attempt = max(1, int(row["step_attempts"] or 0) + 1)
+            last = conn.execute(
+                "SELECT outcome, ref, attempt FROM job_step_events"
+                " WHERE content_id = ? AND step = ? ORDER BY id DESC LIMIT 1",
+                (content_id, step),
+            ).fetchone()
+            if (
+                last is not None
+                and str(last["outcome"]) == outcome
+                and ref is not None
+                and last["ref"] == ref
+                and int(last["attempt"] or 0) == attempt
+            ):
+                # Cùng một lần thử, cùng mốc: nhịp sau chỉ đọc lại, không ghi trùng.
+                return False
+            conn.execute(
+                "INSERT INTO job_step_events"
+                " (content_id, at, state, step, outcome, attempt, detail, ref)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    content_id,
+                    float(self._clock()),
+                    state,
+                    step,
+                    outcome,
+                    attempt,
+                    text,
+                    ref,
+                ),
+            )
+            return True
+
+    def step_events(
+        self, content_id: str, limit: int | None = None
+    ) -> list[StepEvent]:
+        """Bước con của một job theo thứ tự ghi; ``limit`` giới hạn số **mới nhất**."""
+        if not isinstance(content_id, str) or not content_id:
+            return []
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise TypeError("limit phải là số nguyên hoặc None")
+            if limit <= 0:
+                return []
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, content_id, at, state, step, outcome, attempt,"
+                    " detail, ref FROM job_step_events WHERE content_id = ?"
+                    " ORDER BY id DESC LIMIT ?",
+                    (content_id, limit),
+                ).fetchall()
+            rows = list(reversed(rows))
+        else:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, content_id, at, state, step, outcome, attempt,"
+                    " detail, ref FROM job_step_events WHERE content_id = ?"
+                    " ORDER BY id",
+                    (content_id,),
+                ).fetchall()
+        return [
+            StepEvent(
+                content_id=str(row["content_id"]),
+                at=float(row["at"]),
+                state=str(row["state"]),
+                step=str(row["step"]),
+                outcome=str(row["outcome"]),
+                attempt=int(row["attempt"] or 0),
+                detail=row["detail"],
+                ref=row["ref"],
+                id=int(row["id"]),
+            )
+            for row in rows
+        ]
+
+    def latest_step_events(self, content_id: str) -> list[StepEvent]:
+        """Lần quan sát **mới nhất của mỗi bước** (tối đa 7 dòng), dựng sáu cổng.
+
+        Tách khỏi danh sách ``steps`` bị cắt theo số lượng: cổng fact check của job
+        dài vẫn đọc được dù danh sách bước con chỉ giữ 40 dòng mới nhất.
+        """
+        if not isinstance(content_id, str) or not content_id:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, content_id, at, state, step, outcome, attempt,"
+                " detail, ref FROM job_step_events WHERE content_id = ?"
+                " AND id IN (SELECT MAX(id) FROM job_step_events"
+                " WHERE content_id = ? GROUP BY step) ORDER BY id",
+                (content_id, content_id),
+            ).fetchall()
+        return [
+            StepEvent(
+                content_id=str(row["content_id"]),
+                at=float(row["at"]),
+                state=str(row["state"]),
+                step=str(row["step"]),
+                outcome=str(row["outcome"]),
+                attempt=int(row["attempt"] or 0),
+                detail=row["detail"],
+                ref=row["ref"],
                 id=int(row["id"]),
             )
             for row in rows
@@ -1267,6 +1496,58 @@ def _feed_approvals(
     return waits
 
 
+# Vai thực hiện theo bước con và theo trạng thái job (T078). Nhãn chuỗi cố định,
+# không chứa user id hay tên người; UI tự dịch sang nhãn hiển thị.
+_STEP_ACTORS: Mapping[str, str] = {
+    STEP_VOICE: "video-factory",
+    STEP_MOTION: "video-factory",
+    STEP_FRAME_REVIEW: "ops",
+    STEP_RENDER_DIRECTOR: "video-factory",
+    STEP_RENDER: "video-factory",
+    STEP_FACTCHECK: "ops",
+    STEP_PACKAGE_QA: "ops",
+}
+_JOB_ACTORS: Mapping[str, str | None] = {
+    NEW: "copywriter",
+    TEXT_DONE: "ops",
+    SCRIPT_REVIEW: "director",
+    RENDERING: "video-factory",
+    RENDERED: "ops",
+    PACKAGED: "ops",
+    PACKAGE_REVIEW: "director",
+    QUEUED: "publisher",
+    REJECTED: None,
+}
+_TRANSITION_ACTORS: Mapping[tuple[str | None, str], str] = {
+    (None, NEW): "hermes",
+    (NEW, TEXT_DONE): "copywriter",
+    (NEW, REJECTED): "ops",
+    (TEXT_DONE, SCRIPT_REVIEW): "ops",
+    (TEXT_DONE, REJECTED): "ops",
+    (SCRIPT_REVIEW, RENDERING): "director",
+    (SCRIPT_REVIEW, TEXT_DONE): "director",
+    (SCRIPT_REVIEW, REJECTED): "director",
+    (RENDERING, RENDERED): "video-factory",
+    (RENDERING, TEXT_DONE): "ops",
+    (RENDERING, REJECTED): "ops",
+    (RENDERED, PACKAGED): "ops",
+    (RENDERED, TEXT_DONE): "ops",
+    (RENDERED, REJECTED): "ops",
+    (PACKAGED, PACKAGE_REVIEW): "ops",
+    (PACKAGED, TEXT_DONE): "ops",
+    (PACKAGED, REJECTED): "ops",
+    (PACKAGE_REVIEW, QUEUED): "publisher",
+    (PACKAGE_REVIEW, PACKAGED): "ops",
+    (PACKAGE_REVIEW, TEXT_DONE): "ops",
+    (PACKAGE_REVIEW, REJECTED): "director",
+}
+_GATE_STEP_OUTCOMES: Mapping[str, str] = {
+    STEP_OUTCOME_OK: "passed",
+    STEP_OUTCOME_FAILED: "failed",
+    STEP_OUTCOME_SKIPPED: "skipped",
+}
+
+
 def _feed_events(events: Sequence[JobEvent]) -> list[dict[str, Any]]:
     """Chuyển ``job_events`` thành các bước kèm số giây của bước liền trước."""
     records: list[dict[str, Any]] = []
@@ -1287,10 +1568,172 @@ def _feed_events(events: Sequence[JobEvent]) -> list[dict[str, Any]]:
                     else None
                 ),
                 "seconds": seconds,
+                "actor": _TRANSITION_ACTORS.get(
+                    (event.from_state, event.to_state), "ops"
+                ),
             }
         )
         previous = event
     return records
+
+
+def _feed_steps(events: Sequence[StepEvent]) -> list[dict[str, Any]]:
+    """Bước con đã làm sạch cho tab Steps/Audit; chi tiết lọc lại khi đọc."""
+    return [
+        {
+            "id": int(event.id),
+            "at": float(event.at),
+            "step": event.step,
+            "outcome": event.outcome,
+            "attempt": int(event.attempt),
+            "detail": (
+                _sanitize_feed_text(event.detail, limit=MAX_STEP_DETAIL_CHARS)
+                if event.detail
+                else None
+            ),
+            "actor": _STEP_ACTORS.get(event.step, "ops"),
+        }
+        for event in events
+    ]
+
+
+def _latest_step(
+    steps: Sequence[Mapping[str, Any]], step: str
+) -> Mapping[str, Any] | None:
+    latest: Mapping[str, Any] | None = None
+    for item in steps:
+        if item.get("step") == step:
+            latest = item
+    return latest
+
+
+def _gate_from_step(
+    steps: Sequence[Mapping[str, Any]], step: str
+) -> dict[str, Any]:
+    """Một cổng dựng từ lần quan sát mới nhất của bước; thiếu thì ``recorded: false``."""
+    latest = _latest_step(steps, step)
+    gate: dict[str, Any] = {
+        "recorded": latest is not None,
+        "outcome": (
+            _GATE_STEP_OUTCOMES.get(str(latest.get("outcome")))
+            if latest is not None
+            else None
+        ),
+        "attempt": None if latest is None else latest.get("attempt"),
+        "detail": None if latest is None else latest.get("detail"),
+        "actor": _STEP_ACTORS.get(step, "ops"),
+        "at": None if latest is None else latest.get("at"),
+    }
+    return gate
+
+
+def _gate_from_guard(guard: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Cổng Brand Guard từ manifest; điểm 1–5, ``passed`` do bước chữ chấm."""
+    gate: dict[str, Any] = {
+        "recorded": isinstance(guard, Mapping),
+        "outcome": None,
+        "attempt": None,
+        "detail": None,
+        "actor": "ops",
+        "at": None,
+        "score": None,
+        "threshold": None,
+    }
+    if not isinstance(guard, Mapping):
+        return gate
+    gate["score"] = guard.get("score")
+    gate["threshold"] = guard.get("threshold")
+    passed = guard.get("passed")
+    if isinstance(passed, bool):
+        gate["outcome"] = "passed" if passed else "failed"
+    else:
+        score = guard.get("score")
+        threshold = guard.get("threshold")
+        if (
+            isinstance(score, int)
+            and not isinstance(score, bool)
+            and isinstance(threshold, int)
+            and not isinstance(threshold, bool)
+        ):
+            gate["outcome"] = "passed" if score >= threshold else "failed"
+    return gate
+
+
+def _gate_from_approval(approval: Mapping[str, Any]) -> dict[str, Any]:
+    """Cổng duyệt của Giám đốc từ ``_feed_approvals`` (không có nguyên văn tin nhắn)."""
+    state = approval.get("state")
+    decided = approval.get("decided_at")
+    sent = approval.get("sent_at")
+    return {
+        "recorded": state is not None,
+        "outcome": state,
+        "attempt": None,
+        "detail": None,
+        "actor": "director",
+        "at": decided if decided is not None else sent,
+        "wait_seconds": approval.get("wait_seconds"),
+    }
+
+
+def _feed_gates(
+    steps: Sequence[Mapping[str, Any]],
+    brand_guard: Mapping[str, Any] | None,
+    approvals: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Sáu cổng của tab Checks: fact check, Brand Guard, frame review, package QA, 2 duyệt."""
+    by_kind = {
+        str(item.get("kind")): item for item in approvals if item.get("kind")
+    }
+    return {
+        "fact_check": _gate_from_step(steps, STEP_FACTCHECK),
+        "brand_guard": _gate_from_guard(brand_guard),
+        "frame_review": _gate_from_step(steps, STEP_FRAME_REVIEW),
+        "package_qa": _gate_from_step(steps, STEP_PACKAGE_QA),
+        "script_approval": _gate_from_approval(
+            by_kind.get(KIND_SCRIPT, {"kind": KIND_SCRIPT})
+        ),
+        "package_approval": _gate_from_approval(
+            by_kind.get(KIND_PACKAGE, {"kind": KIND_PACKAGE})
+        ),
+    }
+
+
+def _feed_publish(raw: object) -> dict[str, Any]:
+    """Link/mã video/thời điểm đăng từ giá trị reader trả về.
+
+    Reader cũ trả chuỗi ``remote_id`` (YouTube: mã video 11 ký tự). Hợp đồng mới cho
+    phép mapping ``{link, video_id, published_at, account}``; cả hai đều được nhận để
+    ``runner.py`` (T075) nâng cấp sau mà không phải sửa feed. Link chỉ nhận URL
+    ``http(s)`` — chuỗi khác (``javascript:``, ``ftp:``) bị bỏ, không đưa lên dashboard.
+    """
+    result: dict[str, Any] = {
+        "link": None,
+        "video_id": None,
+        "published_at": None,
+        "account": None,
+    }
+    if isinstance(raw, Mapping):
+        link = raw.get("link")
+        if isinstance(link, str) and re.match(
+            r"^https?://", link.strip(), re.IGNORECASE
+        ):
+            result["link"] = _sanitize_feed_link(link)
+        video = raw.get("video_id", raw.get("videoId"))
+        if isinstance(video, str) and video.strip():
+            result["video_id"] = _sanitize_feed_link(video, limit=64)
+        published = _feed_epoch(raw.get("published_at", raw.get("publishAt")))
+        result["published_at"] = published
+        account = raw.get("account")
+        if isinstance(account, str) and account.strip():
+            result["account"] = _sanitize_feed_text(account, limit=40)
+        return result
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if re.match(r"^https?://", text, re.IGNORECASE):
+            result["link"] = _sanitize_feed_link(text)
+        else:
+            result["video_id"] = _sanitize_feed_link(text, limit=64)
+    return result
 
 
 def _activity_job(
@@ -1298,6 +1741,7 @@ def _activity_job(
     store: DispatcherStore,
     *,
     max_events: int,
+    max_steps: int,
     max_step_attempts: int,
     approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None,
     publish_reader: Callable[[str], object] | None,
@@ -1311,14 +1755,31 @@ def _activity_job(
     events = _feed_events(store.events(job.content_id, limit=limit + 1))
     truncated = len(events) > limit
     events = events[-limit:] if limit else []
-    publish_link = None
+    step_limit = max(0, int(max_steps))
+    steps = _feed_steps(
+        store.step_events(job.content_id, limit=step_limit + 1)
+    )
+    steps_truncated = len(steps) > step_limit
+    steps = steps[-step_limit:] if step_limit else []
+    gate_steps = _feed_steps(store.latest_step_events(job.content_id))
+    publish = {"link": None, "video_id": None, "published_at": None, "account": None}
+    raw_publish: object = None
     if publish_reader is not None:
         try:
-            raw_link = publish_reader(job.content_id)
+            raw_publish = publish_reader(job.content_id)
         except Exception:  # noqa: BLE001
-            raw_link = None
-        if isinstance(raw_link, str) and raw_link.strip():
-            publish_link = _sanitize_feed_link(raw_link)
+            raw_publish = None
+        publish = _feed_publish(raw_publish)
+    publish_link = None
+    if isinstance(raw_publish, str) and raw_publish.strip():
+        # Giữ nguyên hợp đồng cũ: chuỗi reader trả về chính là "link đăng" đã làm sạch.
+        publish_link = _sanitize_feed_link(raw_publish)
+    elif publish["link"] is not None:
+        publish_link = publish["link"]
+    brand_guard = _feed_brand_guard(
+        packages_root, job.content_id, manifest_cache
+    )
+    approvals = _feed_approvals(job.content_id, approval_reader)
     return {
         "content_id": job.content_id,
         "card_number": job.card_number,
@@ -1327,6 +1788,7 @@ def _activity_job(
         "active": job.state not in TERMINAL_STATES,
         "stopped": job.step_attempts >= max_step_attempts,
         "step_attempts": int(job.step_attempts),
+        "actor": _JOB_ACTORS.get(job.state),
         "last_error": (
             _sanitize_feed_text(
                 _sanitize_error_detail(job.last_error), limit=MAX_ERROR_CHARS
@@ -1339,14 +1801,75 @@ def _activity_job(
         ),
         "created_at": float(job.created_at),
         "updated_at": float(job.updated_at),
-        "brand_guard": _feed_brand_guard(
-            packages_root, job.content_id, manifest_cache
-        ),
-        "approvals": _feed_approvals(job.content_id, approval_reader),
+        "script_hash": job.script_hash,
+        "package_hash": job.package_hash,
+        "brand_guard": brand_guard,
+        "gates": _feed_gates(gate_steps, brand_guard, approvals),
+        "approvals": approvals,
         "publish_link": publish_link,
+        "videoId": publish["video_id"],
+        "publishAt": publish["published_at"],
+        "publish_account": publish["account"],
+        "steps": steps,
+        "steps_truncated": steps_truncated,
         "events": events,
         "events_truncated": truncated,
     }
+
+
+def _feed_json_bytes(value: object) -> int:
+    """Số byte UTF-8 của payload khi ghi đúng như ``_write_json_atomic``."""
+    return len(
+        json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    )
+
+
+def _trim_feed_to_budget(
+    payload: dict[str, Any], max_bytes: int
+) -> dict[str, Any]:
+    """Giữ tệp feed dưới ngân sách byte: cắt bước con (job cũ trước), rồi sự kiện.
+
+    Job cũ bị cắt trước để job mới — thứ Giám đốc đang xem — giữ đủ chi tiết. Nếu
+    vẫn vượt sau khi bỏ hết bước con và sự kiện (dữ liệu cực đoan), bỏ cả job cũ
+    nhất và đặt ``truncated``; nhờ vậy tệp không bao giờ vượt ngân sách và plugin
+    không bỏ toàn bộ nguồn vì quá 2 MiB.
+    """
+    if (
+        isinstance(max_bytes, bool)
+        or not isinstance(max_bytes, int)
+        or max_bytes <= 0
+    ):
+        raise ValueError("max_bytes phải là số nguyên dương")
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return payload
+    size = _feed_json_bytes(payload)
+    if size <= max_bytes:
+        return payload
+    for job in reversed(jobs):  # danh sách xếp job mới trước; cũ nhất ở cuối
+        if size <= max_bytes:
+            break
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            continue
+        # Trừ dư một chút cho ``steps_truncated`` và dấu ngoặc; cắt dư thì vô hại.
+        size -= max(0, _feed_json_bytes(steps) - 48)
+        job["steps"] = []
+        job["steps_truncated"] = True
+    size = _feed_json_bytes(payload)
+    for job in reversed(jobs):
+        if size <= max_bytes:
+            break
+        events = job.get("events")
+        if not isinstance(events, list) or not events:
+            continue
+        size -= max(0, _feed_json_bytes(events) - 48)
+        job["events"] = []
+        job["events_truncated"] = True
+    while _feed_json_bytes(payload) > max_bytes and jobs:
+        jobs.pop()
+        payload["truncated"] = True
+    return payload
 
 
 def build_activity_feed(
@@ -1356,6 +1879,8 @@ def build_activity_feed(
     window_seconds: float = ACTIVITY_WINDOW_SECONDS,
     max_jobs: int = ACTIVITY_MAX_JOBS,
     max_events: int = ACTIVITY_MAX_EVENTS_PER_JOB,
+    max_steps: int = MAX_FEED_STEPS_PER_JOB,
+    max_bytes: int = ACTIVITY_FEED_MAX_BYTES,
     max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
     approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None = None,
     publish_reader: Callable[[str], object] | None = None,
@@ -1371,6 +1896,16 @@ def build_activity_feed(
     số giây), lần thử, lỗi cuối đã làm sạch, điểm Brand Guard, thời điểm gửi/duyệt của
     hai yêu cầu duyệt và link đăng nếu Ops biết. Không có chat id, đường dẫn tuyệt đối
     hay nguyên văn nội dung Internet.
+
+    T078 bổ sung **theo kiểu cộng thêm** (feed giữ ``version: 1``): ``gates`` (sáu cổng),
+    ``steps`` (bước con voice/motion/frame_review/render_director/render/factcheck/
+    package_qa), ``script_hash``, ``package_hash``, ``actor``, ``videoId``/``publishAt``.
+    Reader cũ bỏ qua trường lạ; consumer kiểm tra version bằng dấu ``!=`` (kanban-mirror)
+    vẫn đọc được, nên việc tăng version chờ tới khi service đó nhận ``>=``.
+
+    Tệp luôn nằm dưới ``max_bytes`` (mặc định :data:`ACTIVITY_FEED_MAX_BYTES`): quá
+    ngân sách thì cắt bước con của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ —
+    plugin bỏ **toàn bộ** nguồn khi tệp vượt 2 MiB.
     """
     moment = float(now)
     cutoff = moment - max(0.0, float(window_seconds))
@@ -1386,6 +1921,7 @@ def build_activity_feed(
             job,
             store,
             max_events=max_events,
+            max_steps=max_steps,
             max_step_attempts=max_step_attempts,
             approval_reader=approval_reader,
             publish_reader=publish_reader,
@@ -1394,13 +1930,14 @@ def build_activity_feed(
         )
         for job in selected[:max_jobs]
     ]
-    return {
+    payload = {
         "version": ACTIVITY_FEED_VERSION,
         "generated_at": moment,
         "window_seconds": float(window_seconds),
         "truncated": truncated,
         "jobs": jobs,
     }
+    return _trim_feed_to_budget(payload, max_bytes)
 
 
 def _write_json_atomic(path: str, payload: Mapping[str, Any], *, prefix: str) -> None:
@@ -2685,6 +3222,7 @@ class Dispatcher:
                 f"thẻ #{job.card_number} đã đổi content_id sang"
                 f" {parsed.content_id}; không chạy bước chữ cho {job.content_id}"
             )
+        self._record_factcheck(job, parsed.brief)
         hint = job.reason if job.state == TEXT_DONE else None
         if hint:
             result = self._text.run(
@@ -2773,6 +3311,7 @@ class Dispatcher:
             next_attempt_at=None,
         ):
             raise StepError("trạng thái job đã đổi trong lúc ghi yêu cầu dựng")
+        self._record_step(job, STEP_RENDER, STEP_OUTCOME_STARTED, ref=token)
         events.append(f"{job.content_id}: gửi yêu cầu dựng")
 
     def _reset_script_request(
@@ -2853,9 +3392,33 @@ class Dispatcher:
             message="📦 Bắt đầu đóng gói",
             now=now,
         )
-        result = self._package.run(job.content_id, now)
+        try:
+            result = self._package.run(job.content_id, now)
+        except Exception as exc:
+            self._record_step(
+                job,
+                STEP_PACKAGE_QA,
+                STEP_OUTCOME_FAILED,
+                detail=_error_text(exc),
+                ref=job.script_hash,
+            )
+            raise
         if not isinstance(result, PackageResult) or not result.package_hash:
+            self._record_step(
+                job,
+                STEP_PACKAGE_QA,
+                STEP_OUTCOME_FAILED,
+                detail="bước đóng gói không trả package_hash",
+                ref=job.script_hash,
+            )
             raise StepError("bước đóng gói không trả package_hash")
+        try:
+            self._record_package_gates(job, result)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không ghi được cổng đóng gói của %s; bỏ qua",
+                job.content_id,
+            )
         # Bước thật ghi manifest.json và thêm file kết quả, nên fingerprint phải chụp
         # SAU khi chạy: fingerprint của gói trước khi chạy không bao giờ khớp gói đã
         # đóng và làm cache hash trượt ở mọi nhịp chờ duyệt. Hash được đọc lại từ đĩa
@@ -3038,6 +3601,111 @@ class Dispatcher:
             self._log.error(
                 "Dispatcher: không ghi được lỗi của %s; thử lượt sau", job.content_id
             )
+
+    def _record_step(
+        self,
+        job: DispatcherJob,
+        step: str,
+        outcome: str,
+        *,
+        detail: object = None,
+        ref: str | None = None,
+    ) -> None:
+        """Ghi một bước con best-effort: lỗi ghi chỉ là WARNING, không đổi bước chính."""
+        try:
+            self._store.record_step_event(
+                job.content_id,
+                step=step,
+                outcome=outcome,
+                detail=detail,
+                ref=ref,
+            )
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không ghi được bước con %s của %s; bỏ qua",
+                step,
+                job.content_id,
+            )
+
+    def _record_factcheck(self, job: DispatcherJob, brief: object) -> None:
+        """Cổng fact check của thẻ: mỗi tình tiết cần ≥2 tên miền nguồn độc lập.
+
+        Chỉ **ghi nhận** (T078); kết quả không chặn bước chữ vì thẻ đã qua kiểm ở
+        khâu tạo thẻ. Không đọc được ``content.factcheck`` thì bỏ qua, không báo lỗi.
+        """
+        try:
+            outcome, detail, ref = _factcheck_observation(brief)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không chấm được fact check của %s; bỏ qua cổng",
+                job.content_id,
+            )
+            return
+        self._record_step(job, STEP_FACTCHECK, outcome, detail=detail, ref=ref)
+
+    def _record_package_gates(
+        self, job: DispatcherJob, result: PackageResult
+    ) -> None:
+        """Hai cổng của bước đóng gói: package QA và frame review (T078)."""
+        qa = getattr(result, "qa", None)
+        if isinstance(qa, Mapping):
+            rules = qa.get("rules")
+            count = len(rules) if isinstance(rules, (list, tuple)) else 0
+            findings = qa.get("findings")
+            errors = warnings = 0
+            if isinstance(findings, list):
+                for item in findings:
+                    if not isinstance(item, Mapping):
+                        continue
+                    if item.get("level") == "error":
+                        errors += 1
+                    elif item.get("level") == "warning":
+                        warnings += 1
+            detail = f"{count} rules"
+            if isinstance(findings, list):
+                detail += f" · {errors} errors · {warnings} warnings"
+            passed = qa.get("ok", qa.get("passed"))
+            outcome = (
+                STEP_OUTCOME_FAILED
+                if passed is False
+                else STEP_OUTCOME_OK
+            )
+            self._record_step(
+                job, STEP_PACKAGE_QA, outcome, detail=detail, ref=job.script_hash
+            )
+        frame = getattr(result, "frame_review", None)
+        if isinstance(frame, Mapping):
+            status = frame.get("status")
+            if status in ("review_skipped", "unreviewed"):
+                reason = frame.get("reason") or "not recorded"
+                self._record_step(
+                    job,
+                    STEP_FRAME_REVIEW,
+                    STEP_OUTCOME_SKIPPED,
+                    detail=f"skipped: {reason}",
+                    ref=job.script_hash,
+                )
+            else:
+                covered = frame.get("scenes_covered", 0)
+                total = frame.get("scenes_total", 0)
+                detail = (
+                    f"{frame.get('frames_reviewed', 0)} frames"
+                    f" · {covered}/{total} scenes"
+                )
+                average = frame.get("avg_score")
+                if isinstance(average, (int, float)) and not isinstance(
+                    average, bool
+                ):
+                    detail += f" · avg {average:g}"
+                if status == "partial":
+                    detail += " · partial"
+                self._record_step(
+                    job,
+                    STEP_FRAME_REVIEW,
+                    STEP_OUTCOME_OK,
+                    detail=detail,
+                    ref=job.script_hash,
+                )
 
     def _alert_blocked(self, now: float) -> None:
         """Báo Giám đốc đúng một lần mỗi sự cố: bước hết lượt thử hoặc job bị từ chối.
@@ -3850,6 +4518,42 @@ def _script_summary(
     return "\n\n".join(lines)
 
 
+def _factcheck_observation(brief: object) -> tuple[str, str, str]:
+    """Cổng fact check của brief: ``(outcome, detail, ref)``, không đọc mạng.
+
+    Dùng đúng luật của ``content.factcheck`` (≥2 tên miền độc lập, ưu tiên nguồn
+    trùng tên miền ứng viên). ``ref`` là digest của các tình tiết để nhịp sau không
+    ghi lại cùng một brief.
+    """
+    from content.factcheck import Fact, is_verified
+
+    claims = tuple(getattr(brief, "claims", ()) or ())
+    source = getattr(brief, "source", None)
+    candidate = source.get("url") if isinstance(source, Mapping) else None
+    if not isinstance(candidate, str) or not candidate.strip():
+        candidate = None
+    digest = hashlib.sha256()
+    verified = 0
+    for claim in claims:
+        text = getattr(claim, "text", "")
+        sources = tuple(getattr(claim, "sources", ()) or ())
+        digest.update(str(text).encode("utf-8"))
+        for item in sources:
+            digest.update(str(item).encode("utf-8"))
+        if is_verified(
+            Fact(text=str(text), sources=tuple(str(item) for item in sources)),
+            candidate_url=candidate,
+        ):
+            verified += 1
+    total = len(claims)
+    outcome = STEP_OUTCOME_OK if total and verified == total else STEP_OUTCOME_FAILED
+    return (
+        outcome,
+        f"{verified}/{total} claims with two independent sources",
+        digest.hexdigest()[:16],
+    )
+
+
 class PackagePipelineStep:
     """Bọc ``content.run_package`` (caption + QA + manifest ``packaged``)."""
 
@@ -3889,6 +4593,7 @@ class PackagePipelineStep:
                 str(self._out_root),
                 "--repo-root",
                 str(self._repo_root),
+                "--json",
             ],
             environ=self._environ,
             transport=self._transport,
@@ -3896,19 +4601,96 @@ class PackagePipelineStep:
             err=err,
         )
         if code != 0:
-            detail = _truncate(_tail(err.getvalue() or out.getvalue()), 400)
+            detail = _qa_failure_detail(out.getvalue(), err.getvalue())
             raise StepError(f"đóng gói/QA thất bại (mã {code}): {detail}")
         manifest = package.read_manifest(self._out_root, content_id)
         if manifest.get("state") != "packaged":
             raise StepError(
                 f"gói {content_id} không ở state 'packaged' sau khi đóng gói"
             )
-        return PackageResult(package_hash=str(manifest["package_hash"]))
+        # T078: báo cáo hai cổng của chính lượt này. ``run_package --json`` in cảnh
+        # báo QA trước khối JSON; đọc object cuối, thiếu thì lấy ``qa`` từ manifest
+        # (manifest không ghi frame review, nên khi đó ghi "chưa có").
+        payload = _json_object_from_output(out.getvalue())
+        qa: Mapping[str, Any] | None = None
+        frame: Mapping[str, Any] | None = None
+        if isinstance(payload, Mapping):
+            if isinstance(payload.get("qa"), Mapping):
+                qa = payload["qa"]
+            if isinstance(payload.get("frame_review"), Mapping):
+                frame = payload["frame_review"]
+            elif "frame_review" not in payload:
+                # Công tắc FRAME_REVIEW_ENABLED tắt: review không chạy, không phải thiếu.
+                frame = {"status": "review_skipped", "reason": "disabled"}
+        if qa is None:
+            manifest_qa = manifest.get("qa")
+            qa = manifest_qa if isinstance(manifest_qa, Mapping) else None
+        if frame is None:
+            frame = {"status": "unreviewed", "reason": "not recorded"}
+        return PackageResult(
+            package_hash=str(manifest["package_hash"]),
+            qa=qa,
+            frame_review=frame,
+        )
 
 
 def _tail(text: str) -> str:
     cleaned = " ".join(text.split())
     return cleaned[-400:] if len(cleaned) > 400 else cleaned
+
+
+def _json_object_from_output(text: str) -> Mapping[str, Any] | None:
+    """Đọc object JSON cuối trong stdout của ``run_package --json``.
+
+    CLI in cảnh báo QA (``⚠️ …``) trước khối JSON, nên bỏ mọi dòng trước dòng bắt
+    đầu bằng ``{`` rồi parse phần còn lại (một dòng hoặc nhiều dòng); hỏng hay rỗng
+    thì trả ``None``.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if not line.strip().startswith("{"):
+            continue
+        try:
+            data = json.loads("\n".join(lines[index:]))
+        except ValueError:
+            try:
+                data = json.loads(line.strip())
+            except ValueError:
+                continue
+        return data if isinstance(data, Mapping) else None
+    return None
+
+
+def _qa_failure_detail(stdout: str, stderr: str) -> str:
+    """Chi tiết lỗi đóng gói/QA cho ``last_error``, thẻ và feed.
+
+    Với ``--json``, ``run_package`` in **cả object QA** khi QA trượt; cắt đuôi JSON
+    sẽ mất tên luật, nên đọc object và ghép các finding lỗi thành ``[code] message``.
+    Không đọc được object (lỗi model/hạn mức/cấu hình) thì lùi về đuôi stderr/stdout
+    như trước.
+    """
+    payload = _json_object_from_output(stdout)
+    if isinstance(payload, Mapping):
+        findings = payload.get("findings")
+        lines: list[str] = []
+        if isinstance(findings, list):
+            for item in findings:
+                if not isinstance(item, Mapping) or item.get("level") != "error":
+                    continue
+                code = item.get("code")
+                label = (
+                    str(code).strip()
+                    if isinstance(code, str) and code.strip()
+                    else "qa"
+                )
+                message = item.get("message")
+                text = str(message).strip() if isinstance(message, str) else ""
+                lines.append(f"[{label}] {text}".strip())
+        if lines:
+            return _truncate("; ".join(lines), 400)
+    return _truncate(_tail(stderr or stdout), 400)
 
 
 # Tối đa số lần gọi model ``motion`` cho một cặp (digest kịch bản, digest voice.json).
@@ -4014,6 +4796,35 @@ class VideoFactoryRenderStep:
         self._director_client_factory = director_client_factory
         self._director_runner = director_runner
         self._director_clock = director_clock or time.monotonic
+
+    def _record_step(
+        self,
+        content_id: str,
+        step: str,
+        outcome: str,
+        *,
+        detail: object = None,
+        ref: str | None = None,
+    ) -> None:
+        """Ghi bước con best-effort; không có store hoặc lỗi ghi thì chỉ WARNING.
+
+        Bước dựng không bao giờ được đổi kết quả vì một dòng nhật ký: mọi lỗi ở đây
+        bị nuốt và ghi log, đúng như ``_save_director_review``.
+        """
+        if self._store is None:
+            return
+        try:
+            self._store.record_step_event(
+                content_id,
+                step=step,
+                outcome=outcome,
+                detail=detail,
+                ref=ref,
+            )
+        except Exception:
+            logging.warning(
+                "Dựng %s: không ghi được bước con %s; bỏ qua", content_id, step
+            )
 
     def _load_protocol(self) -> ModuleType:
         if self._protocol is not None:
@@ -4129,7 +4940,11 @@ class VideoFactoryRenderStep:
                 "dispatcher": {"requested_at": float(now)},
             }
             path = protocol.atomic_write_json(voice_request, payload)
-            return str(path.stat().st_mtime_ns)
+            token = str(path.stat().st_mtime_ns)
+            self._record_step(
+                content_id, STEP_VOICE, STEP_OUTCOME_STARTED, ref=token
+            )
+            return token
         except StepError:
             raise
         except Exception as exc:
@@ -4200,6 +5015,9 @@ class VideoFactoryRenderStep:
                     # beat thì yêu cầu mới hơn ``render.done`` nên lần sau dựng lại.
                     if self._maybe_run_director(protocol, directory, request):
                         return RenderStatus("pending")
+                    self._record_step(
+                        content_id, STEP_RENDER, STEP_OUTCOME_OK, ref=str(done_ns)
+                    )
                     return RenderStatus("done")
                 failed_ns = _mtime_ns(directory / protocol.FAILED_NAME)
                 if failed_ns is not None and failed_ns >= request_ns:
@@ -4209,6 +5027,13 @@ class VideoFactoryRenderStep:
                     # làm hỏng cả job.
                     if self._maybe_revert_director(protocol, directory, request, payload):
                         return RenderStatus("pending")
+                    self._record_step(
+                        content_id,
+                        STEP_RENDER,
+                        STEP_OUTCOME_FAILED,
+                        detail=_failure_detail(payload),
+                        ref=str(failed_ns),
+                    )
                     return RenderStatus(
                         "failed",
                         _failure_detail(payload),
@@ -4222,6 +5047,13 @@ class VideoFactoryRenderStep:
                 voice_done_ns is None or voice_failed_ns >= voice_done_ns
             ):
                 payload = _read_json_object(directory / protocol.VOICE_FAILED_NAME)
+                self._record_step(
+                    content_id,
+                    STEP_VOICE,
+                    STEP_OUTCOME_FAILED,
+                    detail="giọng: " + _failure_detail(payload),
+                    ref=str(voice_failed_ns),
+                )
                 return RenderStatus(
                     "failed",
                     "giọng: " + _failure_detail(payload),
@@ -4272,6 +5104,13 @@ class VideoFactoryRenderStep:
 
             env = self._environ if self._environ is not None else os.environ
             if not render_director.director_enabled(env):
+                self._record_step(
+                    directory.name,
+                    STEP_RENDER_DIRECTOR,
+                    STEP_OUTCOME_SKIPPED,
+                    detail="disabled",
+                    ref=str(_mtime_ns(request)),
+                )
                 return False
             payload = dict(_read_json_object(request) or {})
             digest = _file_digest(request)
@@ -4383,6 +5222,13 @@ class VideoFactoryRenderStep:
                     scenes_changed=outcome.scenes_changed,
                     scenes=outcome.scenes,
                 )
+                self._record_step(
+                    directory.name,
+                    STEP_RENDER_DIRECTOR,
+                    STEP_OUTCOME_OK,
+                    detail="beats changed; re-render requested",
+                    ref=str(digest),
+                )
                 return True
             if outcome.status == render_director.STATUS_SKIPPED:
                 logging.warning(
@@ -4400,12 +5246,36 @@ class VideoFactoryRenderStep:
                 scenes_changed=outcome.scenes_changed,
                 scenes=outcome.scenes,
             )
+            if outcome.status == render_director.STATUS_SKIPPED:
+                self._record_step(
+                    directory.name,
+                    STEP_RENDER_DIRECTOR,
+                    STEP_OUTCOME_SKIPPED,
+                    detail=outcome.reason or "skipped",
+                    ref=str(digest),
+                )
+            else:
+                self._record_step(
+                    directory.name,
+                    STEP_RENDER_DIRECTOR,
+                    STEP_OUTCOME_OK,
+                    detail="composition accepted",
+                    ref=str(digest),
+                )
             return False
         except Exception as exc:
             logging.warning(
                 "Đạo diễn dựng %s: bỏ qua (lỗi %s)",
                 directory.name,
                 type(exc).__name__,
+            )
+            failed_ref = _file_digest(request)
+            self._record_step(
+                directory.name,
+                STEP_RENDER_DIRECTOR,
+                STEP_OUTCOME_FAILED,
+                detail=f"{type(exc).__name__}: {_tail(str(exc))}",
+                ref=str(failed_ref) if failed_ref is not None else None,
             )
             return False
 
@@ -4486,6 +5356,7 @@ class VideoFactoryRenderStep:
             payload = _read_json_object(request)
             if payload is None or not isinstance(payload.get("director"), Mapping):
                 return False
+            failed_ref = _file_digest(request)
             backups: dict[str, bytes] = {}
             for name in (
                 package_paths.PRE_DIRECTOR_COMPOSITION_NAME,
@@ -4549,6 +5420,13 @@ class VideoFactoryRenderStep:
                 prompt_version=str(record.get("prompt_version") or ""),
                 reason=reason,
             )
+            self._record_step(
+                directory.name,
+                STEP_RENDER_DIRECTOR,
+                STEP_OUTCOME_FAILED,
+                detail=f"reverted to the previous render: {reason}",
+                ref=str(failed_ref) if failed_ref is not None else None,
+            )
         except Exception as exc:
             logging.warning(
                 "Đạo diễn dựng %s: không khôi phục được bản dựng trước (%s)",
@@ -4594,6 +5472,10 @@ class VideoFactoryRenderStep:
         voice_digest = _file_digest(directory / protocol.VOICE_MANIFEST_NAME)
         if voice_digest is None:
             raise StepError("không đọc được digest voice.json")
+        # T078: giọng đã xong và đúng bản kịch bản đã duyệt — mốc bắt đầu lượt motion.
+        self._record_step(
+            directory.name, STEP_VOICE, STEP_OUTCOME_OK, ref=voice_digest
+        )
         script_path = protocol.safe_file(
             self._root, directory.name, protocol.SCRIPT_NAME, must_exist=True
         )
@@ -4633,6 +5515,12 @@ class VideoFactoryRenderStep:
                         sentence_durations=sentence_durations,
                         **common,
                     )
+                    self._record_step(
+                        directory.name,
+                        STEP_MOTION,
+                        STEP_OUTCOME_OK,
+                        ref=voice_digest,
+                    )
                     return
                 except Exception as exc:
                     reason = f"motion lỗi: {type(exc).__name__}: {_tail(str(exc))}"
@@ -4646,6 +5534,13 @@ class VideoFactoryRenderStep:
                             count=min(used - 1, MAX_MOTION_ATTEMPTS),
                         )
         logging.warning("Dựng %s bằng preset: %s", directory.name, reason)
+        self._record_step(
+            directory.name,
+            STEP_MOTION,
+            STEP_OUTCOME_SKIPPED,
+            detail=reason,
+            ref=voice_digest,
+        )
         motion.run_preset(reason=reason, **common)
 
     def _motion_client(self, *, max_requests: int | None = None):
@@ -5089,6 +5984,7 @@ def _failure_detail(payload: Mapping[str, Any] | None) -> str:
 
 __all__ = [
     "ACTIVITY_FEED_VERSION",
+    "ACTIVITY_FEED_MAX_BYTES",
     "ACTIVITY_FILE_ENV",
     "ACTIVITY_MAX_EVENTS_PER_JOB",
     "ACTIVITY_MAX_JOBS",
@@ -5117,6 +6013,8 @@ __all__ = [
     "MAX_INTERVAL_SECONDS",
     "MAX_MOTION_ATTEMPTS",
     "MAX_RENDER_TIMEOUT_SECONDS",
+    "MAX_FEED_STEPS_PER_JOB",
+    "MAX_STEP_DETAIL_CHARS",
     "MIN_INTERVAL_SECONDS",
     "MIN_RENDER_TIMEOUT_SECONDS",
     "PackagePipelineStep",
@@ -5135,7 +6033,21 @@ __all__ = [
     "STATUS_FILE_ENV",
     "STATUS_SNAPSHOT_MAX_AGE_SECONDS",
     "STATUS_SNAPSHOT_VERSION",
+    "STEP_FACTCHECK",
+    "STEP_FRAME_REVIEW",
+    "STEP_MOTION",
+    "STEP_NAMES",
+    "STEP_OUTCOME_FAILED",
+    "STEP_OUTCOME_OK",
+    "STEP_OUTCOME_SKIPPED",
+    "STEP_OUTCOME_STARTED",
+    "STEP_OUTCOMES",
+    "STEP_PACKAGE_QA",
+    "STEP_RENDER",
+    "STEP_RENDER_DIRECTOR",
+    "STEP_VOICE",
     "StepError",
+    "StepEvent",
     "TEXT_DONE",
     "TelegramApprovalChannel",
     "TextPipelineStep",
