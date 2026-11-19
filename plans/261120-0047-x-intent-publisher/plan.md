@@ -79,7 +79,7 @@ biến Ops (không bí mật).
 
 **Kiểm tra:**
 ```sh
-cd services/ops && python3 -m unittest discover -p 'test_*.py'
+python3 -m unittest discover -s services/ops -p 'test_*.py'
 python3 scripts/check_repo.py
 git diff --check
 ```
