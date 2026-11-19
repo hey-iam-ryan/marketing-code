@@ -153,6 +153,31 @@ class XIntentBindingTest(unittest.TestCase):
         with self.assertLogs(level='WARNING'):
             self.assertIsNone(self.build())
 
+    def test_approval_service_disables_x_for_shared_database(self):
+        self.config['APPROVAL_STATE_DB'] = str(pathlib.Path(self.tmp.name) / 'approvals.db')
+        self.config['APPROVAL_TARGET_QUEUES'] += ',other=' + str(pathlib.Path(self.tmp.name) / 'x.db')
+        approvals = runner.build_approvals(self.config, transport=self.transport)
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+        self.assertFalse(approvals.service._is_x_intent('x'))
+
+    def test_approval_service_enables_x_with_valid_binding(self):
+        self.config['APPROVAL_STATE_DB'] = str(pathlib.Path(self.tmp.name) / 'approvals.db')
+        approvals = runner.build_approvals(self.config, transport=self.transport)
+        self.assertIsNotNone(approvals)
+        self.addCleanup(approvals.close)
+        self.assertTrue(approvals.service._is_x_intent('x'))
+
+    def test_weighted_length_error_preserves_reason_without_caption(self):
+        caption = self.packages / 'vn-0001/captions/x.txt'
+        caption.write_text('ệ' * 141, encoding='utf-8')
+        self.update_caption_hash()
+        with self.assertRaises(PermanentError) as error:
+            self.build().platform.publish('key', {'content_id': 'vn-0001'})
+        self.assertIn('282', str(error.exception))
+        self.assertNotIn('ệ', str(error.exception))
+        self.assertFalse(self.transport.calls)
+
     def test_crash_after_send_fails_closed(self):
         calls = []
         def crash(url, data, timeout):

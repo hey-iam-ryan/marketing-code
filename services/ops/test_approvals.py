@@ -7272,6 +7272,32 @@ class XScheduleTest(ScheduledPublishTest):
         self.assertEqual(self.queue.get(CONTENT_ID, 'youtube-main').publish_at, self.slot(11, 30))
         self.assertEqual(self.service._next_publish_slot(self.now[0]), self.slot(19, 30))
 
+    def test_disabled_x_does_not_reserve_or_promise_a_slot(self):
+        self.service._settings = replace(self.settings, x_intent_target='')
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.assertNotIn('X: link đăng lúc', '\n'.join(self.texts()))
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertEqual(self.x_queue.get(CONTENT_ID, 'x').run_at, self.now[0])
+        self.assertEqual(self.service._next_publish_slot(self.now[0]), self.slot(11, 30))
+        self.assertNotIn('🛑', str(self.last_edit_keyboard()))
+
+    def test_x_status_shows_scheduled_time(self):
+        self.write_package(targets=('x',))
+        request = self.service.post_request(CONTENT_ID)
+        self.press(request, ACTION_APPROVE, update_id=2)
+        self.assertIn('X: link đăng lúc 11:30', '\n'.join(self.texts()))
+        self.assertIn('X: link đăng lúc 11:30', self.store.get_request(request.short_id).status_text)
+
+    def test_recovery_skips_unreadable_other_queue(self):
+        with mock.patch.object(self.queue, 'get', side_effect=sqlite3.OperationalError('unavailable')):
+            with self.assertLogs('approvals', level='WARNING') as logs:
+                job = self.service._approve_with_schedule(
+                    self.x_queue, CONTENT_ID, 'x', 'same-hash', self.now[0]
+                )
+        self.assertEqual(job.run_at, self.slot(11, 30))
+        self.assertIn('youtube-main', '\n'.join(logs.output))
+
     def test_x_only_waits_and_cancel_stops_it(self):
         self.write_package(targets=('x',))
         request = self.service.post_request(CONTENT_ID)

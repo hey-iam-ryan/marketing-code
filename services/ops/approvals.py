@@ -6021,8 +6021,8 @@ class ApprovalService:
         if schedule is None:
             return ""
         names = list(accounts) if accounts is not None else list(request.targets or ())
-        moments: list[float] = []
-        scheduled_names = 0
+        youtube_moments: list[float] = []
+        x_moments: list[float] = []
         for account in names:
             queue = self._queues.get(account)
             if queue is None:
@@ -6031,17 +6031,19 @@ class ApprovalService:
                 job = queue.get(request.content_id, account)
             except sqlite3.Error:
                 continue
-            if (
-                job is not None
-                and job.publish_at is not None
-                and job.state in (State.QUEUED, State.SENDING, State.SENT)
-            ):
-                moments.append(job.publish_at)
-                scheduled_names += 1
-        if not moments:
-            return ""
-        label = "Lên lúc" if scheduled_names == len(names) else "YouTube lên lúc"
-        return f" · {label} " + schedule.describe(min(moments))
+            if job is None or job.state not in (State.QUEUED, State.SENDING, State.SENT):
+                continue
+            if job.publish_at is not None:
+                youtube_moments.append(job.publish_at)
+            elif self._is_x_intent(account):
+                x_moments.append(job.run_at)
+        notes = []
+        if youtube_moments:
+            label = "Lên lúc" if len(youtube_moments) == len(names) else "YouTube lên lúc"
+            notes.append(f"{label} {schedule.describe(min(youtube_moments))}")
+        if x_moments:
+            notes.append(f"X: link đăng lúc {schedule.describe(min(x_moments))}")
+        return "".join(f" · {note}" for note in notes)
 
     def _cancel_scheduled_flow(
         self,
@@ -6375,7 +6377,13 @@ class ApprovalService:
                     self._is_x_intent(account) or self._is_x_intent(other)
                 ):
                     continue
-                existing = other_queue.get(content_id, other)
+                try:
+                    existing = other_queue.get(content_id, other)
+                except sqlite3.Error:
+                    logging.getLogger(__name__).warning(
+                        "Không đọc được hàng đợi của %s khi khôi phục lịch; bỏ qua", other
+                    )
+                    continue
                 if existing is not None and existing.approved_hash == approved_hash and existing.state in (State.QUEUED, State.SENDING, State.SENT):
                     candidate = existing.publish_at if self._supports_schedule(other) else (existing.run_at if self._is_x_intent(other) else None)
                     if candidate is not None and candidate > now:

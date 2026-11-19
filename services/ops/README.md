@@ -2698,7 +2698,10 @@ xem trước và tên media tương đối trong manifest. Giám đốc tự đ�
 bài X không đặt link. Khi có `PUBLISH_SLOTS_VN`, link được gửi đến đúng khung đã chọn;
 không đặt lịch thì gửi ngay. Bấm 🛑 Hủy hẹn giờ trước khung để hủy job X đang chờ;
 lưu trữ thẻ sau khi duyệt không tự hủy job, giống YouTube/Telegram. Thiếu cấu hình tắt binding X
-và ghi một dòng log; các phần khác vẫn chạy.
+và ghi một dòng log; các phần khác vẫn chạy. Nếu Ops dừng qua giờ đã hẹn, link X
+sẽ được gửi bù khi Ops chạy lại. Bộ đếm là kiểm tra sớm và có thể khác twitter-text
+với một số ký tự như U+24DC; bộ đếm trong ô soạn X là kết quả cuối cùng. Nếu cấu hình
+sai khiến hàng đợi X dùng chung DB với Telegram Channel, binding Telegram cũng bị tắt.
 
 Telegram không hỗ trợ tra cứu theo khóa: job bị ngắt giữa lúc gửi hoặc cần thử lại sẽ
 fail closed, người vận hành kiểm tra topic trước khi xử lý thủ công. Việc bấm đăng trên

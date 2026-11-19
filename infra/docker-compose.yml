@@ -183,6 +183,7 @@ services:
       # Đăng gói đã duyệt lên Telegram Channel (T038); mặc định tắt. Token trong ops.env.
       TELEGRAM_CHANNEL_CHAT_ID: ${TELEGRAM_CHANNEL_CHAT_ID:-}
       TELEGRAM_CHANNEL_TARGET: ${TELEGRAM_CHANNEL_TARGET:-telegram-channel}
+      X_INTENT_TARGET: ${X_INTENT_TARGET:-x}
       # Đăng gói đã duyệt lên YouTube (T053); mặc định tắt. Key YouTube trong ops.env.
       YOUTUBE_TARGET: ${YOUTUBE_TARGET:-youtube-main}
       YOUTUBE_PRIVACY_STATUS: ${YOUTUBE_PRIVACY_STATUS:-private}

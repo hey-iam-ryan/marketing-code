@@ -20,8 +20,9 @@ import signal
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Callable, Iterable, Mapping, Protocol
 
 import oauth_refresh
@@ -408,6 +409,14 @@ def build_approvals(
         )
         return None
 
+    # Kiểm tra binding trước khi dịch vụ duyệt quét và khôi phục job.
+    x_binding = build_x_intent(
+        env, approvals=SimpleNamespace(account_queues=account_queues),
+        transport=transport, packages_root=root, log_disabled=False,
+    )
+    if x_binding is None:
+        settings = replace(settings, x_intent_target="")
+
     try:
         service = ApprovalService(
             settings,
@@ -660,7 +669,7 @@ class _XIntent:
         try:
             link = x_intent.build_intent_url(text)
         except x_intent.IntentError as exc:
-            raise PermanentError(f'Không dựng được link X cho gói {content_id}') from exc
+            raise PermanentError(f'Không dựng được link X cho gói {content_id}: {exc}') from exc
         extensions = {'.mp4', '.mov', '.webm', '.jpg', '.jpeg', '.png', '.gif', '.webp'}
         media = sorted(path for path in manifest['files'] if PurePosixPath(path).suffix.lower() in extensions)
         message = (f'X: {content_id}\n{link}\n\n{text}\n\n'
@@ -678,20 +687,25 @@ class _XIntent:
 def build_x_intent(
     env: Mapping[str, str], *, approvals: _Approvals | None = None,
     transport: Transport | None = None, packages_root: str | None = None,
+    log_disabled: bool = True,
 ) -> _Telegram | None:
+    def warn(message: str, *args: object) -> None:
+        if log_disabled:
+            logging.warning(message, *args)
+
     target = (env.get('X_INTENT_TARGET') or '').strip() or 'x'
     other_targets = {
         (env.get(TELEGRAM_TARGET_ENV) or '').strip() or DEFAULT_TELEGRAM_TARGET,
         (env.get(YOUTUBE_TARGET_ENV) or '').strip() or DEFAULT_YOUTUBE_TARGET,
     }
     if target in other_targets:
-        logging.warning('X Web Intent tắt: X_INTENT_TARGET trùng tài khoản Telegram/YouTube')
+        warn('X Web Intent tắt: X_INTENT_TARGET trùng tài khoản Telegram/YouTube')
         return None
     token = (env.get('TELEGRAM_CHANNEL_BOT_TOKEN') or '').strip()
     chat = (env.get('APPROVAL_TELEGRAM_CHAT_ID') or '').strip()
     thread_raw = (env.get('APPROVAL_TELEGRAM_THREAD_ID') or '').strip()
     if approvals is None or target not in approvals.account_queues:
-        logging.warning(
+        warn(
             'X Web Intent tắt: cần APPROVAL_ENABLED và hàng đợi X trong'
             ' APPROVAL_TARGET_QUEUES'
         )
@@ -701,7 +715,7 @@ def build_x_intent(
         ('APPROVAL_TELEGRAM_CHAT_ID', chat),
     ) if not value]
     if missing:
-        logging.warning('X Web Intent tắt: thiếu %s', ', '.join(missing))
+        warn('X Web Intent tắt: thiếu %s', ', '.join(missing))
         return None
     try:
         thread = int(thread_raw) if thread_raw else None
@@ -711,7 +725,7 @@ def build_x_intent(
         if any(name != target and Path(path).resolve() == target_path for name, path in queues.items()):
             raise ValueError('APPROVAL_TARGET_QUEUES')
     except (ValueError, TypeError, KeyError, OSError):
-        logging.warning('X Web Intent tắt: cấu hình APPROVAL_TELEGRAM_THREAD_ID hoặc APPROVAL_TARGET_QUEUES không hợp lệ')
+        warn('X Web Intent tắt: cấu hình APPROVAL_TELEGRAM_THREAD_ID hoặc APPROVAL_TARGET_QUEUES không hợp lệ')
         return None
     root = packages_root if packages_root is not None else env.get(package.PACKAGES_ROOT_ENV)
     platform = _XIntent(sender, root or None)
