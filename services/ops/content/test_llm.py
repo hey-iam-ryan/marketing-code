@@ -452,6 +452,131 @@ class OpenCodeGoTest(unittest.TestCase):
         self.assertEqual(transport.calls[0]["headers"]["Authorization"], "Bearer wrong-provider-key")
 
 
+class HttpErrorDiagnosticsTest(unittest.TestCase):
+    """T059: lỗi HTTP phải nêu provider, model và thông điệp của provider (đã làm sạch)."""
+
+    def test_http_error_includes_provider_model_and_provider_message(self):
+        transport = FakeTransport().add(
+            API_URL,
+            400,
+            {"error": {"code": 40001, "message": "No endpoints found for this model"}},
+        )
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertIn("OpenRouter", message)
+        self.assertIn(WRITER, message)
+        self.assertIn("No endpoints found for this model", message)
+        self.assertNotIn("40001", message)
+
+    def test_provider_message_is_sanitized_and_capped(self):
+        noisy = "line one\nline two\t\t" + "x" * 300 + "\x00" + "after"
+        transport = FakeTransport().add(API_URL, 500, {"error": {"message": noisy}})
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertNotRegex(message, r"[\x00-\x08\x0b-\x1f\x7f]")
+        self.assertIn("line one line two", message)
+        self.assertNotIn("x" * 201, message)
+        self.assertNotIn("after", message)
+
+    def test_only_error_message_is_echoed(self):
+        payload = {
+            "error": {
+                "message": "model not found",
+                "metadata": {"request": "SECRET-REQUEST-BODY"},
+            },
+            "request": {"messages": [{"content": "SECRET-PROMPT"}]},
+        }
+        transport = FakeTransport().add(API_URL, 404, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertIn("model not found", message)
+        self.assertNotIn("SECRET", message)
+
+    def test_string_error_is_not_echoed(self):
+        transport = FakeTransport().add(API_URL, 401, {"error": API_KEY})
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertNotIn(API_KEY, str(ctx.exception))
+
+    def test_key_echoed_in_provider_message_is_redacted(self):
+        payload = {"error": {"message": f"invalid key {API_KEY} for this route"}}
+        transport = FakeTransport().add(API_URL, 401, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertNotIn(API_KEY, message)
+        self.assertIn("invalid key", message)
+
+    def test_token_like_text_in_provider_message_is_redacted(self):
+        token = "sk-or-v1-" + "a1B2c3D4" * 6
+        payload = {"error": {"message": f"bad credential {token}"}}
+        transport = FakeTransport().add(API_URL, 401, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertNotIn(token, str(ctx.exception))
+
+    def test_model_slug_in_provider_message_survives_redaction(self):
+        slug = "meta-llama/llama-3.3-70b-instruct:free"
+        payload = {"error": {"message": f"No endpoints found for {slug}."}}
+        transport = FakeTransport().add(API_URL, 404, payload)
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        self.assertIn(slug, str(ctx.exception))
+
+    def test_non_json_error_body_is_not_echoed(self):
+        transport = FakeTransport().add(API_URL, 502, b"<html>SECRET bad gateway</html>")
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertIn("HTTP 502", message)
+        self.assertIn(WRITER, message)
+        self.assertNotIn("SECRET", message)
+        self.assertNotIn("html", message)
+
+    def test_json_mode_404_reports_real_error_without_asserting_cause(self):
+        transport = FakeTransport().add(
+            API_URL, 404, {"error": {"message": "No endpoints found for model"}}
+        )
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).reply(
+                [{"role": "user", "content": "hello"}],
+                response_format={"type": "json_object"},
+            )
+        message = str(ctx.exception)
+        self.assertIn("HTTP 404", message)
+        self.assertIn("OpenRouter", message)
+        self.assertIn(WRITER, message)
+        self.assertIn("No endpoints found for model", message)
+        self.assertIn("response_format", message)
+        self.assertIn("khả năng", message)
+
+    def test_404_without_json_mode_has_no_json_hint(self):
+        transport = FakeTransport().add(API_URL, 404, {"error": {"message": "Not Found"}})
+        with self.assertRaises(ModelError) as ctx:
+            make_client(transport).complete("system", "user")
+        message = str(ctx.exception)
+        self.assertIn("Not Found", message)
+        self.assertIn(WRITER, message)
+        self.assertNotIn("response_format", message)
+
+    def test_opencode_go_error_includes_its_model(self):
+        transport = FakeTransport().add(
+            OpenCodeGoTest.URL, 400, {"error": {"message": "Unknown model"}}
+        )
+        client = ChatClient(
+            transport, api_key=API_KEY, model="deepseek-v4.1-flash", provider="opencode-go"
+        )
+        with self.assertRaises(ModelError) as ctx:
+            client.complete("system", "user")
+        message = str(ctx.exception)
+        self.assertIn("OpenCode Go", message)
+        self.assertIn("deepseek-v4.1-flash", message)
+        self.assertIn("Unknown model", message)
+
+
 class MotionProviderTest(unittest.TestCase):
     """T052: vai trò motion chọn provider riêng, không đổi provider của dây chuyền chữ."""
 

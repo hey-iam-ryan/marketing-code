@@ -82,6 +82,7 @@ jobs:
           bash scripts/test-deploy-registry.sh
           bash scripts/test-server-render-check.sh
           bash scripts/test-server-approvals-check.sh
+          bash scripts/test-server-trends-check.sh
           bash scripts/test-server-check-ssh.sh
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m unittest discover -s services/ops -p 'test_*.py'
