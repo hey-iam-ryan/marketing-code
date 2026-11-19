@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from content.domains import source_host
 from content.policy import hostname
+from content.sources import DEFAULT_RSS_FEEDS
 from planner.labels import DEFAULT_CONTENT_REPO
 
 DEFAULT_TIMEZONE = "Asia/Saigon"
@@ -49,14 +51,15 @@ _RECURRING_LINE_RE = re.compile(
 _WEEKDAYS = {"2": 0, "3": 1, "4": 2, "5": 3, "6": 4, "7": 5, "chủ nhật": 6}
 _RECURRING_FRAMES = {"tội phạm ngớ ngẩn nhất tuần": "cu-lua"}
 
-DEFAULT_ALLOWED_DOMAINS = (
+DEFAULT_ALLOWED_DOMAINS = tuple(dict.fromkeys((
     "wikipedia.org",
     "wikimedia.org",
     "bbc.co.uk",
     "bbc.com",
     "theguardian.com",
     "npr.org",
-)
+    *(source_host(feed) for feed in DEFAULT_RSS_FEEDS),
+)))
 
 
 @dataclass(frozen=True)

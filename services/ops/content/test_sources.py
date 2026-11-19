@@ -1,14 +1,18 @@
 """Test bộ lấy ứng viên: Wikipedia API, RSS/Atom, bỏ HTML và chịu lỗi từng nguồn."""
 import pathlib
 import sys
+import time
 import unittest
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from content.domains import source_host  # noqa: E402
 from content.http import USER_AGENT  # noqa: E402
 from content.sources import (  # noqa: E402
+    DEFAULT_RSS_CATALOG,
+    DEFAULT_RSS_FEEDS,
     SourceError,
     fetch_candidates,
     fetch_news_rss,
@@ -231,7 +235,7 @@ class FetchCandidatesTest(unittest.TestCase):
                 self.assertEqual(same_event(a, b), expected)
                 self.assertEqual(same_event(b, a), expected)
 
-    def test_prioritizes_correlated_rss_without_reordering_pool_or_wikipedia(self):
+    def test_prioritizes_correlated_rss_and_keeps_pool(self):
         feed_b = "https://other.example.net/feed"
 
         def rss(items):
@@ -246,30 +250,22 @@ class FetchCandidatesTest(unittest.TestCase):
         transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY).add(FEATURED_URL, 200, FEATURED).add(RANDOM_URL, 200, RANDOM)
         transport.add(FEED_URL, 200, rss(feed_a_items)).add(feed_b, 200, rss(feed_b_items))
         result = fetch_candidates(transport, limit=8, rss_feeds=[FEED_URL, feed_b], day=DAY)
-        self.assertEqual([item.url for item in result.pool], [url for _, url in feed_a_items + feed_b_items])
-        self.assertEqual([item.url for item in result.candidates], [
-            "https://en.wikipedia.org/wiki/Su_kien", "https://en.wikipedia.org/wiki/Bai_noi_bat",
-            "https://en.wikipedia.org/wiki/Bai_ngau_nhien", feed_a_items[1][1], feed_b_items[0][1],
-            "https://en.wikipedia.org/wiki/Tin", feed_a_items[0][1], feed_a_items[2][1],
-        ])
-        # The other paper's report of the same event stays available as evidence only.
-        self.assertIn(feed_b_items[1][1], [item.url for item in result.pool])
-        self.assertEqual(len(transport.calls), 5)
+        self.assertEqual({item.url for item in result.pool}, {url for _, url in feed_a_items + feed_b_items})
+        urls = [item.url for item in result.candidates]
+        matched = [item for item in (feed_a_items[1], feed_b_items[1]) if item[1] in urls]
+        self.assertEqual(len(matched), 1)
+        other = feed_a_items[0] if matched[0] == feed_a_items[1] else feed_b_items[0]
+        self.assertLess(urls.index(matched[0][1]), urls.index(other[1]))
+        self.assertEqual(len(transport.calls), 4)
 
-    def test_interleaves_wikipedia_sources_and_rss(self):
-        transport = FakeTransport()
-        transport.add(ONTHISDAY_URL, 200, ONTHISDAY)
-        transport.add(FEATURED_URL, 200, FEATURED)
-        transport.add(RANDOM_URL, 200, RANDOM)
-        transport.add(FEED_URL, 200, RSS)
+    def test_wikipedia_fills_remaining_slots_after_rss(self):
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY)
+        transport.add(FEATURED_URL, 200, FEATURED).add(FEED_URL, 200, RSS)
         result = fetch_candidates(transport, limit=6, rss_feeds=[FEED_URL], day=DAY)
         self.assertEqual([item.url for item in result.candidates], [
             "https://en.wikipedia.org/wiki/Su_kien",
-            "https://en.wikipedia.org/wiki/Bai_noi_bat",
-            "https://en.wikipedia.org/wiki/Bai_ngau_nhien",
-            "https://news.example.org/a",
-            "https://en.wikipedia.org/wiki/Tin",
-            "https://news.example.org/b",
+            "https://news.example.org/a", "https://news.example.org/b",
+            "https://en.wikipedia.org/wiki/Bai_noi_bat", "https://en.wikipedia.org/wiki/Tin",
         ])
         self.assertEqual(result.warnings, ())
 
@@ -296,8 +292,66 @@ class FetchCandidatesTest(unittest.TestCase):
         )
 
         self.assertGreaterEqual(len(result.candidates), 2)
-        self.assertEqual(len(result.warnings), 3)
+        self.assertEqual(len(result.warnings), 2)
         self.assertTrue(any("Featured" in warning for warning in result.warnings))
+
+    def test_default_catalog_diversity_and_day_rotation(self):
+        self.assertGreaterEqual(len(DEFAULT_RSS_FEEDS), 20)
+        def fetch(day):
+            transport = FakeTransport()
+            for index, (_, feed) in enumerate(DEFAULT_RSS_CATALOG):
+                host = source_host(feed)
+                xml = (f"<rss><channel><item><title>Story number {index}</title>"
+                       f"<link>https://{host}/story-{index}</link></item></channel></rss>")
+                transport.add(feed, 200, xml)
+            transport.add(ONTHISDAY_URL, 200, ONTHISDAY).add(FEATURED_URL, 200, FEATURED)
+            return fetch_candidates(transport, limit=10, day=day)
+        first = fetch(DAY)
+        self.assertEqual(first, fetch(DAY))
+        other = fetch(date(2026, 11, 12))
+        rss = [item for item in first.candidates if item.publisher != "Wikipedia"]
+        self.assertLessEqual(len(first.candidates) - len(rss), 2)
+        self.assertEqual(len(first.candidates), 10)
+        self.assertGreaterEqual(len({source_host(item.url) for item in rss}), 4)
+        categories = {source_host(url): category for category, url in DEFAULT_RSS_CATALOG}
+        self.assertGreaterEqual(len({categories[source_host(item.url)] for item in rss}), 3)
+        self.assertNotEqual(rss[0].url, next(item.url for item in other.candidates if item.publisher != "Wikipedia"))
+
+    def test_no_rss_fills_limit_from_wikipedia(self):
+        transport = FakeTransport().add(ONTHISDAY_URL, 200, ONTHISDAY).add(FEATURED_URL, 200, FEATURED)
+        result = fetch_candidates(transport, limit=3, rss_feeds=[], day=DAY)
+        self.assertEqual(len(result.candidates), 3)
+        self.assertTrue(all(item.publisher == "Wikipedia" for item in result.candidates))
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_feed_budget_caps_timeout_and_reports_skipped_feeds(self):
+        now = [0.0]
+        transport = FakeTransport()
+        def respond(call):
+            now[0] += 4
+            return 200, RSS.encode()
+        transport.add_callable("https://", respond)
+        result = fetch_candidates(transport, limit=2, rss_feeds=[FEED_URL, "https://two.example/rss", "https://three.example/rss"],
+                                  include_wikipedia=False, timeout=10, feed_budget_seconds=5, clock=lambda: now[0], day=DAY)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual([call["timeout"] for call in transport.calls], [5, 1])
+        self.assertEqual(len(result.candidates), 2)
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("bỏ qua 1 feed", result.warnings[0])
+
+    def test_large_pool_finishes_quickly(self):
+        transport = FakeTransport()
+        feeds = [f"https://feed{i}.example/rss" for i in range(30)]
+        for i, feed in enumerate(feeds):
+            xml = "<rss><channel>" + "".join(
+                f"<item><title>Article {i} item {j}</title><link>https://feed{i}.example/{j}</link></item>"
+                for j in range(20)) + "</channel></rss>"
+            transport.add(feed, 200, xml)
+        start = time.monotonic()
+        result = fetch_candidates(transport, rss_feeds=feeds, include_wikipedia=False, day=DAY)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(len(result.pool), 600)
+        self.assertEqual(len(result.candidates), 10)
 
     def test_limit_one_prefers_verifiable_candidate_over_trend_permalink(self):
         reddit_url = "https://www.reddit.com/r/todayilearned/top.json"

@@ -425,7 +425,7 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(run.candidates_seen, 0)
         self.assertEqual(run.stories, ())
         self.assertTrue(run.warnings)
-        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(len(transport.calls), 2)
         self.assertTrue(
             all(
                 "wikimedia.org" in call["url"] or "wikipedia.org" in call["url"]

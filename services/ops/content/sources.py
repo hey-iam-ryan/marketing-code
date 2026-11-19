@@ -14,10 +14,12 @@ coi là dữ liệu. Không có mạng khi test: mọi lời gọi đi qua ``htt
 from __future__ import annotations
 
 import html
+import math
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
@@ -74,8 +76,15 @@ def _title_features(title: str) -> tuple[set[str], set[str], str, bool]:
 
 def same_event(a: str, b: str) -> bool:
     """Đối chiếu bảo thủ tiêu đề tin tiếng Anh, không xác minh nội dung bài."""
-    words_a, proper_a, first_a, title_case_a = _title_features(a)
-    words_b, proper_b, first_b, title_case_b = _title_features(b)
+    return _same_event_features(_title_features(a), _title_features(b))
+
+
+def _same_event_features(
+    a: tuple[set[str], set[str], str, bool],
+    b: tuple[set[str], set[str], str, bool],
+) -> bool:
+    words_a, proper_a, first_a, title_case_a = a
+    words_b, proper_b, first_b, title_case_b = b
     if title_case_a and title_case_b:
         return False
     common = words_a & words_b
@@ -85,12 +94,51 @@ def same_event(a: str, b: str) -> bool:
     return (len(common) >= 3 and bool(common & entities)
             and len(common) / min(len(words_a), len(words_b)) >= 0.4)
 
-# Feed công khai mẫu; Giám đốc có thể thay bằng --rss hoặc STORY_RSS_FEEDS.
-DEFAULT_RSS_FEEDS = (
-    "https://feeds.bbci.co.uk/news/world/rss.xml",
-    "https://www.theguardian.com/world/rss",
-    "https://feeds.npr.org/1004/rss.xml",
+# Danh mục feed công khai; cấu hình riêng thay toàn bộ danh mục này.
+DEFAULT_RSS_CATALOG = (
+    ("world", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+    ("world", "https://www.theguardian.com/world/rss"),
+    ("world", "https://feeds.npr.org/1004/rss.xml"),
+    ("world", "https://www.aljazeera.com/xml/rss/all.xml"),
+    ("world", "https://rss.dw.com/rdf/rss-en-all"),
+    ("world", "https://www.france24.com/en/rss"),
+    ("world", "https://www.abc.net.au/news/feed/51120/rss.xml"),
+    ("world", "https://www.cbc.ca/webfeed/rss/rss-world"),
+    ("science", "https://www.nature.com/nature.rss"),
+    ("science", "https://www.science.org/rss/news_current.xml"),
+    ("science", "https://www.nasa.gov/news-release/feed/"),
+    ("science", "https://www.sciencedaily.com/rss/top/science.xml"),
+    ("science", "https://www.livescience.com/feeds.xml"),
+    ("science", "https://phys.org/rss-feed/"),
+    ("science", "https://www.theguardian.com/science/rss"),
+    ("science", "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"),
+    ("culture", "https://www.smithsonianmag.com/rss/latest_articles/"),
+    ("culture", "https://www.atlasobscura.com/feeds/latest"),
+    ("culture", "https://theconversation.com/global/articles.atom"),
+    ("vietnam", "https://vnexpress.net/rss/the-gioi.rss"),
+    ("vietnam", "https://vnexpress.net/rss/khoa-hoc-cong-nghe.rss"),
+    ("vietnam", "https://tuoitre.vn/rss/the-gioi.rss"),
+    ("vietnam", "https://thanhnien.vn/rss/the-gioi.rss"),
+    ("vietnam", "https://vietnamnet.vn/rss/the-gioi.rss"),
+    ("vietnam", "https://znews.vn/rss/the-gioi.rss"),
 )
+DEFAULT_RSS_FEEDS = tuple(url for _, url in DEFAULT_RSS_CATALOG)
+
+
+def _ordered_feeds(rss_feeds: Sequence[str] | None, day: date) -> list[str]:
+    if rss_feeds is None or tuple(rss_feeds) == DEFAULT_RSS_FEEDS:
+        catalog = DEFAULT_RSS_CATALOG
+    else:
+        catalog = tuple(("custom", url) for url in rss_feeds)
+    fields: dict[str, list[str]] = {}
+    for field, url in catalog:
+        fields.setdefault(field, []).append(url)
+    queues = []
+    for feeds in fields.values():
+        offset = day.toordinal() % len(feeds)
+        queues.append(feeds[offset:] + feeds[:offset])
+    return [queue[index] for index in range(max(map(len, queues), default=0))
+            for queue in queues if index < len(queue)]
 
 
 class SourceError(Exception):
@@ -496,6 +544,8 @@ def fetch_candidates(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     trend_config: "TrendConfig | None" = None,
     environ: Mapping[str, str] | None = None,
+    feed_budget_seconds: float = 90,
+    clock: Callable[[], float] = time.monotonic,
 ) -> FetchResult:
     """Gom tối đa ``limit`` ứng viên từ Wikipedia, RSS và nguồn xu hướng đang bật.
 
@@ -506,13 +556,18 @@ def fetch_candidates(
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValueError("limit phải là số nguyên >= 1")
+    if (isinstance(feed_budget_seconds, bool)
+            or not isinstance(feed_budget_seconds, (int, float))
+            or not math.isfinite(feed_budget_seconds) or feed_budget_seconds <= 0):
+        raise ValueError("feed_budget_seconds phải là số hữu hạn > 0")
     day = day or date.today()
-    feeds = list(DEFAULT_RSS_FEEDS if rss_feeds is None else rss_feeds)
+    feeds = _ordered_feeds(rss_feeds, day)
     groups: list[list[Candidate]] = []
     warnings: list[str] = []
     pool: list[Candidate] = []
     rss_groups: list[list[Candidate]] = []
 
+    wikipedia_items: list[Candidate] = []
     if include_wikipedia:
         wikipedia_fetches = (
             lambda: fetch_wikipedia_onthisday(
@@ -521,7 +576,6 @@ def fetch_candidates(
             lambda: fetch_wikipedia_featured(
                 transport, day=day, language=language, timeout=timeout
             ),
-            lambda: fetch_wikipedia_random(transport, language=language, timeout=timeout),
         )
         for fetch_source in wikipedia_fetches:
             try:
@@ -529,12 +583,18 @@ def fetch_candidates(
             except SourceError as exc:
                 warnings.append(str(exc))
                 continue
-            if items:
-                groups.append(items)
+            wikipedia_items.extend(items)
 
-    for feed in feeds:
+    feed_deadline = clock() + feed_budget_seconds
+    for index, feed in enumerate(feeds):
+        remaining = feed_deadline - clock()
+        if remaining <= 0:
+            warnings.append(f"Hết ngân sách đọc RSS; bỏ qua {len(feeds) - index} feed")
+            break
         try:
-            items = fetch_news_rss(transport, feed, timeout=timeout)
+            items = fetch_news_rss(
+                transport, feed, timeout=min(timeout, remaining), deadline=remaining
+            )
         except SourceError as exc:
             warnings.append(str(exc))
             continue
@@ -542,10 +602,15 @@ def fetch_candidates(
             rss_groups.append(items)
             pool.extend(items)
 
+    features = {title: _title_features(title) for title in {item.title for item in pool}}
+    hosts = {item.url: source_host(item.url) for item in pool}
+    if wikipedia_items:
+        groups.append(wikipedia_items)
     for items in rss_groups:
         groups.append(sorted(items, key=lambda item: not any(
-            source_host(item.url) != source_host(other.url)
-            and same_event(item.title, other.title) for other in pool
+            hosts[item.url] != hosts[other.url]
+            and _same_event_features(features[item.title], features[other.title])
+            for other in pool
         )))
 
     trend_group: list[Candidate] = []
@@ -565,6 +630,10 @@ def fetch_candidates(
         trend_group = merge_into_groups(groups, trend_result.candidates)
         trend_group.sort(key=lambda item: (-item.trend_score, item.title.casefold()))
 
+    wikipedia_quota = max(1, round(limit * 0.2))
+    selection_groups = (
+        [wikipedia_items[:wikipedia_quota]] + groups[1:] if wikipedia_items else groups
+    )
     selected: list[Candidate] = []
     # Chỉ giữ chỗ cho trend có URL bài báo thật; trend chỉ có link mạng xã hội/Google
     # không thể kiểm chứng nên không được đẩy ứng viên kiểm chứng được ra khỏi top nhỏ.
@@ -572,14 +641,14 @@ def fetch_candidates(
     if verifiable_trends:
         quota = min(len(verifiable_trends), max(1, limit // 3))
         selected.extend(verifiable_trends[:quota])
-        selected.extend(_interleave(groups, limit - quota))
+        selected.extend(_interleave(selection_groups, limit - quota))
     else:
-        selected = _interleave(groups, limit)
+        selected = _interleave(selection_groups, limit)
     if len(selected) < limit:
         seen = {item.url.rstrip("/").casefold() for item in selected}
-        for item in trend_group:
+        for item in wikipedia_items[wikipedia_quota:] + trend_group:
             key = item.url.rstrip("/").casefold()
-            if key in seen:
+            if key in seen or any(same_event(item.title, chosen.title) for chosen in selected):
                 continue
             seen.add(key)
             selected.append(item)
