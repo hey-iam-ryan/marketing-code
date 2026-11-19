@@ -56,13 +56,13 @@ Không sửa `content/trends.py`, `planner/trends.py`, `content/policy.py`.
    (suy ra từ danh mục, không chép tay), cộng các tên miền hiện có. `PLANNER_ALLOWED_DOMAINS` khi đặt vẫn ghi đè như cũ.
 
 ## Tiêu chí nghiệm thu
-- [ ] Test: `limit=10`, mọi nguồn trả đủ item, thì có ≤ 2 ứng viên Wikipedia, ≥ 4 tên miền báo và ≥ 3 nhóm.
-- [ ] Test: hai `day` khác nhau cho thứ tự feed đầu khác nhau; cùng `day` cho kết quả giống nhau.
-- [ ] Test: không có RSS thì Wikipedia lấp đủ `limit` (không trả thiếu khi Wikipedia còn ứng viên).
-- [ ] Test: hết ngân sách thì bỏ phần feed còn lại, có cảnh báo, vẫn trả ứng viên đã đọc.
-- [ ] Test hiệu năng: 30 feed × 20 item thì `fetch_candidates` (transport giả) chạy dưới 5 giây.
-- [ ] Test Planner: tên miền của feed mới nằm trong allowed domains mặc định.
-- [ ] Không còn test nào khẳng định cũ "3 nhóm Wikipedia" mà chưa được cập nhật lý do.
+- [x] Test: `limit=10`, mọi nguồn trả đủ item, thì có ≤ 2 ứng viên Wikipedia, ≥ 4 tên miền báo và ≥ 3 nhóm.
+- [x] Test: hai `day` khác nhau cho thứ tự feed đầu khác nhau; cùng `day` cho kết quả giống nhau.
+- [x] Test: không có RSS thì Wikipedia lấp đủ `limit` (không trả thiếu khi Wikipedia còn ứng viên).
+- [x] Test: hết ngân sách thì bỏ phần feed còn lại, có cảnh báo, vẫn trả ứng viên đã đọc.
+- [x] Test hiệu năng: 30 feed × 20 item thì `fetch_candidates` (transport giả) chạy dưới 5 giây.
+- [x] Test Planner: tên miền của feed mới nằm trong allowed domains mặc định.
+- [x] Không còn test nào khẳng định cũ "3 nhóm Wikipedia" mà chưa được cập nhật lý do.
 
 ## Kiểm tra
 ```sh

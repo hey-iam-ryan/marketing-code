@@ -9,6 +9,14 @@ from content.test_support import FakeTransport
 
 
 class GdeltTest(unittest.TestCase):
+    def test_query_keeps_entity_words(self):
+        fake = FakeTransport().add(GDELT_API, 200, {"articles": []})
+        search_articles(fake, "Officials confirm sweeping outbreak measures across rural districts "
+                              "of Zimbabwe", timeout=3)
+        query = parse_qs(urlsplit(fake.calls[0]["url"]).query)["query"][0].split()
+        self.assertEqual(query[0], "zimbabwe")
+        self.assertEqual(len(query), 6)
+
     def test_query_and_parse(self):
         fake = FakeTransport().add(GDELT_API, 200, {"articles": [
             {"url": "https://news.example/a", "title": "<b>Paris</b> &amp; climate"},
@@ -18,7 +26,7 @@ class GdeltTest(unittest.TestCase):
         self.assertEqual([(item.url, item.title) for item in result], [("https://news.example/a", "Paris & climate")])
         call = fake.calls[0]
         query = parse_qs(urlsplit(call["url"]).query)
-        self.assertEqual(query["query"], ["agreement climate historic leaders paris sign"])
+        self.assertEqual(query["query"], ["paris climate summit leaders sign historic"])
         self.assertEqual((query["mode"], query["sort"], query["maxrecords"], query["timespan"]),
                          (["artlist"], ["hybridrel"], ["25"], ["7d"]))
         self.assertEqual(call["headers"]["User-Agent"], USER_AGENT)

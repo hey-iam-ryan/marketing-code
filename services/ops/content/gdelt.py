@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from content.http import HttpError, Transport, fetch_json
 from content.policy import hostname
-from content.sources import SourceError, _clean, _headers, _safe_url, title_words
+from content.sources import _TITLE_WORD, SourceError, _clean, _headers, _safe_url, title_words
 
 GDELT_API = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_EXCLUDED_DOMAINS = frozenset({
@@ -30,7 +30,13 @@ def excluded_domain(url: str) -> bool:
 
 def search_articles(transport: Transport, title: str, *, timeout: float,
                     max_records: int = 25, timespan: str = "7d") -> list[Article]:
-    words = sorted(word for word in title_words(title) if len(word) >= 4)[:6]
+    allowed = title_words(title)
+    tokens = _TITLE_WORD.findall(title)
+    proper = {word.casefold() for word in tokens[1:] if word[:1].isupper()}
+    ordered = dict.fromkeys(word.casefold() for word in tokens
+                            if len(word) >= 4 and word.casefold() in allowed)
+    # Ưu tiên tên riêng (thực thể chính), sau đó giữ thứ tự xuất hiện trong tiêu đề.
+    words = sorted(ordered, key=lambda word: word not in proper)[:6]
     if len(words) < 2:
         return []
     params = {"query": " ".join(words), "mode": "artlist", "format": "json",

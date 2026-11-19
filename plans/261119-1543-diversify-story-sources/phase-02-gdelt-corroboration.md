@@ -51,15 +51,15 @@ repo vẫn luôn bị từ chối, dừng và hỏi Giám đốc; không giả U
 6. Không đổi prompt chấm điểm, `factcheck`, điều kiện 2 nguồn.
 
 ## Tiêu chí nghiệm thu
-- [ ] Test: tin RSS không có cặp trong pool, GDELT trả 1 bài khớp `same_event` ở tên miền khác thì evidence có URL đó.
-- [ ] Test: kết quả GDELT ở `foo.blogspot.com`, `baijiahao.baidu.com`, `miragenews.com` bị bỏ; cùng tên miền đó trong pool RSS không bị ảnh hưởng.
-- [ ] Test: kết quả GDELT cùng host ứng viên, host bị chặn, `news.google.com`, tiêu đề không khớp đều bị bỏ.
-- [ ] Test: GDELT trả text giới hạn tần suất 2 lần thì có cảnh báo và vẫn còn bằng chứng tìm kiếm Wikipedia.
-- [ ] Test: tìm kiếm Wikipedia lỗi nhưng pool có bằng chứng thì không raise, trả bằng chứng pool.
-- [ ] Test: pool có bằng chứng thì không gọi GDELT (đếm lời gọi transport giả).
-- [ ] Test: ứng viên Wikipedia không gọi GDELT.
-- [ ] Test throttle: hai lời gọi liên tiếp cách nhau ≥ 5,5 giây theo clock giả; host khác không bị chờ.
-- [ ] Test CLI: `STORY_GDELT_ENABLED=0` thì không có request nào tới `api.gdeltproject.org`.
+- [x] Test: tin RSS không có cặp trong pool, GDELT trả 1 bài khớp `same_event` ở tên miền khác thì evidence có URL đó.
+- [x] Test: kết quả GDELT ở `foo.blogspot.com`, `baijiahao.baidu.com`, `miragenews.com` bị bỏ; cùng tên miền đó trong pool RSS không bị ảnh hưởng.
+- [x] Test: kết quả GDELT cùng host ứng viên, host bị chặn, `news.google.com`, tiêu đề không khớp đều bị bỏ.
+- [x] Test: GDELT trả text giới hạn tần suất 2 lần thì có cảnh báo và vẫn còn bằng chứng tìm kiếm Wikipedia.
+- [x] Test: tìm kiếm Wikipedia lỗi nhưng pool có bằng chứng thì không raise, trả bằng chứng pool.
+- [x] Test: pool có bằng chứng thì không gọi GDELT (đếm lời gọi transport giả).
+- [x] Test: ứng viên Wikipedia không gọi GDELT.
+- [x] Test throttle: hai lời gọi liên tiếp cách nhau ≥ 5,5 giây theo clock giả; host khác không bị chờ.
+- [x] Test CLI: `STORY_GDELT_ENABLED=0` thì không có request nào tới `api.gdeltproject.org`.
 
 ## Kiểm tra
 ```sh

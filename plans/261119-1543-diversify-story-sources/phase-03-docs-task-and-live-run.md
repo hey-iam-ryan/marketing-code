@@ -25,8 +25,8 @@ và một lần sau khi deploy (bản mới). Ghi vào Issue T081: số ứng vi
 qua kiểm chứng, số request GDELT/OpenRouter, các cảnh báo. Không ghi bí mật hay nội dung thô của bài.
 
 ## Tiêu chí nghiệm thu
-- [ ] `python3 scripts/roadmap.py check`, `python3 scripts/check_repo.py`, `git diff --check` đạt.
-- [ ] Runbook nêu đúng thứ tự đối chiếu và công tắc `STORY_GDELT_ENABLED`.
+- [x] `python3 scripts/roadmap.py check`, `python3 scripts/check_repo.py`, `git diff --check` đạt.
+- [x] Runbook nêu đúng thứ tự đối chiếu và công tắc `STORY_GDELT_ENABLED`.
 - [ ] Issue T081 có số đo trước và sau.
 
 ## Kiểm tra

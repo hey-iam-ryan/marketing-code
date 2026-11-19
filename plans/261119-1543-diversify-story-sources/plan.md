@@ -44,17 +44,17 @@ Phase 1 và 2 không sửa trùng file nên có thể giao 2 worker cook song so
 
 ## Tiêu chí nghiệm thu toàn plan
 
-- [ ] Với `--limit 10` và đủ nguồn, có tối đa 2 ứng viên Wikipedia; phần còn lại đến từ ít nhất 4 tên miền báo khác nhau
+- [x] Với `--limit 10` và đủ nguồn, có tối đa 2 ứng viên Wikipedia; phần còn lại đến từ ít nhất 4 tên miền báo khác nhau
       thuộc ít nhất 3 nhóm nguồn (test offline).
-- [ ] Danh mục mặc định có ít nhất 20 feed, tất cả đã kiểm sống trả 200 và có item, không cần redirect
+- [x] Danh mục mặc định có ít nhất 20 feed, tất cả đã kiểm sống trả 200 và có item, không cần redirect
       (transport không theo redirect).
-- [ ] Tin RSS không có cặp trong pool được tra GDELT. Kết quả GDELT chỉ thành bằng chứng khi khác tên miền, không bị chặn,
+- [x] Tin RSS không có cặp trong pool được tra GDELT. Kết quả GDELT chỉ thành bằng chứng khi khác tên miền, không bị chặn,
       `is_verification_source` đúng và `same_event` khớp tiêu đề.
-- [ ] Lỗi GDELT (giới hạn tần suất, JSON hỏng, timeout) và lỗi tìm kiếm Wikipedia chỉ là cảnh báo, không làm mất bằng chứng khác.
-- [ ] `STORY_GDELT_ENABLED=0` khôi phục hành vi đối chiếu cũ; `--no-wikipedia` vẫn chạy.
-- [ ] Planner không mất ứng viên từ feed mới.
-- [ ] Không sửa `content/trends.py`, `planner/trends.py`, `policy.BLOCKED_DOMAINS`.
-- [ ] Kiểm tra bắt buộc của `AGENTS.md` đạt: `python3 scripts/check_repo.py`, `git diff --check`,
+- [x] Lỗi GDELT (giới hạn tần suất, JSON hỏng, timeout) và lỗi tìm kiếm Wikipedia chỉ là cảnh báo, không làm mất bằng chứng khác.
+- [x] `STORY_GDELT_ENABLED=0` khôi phục hành vi đối chiếu cũ; `--no-wikipedia` vẫn chạy.
+- [x] Planner không mất ứng viên từ feed mới.
+- [x] Không sửa `content/trends.py`, `planner/trends.py`, `policy.BLOCKED_DOMAINS`.
+- [x] Kiểm tra bắt buộc của `AGENTS.md` đạt: `python3 scripts/check_repo.py`, `git diff --check`,
       `python3 scripts/roadmap.py check`, unittest của `services/ops`.
 - [ ] Master chạy thật `stories --limit 10 --top 5` trước merge và sau deploy (đã được phép), ghi phân bố nguồn trước và sau vào Issue T081.
 
