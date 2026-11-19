@@ -97,6 +97,9 @@ ACTIVITY_MAX_EVENTS_PER_JOB = 50
 # Dòng thời gian chỉ cần đủ tươi để người xem board thấy tiến độ; ghi mỗi nhịp
 # (90 giây) làm đọc manifest và fsync trên volume chậm chặn cả Dispatcher.
 ACTIVITY_MIN_INTERVAL_SECONDS = 30.0
+# Plugin chỉ đọc tệp ≤ 2 MiB (MAX_FILE_BYTES); vượt là bỏ **cả** nguồn, nên feed tự
+# giữ dưới ngân sách này: cắt bước con trước, rồi sự kiện, cuối cùng bỏ job cũ.
+ACTIVITY_FEED_MAX_BYTES = 1_500_000
 MAX_MANIFEST_CACHE_ENTRIES = 256
 MAX_CARD_TITLE_CHARS = 200
 MAX_FEED_TITLE_CHARS = 80
@@ -989,10 +992,12 @@ class DispatcherStore:
     ) -> bool:
         """Ghi một lần quan sát bước con (append-only, bảng ``job_step_events``).
 
-        Trả ``False`` khi job chưa tồn tại hoặc đúng lần quan sát đó đã được ghi
-        (cùng ``step``, ``outcome`` và ``ref``), nên nhịp sau/nhịp lại sau restart
-        không sinh dòng trùng. ``detail`` được làm sạch bằng cùng bộ lọc của feed
-        trước khi lưu: không URL, đường dẫn tuyệt đối, token hay chat id.
+        ``attempt`` là **lần thử** của bước: ``dispatcher_jobs.step_attempts + 1``, nên
+        lần đầu là 1 và mỗi lần Dispatcher thử lại sau lỗi là 2, 3… Trả ``False`` khi
+        job chưa tồn tại hoặc đúng lần thử đó đã ghi cùng ``step``/``outcome``/``ref``
+        (nhịp sau chỉ đọc lại, không sinh dòng trùng). ``detail`` được làm sạch bằng
+        cùng bộ lọc của feed trước khi lưu: không URL, đường dẫn tuyệt đối, token hay
+        chat id.
         """
         if not isinstance(content_id, str) or not content_id:
             raise ValueError("content_id phải là chuỗi không rỗng")
@@ -1009,13 +1014,18 @@ class DispatcherStore:
         )
         with self._lock, self._tx() as conn:
             row = conn.execute(
-                "SELECT state FROM dispatcher_jobs WHERE content_id = ?",
+                "SELECT state, step_attempts FROM dispatcher_jobs"
+                " WHERE content_id = ?",
                 (content_id,),
             ).fetchone()
             if row is None:
                 return False
+            state = str(row["state"])
+            # Lần thử của bước theo bộ đếm Dispatcher: lần đầu là 1, sau mỗi lần
+            # ``_hold`` là 2, 3… nên 5 lần lỗi giống nhau vẫn hiện 5 lần thử.
+            attempt = max(1, int(row["step_attempts"] or 0) + 1)
             last = conn.execute(
-                "SELECT outcome, ref FROM job_step_events"
+                "SELECT outcome, ref, attempt FROM job_step_events"
                 " WHERE content_id = ? AND step = ? ORDER BY id DESC LIMIT 1",
                 (content_id, step),
             ).fetchone()
@@ -1024,15 +1034,10 @@ class DispatcherStore:
                 and str(last["outcome"]) == outcome
                 and ref is not None
                 and last["ref"] == ref
+                and int(last["attempt"] or 0) == attempt
             ):
+                # Cùng một lần thử, cùng mốc: nhịp sau chỉ đọc lại, không ghi trùng.
                 return False
-            attempt = 1 + int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM job_step_events"
-                    " WHERE content_id = ? AND step = ?",
-                    (content_id, step),
-                ).fetchone()[0]
-            )
             conn.execute(
                 "INSERT INTO job_step_events"
                 " (content_id, at, state, step, outcome, attempt, detail, ref)"
@@ -1040,7 +1045,7 @@ class DispatcherStore:
                 (
                     content_id,
                     float(self._clock()),
-                    str(row["state"]),
+                    state,
                     step,
                     outcome,
                     attempt,
@@ -1516,15 +1521,25 @@ _JOB_ACTORS: Mapping[str, str | None] = {
 _TRANSITION_ACTORS: Mapping[tuple[str | None, str], str] = {
     (None, NEW): "hermes",
     (NEW, TEXT_DONE): "copywriter",
+    (NEW, REJECTED): "ops",
     (TEXT_DONE, SCRIPT_REVIEW): "ops",
+    (TEXT_DONE, REJECTED): "ops",
     (SCRIPT_REVIEW, RENDERING): "director",
     (SCRIPT_REVIEW, TEXT_DONE): "director",
-    (RENDERING, RENDERED): "video-factory",
-    (RENDERED, PACKAGED): "ops",
-    (PACKAGED, PACKAGE_REVIEW): "ops",
-    (PACKAGE_REVIEW, QUEUED): "publisher",
     (SCRIPT_REVIEW, REJECTED): "director",
-    (NEW, REJECTED): "director",
+    (RENDERING, RENDERED): "video-factory",
+    (RENDERING, TEXT_DONE): "ops",
+    (RENDERING, REJECTED): "ops",
+    (RENDERED, PACKAGED): "ops",
+    (RENDERED, TEXT_DONE): "ops",
+    (RENDERED, REJECTED): "ops",
+    (PACKAGED, PACKAGE_REVIEW): "ops",
+    (PACKAGED, TEXT_DONE): "ops",
+    (PACKAGED, REJECTED): "ops",
+    (PACKAGE_REVIEW, QUEUED): "publisher",
+    (PACKAGE_REVIEW, PACKAGED): "ops",
+    (PACKAGE_REVIEW, TEXT_DONE): "ops",
+    (PACKAGE_REVIEW, REJECTED): "director",
 }
 _GATE_STEP_OUTCOMES: Mapping[str, str] = {
     STEP_OUTCOME_OK: "passed",
@@ -1688,7 +1703,8 @@ def _feed_publish(raw: object) -> dict[str, Any]:
 
     Reader cũ trả chuỗi ``remote_id`` (YouTube: mã video 11 ký tự). Hợp đồng mới cho
     phép mapping ``{link, video_id, published_at, account}``; cả hai đều được nhận để
-    ``runner.py`` (T075) nâng cấp sau mà không phải sửa feed.
+    ``runner.py`` (T075) nâng cấp sau mà không phải sửa feed. Link chỉ nhận URL
+    ``http(s)`` — chuỗi khác (``javascript:``, ``ftp:``) bị bỏ, không đưa lên dashboard.
     """
     result: dict[str, Any] = {
         "link": None,
@@ -1698,7 +1714,9 @@ def _feed_publish(raw: object) -> dict[str, Any]:
     }
     if isinstance(raw, Mapping):
         link = raw.get("link")
-        if isinstance(link, str) and link.strip():
+        if isinstance(link, str) and re.match(
+            r"^https?://", link.strip(), re.IGNORECASE
+        ):
             result["link"] = _sanitize_feed_link(link)
         video = raw.get("video_id", raw.get("videoId"))
         if isinstance(video, str) and video.strip():
@@ -1799,6 +1817,61 @@ def _activity_job(
     }
 
 
+def _feed_json_bytes(value: object) -> int:
+    """Số byte UTF-8 của payload khi ghi đúng như ``_write_json_atomic``."""
+    return len(
+        json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    )
+
+
+def _trim_feed_to_budget(
+    payload: dict[str, Any], max_bytes: int
+) -> dict[str, Any]:
+    """Giữ tệp feed dưới ngân sách byte: cắt bước con (job cũ trước), rồi sự kiện.
+
+    Job cũ bị cắt trước để job mới — thứ Giám đốc đang xem — giữ đủ chi tiết. Nếu
+    vẫn vượt sau khi bỏ hết bước con và sự kiện (dữ liệu cực đoan), bỏ cả job cũ
+    nhất và đặt ``truncated``; nhờ vậy tệp không bao giờ vượt ngân sách và plugin
+    không bỏ toàn bộ nguồn vì quá 2 MiB.
+    """
+    if (
+        isinstance(max_bytes, bool)
+        or not isinstance(max_bytes, int)
+        or max_bytes <= 0
+    ):
+        raise ValueError("max_bytes phải là số nguyên dương")
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return payload
+    size = _feed_json_bytes(payload)
+    if size <= max_bytes:
+        return payload
+    for job in reversed(jobs):  # danh sách xếp job mới trước; cũ nhất ở cuối
+        if size <= max_bytes:
+            break
+        steps = job.get("steps")
+        if not isinstance(steps, list) or not steps:
+            continue
+        # Trừ dư một chút cho ``steps_truncated`` và dấu ngoặc; cắt dư thì vô hại.
+        size -= max(0, _feed_json_bytes(steps) - 48)
+        job["steps"] = []
+        job["steps_truncated"] = True
+    size = _feed_json_bytes(payload)
+    for job in reversed(jobs):
+        if size <= max_bytes:
+            break
+        events = job.get("events")
+        if not isinstance(events, list) or not events:
+            continue
+        size -= max(0, _feed_json_bytes(events) - 48)
+        job["events"] = []
+        job["events_truncated"] = True
+    while _feed_json_bytes(payload) > max_bytes and jobs:
+        jobs.pop()
+        payload["truncated"] = True
+    return payload
+
+
 def build_activity_feed(
     store: DispatcherStore,
     now: float,
@@ -1807,6 +1880,7 @@ def build_activity_feed(
     max_jobs: int = ACTIVITY_MAX_JOBS,
     max_events: int = ACTIVITY_MAX_EVENTS_PER_JOB,
     max_steps: int = MAX_FEED_STEPS_PER_JOB,
+    max_bytes: int = ACTIVITY_FEED_MAX_BYTES,
     max_step_attempts: int = DEFAULT_MAX_STEP_ATTEMPTS,
     approval_reader: Callable[[str, str], Mapping[str, Any] | None] | None = None,
     publish_reader: Callable[[str], object] | None = None,
@@ -1828,6 +1902,10 @@ def build_activity_feed(
     package_qa), ``script_hash``, ``package_hash``, ``actor``, ``videoId``/``publishAt``.
     Reader cũ bỏ qua trường lạ; consumer kiểm tra version bằng dấu ``!=`` (kanban-mirror)
     vẫn đọc được, nên việc tăng version chờ tới khi service đó nhận ``>=``.
+
+    Tệp luôn nằm dưới ``max_bytes`` (mặc định :data:`ACTIVITY_FEED_MAX_BYTES`): quá
+    ngân sách thì cắt bước con của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ —
+    plugin bỏ **toàn bộ** nguồn khi tệp vượt 2 MiB.
     """
     moment = float(now)
     cutoff = moment - max(0.0, float(window_seconds))
@@ -1852,13 +1930,14 @@ def build_activity_feed(
         )
         for job in selected[:max_jobs]
     ]
-    return {
+    payload = {
         "version": ACTIVITY_FEED_VERSION,
         "generated_at": moment,
         "window_seconds": float(window_seconds),
         "truncated": truncated,
         "jobs": jobs,
     }
+    return _trim_feed_to_budget(payload, max_bytes)
 
 
 def _write_json_atomic(path: str, payload: Mapping[str, Any], *, prefix: str) -> None:
@@ -3333,7 +3412,13 @@ class Dispatcher:
                 ref=job.script_hash,
             )
             raise StepError("bước đóng gói không trả package_hash")
-        self._record_package_gates(job, result)
+        try:
+            self._record_package_gates(job, result)
+        except Exception:
+            self._log.warning(
+                "Dispatcher: không ghi được cổng đóng gói của %s; bỏ qua",
+                job.content_id,
+            )
         # Bước thật ghi manifest.json và thêm file kết quả, nên fingerprint phải chụp
         # SAU khi chạy: fingerprint của gói trước khi chạy không bao giờ khớp gói đã
         # đóng và làm cache hash trượt ở mọi nhịp chờ duyệt. Hash được đọc lại từ đĩa
@@ -3551,6 +3636,10 @@ class Dispatcher:
         try:
             outcome, detail, ref = _factcheck_observation(brief)
         except Exception:
+            self._log.warning(
+                "Dispatcher: không chấm được fact check của %s; bỏ qua cổng",
+                job.content_id,
+            )
             return
         self._record_step(job, STEP_FACTCHECK, outcome, detail=detail, ref=ref)
 
@@ -4512,7 +4601,7 @@ class PackagePipelineStep:
             err=err,
         )
         if code != 0:
-            detail = _truncate(_tail(err.getvalue() or out.getvalue()), 400)
+            detail = _qa_failure_detail(out.getvalue(), err.getvalue())
             raise StepError(f"đóng gói/QA thất bại (mã {code}): {detail}")
         manifest = package.read_manifest(self._out_root, content_id)
         if manifest.get("state") != "packaged":
@@ -4553,21 +4642,55 @@ def _tail(text: str) -> str:
 def _json_object_from_output(text: str) -> Mapping[str, Any] | None:
     """Đọc object JSON cuối trong stdout của ``run_package --json``.
 
-    CLI in cảnh báo QA (``⚠️ …``) trước khối JSON, nên bỏ mọi dòng trước dòng ``{``
-    đầu tiên rồi parse phần còn lại; hỏng hay rỗng thì trả ``None``.
+    CLI in cảnh báo QA (``⚠️ …``) trước khối JSON, nên bỏ mọi dòng trước dòng bắt
+    đầu bằng ``{`` rồi parse phần còn lại (một dòng hoặc nhiều dòng); hỏng hay rỗng
+    thì trả ``None``.
     """
     if not isinstance(text, str) or not text.strip():
         return None
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if line.strip() != "{":
+        if not line.strip().startswith("{"):
             continue
         try:
             data = json.loads("\n".join(lines[index:]))
         except ValueError:
-            return None
+            try:
+                data = json.loads(line.strip())
+            except ValueError:
+                continue
         return data if isinstance(data, Mapping) else None
     return None
+
+
+def _qa_failure_detail(stdout: str, stderr: str) -> str:
+    """Chi tiết lỗi đóng gói/QA cho ``last_error``, thẻ và feed.
+
+    Với ``--json``, ``run_package`` in **cả object QA** khi QA trượt; cắt đuôi JSON
+    sẽ mất tên luật, nên đọc object và ghép các finding lỗi thành ``[code] message``.
+    Không đọc được object (lỗi model/hạn mức/cấu hình) thì lùi về đuôi stderr/stdout
+    như trước.
+    """
+    payload = _json_object_from_output(stdout)
+    if isinstance(payload, Mapping):
+        findings = payload.get("findings")
+        lines: list[str] = []
+        if isinstance(findings, list):
+            for item in findings:
+                if not isinstance(item, Mapping) or item.get("level") != "error":
+                    continue
+                code = item.get("code")
+                label = (
+                    str(code).strip()
+                    if isinstance(code, str) and code.strip()
+                    else "qa"
+                )
+                message = item.get("message")
+                text = str(message).strip() if isinstance(message, str) else ""
+                lines.append(f"[{label}] {text}".strip())
+        if lines:
+            return _truncate("; ".join(lines), 400)
+    return _truncate(_tail(stderr or stdout), 400)
 
 
 # Tối đa số lần gọi model ``motion`` cho một cặp (digest kịch bản, digest voice.json).
@@ -5861,6 +5984,7 @@ def _failure_detail(payload: Mapping[str, Any] | None) -> str:
 
 __all__ = [
     "ACTIVITY_FEED_VERSION",
+    "ACTIVITY_FEED_MAX_BYTES",
     "ACTIVITY_FILE_ENV",
     "ACTIVITY_MAX_EVENTS_PER_JOB",
     "ACTIVITY_MAX_JOBS",

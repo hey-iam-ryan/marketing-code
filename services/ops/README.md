@@ -1898,15 +1898,23 @@ trường mới, nên `kanban-mirror` (kiểm tra `version != 1`) và mọi cons
   xong, lỗi), `factcheck` (thẻ brief: mỗi tình tiết cần ≥2 tên miền nguồn, chỉ ghi nhận,
   không chặn bước chữ), `package_qa` (kết quả QA của lượt đóng gói). Lỗi ghi bước con chỉ
   là WARNING, không đổi bước chính; nhịp sau ghi lại đúng lần quan sát mới (cùng
-  `step`/`outcome`/`ref` thì bỏ qua).
+  `step`/`outcome`/`ref`/`attempt` thì bỏ qua).
 - **Mỗi job trong feed thêm**: `gates` (sáu cổng: `fact_check`, `brand_guard`,
   `frame_review`, `package_qa`, `script_approval`, `package_approval`; mỗi cổng có
   `recorded`, `outcome`, `attempt`, `detail`, `actor`, `at`), `steps` (tối đa 40 bước con
   mới nhất, `steps_truncated` khi cắt), `script_hash`, `package_hash`, `actor` (vai đang
-  giữ job: `copywriter`/`ops`/`director`/`video-factory`/`publisher`), `videoId` và
-  `publishAt` khi biết. Mỗi sự kiện chuyển trạng thái cũng có `actor`. `publish_link` giữ
-  nguyên nghĩa cũ; reader đăng có thể trả chuỗi `remote_id` (YouTube: mã video) hoặc
-  mapping `{link, video_id, published_at, account}` — `runner.py` nâng cấp sau (T075).
+  giữ job: `copywriter`/`ops`/`director`/`video-factory`/`publisher`; job `rejected` có
+  `actor: null` vì không suy ra được vai từ trạng thái), `videoId` và `publishAt` khi biết.
+  Mỗi sự kiện chuyển trạng thái cũng có `actor`. `publish_link` giữ nguyên nghĩa cũ;
+  reader đăng có thể trả chuỗi `remote_id` (YouTube: mã video) hoặc mapping
+  `{link, video_id, published_at, account}` — chỉ link `http(s)` được nhận, và
+  `runner.py` nâng cấp sau (T075). Cổng Brand Guard không có `at` (manifest không ghi mốc
+  riêng cho điểm), nên `at` của cổng này là `null`. `attempt` là **lần thử** của bước
+  (`dispatcher_jobs.step_attempts + 1`): lần đầu 1, mỗi lần thử lại sau lỗi 2, 3…
+- **Ngân sách tệp**: `dispatcher-activity.json` luôn dưới `ACTIVITY_FEED_MAX_BYTES`
+  (1,5 MB, chừa biên so với 2 MiB mà plugin chấp nhận): quá ngân sách thì cắt bước con
+  của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ — plugin bỏ **toàn bộ** nguồn nếu
+  tệp vượt 2 MiB.
 - **Làm sạch**: `detail` đi qua cùng bộ lọc của feed trước khi lưu (không URL, đường dẫn
   tuyệt đối, token, chat id, user id) và được lọc lại khi đọc; hash chỉ là `sha256:…`,
   `videoId` là mã công khai. Không có nguyên văn tin nhắn duyệt.

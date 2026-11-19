@@ -48,6 +48,7 @@ from dispatcher import (  # noqa: E402
     DispatcherStore,
     GitHubCardSource,
     GitHubCardUpdater,
+    PackagePipelineStep,
     PackageResult,
     RenderStatus,
     StepError,
@@ -5770,15 +5771,52 @@ class StepEventStoreTest(unittest.TestCase):
         self.assertEqual(event.at, NOW)
         self.assertGreater(event.id, 0)
 
-    def test_attempt_counts_observations_of_the_same_step(self):
-        for ref, outcome in (("a", "started"), ("b", "failed"), ("c", "ok")):
+    def test_attempt_follows_the_dispatcher_retry_counter(self):
+        self.assertTrue(
+            self.store.record_step_event(
+                CONTENT_ID, step="render", outcome="failed", detail="boom", ref="m1"
+            )
+        )
+        # Dispatcher._hold tăng bộ đếm của bước sau mỗi lần lỗi.
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                now=NOW,
+                step_attempts=1,
+                step_key="render",
+            )
+        )
+        self.assertTrue(
+            self.store.record_step_event(
+                CONTENT_ID, step="render", outcome="failed", detail="boom", ref="m1"
+            )
+        )
+
+        self.assertEqual([event.attempt for event in self.steps()], [1, 2])
+
+    def test_five_identical_failures_on_retries_show_five_attempts(self):
+        for attempt in range(5):
+            self.assertTrue(
+                self.store.update(
+                    CONTENT_ID,
+                    expected_state=NEW,
+                    now=NOW,
+                    step_attempts=attempt,
+                    step_key="render",
+                )
+            )
             self.assertTrue(
                 self.store.record_step_event(
-                    CONTENT_ID, step="voice", outcome=outcome, ref=ref
+                    CONTENT_ID,
+                    step="render",
+                    outcome="failed",
+                    detail="cùng một lỗi",
+                    ref="m1",
                 )
             )
 
-        self.assertEqual([event.attempt for event in self.steps()], [1, 2, 3])
+        self.assertEqual([event.attempt for event in self.steps()], [1, 2, 3, 4, 5])
 
     def test_identical_observation_is_not_recorded_twice(self):
         self.assertTrue(
@@ -5868,7 +5906,6 @@ class StepEventStoreTest(unittest.TestCase):
         events = self.steps(limit=2)
 
         self.assertEqual([event.detail for event in events], ["pass 3", "pass 4"])
-        self.assertEqual([event.attempt for event in events], [4, 5])
 
     def test_latest_step_events_returns_one_row_per_step(self):
         for step, outcome, ref in (
@@ -6019,6 +6056,39 @@ class StepRecordingTest(BaseDispatcherTest):
                 self.tick(self.dispatcher())
 
         self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+
+    def test_a_malformed_package_gate_never_fails_the_step(self):
+        class BrokenMapping(dict):
+            def get(self, key, default=None):
+                raise RuntimeError("boom")
+
+        class BrokenPackage(FakePackageStep):
+            def run(self, content_id, now):
+                self.calls += 1
+                return PackageResult(
+                    package_hash=self.package_hash,
+                    qa=BrokenMapping(),
+                    frame_review=BrokenMapping(),
+                )
+
+        self.package_step = BrokenPackage()
+        self.seed(RENDERED)
+        job = self.store.get(CONTENT_ID)
+
+        with self.assertLogs(level="WARNING"):
+            self.dispatcher()._step_package(job, NOW, [])
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, PACKAGED)
+
+    def test_a_factcheck_failure_logs_a_warning_and_keeps_the_step(self):
+        with mock.patch(
+            "dispatcher._factcheck_observation", side_effect=RuntimeError("boom")
+        ):
+            with self.assertLogs(level="WARNING"):
+                self.tick(self.dispatcher())
+
+        self.assertEqual(self.store.get(CONTENT_ID).state, TEXT_DONE)
+        self.assertEqual(self.factcheck_steps(), [])
 
 
 class ActivityFeedGatesTest(BaseDispatcherTest):
@@ -6214,6 +6284,108 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
         self.assertNotIn("-1001234567890", rendered)
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz", rendered)
 
+    def test_mapping_link_accepts_only_http_urls(self):
+        self.seed(QUEUED)
+
+        unsafe = self.feed(
+            publish_reader=lambda content_id: {
+                "link": "javascript:alert(1)",
+                "video_id": "abc123",
+            }
+        )["jobs"][0]
+        self.assertIsNone(unsafe["publish_link"])
+        self.assertEqual(unsafe["videoId"], "abc123")
+
+        safe = self.feed(
+            publish_reader=lambda content_id: {"link": "https://youtu.be/abc123"}
+        )["jobs"][0]
+        self.assertEqual(safe["publish_link"], "https://youtu.be/abc123")
+
+    def test_steps_carry_the_attempt_number(self):
+        self.seed(NEW)
+        self.store.record_step_event(CONTENT_ID, step="render", outcome="failed")
+        self.assertTrue(
+            self.store.update(
+                CONTENT_ID,
+                expected_state=NEW,
+                now=NOW,
+                step_attempts=1,
+                step_key="render",
+            )
+        )
+        self.store.record_step_event(CONTENT_ID, step="render", outcome="failed")
+
+        steps = self.feed()["jobs"][0]["steps"]
+
+        self.assertEqual([step["attempt"] for step in steps], [1, 2])
+
+    def feed_bytes(self, feed):
+        return len(json.dumps(feed, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+
+    def test_feed_is_trimmed_to_the_byte_budget_oldest_steps_first(self):
+        for content_id, number in ((CONTENT_ID, 7), (OTHER_CONTENT_ID, 8)):
+            self.store.create(
+                content_id=content_id, card_number=number, now=NOW + number
+            )
+            for index in range(5):
+                self.store.record_step_event(
+                    content_id,
+                    step="motion",
+                    outcome="ok",
+                    detail="x" * 120,
+                    ref=f"{content_id}-{index}",
+                )
+        full = build_activity_feed(self.store, NOW + 100)
+        budget = self.feed_bytes(full) - 1
+
+        trimmed = build_activity_feed(self.store, NOW + 100, max_bytes=budget)
+
+        self.assertLessEqual(self.feed_bytes(trimmed), budget)
+        jobs = {job["content_id"]: job for job in trimmed["jobs"]}
+        self.assertEqual(trimmed["jobs"][0]["content_id"], OTHER_CONTENT_ID)
+        self.assertEqual(jobs[CONTENT_ID]["steps"], [])
+        self.assertTrue(jobs[CONTENT_ID]["steps_truncated"])
+        self.assertGreater(len(jobs[OTHER_CONTENT_ID]["steps"]), 0)
+
+    def test_feed_trims_events_when_steps_are_not_enough(self):
+        for content_id, number in ((CONTENT_ID, 7), (OTHER_CONTENT_ID, 8)):
+            self.store.create(
+                content_id=content_id, card_number=number, now=NOW + number
+            )
+            self.clock = NOW + number + 1
+            self.store.update(
+                content_id,
+                expected_state=NEW,
+                new_state=TEXT_DONE,
+                now=NOW + number + 1,
+            )
+            self.store.update(
+                content_id,
+                expected_state=TEXT_DONE,
+                new_state=SCRIPT_REVIEW,
+                now=NOW + number + 2,
+                script_request="script-1",
+            )
+        full = build_activity_feed(self.store, NOW + 100)
+        budget = self.feed_bytes(full) - 1
+
+        trimmed = build_activity_feed(self.store, NOW + 100, max_bytes=budget)
+
+        self.assertLessEqual(self.feed_bytes(trimmed), budget)
+        jobs = {job["content_id"]: job for job in trimmed["jobs"]}
+        self.assertEqual(jobs[CONTENT_ID]["events"], [])
+        self.assertTrue(jobs[CONTENT_ID]["events_truncated"])
+        self.assertGreater(len(jobs[OTHER_CONTENT_ID]["events"]), 0)
+
+    def test_feed_drops_the_oldest_jobs_when_the_budget_is_tiny(self):
+        self.seed(NEW)
+
+        feed = build_activity_feed(self.store, NOW, max_bytes=300)
+
+        self.assertLessEqual(self.feed_bytes(feed), 300)
+        self.assertEqual(feed["jobs"], [])
+        self.assertTrue(feed["truncated"])
+
 
 class RenderStepObservationTest(unittest.TestCase):
     """VideoFactoryRenderStep ghi bước con voice/motion/director/render khi có store."""
@@ -6371,3 +6543,190 @@ class RenderStepObservationTest(unittest.TestCase):
         ]
         self.assertEqual([event.outcome for event in director], ["skipped"])
         self.assertEqual(director[0].detail, "disabled")
+
+
+class PackagePipelineStepTest(unittest.TestCase):
+    """Bước đóng gói thật với runner giả: đọc QA/frame review, lỗi QA có tên luật."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "packages"
+        self.root.mkdir()
+
+    def make_step(self):
+        return PackagePipelineStep(
+            out_root=str(self.root), repo_root=str(self.root), environ={}
+        )
+
+    def test_qa_failure_reports_the_failed_rules_not_raw_json(self):
+        def fake_main(argv, *, environ, transport, out, err):
+            print(
+                json.dumps(
+                    {
+                        "content_id": CONTENT_ID,
+                        "ok": False,
+                        "rules": ["caption", "labels"],
+                        "video": None,
+                        "findings": [
+                            {
+                                "rule": "caption",
+                                "code": "caption_missing",
+                                "level": "error",
+                                "message": "Thiếu caption YouTube",
+                            },
+                            {
+                                "rule": "labels",
+                                "code": "ai_label",
+                                "level": "error",
+                                "message": "Thiếu nhãn AI",
+                            },
+                            {
+                                "rule": "caption",
+                                "code": "caption_long",
+                                "level": "warning",
+                                "message": "Caption dài",
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                file=out,
+            )
+            return 1
+
+        with mock.patch("content.run_package.main", side_effect=fake_main):
+            with self.assertRaises(StepError) as raised:
+                self.make_step().run(CONTENT_ID, NOW)
+
+        message = str(raised.exception)
+        self.assertIn("[caption_missing] Thiếu caption YouTube", message)
+        self.assertIn("[ai_label] Thiếu nhãn AI", message)
+        self.assertNotIn("caption_long", message)
+        self.assertNotIn("{", message)
+        self.assertNotIn('"findings"', message)
+
+    def test_qa_failure_falls_back_to_the_output_tail(self):
+        def fake_main(argv, *, environ, transport, out, err):
+            print("❌ Lỗi model: hết hạn mức", file=err)
+            return 3
+
+        with mock.patch("content.run_package.main", side_effect=fake_main):
+            with self.assertRaises(StepError) as raised:
+                self.make_step().run(CONTENT_ID, NOW)
+
+        self.assertIn("hết hạn mức", str(raised.exception))
+
+    def test_packaged_run_returns_qa_and_frame_review(self):
+        def fake_main(argv, *, environ, transport, out, err):
+            write_package(self.root, state="packaged")
+            print("⚠️  [caption] Caption dài", file=out)
+            print(
+                json.dumps(
+                    {
+                        "content_id": CONTENT_ID,
+                        "state": "packaged",
+                        "package_hash": "sha256:" + "b" * 64,
+                        "qa": {
+                            "ok": True,
+                            "rules": ["a", "b"],
+                            "findings": [
+                                {"level": "warning", "code": "w", "message": "m"}
+                            ],
+                        },
+                        "frame_review": {
+                            "status": "reviewed",
+                            "frames_reviewed": 4,
+                            "scenes_covered": 2,
+                            "scenes_total": 2,
+                            "avg_score": 4.5,
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                file=out,
+            )
+            return 0
+
+        with mock.patch("content.run_package.main", side_effect=fake_main):
+            result = self.make_step().run(CONTENT_ID, NOW)
+
+        self.assertEqual(result.qa["ok"], True)
+        self.assertEqual(result.qa["rules"], ["a", "b"])
+        self.assertEqual(result.frame_review["status"], "reviewed")
+        self.assertEqual(
+            result.package_hash,
+            package.read_manifest(self.root, CONTENT_ID)["package_hash"],
+        )
+
+    def test_a_missing_frame_review_is_marked_disabled(self):
+        def fake_main(argv, *, environ, transport, out, err):
+            write_package(self.root, state="packaged")
+            print(json.dumps({"qa": {"ok": True, "rules": []}}), file=out)
+            return 0
+
+        with mock.patch("content.run_package.main", side_effect=fake_main):
+            result = self.make_step().run(CONTENT_ID, NOW)
+
+        self.assertEqual(
+            result.frame_review, {"status": "review_skipped", "reason": "disabled"}
+        )
+
+    def test_json_object_parser_skips_warning_lines(self):
+        from dispatcher import _json_object_from_output
+
+        self.assertEqual(
+            _json_object_from_output('⚠️  [w] cảnh báo\n{"qa": {"ok": true}}\n'),
+            {"qa": {"ok": True}},
+        )
+        self.assertIsNone(_json_object_from_output(""))
+        self.assertIsNone(_json_object_from_output("⚠️  chỉ có cảnh báo"))
+        self.assertIsNone(_json_object_from_output("{not json"))
+        self.assertIsNone(_json_object_from_output("[1, 2]"))
+
+
+class TransitionActorsTest(unittest.TestCase):
+    """Mỗi cặp chuyển trạng thái hợp lệ có đúng một vai thực hiện, không rơi về mặc định."""
+
+    def test_every_allowed_transition_has_an_explicit_actor(self):
+        import dispatcher
+
+        roles = {
+            "hermes",
+            "copywriter",
+            "ops",
+            "director",
+            "video-factory",
+            "publisher",
+        }
+        self.assertIn((None, dispatcher.NEW), dispatcher._TRANSITION_ACTORS)
+        for source, targets in dispatcher.ALLOWED_TRANSITIONS.items():
+            for target in targets:
+                with self.subTest(source=source, target=target):
+                    self.assertIn(
+                        (source, target), dispatcher._TRANSITION_ACTORS
+                    )
+                    self.assertIn(
+                        dispatcher._TRANSITION_ACTORS[(source, target)], roles
+                    )
+        self.assertTrue(set(dispatcher._TRANSITION_ACTORS.values()) <= roles)
+
+    def test_rejections_name_the_director_only_from_a_review_step(self):
+        import dispatcher
+
+        self.assertEqual(
+            dispatcher._TRANSITION_ACTORS[
+                (dispatcher.SCRIPT_REVIEW, dispatcher.REJECTED)
+            ],
+            "director",
+        )
+        self.assertEqual(
+            dispatcher._TRANSITION_ACTORS[
+                (dispatcher.PACKAGE_REVIEW, dispatcher.REJECTED)
+            ],
+            "director",
+        )
+        self.assertEqual(
+            dispatcher._TRANSITION_ACTORS[(dispatcher.NEW, dispatcher.REJECTED)],
+            "ops",
+        )
