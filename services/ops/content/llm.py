@@ -108,6 +108,11 @@ _QUOTA_HINTS = re.compile(
     r"quota|rate[ -]?limit|free-models-per-day|insufficient[ _-]credit|exhaust",
     re.IGNORECASE,
 )
+# T059: thông điệp lỗi của provider được làm sạch trước khi vào ModelError: bỏ ký tự điều
+# khiển, gộp khoảng trắng, tối đa 200 ký tự. Chỉ đọc ``error.message``; không bao giờ đọc
+# header, key hay thân request.
+MAX_PROVIDER_ERROR_CHARS = 200
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class LLMError(Exception):
@@ -261,6 +266,35 @@ def _raw_quota_hint(raw: object) -> bool:
     if isinstance(payload, Mapping):
         return _is_quota_error(payload.get("error") or payload)
     return _is_quota_error(payload)
+
+
+def _clean_provider_text(value: str) -> str:
+    """Bỏ ký tự điều khiển, gộp khoảng trắng và cắt còn tối đa 200 ký tự."""
+    text = _CONTROL_CHARS.sub(" ", value)
+    return " ".join(text.split())[:MAX_PROVIDER_ERROR_CHARS]
+
+
+def _provider_error_message(raw: object) -> str:
+    """Đọc ``error.message`` trong thân JSON của provider; dạng khác trả chuỗi rỗng.
+
+    Chỉ nhận object ``error`` có ``message`` dạng chuỗi. ``error`` dạng chuỗi có thể là key
+    hoặc nội dung không an toàn nên không bao giờ được chép vào thông điệp lỗi.
+    """
+    if not isinstance(raw, (bytes, bytearray)):
+        return ""
+    try:
+        payload = json.loads(bytes(raw).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, Mapping):
+        return ""
+    error = payload.get("error")
+    if not isinstance(error, Mapping):
+        return ""
+    message = error.get("message")
+    if not isinstance(message, str):
+        return ""
+    return _clean_provider_text(message)
 
 
 def _request_limit(role: str) -> int:
@@ -496,12 +530,21 @@ class ChatClient:
                 raise QuotaExhausted(
                     f"vai trò {self._role} gặp HTTP {status} báo hết hạn mức {quota}; dừng, {stop}"
                 )
+            # T059: nêu provider, model và thông điệp thật của provider để phân biệt lỗi
+            # model id/đường dẫn với lỗi tham số; không kết luận JSON mode là nguyên nhân.
+            message = (
+                f"vai trò {self._role} gặp HTTP {status} từ {self._provider_name} "
+                f"(model {_clean_provider_text(self._model)})"
+            )
+            detail = _provider_error_message(raw)
+            if detail:
+                message += f": {detail}"
             if status == 404 and response_format is not None:
-                raise ModelError(
-                    f"{self._provider_name} trả HTTP 404; model có thể không hỗ trợ "
-                    "response_format (JSON mode) hoặc tham số khác của request"
+                message += (
+                    "; một khả năng: model không tồn tại hoặc không hỗ trợ "
+                    "response_format (JSON mode) hay tham số khác của request"
                 )
-            raise ModelError(f"{self._provider_name} trả HTTP {status}")
+            raise ModelError(message)
         if not isinstance(raw, (bytes, bytearray)):
             raise ModelError(f"{self._provider_name} trả thân không phải bytes")
         try:
