@@ -75,7 +75,7 @@ Tiến độ: 9/15
 | T040 | Công cụ dựng gói thử chỉ có chữ cho dry-run Telegram (T019 giai đoạn A) | xong | — | #152 |
 | T060 | [Vuong] Thống nhất tên tài khoản đích và kiểm khớp khi deploy | xong | — | #291 |
 | T071 | [Ryan] Hermes song ngữ: SOUL và skill tiếng Anh (01a); giao diện Ops tiếng Anh sau 2 tuần (01b) | dang-lam | — | #373 |
-| T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | inbox | T072 | #377 |
+| T075 | [Max] Hẹn giờ đăng YouTube bằng publishAt (bản nhỏ) | dang-lam | T072 | #377 |
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | ready | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
 

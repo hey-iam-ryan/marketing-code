@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Iterator, Mapping, Protocol
 
+from publish_slots import MIN_LEAD_SECONDS, PublishSchedule, format_rfc3339_utc
+
 
 class State(str, Enum):
     """Trạng thái của một job trong hàng đợi."""
@@ -83,6 +85,10 @@ def parse_queue_map(label: str, value: str) -> dict[str, str]:
     return queues
 
 
+# Gần giờ đăng hơn mức này thì không xóa video đã hẹn nữa: YouTube có thể đã cho lên.
+PUBLISH_CANCEL_GUARD_SECONDS = 60.0
+
+
 @dataclass(frozen=True)
 class Job:
     content_id: str
@@ -96,6 +102,20 @@ class Job:
     last_error: str | None
     # Mốc chuyển trạng thái gần nhất; báo cáo định kỳ dùng để lọc theo cửa sổ thời gian.
     updated_at: float = 0.0
+    # Giờ đăng theo lịch (T075): job vẫn tải lên ngay, YouTube giữ video riêng tư tới mốc này.
+    publish_at: float | None = None
+
+
+@dataclass(frozen=True)
+class ScheduledCancellation:
+    """Một dòng sổ hủy video đã hẹn giờ (append-only)."""
+
+    content_id: str
+    account: str
+    remote_id: str
+    publish_at: float
+    cancelled_at: float
+    reason: str
 
 
 _SCHEMA = """
@@ -110,6 +130,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     run_at          REAL NOT NULL,
     last_error      TEXT,
     updated_at      REAL NOT NULL,
+    publish_at      REAL,
     PRIMARY KEY (content_id, account)
 ) WITHOUT ROWID;
 
@@ -118,6 +139,16 @@ CREATE INDEX IF NOT EXISTS idx_jobs_due ON jobs(state, next_attempt_at);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_cancellations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_id  TEXT NOT NULL,
+    account     TEXT NOT NULL,
+    remote_id   TEXT NOT NULL,
+    publish_at  REAL NOT NULL,
+    cancelled_at REAL NOT NULL,
+    reason      TEXT NOT NULL
 );
 """
 
@@ -153,6 +184,9 @@ class OpsQueue:
         # trong lúc gọi mạng). Chỉ một lượt publish_due chạy tại một thời điểm.
         self._publish_lock = threading.RLock()
         self._closed = False
+        # Lịch đăng (T075) và nền tảng gắn sau khi dựng (đường hủy cần gọi xóa video).
+        self._schedule: PublishSchedule | None = None
+        self._platform: Platform | None = None
 
         # Luồng đọc nút duyệt (approvals) gọi approve/get/cancel từ luồng riêng; mọi truy cập
         # _conn đều nằm trong _lock nên dùng chung kết nối giữa các luồng là an toàn.
@@ -167,6 +201,36 @@ class OpsQueue:
             # :memory: và một số hệ tệp không hỗ trợ WAL; không bắt buộc.
             pass
         self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Thêm cột ``publish_at`` cho DB tạo trước T075 (SQLite không có IF NOT EXISTS)."""
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(jobs)")
+        }
+        if "publish_at" not in columns:
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN publish_at REAL")
+
+    # ------------------------------------------------------------------ lịch đăng
+
+    def set_publish_schedule(self, schedule: PublishSchedule | None) -> None:
+        """Gắn lịch đăng để job lỡ giờ được dời sang khung kế tiếp thay vì đăng ngay."""
+        if schedule is not None and not isinstance(schedule, PublishSchedule):
+            raise TypeError("schedule phải là PublishSchedule hoặc None")
+        self._schedule = schedule
+
+    def attach_platform(self, platform: Platform) -> None:
+        """Gắn nền tảng của hàng đợi để đường hủy xóa được video đã hẹn (T075).
+
+        ``run_loop`` vẫn truyền nền tảng cho từng lượt đăng; đây chỉ là tham chiếu cho
+        thao tác hủy chạy từ thread duyệt, nơi không có lượt đăng nào.
+        """
+        self._platform = platform
+
+    @property
+    def can_publish_scheduled(self) -> bool:
+        """Nền tảng đã gắn có hỗ trợ hẹn giờ và xóa video đã hẹn hay chưa."""
+        return callable(getattr(self._platform, "cancel_scheduled", None))
 
     # ------------------------------------------------------------------ vòng đời
 
@@ -184,17 +248,28 @@ class OpsQueue:
         account: str,
         content_hash: str,
         run_at: float,
+        publish_at: float | None = None,
     ) -> Job:
         """Ghi nhận duyệt và xếp lịch; giữ khóa chống trùng theo (content_id, account).
 
         - Chưa có job: tạo mới ở trạng thái ``queued``.
         - Đã ``sent``/``sending``: giữ nguyên, không tạo bản trùng và không đăng lại.
         - ``queued``/``failed``/``cancelled``: cập nhật hash, xếp lại từ đầu.
+
+        ``publish_at`` (T075) là giờ đăng theo lịch: job vẫn tải lên ngay khi đến
+        ``run_at``, còn YouTube giữ video riêng tư tới mốc đó. ``None`` giữ nguyên hành vi
+        đăng ngay.
         """
         self._require_text("content_id", content_id)
         self._require_text("account", account)
         self._require_text("content_hash", content_hash)
         run_at = float(run_at)
+        if publish_at is not None:
+            if isinstance(publish_at, bool) or not isinstance(publish_at, (int, float)):
+                raise ValueError("publish_at phải là mốc epoch hoặc None")
+            publish_at = float(publish_at)
+            if publish_at <= 0:
+                raise ValueError("publish_at phải > 0")
         now = time.time()
 
         with self._lock, self._tx() as conn:
@@ -202,16 +277,16 @@ class OpsQueue:
             if row is None:
                 conn.execute(
                     "INSERT INTO jobs (content_id, account, approved_hash, state, remote_id,"
-                    " attempts, next_attempt_at, run_at, last_error, updated_at)"
-                    " VALUES (?, ?, ?, 'queued', NULL, 0, ?, ?, NULL, ?)",
-                    (content_id, account, content_hash, run_at, run_at, now),
+                    " attempts, next_attempt_at, run_at, last_error, updated_at, publish_at)"
+                    " VALUES (?, ?, ?, 'queued', NULL, 0, ?, ?, NULL, ?, ?)",
+                    (content_id, account, content_hash, run_at, run_at, now, publish_at),
                 )
             elif State(row["state"]) not in (State.SENT, State.SENDING):
                 conn.execute(
                     "UPDATE jobs SET approved_hash = ?, state = 'queued', remote_id = NULL,"
                     " attempts = 0, run_at = ?, next_attempt_at = ?, last_error = NULL,"
-                    " updated_at = ? WHERE content_id = ? AND account = ?",
-                    (content_hash, run_at, run_at, now, content_id, account),
+                    " updated_at = ?, publish_at = ? WHERE content_id = ? AND account = ?",
+                    (content_hash, run_at, run_at, now, publish_at, content_id, account),
                 )
             row = self._row(conn, content_id, account)
 
@@ -238,6 +313,93 @@ class OpsQueue:
             row = self._row(conn, content_id, account)
         assert row is not None
         return self._to_job(row)
+
+    def cancel_scheduled(
+        self,
+        content_id: str,
+        account: str,
+        now: float,
+        reason: str = "cancel",
+    ) -> Job | None:
+        """Hủy một job đã tải lên và đang hẹn giờ: xóa video trên nền tảng rồi ghi sổ.
+
+        Chỉ áp dụng cho job ``sent`` có ``remote_id`` và ``publish_at`` còn cách ``now``
+        ít nhất :data:`PUBLISH_CANCEL_GUARD_SECONDS`; sát giờ hơn thì trả ``None`` để nơi
+        gọi coi như video đã lên. Nền tảng phải được gắn bằng ``attach_platform`` và có
+        ``cancel_scheduled(remote_id)``; lỗi tạm thời/hẳn được ném nguyên cho nơi gọi và
+        job **giữ nguyên** ``sent`` — không bao giờ đánh dấu đã hủy khi video còn trên
+        kênh. Lần hủy thành công ghi một dòng vào ``scheduled_cancellations``.
+        """
+        self._require_text("content_id", content_id)
+        self._require_text("account", account)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason phải là chuỗi không rỗng")
+        now = float(now)
+        with self._lock:
+            row = self._row(self._conn, content_id, account)
+            if row is None:
+                return None
+            job = self._to_job(row)
+            if (
+                job.state is not State.SENT
+                or not job.remote_id
+                or job.publish_at is None
+            ):
+                return None
+            if job.publish_at - now < PUBLISH_CANCEL_GUARD_SECONDS:
+                # Đã lên hoặc sắp lên: xóa lúc này có thể gỡ một video đã công khai.
+                return None
+            platform = self._platform
+
+        canceller = getattr(platform, "cancel_scheduled", None) if platform else None
+        if not callable(canceller):
+            return None
+        canceller(job.remote_id)
+
+        with self._lock, self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET state = 'cancelled', updated_at = ?"
+                " WHERE content_id = ? AND account = ? AND state = 'sent'"
+                " AND remote_id = ? AND publish_at = ?",
+                (time.time(), content_id, account, job.remote_id, job.publish_at),
+            )
+            if cur.rowcount != 1:
+                # Job vừa đổi trạng thái giữa lúc gọi nền tảng: không ghi sổ sai.
+                return None
+            conn.execute(
+                "INSERT INTO scheduled_cancellations"
+                " (content_id, account, remote_id, publish_at, cancelled_at, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    content_id,
+                    account,
+                    job.remote_id,
+                    job.publish_at,
+                    now,
+                    reason.strip(),
+                ),
+            )
+            row = self._row(conn, content_id, account)
+        assert row is not None
+        return self._to_job(row)
+
+    def scheduled_cancellations(self) -> list[ScheduledCancellation]:
+        """Sổ hủy video đã hẹn, cũ nhất trước; chỉ đọc."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_cancellations ORDER BY id"
+            ).fetchall()
+        return [
+            ScheduledCancellation(
+                content_id=row["content_id"],
+                account=row["account"],
+                remote_id=row["remote_id"],
+                publish_at=float(row["publish_at"]),
+                cancelled_at=float(row["cancelled_at"]),
+                reason=row["reason"],
+            )
+            for row in rows
+        ]
 
     # ------------------------------------------------------------------ gửi bài
 
@@ -351,11 +513,18 @@ class OpsQueue:
 
     def _deliver(self, job: Job, platform: Platform, now: float) -> Job:
         key = job_key(job.content_id, job.account)
+        try:
+            publish_at = self._publish_at_for_delivery(job, now)
+        except TransientError as exc:
+            return self._handle_transient(job, str(exc), now)
         payload = {
             "content_id": job.content_id,
             "account": job.account,
             "approved_hash": job.approved_hash,
         }
+        if publish_at is not None:
+            # RFC 3339 UTC; client YouTube chuyển thẳng vào status.publishAt.
+            payload["publish_at"] = format_rfc3339_utc(publish_at)
         try:
             remote_id = platform.publish(key, payload)
         except TransientError as exc:
@@ -368,6 +537,55 @@ class OpsQueue:
                 job, "Nền tảng trả về remote_id rỗng sau khi đăng", add_attempt=True
             )
         return self._update_sent(job, remote_id)
+
+    def _publish_at_for_delivery(self, job: Job, now: float) -> float | None:
+        """Giờ đăng còn dùng được; lỡ khung thì dời sang khung trống kế tiếp (T075).
+
+        Job đã hẹn giờ có thể tới lượt tải lên sau khi khung đã qua (Ops tắt giữa chừng,
+        lỗi tạm thời được thử lại muộn). Đăng với ``publishAt`` đã qua thì YouTube từ
+        chối, còn đăng ngay thì phá lịch đã hứa — nên dời sang khung kế tiếp và ghi lại
+        mốc mới trước khi tải lên. Không có lịch thì giữ nguyên mốc cũ.
+        """
+        publish_at = job.publish_at
+        if publish_at is None:
+            return None
+        if publish_at > now + MIN_LEAD_SECONDS:
+            return publish_at
+        schedule = self._schedule
+        if schedule is None:
+            return publish_at
+        replacement = schedule.next_slot(
+            now, self._future_publish_times(exclude=job)
+        )
+        if replacement is None:
+            raise TransientError(
+                "không còn khung giờ đăng trống trong lịch; giữ job, lần sau thử lại"
+            )
+        if not self._update_publish_at(job, replacement):
+            raise TransientError(
+                "job đã đổi trạng thái trước khi dời khung giờ; lần sau thử lại"
+            )
+        return replacement
+
+    def _future_publish_times(self, *, exclude: Job) -> list[float]:
+        """Các mốc đăng đã chiếm còn hiệu lực, trừ chính job đang xét."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT publish_at FROM jobs WHERE publish_at IS NOT NULL"
+                " AND state IN ('queued','sending','sent')"
+                " AND NOT (content_id = ? AND account = ?)",
+                (exclude.content_id, exclude.account),
+            ).fetchall()
+        return [float(row["publish_at"]) for row in rows]
+
+    def _update_publish_at(self, job: Job, publish_at: float) -> bool:
+        with self._lock, self._tx() as conn:
+            cur = conn.execute(
+                "UPDATE jobs SET publish_at = ?, updated_at = ?"
+                " WHERE content_id = ? AND account = ? AND state = 'sending'",
+                (publish_at, time.time(), job.content_id, job.account),
+            )
+            return cur.rowcount == 1
 
     def _handle_transient(self, job: Job, message: str, now: float) -> Job:
         attempts = job.attempts + 1  # số lần gọi đã lỗi tạm thời, kể cả lần này
@@ -531,6 +749,7 @@ class OpsQueue:
 
     @staticmethod
     def _to_job(row: sqlite3.Row) -> Job:
+        publish_at = row["publish_at"]
         return Job(
             content_id=row["content_id"],
             account=row["account"],
@@ -542,6 +761,7 @@ class OpsQueue:
             run_at=float(row["run_at"]),
             last_error=row["last_error"],
             updated_at=float(row["updated_at"]),
+            publish_at=float(publish_at) if publish_at is not None else None,
         )
 
     @staticmethod

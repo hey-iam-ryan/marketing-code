@@ -126,6 +126,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import package
+import publish_slots
 from approval_resend import (
     EXPIRE_REASON_DIRECTOR_RESEND,
     MIN_INTERVAL_SECONDS as RESEND_MIN_INTERVAL_SECONDS,
@@ -403,6 +404,8 @@ class ApprovalSettings:
     video_upload_timeout_seconds: float = DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
     approver_ids: frozenset[int] = frozenset()
     delegation_enabled: bool = False
+    # T075: lịch đăng YouTube; ``None`` = không đặt PUBLISH_SLOTS_VN, đăng ngay như cũ.
+    publish_schedule: "publish_slots.PublishSchedule | None" = None
 
     @property
     def approvers(self) -> frozenset[int]:
@@ -980,7 +983,22 @@ def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | Non
             else DEFAULT_VIDEO_UPLOAD_TIMEOUT_SECONDS
         ),
         delegation_enabled=_enabled(env.get(DELEGATION_ENABLED_ENV)),
+        publish_schedule=_publish_schedule_from_env(env),
     )
+
+
+def _publish_schedule_from_env(
+    env: Mapping[str, str],
+) -> "publish_slots.PublishSchedule | None":
+    """Đọc ``PUBLISH_SLOTS_VN``/``PUBLISH_TIMEZONE_VN``; sai thì ``ValueError`` (fail closed).
+
+    Tắt hẹn giờ mà vẫn đăng ngay sẽ phá đúng thứ cấu hình này hứa, nên cấu hình sai làm
+    phần duyệt tắt hẳn thay vì lặng lẽ bỏ lịch.
+    """
+    try:
+        return publish_slots.from_env(env)
+    except publish_slots.ScheduleError as exc:
+        raise ValueError(f"{publish_slots.SLOTS_ENV}: {exc}") from None
 
 
 def callback_data(action: str, kind: str, short_id: str) -> str:
@@ -3185,6 +3203,11 @@ class ApprovalService:
         self._settings = settings
         self._store = store
         self._queues = dict(queues)
+        self._schedule = settings.publish_schedule
+        if self._schedule is not None:
+            # Hàng đợi cần lịch để dời một job lỡ khung sang khung kế tiếp thay vì đăng ngay.
+            for queue in {id(queue): queue for queue in self._queues.values()}.values():
+                queue.set_publish_schedule(self._schedule)
         self._token = bot_token
         self._api_base = api_base.rstrip("/")
         self._timeout = float(timeout_seconds)
@@ -3320,8 +3343,11 @@ class ApprovalService:
             raise ValueError("summary phải là chuỗi không rỗng")
 
         footer = FOOTER_SCRIPT if kind == KIND_SCRIPT else FOOTER_PACKAGE
-        text = _approval_message(summary, targets, captions, footer)
         created_at = self._clock() if now is None else _require_epoch("now", now)
+        schedule_note = self._schedule_note(created_at, targets)
+        text = _approval_message(
+            summary, targets, captions, footer, schedule_note=schedule_note
+        )
         short_id = self._create_pending(
             kind, content_id, created_at, package_hash, targets
         )
@@ -4306,6 +4332,7 @@ class ApprovalService:
                 + _publish_link(
                     notice.account, job.remote_id, self._telegram_username
                 )
+                + self._published_schedule_note(job.publish_at, now_value)
             )
             accounts_by_short.setdefault(notice.short_id, []).append(
                 notice.account
@@ -4344,6 +4371,14 @@ class ApprovalService:
         if queued:
             delivered = self._flush_pending_notifications(now_value)
         return sorted(set(delivered) & queued)
+
+    def _published_schedule_note(
+        self, publish_at: float | None, now: float
+    ) -> str:
+        """Đuôi cho dòng link: video đã tải lên nhưng còn chờ giờ đăng (T075)."""
+        if publish_at is None or self._schedule is None or publish_at <= now:
+            return ""
+        return f" — hẹn lên lúc {self._schedule.describe(publish_at)}"
 
     def _settle_if_done(self, short_id: str, now: float) -> bool:
         """Đóng yêu cầu tự duyệt khi không còn job/link nào phải quét; log một lần."""
@@ -4504,8 +4539,8 @@ class ApprovalService:
             if not active:
                 continue
             try:
-                job = queue.approve(
-                    claim.content_id, claim.account, claim.approved_hash, now
+                job = self._approve_with_schedule(
+                    queue, claim.content_id, claim.account, claim.approved_hash, now
                 )
             except Exception:
                 logger.warning(
@@ -4513,6 +4548,10 @@ class ApprovalService:
                     claim.content_id,
                     claim.account,
                 )
+                unresolved = True
+                continue
+            if job is None:
+                # Bật lịch mà hết khung: chưa xếp hàng, không đăng ngay thay cho lịch.
                 unresolved = True
                 continue
             self._record_reconciled_job(
@@ -4569,13 +4608,18 @@ class ApprovalService:
                     )
                 continue
             try:
-                job = queue.approve(request.content_id, account, pinned, now)
+                job = self._approve_with_schedule(
+                    queue, request.content_id, account, pinned, now
+                )
             except Exception:
                 logger.warning(
                     "Chưa xếp lại được job %s/%s; thử lại sau",
                     request.content_id,
                     account,
                 )
+                return
+            if job is None:
+                # Hết khung giờ: giữ yêu cầu, nhịp sau thử lại; không đăng ngay.
                 return
             self._record_reconciled_job(
                 request.short_id, account, job, now, reconciled
@@ -4712,16 +4756,55 @@ class ApprovalService:
                 current, recorded
             )
             if current.state in (State.SENDING, State.SENT):
-                if (
+                # Không có dòng sở hữu thì vẫn coi là của yêu cầu tự duyệt này: nó đã
+                # được ghi duyệt trước khi xếp hàng, nên tuyệt đối không rút trạng thái
+                # khi job đang gửi/đã gửi. Job của một lần duyệt khác (hash khác) thì
+                # không đụng tới.
+                same_upload = (
                     recorded is None
                     or current.approved_hash == recorded.approved_hash
-                ):
-                    # Không có dòng sở hữu thì vẫn coi là của yêu cầu tự duyệt này:
-                    # nó đã được ghi duyệt trước khi xếp hàng, nên tuyệt đối không
-                    # rút trạng thái khi job đang gửi/đã gửi.
-                    published.append(
-                        f"{account} ({current.remote_id or current.state.value})"
-                    )
+                )
+                if not same_upload:
+                    continue
+                if current.state is State.SENT and current.publish_at is not None:
+                    # Video đã tải lên và đang hẹn giờ: hủy trước giờ là xóa hẳn video
+                    # trên kênh (T075), không phải "đã đăng" như job thường.
+                    try:
+                        cancelled_job = queue.cancel_scheduled(
+                            request.content_id, account, now, reason="cancel"
+                        )
+                    except TransientError:
+                        # Chưa biết đã xóa được chưa: giữ yêu cầu, nhịp sau thử lại.
+                        unresolved = True
+                        continue
+                    except PermanentError:
+                        # Không xóa được: video vẫn có thể lên, không được báo đã hủy.
+                        logger.error(
+                            "Không xóa được video đã hẹn của %s/%s;"
+                            " video vẫn có thể lên lúc đã hẹn",
+                            request.content_id,
+                            account,
+                        )
+                        published.append(
+                            f"{account} ({current.remote_id or current.state.value})"
+                        )
+                        continue
+                    except Exception as exc:
+                        # Lỗi lạ (DB/transport): chưa chứng minh được đã xóa hay chưa.
+                        logger.warning(
+                            "Chưa hủy được video đã hẹn của %s/%s (%s); thử lại sau",
+                            request.content_id,
+                            account,
+                            type(exc).__name__,
+                        )
+                        unresolved = True
+                        continue
+                    if cancelled_job is not None:
+                        cancelled.append(account)
+                        continue
+                published.append(
+                    f"{account} ({current.remote_id or current.state.value})"
+                )
                 continue
             if current.state not in (State.QUEUED, State.FAILED):
                 continue
@@ -5447,8 +5530,8 @@ class ApprovalService:
         if published or unresolved:
             if published:
                 text = (
-                    f"Yêu cầu {request.content_id} đã được đăng hoặc đang gửi;"
-                    " không thể từ chối nữa."
+                    f"Yêu cầu {request.content_id} đã được đăng, đang gửi hoặc"
+                    " đã hẹn giờ; không thể từ chối nữa."
                 )
                 outcome = "already_published"
             else:
@@ -5517,6 +5600,122 @@ class ApprovalService:
         )
         return CallbackOutcome(
             action=ACTION_REJECT, content_id=request.content_id, authorized=True
+        )
+
+    # ------------------------------------------------------------------ lịch đăng (T075)
+
+    def _supports_schedule(self, account: str) -> bool:
+        """Tài khoản đích có nền tảng hẹn giờ (và xóa được video đã hẹn) hay không."""
+        queue = self._queues.get(account)
+        return queue is not None and queue.can_publish_scheduled
+
+    def _next_publish_slot(self, now: float) -> float | None:
+        """Khung giờ trống gần nhất, tính cả các job đã xếp/đã hẹn của mọi hàng đợi."""
+        schedule = self._schedule
+        if schedule is None:
+            return None
+        occupied: list[float] = []
+        for queue in {id(queue): queue for queue in self._queues.values()}.values():
+            try:
+                jobs = queue.list_jobs()
+            except sqlite3.Error:
+                continue
+            occupied.extend(
+                job.publish_at
+                for job in jobs
+                if job.publish_at is not None
+                and job.state in (State.QUEUED, State.SENDING, State.SENT)
+            )
+        return schedule.next_slot(now, occupied)
+
+    def _schedule_note(
+        self, now: float, targets: Iterable[str] | None
+    ) -> str | None:
+        """Dòng "Lên lúc …" cho tin duyệt; ``None`` khi không có tài khoản hẹn giờ."""
+        schedule = self._schedule
+        if schedule is None or targets is None:
+            return None
+        names = list(targets)
+        scheduled = [name for name in names if self._supports_schedule(name)]
+        if not scheduled:
+            return None
+        label = "Lên lúc" if len(scheduled) == len(names) else "YouTube lên lúc"
+        slot = self._next_publish_slot(now)
+        if slot is None:
+            return f"{label}: khung trống gần nhất sau khi duyệt (giờ VN)"
+        return f"{label}: {schedule.describe(slot)}"
+
+    def _choose_publish_slot(
+        self, now: float, accounts: Iterable[str]
+    ) -> tuple[float | None, bool]:
+        """Khung giờ dùng cho lượt ✅; ``(None, True)`` khi hết khung trong tầm nhìn.
+
+        Chỉ chọn khung khi có ít nhất một tài khoản đích thuộc nền tảng hẹn giờ; tài
+        khoản khác (Telegram) vẫn đăng ngay như cũ.
+        """
+        if self._schedule is None:
+            return None, False
+        if not any(self._supports_schedule(account) for account in accounts):
+            return None, False
+        slot = self._next_publish_slot(now)
+        if slot is None:
+            return None, True
+        return slot, False
+
+    def _scheduled_status(
+        self,
+        request: "ApprovalRequest",
+        accounts: Iterable[str] | None = None,
+    ) -> str:
+        """Đuôi dòng trạng thái nêu giờ đăng đã xếp, nếu có job đang hẹn giờ."""
+        schedule = self._schedule
+        if schedule is None:
+            return ""
+        names = list(accounts) if accounts is not None else list(request.targets or ())
+        moments: list[float] = []
+        scheduled_names = 0
+        for account in names:
+            queue = self._queues.get(account)
+            if queue is None:
+                continue
+            try:
+                job = queue.get(request.content_id, account)
+            except sqlite3.Error:
+                continue
+            if (
+                job is not None
+                and job.publish_at is not None
+                and job.state in (State.QUEUED, State.SENDING, State.SENT)
+            ):
+                moments.append(job.publish_at)
+                scheduled_names += 1
+        if not moments:
+            return ""
+        label = "Lên lúc" if scheduled_names == len(names) else "YouTube lên lúc"
+        return f" · {label} " + schedule.describe(min(moments))
+
+    def _approve_with_schedule(
+        self,
+        queue: OpsQueue,
+        content_id: str,
+        account: str,
+        approved_hash: str,
+        now: float,
+    ):
+        """Xếp hàng lại một job (đường khôi phục), kèm khung giờ khi tài khoản hẹn giờ.
+
+        Trả ``None`` khi đang bật lịch mà không còn khung trống: bên gọi giữ nguyên để
+        lần sau thử lại, **không** đăng ngay để thay thế lịch đã hứa.
+        """
+        publish_at: float | None = None
+        if self._schedule is not None and self._supports_schedule(account):
+            publish_at = self._next_publish_slot(now)
+            if publish_at is None:
+                return None
+        if publish_at is None:
+            return queue.approve(content_id, account, approved_hash, now)
+        return queue.approve(
+            content_id, account, approved_hash, now, publish_at=publish_at
         )
 
     def _apply_approval(
@@ -5709,6 +5908,35 @@ class ApprovalService:
                 authorized=True,
             )
 
+        publish_at, slots_exhausted = self._choose_publish_slot(now, accounts)
+        if slots_exhausted:
+            # Không xếp hàng khi không còn khung: giữ yêu cầu ``pending`` để Giám đốc thử
+            # lại sau, tuyệt đối không đăng ngay để thay thế lịch đã hứa.
+            self._defer_notification(
+                notifications,
+                lambda: self._reply_to_request(
+                    request,
+                    f"Không còn khung giờ đăng trống trong"
+                    f" {publish_slots.HORIZON_DAYS} ngày tới;"
+                    f" yêu cầu {request.content_id} vẫn chờ duyệt.",
+                ),
+            )
+            self._log_callback(
+                ACTION_APPROVE,
+                request.content_id,
+                short_id,
+                True,
+                "no_publish_slot",
+            )
+            return CallbackOutcome(
+                action=ACTION_APPROVE,
+                content_id=request.content_id,
+                authorized=True,
+            )
+        scheduled_accounts = {
+            account for account in accounts if self._supports_schedule(account)
+        }
+
         claims = tuple((account, current_hash) for account in accounts)
         approved: list[tuple[OpsQueue, str, Job | None]] = []
         decided: ApprovalRequest | None = None
@@ -5750,9 +5978,19 @@ class ApprovalService:
                 queue = self._queues[account]
                 before = queue.get(request.content_id, account)
                 try:
-                    job = queue.approve(
-                        request.content_id, account, current_hash, now
-                    )
+                    if account in scheduled_accounts:
+                        job = queue.approve(
+                            request.content_id,
+                            account,
+                            current_hash,
+                            now,
+                            publish_at=publish_at,
+                        )
+                    else:
+                        # Không hẹn giờ: giữ nguyên đúng lời gọi cũ (đăng ngay như trước).
+                        job = queue.approve(
+                            request.content_id, account, current_hash, now
+                        )
                 except Exception:
                     # Hàng đợi có thể đã ghi job rồi mới lỗi; đưa vào danh sách
                     # hoàn tác để không để lại job đăng sau khi xếp hàng thất bại.
@@ -6084,6 +6322,7 @@ class ApprovalService:
             return (
                 f"🤖 Tự duyệt theo ủy quyền lúc {stamp}"
                 f" — {count} tài khoản xếp hàng (Giám đốc đã ủy quyền)"
+                + self._scheduled_status(request, accounts)
             )
         actor = approver or _decided_by_label(request)
         suffix = f" ({actor})" if actor else ""
@@ -6095,7 +6334,10 @@ class ApprovalService:
                 if accounts is not None
                 else len(request.targets or ())
             )
-            return f"✅ Đã duyệt lúc {stamp}{suffix} — {count} tài khoản xếp hàng"
+            return (
+                f"✅ Đã duyệt lúc {stamp}{suffix} — {count} tài khoản xếp hàng"
+                + self._scheduled_status(request, accounts)
+            )
         if request.state == "rejected":
             return f"❌ Đã từ chối lúc {stamp}{suffix}"
         return ""
@@ -6869,11 +7111,15 @@ def _approval_message(
     targets: Iterable[str] | None,
     captions: tuple[tuple[str, str], ...],
     footer: str,
+    *,
+    schedule_note: str | None = None,
 ) -> str:
     """Nội dung tin nhắn duyệt, có caption từng nền tảng và luôn ≤ 4096 UTF-16."""
     parts = [summary.strip()]
     if targets:
         parts.append("Đăng lên: " + ", ".join(targets))
+    if schedule_note:
+        parts.append(schedule_note)
     body = "\n\n".join(parts)
     caption_block = _caption_block(captions)
     text = body + "\n\n" + footer

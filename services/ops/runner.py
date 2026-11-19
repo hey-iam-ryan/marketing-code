@@ -1046,6 +1046,23 @@ class _RefreshingYoutube:
             self._tokens.invalidate()
             return self._channel().publish(key, payload)
 
+    def cancel_scheduled(self, remote_id: str) -> None:
+        """Xóa video đã hẹn giờ khi Giám đốc hủy trước giờ đăng (T075).
+
+        Cùng cách chống 401 như ``publish``: token có thể bị thu hồi giữa chừng, làm mới
+        rồi thử lại **một** lần. Lỗi vẫn còn thì ném nguyên để đường hủy không đánh dấu
+        đã hủy khi video còn trên kênh.
+        """
+        with self._busy():
+            try:
+                self._channel().delete(remote_id)
+                return
+            except PermanentError as exc:
+                if not _is_http_401(exc):
+                    raise
+            self._tokens.invalidate()
+            self._channel().delete(remote_id)
+
     def _throttle_lookup(self, key: str) -> None:
         """Giãn nhịp tra cứu cùng một khóa (search.list chỉ 100 lượt/ngày)."""
         now = self._clock()
@@ -1267,6 +1284,9 @@ def build_youtube_channel(
         heartbeat=heartbeat,
         clock=clock,
     )
+    # Đường hủy chạy từ thread duyệt, không có lượt publish_due nào: gắn nền tảng vào
+    # hàng đợi để hủy trước giờ đăng xóa được video đã hẹn (T075).
+    queue.attach_platform(platform)
     return _YouTube(
         account=target,
         queue=queue,

@@ -37,7 +37,9 @@ queue.resume()   # không tự khôi phục job đã hủy; phải approve lại
 `platform` chỉ cần hai phương thức (xem `Platform` trong `ops_queue.py`):
 `find_by_key(key) -> remote_id | None` và `publish(key, payload) -> remote_id`,
 ném `TransientError` (thử lại) hoặc `PermanentError` (dừng hẳn).
-Khóa chống trùng lấy từ `job_key(content_id, account)`.
+Khóa chống trùng lấy từ `job_key(content_id, account)`. Nền tảng có hẹn giờ (YouTube)
+khai thêm `cancel_scheduled(remote_id)` và được gắn bằng `attach_platform()` để đường hủy
+gọi được thao tác xóa (xem "Hẹn giờ đăng bằng `status.publishAt`").
 
 ## Mô hình trạng thái
 
@@ -52,6 +54,7 @@ Khóa chống trùng lấy từ `job_key(content_id, account)`.
  resume: cancelled giữ nguyên (phải approve lại)
  khởi động lại: sending ──find_by_key──> sent (đã có) | queued (chưa có, thử lại)
  hash lần 2 sai: queued ──> failed (không gọi nền tảng)
+  hủy trước giờ hẹn: sent (có publish_at) ──cancel_scheduled──> cancelled (xóa video trên kênh)
 ```
 
 ## Bảo đảm chính
@@ -1268,6 +1271,8 @@ không gọi publisher trực tiếp. Bot dùng chung
 | `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS` | `60` | Thời gian chờ **cơ bản** của `sendVideo`; thời gian thực = giá trị này + dung lượng video / 128 KiB mỗi giây, trần 600 giây. Không đổi timeout 15 giây của tin nhắn chữ |
 | `APPROVAL_RESEND_DIR` | `/approval-requests` (compose) | Thư mục volume hẹp giữa `ops-mcp` và Ops cho yêu cầu gửi lại duyệt; để trống thì Ops bỏ qua kênh này. Không phải `ops-data`, không chứa DB duyệt |
 | `APPROVAL_DELEGATION_ENABLED` | trống = tắt | `1`/`true`/`yes`/`on` để bật ủy quyền tự duyệt bằng tin nhắn của `TELEGRAM_OWNER_ID`; chỉ khi bật Ops mới xin `message` từ `getUpdates` |
+| `PUBLISH_SLOTS_VN` | trống = đăng ngay | Lịch hẹn giờ YouTube (T075), ví dụ `mon-sun:11:30,19:30`; xem mục "Hẹn giờ đăng bằng `status.publishAt`" |
+| `PUBLISH_TIMEZONE_VN` | `Asia/Saigon` | Múi giờ của lịch hẹn giờ; sai múi giờ hoặc sai cú pháp thì phần duyệt tắt (fail closed) |
 
 `APPROVAL_ENABLED` tắt (mặc định) thì Ops không gọi Telegram. Bật nhưng thiếu chat/thread/
 owner/token/`APPROVAL_TARGET_QUEUES` hoặc cấu hình sai thì service ghi **một dòng log**
@@ -2803,11 +2808,62 @@ Thiếu bất kỳ bí mật nào, thiếu phần duyệt, `YOUTUBE_TARGET` khô
 tảng đã gắn, ví dụ "Ops bắt đầu; đã gắn Telegram Channel qua tài khoản telegram-channel và
 YouTube qua tài khoản youtube-main".
 
+### Hẹn giờ đăng bằng `status.publishAt` (T075)
+
+Bật bằng `PUBLISH_SLOTS_VN` (ví dụ `mon-sun:11:30,19:30`); để trống thì Publisher giữ
+nguyên hành vi cũ: duyệt xong là tải lên và video lên ngay theo `YOUTUBE_PRIVACY_STATUS`.
+
+- **Chọn khung giờ** (`publish_slots.py`): chỉ chọn khung còn cách hiện tại ít nhất 15
+  phút (đủ thời gian tải lên; YouTube đòi `publishAt` ở tương lai), bỏ qua khung đã có
+  job khác chiếm và khung cách video đã hẹn dưới 3 giờ. Nhờ vậy trần mỗi ngày đúng bằng
+  số khung đã khai báo và hai video không sát nhau, kể cả khi cấu hình khai hai khung quá
+  gần. Hết 7 ngày mà không còn khung thì lần bấm ✅ **không** xếp hàng và trả lời rõ: yêu
+  cầu vẫn `pending`, không bao giờ đăng ngay để thay cho lịch đã hứa.
+- **Quy đổi giờ**: khung đọc theo `PUBLISH_TIMEZONE_VN` (mặc định `Asia/Saigon`) rồi gửi
+  `status.publishAt` dạng RFC 3339 UTC (`2026-11-19T12:30:00Z` cho 19:30 giờ VN). Sai cú
+  pháp, sai múi giờ hoặc giờ không hợp lệ làm `approval_settings_from_env()` ném
+  `ValueError`: phần duyệt tắt hẳn thay vì lặng lẽ đăng ngay.
+- **Payload**: `OpsQueue.approve(..., publish_at=<epoch>)` giữ thêm cột `publish_at`;
+  `publish_due` gửi `payload["publish_at"]`. Client YouTube đặt
+  `status.privacyStatus=private` **và** `status.publishAt` — hẹn giờ luôn là video riêng
+  tư, YouTube tự công khai đúng mốc, nên access token hết hạn trước giờ đăng không ảnh
+  hưởng gì (không có lời gọi nào lúc đó). Thiếu/sai dạng `publishAt` là `PermanentError`
+  trước khi gọi mạng.
+- **Job lỡ khung**: nếu tới lượt tải lên mà khung đã qua (Ops tắt giữa chừng, lỗi tạm thời
+  được thử lại muộn), `_publish_at_for_delivery` dời job sang khung trống kế tiếp, ghi mốc
+  mới vào DB rồi mới tải lên — không đăng ngay và không để YouTube từ chối `publishAt` đã
+  qua.
+- **Tin duyệt**: tin yêu cầu có dòng `Lên lúc: 19:30 thứ Năm 19/11 (giờ VN)` (dự kiến, tính
+  lúc gửi); sau khi duyệt, dòng trạng thái thêm `· Lên lúc …` với khung **thật** đã xếp,
+  cho cả duyệt tay và tự duyệt. Lời báo link của gói tự duyệt ghi thêm
+  `— hẹn lên lúc …` khi video chưa tới giờ.
+- **Hủy trước giờ đăng**: dùng đúng đường hủy hiện có (Giám đốc ❌ một yêu cầu đã tự duyệt,
+  hoặc thu hồi ủy quyền). Job `sent` có `publish_at` được `OpsQueue.cancel_scheduled()`
+  gọi `DELETE /youtube/v3/videos` để xóa video đã hẹn; chỉ khi nền tảng trả về bình thường
+  (404 = đã không còn) job mới sang `cancelled` và một dòng được ghi vào bảng
+  `scheduled_cancellations` trong DB hàng đợi (append-only: content, account, video id,
+  publish_at, lúc hủy, lý do). Sát giờ hơn 60 giây thì **không** xóa (video có thể đã lên);
+  lỗi tạm thời giữ job và yêu cầu để nhịp sau thử lại; lỗi hẳn trả lời là video vẫn có thể
+  lên. Không bao giờ đánh dấu đã hủy khi video còn trên kênh.
+- **Không đổi luồng duyệt**: vẫn chỉ Ops xếp hàng sau khi Giám đốc bấm ✅ hoặc ủy quyền hợp
+  lệ; AI và Hermes không có đường nào đặt `publish_at`.
+- **Giới hạn**: chỉ YouTube (Facebook hẹn giờ, nút "Đổi giờ", khung 21:00 và đề xuất khung
+  của Analyst để sau). `/pause` hủy mọi job `queued` — job đã hẹn nhưng chưa tải lên cũng
+  bị hủy và phải duyệt lại; video đã hẹn trên YouTube vẫn nằm trên kênh và phải xóa trong
+  YouTube Studio nếu không dùng đường ❌/thu hồi ủy quyền.
+
 ### Chạy test
 
 ```sh
 python3 -m unittest discover -s services/ops -p 'test_*.py'
 ```
+
+`test_publish_slots.py` (28 test) phủ cú pháp lịch (khoảng thứ vòng qua Chủ Nhật, giờ
+sai, trùng giờ, múi giờ lạ), chọn khung (khung đã qua, khung sát giờ, trần mỗi ngày,
+khoảng cách tối thiểu, hết tầm nhìn), quy đổi RFC 3339 UTC và câu giờ tiếng Việt; phần
+hẹn giờ trong `test_ops_queue.py`/`test_approvals.py`/`test_runner_youtube.py` phủ job
+mang `publish_at`, dời khung khi lỡ giờ, hủy trước giờ (xóa video + sổ), sát giờ, lỗi
+xóa, 401 khi xóa và "không đặt `PUBLISH_SLOTS_VN` thì đăng ngay như cũ".
 
 `test_runner_youtube.py` (63 test, transport + đồng hồ giả, SQLite/temp dir) phủ: đủ cấu
 hình → binding YouTube dùng lại `OpsQueue` của phần duyệt và `main` gắn **hai** binding
