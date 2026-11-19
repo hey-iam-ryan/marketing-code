@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Kiểm tra allowlist toolset của Hermes bằng cấu trúc YAML, không grep chuỗi.
+"""Kiểm tra allowlist toolset và chính sách Kanban của Hermes bằng cấu trúc YAML.
 
-Chỉ đọc ``platform_toolsets`` và ``agent.disabled_toolsets`` trong
+Chỉ đọc ``platform_toolsets``, ``agent.disabled_toolsets`` và ``kanban`` trong
 infra/hermes/config.example.yaml bằng một bộ đọc YAML tối giản (thư viện chuẩn).
 Cách này bắt được cả preset/alias nguy hiểm thay vì chỉ tìm terminal/file/execute_code.
 
@@ -26,6 +26,30 @@ PLATFORMS = ("telegram", "cli")
 PLATFORM_LABELS = {"telegram": "Telegram", "cli": "CLI"}
 # execute_code là công cụ nằm trong toolset code_execution.
 REQUIRED_DISABLED = ("terminal", "file", "code_execution")
+# Kanban chỉ là bề mặt điều khiển (D4): Hermes không nhận/reclaim/khởi chạy agent.
+# Compose tắt dispatcher bằng HERMES_KANBAN_DISPATCH_IN_GATEWAY=false; config phải
+# khai báo thêm để không phụ thuộc một biến môi trường.
+KANBAN_DISPATCH_KEYS = ("dispatch_in_gateway", "review_dispatch")
+KANBAN_ORCHESTRATION_KEYS = ("auto_decompose",)
+KANBAN_DISPATCH_LABEL = "Kanban tắt dispatcher (gateway và review)"
+KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận thẻ"
+CHECK_LABELS = (
+    "Toolset Telegram chỉ gồm allowlist an toàn",
+    "Toolset CLI chỉ gồm allowlist an toàn",
+    "Agent tắt terminal/file/execute_code toàn cục",
+    KANBAN_DISPATCH_LABEL,
+    KANBAN_ORCHESTRATION_LABEL,
+)
+
+
+def _yaml_bool(raw: str, key: str) -> bool:
+    # Chỉ nhận bool YAML thật, không nháy: Hermes coi chuỗi "false" là truthy.
+    value = raw.strip()
+    if value.lower() == "true":
+        return True
+    if value.lower() == "false":
+        return False
+    raise ValueError(f"kanban.{key} phải là true hoặc false (không đặt trong nháy)")
 
 
 def _strip_comment(text: str) -> str:
@@ -48,10 +72,11 @@ def _inline_list(raw: str) -> list[str]:
     return items
 
 
-def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None]:
-    """Trả (platform_toolsets, disabled_toolsets). Ném ValueError nếu sai cấu trúc."""
+def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None, dict[str, object]]:
+    """Trả (platform_toolsets, disabled_toolsets, kanban). Ném ValueError nếu sai cấu trúc."""
     platforms: dict[str, list[str]] = {}
     disabled: list[str] | None = None
+    kanban: dict[str, object] = {}
     section = ""
     active_list: list[str] | None = None
     active_kind = ""
@@ -125,18 +150,69 @@ def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None]:
                 continue
             # Các khóa khác trong agent: bỏ qua (ví dụ max_turns).
             continue
-    return platforms, disabled
+        if section == "kanban":
+            if indent == 2:
+                key, sep, rest = content.partition(":")
+                if not sep:
+                    raise ValueError("kanban phải là các khóa dạng tên: giá_trị")
+                key = key.strip()
+                rest = rest.strip()
+                active_kind = ""
+                active_list = None
+                if key in KANBAN_DISPATCH_KEYS or key in KANBAN_ORCHESTRATION_KEYS:
+                    if not rest:
+                        raise ValueError(f"kanban.{key} thiếu giá trị")
+                    kanban[key] = _yaml_bool(rest, key)
+                elif key == "dispatch_profiles":
+                    active_kind = "dispatch_profiles"
+                    if rest.startswith("["):
+                        kanban[key] = _inline_list(rest)
+                    elif not rest:
+                        kanban[key] = []
+                        active_list = kanban[key]
+                    else:
+                        raise ValueError("kanban.dispatch_profiles phải là danh sách")
+                # Các khóa kanban khác: bỏ qua, không kiểm tra.
+                continue
+            if indent >= 4 and content.startswith("- ") and active_kind == "dispatch_profiles" and active_list is not None:
+                active_list.append(content[2:].strip().strip("'\""))
+                continue
+            # Giá trị lồng nhau của khóa không kiểm tra: bỏ qua.
+            continue
+    return platforms, disabled, kanban
+
+
+def _check_kanban(kanban: dict[str, object]) -> list[tuple[str, str, str]]:
+    results: list[tuple[str, str, str]] = []
+    problems: list[str] = []
+    for key in KANBAN_DISPATCH_KEYS:
+        if key not in kanban:
+            problems.append(f"không thấy kanban.{key}")
+        elif kanban[key] is not False:
+            problems.append(f"kanban.{key} phải là false")
+    results.append(("FAIL" if problems else "OK", KANBAN_DISPATCH_LABEL, "; ".join(problems)))
+
+    problems = []
+    for key in KANBAN_ORCHESTRATION_KEYS:
+        if key not in kanban:
+            problems.append(f"không thấy kanban.{key}")
+        elif kanban[key] is not False:
+            problems.append(f"kanban.{key} phải là false")
+    if "dispatch_profiles" not in kanban:
+        problems.append("không thấy kanban.dispatch_profiles (phải là [])")
+    elif not isinstance(kanban["dispatch_profiles"], list) or kanban["dispatch_profiles"]:
+        problems.append("kanban.dispatch_profiles phải là [] (fail-closed)")
+    results.append(("FAIL" if problems else "OK", KANBAN_ORCHESTRATION_LABEL, "; ".join(problems)))
+    return results
 
 
 def check_config(path: Path) -> list[tuple[str, str, str]]:
     results: list[tuple[str, str, str]] = []
     try:
-        platforms, disabled = parse_config(path)
+        platforms, disabled, kanban = parse_config(path)
     except (OSError, ValueError) as exc:
         reason = "không đọc được config" if isinstance(exc, OSError) else str(exc)
-        return [("FAIL", f"Toolset {PLATFORM_LABELS[platform]} chỉ gồm allowlist an toàn", reason) for platform in PLATFORMS] + [
-            ("FAIL", "Agent tắt terminal/file/execute_code toàn cục", reason)
-        ]
+        return [("FAIL", label, reason) for label in CHECK_LABELS]
 
     for platform in PLATFORMS:
         label = f"Toolset {PLATFORM_LABELS[platform]} chỉ gồm allowlist an toàn"
@@ -162,11 +238,12 @@ def check_config(path: Path) -> list[tuple[str, str, str]]:
             results.append(("FAIL", label, "thiếu: " + ", ".join(missing)))
         else:
             results.append(("OK", label, ""))
+    results.extend(_check_kanban(kanban))
     return results
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Kiểm tra allowlist toolset Hermes")
+    parser = argparse.ArgumentParser(description="Kiểm tra allowlist toolset và chính sách Kanban Hermes")
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args(argv)
 

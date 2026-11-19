@@ -23,9 +23,17 @@ platform_toolsets:
 mcp_servers:
   github:
     url: https://example.invalid/mcp/
+kanban:
+  dispatch_in_gateway: false
+  review_dispatch: false
+  auto_decompose: false
+  dispatch_profiles: []
 agent:
   disabled_toolsets: [terminal, file, code_execution]
 """
+
+KANBAN_DISPATCH_LABEL = "Kanban tắt dispatcher (gateway và review)"
+KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận thẻ"
 
 
 class HermesPolicyTest(unittest.TestCase):
@@ -44,7 +52,7 @@ class HermesPolicyTest(unittest.TestCase):
     def test_repo_config_is_safe(self):
         results = hermes_policy.check_config(EXAMPLE)
         self.assertEqual([], self.failed(results))
-        self.assertEqual(3, len(results))
+        self.assertEqual(5, len(results))
 
     def test_good_minimal_config(self):
         results = self.check(GOOD)
@@ -93,11 +101,68 @@ class HermesPolicyTest(unittest.TestCase):
 
     def test_duplicate_top_level_agent_rejected(self):
         results = self.check(GOOD + "agent:\n  max_turns: 5\n")
-        self.assertEqual(3, len(self.failed(results)))
+        self.assertEqual(5, len(self.failed(results)))
 
     def test_duplicate_top_level_platform_toolsets_rejected(self):
         results = self.check(GOOD + "platform_toolsets:\n  cli: [skills]\n")
-        self.assertEqual(3, len(self.failed(results)))
+        self.assertEqual(5, len(self.failed(results)))
+
+    def test_kanban_dispatch_enabled_rejected(self):
+        results = self.check(GOOD.replace("dispatch_in_gateway: false", "dispatch_in_gateway: true"))
+        self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
+
+    def test_kanban_quoted_false_rejected(self):
+        # Hermes reads a quoted "false" as a non-empty string, which is truthy.
+        for quoted in ('"false"', "'false'", '"0"', "no", "0", "~"):
+            with self.subTest(value=quoted):
+                results = self.check(
+                    GOOD.replace("dispatch_in_gateway: false", "dispatch_in_gateway: " + quoted)
+                )
+                self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
+
+    def test_kanban_dispatch_missing_rejected(self):
+        text = GOOD.replace("  dispatch_in_gateway: false\n", "")
+        results = self.check(text)
+        self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
+
+    def test_kanban_section_missing_rejected(self):
+        text = GOOD.replace(
+            "kanban:\n"
+            "  dispatch_in_gateway: false\n"
+            "  review_dispatch: false\n"
+            "  auto_decompose: false\n"
+            "  dispatch_profiles: []\n",
+            "",
+        )
+        results = self.check(text)
+        self.assertEqual([KANBAN_DISPATCH_LABEL, KANBAN_ORCHESTRATION_LABEL], self.failed(results))
+
+    def test_kanban_review_dispatch_enabled_rejected(self):
+        results = self.check(GOOD.replace("review_dispatch: false", "review_dispatch: true"))
+        self.assertIn(KANBAN_DISPATCH_LABEL, self.failed(results))
+
+    def test_kanban_auto_decompose_enabled_rejected(self):
+        results = self.check(GOOD.replace("auto_decompose: false", "auto_decompose: true"))
+        self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
+
+    def test_kanban_auto_decompose_missing_rejected(self):
+        text = GOOD.replace("  auto_decompose: false\n", "")
+        results = self.check(text)
+        self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
+
+    def test_kanban_dispatch_profiles_non_empty_rejected(self):
+        results = self.check(GOOD.replace("dispatch_profiles: []", "dispatch_profiles: [default]"))
+        self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
+
+    def test_kanban_dispatch_profiles_missing_rejected(self):
+        text = GOOD.replace("  dispatch_profiles: []\n", "")
+        results = self.check(text)
+        self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
+
+    def test_kanban_dispatch_profiles_block_list_rejected(self):
+        text = GOOD.replace("  dispatch_profiles: []", "  dispatch_profiles:\n    - default")
+        results = self.check(text)
+        self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
 
 
 if __name__ == "__main__":
