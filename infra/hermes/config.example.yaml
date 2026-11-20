@@ -40,6 +40,19 @@ platform_toolsets:
 agent:
   disabled_toolsets: [terminal, file, code_execution]
 
+# Giới hạn context của phiên (Telegram/CLI). v0.22.5 không tự reset phiên gateway theo
+# thời gian trong core; chỉ /new hoặc /reset tạo phiên mới, nên nén sớm là hàng rào chi phí.
+# https://github.com/NousResearch/hermes-agent/blob/v0.22.5/website/docs/user-guide/sessions.md#L1037-L1043
+compression:
+  # Nén khi context vượt 64.000 token thay vì chờ 50% cửa sổ 1M (500.000 token).
+  # https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config_defaults.py#L600-L607
+  threshold_tokens: 64000
+  # Không đặt idle_compact_after_seconds: ở v0.22.5 gateway đặt lại mốc hoạt động mỗi lượt
+  # trước khi xét nén (gateway/run.py), nên khóa này không có tác dụng với Telegram.
+  # Dọn bớt kết quả tool cũ không cần LLM khi context vượt 48.000 token.
+  # https://github.com/NousResearch/hermes-agent/blob/v0.22.5/hermes_cli/config_defaults.py#L624-L629
+  proactive_prune_tokens: 48000
+
 # Kanban chỉ là bề mặt điều khiển (D4): Ops sở hữu công việc, Hermes không bao giờ
 # nhận/reclaim/khởi chạy agent cho thẻ. Compose đã đặt
 # HERMES_KANBAN_DISPATCH_IN_GATEWAY=false; khai báo dưới đây là chốt chặn thứ hai

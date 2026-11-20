@@ -183,7 +183,7 @@ STATUS_NOBASIC='{"auth_required":true,"auth_providers":["nous"],"auth_flows":["c
 
 CASE="$TMP/case-ok"
 make_fixture "$CASE"
-run_case "tất cả đạt" 0 "Kết quả: 14 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "tất cả đạt" 0 "Kết quả: 17 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-skill-rw"
 make_fixture "$CASE"
@@ -225,7 +225,7 @@ make_fixture "$CASE"
 sed 's/^TELEGRAM_ALLOWED_USERS=.*/TELEGRAM_ALLOWED_USERS=54321, 12345,99/' "$CASE/shared/secrets/hermes.env" >"$TMP/edit"
 mv "$TMP/edit" "$CASE/shared/secrets/hermes.env"
 chmod 600 "$CASE/shared/secrets/hermes.env"
-run_case "allowlist nhiều ID có owner thì đạt" 0 "Kết quả: 14 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "allowlist nhiều ID có owner thì đạt" 0 "Kết quả: 17 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 CASE="$TMP/case-allow-star"
 make_fixture "$CASE"
@@ -275,7 +275,7 @@ run_case "thiếu tắt toàn cục bị bắt" 1 "❌ Agent tắt terminal/file
 CASE="$TMP/case-dashboard"
 make_fixture "$CASE"
 enable_dashboard "$CASE"
-run_case "dashboard bật đạt cấu hình và runtime" 0 "Kết quả: 21 đạt, 0 lỗi" "$CASE" \
+run_case "dashboard bật đạt cấu hình và runtime" 0 "Kết quả: 24 đạt, 0 lỗi" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
   "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
@@ -283,7 +283,7 @@ run_case "dashboard bật đạt cấu hình và runtime" 0 "Kết quả: 21 đ�
 CASE="$TMP/case-dashboard-video"
 make_fixture "$CASE"
 enable_dashboard "$CASE" 100.64.0.5 "video,dashboard"
-run_case "dashboard dùng chung profile video" 0 "Kết quả: 21 đạt, 0 lỗi" "$CASE" \
+run_case "dashboard dùng chung profile video" 0 "Kết quả: 24 đạt, 0 lỗi" "$CASE" \
   "STUB_MOUNTS_JSON=$MOUNTS_OK" "STUB_RUNNING_SERVICES=$RUNNING_DASH" \
   "STUB_SS_OUTPUT=$SS_OK" "STUB_HERMES_PORTS_JSON=$HERMES_PORTS_NONE" \
   "STUB_DASHBOARD_STATUS=$STATUS_OK"
@@ -368,7 +368,7 @@ run_case "container không chạy bị bắt" 1 "❌ Container hermes đang ch�
 
 CASE="$TMP/case-bitwarden"
 make_fixture "$CASE" bitwarden
-run_case "bitwarden bỏ qua quyền key và allowlist" 0 "Kết quả: 12 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
+run_case "bitwarden bỏ qua quyền key và allowlist" 0 "Kết quả: 15 đạt, 0 lỗi" "$CASE" "STUB_MOUNTS_JSON=$MOUNTS_OK"
 
 echo
 echo "Kết quả: $PASS đạt, $FAIL lỗi"
