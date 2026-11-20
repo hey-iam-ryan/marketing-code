@@ -296,6 +296,32 @@ class VideoMetricsTest(unittest.TestCase):
         with self.assertRaises(MetricsTransient):
             client.fetch_video("vid-1", PUBLISHED, CAPTURED)
 
+    def test_unknown_403_names_its_api_codes(self):
+        body = {"error": {"code": 403, "status": "PERMISSION_DENIED",
+                          "errors": [{"reason": "channelClosed"}],
+                          "message": "Bearer ya29.secret"}}
+        client, _ = self.client(analytics=(403, {}, json.dumps(body).encode("utf-8")))
+        with self.assertRaises(MetricsTransient) as caught:
+            client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+        self.assertIn("(PERMISSION_DENIED, channelClosed)", str(caught.exception))
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_new_style_scope_error_in_details_is_unavailable_and_views_are_kept(self):
+        for code in ("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "SERVICE_DISABLED"):
+            with self.subTest(code=code):
+                body = {"error": {"code": 403, "status": "PERMISSION_DENIED",
+                                  "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                               "reason": code}]}}
+                raw = (403, {}, json.dumps(body).encode("utf-8"))
+                client, _ = self.client(analytics=raw, ctr=raw)
+
+                metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+                self.assertEqual(metrics.statistics_status, "ok")
+                self.assertIsNotNone(metrics.views)
+                self.assertEqual(metrics.analytics_status, STATUS_UNAVAILABLE)
+                self.assertEqual(metrics.analytics_reason, f"analytics: HTTP 403 {code}")
+
     def test_403_quota_is_quota_error(self):
         client, _ = self.client(
             videos=error(403, "quotaExceeded"),
