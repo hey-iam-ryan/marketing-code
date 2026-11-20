@@ -400,5 +400,25 @@ class CollectChannelTest(unittest.TestCase):
             collect_channel(self.store, unauthorized, NOW)
 
 
+class TransientReasonTest(unittest.TestCase):
+    def test_reasons_are_kept_unique_capped_and_shown_in_summary(self):
+        from analyst.collector import CollectionReport
+
+        report = CollectionReport()
+        for reason in (
+            "đọc thống kê video: HTTP 403 không rõ nguyên nhân, thử lại sau",
+            "đọc thống kê video: HTTP 403 không rõ nguyên nhân, thử lại sau",
+            "đọc Analytics: HTTP 503, thử lại sau",
+            "a", "b",
+        ):
+            report.note_transient(reason)
+
+        self.assertEqual(report.transient_errors, 5)
+        self.assertEqual(report.status, "partial")
+        self.assertEqual(len(report.transient_reasons), 3)
+        self.assertIn("HTTP 403 không rõ nguyên nhân", report.summary())
+        self.assertIn("lý do:", report.summary())
+
+
 if __name__ == "__main__":
     unittest.main()
