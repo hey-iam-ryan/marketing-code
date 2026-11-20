@@ -255,6 +255,17 @@ class VideoMetricsTest(unittest.TestCase):
         self.assertNotIn(TOKEN, reason)
         self.assertNotIn("Bearer", reason)
 
+    def test_token_echoed_in_api_reason_is_not_stored(self):
+        long_token = "ya29." + "a1B2c3D4" * 10
+        body = {"error": {"errors": [{"reason": long_token}]}}
+        client, _ = self.client(videos=(404, {}, json.dumps(body).encode("utf-8")))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        reason = metrics.statistics_reason or ""
+        self.assertNotIn(long_token[:20], reason)
+        self.assertIn("HTTP 404", reason)
+
     def test_reason_strips_control_characters(self):
         body = {
             "error": {
@@ -271,16 +282,14 @@ class VideoMetricsTest(unittest.TestCase):
         self.assertNotIn("\n", reason)
         self.assertNotIn("\t", reason)
 
-    def test_long_reason_is_truncated(self):
+    def test_long_api_reason_is_dropped_not_truncated(self):
+        # Mã lý do API là chuỗi ngắn; chuỗi dài bị bỏ hẳn để không lưu nửa token.
         client, _ = self.client(videos=error(400, "f" * 500))
 
         metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
 
         self.assertEqual(metrics.statistics_status, STATUS_UNAVAILABLE)
-        self.assertLessEqual(len(metrics.statistics_reason), 120)
-        self.assertTrue(
-            metrics.statistics_reason.startswith("statistics: HTTP 400 ")
-        )
+        self.assertEqual(metrics.statistics_reason, "statistics: HTTP 400")
 
     def test_unknown_403_is_transient_not_unavailable(self):
         client, _ = self.client(videos=error(403))

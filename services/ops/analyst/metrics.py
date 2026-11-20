@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -625,6 +626,11 @@ def _missing_reason(stage: str) -> str:
     return _sanitize_reason(f"{stage}: not in response")
 
 
+# Lý do API là mã ngắn kiểu ``forbidden``/``videoNotFound``/``PERMISSION_DENIED``; chuỗi khác
+# (có thể là token proxy lặp lại) bị bỏ thay vì cắt ngắn, để không lưu nửa token.
+_API_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,39}")
+
+
 def _first_error_reason(raw: bytes) -> str:
     """Lấy ``error.errors[].reason`` đầu tiên (fallback ``error.status``)."""
     try:
@@ -641,11 +647,11 @@ def _first_error_reason(raw: bytes) -> str:
         for entry in entries:
             if isinstance(entry, Mapping):
                 reason = entry.get("reason")
-                if isinstance(reason, str) and reason.strip():
-                    return _sanitize_reason(reason.strip(), limit=60)
+                if isinstance(reason, str) and _API_CODE_RE.fullmatch(reason.strip()):
+                    return reason.strip()
     status = error.get("status")
-    if isinstance(status, str) and status.strip():
-        return _sanitize_reason(status.strip(), limit=60)
+    if isinstance(status, str) and _API_CODE_RE.fullmatch(status.strip()):
+        return status.strip()
     return ""
 
 

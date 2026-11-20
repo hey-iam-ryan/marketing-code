@@ -589,8 +589,8 @@ def _snapshot(row: sqlite3.Row) -> SnapshotRow:
         revenue=_optional_number(row["revenue"]),
         ctr_status=str(row["ctr_status"]),
         revenue_status=str(row["revenue_status"]),
-        statistics_reason=_optional_reason(row["statistics_reason"]),
-        analytics_reason=_optional_reason(row["analytics_reason"]),
+        statistics_reason=_optional_reason(row["statistics_reason"], strict=False),
+        analytics_reason=_optional_reason(row["analytics_reason"], strict=False),
     )
 
 
@@ -624,11 +624,17 @@ def _optional_int(value: object) -> Optional[int]:
 MAX_REASON_CHARS = 120
 
 
-def _optional_reason(value: object) -> Optional[str]:
-    """Lý do ngắn: bỏ ký tự điều khiển, gộp khoảng trắng, cắt 120 ký tự."""
+def _optional_reason(value: object, *, strict: bool = True) -> Optional[str]:
+    """Lý do ngắn: bỏ ký tự điều khiển, gộp khoảng trắng, cắt 120 ký tự.
+
+    Khi đọc DB (``strict=False``), ô hỏng/không phải chữ được coi là không có lý do để
+    lượt ``collect`` mỗi giờ không chết vì một hàng lỗi.
+    """
     if value is None:
         return None
     if not isinstance(value, str):
+        if not strict:
+            return None
         raise TypeError("reason phải là chuỗi hoặc None")
     printable = "".join(ch if ch.isprintable() else " " for ch in value)
     text = " ".join(printable.split())[:MAX_REASON_CHARS]

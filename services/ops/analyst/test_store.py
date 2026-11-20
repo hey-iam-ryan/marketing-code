@@ -174,6 +174,20 @@ class VideoStoreTest(unittest.TestCase):
         self.assertIn("statistics_reason", columns)
         self.assertIn("analytics_reason", columns)
 
+    def test_non_text_reason_cell_is_read_as_none(self):
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as tmp:
+            path = str(pathlib.Path(tmp) / "a.db")
+            store = AnalystStore(path)
+            store.close()
+            conn = sqlite3.connect(path)
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(snapshots)")]
+            conn.close()
+            self.assertIn("statistics_reason", cols)
+            from analyst import store as store_module
+            self.assertIsNone(store_module._optional_reason(b"\x00blob", strict=False))
+            self.assertIsNone(store_module._optional_reason(42, strict=False))
+
     def test_old_schema_database_is_migrated_with_null_reasons(self):
         path = str(pathlib.Path(self.tmp.name) / "old.db")
         conn = sqlite3.connect(path)
