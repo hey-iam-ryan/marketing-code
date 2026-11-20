@@ -2301,7 +2301,7 @@ class KanbanMirror:
             current = record.get("status") or BLOCKED
             if desired == DONE and current != DONE:
                 if not self._cli.complete_task(
-                    record["task_id"], "Đã đăng theo dây chuyền Ops"
+                    record["task_id"], "Published by the Ops pipeline"
                 ):
                     return False
                 record["status"] = DONE
@@ -2449,7 +2449,7 @@ class KanbanMirror:
         if desired == DONE:
             if current in (BLOCKED, REVIEW):
                 if not self._cli.complete_task(
-                    task_id, "Đã đăng theo dây chuyền Ops"
+                    task_id, "Published by the Ops pipeline"
                 ):
                     return False
                 record["status"] = DONE

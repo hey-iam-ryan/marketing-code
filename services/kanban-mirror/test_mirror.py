@@ -922,6 +922,11 @@ class MirrorTest(unittest.TestCase):
         )
         statuses = [item["status"] for item in self.cli_state()["tasks"].values()]
         self.assertNotIn("ready", statuses)
+        completes = [
+            argv for argv in self.commands() if len(argv) > 4 and argv[3] == "complete"
+        ]
+        self.assertTrue(completes)
+        self.assertIn("Published by the Ops pipeline", completes[-1])
 
     def test_triage_to_rejected_recreates_blocked_card(self):
         mirror_service = mirror.KanbanMirror(self.settings())
@@ -1361,6 +1366,47 @@ class MirrorTest(unittest.TestCase):
         edits = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"]
         self.assertEqual(len(edits), 1)
         self.assertIn("lỗi mới", self.active_tasks("summary:bottleneck")[0]["body"])
+
+    def test_existing_summary_card_title_is_migrated_with_one_edit(self):
+        self.write_bottleneck({})
+        self.seed_task(
+            "t_summary1",
+            title="📊 Nút thắt 7 ngày",
+            status="triage",
+            created_by="ops",
+        )
+        section = json.loads(
+            (self.root / "bottleneck.json").read_text(encoding="utf-8")
+        )
+        state_path = self.home / "kanban-mirror" / "state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "version": mirror.STATE_VERSION,
+                    "jobs": {},
+                    "summary": {
+                        "task_id": "t_summary1",
+                        "body_hash": mirror._hash(
+                            mirror.build_summary_body(section)
+                        ),
+                        "cycle": 1,
+                        "priority": mirror.PRIORITY_REVIEW,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        mirror.KanbanMirror(self.settings()).tick()
+
+        task = self.cli_state()["tasks"]["t_summary1"]
+        self.assertEqual(task["title"], mirror.SUMMARY_TITLE)
+        edits = [
+            argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"
+        ]
+        self.assertEqual(len(edits), 1)
+        self.assertIn(mirror.SUMMARY_TITLE, edits[0])
 
     def test_archived_summary_card_is_recreated_in_the_next_cycle(self):
         self.write_bottleneck({})

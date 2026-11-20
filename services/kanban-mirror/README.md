@@ -64,8 +64,9 @@ video. Xem mục [Tạo video từ board](#tạo-video-từ-board).
 `running|ready|blocked|review`; `create` chỉ nhận `triage` hoặc
 `--initial-status blocked` (`running` bị ánh xạ thành `ready`). Không có lệnh CLI nào
 đưa thẻ từ `triage`/`blocked` sang `review` mà không tạo `ready` trước. Mirror thà để
-thẻ chờ duyệt ở **Blocked** với tiêu đề `⏳ Chờ duyệt …`, assignee `👔 Giám đốc` và ưu
-tiên cao nhất, còn hơn tạo `ready` — vì `ready` là tín hiệu bộ điều phối có thể nhận.
+thẻ chờ duyệt ở **Blocked** với tiêu đề `⏳ Script review …` (hoặc `⏳ Package review …`),
+assignee `👔 Giám đốc` và ưu tiên cao nhất, còn hơn tạo `ready` — vì `ready` là tín hiệu bộ
+điều phối có thể nhận.
 Khi Hermes có lệnh chuyển an toàn sang `review`, chỉ cần đổi `desired_status`. Vì
 `create --initial-status blocked` không nhận `block_kind`, thân thẻ ghi rõ
 `needs_input` (chờ duyệt) hoặc `capability` (lỗi/từ chối) để Giám đốc phân loại.
