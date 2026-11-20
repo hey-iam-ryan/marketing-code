@@ -68,14 +68,17 @@ def script_doc():
     }
 
 
-def report_doc():
-    return {
+def report_doc(audio=None):
+    data = {
         "video": {"file": "video.mp4"},
         "subtitles": {"file": "captions.srt"},
         "scenes": [{"id": "s1", "duration_s": 5.0}, {"id": "s2", "duration_s": 5.0}],
         "assets": [],
         "ai_disclosure": dict(DISCLOSURE),
     }
+    if audio is not None:
+        data["audio"] = audio
+    return data
 
 
 def caption_json(x="Một đoạn ngắn cho X."):
@@ -181,7 +184,7 @@ class PackageFixture(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def make_package(self, state="script_approved", *, content_id=CONTENT_ID):
+    def make_package(self, state="script_approved", *, content_id=CONTENT_ID, report_data=None):
         directory = self.root / content_id
         directory.mkdir(parents=True)
         (directory / "script.yaml").write_text(
@@ -189,7 +192,7 @@ class PackageFixture(unittest.TestCase):
             encoding="utf-8",
         )
         (directory / "report.json").write_text(
-            json.dumps(report_doc(), ensure_ascii=False), encoding="utf-8"
+            json.dumps(report_data or report_doc(), ensure_ascii=False), encoding="utf-8"
         )
         (directory / "video.mp4").write_bytes(b"fake-video-bytes")
         (directory / "captions.srt").write_text(srt_body(), encoding="utf-8")
@@ -252,6 +255,68 @@ class PromoteTest(PackageFixture):
         )
         self.assertIn("state=packaged", out)
         self.assertEqual(self.client.calls, 1)
+
+    def test_audio_credit_is_appended_to_youtube_and_telegram(self):
+        entry = {
+            "kind": "music",
+            "file": "music/calm.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+            "license": "CC BY 4.0",
+            "title": "Calm",
+            "attribution": "An Artist",
+        }
+        effect = {
+            "kind": "whoosh",
+            "file": "effects/whoosh.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Whoosh",
+            "license": "CC0-1.0",
+            "title": "Whoosh",
+            "attribution": "An Artist",
+        }
+        self.make_package(report_data=report_doc({"files": [entry, effect]}))
+
+        code, _out, err = self.run_cli()
+
+        self.assertEqual(code, EXIT_OK, err)
+        directory = self.root / CONTENT_ID
+        youtube = (directory / "captions" / "youtube.txt").read_text(encoding="utf-8")
+        telegram = (directory / "captions" / "telegram.txt").read_text(encoding="utf-8")
+        self.assertIn(
+            "Music: Calm by An Artist (CC BY 4.0) "
+            "https://commons.wikimedia.org/wiki/File:Calm",
+            youtube,
+        )
+        self.assertIn(
+            "Music: Calm by An Artist (CC BY 4.0) "
+            "https://commons.wikimedia.org/wiki/File:Calm",
+            telegram,
+        )
+        self.assertNotIn("Whoosh", youtube)
+        self.assertNotIn("Whoosh", telegram)
+        self.assertEqual(package.read_manifest(self.root, CONTENT_ID)["state"], "packaged")
+
+    def test_oversized_credit_block_fails_qa_without_crashing(self):
+        audio_files = [
+            {
+                "kind": "music",
+                "file": f"music/track-{index}.ogg",
+                "source": "https://commons.wikimedia.org/wiki/File:"
+                + f"Track_{index}",
+                "license": "CC BY 4.0",
+                "title": f"Track {index} " + "t" * 70,
+                "attribution": f"Artist {index} " + "a" * 70,
+            }
+            for index in range(30)
+        ]
+        self.make_package(report_data=report_doc({"files": audio_files}))
+
+        code, out, err = self.run_cli()
+
+        self.assertEqual(code, EXIT_QA_FAILED)
+        self.assertIn("QA-AUDIO-CREDIT", out + err)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
 
     def test_json_output_reports_state_and_hash(self):
         self.make_package()

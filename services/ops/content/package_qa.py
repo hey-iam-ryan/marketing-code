@@ -52,6 +52,9 @@ from content.captions import (
     YOUTUBE_DESCRIPTION_MAX,
     YOUTUBE_FILE,
     YOUTUBE_TITLE_MAX,
+    audio_credit_lines,
+    audio_credit_missing_fields,
+    audio_files_from_report,
     x_text_length,
 )
 
@@ -62,6 +65,7 @@ RULE_SUBTITLES = "subtitles"
 RULE_THIRD_PARTY = "third_party"
 RULE_CLIP_LENGTH = "clip_length"
 RULE_ASSETS = "assets"
+RULE_AUDIO_CREDITS = "audio_credits"
 RULE_CAPTIONS = "captions"
 RULE_AI_DISCLOSURE = "ai_disclosure"
 
@@ -73,6 +77,7 @@ QA_RULES = (
     RULE_THIRD_PARTY,
     RULE_CLIP_LENGTH,
     RULE_ASSETS,
+    RULE_AUDIO_CREDITS,
     RULE_CAPTIONS,
     RULE_AI_DISCLOSURE,
 )
@@ -571,6 +576,64 @@ def check_assets(
     return results
 
 
+def check_audio_credits(
+    report: Mapping[str, Any],
+    *,
+    captions: Mapping[str, str] | None = None,
+    package_dir: Path | None = None,
+) -> list[QaFinding]:
+    """Luật: file CC BY/CC BY-SA trong ``report.json`` phải có dòng ghi công."""
+    texts: dict[str, str] = {}
+    for relpath in (YOUTUBE_FILE, TELEGRAM_FILE):
+        text: str | None = None
+        if captions is not None:
+            value = captions.get(relpath)
+            text = value if isinstance(value, str) else None
+        elif package_dir is not None:
+            try:
+                text = _read_package_text(package_dir, relpath)
+            except (package.PackageError, OSError, UnicodeDecodeError):
+                text = None
+        if text is not None:
+            texts[relpath] = text
+    if not texts:
+        return []
+
+    results: list[QaFinding] = []
+    for index, entry in enumerate(audio_files_from_report(report)):
+        file = entry.get("file")
+        name = file if isinstance(file, str) and file.strip() else f"#{index}"
+        fields = audio_credit_missing_fields(entry)
+        if fields:
+            results.append(
+                QaFinding(
+                    RULE_AUDIO_CREDITS,
+                    "QA-AUDIO-CREDIT",
+                    f"$.audio.files[{index}] ({name}): thiếu "
+                    f"{', '.join(fields)} để ghi công audio",
+                )
+            )
+            continue
+        expected = audio_credit_lines([entry])
+        if not expected:
+            continue
+        missing = [relpath for relpath, text in texts.items() if expected[0] not in text]
+        if not missing:
+            continue
+        line = expected[0]
+        if len(line) > 300:
+            line = line[:299] + "…"
+        results.append(
+            QaFinding(
+                RULE_AUDIO_CREDITS,
+                "QA-AUDIO-CREDIT",
+                f"$.audio.files[{index}] ({name}): thiếu dòng ghi công trong "
+                f"{', '.join(missing)}: {line}",
+            )
+        )
+    return results
+
+
 def check_captions(
     captions: Mapping[str, str] | None, *, package_dir: Path | None = None
 ) -> list[QaFinding]:
@@ -841,6 +904,7 @@ def run_qa(
     findings += check_third_party(scene_script, script_doc, report)
     findings += check_clip_length(scene_script, script_doc, report)
     findings += check_assets(scene_script, report)
+    findings += check_audio_credits(report, captions=captions, package_dir=package_dir)
     findings += check_captions(captions, package_dir=package_dir)
     findings += check_ai_disclosure(script_doc, manifest, report)
     return QaReport(
