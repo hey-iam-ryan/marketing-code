@@ -37,6 +37,8 @@ def story(index, *, score=5, url=None):
             publisher="Báo Thử",
         ),
         score=score,
+        story_score=4,
+        hook_detail=f"Tình tiết {index}",
         reason=f"vì sao {index}",
         facts=(
             Fact(
@@ -116,13 +118,25 @@ class FindTrendingStoriesTest(Base):
         self.assertEqual(result["stories"][0]["title"], "Chuyện 1")
         self.assertEqual(result["stories"][0]["score"], 5)
         self.assertEqual(result["stories"][0]["why"], "vì sao 1")
+        self.assertEqual(result["stories"][0]["story_score"], 4)
+        self.assertEqual(result["stories"][0]["hook_detail"], "Tình tiết 1")
         self.assertEqual(
             result["stories"][0]["facts"][0]["sources"],
             ["https://a.example/x", "https://b.example/y"],
         )
-        self.assertEqual(result["focus"], "hot")
+        self.assertEqual(result["focus"], "mixed")
         self.assertEqual(result["source_groups"], {"other": 2})
         self.assertTrue(result["generated_at"].endswith("+00:00"))
+
+    def test_default_focus_is_mixed_and_hot_needs_an_explicit_request(self):
+        service = self.make(TREND_STORIES_CACHE_MINUTES="0")
+
+        default = service.find_trending_stories(top=1)
+        hot = service.find_trending_stories(top=1, focus="hot")
+
+        self.assertEqual(default["focus"], "mixed")
+        self.assertEqual(hot["focus"], "hot")
+        self.assertEqual(len(self.calls), 2)
 
     def test_cache_hit_within_ttl_does_not_run_the_pipeline(self):
         service = self.make()
@@ -450,7 +464,7 @@ class FocusTest(Base):
             pipeline=lambda top, client, transport: self.calls.append(top) or run_of(1),
         )
         with self.assertRaises(TrendStoriesError) as caught:
-            service.find_trending_stories(top=1)
+            service.find_trending_stories(top=1, focus="hot")
 
         self.assertEqual(caught.exception.stage, "config")
         self.assertIn("TREND_STORIES_HOT_TREND_WEIGHT", caught.exception.detail)
@@ -468,7 +482,7 @@ class FocusTest(Base):
         run = StoryRun(candidates_seen=6, stories=stories, warnings=())
         service = self.make(run=lambda: run)
 
-        hot = service.find_trending_stories(top=6)
+        hot = service.find_trending_stories(top=6, focus="hot")
 
         self.assertEqual(
             [item["title"] for item in hot["stories"]],
@@ -480,9 +494,9 @@ class FocusTest(Base):
     def test_cache_is_separated_by_focus(self):
         service = self.make()
 
-        first = service.find_trending_stories(top=1)
+        first = service.find_trending_stories(top=1, focus="hot")
         mixed = service.find_trending_stories(top=1, focus="mixed")
-        again_hot = service.find_trending_stories(top=1)
+        again_hot = service.find_trending_stories(top=1, focus="hot")
         again_mixed = service.find_trending_stories(top=1, focus="mixed")
 
         self.assertEqual(len(self.calls), 2)
@@ -561,7 +575,7 @@ class FocusTest(Base):
         )
         service = self.make()
 
-        hot = service.find_trending_stories(top=1)
+        hot = service.find_trending_stories(top=1, focus="hot")
         mixed = service.find_trending_stories(top=1, focus="mixed")
 
         self.assertFalse(hot["cached"])
@@ -571,6 +585,77 @@ class FocusTest(Base):
         payload = json.loads((self.root / "cache.json").read_text(encoding="utf-8"))
         self.assertIn("hot", payload["focuses"])
         self.assertIn("mixed", payload["focuses"])
+
+    def test_cached_story_without_hook_is_normalised_from_sourced_fact(self):
+        entry = {
+            "saved_at": NOW - 60,
+            "generated_at": "2026-11-20T00:00:00+00:00",
+            "candidates_seen": 1,
+            "stories": [
+                {
+                    "rank": 1,
+                    "title": "Chuyện cũ",
+                    "url": "https://vnexpress.net/the-gioi/x.html",
+                    "facts": [
+                        {"text": "một nguồn", "sources": ["https://a.example/x"]},
+                        {
+                            "text": "chi tiết lạ",
+                            "sources": ["https://a.example/x", "https://b.example/y"],
+                        },
+                    ],
+                }
+            ],
+            "warnings": [],
+        }
+        (self.root / "cache.json").write_text(
+            json.dumps({"focuses": {"mixed": entry}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        service = self.make()
+
+        result = service.find_trending_stories(top=1)
+
+        self.assertTrue(result["cached"])
+        self.assertEqual(result["stories"][0]["hook_detail"], "chi tiết lạ")
+        self.assertEqual(result["stories"][0]["story_score"], 0)
+        self.assertEqual(self.calls, [])
+
+    def test_cached_hook_requires_two_distinct_domains(self):
+        entry = {
+            "saved_at": NOW - 60,
+            "generated_at": "2026-11-20T00:00:00+00:00",
+            "candidates_seen": 1,
+            "stories": [
+                {
+                    "rank": 1,
+                    "title": "Chuyện cũ",
+                    "url": "https://vnexpress.net/the-gioi/x.html",
+                    "facts": [
+                        {
+                            "text": "ba nguồn cùng tên miền",
+                            "sources": [
+                                "https://a.example/x",
+                                "https://www.a.example/y",
+                                "https://news.a.example/z",
+                            ],
+                        },
+                        {"text": "chỉ một nguồn", "sources": ["https://c.example/x"]},
+                    ],
+                }
+            ],
+            "warnings": [],
+        }
+        (self.root / "cache.json").write_text(
+            json.dumps({"focuses": {"mixed": entry}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        service = self.make()
+
+        result = service.find_trending_stories(top=1)
+
+        self.assertTrue(result["cached"])
+        self.assertEqual(result["stories"][0]["hook_detail"], "")
+        self.assertEqual(self.calls, [])
 
     def test_cached_hot_entry_still_drops_wikipedia_and_science(self):
         entry = {
@@ -605,7 +690,7 @@ class FocusTest(Base):
         )
         service = self.make()
 
-        result = service.find_trending_stories(top=3)
+        result = service.find_trending_stories(top=3, focus="hot")
 
         self.assertTrue(result["cached"])
         self.assertEqual([item["title"] for item in result["stories"]], ["News"])
@@ -619,7 +704,7 @@ class FocusTest(Base):
         cached = service.find_trending_stories(top=1)
 
         self.assertTrue(cached["cached"])
-        self.assertEqual(cached["focus"], "hot")
+        self.assertEqual(cached["focus"], "mixed")
         self.assertEqual(cached["source_groups"], {"other": 1})
 
 

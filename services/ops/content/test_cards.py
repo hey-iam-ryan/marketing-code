@@ -60,6 +60,8 @@ SCORES = {
         {
             "id": "c1",
             "score": 5,
+            "story": 4,
+            "hook": "Tình tiết một",
             "reason": "hay",
             "facts": [
                 {

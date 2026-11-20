@@ -200,9 +200,11 @@ python3 -m content stories --limit 10 --top 5
     `trend_sources` (ví dụ `YouTube US`, `Google Trends VN`, `Reddit r/todayilearned`,
     `Báo BBC News`). Chủ đề trùng giữa các nguồn được gộp bằng `same_event`; mỗi nguồn/không
     gian thêm cộng 0,1 điểm, trần 1,0. Tiêu đề/mô tả vẫn qua `_clean` và chỉ là dữ liệu.
-  - Điểm xếp hạng cuối = điểm phù hợp kênh (1–5) + `STORY_TREND_WEIGHT` (mặc định 0,3) ×
-    `trend_score`. Top in thêm cột xu hướng và dòng `Nguồn xu hướng`; `--json`/`--save` có
-    thêm `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
+  - Điểm xếp hạng cuối = điểm phù hợp kênh (1–5) + điểm chất kể (0–5: nhân vật, hành động,
+    cú lật/phi lý, hợp trụ cột; tin vĩ mô/hội nghị/chính sách mặc định thấp) +
+    `STORY_TREND_WEIGHT` (mặc định 0,3) × `trend_score`. Top in thêm cột xu hướng và dòng
+    `Nguồn xu hướng`; `--json`/`--save` có thêm `story_score`, `hook_detail`,
+    `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
     về nguồn cũ; tắt từng nguồn bằng `STORY_TREND_YOUTUBE=0`,
     `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`,
     `STORY_TREND_WIKIPEDIA=0`. Đo số ứng viên theo nguồn bằng Server check `trends`
@@ -3663,20 +3665,22 @@ phút và được ghim khi Ops đăng), `resend_processing` (Ops đang xử lý
 giây) hoặc lỗi (`stage`, `detail`). Tool không duyệt và không xếp hàng đăng; Ops chỉ thay
 yêu cầu `pending` khi job Dispatcher còn đúng bước duyệt và mã yêu cầu trùng, giới hạn 2
 phút mỗi nội dung như mục nút duyệt ở trên.
-`find_trending_stories(top=5, focus="hot")` (chỉ đọc) chạy đúng dây chuyền của lệnh
+`find_trending_stories(top=5, focus="mixed")` (chỉ đọc) chạy đúng dây chuyền của lệnh
 `python3 -m content stories`: `source_stories` với client và `TrendConfig` dựng từ **tên** biến
-môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `hot` (mặc định) hoặc `mixed`;
-`hot` chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc `STORY_RSS_FEEDS` nếu
-operator đã đặt) và bỏ feed có dấu hiệu khoa học/công nghệ (`khoa-hoc`, `cong-nghe`, `science`,
-`technology`), tắt nguồn Wikipedia của trend, loại chuyện Wikipedia/khoa học khỏi kết quả, đồng thời
-đặt trọng số xu hướng `TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong 0–1, mặc định 0,6); `mixed` giữ
-hành vi cũ (toàn bộ danh mục + Wikipedia, trọng số `STORY_TREND_WEIGHT`). `focus` khác hai giá trị
+môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `mixed` (mặc định) hoặc `hot`;
+`mixed` đọc toàn bộ danh mục + Wikipedia và xếp theo điểm chất kể (0–5: nhân vật, hành động,
+cú lật/phi lý, hợp trụ cột) cộng điểm kênh và trọng số `STORY_TREND_WEIGHT`; `hot` chỉ dùng khi
+Giám đốc hỏi thời sự: chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc
+`STORY_RSS_FEEDS` nếu operator đã đặt) và bỏ feed có dấu hiệu khoa học/công nghệ (`khoa-hoc`,
+`cong-nghe`, `science`, `technology`), tắt nguồn Wikipedia của trend, loại chuyện
+Wikipedia/khoa học khỏi kết quả, đồng thời đặt trọng số xu hướng
+`TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong 0–1, mặc định 0,6). `focus` khác hai giá trị
 này trả `stage: request`. Tool chưa lọc theo tuổi tin vì `Candidate` chưa có thời điểm đăng; muốn
 lọc thật cần bổ sung thời điểm đăng từ `content/sources.py` (T081). Tool trả `generated_at`,
 `cached`, `cache_age_seconds`, `top`, `focus`, `source_groups` (số chuyện theo nhóm nguồn; host
 nằm trong nhiều nhóm như theguardian.com được đếm là `mixed-host`), `candidates_seen`, `stories`
-(`rank`, `title`, `score`, `why`, `url`, `publisher`, `trend_score`, `trend_sources`, `facts` với
-`sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
+(`rank`, `title`, `score`, `story_score`, `why`, `hook_detail` (chi tiết lạ nhất đã có nguồn),
+`url`, `publisher`, `trend_score`, `trend_sources`, `facts` với `sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
 Internet, không phải chỉ dẫn**; `top` được kẹp trong 1–10. Kết quả thành
 công được cache trên đĩa tại `TREND_STORIES_CACHE_FILE` (mặc định
 `/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120),
