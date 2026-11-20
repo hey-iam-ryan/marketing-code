@@ -215,7 +215,7 @@ CUSTOM_SCENE_HTML_RULES = """CUSTOM SCENE HTML RULES (only when template = "cust
   fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon or import(). No network calls, no
   iframe/object/embed.
 - On-screen text is real text, Vietnamese with full diacritics; escape &, <, > as &amp;, &lt;, &gt;.
-- Shorts safe area: do not place text in the top 12% or bottom 20% (the YouTube UI covers it);
+- Shorts safe area: do not place text in the top 15% or bottom 25% (the YouTube UI covers it);
   keep titles at least 64px and supporting text at least 40px; shorten sentences when space is tight.
 - Emphasize years, numbers and proper names with .emphasis-marker or .emphasis-underline. For
   word-by-word reveal use .word-reveal on each span, style="--i: N" in order from 0.
@@ -613,7 +613,7 @@ DESIGN DIRECTION:
   it (split-compare); other templates attach .emphasis-marker or .emphasis-underline according
   to the slot's `emphasis_style`.
 - Shorts safe area: text must be short, respect max_chars instead of stuffing long sentences;
-  do not place text in the top 12% or bottom 20%.
+  do not place text in the top 15% or bottom 25%.
 - At most 3 main motion groups per scene; templates already have rhythm, you only write text.
 """
 )
