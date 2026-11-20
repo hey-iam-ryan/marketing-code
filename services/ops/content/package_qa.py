@@ -52,6 +52,8 @@ from content.captions import (
     YOUTUBE_DESCRIPTION_MAX,
     YOUTUBE_FILE,
     YOUTUBE_TITLE_MAX,
+    audio_credit_lines,
+    audio_files_from_report,
     x_text_length,
 )
 
@@ -62,6 +64,7 @@ RULE_SUBTITLES = "subtitles"
 RULE_THIRD_PARTY = "third_party"
 RULE_CLIP_LENGTH = "clip_length"
 RULE_ASSETS = "assets"
+RULE_AUDIO_CREDITS = "audio_credits"
 RULE_CAPTIONS = "captions"
 RULE_AI_DISCLOSURE = "ai_disclosure"
 
@@ -73,6 +76,7 @@ QA_RULES = (
     RULE_THIRD_PARTY,
     RULE_CLIP_LENGTH,
     RULE_ASSETS,
+    RULE_AUDIO_CREDITS,
     RULE_CAPTIONS,
     RULE_AI_DISCLOSURE,
 )
@@ -571,6 +575,43 @@ def check_assets(
     return results
 
 
+def check_audio_credits(
+    report: Mapping[str, Any],
+    *,
+    captions: Mapping[str, str] | None = None,
+    package_dir: Path | None = None,
+) -> list[QaFinding]:
+    """Luật: file CC BY/CC BY-SA trong ``report.json`` phải có dòng ghi công."""
+    youtube: str | None = None
+    if captions is not None:
+        value = captions.get(YOUTUBE_FILE)
+        youtube = value if isinstance(value, str) else None
+    elif package_dir is not None:
+        try:
+            youtube = _read_package_text(package_dir, YOUTUBE_FILE)
+        except (package.PackageError, OSError, UnicodeDecodeError):
+            youtube = None
+    if youtube is None:
+        return []
+
+    results: list[QaFinding] = []
+    for index, entry in enumerate(audio_files_from_report(report)):
+        expected = audio_credit_lines([entry])
+        if not expected or expected[0] in youtube:
+            continue
+        file = entry.get("file")
+        name = file if isinstance(file, str) and file.strip() else f"#{index}"
+        results.append(
+            QaFinding(
+                RULE_AUDIO_CREDITS,
+                "QA-AUDIO-CREDIT",
+                f"$.audio.files[{index}] ({name}): thiếu dòng ghi công trong "
+                f"{YOUTUBE_FILE}: {expected[0]}",
+            )
+        )
+    return results
+
+
 def check_captions(
     captions: Mapping[str, str] | None, *, package_dir: Path | None = None
 ) -> list[QaFinding]:
@@ -841,6 +882,7 @@ def run_qa(
     findings += check_third_party(scene_script, script_doc, report)
     findings += check_clip_length(scene_script, script_doc, report)
     findings += check_assets(scene_script, report)
+    findings += check_audio_credits(report, captions=captions, package_dir=package_dir)
     findings += check_captions(captions, package_dir=package_dir)
     findings += check_ai_disclosure(script_doc, manifest, report)
     return QaReport(

@@ -203,6 +203,9 @@ class HappyPathTest(unittest.TestCase):
                             "mood": "tense",
                             "source": "https://audio.example/tense",
                             "license": "CC-BY-4.0",
+                            "license_name": "CC BY 4.0",
+                            "title": "Ten",
+                            "attribution": "An Artist",
                         }
                     ],
                     "effects": [
@@ -297,6 +300,9 @@ class HappyPathTest(unittest.TestCase):
                 ("whoosh", "sfx/whoosh.wav", "https://audio.example/whoosh", "CC0-1.0"),
             ],
         )
+        self.assertEqual(report["audio"]["files"][0]["title"], "Ten")
+        self.assertEqual(report["audio"]["files"][0]["attribution"], "An Artist")
+        self.assertEqual(report["audio"]["files"][0]["license_name"], "CC BY 4.0")
         # Only the effect the renderer included is reported; the dropped one is not.
         self.assertEqual(report["audio"]["files"][1]["scene_id"], "s2")
         self.assertEqual(

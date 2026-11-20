@@ -22,8 +22,9 @@ dừng job và không ghi file dở dang.
 """
 from __future__ import annotations
 
+import pathlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from content.llm import ChatClient, ModelOutputError, extract_json_text, json_data_text
@@ -294,6 +295,150 @@ def x_text_length(text: str) -> int:
         with_urls += 23
         value = value.replace(match.group(0), "", 1)
     return max(len(text.strip()), with_urls + len(value))
+
+
+def audio_files_from_report(report: object) -> tuple[Mapping[str, Any], ...]:
+    """Các mục ``report.json.audio.files`` đã trộn, bỏ qua dữ liệu sai hình dạng."""
+    if not isinstance(report, Mapping):
+        return ()
+    audio = report.get("audio")
+    if not isinstance(audio, Mapping):
+        return ()
+    files = audio.get("files")
+    if not isinstance(files, list):
+        return ()
+    return tuple(item for item in files if isinstance(item, Mapping))
+
+
+def audio_credit_license(value: object) -> str | None:
+    """Chuẩn hoá giấy phép audio cần ghi công: ``cc-by``, ``cc-by-sa`` hoặc ``None``."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+    tokens = text.split()
+    if (
+        "noncommercial" in text
+        or "deriv" in text
+        or "nc" in tokens
+        or "nd" in tokens
+        or "cc0" in tokens
+        or "public domain" in text
+        or "pd" in tokens
+    ):
+        return None
+    if "by" in tokens and "sa" in tokens:
+        return "cc-by-sa"
+    if "by" in tokens:
+        return "cc-by"
+    return None
+
+
+def _credit_author(entry: Mapping[str, Any]) -> str:
+    for key in ("attribution", "author", "credit"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+    return "Unknown"
+
+
+def _credit_title(entry: Mapping[str, Any], author: str) -> str:
+    raw = entry.get("title")
+    if isinstance(raw, str) and raw.strip():
+        name = raw.strip()
+        if name.casefold().startswith("file:"):
+            name = name[len("File:") :]
+        name = pathlib.PurePosixPath(name).stem
+    else:
+        raw_file = entry.get("file")
+        name = pathlib.PurePosixPath(raw_file).stem if isinstance(raw_file, str) else ""
+    name = " ".join(name.replace("_", " ").split())
+    suffix = f" by {author}"
+    if author != "Unknown" and name.casefold().endswith(suffix.casefold()):
+        name = name[: -len(suffix)].strip()
+    return name or "Untitled"
+
+
+def _credit_display_license(entry: Mapping[str, Any], key: str) -> str:
+    raw = entry.get("license_name")
+    if not isinstance(raw, str) or not raw.strip():
+        raw = entry.get("license")
+    value = raw.strip() if isinstance(raw, str) else ""
+    canonical = value.casefold().replace("_", "-")
+    if key == "cc-by" and canonical in {"cc-by", "cc by"}:
+        return "CC BY"
+    if key == "cc-by-sa" and canonical in {"cc-by-sa", "cc by-sa"}:
+        return "CC BY-SA"
+    if value:
+        return value
+    return "CC BY-SA" if key == "cc-by-sa" else "CC BY"
+
+
+def audio_credit_lines(audio_files: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Dòng ghi công tất định, một dòng cho mỗi file CC BY/CC BY-SA đã dùng."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for entry in audio_files:
+        if not isinstance(entry, Mapping):
+            continue
+        key = audio_credit_license(entry.get("license"))
+        if key is None:
+            key = audio_credit_license(entry.get("license_name"))
+        if key is None:
+            continue
+        source = entry.get("source")
+        if not isinstance(source, str) or not source.strip():
+            continue
+        author = _credit_author(entry)
+        label = "Music" if entry.get("kind") == "music" or "mood" in entry else "Sound effect"
+        line = (
+            f"{label}: {_credit_title(entry, author)} by {author} "
+            f"({_credit_display_license(entry, key)}) {' '.join(source.split())}"
+        )
+        file_key = entry.get("file")
+        dedupe = file_key if isinstance(file_key, str) and file_key else line
+        if dedupe in seen:
+            continue
+        seen.add(dedupe)
+        lines.append(line)
+    return tuple(lines)
+
+
+def _append_credit_block(text: str, block: str, limit: int) -> str:
+    if len(block) + 2 > limit:
+        raise CaptionError("không đủ chỗ cho dòng ghi công audio trong giới hạn nền tảng")
+    base = text.strip()
+    room = limit - len(block) - 2
+    if len(base) > room:
+        base = _truncate_block(base, room)
+    return block if not base else f"{base}\n\n{block}"
+
+
+def add_audio_credits(
+    captions: CaptionSet, audio_files: Sequence[Mapping[str, Any]]
+) -> CaptionSet:
+    """Nối dòng ghi công audio đã trộn vào mô tả YouTube và caption Telegram."""
+    lines = audio_credit_lines(audio_files)
+    if not lines:
+        return captions
+    youtube_lines = tuple(line for line in lines if line not in captions.youtube_description)
+    telegram_lines = tuple(line for line in lines if line not in captions.telegram)
+    if not youtube_lines and not telegram_lines:
+        return captions
+    hashtags = " ".join(captions.hashtags)
+    youtube_budget = YOUTUBE_DESCRIPTION_MAX - (len(hashtags) + 2 if hashtags else 0)
+    youtube_description = captions.youtube_description
+    if youtube_lines:
+        youtube_description = _append_credit_block(
+            youtube_description, "\n".join(youtube_lines), youtube_budget
+        )
+    telegram = captions.telegram
+    if telegram_lines:
+        telegram = _append_credit_block(telegram, "\n".join(telegram_lines), TELEGRAM_MAX)
+    return replace(
+        captions,
+        youtube_description=youtube_description,
+        telegram=telegram,
+    )
 
 
 def _truncate_line(text: str, limit: int) -> str:

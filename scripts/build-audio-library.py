@@ -20,7 +20,6 @@ import pathlib
 import re
 import sys
 import tempfile
-import time
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from content.http import (  # noqa: E402
     default_transport,
     fetch_bytes,
     fetch_json,
+    wikimedia_throttled,
 )
 from audio_mixer import SUPPORTED_AUDIO_SUFFIXES  # noqa: E402
 import scene_script  # noqa: E402
@@ -58,7 +58,6 @@ CATALOG_VERSION = 1
 MANIFEST_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
-API_INTERVAL_SECONDS = 2.0
 AUDIO_MIMES = frozenset({"application/ogg"})
 MUSIC_ROLES = frozenset(scene_script.AUDIO_MOODS) | {"default"}
 EFFECT_ROLES = frozenset(scene_script.AUDIO_EFFECTS) - {"none"}
@@ -71,6 +70,10 @@ class CatalogError(ValueError):
 
 class _Rejected(Exception):
     """Một mục bị bỏ qua; ``reason`` được báo cho người vận hành."""
+
+
+class _Transient(_Rejected):
+    """Lỗi mạng tạm thời; có thể giữ file đã nhận của lần chạy trước."""
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,7 @@ class BuildResult:
     rejected: tuple[RejectedAsset, ...]
     manifest: Mapping[str, Any]
     dry_run: bool
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -118,12 +122,23 @@ class _Resolved:
     download_url: str
     source: str
     license: str
+    license_name: str
     attribution: str
+    title: str
     suffix: str
 
 
 def _mapping(value: object) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
+
+
+def _slug(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().casefold()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", text, flags=re.ASCII):
+        return None
+    return text
 
 
 def _parse_entries(
@@ -192,6 +207,93 @@ def load_catalog(path: str | os.PathLike[str]) -> Catalog:
     )
 
 
+def _display_title(title: str, author: str) -> str:
+    name = title[len("File:") :] if title.startswith("File:") else title
+    name = pathlib.PurePosixPath(name).stem.replace("_", " ").strip()
+    suffix = f" by {author}"
+    if author and name.casefold().endswith(suffix.casefold()):
+        name = name[: -len(suffix)].strip()
+    return name or "Untitled"
+
+
+def _safe_relative(value: object) -> str | None:
+    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
+        return None
+    path = pathlib.PurePosixPath(value)
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+        return None
+    if path.suffix.casefold() not in SUPPORTED_AUDIO_SUFFIXES:
+        return None
+    return path.as_posix()
+
+
+def _previous_manifest(out: pathlib.Path) -> dict[tuple[str, str], Mapping[str, Any]]:
+    path = out / MANIFEST_NAME
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(document, Mapping) or document.get("version") != MANIFEST_VERSION:
+        return {}
+    previous: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for section in ("music", "effects"):
+        entries = document.get(section)
+        if not isinstance(entries, list):
+            continue
+        for raw in entries:
+            item = _mapping(raw)
+            if item is None:
+                continue
+            role = _slug(item.get("mood" if section == "music" else "kind"))
+            if role is None or _safe_relative(item.get("file")) is None:
+                continue
+            previous[(section, role)] = item
+    return previous
+
+
+def _fallback(
+    previous: Mapping[tuple[str, str], Mapping[str, Any]],
+    out: pathlib.Path,
+    entry: CatalogEntry,
+) -> AcceptedAsset | None:
+    item = previous.get((entry.section, entry.role))
+    if item is None:
+        return None
+    relative_path = _safe_relative(item.get("file"))
+    source = item.get("source")
+    license_value = item.get("license")
+    if (
+        relative_path is None
+        or not isinstance(source, str)
+        or not source.strip()
+        or not isinstance(license_value, str)
+        or not license_value.strip()
+    ):
+        return None
+    target = out.joinpath(*pathlib.PurePosixPath(relative_path).parts)
+    if target.is_symlink() or not target.is_file():
+        return None
+    sha256 = _sha256_file(target)
+    recorded = item.get("sha256")
+    if sha256 is None or (isinstance(recorded, str) and recorded and recorded != sha256):
+        return None
+    manifest_entry = dict(item)
+    manifest_entry["sha256"] = sha256
+    title = manifest_entry.get("title")
+    if not isinstance(title, str) or not title.strip():
+        manifest_entry["title"] = pathlib.PurePosixPath(relative_path).stem
+        title = manifest_entry["title"]
+    return AcceptedAsset(
+        title=str(title),
+        section=entry.section,
+        role=entry.role,
+        relative_path=relative_path,
+        manifest_entry=manifest_entry,
+    )
+
+
 def _commons_imageinfo(transport: Transport, title: str) -> Mapping[str, Any]:
     params = urllib.parse.urlencode(
         {
@@ -211,7 +313,7 @@ def _commons_imageinfo(transport: Transport, title: str) -> Mapping[str, Any]:
             timeout=DEFAULT_TIMEOUT_SECONDS,
         )
     except HttpError as exc:
-        raise _Rejected(f"Commons API lỗi: {exc}") from None
+        raise _Transient(f"Commons API lỗi: {exc}") from None
     query = _mapping(payload.get("query")) if isinstance(payload, Mapping) else None
     raw_pages = query.get("pages") if query is not None else None
     if isinstance(raw_pages, Mapping):
@@ -244,6 +346,8 @@ def _resolve(transport: Transport, entry: CatalogEntry, max_bytes: int) -> _Reso
             f"giấy phép '{license_name or 'không rõ'}' không được chấp nhận "
             f"(chỉ nhận: {', '.join(sorted(AUTO_LICENSES))})"
         )
+    if entry.section == "effects" and license_key == "cc-by-sa":
+        raise _Rejected("CC BY-SA chỉ được dùng cho nhạc nền, không dùng cho hiệu ứng")
     author = _extmetadata_value(info, "Artist")
     if license_key in ATTRIBUTED_LICENSES and not author:
         raise _Rejected(f"giấy phép {license_key} bắt buộc có tác giả để ghi công")
@@ -276,7 +380,9 @@ def _resolve(transport: Transport, entry: CatalogEntry, max_bytes: int) -> _Reso
         download_url=download_url,
         source=source,
         license=license_key,
+        license_name=license_name,
         attribution=author or "Unknown",
+        title=_display_title(entry.title, author),
         suffix=suffix,
     )
 
@@ -323,7 +429,7 @@ def _download(transport: Transport, resolved: _Resolved, max_bytes: int) -> byte
             max_bytes=max_bytes,
         )
     except HttpError as exc:
-        raise _Rejected(f"tải file lỗi: {exc}") from None
+        raise _Transient(f"tải file lỗi: {exc}") from None
     if not data:
         raise _Rejected("file tải về rỗng")
     if len(data) > max_bytes:
@@ -357,6 +463,8 @@ def _accept(
         "mood" if entry.section == "music" else "kind": entry.role,
         "source": resolved.source,
         "license": resolved.license,
+        "license_name": resolved.license_name,
+        "title": resolved.title,
         "attribution": resolved.attribution,
         "sha256": sha256,
     }
@@ -376,17 +484,16 @@ def build_library(
     transport: Transport,
     dry_run: bool = False,
     max_bytes: int = MAX_AUDIO_BYTES,
-    api_interval: float = 0.0,
 ) -> BuildResult:
     """Tải các mục hợp lệ và ghi manifest; trả về cả mục đã nhận và bị từ chối."""
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         raise ValueError("max_bytes phải là số nguyên > 0")
     destination = pathlib.Path(out)
+    previous = _previous_manifest(destination)
     accepted: list[AcceptedAsset] = []
     rejected: list[RejectedAsset] = []
-    for index, entry in enumerate((*catalog.music, *catalog.effects)):
-        if index and api_interval > 0:
-            time.sleep(api_interval)
+    warnings: list[str] = []
+    for entry in (*catalog.music, *catalog.effects):
         try:
             resolved = _resolve(transport, entry, max_bytes)
             accepted.append(
@@ -397,6 +504,15 @@ def build_library(
                     max_bytes=max_bytes,
                     dry_run=dry_run,
                 )
+            )
+        except _Transient as exc:
+            fallback = _fallback(previous, destination, entry)
+            if fallback is None:
+                rejected.append(RejectedAsset(entry.title, entry.role, str(exc)))
+                continue
+            accepted.append(fallback)
+            warnings.append(
+                f"giữ file cũ cho {entry.section}/{entry.role} sau lỗi mạng: {exc}"
             )
         except _Rejected as exc:
             rejected.append(RejectedAsset(entry.title, entry.role, str(exc)))
@@ -416,7 +532,11 @@ def build_library(
                 current = None
         if current != payload:
             _write_atomic(manifest_path, payload.encode("utf-8"))
-    return BuildResult(tuple(accepted), tuple(rejected), manifest, dry_run)
+    elif not dry_run:
+        manifest_path = destination / MANIFEST_NAME
+        if manifest_path.is_symlink() or manifest_path.is_file():
+            manifest_path.unlink(missing_ok=True)
+    return BuildResult(tuple(accepted), tuple(rejected), manifest, dry_run, tuple(warnings))
 
 
 def main(argv: list[str] | None = None, *, transport: Transport | None = None) -> int:
@@ -434,12 +554,6 @@ def main(argv: list[str] | None = None, *, transport: Transport | None = None) -
         default=MAX_AUDIO_BYTES,
         help=f"giới hạn mỗi file tải về (mặc định {MAX_AUDIO_BYTES} byte)",
     )
-    parser.add_argument(
-        "--api-interval",
-        type=float,
-        default=API_INTERVAL_SECONDS,
-        help=f"giây nghỉ giữa hai lượt gọi Commons API (mặc định {API_INTERVAL_SECONDS:g})",
-    )
     args = parser.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -453,10 +567,9 @@ def main(argv: list[str] | None = None, *, transport: Transport | None = None) -
         result = build_library(
             catalog,
             args.out,
-            transport=transport or default_transport(),
+            transport=transport or wikimedia_throttled(default_transport()),
             dry_run=args.dry_run,
             max_bytes=args.max_bytes,
-            api_interval=0.0 if transport is not None else args.api_interval,
         )
     except (OSError, ValueError) as exc:
         print(f"❌ Không dựng được thư viện: {exc}")
@@ -468,6 +581,8 @@ def main(argv: list[str] | None = None, *, transport: Transport | None = None) -
             f"{prefix} {asset.relative_path} <- {asset.title} "
             f"({asset.manifest_entry['license']})"
         )
+    for warning in result.warnings:
+        print(f"CẢNH BÁO {warning}")
     for rejected in result.rejected:
         print(f"BỎ QUA {rejected.title} [{rejected.role}]: {rejected.reason}")
     print(

@@ -189,8 +189,8 @@ theo giấy phép, cảnh `fair-use-claim`, và hợp đồng với package QA (
 `video.file`, `subtitles.file`. `ai_images` ghi hình AI đã dùng; `ai_image_fallbacks` ghi cảnh dùng preset
 và lý do từ `images.json` (`budget`, `prompt_rejected`, `generation_failed`, `image_timeout`) hoặc `missing`
 khi không có kết quả hình. Key cộng thêm `audio` ghi mood, trạng thái trộn,
-cảnh báo, `files[{kind,file,source,license,...}]` cho từng track/hiệu ứng thật sự
-được đưa vào video và `loudness` với số đo đầu ra của lượt chuẩn hoá
+cảnh báo, `files[{kind,file,source,license,license_name,title,attribution,...}]` cho từng
+track/hiệu ứng thật sự được đưa vào video và `loudness` với số đo đầu ra của lượt chuẩn hoá
 (`integrated_lufs`, `true_peak_dbtp`, `mode`, cùng mức đích `target_lufs` /
 `target_true_peak_dbtp`). `loudness: null` nghĩa là lượt chuẩn hoá thất bại và video
 ghép lời kể gốc.
@@ -212,7 +212,9 @@ vẫn khởi động. Không tải audio lúc build/runtime và không commit me
 
 Manifest `manifest.json` phiên bản 1 khai báo một `source` và `license` cho từng
 file. `file` là đường dẫn tương đối bên trong mount, không được là symlink hoặc thoát
-khỏi thư viện. `mood` của track nhạc dùng đúng tập `AUDIO_MOODS` trong
+khỏi thư viện. Các trường tùy chọn `title`, `attribution` và `license_name` (tên giấy
+phép hiển thị, ví dụ `CC BY 4.0`) đi theo asset vào `report.json`; thiếu chúng thì dòng
+ghi công dùng tên file và `Unknown`. `mood` của track nhạc dùng đúng tập `AUDIO_MOODS` trong
 `scripts/scene_script.py`: `calm`, `curious`, `dramatic`, `funny`, `mysterious`, `tense`, `warm`; ngoài ra manifest có thể khai thêm
 track `default` (chỉ dùng cho manifest, kịch bản không được ghi `default`).
 `kind` của hiệu ứng dùng các tên trong `AUDIO_EFFECTS`: `whoosh`, `pop`, `hit`,
@@ -226,6 +228,15 @@ Giấy phép audio dùng cùng các giá trị chuẩn và alias với danh mụ
 Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh báo; Package QA kiểm tra lại
 `report.json.audio.files` và chặn gói nếu nguồn hoặc giấy phép không hợp lệ.
 
+Với file CC BY/CC BY-SA thật sự được trộn, `run_package` nối một dòng ghi công tất định
+(``Music: <title> by <author> (<license>) <source>`` hoặc ``Sound effect: ...``) vào mô tả
+YouTube và caption Telegram. Public domain/CC0 không cần dòng này. Package QA chặn gói nếu
+`report.json.audio.files` có file CC BY/CC BY-SA mà mô tả YouTube thiếu đúng dòng ghi công,
+nên auto-approval cũng không đi qua được. **CC BY-SA chỉ dùng cho nhạc nền**: ShareAlike áp
+cho chính file audio (và bản phối lại nó), không kéo theo video; builder từ chối CC BY-SA
+cho hiệu ứng. Ưu tiên CC0/public domain hoặc CC BY; nếu chưa chắc về nghĩa vụ ShareAlike
+thì không đưa file CC BY-SA vào catalog.
+
 ```json
 {
   "version": 1,
@@ -234,7 +245,10 @@ Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh b
       "file": "music/curious.wav",
       "mood": "curious",
       "source": "https://audio.example/track",
-      "license": "CC0-1.0"
+      "license": "cc-by",
+      "license_name": "CC BY 4.0",
+      "title": "Curious Track",
+      "attribution": "An Artist"
     }
   ],
   "effects": [
@@ -294,7 +308,9 @@ nhận giấy phép public domain/CC0/CC BY/CC BY-SA, tải file vào `music/` +
 và ghi `manifest.json` phiên bản 1. Mục không đạt giấy phép, host, đuôi file hoặc giới
 hạn 20 MB bị báo lý do và bỏ qua; manifest chỉ liệt kê file đã nhận và lệnh trả mã 1
 nếu có mục bị bỏ qua. Chạy lại an toàn: file cùng sha256 được giữ nguyên, manifest chỉ
-đổi khi nội dung đổi. Không cần key và không commit file âm thanh.
+đổi khi nội dung đổi; lỗi mạng tạm thời giữ file đã nhận của lần trước cho đúng vai trò,
+còn nếu mọi mục bị từ chối thì manifest cũ bị xoá để không khai file không còn dùng được.
+Không cần key và không commit file âm thanh.
 
 Chạy từ bản deploy trên server (mặc định `$HOME/marketing-deploy/src`) và thử
 `--dry-run` trước; dry-run chỉ in kế hoạch, không tải hay ghi gì:

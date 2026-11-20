@@ -16,6 +16,9 @@ from content.captions import (  # noqa: E402
     CAPTION_SYSTEM_PROMPT,
     CAPTION_OUTPUT_MAX_TOKENS,
     CaptionError,
+    CaptionSet,
+    add_audio_credits,
+    audio_credit_lines,
     build_caption_messages,
     generate_captions,
     parse_caption_payload,
@@ -221,3 +224,108 @@ class GenerateCaptionTest(unittest.TestCase):
         joined = json.dumps(messages, ensure_ascii=False)
         self.assertNotIn("OPENROUTER_API_KEY", joined)
         self.assertNotIn("sk-or-", joined)
+
+
+def audio_entry(**overrides):
+    entry = {
+        "kind": "music",
+        "file": "music/calm.ogg",
+        "source": "https://commons.wikimedia.org/wiki/File:Study_And_Relax",
+        "license": "cc-by",
+        "license_name": "CC BY 4.0",
+        "title": "File:Study And Relax by Kevin MacLeod.ogg",
+        "attribution": "Kevin MacLeod",
+    }
+    entry.update(overrides)
+    return entry
+
+
+class AudioCreditTest(unittest.TestCase):
+    def test_cc_by_music_gets_one_deterministic_credit_line(self):
+        lines = audio_credit_lines([audio_entry()])
+
+        self.assertEqual(
+            lines,
+            (
+                "Music: Study And Relax by Kevin MacLeod (CC BY 4.0) "
+                "https://commons.wikimedia.org/wiki/File:Study_And_Relax",
+            ),
+        )
+
+    def test_cc_by_sa_effect_gets_a_credit_line_with_the_license(self):
+        lines = audio_credit_lines(
+            [
+                audio_entry(
+                    kind="whoosh",
+                    file="effects/whoosh.ogg",
+                    title="Whoosh",
+                    license="cc-by-sa",
+                    license_name="CC BY-SA 4.0",
+                    attribution="An Artist",
+                )
+            ]
+        )
+
+        self.assertEqual(
+            lines,
+            (
+                "Sound effect: Whoosh by An Artist (CC BY-SA 4.0) "
+                "https://commons.wikimedia.org/wiki/File:Study_And_Relax",
+            ),
+        )
+
+    def test_public_domain_and_cc0_need_no_credit(self):
+        for license_value in ("public-domain", "CC0-1.0", "CC0", "Public domain"):
+            with self.subTest(license=license_value):
+                self.assertEqual(
+                    audio_credit_lines(
+                        [audio_entry(license=license_value, license_name=license_value)]
+                    ),
+                    (),
+                )
+
+    def test_duplicate_files_produce_one_line(self):
+        lines = audio_credit_lines([audio_entry(), audio_entry()])
+
+        self.assertEqual(len(lines), 1)
+
+    def test_adds_credit_to_youtube_description_and_telegram_caption(self):
+        captions = parse_caption_payload(caption_json())
+        credited = add_audio_credits(captions, [audio_entry()])
+        line = audio_credit_lines([audio_entry()])[0]
+
+        self.assertTrue(credited.youtube_description.endswith(line))
+        self.assertTrue(credited.telegram.endswith(line))
+        self.assertIn(line, credited.youtube_text())
+        self.assertIn(line, credited.telegram_text())
+        self.assertEqual(credited.youtube_title, captions.youtube_title)
+        self.assertEqual(credited.hashtags, captions.hashtags)
+        self.assertEqual(credited.x, captions.x)
+
+    def test_existing_credit_is_not_duplicated(self):
+        line = audio_credit_lines([audio_entry()])[0]
+        captions = parse_caption_payload(
+            caption_json(description=f"Mô tả.\n\n{line}", telegram=f"Tin.\n\n{line}")
+        )
+
+        credited = add_audio_credits(captions, [audio_entry()])
+
+        self.assertEqual(credited, captions)
+        self.assertEqual(credited.youtube_description.count(line), 1)
+        self.assertEqual(credited.telegram.count(line), 1)
+
+    def test_credits_are_kept_within_platform_limits(self):
+        long = CaptionSet(
+            youtube_title="Tiêu đề",
+            youtube_description="từ " * 2000,
+            hashtags=("#bietthem",),
+            telegram="tin " * 2000,
+            x="ngắn",
+        )
+        credited = add_audio_credits(long, [audio_entry()])
+        line = audio_credit_lines([audio_entry()])[0]
+
+        self.assertLessEqual(len(credited.youtube_description), 5000 - len(" #bietthem"))
+        self.assertLessEqual(len(credited.telegram), 4096)
+        self.assertIn(line, credited.youtube_description)
+        self.assertIn(line, credited.telegram)
