@@ -257,6 +257,14 @@ def _seconds(value: object) -> str:
     return f"{number:.1f}"
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def _seconds_label(seconds: str) -> str:
+    return f"{seconds} second" if seconds == "1" else f"{seconds} seconds"
+
+
 def _persona(state: str) -> str:
     emoji, role = _ROLE_BY_STATE.get(state, ("📌", "Publisher"))
     return f"{emoji} {role}".strip()
@@ -662,10 +670,10 @@ def _render_event(
         line = f"✍️ Copywriter: Script ready for {titled}"
         parts = []
         if facts.scene_count:
-            parts.append(f"{facts.scene_count} scenes")
+            parts.append(_plural(facts.scene_count, "scene"))
         seconds = _seconds(facts.script_seconds)
         if seconds:
-            parts.append(f"{seconds} seconds")
+            parts.append(_seconds_label(seconds))
         if parts:
             line += ", " + ", ".join(parts)
         return line + ". Sent to Brand Guard for scoring."
@@ -692,7 +700,7 @@ def _render_event(
     if target == "rendered":
         seconds = _seconds(facts.rendered_seconds or facts.script_seconds)
         line = (
-            f"🎬 Video Editor: Done: {seconds} seconds"
+            f"🎬 Video Editor: Done: {_seconds_label(seconds)}"
             if seconds
             else "🎬 Video Editor: Done."
         )
@@ -704,9 +712,15 @@ def _render_event(
         if source == "package_review":
             return "📦 Packaging: Package changed; sent for re-approval."
         if facts.file_count is not None:
-            line = f"📦 Packaging: Package ready with {facts.file_count} files"
+            line = (
+                "📦 Packaging: Package ready with "
+                f"{_plural(facts.file_count, 'file')}"
+            )
             if facts.caption_platforms is not None:
-                line += f", captions for {facts.caption_platforms} platforms"
+                line += (
+                    ", captions for "
+                    f"{_plural(facts.caption_platforms, 'platform')}"
+                )
             text = line + "."
         else:
             text = "📦 Packaging: Package is complete."
@@ -1307,7 +1321,8 @@ class DepartmentNarrator:
         hours = self.settings.backfill_window_seconds / 3600.0
         window = str(int(hours)) if hours.is_integer() else f"{hours:.1f}"
         return (
-            f"Head of Department: Skipped {count} steps older than {window} hours"
+            f"Head of Department: Skipped {_plural(count, 'step')} older than"
+            f" {window} hours"
             " to avoid flooding the topic; narrating from now on."
         )
 

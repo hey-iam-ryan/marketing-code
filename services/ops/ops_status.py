@@ -1474,7 +1474,7 @@ def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
     counts = data.get("counts") or {}
     lines = [
         f"Board cards (Kanban intake, {INTAKE_DB_ENV}):"
-        f" {int(data.get('total', 0))} cards",
+        f" {_plural(int(data.get('total', 0)), 'card')}",
         "  By state: "
         + _counts_line(
             {
@@ -1603,7 +1603,9 @@ def format_human(status: Mapping[str, Any]) -> str:
                 lines.append(
                     "  Auto-approval delegation: until "
                     + _format_time(float(active["expires_at"]), tz)
-                    + f" · up to {active['max_videos_per_day']} videos/day"
+                    + " · up to "
+                    + _plural(int(active["max_videos_per_day"]), "video")
+                    + "/day"
                     + f" · today: {_plural(videos, 'video')},"
                     f" {_plural(scripts, 'script')}"
                 )

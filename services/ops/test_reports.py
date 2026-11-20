@@ -1022,6 +1022,7 @@ class PipelineReportTest(unittest.TestCase):
         self.assertIn("package · vn-0001 · 2 hours 0 minutes", message)
         self.assertIn("Publish errors:", message)
         self.assertIn("telegram · vn-0003 · telegram-main · 1 attempt", message)
+        self.assertNotIn("1 attempts", message)
         for secret in (
             "https://",
             "/srv/",
@@ -1807,6 +1808,27 @@ class BottleneckReportTest(unittest.TestCase):
         )
         for secret in ("https://", "/srv/", "abcdefghijklmnopqrstuvwxyz0123456789"):
             self.assertNotIn(secret, message)
+
+    def test_singular_bottleneck_counts_read_naturally(self):
+        section = {
+            "steps": [
+                {
+                    "from_state": "new",
+                    "to_state": "text_done",
+                    "median_seconds": 60,
+                    "p90_seconds": 60,
+                    "count": 1,
+                }
+            ],
+            "problem_step": {"state": "render", "retries": 1, "errors": 1},
+        }
+
+        message = format_message(
+            build_report(ReportKind.WEEKLY, {}, NOW, bottleneck=section)
+        )
+
+        self.assertIn("(1 run)", message)
+        self.assertIn("Most retries/errors: render · 1 retry · 1 error", message)
 
     def test_same_state_retries_come_from_step_attempts(self):
         self.create_schema()

@@ -20,10 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from department_narrator import (  # noqa: E402
     DepartmentNarrator,
+    DispatcherEvent,
     FRAME_REVIEW_MATCH_SKEW_SECONDS,
     FRAME_REVIEW_MATCH_WINDOW_SECONDS,
     NarratorSettings,
     NarratorStore,
+    PackageFacts,
+    _render_event,
     department_narrator_settings_from_env,
     filter_title,
 )
@@ -827,6 +830,45 @@ class FrameReviewSummaryTest(NarratorCase):
         path = self.root / "corrupt-video-reviews.db"
         path.write_bytes(b"not a sqlite database")
         self.assertEqual(self.narrate_packaged(review_db=path), self.BASE)
+
+
+class SingularTextTest(unittest.TestCase):
+    """Số đếm bằng 1 dùng danh từ số ít trong tin tiếng Anh."""
+
+    def event(self, from_state, to_state):
+        return DispatcherEvent(1, CONTENT, NOW, from_state, to_state)
+
+    def test_text_done_uses_singular_scene_and_second(self):
+        text = _render_event(
+            self.event("new", "text_done"),
+            None,
+            PackageFacts(scene_count=1, script_seconds=56),
+        )
+        self.assertEqual(
+            text,
+            "✍️ Copywriter: Script ready for vn-0202, 1 scene, 56 seconds."
+            " Sent to Brand Guard for scoring.",
+        )
+
+    def test_rendered_uses_singular_second(self):
+        text = _render_event(
+            self.event("rendering", "rendered"),
+            None,
+            PackageFacts(rendered_seconds=1),
+        )
+        self.assertEqual(text, "🎬 Video Editor: Done: 1 second")
+
+    def test_packaged_uses_singular_file_and_platform(self):
+        text = _render_event(
+            self.event("rendered", "packaged"),
+            None,
+            PackageFacts(file_count=1, caption_platforms=1),
+        )
+        self.assertEqual(
+            text,
+            "📦 Packaging: Package ready with 1 file,"
+            " captions for 1 platform.",
+        )
 
 
 class PublishedLinkTest(NarratorCase):

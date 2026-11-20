@@ -21,7 +21,7 @@ never touches publishing and does not change your permissions.
 - Ask **once, in one message**, using the template below. The Director can answer in any form ("script
   20, voice 15…").
 - **Do not remind again.** If there is no answer after 24 hours, write the comment with the missing
-  steps marked `chưa có số liệu` (Ops's literal marker for "no data yet"). You may ask once more in the
+  steps marked `no data yet` (the literal marker Ops uses). You may ask once more in the
   morning report, never more than that.
 
 ## Default steps
@@ -70,7 +70,7 @@ Which one was slowest, or most annoying? (optional)
 
 Recording rules:
 - Numbers are **minutes**, whole numbers, exactly as the Director said. Never guess and never round on
-  their behalf. A step with no number is written `chưa có số liệu`; never fill in an estimate.
+  their behalf. A step with no number is written `no data yet`; never fill in an estimate.
 - Totals and percentages are computed by you from the numbers you have.
 - Never record tokens, keys, personal data or revenue figures.
 
@@ -111,9 +111,9 @@ Use simple addition; do not add a model call when addition is enough.
 2. Send the "Question template" message to Hermes in a test conversation and answer
    `script 20, voice 15, render 90`.
 3. Check the comment Hermes writes:
-   - every step-code row is present, steps that were not mentioned are `chưa có số liệu` or `—` rather
+   - every step-code row is present, steps that were not mentioned are `no data yet` or `—` rather
      than filled-in numbers;
    - the total and percentage match the numbers entered (20 + 15 + 90 = 125);
    - exactly one comment per video, and old comments are not edited.
-4. Wait more than 24 hours without answering: the comment must say `chưa có số liệu`, and Hermes does
+4. Wait more than 24 hours without answering: the comment must say `no data yet`, and Hermes does
    not keep asking.

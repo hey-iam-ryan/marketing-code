@@ -1620,7 +1620,11 @@ def _pipeline_int(value: object) -> int:
 
 
 def _plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+    if count == 1:
+        return f"{count} {word}"
+    if word.endswith("y") and len(word) > 1 and word[-2] not in "aeiou":
+        return f"{count} {word[:-1]}ies"
+    return f"{count} {word}s"
 
 
 def _pipeline_age(value: object) -> float | None:
@@ -1679,7 +1683,7 @@ def _pipeline_lines(pipeline: Mapping[str, Any]) -> list[str]:
             scripts = _pipeline_int(delegation.get("scripts_today"))
             lines.append(
                 "- Auto-approval delegation: on · up to "
-                f"{limit} videos/day · today "
+                f"{_plural(limit, 'video')}/day · today "
                 f"{_plural(videos, 'video')}, {_plural(scripts, 'script')}"
             )
         else:
@@ -1730,7 +1734,9 @@ def _pipeline_failing_line(item: Mapping[str, Any]) -> str:
     if item.get("stopped"):
         attempts = _pipeline_int(item.get("step_attempts"))
         parts.append(
-            f"stopped after {attempts} attempts" if attempts else "stopped"
+            f"stopped after {_plural(attempts, 'attempt')}"
+            if attempts
+            else "stopped"
         )
     return " · ".join(parts)
 
@@ -1755,7 +1761,7 @@ def _pipeline_failed_line(item: Mapping[str, Any]) -> str:
         parts.append(account)
     attempts = _pipeline_int(item.get("attempts"))
     if attempts:
-        parts.append(f"{attempts} attempts")
+        parts.append(_plural(attempts, "attempt"))
     error = _pipeline_error(item.get("error"))
     if error:
         parts.append(f"error: {error}")
@@ -2048,7 +2054,7 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"- {from_state} → {to_state} · median"
                 f" {ops_status._format_age(median)} ·"
-                f" p90 {ops_status._format_age(p90)} ({count} runs)"
+                f" p90 {ops_status._format_age(p90)} ({_plural(count, 'run')})"
             )
             shown += 1
 
@@ -2059,9 +2065,9 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
         error_count = _pipeline_int(problem.get("errors"))
         parts = []
         if retry_count:
-            parts.append(f"{retry_count} retries")
+            parts.append(_plural(retry_count, "retry"))
         if error_count:
-            parts.append(f"{error_count} errors")
+            parts.append(_plural(error_count, "error"))
         if state and parts:
             lines.append(
                 f"- Most retries/errors: {state} · " + " · ".join(parts)
@@ -2159,7 +2165,7 @@ def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
             shown += 1
         remaining = _pipeline_int(section.get("remaining"))
         if remaining:
-            lines.append(f"- and {remaining} more tasks")
+            lines.append(f"- and {_plural(remaining, 'more task')}")
 
     waiting_parts: list[str] = []
     waiting = section.get("waiting")
@@ -2176,7 +2182,7 @@ def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
             waiting_parts.append(f"{task_id} · {title}" if title else task_id)
     waiting_remaining = _pipeline_int(section.get("waiting_remaining"))
     if waiting_remaining:
-        waiting_parts.append(f"and {waiting_remaining} more tasks")
+        waiting_parts.append(f"and {_plural(waiting_remaining, 'more task')}")
     lines.append(
         "Waiting for the Director: "
         + ("; ".join(waiting_parts) if waiting_parts else "none")
