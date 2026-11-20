@@ -56,9 +56,9 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(self.service.list_script_drafts()['drafts'][0]['score'], 4)
         self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = '1'
         self.service.send_script_draft('vn-0001')  # Gửi khi tạo không tính vào hạn mức gửi lại.
-        with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+        with self.assertRaisesRegex(DraftError, 'resend limit'):
             self.service.send_script_draft('vn-0001')
-        with self.assertRaisesRegex(DraftError, 'hết lượt'):
+        with self.assertRaisesRegex(DraftError, 'draft limit'):
             self.service.create_script_draft('brief')
 
     def test_resend_quota_refunds_failure_and_resets_in_local_timezone(self):
@@ -71,7 +71,7 @@ class DraftTest(unittest.TestCase):
             with self.assertRaises(DraftError):
                 self.service.send_script_draft('vn-0001')
             self.assertEqual(self.service.send_script_draft('vn-0001')['messages_sent'], 1)
-            with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+            with self.assertRaisesRegex(DraftError, 'resend limit'):
                 self.service.send_script_draft('vn-0001')
             now[0] = datetime(2026, 1, 1, 17, 1, tzinfo=timezone.utc)
             self.service.send_script_draft('vn-0001')
@@ -82,12 +82,12 @@ class DraftTest(unittest.TestCase):
              mock.patch.object(self.service, '_send', return_value=1):
             for value in ('0', '51', 'invalid'):
                 self.service.settings['SCRIPT_DRAFT_DAILY_SEND_LIMIT'] = value
-                with self.subTest(value=value), self.assertRaisesRegex(DraftError, 'hạn mức'):
+                with self.subTest(value=value), self.assertRaisesRegex(DraftError, 'quota'):
                     self.service.send_script_draft('vn-0001')
             self.service.settings.pop('SCRIPT_DRAFT_DAILY_SEND_LIMIT')
             for _ in range(10):
                 self.service.send_script_draft('vn-0001')
-            with self.assertRaisesRegex(DraftError, 'hết lượt gửi lại'):
+            with self.assertRaisesRegex(DraftError, 'resend limit'):
                 self.service.send_script_draft('vn-0001')
 
     def test_resend_quota_is_atomic_across_instances(self):
@@ -148,7 +148,7 @@ class DraftTest(unittest.TestCase):
             config = dict(self.config)
             config.pop(field)
             service = ScriptDrafts(config, clients=self.clients, telegram_transport=self.transport)
-            with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
+            with self.assertRaisesRegex(DraftError, 'Missing'):
                 service.create_script_draft('brief')
         self.assertEqual(self.clients['writer-vn'].requests_used, 0)
 
@@ -183,9 +183,9 @@ class DraftTest(unittest.TestCase):
             with self.assertRaises(DraftError):
                 self.service.create_script_draft('brief')
         self.clients['writer-vn']._responses = [QuotaExhausted('secret')]
-        with self.assertRaisesRegex(DraftError, 'hết hạn mức model'):
+        with self.assertRaisesRegex(DraftError, 'quota exhausted'):
             self.service.create_script_draft('brief')
-        with self.assertRaisesRegex(DraftError, 'hết lượt'):
+        with self.assertRaisesRegex(DraftError, 'draft limit'):
             self.service.create_script_draft('brief')
 
     def test_rejects_package_symlink(self):
@@ -224,7 +224,7 @@ class DraftTest(unittest.TestCase):
             with self.assertRaises(DraftError):
                 self.service.create_script_draft('brief')
             self.assertFalse(self.service.lock.locked())
-            with self.assertRaisesRegex(DraftError, 'hết lượt'):
+            with self.assertRaisesRegex(DraftError, 'draft limit'):
                 self.service.create_script_draft('brief')
             self.assertFalse(self.service.lock.locked())
             now[0] = datetime(2026, 1, 1, 17, 1, tzinfo=timezone.utc)
@@ -341,7 +341,7 @@ class DraftTest(unittest.TestCase):
                 self.service.create_script_draft('brief')
         error = caught.exception
         self.assertEqual(error.stage, 'pipeline')
-        self.assertEqual(error.detail, 'dây chuyền chữ dừng trước khi ghi gói')
+        self.assertEqual(error.detail, 'text pipeline stopped before writing the package')
         self.assertNotIn('/app', error.detail)
         self.assertNotIn('/app', str(error))
         self.assertNotIn('Channel Bible', str(error))
@@ -410,7 +410,7 @@ class DraftTest(unittest.TestCase):
         original_quota = self.service._quota
         def quota(delta, day=None, *, sending=False):
             if delta < 0:
-                raise DraftError('Cấu hình hoặc lưu trữ hạn mức không hợp lệ', stage='quota')
+                raise DraftError('Invalid quota configuration or storage', stage='quota')
             return original_quota(delta, day, sending=sending)
         self.service._quota = quota
         with mock.patch('script_drafts.run_text', side_effect=ValueError('private output')):
@@ -418,8 +418,8 @@ class DraftTest(unittest.TestCase):
                 self.service.create_script_draft('brief')
         error = caught.exception
         self.assertEqual(error.stage, 'pipeline')
-        self.assertNotIn('hạn mức không hợp lệ', str(error))
-        self.assertIn('hạn mức', error.quota_warning)
+        self.assertNotIn('Invalid quota configuration', str(error))
+        self.assertIn('quota', error.quota_warning)
         self.assertTrue(error.quota_consumed)
         self.assertFalse(self.service.lock.locked())
 
@@ -432,7 +432,7 @@ class DraftTest(unittest.TestCase):
             self.service.create_script_draft('vn-9001')
         error = caught.exception
         self.assertEqual(error.stage, 'brief')
-        self.assertIn('Không tìm thấy brief', str(error))
+        self.assertIn('Brief not found', str(error))
         self.assertEqual(error.requests, 0)
         self.assertEqual(self.clients['writer-vn'].requests_used, 0)
 
@@ -471,7 +471,7 @@ class DraftTest(unittest.TestCase):
         for marker in ('private-token', 'private-chat', 'private-prompt', 'private-script'):
             self.assertNotIn(marker, str(caught.exception))
         self.assertFalse(self.service.lock.locked())
-        with self.assertRaisesRegex(DraftError, 'hết lượt'):
+        with self.assertRaisesRegex(DraftError, 'draft limit'):
             self.service.create_script_draft('brief')
 
     def test_bot_info_reports_review_chat_status_without_sending(self):
@@ -501,19 +501,19 @@ class DraftTest(unittest.TestCase):
             return 400, json.dumps({'ok': False, 'description': 'Bad Request: chat test-chat not found'}).encode('utf-8')
         self.service.telegram_transport = transport
         info = self.service.get_bot_info()
-        self.assertEqual(info['review_chat_status'], 'không truy cập được')
+        self.assertEqual(info['review_chat_status'], 'unreachable')
         self.assertNotIn('test-chat', str(info))
 
         def broken(url, data, timeout):
             raise OSError('private-token')
         self.service.telegram_transport = broken
-        with self.assertRaisesRegex(DraftError, 'thông tin bot') as caught:
+        with self.assertRaisesRegex(DraftError, 'bot info') as caught:
             self.service.get_bot_info()
         self.assertNotIn('private-token', str(caught.exception))
 
     def test_bot_info_requires_configuration(self):
         service = ScriptDrafts({**self.config, 'TELEGRAM_CHANNEL_BOT_TOKEN': ''}, telegram_transport=self.transport)
-        with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
+        with self.assertRaisesRegex(DraftError, 'Missing'):
             service.get_bot_info()
         self.assertEqual(self.transport.calls, [])
 
@@ -533,7 +533,7 @@ class DraftTest(unittest.TestCase):
     def test_hermes_bot_token_is_not_used(self):
         config = {k: v for k, v in self.config.items() if k != 'TELEGRAM_CHANNEL_BOT_TOKEN'}
         config['TELEGRAM_BOT_TOKEN'] = 'hermes-token'
-        with self.assertRaisesRegex(DraftError, 'Thiếu cấu hình'):
+        with self.assertRaisesRegex(DraftError, 'Missing'):
             ScriptDrafts(config, telegram_transport=self.transport).send_script_draft('vn-0001')
 
     def test_resend_approval_requires_config_and_a_valid_content_id(self):
@@ -587,10 +587,10 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(submit.call_args.args[1], 'vn-0201')
         self.assertEqual(result['content_id'], 'vn-0201')
         self.assertEqual(result['status'], 'resend_requested')
-        self.assertIn('cuối topic #duyệt', result['message'])
-        self.assertIn('trong khoảng một phút', result['message'])
-        self.assertIn('ghim', result['message'])
-        self.assertNotIn('đã được ghim', result['message'])
+        self.assertIn('#duyệt', result['message'])
+        self.assertIn('about a minute', result['message'])
+        self.assertIn('pinned', result['message'])
+        self.assertNotIn('already pinned', result['message'])
 
         with mock.patch(
             'approval_resend.submit',
@@ -604,9 +604,9 @@ class DraftTest(unittest.TestCase):
 
         self.assertEqual(processing['content_id'], 'vn-0201')
         self.assertEqual(processing['status'], 'resend_processing')
-        self.assertIn('đang xử lý', processing['message'])
-        self.assertIn('kiểm tra lại sau ít giây', processing['message'])
-        self.assertNotIn('đã gửi lại', processing['message'])
+        self.assertIn('processing', processing['message'])
+        self.assertIn('check again in a few seconds', processing['message'])
+        self.assertNotIn('Resend request sent', processing['message'])
 
     # ------------------------------------------------------------ viết lại kịch bản
 
@@ -670,7 +670,7 @@ class DraftTest(unittest.TestCase):
         user = clients['writer-vn'].messages[0][-1]['content']
         self.assertIn('<ghi-chu-viet-lai>', user)
         self.assertIn('mở đầu bằng bức điện giả', user)
-        self.assertIn('trong nhịp Dispatcher kế tiếp', result['message'])
+        self.assertIn('next Dispatcher tick', result['message'])
 
     def test_revise_refuses_dispatcher_states_other_than_script_review(self):
         self._seed_draft()
@@ -684,7 +684,7 @@ class DraftTest(unittest.TestCase):
                 self.assertEqual(caught.exception.stage, 'state')
                 self.assertIn(state, caught.exception.detail)
                 self.assertIn('script_review', caught.exception.detail)
-                self.assertIn('thẻ mới', caught.exception.detail)
+                self.assertIn('new card', caught.exception.detail)
                 self.assertEqual(clients['writer-vn'].requests_used, 0)
                 self.assertEqual(clients['reviewer'].requests_used, 0)
                 self.assertFalse(caught.exception.quota_consumed)
@@ -711,9 +711,9 @@ class DraftTest(unittest.TestCase):
             self.service.revise_script('vn-0001', 'đổi hook sang bức điện giả')
 
         self.assertEqual(caught.exception.stage, 'state')
-        self.assertIn('không thấy job Dispatcher', caught.exception.detail)
+        self.assertIn('no Dispatcher job', caught.exception.detail)
         self.assertIn('script_review', caught.exception.detail)
-        self.assertIn('thẻ mới', caught.exception.detail)
+        self.assertIn('new card', caught.exception.detail)
         self.assertEqual(clients['writer-vn'].requests_used, 0)
         self.assertEqual(clients['reviewer'].requests_used, 0)
         self.assertFalse(caught.exception.quota_consumed)
@@ -899,7 +899,7 @@ class DraftTest(unittest.TestCase):
             self.service.revise_script('vn-0001', 'đổi hook')
 
         self.assertEqual(caught.exception.stage, 'state')
-        self.assertIn('đã duyệt', caught.exception.detail)
+        self.assertIn('approved', caught.exception.detail)
         self.assertEqual((directory / 'script.yaml').read_bytes(), script_before)
         self.assertEqual(
             package.read_manifest(root, 'vn-0001')['state'], 'script_approved'

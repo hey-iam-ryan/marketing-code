@@ -3742,12 +3742,12 @@ thêm `revision_count`, `remaining_revisions_today`, `buttons` (luôn là `dispa
 đăng nút) và `message`. Manifest của gói viết lại có `revision_count` (tăng mỗi lần)
 và `revised_at` (ISO) cạnh `prompt_version` để Analyst tách nhóm.
 `get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
-duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
+duyệt (`member`, `administrator`, `left`... hoặc "unreachable"), không gửi tin và không
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
 đợi đăng.
 
 Bot của Ops phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
-Nếu `get_bot_info` báo `left`, `kicked` hoặc "không truy cập được", thêm lại bot vào group hoặc
+Nếu `get_bot_info` báo `left`, `kicked` hoặc "unreachable", thêm lại bot vào group hoặc
 sửa chat id. MCP cố ý không mở các tool Telegram thô như `send_message` tới chat tùy ý,
 `get_updates` hay `set_webhook`: Ops và Hermes đang nhận cập nhật từ bot, và chỉ Publisher được đăng
 sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo

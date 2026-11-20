@@ -338,7 +338,7 @@ class LimitTest(IntakeTestCase):
         ]
         self.assertEqual(len(rejected), 2)
         for index in rejected:
-            self.assertIn("nhịp", self.result(f"t_{index}")["message"])
+            self.assertIn("tick", self.result(f"t_{index}")["message"])
             self.assertFalse(self.request_path(f"t_{index}").exists())
 
     def test_hourly_cap_rejects_extra_creates_without_an_api_call(self):
@@ -357,7 +357,7 @@ class LimitTest(IntakeTestCase):
         self.assertEqual(len(self.github.created), 2)
         result = self.result("t_a2")
         self.assertEqual(result["status"], "rejected")
-        self.assertIn("giờ", result["message"])
+        self.assertIn("hour", result["message"])
         self.assertFalse(self.request_path("t_a2").exists())
 
     def test_resend_at_the_cap_returns_the_existing_card(self):

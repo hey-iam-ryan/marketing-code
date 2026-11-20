@@ -538,7 +538,7 @@ class MirrorTest(unittest.TestCase):
         status="created",
         issue_number=204,
         content_id=CONTENT_ID,
-        message="Đã tạo Issue từ thẻ Kanban",
+        message="Created Issue from Kanban card",
     ):
         self.result_path(task_id).parent.mkdir(parents=True, exist_ok=True)
         self.result_path(task_id).write_text(
@@ -605,7 +605,7 @@ class MirrorTest(unittest.TestCase):
         )
         self.assertEqual(task["priority"], str(mirror.PRIORITY_PROGRESS))
         self.assertTrue(
-            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+            task["title"].startswith(f"✍️ Writing · {CONTENT_ID} · ")
         )
 
     def test_first_sight_terminal_jobs_get_the_right_safe_column(self):
@@ -628,14 +628,14 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(by_content["vn-0002"]["status"], "blocked")
         self.assertEqual(by_content["vn-0003"]["status"], "blocked")
         self.assertTrue(
-            by_content["vn-0001"]["title"].startswith("📌 Chờ đăng · vn-0001")
+            by_content["vn-0001"]["title"].startswith("📌 Waiting to publish · vn-0001")
         )
         self.assertTrue(
-            by_content["vn-0002"]["title"].startswith("⛔ Bị từ chối · vn-0002")
+            by_content["vn-0002"]["title"].startswith("⛔ Rejected · vn-0002")
         )
         self.assertTrue(
             by_content["vn-0003"]["title"].startswith(
-                "⏳ Chờ duyệt gói · vn-0003"
+                "⏳ Package review · vn-0003"
             )
         )
         creates = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "create"]
@@ -670,7 +670,7 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(task["assignee"], "👔 Giám đốc")
         self.assertEqual(task["priority"], str(mirror.PRIORITY_REVIEW))
         self.assertTrue(
-            task["title"].startswith("⏳ Chờ duyệt kịch bản · vn-0004 · ")
+            task["title"].startswith("⏳ Script review · vn-0004 · ")
         )
         self.assertNotIn("request-review", self.verbs())
 
@@ -753,13 +753,13 @@ class MirrorTest(unittest.TestCase):
         self.write_feed([job(state="new", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Đang viết", self.task_for()["title"])
+        self.assertIn("Writing", self.task_for()["title"])
 
         events.append(event(2, "text_done", from_state="new", seconds=10))
         self.write_feed([job(state="text_done", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Chấm Brand Guard", self.task_for()["title"])
+        self.assertIn("Brand Guard review", self.task_for()["title"])
         self.assertIn(CONTENT_ID, self.task_for()["title"])
         self.assertNotIn("archive", self.verbs())
 
@@ -770,7 +770,7 @@ class MirrorTest(unittest.TestCase):
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "blocked")
         self.assertTrue(
-            self.task_for()["title"].startswith("⏳ Chờ duyệt kịch bản · ")
+            self.task_for()["title"].startswith("⏳ Script review · ")
         )
 
         events.append(event(4, "rendering", from_state="script_review", seconds=30))
@@ -778,7 +778,7 @@ class MirrorTest(unittest.TestCase):
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
         self.assertTrue(
-            self.task_for()["title"].startswith(f"🎬 Đang dựng · {CONTENT_ID} · ")
+            self.task_for()["title"].startswith(f"🎬 Rendering · {CONTENT_ID} · ")
         )
         self.assertIn("archive", self.verbs())
 
@@ -786,7 +786,7 @@ class MirrorTest(unittest.TestCase):
         self.write_feed([job(state="rendered", events=list(events))])
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "triage")
-        self.assertIn("Đóng gói", self.task_for()["title"])
+        self.assertIn("Packaging", self.task_for()["title"])
 
         events.append(event(6, "packaged", from_state="rendered", seconds=50))
         events.append(
@@ -796,7 +796,7 @@ class MirrorTest(unittest.TestCase):
         mirror_service.tick()
         self.assertEqual(self.task_for()["status"], "blocked")
         self.assertTrue(
-            self.task_for()["title"].startswith("⏳ Chờ duyệt gói · ")
+            self.task_for()["title"].startswith("⏳ Package review · ")
         )
 
         events.append(event(8, "queued", from_state="package_review", seconds=70))
@@ -941,7 +941,7 @@ class MirrorTest(unittest.TestCase):
 
         self.assertEqual(self.task_for()["status"], "blocked")
         self.assertTrue(
-            self.task_for()["title"].startswith("⛔ Bị từ chối · vn-0001 · ")
+            self.task_for()["title"].startswith("⛔ Rejected · vn-0001 · ")
         )
         self.assertEqual(len(self.active_tasks()), 1)
         self.assertNotIn("block", self.verbs())
@@ -1039,7 +1039,7 @@ class MirrorTest(unittest.TestCase):
 
         task = self.task_for()
         self.assertEqual(task["status"], "blocked")
-        self.assertTrue(task["title"].startswith("⛔ Bị từ chối · vn-0001 · "))
+        self.assertTrue(task["title"].startswith("⛔ Rejected · vn-0001 · "))
         self.assertEqual(task["priority"], str(mirror.PRIORITY_BLOCKED))
         self.assertNotIn("block", self.verbs())
         create = next(
@@ -1200,14 +1200,14 @@ class MirrorTest(unittest.TestCase):
     def test_title_is_short_and_states_have_fixed_labels_and_personas(self):
         long_title = "Một tiêu đề rất dài " * 20
         cases = {
-            "new": ("✍️ Đang viết", "✍️ Copywriter", mirror.PRIORITY_PROGRESS),
-            "text_done": ("🛡️ Chấm Brand Guard", "🛡️ Brand Guard", mirror.PRIORITY_PROGRESS),
-            "script_review": ("⏳ Chờ duyệt kịch bản", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
-            "rendering": ("🎬 Đang dựng", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
-            "rendered": ("📦 Đóng gói", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
-            "packaged": ("⏳ Chờ duyệt gói", "📦 Đóng gói", mirror.PRIORITY_PROGRESS),
-            "package_review": ("⏳ Chờ duyệt gói", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
-            "queued": ("📌 Chờ đăng", "📌 Publisher", mirror.PRIORITY_DONE),
+            "new": ("✍️ Writing", "✍️ Copywriter", mirror.PRIORITY_PROGRESS),
+            "text_done": ("🛡️ Brand Guard review", "🛡️ Brand Guard", mirror.PRIORITY_PROGRESS),
+            "script_review": ("⏳ Script review", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
+            "rendering": ("🎬 Rendering", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
+            "rendered": ("📦 Packaging", "🎬 Dựng video", mirror.PRIORITY_PROGRESS),
+            "packaged": ("⏳ Package review", "📦 Đóng gói", mirror.PRIORITY_PROGRESS),
+            "package_review": ("⏳ Package review", "👔 Giám đốc", mirror.PRIORITY_REVIEW),
+            "queued": ("📌 Waiting to publish", "📌 Publisher", mirror.PRIORITY_DONE),
         }
         for state, (prefix, persona, priority) in cases.items():
             with self.subTest(state=state):
@@ -1226,15 +1226,15 @@ class MirrorTest(unittest.TestCase):
             job(state="queued", publish_link="https://example.test/v/1")
         )
         self.assertTrue(
-            mirror._task_title(published).startswith("✅ Đã đăng · vn-0001 · ")
+            mirror._task_title(published).startswith("✅ Published · vn-0001 · ")
         )
         blocked = mirror._normalize_job(job(state="rejected"))
         self.assertTrue(
-            mirror._task_title(blocked).startswith("⛔ Bị từ chối · vn-0001 · ")
+            mirror._task_title(blocked).startswith("⛔ Rejected · vn-0001 · ")
         )
         stopped = mirror._normalize_job(job(state="rendering", stopped=True))
         self.assertTrue(
-            mirror._task_title(stopped).startswith("🔴 Cần xử lý · vn-0001 · ")
+            mirror._task_title(stopped).startswith("🔴 Needs attention · vn-0001 · ")
         )
 
     def test_body_has_issue_link_step_table_and_clean_content(self):
@@ -1268,17 +1268,17 @@ class MirrorTest(unittest.TestCase):
 
         body = mirror.build_body(data, timezone="Asia/Ho_Chi_Minh")
 
-        self.assertIn("**Thẻ #7**", body)
+        self.assertIn("**Card #7**", body)
         self.assertIn(
             "[Issue #7](https://github.com/hey-iam-ryan/marketing-code/issues/7)",
             body,
         )
-        self.assertIn("| Bước | Bắt đầu | Giây | Lần thử |", body)
-        self.assertIn("✍️ Đang viết → 🎬 Đang dựng", body)
+        self.assertIn("| Step | Started | Seconds | Attempt |", body)
+        self.assertIn("✍️ Writing → 🎬 Rendering", body)
         self.assertIn("| 100 |", body)
         self.assertIn("Brand Guard:** 4/5", body)
-        self.assertIn("đang chờ", body.lower())
-        self.assertIn("Link đăng:** https://example.test/video/1", body)
+        self.assertIn("waiting", body.lower())
+        self.assertIn("Published link:** https://example.test/video/1", body)
         self.assertIn("[path]", body)
         self.assertIn("[token]", body)
         self.assertNotIn("/srv/", body)
@@ -1308,7 +1308,7 @@ class MirrorTest(unittest.TestCase):
 
         self.assertEqual(
             text.splitlines()[0],
-            "⏳ Đang viết → Chờ duyệt kịch bản (42s)",
+            "⏳ Writing → Script review (42s)",
         )
         self.assertIn("[url]", text)
         self.assertIn("[path]", text)
@@ -1328,8 +1328,8 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(card["title"], mirror.SUMMARY_TITLE)
         self.assertEqual(card["assignee"], mirror.SUMMARY_ASSIGNEE)
         self.assertEqual(card["priority"], str(mirror.PRIORITY_REVIEW))
-        self.assertIn("Nút thắt 7 ngày", card["body"])
-        self.assertIn("Đang dựng → 📦 Đóng gói", card["body"])
+        self.assertIn("7-day bottleneck", card["body"])
+        self.assertIn("🎬 Rendering → 📦 Packaging", card["body"])
         self.assertIn("render lỗi mạng", card["body"])
         self.assertNotIn("generated_at", card["body"])
         edits = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "edit"]
@@ -1469,7 +1469,7 @@ class MirrorTest(unittest.TestCase):
 
         task = self.cli_state()["tasks"]["t_human1"]
         self.assertTrue(
-            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+            task["title"].startswith(f"✍️ Writing · {CONTENT_ID} · ")
         )
         state = json.loads(
             (self.home / "kanban-mirror" / "state.json").read_text(encoding="utf-8")
@@ -1489,7 +1489,48 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(task["status"], "blocked")
         self.assertEqual(task["block_kind"], "needs_input")
         self.assertEqual(task["title"].count(mirror.WAITING_TITLE_PREFIX), 1)
-        self.assertEqual(task["title"].count("Đang nhận việc"), 1)
+        self.assertNotIn("Đang nhận việc", task["title"])
+
+    def test_legacy_vietnamese_waiting_prefix_becomes_one_english_prefix(self):
+        self.seed_task("t_human1", title="Video về AI", body="Mô tả ngắn.")
+        mirror_service = mirror.KanbanMirror(self.settings())
+        mirror_service.tick()
+
+        state_path = self.home / "kanban-mirror" / "state.json"
+        cli_state = self.cli_state()
+        cli_state["tasks"]["t_human1"]["title"] = "⏳ Đang nhận việc · Video về AI"
+        self.write_cli_state(cli_state)
+        blocks_before = self.verbs().count("block")
+
+        mirror_service.tick()
+
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(task["status"], "blocked")
+        self.assertEqual(
+            task["title"], f"{mirror.WAITING_TITLE_PREFIX} · Video về AI"
+        )
+        self.assertEqual(task["title"].count("⏳"), 1)
+        self.assertNotIn("Đang nhận việc", task["title"])
+        self.assertEqual(self.verbs().count("block"), blocks_before)
+        self.assertEqual(
+            mirror._waiting_title("⏳ Đang nhận việc · Video về AI"),
+            "⏳ Taking the job · Video về AI",
+        )
+        self.assertEqual(
+            mirror._waiting_title("⏳ Taking the job · Video về AI"),
+            "⏳ Taking the job · Video về AI",
+        )
+
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["intake"]["t_human1"].pop("waiting", None)
+        state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        blocks_before = self.verbs().count("block")
+        mirror_service.tick()
+        task = self.cli_state()["tasks"]["t_human1"]
+        self.assertEqual(
+            task["title"], f"{mirror.WAITING_TITLE_PREFIX} · Video về AI"
+        )
+        self.assertEqual(self.verbs().count("block"), blocks_before)
 
     def test_created_result_comments_once_and_adopts_the_human_card(self):
         self.seed_task("t_human1")
@@ -1503,7 +1544,7 @@ class MirrorTest(unittest.TestCase):
         task = self.cli_state()["tasks"]["t_human1"]
         self.assertEqual(task["status"], "blocked")
         self.assertTrue(
-            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+            task["title"].startswith(f"✍️ Writing · {CONTENT_ID} · ")
         )
         self.assertIn(
             "https://github.com/hey-iam-ryan/marketing-code/issues/7",
@@ -1599,7 +1640,7 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(tasks["t_human1"]["status"], "blocked")
         self.assertTrue(
             tasks["t_human1"]["title"].startswith(
-                f"✍️ Đang viết · {CONTENT_ID} · "
+                f"✍️ Writing · {CONTENT_ID} · "
             )
         )
         archived = [
@@ -1626,7 +1667,7 @@ class MirrorTest(unittest.TestCase):
             status="rejected",
             issue_number=None,
             content_id=None,
-            message="vượt trần tạo thẻ mỗi giờ; thử lại sau",
+            message="over the hourly card-create limit; try again later",
         )
 
         mirror_service.tick()
@@ -1635,11 +1676,11 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(task["status"], "blocked")
         self.assertEqual(task["block_kind"], "needs_input")
         self.assertTrue(task["title"].startswith(mirror.REJECTED_TITLE_PREFIX))
-        self.assertIn("vượt trần tạo thẻ mỗi giờ", task["title"])
+        self.assertIn("over the hourly card-create limit", task["title"])
         rejected_comments = [
             comment
             for comment in task["comments"]
-            if "vượt trần tạo thẻ mỗi giờ" in comment["text"]
+            if "over the hourly card-create limit" in comment["text"]
         ]
         self.assertEqual(len(rejected_comments), 1)
         state = json.loads(
@@ -1656,7 +1697,7 @@ class MirrorTest(unittest.TestCase):
                     for comment in self.cli_state()["tasks"]["t_human1"][
                         "comments"
                     ]
-                    if "vượt trần tạo thẻ mỗi giờ" in comment["text"]
+                    if "over the hourly card-create limit" in comment["text"]
                 ]
             ),
             1,
@@ -1701,7 +1742,7 @@ class MirrorTest(unittest.TestCase):
         self.write_result(
             "t_human1",
             status="cancelled",
-            message="Đã đóng Issue theo yêu cầu lưu trữ thẻ",
+            message="Closed Issue on card archive request",
         )
         mirror_service.tick()
 
@@ -1749,7 +1790,7 @@ class MirrorTest(unittest.TestCase):
             1,
         )
         self.assertTrue(
-            task["title"].startswith(f"✍️ Đang viết · {CONTENT_ID} · ")
+            task["title"].startswith(f"✍️ Writing · {CONTENT_ID} · ")
         )
         self.assertFalse(
             any(

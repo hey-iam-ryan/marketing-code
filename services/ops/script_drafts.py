@@ -53,8 +53,8 @@ def _brief_detail(error):
     """Chỉ giữ tên trường; không chép giá trị brief hay thông điệp YAML gốc."""
     match = _FIELD_PREFIX.match(str(error))
     if match:
-        return f"{match.group('field')} không hợp lệ"
-    return "brief thiếu trường, sai kiểu hoặc YAML/JSON không hợp lệ"
+        return f"{match.group('field')} is invalid"
+    return "brief is missing a field, has the wrong type, or is not valid YAML/JSON"
 
 
 def _finding_detail(error, *, limit=5):
@@ -63,29 +63,29 @@ def _finding_detail(error, *, limit=5):
     lines = []
     for line in findings[:limit]:
         match = _FINDING.match(line)
-        lines.append(f"{match.group(1)} {match.group(2)}" if match else "lỗi không xác định")
+        lines.append(f"{match.group(1)} {match.group(2)}" if match else "unknown error")
     detail = "; ".join(item for item in lines if item)
     if len(findings) > limit:
-        detail += f"; … còn {len(findings) - limit} lỗi"
+        detail += f"; … {len(findings) - limit} more errors"
     return _clip(detail, 300)
 
 
 def _package_detail(error):
     if isinstance(error, package.InvalidContentIdError):
-        return "content_id không đúng định dạng vn-NNNN"
+        return "content_id does not match the vn-NNNN format"
     if isinstance(error, package.UnsafePathError):
-        return "đường dẫn trong gói không an toàn"
+        return "unsafe path in the package"
     if isinstance(error, (package.ManifestError, package.MissingFileError)):
-        return "manifest hoặc file gói thiếu, sai hợp đồng"
-    return "gói nội dung không hợp lệ"
+        return "package manifest or files are missing or violate the contract"
+    return "invalid content package"
 
 
 def _pipeline_detail(error):
     if isinstance(error, ToolingError):
-        return "không nạp được script kiểm tra của repo"
+        return "could not load the repo check scripts"
     if isinstance(error, ScriptParseError):
-        return "đầu ra model không phải tài liệu YAML hợp lệ"
-    return "dây chuyền chữ dừng trước khi ghi gói"
+        return "model output is not a valid YAML document"
+    return "text pipeline stopped before writing the package"
 
 
 def _brief_ids(names):
@@ -93,8 +93,8 @@ def _brief_ids(names):
     safe = sorted(name for name in names
                   if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name))
     hidden = len(names) - len(safe)
-    text = ", ".join(safe) or "không rõ"
-    return text + (f" và {hidden} brief khác" if hidden else "")
+    text = ", ".join(safe) or "unknown"
+    return text + (f" and {hidden} more briefs" if hidden else "")
 
 
 class DraftError(Exception):
@@ -120,14 +120,14 @@ def _brief_reason(error):
     if isinstance(error, DraftError):
         return str(error)
     if isinstance(error, package.InvalidContentIdError):
-        return "content_id không đúng định dạng vn-NNNN"
+        return "content_id does not match the vn-NNNN format"
     if isinstance(error, package.PackageError):
-        return "brief không đọc được hoặc không hợp lệ"
+        return "brief could not be read or is invalid"
     if isinstance(error, BriefError):
         return _brief_detail(error)
     if isinstance(error, OSError):
-        return "không đọc được file brief"
-    return "brief không hợp lệ"
+        return "could not read the brief file"
+    return "invalid brief"
 
 
 class ScriptDrafts:
@@ -149,8 +149,8 @@ class ScriptDrafts:
     def _brief(self, brief_id):
         if not isinstance(brief_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", brief_id) or ".." in brief_id:
             raise DraftError(
-                "Mã brief không hợp lệ", stage="brief",
-                detail="chỉ dùng chữ thường ASCII, số, dấu chấm, gạch ngang hoặc gạch dưới; tối đa 64 ký tự",
+                "Invalid brief code", stage="brief",
+                detail="use lowercase ASCII letters, digits, dots, dashes or underscores; at most 64 characters",
             )
         root = Path(self.settings.get("BRIEFS_DIR") or "/briefs").resolve()
         for ext in (".yaml", ".yml"):
@@ -159,8 +159,8 @@ class ScriptDrafts:
                 resolved = path.resolve()
                 if root not in resolved.parents or not resolved.is_file():
                     raise DraftError(
-                        "Đường dẫn brief không hợp lệ", stage="brief",
-                        detail="file brief phải nằm trong thư mục briefs và không phải symlink ra ngoài",
+                        "Invalid brief path", stage="brief",
+                        detail="the brief file must be inside the briefs directory and must not be a symlink outside it",
                     )
                 return resolved
         # brief_id là tên file; content_id do brief trả về. Nhận content_id khi chỉ có một brief khớp.
@@ -179,12 +179,12 @@ class ScriptDrafts:
         if len(matches) > 1:
             names = _brief_ids(matches)
             raise DraftError(
-                f"Brief trùng content_id: {names}", stage="brief",
-                detail=f"content_id này thuộc nhiều brief: {names}; dùng brief_id",
+                f"Duplicate brief content_id: {names}", stage="brief",
+                detail=f"this content_id belongs to several briefs: {names}; use brief_id",
             )
         raise DraftError(
-            "Không tìm thấy brief", stage="brief",
-            detail=f"không có file '{brief_id}.yaml' hoặc '{brief_id}.yml', và không brief hợp lệ nào có content_id này",
+            "Brief not found", stage="brief",
+            detail=f"no '{brief_id}.yaml' or '{brief_id}.yml' file, and no valid brief has this content_id",
         )
 
     def _directory(self, content_id):
@@ -193,14 +193,14 @@ class ScriptDrafts:
             root = self._root().resolve()
             directory = root / content_id
             if content_id not in package.list_packages(root) or root not in directory.resolve().parents:
-                raise DraftError("Không tìm thấy gói kịch bản", stage="package")
+                raise DraftError("Script package not found", stage="package")
             for name in ("script.yaml", "report.json"):
                 path = directory / name
                 if not path.is_file() or directory.resolve() not in path.resolve().parents:
-                    raise DraftError("Gói kịch bản không hợp lệ", stage="package")
+                    raise DraftError("Invalid script package", stage="package")
             return directory
         except (package.PackageError, TypeError):
-            raise DraftError("Mã gói không hợp lệ", stage="package") from None
+            raise DraftError("Invalid package code", stage="package") from None
 
     def _target(self):
         """Đích gửi: SCRIPT_REVIEW_* nếu đặt, nếu không dùng topic duyệt APPROVAL_*.
@@ -218,12 +218,12 @@ class ScriptDrafts:
         token = self.settings.get("TELEGRAM_CHANNEL_BOT_TOKEN", "").strip()
         chat, thread = self._target()
         if not token or not chat:
-            raise DraftError("Thiếu cấu hình đích gửi hoặc token Telegram", stage="config")
+            raise DraftError("Missing Telegram send target or token", stage="config")
         try:
             return TelegramSender(token, chat, message_thread_id=int(thread) if thread else None,
                                   transport=self.telegram_transport)
         except ValueError:
-            raise DraftError("Cấu hình đích gửi Telegram không hợp lệ", stage="config") from None
+            raise DraftError("Invalid Telegram send target configuration", stage="config") from None
 
     def _quota(self, delta, day=None, *, sending=False):
         try:
@@ -242,14 +242,14 @@ class ScriptDrafts:
                 row = con.execute(f"SELECT count FROM {table} WHERE day = ?", (day,)).fetchone()
                 count = row[0] if row else 0
                 if delta > 0 and count >= limit:
-                    raise DraftError("Đã hết lượt gửi lại kịch bản hôm nay" if sending else "Đã hết lượt tạo kịch bản hôm nay", stage="quota")
+                    raise DraftError("Daily script resend limit reached" if sending else "Daily script draft limit reached", stage="quota")
                 count = max(0, count + delta)
                 con.execute(f"INSERT INTO {table} VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count=excluded.count", (day, count))
             return limit - count, day
         except DraftError:
             raise
         except Exception:
-            raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota") from None
+            raise DraftError("Invalid quota configuration or storage", stage="quota") from None
 
     def _revision_quota(self, delta, content_id, day=None):
         """Đếm lượt viết lại theo từng ``content_id`` trong ngày, cùng DB hạn mức."""
@@ -275,9 +275,9 @@ class ScriptDrafts:
                 count = row[0] if row else 0
                 if delta > 0 and count >= limit:
                     raise DraftError(
-                        "Đã hết lượt viết lại kịch bản cho video này hôm nay",
+                        "Daily script revision limit reached for this video",
                         stage="quota",
-                        detail=f"tối đa {limit} lượt mỗi video mỗi ngày; thử lại sau 00:00",
+                        detail=f"at most {limit} revisions per video per day; try again after 00:00",
                     )
                 count = max(0, count + delta)
                 con.execute(
@@ -289,7 +289,7 @@ class ScriptDrafts:
         except DraftError:
             raise
         except Exception:
-            raise DraftError("Cấu hình hoặc lưu trữ hạn mức không hợp lệ", stage="quota") from None
+            raise DraftError("Invalid quota configuration or storage", stage="quota") from None
 
     @staticmethod
     def _revision_content_id(value):
@@ -297,27 +297,27 @@ class ScriptDrafts:
             return package.validate_content_id(value)
         except (package.PackageError, TypeError):
             raise DraftError(
-                "Mã nội dung không hợp lệ", stage="content_id",
-                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+                "Invalid content ID", stage="content_id",
+                detail="content_id must match <channel>-<number>, for example vn-0201",
             ) from None
 
     @staticmethod
     def _revision_note(note):
         if not isinstance(note, str):
             raise DraftError(
-                "Ghi chú viết lại không hợp lệ", stage="request",
-                detail="note phải là chuỗi",
+                "Invalid revision note", stage="request",
+                detail="note must be a string",
             )
         text = clean_text(note)
         if not text:
             raise DraftError(
-                "Ghi chú viết lại không được rỗng", stage="request",
-                detail="nhập ghi chú ngắn theo yêu cầu của Giám đốc",
+                "Revision note must not be empty", stage="request",
+                detail="enter a short note with the Director's request",
             )
         if len(text) > MAX_REVISION_NOTE_CHARS:
             raise DraftError(
-                "Ghi chú viết lại quá dài", stage="request",
-                detail=f"tối đa {MAX_REVISION_NOTE_CHARS} ký tự sau khi gộp khoảng trắng",
+                "Revision note is too long", stage="request",
+                detail=f"at most {MAX_REVISION_NOTE_CHARS} characters after collapsing whitespace",
             )
         return text
 
@@ -333,24 +333,24 @@ class ScriptDrafts:
             payload = self.dispatcher_jobs()
         except ops_status.DispatcherStatusError:
             raise DraftError(
-                "Không đọc được trạng thái Ops", stage="state",
-                detail="bản trạng thái Dispatcher thiếu hoặc không hợp lệ; kiểm tra Ops đang chạy rồi thử lại",
+                "Could not read Ops status", stage="state",
+                detail="the Dispatcher status snapshot is missing or invalid; check that Ops is running and try again",
             ) from None
         except Exception:
             raise DraftError(
-                "Không đọc được trạng thái Ops", stage="state",
-                detail="chưa đọc được bản trạng thái Dispatcher; kiểm tra Ops đang chạy rồi thử lại",
+                "Could not read Ops status", stage="state",
+                detail="could not read the Dispatcher status snapshot; check that Ops is running and try again",
             ) from None
         if not isinstance(payload, Mapping) or payload.get("ok") is not True:
             raise DraftError(
-                "Không đọc được trạng thái Ops", stage="state",
-                detail="bản trạng thái Dispatcher thiếu hoặc cũ; kiểm tra Ops đang chạy rồi thử lại",
+                "Could not read Ops status", stage="state",
+                detail="the Dispatcher status snapshot is missing or stale; check that Ops is running and try again",
             )
         jobs = payload.get("jobs")
         if not isinstance(jobs, list):
             raise DraftError(
-                "Không đọc được trạng thái Ops", stage="state",
-                detail="bản trạng thái Dispatcher không có danh sách job hợp lệ",
+                "Could not read Ops status", stage="state",
+                detail="the Dispatcher status snapshot has no valid job list",
             )
         for job in jobs:
             if isinstance(job, Mapping) and job.get("content_id") == content_id:
@@ -365,7 +365,7 @@ class ScriptDrafts:
             try:
                 safe = self._brief(path.stem)
                 if safe != path.resolve():
-                    raise DraftError("Brief trùng mã", stage="brief")
+                    raise DraftError("Duplicate brief code", stage="brief")
                 brief = load_brief(safe)
                 items.append({"brief_id": path.stem, "content_id": brief.content_id,
                               "title": brief.title, "frame": brief.frame})
@@ -394,7 +394,7 @@ class ScriptDrafts:
             # Cả hai thông điệp do mã viết sẵn, không chứa token, chat id hay nội dung.
             raise DraftError(str(exc), stage="send") from None
         except Exception:
-            raise DraftError("Kịch bản hoặc báo cáo không hợp lệ", stage="send") from None
+            raise DraftError("Invalid script or report", stage="send") from None
 
     @staticmethod
     def _requests_used(active, before):
@@ -415,8 +415,8 @@ class ScriptDrafts:
         try:
             sender = self._sender()
             if not self.lock.acquire(blocking=False):
-                raise DraftError("Đang có một job tạo kịch bản", stage="request",
-                                 detail="job khác đang chạy; chờ xong rồi gọi lại")
+                raise DraftError("A script job is already running", stage="request",
+                                 detail="another job is running; wait for it to finish and call again")
             try:
                 path = self._brief(brief_id)
                 brief = load_brief(path)
@@ -436,40 +436,40 @@ class ScriptDrafts:
             except DraftError:
                 raise
             except QuotaExhausted:
-                raise DraftError("Đã hết hạn mức model", stage="model_quota",
-                                 detail="model miễn phí báo hết hạn mức; chờ hạn mức reset rồi thử lại") from None
+                raise DraftError("Model quota exhausted", stage="model_quota",
+                                 detail="the free model reported an exhausted quota; wait for the quota to reset and try again") from None
             except ModelConfigError:
-                raise DraftError("Cấu hình model không hợp lệ", stage="model_config",
-                                 detail="kiểm tra biến model, key và trần request của writer/reviewer") from None
+                raise DraftError("Invalid model configuration", stage="model_config",
+                                 detail="check the model variables, keys and the writer/reviewer request limit") from None
             except BriefError as exc:
-                raise _invalid("Brief không hợp lệ", "brief", _brief_detail(exc)) from None
+                raise _invalid("Invalid brief", "brief", _brief_detail(exc)) from None
             except package.InvalidContentIdError:
-                raise _invalid("Brief không hợp lệ", "brief",
-                               "content_id không đúng định dạng vn-NNNN") from None
+                raise _invalid("Invalid brief", "brief",
+                               "content_id does not match the vn-NNNN format") from None
             except BrandGuardGateError as exc:
-                raise _invalid("Brand Guard chặn kịch bản", "brand_guard", _finding_detail(exc)) from None
+                raise _invalid("Brand Guard blocked the script", "brand_guard", _finding_detail(exc)) from None
             except ScriptValidationError as exc:
-                raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
+                raise _invalid("Script failed validation", "script", _finding_detail(exc)) from None
             except TextPipelineError as exc:
-                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _pipeline_detail(exc)) from None
+                raise _invalid("Text pipeline error", "pipeline", _pipeline_detail(exc)) from None
             except package.PackageError as exc:
-                raise _invalid("Gói kịch bản không hợp lệ", "package", _package_detail(exc)) from None
+                raise _invalid("Invalid script package", "package", _package_detail(exc)) from None
             except ValueError as exc:
                 text = str(exc)
                 # Chỉ chọn nhãn cố định; không chép thông điệp có giá trị từ brief.
                 if text.startswith("frame "):
-                    detail = "frame không thuộc danh sách khung cho phép"
+                    detail = "frame is not in the allowed frame list"
                 elif text.startswith("threshold "):
-                    detail = "ngưỡng Brand Guard phải trong khoảng 1–5"
+                    detail = "the Brand Guard threshold must be between 1 and 5"
                 else:
-                    detail = "giá trị không hợp lệ trong dây chuyền chữ"
-                raise _invalid("Dữ liệu kịch bản không hợp lệ", "pipeline", detail) from None
+                    detail = "invalid value in the text pipeline"
+                raise _invalid("Invalid script data", "pipeline", detail) from None
             except LLMError:
-                raise DraftError("Lỗi model khi tạo kịch bản", stage="model",
-                                 detail="model trả lỗi, hết ngân sách hoặc không phản hồi; xem log Ops") from None
+                raise DraftError("Model error while creating the script", stage="model",
+                                 detail="the model returned an error, ran out of budget or did not respond; see Ops logs") from None
             except OSError:
-                raise DraftError("Lỗi đọc hoặc ghi dữ liệu", stage="io",
-                                 detail="kiểm tra quyền ghi kho gói và dung lượng đĩa") from None
+                raise DraftError("Data read/write error", stage="io",
+                                 detail="check package store permissions and disk space") from None
             finally:
                 try:
                     if reserved and active and self._requests_used(active, before) == 0:
@@ -477,7 +477,7 @@ class ScriptDrafts:
                             self._quota(-1, day)
                         except DraftError:
                             # Giữ lỗi gốc; lượt vẫn bị tính và báo cảnh báo riêng.
-                            quota_warning = "không hoàn được lượt hạn mức ngày; kiểm tra DB hạn mức"
+                            quota_warning = "could not refund the daily quota; check the quota DB"
                         else:
                             released = True
                 finally:
@@ -539,26 +539,27 @@ class ScriptDrafts:
             job_state = self._dispatcher_job_state(content_id)
             if not self.lock.acquire(blocking=False):
                 raise DraftError(
-                    "Đang có một job tạo kịch bản", stage="request",
-                    detail="job khác đang chạy; chờ xong rồi gọi lại",
+                    "A script job is already running", stage="request",
+                    detail="another job is running; wait for it to finish and call again",
                 )
             try:
                 if job_state != SCRIPT_REVIEW_STATE:
                     if job_state is None:
                         detail = (
-                            "không thấy job Dispatcher cho nội dung này trong bản"
-                            " trạng thái; chỉ kịch bản đang chờ duyệt trong dây chuyền"
-                            " (script_review) mới viết lại được; bản nháp cũ muốn sửa"
-                            " thì tạo thẻ mới"
+                            "no Dispatcher job for this content in the status"
+                            " snapshot; only a script awaiting approval in the"
+                            " pipeline (script_review) can be revised; to change"
+                            " an old draft, create a new card"
                         )
                     else:
                         detail = (
-                            f"job đang ở trạng thái '{job_state}'; chỉ kịch bản đang"
-                            " chờ duyệt trong dây chuyền (script_review) mới viết lại"
-                            " được; bản nháp cũ muốn sửa thì tạo thẻ mới"
+                            f"the job is in state '{job_state}'; only a script"
+                            " awaiting approval in the pipeline (script_review)"
+                            " can be revised; to change an old draft, create a"
+                            " new card"
                         )
                     raise DraftError(
-                        "Chỉ viết lại được kịch bản đang chờ duyệt",
+                        "Only a script awaiting approval can be revised",
                         stage="state", detail=detail,
                     )
                 directory = self._directory(content_id)
@@ -566,10 +567,10 @@ class ScriptDrafts:
                 if manifest.get("state") != "draft":
                     # Bản trạng thái có thể chậm vài giây so với lúc Giám đốc bấm ✅.
                     raise DraftError(
-                        "Kịch bản không còn chờ duyệt", stage="state",
+                        "The script is no longer awaiting approval", stage="state",
                         detail=(
-                            f"gói đang ở trạng thái '{manifest.get('state')}';"
-                            " không viết lại bản đã được duyệt"
+                            f"the package is in state '{manifest.get('state')}';"
+                            " will not revise an approved version"
                         ),
                     )
                 try:
@@ -598,54 +599,57 @@ class ScriptDrafts:
                     "buttons": "dispatcher",
                     "messages_sent": 0,
                     "message": (
-                        "Đã viết lại kịch bản; Ops sẽ gửi nút duyệt mới cho bản này"
-                        " trong nhịp Dispatcher kế tiếp (khoảng một phút)."
+                        "Script rewritten; Ops will send new approval buttons for"
+                        " this version on the next Dispatcher tick (about one"
+                        " minute)."
                     ),
                 }
             except DraftError:
                 raise
             except QuotaExhausted:
-                raise DraftError("Đã hết hạn mức model", stage="model_quota",
-                                 detail="model miễn phí báo hết hạn mức; chờ hạn mức reset rồi thử lại") from None
+                raise DraftError("Model quota exhausted", stage="model_quota",
+                                 detail="the free model reported an exhausted quota; wait for the quota to reset and try again") from None
             except ModelConfigError:
-                raise DraftError("Cấu hình model không hợp lệ", stage="model_config",
-                                 detail="kiểm tra biến model, key và trần request của writer/reviewer") from None
+                raise DraftError("Invalid model configuration", stage="model_config",
+                                 detail="check the model variables, keys and the writer/reviewer request limit") from None
             except BriefError as exc:
-                raise _invalid("Brief trong gói không hợp lệ", "brief", _brief_detail(exc)) from None
+                raise _invalid("Invalid brief in the package", "brief", _brief_detail(exc)) from None
             except package.InvalidContentIdError:
-                raise _invalid("Brief trong gói không hợp lệ", "brief",
-                               "content_id không đúng định dạng vn-NNNN") from None
+                raise _invalid("Invalid brief in the package", "brief",
+                               "content_id does not match the vn-NNNN format") from None
             except BrandGuardGateError as exc:
-                raise _invalid("Brand Guard chặn kịch bản", "brand_guard", _finding_detail(exc)) from None
+                raise _invalid("Brand Guard blocked the script", "brand_guard", _finding_detail(exc)) from None
             except ScriptValidationError as exc:
-                raise _invalid("Kịch bản không đạt kiểm tra", "script", _finding_detail(exc)) from None
+                raise _invalid("Script failed validation", "script", _finding_detail(exc)) from None
             except TextPipelineError as exc:
-                raise _invalid("Dây chuyền chữ lỗi", "pipeline", _pipeline_detail(exc)) from None
+                raise _invalid("Text pipeline error", "pipeline", _pipeline_detail(exc)) from None
             except ApprovedMeanwhileError:
                 raise DraftError(
-                    "Kịch bản đã được duyệt trong lúc viết lại", stage="state",
+                    "The script was approved while it was being rewritten",
+                    stage="state",
                     detail=(
-                        "Giám đốc đã duyệt bản đang có trong lúc model viết;"
-                        " giữ nguyên bản đã duyệt, không ghi bản mới"
+                        "the Director approved the existing version while the"
+                        " model was writing; keeping the approved version and not"
+                        " writing a new one"
                     ),
                 ) from None
             except package.PackageError as exc:
-                raise _invalid("Gói kịch bản không hợp lệ", "package", _package_detail(exc)) from None
+                raise _invalid("Invalid script package", "package", _package_detail(exc)) from None
             except ValueError as exc:
                 text = str(exc)
                 if text.startswith("frame "):
-                    detail = "frame không thuộc danh sách khung cho phép"
+                    detail = "frame is not in the allowed frame list"
                 elif text.startswith("threshold "):
-                    detail = "ngưỡng Brand Guard phải trong khoảng 1–5"
+                    detail = "the Brand Guard threshold must be between 1 and 5"
                 else:
-                    detail = "giá trị không hợp lệ trong dây chuyền chữ"
-                raise _invalid("Dữ liệu kịch bản không hợp lệ", "pipeline", detail) from None
+                    detail = "invalid value in the text pipeline"
+                raise _invalid("Invalid script data", "pipeline", detail) from None
             except LLMError:
-                raise DraftError("Lỗi model khi viết lại kịch bản", stage="model",
-                                 detail="model trả lỗi, hết ngân sách hoặc không phản hồi; xem log Ops") from None
+                raise DraftError("Model error while rewriting the script", stage="model",
+                                 detail="the model returned an error, ran out of budget or did not respond; see Ops logs") from None
             except OSError:
-                raise DraftError("Lỗi đọc hoặc ghi dữ liệu", stage="io",
-                                 detail="kiểm tra quyền ghi kho gói và dung lượng đĩa") from None
+                raise DraftError("Data read/write error", stage="io",
+                                 detail="check package store permissions and disk space") from None
             finally:
                 try:
                     if active and self._requests_used(active, before) == 0:
@@ -654,7 +658,7 @@ class ScriptDrafts:
                                 self._quota(-1, day)
                             except DraftError:
                                 quota_warning = (
-                                    "không hoàn được lượt hạn mức ngày; kiểm tra DB hạn mức"
+                                    "could not refund the daily quota; check the quota DB"
                                 )
                             else:
                                 released = True
@@ -663,7 +667,7 @@ class ScriptDrafts:
                                 self._revision_quota(-1, content_id, day)
                             except DraftError:
                                 quota_warning = quota_warning or (
-                                    "không hoàn được lượt viết lại; kiểm tra DB hạn mức"
+                                    "could not refund the revision quota; check the quota DB"
                                 )
                             else:
                                 revision_released = True
@@ -704,49 +708,49 @@ class ScriptDrafts:
         ).strip()
         if not root:
             raise DraftError(
-                "Chưa bật kênh gửi lại yêu cầu duyệt", stage="config",
-                detail="thiếu APPROVAL_RESEND_DIR trên ops-mcp",
+                "Resend approval channel is not enabled", stage="config",
+                detail="APPROVAL_RESEND_DIR is missing on ops-mcp",
             )
         try:
             content_id = package.validate_content_id(content_id)
         except package.PackageError:
             raise DraftError(
-                "Mã nội dung không hợp lệ", stage="content_id",
-                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+                "Invalid content ID", stage="content_id",
+                detail="content_id must match <channel>-<number>, for example vn-0201",
             ) from None
         try:
             reply = approval_resend.submit(root, content_id)
         except package.InvalidContentIdError:
             raise DraftError(
-                "Mã nội dung không hợp lệ", stage="content_id",
-                detail="content_id phải đúng dạng <channel>-<số>, ví dụ vn-0201",
+                "Invalid content ID", stage="content_id",
+                detail="content_id must match <channel>-<number>, for example vn-0201",
             ) from None
         except approval_resend.ResendChannelError as exc:
             raise DraftError(str(exc), stage="resend") from None
         except OSError:
             raise DraftError(
-                "Không ghi được yêu cầu gửi lại duyệt", stage="resend",
-                detail="kiểm tra volume approval-requests của ops-mcp",
+                "Could not write the resend request", stage="resend",
+                detail="check the approval-requests volume of ops-mcp",
             ) from None
         if reply.pending:
             return {
                 "content_id": content_id,
                 "status": "resend_processing",
-                "message": "Ops đang xử lý yêu cầu gửi lại; nút ✅/❌ mới sẽ xuất"
-                " hiện trong khoảng một phút nếu Ops nhận được, kiểm tra lại sau"
-                " ít giây.",
+                "message": "Ops is processing the resend request; new ✅/❌ buttons"
+                " should appear in about a minute if Ops received it, so check"
+                " again in a few seconds.",
             }
         if not reply.ok:
             raise DraftError(
-                reply.error or "Không gửi lại được yêu cầu duyệt",
+                reply.error or "Could not resend the approval request",
                 stage="resend",
             )
         return {
             "content_id": content_id,
             "status": "resend_requested",
-            "message": "Đã gửi yêu cầu gửi lại duyệt; nút ✅/❌ mới sẽ xuất hiện"
-            " trong khoảng một phút ở cuối topic #duyệt và được ghim khi Ops"
-            " đăng.",
+            "message": "Resend request sent; the new ✅/❌ buttons should appear"
+            " in about a minute at the end of the #duyệt topic and be pinned"
+            " when Ops posts them.",
         }
 
     def get_bot_info(self):
@@ -755,15 +759,15 @@ class ScriptDrafts:
         try:
             me = sender.get_me()
         except (TransientError, PermanentError):
-            raise DraftError("Lỗi Telegram khi đọc thông tin bot") from None
+            raise DraftError("Telegram error while reading bot info") from None
         bot_id = me.get("id")
         if isinstance(bot_id, bool) or not isinstance(bot_id, int):
-            raise DraftError("Telegram trả thông tin bot không hợp lệ")
+            raise DraftError("Telegram returned invalid bot info")
         try:
             status = sender.member_status(bot_id)
         except (TransientError, PermanentError):
             # Mô tả lỗi của Telegram có thể nhắc tới chat; chỉ báo trạng thái chung.
-            status = "không truy cập được"
+            status = "unreachable"
         return {"username": me.get("username"),
                 "can_join_groups": me.get("can_join_groups"),
                 "can_read_all_group_messages": me.get("can_read_all_group_messages"),

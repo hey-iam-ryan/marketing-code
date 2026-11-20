@@ -87,16 +87,17 @@ CHANNEL_LABEL = "kenh:vn"
 WRITER_LABEL = "nv:copywriter-vn"
 CARD_LABELS = (TT_READY, WRITER_LABEL, CHANNEL_LABEL, CONTENT_LABEL)
 
-CANCEL_COMMENT = "Giám đốc lưu trữ thẻ trên board Kanban"
-CREATE_MESSAGE = "Đã tạo Issue từ thẻ Kanban"
-CANCEL_MESSAGE = "Đã đóng Issue theo yêu cầu lưu trữ thẻ"
-UNKNOWN_CANCEL_MESSAGE = "không tìm thấy Issue của thẻ trên board"
-FAILED_MESSAGE = "lỗi khi xử lý yêu cầu; xem log Ops"
-FAILED_CANCEL_MESSAGE = "lỗi khi hủy thẻ; yêu cầu được giữ để thử lại"
+CANCEL_COMMENT = "Director archived the card on the Kanban board"
+CREATE_MESSAGE = "Created Issue from Kanban card"
+CANCEL_MESSAGE = "Closed Issue on card archive request"
+UNKNOWN_CANCEL_MESSAGE = "no Issue found for this board card"
+FAILED_MESSAGE = "failed to process the request; see Ops logs"
+FAILED_CANCEL_MESSAGE = "failed to cancel the card; request kept for retry"
 TICK_LIMIT_MESSAGE = (
-    f"vượt trần {MAX_CREATES_PER_TICK} thẻ tạo mỗi nhịp; yêu cầu bị từ chối"
+    f"over the limit of {MAX_CREATES_PER_TICK} card creates per tick;"
+    " request rejected"
 )
-HOURLY_LIMIT_MESSAGE = "vượt trần tạo thẻ mỗi giờ; thử lại sau"
+HOURLY_LIMIT_MESSAGE = "over the hourly card-create limit; try again later"
 
 TASK_ID_RE = re.compile(r"^t_[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", re.ASCII)
 MARKER_RE = re.compile(
@@ -217,7 +218,7 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
 def validate_task_id(value: object) -> str:
     """Kiểm tra ``task_id`` dùng làm tên tệp; trả lại giá trị hợp lệ."""
     if not isinstance(value, str) or not TASK_ID_RE.fullmatch(value):
-        raise IntakeError("task_id không đúng định dạng t_<chữ/số/_->")
+        raise IntakeError("task_id must match t_<letters/digits/_->")
     return value
 
 
@@ -330,44 +331,44 @@ def parse_request(path: Path) -> IntakeRequest:
     """Đọc một tệp yêu cầu; lỗi nêu lý do cố định, không chép nội dung thẻ vào đó."""
     try:
         if path.is_symlink() or not path.is_file():
-            raise IntakeError("tệp yêu cầu không phải tệp thường")
+            raise IntakeError("request file is not a regular file")
         if path.stat().st_size > MAX_REQUEST_FILE_BYTES:
-            raise IntakeError("tệp yêu cầu quá lớn")
+            raise IntakeError("request file is too large")
         text = path.read_text(encoding="utf-8")
     except OSError:
-        raise IntakeError("không đọc được tệp yêu cầu") from None
+        raise IntakeError("could not read the request file") from None
     except UnicodeDecodeError:
-        raise IntakeError("tệp yêu cầu không phải UTF-8 hợp lệ") from None
+        raise IntakeError("request file is not valid UTF-8") from None
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
-        raise IntakeError("tệp yêu cầu không phải JSON hợp lệ") from None
+        raise IntakeError("request file is not valid JSON") from None
     if not isinstance(payload, Mapping):
-        raise IntakeError("tệp yêu cầu phải là object JSON")
+        raise IntakeError("request file must be a JSON object")
 
     version = payload.get("version")
     if isinstance(version, bool) or version != CONTRACT_VERSION:
-        raise IntakeError("version của tệp yêu cầu không hợp lệ")
+        raise IntakeError("request file version is invalid")
 
     task_id = payload.get("task_id")
     if not isinstance(task_id, str) or not TASK_ID_RE.fullmatch(task_id):
-        raise IntakeError("task_id của tệp yêu cầu không hợp lệ")
+        raise IntakeError("request file task_id is invalid")
     if task_id != path.stem:
-        raise IntakeError("task_id không khớp tên tệp yêu cầu")
+        raise IntakeError("task_id does not match the request file name")
 
     action = payload.get("action")
     if action not in ("create", "cancel"):
-        raise IntakeError("action phải là create hoặc cancel")
+        raise IntakeError("action must be create or cancel")
 
     title = _clean_title(payload.get("title"))  # type: ignore[arg-type]
     body = _clean_body(payload.get("body"))  # type: ignore[arg-type]
     if action == "create":
         if not title:
-            raise IntakeError("tiêu đề thẻ không được rỗng")
+            raise IntakeError("card title must not be empty")
         if len(title) > MAX_TITLE_CHARS:
-            raise IntakeError(f"tiêu đề thẻ vượt {MAX_TITLE_CHARS} ký tự")
+            raise IntakeError(f"card title exceeds {MAX_TITLE_CHARS} characters")
         if len(body) > MAX_BODY_CHARS:
-            raise IntakeError(f"thân thẻ vượt {MAX_BODY_CHARS} ký tự")
+            raise IntakeError(f"card body exceeds {MAX_BODY_CHARS} characters")
 
     return IntakeRequest(
         task_id=task_id,
@@ -437,7 +438,7 @@ def _split_brief(
                 return prose, text, language, None
             if identifier in content_ids:
                 raise IntakeError(
-                    f"content_id {identifier} đã có trên một Issue nội dung khác"
+                    f"content_id {identifier} already exists on another content Issue"
                 )
             content_ids.add(identifier)
             return prose, text, language, identifier
@@ -717,7 +718,7 @@ class KanbanIntake:
                     "Kanban intake: tệp yêu cầu không đọc được (%s)",
                     type(exc).__name__,
                 )
-                parsed.append((path, None, "tệp yêu cầu không đọc được"))
+                parsed.append((path, None, "request file could not be read"))
 
         for path, request, reason in parsed:
             task_id = request.task_id if request is not None else path.stem
@@ -918,7 +919,7 @@ class KanbanIntake:
             raise IntakeError(TICK_LIMIT_MESSAGE)
         limit = self._settings.max_creates_per_hour
         if self._store.count_created_since(now - 3600.0) >= limit:
-            raise IntakeError(f"{HOURLY_LIMIT_MESSAGE} (trần {limit} thẻ/giờ)")
+            raise IntakeError(f"{HOURLY_LIMIT_MESSAGE} (limit {limit} cards/hour)")
         body, content_id = issue_body_and_content_id(request, snapshot.content_ids)
         card = KanbanCard(title=request.title, body=body, labels=CARD_LABELS)
         number = self._github.create(card)

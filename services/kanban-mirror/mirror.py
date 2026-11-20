@@ -28,7 +28,7 @@ An toàn:
   chối, chờ duyệt) tạo bằng ``--initial-status blocked``; chỉ ``blocked`` và
   ``triage`` là trạng thái khởi tạo an toàn.
 * ``request-review``/``block`` của v0.22.5 chỉ nhận ``running|ready``, nên thẻ
-  chờ Giám đốc duyệt nằm ở **Blocked** với tiêu đề ``⏳ Chờ duyệt …`` thay vì
+  chờ Giám đốc duyệt nằm ở **Blocked** với tiêu đề ``⏳ Script review …`` thay vì
   tạo ``ready`` để vào cột Review. Xem ``README.md``.
 * CLI lỗi chỉ ghi log và thử lại nhịp sau; vòng lặp không chết.
 
@@ -83,7 +83,8 @@ DEFAULT_HERMES_HOME = "/opt/data"
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 BOARD_DISPLAY_NAME = "Phòng Marketing"
 BOARD_DESCRIPTION = (
-    "Dây chuyền video: mỗi thẻ là một video; thẻ ở Ready bắt đầu, duyệt bằng nút Telegram"
+    "Video pipeline: each card is one video; cards in Ready start the run;"
+    " approvals use Telegram buttons"
 )
 BOARD_ICON = "🎬"
 DEFAULT_STATE_PATH = "/state/state.json"
@@ -103,7 +104,7 @@ MAX_LINK_CHARS = 200
 CLI_TIMEOUT_SECONDS = 30
 MAX_STATE_JOBS = 2000
 CONTENT_REPO_URL = "https://github.com/hey-iam-ryan/marketing-code"
-SUMMARY_TITLE = "📊 Nút thắt 7 ngày"
+SUMMARY_TITLE = "📊 7-day bottleneck"
 SUMMARY_ASSIGNEE = "👔 Giám đốc"
 SUMMARY_IDEMPOTENCY = "ops:summary:bottleneck"
 
@@ -127,8 +128,10 @@ MAX_INTAKE_TITLE_CHARS = 120
 MAX_INTAKE_BODY_CHARS = 8000
 MAX_INTAKE_FILE_BYTES = 64 * 1024
 MAX_INTAKE_MESSAGE_CHARS = 300
-WAITING_TITLE_PREFIX = "⏳ Đang nhận việc"
-REJECTED_TITLE_PREFIX = "⛔ Không nhận"
+WAITING_TITLE_PREFIX = "⏳ Taking the job"
+# Thẻ đang chạy từ bản trước mang tiền tố tiếng Việt; vẫn nhận để không lồng tiền tố.
+LEGACY_WAITING_TITLE_PREFIXES = ("⏳ Đang nhận việc",)
+REJECTED_TITLE_PREFIX = "⛔ Not accepted"
 INTAKE_AUTHOR = "🤖 Kanban mirror"
 
 # Trạng thái Dispatcher (``services/ops/dispatcher.py``).
@@ -174,14 +177,14 @@ PERSONA_BY_STATE: Mapping[str, str] = {
 # Nhãn cố định của từng bước; tiêu đề thẻ dùng "<emoji> <nhãn> · <content_id> · …".
 # Bước đang chạy vẫn ở cột Triage nên nhãn phải nói rõ đang làm gì.
 STATE_LABELS: Mapping[str, str] = {
-    NEW: "Đang viết",
-    TEXT_DONE: "Chấm Brand Guard",
-    SCRIPT_REVIEW: "Chờ duyệt kịch bản",
-    RENDERING: "Đang dựng",
-    RENDERED: "Đóng gói",
-    PACKAGED: "Chờ duyệt gói",
-    PACKAGE_REVIEW: "Chờ duyệt gói",
-    QUEUED: "Chờ đăng",
+    NEW: "Writing",
+    TEXT_DONE: "Brand Guard review",
+    SCRIPT_REVIEW: "Script review",
+    RENDERING: "Rendering",
+    RENDERED: "Packaging",
+    PACKAGED: "Package review",
+    PACKAGE_REVIEW: "Package review",
+    QUEUED: "Waiting to publish",
 }
 
 STATE_EMOJI: Mapping[str, str] = {
@@ -196,11 +199,11 @@ STATE_EMOJI: Mapping[str, str] = {
 }
 
 BLOCKED_EMOJI = "🔴"
-BLOCKED_LABEL = "Cần xử lý"
+BLOCKED_LABEL = "Needs attention"
 REJECTED_EMOJI = "⛔"
-REJECTED_LABEL = "Bị từ chối"
+REJECTED_LABEL = "Rejected"
 PUBLISHED_EMOJI = "✅"
-PUBLISHED_LABEL = "Đã đăng"
+PUBLISHED_LABEL = "Published"
 
 # Ưu tiên Hermes sắp xếp giảm dần: chờ Giám đốc cao nhất, rồi bị chặn, đang chạy,
 # cuối cùng là đã xong — để việc cần chú ý nằm trên cùng.
@@ -380,12 +383,12 @@ def _format_seconds(value: object) -> str:
         return "…"
     seconds = int(round(number))
     if seconds < 60:
-        return f"{seconds} giây"
+        return f"{seconds}s"
     minutes, seconds = divmod(seconds, 60)
     if minutes < 60:
-        return f"{minutes} phút {seconds} giây"
+        return f"{minutes}m {seconds}s"
     hours, minutes = divmod(minutes, 60)
-    return f"{hours} giờ {minutes} phút"
+    return f"{hours}h {minutes}m"
 
 
 def _format_time(epoch: object, timezone: str = DEFAULT_TIMEZONE) -> str:
@@ -1028,17 +1031,33 @@ def _owned_task_ids(state: Mapping[str, Any]) -> set[str]:
 
 
 def _waiting_title(original: str) -> str:
-    title = _plain_title(original, limit=MAX_TITLE_CHARS) or "thẻ mới"
-    # Idempotent: thẻ đã mang tiền tố chờ thì giữ nguyên, không lồng tiền tố mỗi nhịp.
-    while title.startswith(WAITING_TITLE_PREFIX):
-        title = title[len(WAITING_TITLE_PREFIX):].lstrip(" ·") or "thẻ mới"
+    title = _plain_title(original, limit=MAX_TITLE_CHARS) or "new card"
+    # Idempotent: thẻ đã mang tiền tố chờ (tiếng Anh hoặc tiếng Việt cũ) thì giữ
+    # nguyên, không lồng tiền tố mỗi nhịp.
+    # ``_plain_title`` bỏ emoji nên phải so cả dạng đã làm sạch của tiền tố.
+    prefixes = tuple(
+        dict.fromkeys(
+            form
+            for prefix in (WAITING_TITLE_PREFIX, *LEGACY_WAITING_TITLE_PREFIXES)
+            for form in (prefix, _plain_title(prefix, limit=MAX_TITLE_CHARS))
+            if form
+        )
+    )
+    changed = True
+    while changed:
+        changed = False
+        for prefix in prefixes:
+            if title.startswith(prefix):
+                title = title[len(prefix):].lstrip(" ·") or "new card"
+                changed = True
+                break
     return _truncate(f"{WAITING_TITLE_PREFIX} · {title}", MAX_TITLE_CHARS)
 
 
 def _rejected_title(message: str) -> str:
     reason = _sanitize_text(message, limit=MAX_INTAKE_MESSAGE_CHARS)
     if not reason:
-        reason = "Ops không nhận thẻ này"
+        reason = "Ops did not accept this card"
     return _truncate(f"{REJECTED_TITLE_PREFIX}: {reason}", MAX_TITLE_CHARS)
 
 
@@ -1147,7 +1166,7 @@ def desired_status(job: Mapping[str, Any]) -> str:
         return BLOCKED
     if state in (SCRIPT_REVIEW, PACKAGE_REVIEW):
         # v0.22.5 chỉ cho request-review từ running/ready; tạo ready là cấm, nên
-        # thẻ chờ duyệt nằm ở Blocked với tiêu đề "⏳ Chờ duyệt …".
+        # thẻ chờ duyệt nằm ở Blocked với tiêu đề "⏳ Script review …".
         return BLOCKED
     if state == QUEUED:
         return DONE
@@ -1172,14 +1191,14 @@ def priority_for(job: Mapping[str, Any]) -> int:
 
 def _state_label(state: object) -> str:
     if not isinstance(state, str):
-        return "mới"
+        return "new"
     return STATE_LABELS.get(state) or _sanitize_text(state, limit=40)
 
 
 def _state_text(state: object) -> str:
     """Nhãn đầy đủ của một bước, dùng trong bảng và bình luận."""
     if not isinstance(state, str):
-        return "mới"
+        return "new"
     emoji = STATE_EMOJI.get(state)
     label = _state_label(state)
     return f"{emoji} {label}" if emoji else label
@@ -1210,21 +1229,21 @@ def _task_title(job: Mapping[str, Any]) -> str:
 
 
 def _approval_line(item: Mapping[str, Any]) -> str:
-    kind = "kịch bản" if item.get("kind") == "script" else "gói"
+    kind = "script" if item.get("kind") == "script" else "package"
     state = item.get("state")
     if state is None:
-        return f"{kind}: chưa gửi"
+        return f"{kind}: not sent"
     if item.get("wait_seconds") is not None and state == "pending":
-        return f"{kind}: đang chờ {_format_seconds(item['wait_seconds'])}"
+        return f"{kind}: waiting {_format_seconds(item['wait_seconds'])}"
     decision = {
-        "approved": "đã duyệt",
-        "rejected": "bị từ chối",
-        "expired": "hết hiệu lực",
-        "pending": "đang chờ",
+        "approved": "approved",
+        "rejected": "rejected",
+        "expired": "expired",
+        "pending": "pending",
     }.get(str(state), str(state))
     waited = ""
     if item.get("wait_seconds") is not None:
-        waited = f" sau {_format_seconds(item['wait_seconds'])}"
+        waited = f" after {_format_seconds(item['wait_seconds'])}"
     return f"{kind}: {decision}{waited}"
 
 
@@ -1240,32 +1259,32 @@ def build_body(
     emoji, label = _step_visual(job)
     issue = f"{CONTENT_REPO_URL}/issues/{job['card_number']}"
     lines = [
-        f"**Thẻ #{job['card_number']}** · [Issue #{job['card_number']}]({issue})",
+        f"**Card #{job['card_number']}** · [Issue #{job['card_number']}]({issue})",
         f"**Video:** {job['title']}",
-        f"**Mã nội dung:** `{job['content_id']}`",
-        f"**Bước hiện tại:** {emoji} {label}",
+        f"**Content ID:** `{job['content_id']}`",
+        f"**Current step:** {emoji} {label}",
     ]
     guard = job.get("brand_guard") or {}
     if guard.get("score") is not None:
-        verdict = "đạt" if guard.get("passed") else "chưa đạt"
+        verdict = "passed" if guard.get("passed") else "not passed"
         threshold = (
-            f", ngưỡng {guard['threshold']}" if guard.get("threshold") else ""
+            f", threshold {guard['threshold']}" if guard.get("threshold") else ""
         )
         lines.append(
             f"**Brand Guard:** {guard['score']}/5{threshold} ({verdict})"
         )
     else:
-        lines.append("**Brand Guard:** chưa có điểm")
+        lines.append("**Brand Guard:** no score yet")
     for item in job.get("approvals") or []:
-        lines.append(f"**Duyệt:** {_approval_line(item)}")
+        lines.append(f"**Approval:** {_approval_line(item)}")
     if job.get("stopped") or job["state"] == REJECTED:
-        lines.append("**Lý do chặn:** capability (cần người xử lý)")
+        lines.append("**Block reason:** capability (needs a human)")
     elif job["state"] in (SCRIPT_REVIEW, PACKAGE_REVIEW):
-        lines.append("**Lý do chặn:** needs_input (chờ Giám đốc duyệt)")
-    lines.append(f"**Lỗi cuối:** {job['last_error'] or 'không có'}")
+        lines.append("**Block reason:** needs_input (waiting for Director approval)")
+    lines.append(f"**Last error:** {job['last_error'] or 'none'}")
     if job.get("publish_link"):
-        lines.append(f"**Link đăng:** {job['publish_link']}")
-    lines.append(f"**Cập nhật:** {_format_time(job.get('updated_at'), timezone)}")
+        lines.append(f"**Published link:** {job['publish_link']}")
+    lines.append(f"**Updated:** {_format_time(job.get('updated_at'), timezone)}")
 
     steps = [
         event for event in job.get("events") or [] if event.get("seconds") is not None
@@ -1274,7 +1293,7 @@ def build_body(
         lines.extend(
             [
                 "",
-                "| Bước | Bắt đầu | Giây | Lần thử |",
+                "| Step | Started | Seconds | Attempt |",
                 "| --- | --- | --- | --- |",
             ]
         )
@@ -1327,8 +1346,8 @@ def _summary_line_steps(section: Mapping[str, Any]) -> list[str]:
             continue
         lines.append(
             f"- {_state_text(item.get('from_state'))} → {_state_text(to_state)}:"
-            f" trung vị {_format_seconds(median)}, p90 {_format_seconds(p90)}"
-            f" ({count} lượt)"
+            f" median {_format_seconds(median)}, p90 {_format_seconds(p90)}"
+            f" ({count} runs)"
         )
         shown += 1
     return lines
@@ -1338,7 +1357,7 @@ def _summary_line_waits(section: Mapping[str, Any]) -> str:
     waits = section.get("approval_waits")
     parts: list[str] = []
     if isinstance(waits, Mapping):
-        for kind, label in (("script", "kịch bản"), ("package", "gói")):
+        for kind, label in (("script", "script"), ("package", "package")):
             data = waits.get(kind)
             if not isinstance(data, Mapping):
                 continue
@@ -1348,17 +1367,17 @@ def _summary_line_waits(section: Mapping[str, Any]) -> str:
             if not count or median is None or p90 is None:
                 continue
             parts.append(
-                f"{label} trung vị {_format_seconds(median)},"
+                f"{label} median {_format_seconds(median)},"
                 f" p90 {_format_seconds(p90)} ({count})"
             )
-    return "; ".join(parts) if parts else "chưa có số liệu"
+    return "; ".join(parts) if parts else "no data yet"
 
 
 def _summary_line_counts(section: Mapping[str, Any]) -> str:
     counts = section.get("step_counts")
     published = _as_int(section.get("published")) or 0
     if not isinstance(counts, Mapping):
-        return f"chưa có · bàn giao đăng {published}"
+        return f"no data · handed to publishing {published}"
     parts: list[str] = []
     for state, value in counts.items():
         if not isinstance(state, str):
@@ -1366,8 +1385,8 @@ def _summary_line_counts(section: Mapping[str, Any]) -> str:
         count = _as_int(value)
         if count:
             parts.append(f"{_state_text(state)} {count}")
-    joined = " · ".join(parts) if parts else "chưa có"
-    return f"{joined} · bàn giao đăng {published}"
+    joined = " · ".join(parts) if parts else "no data"
+    return f"{joined} · handed to publishing {published}"
 
 
 def _summary_view_lines(section: Mapping[str, Any]) -> list[str]:
@@ -1393,10 +1412,10 @@ def _summary_view_lines(section: Mapping[str, Any]) -> list[str]:
 
 def build_summary_body(section: Mapping[str, Any]) -> str:
     """Thân thẻ ghim "Nút thắt 7 ngày"; chỉ chứa số liệu, không có mốc thời gian."""
-    lines = ["**Nút thắt 7 ngày** (cửa sổ báo cáo tuần)"]
+    lines = ["**7-day bottleneck** (weekly reporting window)"]
     steps = _summary_line_steps(section)
     if steps:
-        lines.extend(["", "**Bước chậm:**", *steps])
+        lines.extend(["", "**Slow steps:**", *steps])
     problem = section.get("problem_step")
     if isinstance(problem, Mapping):
         state = problem.get("state")
@@ -1405,11 +1424,11 @@ def build_summary_body(section: Mapping[str, Any]) -> str:
         if isinstance(state, str) and (retries or errors):
             details: list[str] = []
             if retries:
-                details.append(f"{retries} lần thử lại")
+                details.append(f"{retries} retries")
             if errors:
-                details.append(f"{errors} lỗi")
+                details.append(f"{errors} errors")
             lines.append(
-                f"**Nhiều lần thử/lỗi:** {_sanitize_text(state, limit=40)} · "
+                f"**Most retries/errors:** {_sanitize_text(state, limit=40)} · "
                 + " · ".join(details)
             )
     errors_list = section.get("errors")
@@ -1426,12 +1445,12 @@ def build_summary_body(section: Mapping[str, Any]) -> str:
                     + (f" ({count})" if count else "")
                 )
     if messages:
-        lines.extend(["", "**Lỗi hay gặp:**", *messages])
+        lines.extend(["", "**Frequent errors:**", *messages])
     lines.extend(
         [
             "",
-            f"**Chờ duyệt:** {_summary_line_waits(section)}",
-            f"**Video qua bước:** {_summary_line_counts(section)}",
+            f"**Approvals:** {_summary_line_waits(section)}",
+            f"**Videos by step:** {_summary_line_counts(section)}",
         ]
     )
     lines.extend(_summary_view_lines(section))
@@ -1840,7 +1859,6 @@ class KanbanMirror:
             if (
                 isinstance(record, dict)
                 and record.get("phase") == "requested"
-                and not record.get("waiting")
                 and not (results_dir / f"{task.task_id}.json").exists()
             ):
                 self._announce_waiting(task, record, state)
@@ -1892,16 +1910,16 @@ class KanbanMirror:
     def _notify_created(
         self, task: BoardTask, result: IntakeResult, *, adopted: bool
     ) -> bool:
-        parts = ["✅ Đã nhận việc"]
+        parts = ["✅ Accepted"]
         if result.issue_number is not None:
             url = f"{CONTENT_REPO_URL}/issues/{result.issue_number}"
             parts.append(f"[Issue #{result.issue_number}]({url})")
         if result.content_id is not None:
-            parts.append(f"mã nội dung `{result.content_id}`")
+            parts.append(f"content ID `{result.content_id}`")
         else:
-            parts.append("chưa có mã nội dung")
+            parts.append("no content ID yet")
         if adopted:
-            parts.append("thẻ này giờ là thẻ của video")
+            parts.append("this card is now the video card")
         return self._cli.comment(
             task.task_id,
             author=INTAKE_AUTHOR,
@@ -1909,11 +1927,11 @@ class KanbanMirror:
         )
 
     def _notify_rejected(self, task: BoardTask, result: IntakeResult) -> bool:
-        reason = result.message or "Ops không nhận thẻ này"
+        reason = result.message or "Ops did not accept this card"
         prefix = (
-            "⛔ Không nhận thẻ"
+            "⛔ Card not accepted"
             if result.status == INTAKE_REJECTED
-            else "⛔ Lỗi khi nhận thẻ"
+            else "⛔ Card intake error"
         )
         return self._cli.comment(
             task.task_id,
@@ -2069,9 +2087,10 @@ class KanbanMirror:
         self, task: BoardTask, record: dict[str, Any], state: dict[str, Any]
     ) -> None:
         """Đưa thẻ ra khỏi ready ngay: đổi tiêu đề chờ và chặn ``needs_input``."""
-        if record.get("waiting") and task.status != "ready":
-            return
         wanted = _waiting_title(task.title)
+        # Thẻ đang chờ vẫn phải đổi được tiêu đề cũ (tiếng Việt) sang tiếng Anh.
+        if record.get("waiting") and task.status != "ready" and task.title == wanted:
+            return
         title_ok = task.title == wanted or self._cli.edit_title(task.task_id, wanted)
         # v0.22.5 từ chối chặn lại thẻ đã ở blocked: chỉ chặn khi thẻ còn ready/running.
         if task.status in ("ready", "running"):
@@ -2200,6 +2219,7 @@ class KanbanMirror:
         """Thẻ ghim "📊 Nút thắt 7 ngày"; chỉ sửa khi số liệu đổi."""
         body = build_summary_body(section)
         body_hash = _hash(body)
+        title_hash = _hash(SUMMARY_TITLE)
         record = state.get("summary")
         if not isinstance(record, dict):
             record = {}
@@ -2237,13 +2257,14 @@ class KanbanMirror:
                 {
                     "task_id": task_id,
                     "body_hash": body_hash,
+                    "title_hash": title_hash,
                     "cycle": cycle,
                     "priority": PRIORITY_REVIEW,
                 }
             )
             _write_state(self._settings.state_path, state)
             return True
-        if record.get("body_hash") == body_hash:
+        if record.get("body_hash") == body_hash and record.get("title_hash") == title_hash:
             return True
         ok, _ = self._cli.edit_task(
             record["task_id"],
@@ -2254,6 +2275,7 @@ class KanbanMirror:
         if not ok:
             return False
         record["body_hash"] = body_hash
+        record["title_hash"] = title_hash
         record["priority"] = PRIORITY_REVIEW
         _write_state(self._settings.state_path, state)
         return True
