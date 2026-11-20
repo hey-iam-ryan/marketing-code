@@ -88,6 +88,29 @@
     skipped: "Skipped",
     started: "Running",
   };
+  // T084: Render Director (T070) summary. Labels are the closed set from
+  // services/ops/content/render_director.py ISSUE_LABELS; the feed only carries
+  // these labels, English wording lives here.
+  var DIRECTOR_ISSUE_LABELS = {
+    hien_som: "Shown too early",
+    lo_cau_sau: "Next line leaked",
+    canh_dung_yen: "Static scene",
+    chuyen_canh_gay: "Abrupt transition",
+    chu_de_hinh: "Text covers image",
+    khac: "Other",
+  };
+  var DIRECTOR_STATUS_LABELS = {
+    ok: "ok",
+    changed: "changed",
+    skipped: "skipped",
+    reverted: "reverted",
+  };
+  var DIRECTOR_STATUS_TONES = {
+    ok: "ok",
+    changed: "run",
+    skipped: "todo",
+    reverted: "bad",
+  };
 
   function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -219,6 +242,98 @@
     return steps;
   }
 
+  function normalizeDirector(raw) {
+    if (!isObject(raw)) return null;
+    var status = cleanText(raw.status);
+    if (!status || !DIRECTOR_STATUS_LABELS.hasOwnProperty(status)) return null;
+    var issues = [];
+    if (Array.isArray(raw.issues)) {
+      raw.issues.forEach(function (item) {
+        if (!isObject(item)) return;
+        var label = cleanText(item.label);
+        var count = intInRange(item.count, 1, 1000);
+        if (!label || count === null) return;
+        if (!DIRECTOR_ISSUE_LABELS.hasOwnProperty(label)) return;
+        issues.push({ label: label, count: count });
+      });
+    }
+    return {
+      status: status,
+      model: cleanText(raw.model),
+      prompt_version: cleanText(raw.prompt_version),
+      requests: intInRange(raw.requests, 0, 1000),
+      scenes_reviewed: intInRange(raw.scenes_reviewed, 0, 1000),
+      scenes_changed: intInRange(raw.scenes_changed, 0, 1000),
+      issues: issues,
+      reason: cleanText(raw.reason),
+      checked_at: toNumber(raw.checked_at),
+    };
+  }
+
+  function directorOf(value) {
+    if (!isObject(value)) return null;
+    return isObject(value.director) ? normalizeDirector(value.director) : null;
+  }
+
+  function directorScenesText(director) {
+    if (director.scenes_reviewed === null || director.scenes_changed === null) {
+      return null;
+    }
+    return director.scenes_changed + "/" + director.scenes_reviewed;
+  }
+
+  // One short badge for the card; null keeps the card exactly as before.
+  function directorBadge(job) {
+    var director = directorOf(job);
+    if (!director) return null;
+    var word = DIRECTOR_STATUS_LABELS[director.status] || director.status;
+    // Only a changed round has a meaningful changed/reviewed pair; a reverted
+    // round keeps the old counts, so the badge does not repeat them.
+    var scenes =
+      director.status === "changed" ? directorScenesText(director) : null;
+    return {
+      text: "Director: " + word + (scenes ? " " + scenes : ""),
+      tone: DIRECTOR_STATUS_TONES[director.status] || "todo",
+    };
+  }
+
+  // Detail rows for the Steps tab; [] when the feed has no director block.
+  function directorRows(job) {
+    var director = directorOf(job);
+    if (!director) return [];
+    var rows = [
+      [
+        "Status",
+        DIRECTOR_STATUS_LABELS[director.status] || director.status,
+      ],
+    ];
+    var scenes = [];
+    if (director.scenes_reviewed !== null) {
+      scenes.push(director.scenes_reviewed + " reviewed");
+    }
+    if (director.scenes_changed !== null) {
+      scenes.push(director.scenes_changed + " changed");
+    }
+    if (scenes.length) rows.push(["Scenes", scenes.join(" · ")]);
+    var issues = director.issues.map(function (item) {
+      var label = DIRECTOR_ISSUE_LABELS[item.label] || item.label;
+      return item.count > 1 ? label + " ×" + item.count : label;
+    });
+    rows.push(["Issues", issues.length ? issues.join(", ") : "None recorded"]);
+    if (director.model) rows.push(["Model", director.model]);
+    if (director.prompt_version) {
+      rows.push(["Prompt version", director.prompt_version]);
+    }
+    if (director.reason) rows.push(["Reason", director.reason]);
+    rows.push([
+      "Checked",
+      director.checked_at === null
+        ? "Not recorded yet"
+        : formatDateTime(director.checked_at),
+    ]);
+    return rows;
+  }
+
   function actorLabel(value) {
     var key = cleanText(value);
     if (!key) return null;
@@ -297,6 +412,7 @@
       video_id: cleanText(source.videoId),
       publish_at: toNumber(source.publishAt),
       brand_guard: normalizeGuard(source.brand_guard),
+      director: normalizeDirector(source.director),
       gates: normalizeGates(source.gates),
       approvals: approvals,
       publish_link: cleanText(source.publish_link),
@@ -339,6 +455,7 @@
       if (detail.script_hash !== undefined) combined.script_hash = detail.script_hash;
       if (detail.package_hash !== undefined) combined.package_hash = detail.package_hash;
       if (detail.gates !== undefined) combined.gates = detail.gates;
+      if (detail.director !== undefined) combined.director = detail.director;
       if (detail.steps !== undefined) combined.steps = detail.steps;
       if (detail.videoId !== undefined) combined.videoId = detail.videoId;
       if (detail.publishAt !== undefined) combined.publishAt = detail.publishAt;
@@ -1448,6 +1565,11 @@
     latestStep: latestStep,
     brandGuardText: brandGuardText,
     brandGuardState: brandGuardState,
+    normalizeDirector: normalizeDirector,
+    directorBadge: directorBadge,
+    directorRows: directorRows,
+    DIRECTOR_ISSUE_LABELS: DIRECTOR_ISSUE_LABELS,
+    DIRECTOR_STATUS_LABELS: DIRECTOR_STATUS_LABELS,
     checkRows: checkRows,
     timelineSegments: timelineSegments,
     timelineSummary: timelineSummary,
@@ -1558,6 +1680,7 @@
     var info = MODEL.stateInfo(job);
     var long = MODEL.isLongInState(job);
     var actor = MODEL.actorLabel(job.actor);
+    var directorTag = MODEL.directorBadge(job);
     return h(
       "button",
       {
@@ -1580,6 +1703,19 @@
         h("span", { className: "mp-badge mp-badge-" + info.status }, info.badge),
       ),
       h("div", { className: "mp-card-title" }, MODEL.titleOf(job)),
+      directorTag
+        ? h(
+            "span",
+            {
+              className:
+                "mp-badge mp-badge-" +
+                directorTag.tone +
+                " mp-card-director",
+              title: "Render Director result",
+            },
+            directorTag.text,
+          )
+        : null,
       h(StepBar, { job: job }),
       h(
         "div",
@@ -2005,6 +2141,36 @@
     );
   }
 
+  function DirectorDetail(props) {
+    var rows = MODEL.directorRows({ director: props.director });
+    if (!rows.length) return null;
+    var badge = MODEL.directorBadge({ director: props.director });
+    return h(
+      "div",
+      { className: "mp-director" },
+      h(
+        "div",
+        { className: "mp-director-head" },
+        h("b", null, "Render Director"),
+        badge
+          ? h(
+              "span",
+              { className: "mp-badge mp-badge-" + badge.tone },
+              badge.text,
+            )
+          : null,
+      ),
+      rows.map(function (item) {
+        return h(
+          "div",
+          { key: item[0], className: "mp-director-row" },
+          h("span", { className: "mp-director-key" }, item[0]),
+          h("span", { className: "mp-director-value" }, item[1]),
+        );
+      }),
+    );
+  }
+
   function StepsTab(props) {
     var groups = MODEL.stepGroups(props.job, props.now);
     var children = [];
@@ -2032,6 +2198,9 @@
               ),
             );
           }),
+          group.key === "production"
+            ? h(DirectorDetail, { director: props.job.director })
+            : null,
         ),
       );
     });

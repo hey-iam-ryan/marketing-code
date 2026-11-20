@@ -192,6 +192,39 @@ class ReadSnapshotTest(TempFilesTest):
         self.assertEqual(stored["videoId"], "abc123")
         self.assertEqual(stored["publishAt"], 1700000000.0)
 
+    def test_feed_with_director_block_is_accepted_unchanged(self) -> None:
+        # T084: the Render Director summary is another additive field at version 1.
+        # This reader has no job-field whitelist (it passes the snapshot through),
+        # so the test pins that the block reaches the dashboard untouched and a job
+        # without one stays valid.
+        director = {
+            "status": "changed",
+            "model": "deepseek-v4.1-flash",
+            "prompt_version": "render-director-v2",
+            "requests": 5,
+            "scenes_reviewed": 5,
+            "scenes_changed": 2,
+            "issues": [{"label": "hien_som", "count": 2}],
+            "reason": None,
+            "checked_at": 1700000000.0,
+        }
+        with_director = dict(activity_document()["jobs"][0], director=director)
+        without_director = dict(
+            activity_document()["jobs"][0], content_id="no-director"
+        )
+        document = dict(
+            activity_document(), jobs=[with_director, without_director]
+        )
+        path = self.write_json("activity.json", document)
+
+        payload, problem = plugin_api.read_snapshot(path, "activity")
+
+        self.assertIsNone(problem)
+        assert payload is not None
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["jobs"][0]["director"], director)
+        self.assertNotIn("director", payload["jobs"][1])
+
     def test_valid_file_is_returned_unchanged(self) -> None:
         document = status_document()
         path = self.write_json("status.json", document)
