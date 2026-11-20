@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from content.factcheck import Fact
 from content.http import Transport, default_transport
@@ -47,9 +47,11 @@ MIN_MAX_TOKENS = 1000
 MAX_MAX_TOKENS = 32000
 MAX_REASON_CHARS = 500
 MAX_FACT_CHARS = 1000
+MAX_HOOK_CHARS = 1000
+MAX_STORY_SCORE = 5
 MAX_SOURCES_PER_FACT = 5
 MAX_FACTS_PER_CANDIDATE = 12
-_ALLOWED_CANDIDATE_KEYS = frozenset({"id", "score", "reason", "facts"})
+_ALLOWED_CANDIDATE_KEYS = frozenset({"id", "score", "story", "hook", "reason", "facts"})
 _ALLOWED_FACT_KEYS = frozenset({"text", "sources"})
 
 # Giữ tên cũ cho nơi gọi: mọi lỗi LLM của gói ``content`` đều là ``LLMError``.
@@ -70,11 +72,20 @@ SECURITY RULES (mandatory):
     + """
 
 OUTPUT: exactly ONE JSON object, no markdown, no text outside the JSON:
-{"candidates":[{"id":"c1","score":4,"reason":"...","facts":[{"text":"...","sources":["https://...","https://..."]}]}]}
+{"candidates":[{"id":"c1","score":4,"story":4,"hook":"...","reason":"...","facts":[{"text":"...","sources":["https://...","https://..."]}]}]}
 
 - "id": exactly one id present in the data; each id appears at most once.
 - "score": integer 1-5 (5 = very newsworthy, has a twist, fits the channel; 1 = dull/off-brand).
-- Every free-text field ("reason" and each "facts[].text") MUST be written in natural Vietnamese; "sources" stay URLs.
+- "story": integer 0-5 for how much this is a STORY, not news. 5 = a specific person or small
+  group does something concrete, wants something, faces a cost, and there is a twist or an
+  absurd detail; 0 = macro news, market report, policy, summit or official statement with no
+  character, goal or twist. Favour the channel pillars: petty scams and dumb crime, social
+  media stories, rags-to-riches and emotional stories, politics and strange history. A big
+  news event is not a story by itself; only an older strange true story inside it can raise it.
+- "hook": the single most surprising concrete fact about this candidate, copied word-for-word
+  from one of the "facts" you return for it, so it always has sources. Use an empty string only
+  when no returned fact qualifies.
+- Every free-text field ("reason", "hook" and each "facts[].text") MUST be written in natural Vietnamese; "sources" stay URLs.
 - "reason": short string explaining the score, at most 240 characters.
 - "facts": list of concrete facts; each fact is one assertion and "sources" may only contain
   URLs of the candidate or URLs from that candidate's evidence; do not write other URLs.
@@ -129,12 +140,23 @@ def _require(condition: bool, message: str) -> None:
         raise ModelOutputError(message)
 
 
+class CandidateScore(NamedTuple):
+    """Một ứng viên đã qua schema: điểm kênh, điểm chất kể, hook và fact có nguồn."""
+
+    id: str
+    score: int
+    story_score: int
+    hook: str
+    reason: str
+    facts: tuple[Fact, ...]
+
+
 def parse_scores(
     payload: Any, allowed_ids: Sequence[str]
-) -> tuple[tuple[str, int, str, tuple[Fact, ...]], ...]:
-    """Kiểm tra schema nghiêm ngặt; trả ``(id, score, reason, facts)`` theo thứ tự model.
+) -> tuple[CandidateScore, ...]:
+    """Kiểm tra schema nghiêm ngặt; trả ``CandidateScore`` theo thứ tự model.
 
-    Từ chối object thừa khóa, id lạ/trùng, điểm ngoài 1–5 và mọi trường sai kiểu. Đây là
+    Từ chối object thừa khóa, id lạ/trùng, điểm ngoài miền và mọi trường sai kiểu. Đây là
     hàng rào để dữ liệu nguồn (kể cả chỉ dẫn độc hại) không thể đổi định dạng đầu ra.
     """
     _require(isinstance(payload, dict), "đầu ra phải là object JSON")
@@ -147,7 +169,7 @@ def parse_scores(
     _require(isinstance(rows, list), "'candidates' phải là danh sách")
     allowed = set(allowed_ids)
     seen: set[str] = set()
-    result: list[tuple[str, int, str, tuple[Fact, ...]]] = []
+    result: list[CandidateScore] = []
     for index, row in enumerate(rows):
         where = f"candidates[{index}]"
         _require(isinstance(row, dict), f"{where} phải là object")
@@ -169,6 +191,18 @@ def parse_scores(
         _require(
             isinstance(score, int) and not isinstance(score, bool) and 1 <= score <= 5,
             f"{where}.score phải là số nguyên 1–5",
+        )
+        story_score = row["story"]
+        _require(
+            isinstance(story_score, int)
+            and not isinstance(story_score, bool)
+            and 0 <= story_score <= MAX_STORY_SCORE,
+            f"{where}.story phải là số nguyên 0–{MAX_STORY_SCORE}",
+        )
+        hook = row["hook"]
+        _require(
+            isinstance(hook, str) and len(hook) <= MAX_HOOK_CHARS,
+            f"{where}.hook phải là chuỗi tối đa {MAX_HOOK_CHARS} ký tự",
         )
         reason = row["reason"]
         _require(
@@ -221,7 +255,16 @@ def parse_scores(
             parsed_facts.append(
                 Fact(text=cleaned_text, sources=cleaned_sources)
             )
-        result.append((identifier, score, clean_text(reason), tuple(parsed_facts)))
+        result.append(
+            CandidateScore(
+                id=identifier,
+                score=score,
+                story_score=story_score,
+                hook=clean_text(hook),
+                reason=clean_text(reason),
+                facts=tuple(parsed_facts),
+            )
+        )
     return tuple(result)
 
 
@@ -266,7 +309,7 @@ class OpenRouterClient(ChatClient):
 
     def score(
         self, items: Sequence[Mapping[str, object]]
-    ) -> tuple[tuple[str, int, str, tuple[Fact, ...]], ...]:
+    ) -> tuple[CandidateScore, ...]:
         """Chấm một lượt; request được đếm ngay trước khi gọi mạng."""
         system, user = build_prompt(items)
         content = self.complete(
@@ -339,7 +382,7 @@ def score_candidates(
     items: Sequence[Mapping[str, object]],
     *,
     attempts: int = 2,
-) -> tuple[tuple[str, int, str, tuple[Fact, ...]], ...]:
+) -> tuple[CandidateScore, ...]:
     """Chấm, thử lại khi **đầu ra** sai schema; không thử lại lỗi cấu hình/ngân sách."""
     if attempts < 1:
         raise ValueError("attempts phải >= 1")

@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "checked": "2026-11-20",
+  "_note": "Tiêu đề, giấy phép và tác giả đã đối chiếu qua API commons.wikimedia.org ngày 2026-11-20. Chỉ dùng file có giấy phép public domain/CC0/CC BY/CC BY-SA; không commit file âm thanh.",
+  "music": [
+    {
+      "title": "File:Study And Relax by Kevin MacLeod.ogg",
+      "role": "calm",
+      "reason": "Nhạc nền ambient nhẹ, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:Sneaky Snitch by Kevin MacLeod.ogg",
+      "role": "curious",
+      "reason": "Giai điệu tò mò, tinh nghịch, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:The Descent by Kevin MacLeod.ogg",
+      "role": "dramatic",
+      "reason": "Nhạc căng và kịch tính cho cao trào, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:Monkeys Spinning Monkeys by Kevin MacLeod.ogg",
+      "role": "funny",
+      "reason": "Nhạc hài hước, nhịp nhanh, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:Spc X2x (Unseen Presence) by Kevin MacLeod.ogg",
+      "role": "mysterious",
+      "reason": "Không khí bí ẩn, u tối, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:Hitman by Kevin MacLeod.ogg",
+      "role": "tense",
+      "reason": "Nhịp căng thẳng kiểu hành động, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:Wholesome by Kevin MacLeod.ogg",
+      "role": "warm",
+      "reason": "Giai điệu ấm áp, tích cực, CC BY 4.0, ghi công Kevin MacLeod."
+    },
+    {
+      "title": "File:The Entertainer by Kevin MacLeod.ogg",
+      "role": "default",
+      "reason": "Track trung tính dùng khi kịch bản không chọn mood, CC BY 4.0, ghi công Kevin MacLeod."
+    }
+  ],
+  "effects": [
+    {
+      "title": "File:Comic or 50ties sci fi ufo.ogg",
+      "role": "whoosh",
+      "reason": "Tiếng quét sci-fi ngắn làm whoosh chuyển cảnh, public domain."
+    },
+    {
+      "title": "File:2-pop 1frame of 1khz.ogg",
+      "role": "pop",
+      "reason": "Tiếng pop 1 kHz đúng một frame, public domain."
+    },
+    {
+      "title": "File:Hit.ogg",
+      "role": "hit",
+      "reason": "Tiếng va đập ngắn để nhấn, public domain."
+    },
+    {
+      "title": "File:Magical appearance.ogg",
+      "role": "transition",
+      "reason": "Tiếng xuất hiện huyền ảo ngắn làm transition, public domain."
+    }
+  ]
+}

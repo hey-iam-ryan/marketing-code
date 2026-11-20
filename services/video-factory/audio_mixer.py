@@ -67,6 +67,9 @@ class AudioAsset:
     source: str
     license: str
     category: str
+    attribution: str = ""
+    title: str = ""
+    license_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,9 @@ class AudioPlan:
                     "file": self.music.relative_path,
                     "source": self.music.source,
                     "license": self.music.license,
+                    "license_name": self.music.license_name,
+                    "title": self.music.title,
+                    "attribution": self.music.attribution,
                     "mood": self.music.category,
                 }
             )
@@ -139,6 +145,9 @@ class AudioPlan:
                     "file": effect.asset.relative_path,
                     "source": effect.asset.source,
                     "license": effect.asset.license,
+                    "license_name": effect.asset.license_name,
+                    "title": effect.asset.title,
+                    "attribution": effect.asset.attribution,
                     "scene_id": effect.scene_id,
                     "start_s": round(effect.start_s, 3),
                 }
@@ -246,6 +255,9 @@ def _asset(
     if category is None:
         return None, f"ignored a {section} entry with an invalid category"
     license_key = _license_key(license_name)
+    attribution = raw.get("attribution")
+    title = raw.get("title")
+    license_display = raw.get("license_name")
     file = _inside_library(root, raw.get("file"))
     if file is None:
         return None, f"ignored an unsafe or missing {section} file"
@@ -257,6 +269,9 @@ def _asset(
             source=source.strip(),
             license=license_name.strip(),
             category=category,
+            attribution=attribution.strip() if isinstance(attribution, str) else "",
+            title=title.strip() if isinstance(title, str) else "",
+            license_name=license_display.strip() if isinstance(license_display, str) else "",
         ),
         None
         if license_key in AUDIO_LICENSES

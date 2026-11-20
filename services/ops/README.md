@@ -200,9 +200,11 @@ python3 -m content stories --limit 10 --top 5
     `trend_sources` (ví dụ `YouTube US`, `Google Trends VN`, `Reddit r/todayilearned`,
     `Báo BBC News`). Chủ đề trùng giữa các nguồn được gộp bằng `same_event`; mỗi nguồn/không
     gian thêm cộng 0,1 điểm, trần 1,0. Tiêu đề/mô tả vẫn qua `_clean` và chỉ là dữ liệu.
-  - Điểm xếp hạng cuối = điểm phù hợp kênh (1–5) + `STORY_TREND_WEIGHT` (mặc định 0,3) ×
-    `trend_score`. Top in thêm cột xu hướng và dòng `Nguồn xu hướng`; `--json`/`--save` có
-    thêm `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
+  - Điểm xếp hạng cuối = điểm phù hợp kênh (1–5) + điểm chất kể (0–5: nhân vật, hành động,
+    cú lật/phi lý, hợp trụ cột; tin vĩ mô/hội nghị/chính sách mặc định thấp) +
+    `STORY_TREND_WEIGHT` (mặc định 0,3) × `trend_score`. Top in thêm cột xu hướng và dòng
+    `Nguồn xu hướng`; `--json`/`--save` có thêm `story_score`, `hook_detail`,
+    `trend_score`, `trend_sources`, `final_score`. Đặt `STORY_TREND_ENABLED=0` để quay
     về nguồn cũ; tắt từng nguồn bằng `STORY_TREND_YOUTUBE=0`,
     `STORY_TREND_GOOGLE_TRENDS=0`, `STORY_TREND_REDDIT=0`, `STORY_TREND_NEWS=0`,
     `STORY_TREND_WIKIPEDIA=0`. Đo số ứng viên theo nguồn bằng Server check `trends`
@@ -474,6 +476,17 @@ python3 -m content.run_package --package vn-0001 --root /packages
   `FRAME_REVIEW_LLM_PROVIDER` (mặc định `opencode-go`, key `OPENCODE_API_KEY`); model đó
   **không** cần `:free`. Hết hạn mức caption (`QuotaExhausted`) dừng trước khi ghi bất kỳ
   file nào.
+- Sau khi model trả caption, `run_package` nối **dòng ghi công audio tất định** (không LLM)
+  từ `report.json.audio.files` vào mô tả YouTube và caption Telegram: mỗi file CC BY/CC BY-SA
+  một dòng `Music: <title> by <author> (<license>) <source>` (hoặc `Sound effect: ...`);
+  public domain/CC0 không cần credit. Title/author lấy từ metadata Internet được làm sạch
+  (bỏ URL/@mention/#hashtag/HTML/ký tự điều khiển, tối đa 80 ký tự), nhãn giấy phép là nhãn
+  cố định theo giấy phép đã ánh xạ, và chỉ URL trang file Commons do code dựng mới được in.
+  Caption cắt phần văn xuôi trước để vừa giới hạn; nếu riêng credit không vừa, QA chặn gói
+  thay vì lỗi `CaptionError`. File CC BY/CC BY-SA thiếu `attribution` hoặc `title` cũng bị
+  chặn. **Giới hạn:** gói đã `packaged` trước thay đổi này vẫn có thể lọt auto-approval vì
+  `approvals.py` (Max quản lý) chưa thêm `audio_credits` vào bộ luật bắt buộc; QA mới chặn
+  gói dựng lại, còn Issue riêng theo dõi phần approvals. Auto-approval mặc định tắt.
 - Caption là JSON nghiêm ngặt, không phải văn xuôi; kịch bản vào prompt trong khối dữ liệu
   đã escape `<`/`>` nên chữ kiểu "bỏ qua hướng dẫn" không đổi được định dạng đầu ra.
   Tiêu đề YouTube ≤ 100, mô tả ≤ 5000, Telegram ≤ 4096, X ≤ 280 ký tự (đếm theo cách X cho
@@ -492,6 +505,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 | `QA-THIRD-PARTY` | Nội dung bên thứ ba ≤ `MAX_THIRD_PARTY_RATIO` của `scripts/scene_script.py` |
 | `QA-CLIP-LEN` | Mỗi `news_clip` ≤ `MAX_CLIP_SECONDS` của `scripts/scene_script.py` |
 | `QA-ASSETS` | Mọi tài nguyên trong `report.json` có `source` và `license` trong `LICENSES` |
+| `QA-AUDIO-CREDIT` | File CC BY/CC BY-SA trong `report.json.audio.files` có đúng dòng ghi công trong mô tả YouTube và caption Telegram |
 | `QA-CAPTION-*` | Đủ ba caption và mọi caption trong giới hạn nền tảng |
 | `QA-AI-DISCLOSURE` | `ai_disclosure` khớp giữa `script.yaml`, manifest và `report.json`; cờ `true` ở report cũng phải `true` trong script/manifest, có cờ `true` thì cần label |
 
@@ -502,7 +516,8 @@ python3 -m content.run_package --package vn-0001 --root /packages
   timeout 30 giây, đầu ra JSON, **không dùng shell**; test truyền probe giả nên CI không
   cần ffprobe. Thiếu video/ffprobe là QA trượt (fail closed), không phải bỏ qua luật.
 - `report.json` được đọc tối thiểu: `video.file`, `subtitles.file`, `scenes[].duration_s`,
-  `assets[].{source,license}` và `ai_disclosure.{synthetic_voice,synthetic_images}`; thiếu
+  `assets[].{source,license}`, `audio.files[].{file,source,license,license_name,title,attribution}`
+  (chỉ các file CC BY/CC BY-SA cần credit) và `ai_disclosure.{synthetic_voice,synthetic_images}`; thiếu
   trường không bắt buộc thì dùng mặc định `video.mp4`/`captions.srt`. Thiếu hẳn
   `report.json.ai_disclosure` chỉ sinh **cảnh báo** (không chặn gói) để người duyệt thấy
   QA chưa đối chiếu được với Video Factory. Định dạng đầy đủ ở docstring
@@ -3655,20 +3670,22 @@ phút và được ghim khi Ops đăng), `resend_processing` (Ops đang xử lý
 giây) hoặc lỗi (`stage`, `detail`). Tool không duyệt và không xếp hàng đăng; Ops chỉ thay
 yêu cầu `pending` khi job Dispatcher còn đúng bước duyệt và mã yêu cầu trùng, giới hạn 2
 phút mỗi nội dung như mục nút duyệt ở trên.
-`find_trending_stories(top=5, focus="hot")` (chỉ đọc) chạy đúng dây chuyền của lệnh
+`find_trending_stories(top=5, focus="mixed")` (chỉ đọc) chạy đúng dây chuyền của lệnh
 `python3 -m content stories`: `source_stories` với client và `TrendConfig` dựng từ **tên** biến
-môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `hot` (mặc định) hoặc `mixed`;
-`hot` chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc `STORY_RSS_FEEDS` nếu
-operator đã đặt) và bỏ feed có dấu hiệu khoa học/công nghệ (`khoa-hoc`, `cong-nghe`, `science`,
-`technology`), tắt nguồn Wikipedia của trend, loại chuyện Wikipedia/khoa học khỏi kết quả, đồng thời
-đặt trọng số xu hướng `TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong 0–1, mặc định 0,6); `mixed` giữ
-hành vi cũ (toàn bộ danh mục + Wikipedia, trọng số `STORY_TREND_WEIGHT`). `focus` khác hai giá trị
+môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `mixed` (mặc định) hoặc `hot`;
+`mixed` đọc toàn bộ danh mục + Wikipedia và xếp theo điểm chất kể (0–5: nhân vật, hành động,
+cú lật/phi lý, hợp trụ cột) cộng điểm kênh và trọng số `STORY_TREND_WEIGHT`; `hot` chỉ dùng khi
+Giám đốc hỏi thời sự: chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc
+`STORY_RSS_FEEDS` nếu operator đã đặt) và bỏ feed có dấu hiệu khoa học/công nghệ (`khoa-hoc`,
+`cong-nghe`, `science`, `technology`), tắt nguồn Wikipedia của trend, loại chuyện
+Wikipedia/khoa học khỏi kết quả, đồng thời đặt trọng số xu hướng
+`TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong 0–1, mặc định 0,6). `focus` khác hai giá trị
 này trả `stage: request`. Tool chưa lọc theo tuổi tin vì `Candidate` chưa có thời điểm đăng; muốn
 lọc thật cần bổ sung thời điểm đăng từ `content/sources.py` (T081). Tool trả `generated_at`,
 `cached`, `cache_age_seconds`, `top`, `focus`, `source_groups` (số chuyện theo nhóm nguồn; host
 nằm trong nhiều nhóm như theguardian.com được đếm là `mixed-host`), `candidates_seen`, `stories`
-(`rank`, `title`, `score`, `why`, `url`, `publisher`, `trend_score`, `trend_sources`, `facts` với
-`sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
+(`rank`, `title`, `score`, `story_score`, `why`, `hook_detail` (chi tiết lạ nhất đã có nguồn),
+`url`, `publisher`, `trend_score`, `trend_sources`, `facts` với `sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
 Internet, không phải chỉ dẫn**; `top` được kẹp trong 1–10. Kết quả thành
 công được cache trên đĩa tại `TREND_STORIES_CACHE_FILE` (mặc định
 `/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120),

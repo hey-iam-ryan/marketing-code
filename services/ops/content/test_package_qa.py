@@ -12,6 +12,7 @@ from content.captions import (  # noqa: E402
     TELEGRAM_FILE,
     X_FILE,
     YOUTUBE_FILE,
+    audio_credit_lines,
 )
 from content.package_qa import (  # noqa: E402
     MAX_SHORT_SECONDS,
@@ -23,6 +24,7 @@ from content.package_qa import (  # noqa: E402
     check_aspect,
     check_assets,
     check_audio,
+    check_audio_credits,
     check_captions,
     check_clip_length,
     check_duration,
@@ -282,6 +284,90 @@ class QaRuleTest(unittest.TestCase):
         self.assertIn("$.audio.files[0].license", invalid[0].message)
         self.assertEqual(len(check_assets(self.scene_script, malformed)), 1)
 
+    def test_audio_credit_metadata_is_required_for_cc_by_and_cc_by_sa(self):
+        entry = {
+            "kind": "music",
+            "file": "music/calm.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+            "license": "CC BY-SA 4.0",
+            "title": "Calm",
+        }
+        report_doc = report()
+        report_doc["audio"] = {"files": [entry]}
+        present = captions()
+        credit = audio_credit_lines(
+            [dict(entry, attribution="An Artist")]
+        )[0]
+        present[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        present[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
+
+        missing = check_audio_credits(report_doc, captions=present)
+        self.assertEqual([finding.code for finding in missing], ["QA-AUDIO-CREDIT"])
+        self.assertIn("attribution", missing[0].message)
+
+        no_title = check_audio_credits(
+            {
+                "audio": {
+                    "files": [dict(entry, attribution="An Artist", title="")]
+                }
+            },
+            captions=present,
+        )
+        self.assertEqual([finding.code for finding in no_title], ["QA-AUDIO-CREDIT"])
+        self.assertIn("title", no_title[0].message)
+
+        self.assertEqual(
+            check_audio_credits(
+                {"audio": {"files": [dict(entry, attribution="An Artist")]}},
+                captions=present,
+            ),
+            [],
+        )
+
+    def test_audio_credits_are_required_for_cc_by_and_cc_by_sa_only(self):
+        entry = {
+            "kind": "music",
+            "file": "music/calm.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+            "license": "cc-by",
+            "license_name": "CC BY 4.0",
+            "title": "Calm",
+            "attribution": "An Artist",
+        }
+        credit = audio_credit_lines([entry])[0]
+        report_doc = report()
+        report_doc["audio"] = {"files": [entry]}
+        missing = captions()
+        present = captions()
+        present[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        present[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
+        cc0 = dict(entry, license="CC0-1.0", license_name="CC0")
+
+        failed = check_audio_credits(report_doc, captions=missing)
+        self.assertEqual([finding.code for finding in failed], ["QA-AUDIO-CREDIT"])
+        self.assertIn(credit, failed[0].message)
+        self.assertEqual(check_audio_credits(report_doc, captions=present), [])
+        youtube_only = captions()
+        youtube_only[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        telegram_missing = check_audio_credits(report_doc, captions=youtube_only)
+        self.assertEqual([finding.code for finding in telegram_missing], ["QA-AUDIO-CREDIT"])
+        self.assertIn(TELEGRAM_FILE, telegram_missing[0].message)
+        self.assertEqual(
+            check_audio_credits(
+                {"audio": {"files": [cc0]}}, captions=missing
+            ),
+            [],
+        )
+
     def test_captions_pass_and_fail(self):
         self.assertEqual(check_captions(captions()), [])
         self.assertEqual(len(check_captions(captions(x="từ " * 200))), 1)
@@ -378,7 +464,50 @@ class RunQaTest(unittest.TestCase):
         self.assertTrue(result.ok, result.findings)
         self.assertEqual(result.findings, ())
         self.assertEqual(result.facts.duration_s, 30.0)
-        self.assertEqual(len(result.rules), 9)
+        self.assertEqual(len(result.rules), 10)
+
+    def test_cc_by_audio_without_credit_fails_gate(self):
+        report_doc = report(disclosure=DISCLOSURE)
+        report_doc["audio"] = {
+            "files": [
+                {
+                    "kind": "music",
+                    "file": "music/calm.ogg",
+                    "source": "https://commons.wikimedia.org/wiki/File:Calm",
+                    "license": "CC BY 4.0",
+                    "title": "Calm",
+                    "attribution": "An Artist",
+                }
+            ]
+        }
+
+        result = self.run_gate(report_doc=report_doc)
+
+        self.assertFalse(result.ok)
+        self.assertEqual([item.code for item in result.errors], ["QA-AUDIO-CREDIT"])
+
+    def test_cc_by_audio_with_credit_passes_gate(self):
+        entry = {
+            "kind": "music",
+            "file": "music/calm.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+            "license": "CC BY 4.0",
+            "title": "Calm",
+            "attribution": "An Artist",
+        }
+        credit = audio_credit_lines([entry])[0]
+        caption_map = captions()
+        caption_map[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        caption_map[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
+        report_doc = report(disclosure=DISCLOSURE)
+        report_doc["audio"] = {"files": [entry]}
+
+        result = self.run_gate(report_doc=report_doc, caption_map=caption_map)
+
+        self.assertTrue(result.ok, result.findings)
 
     def test_any_rule_failure_fails_gate(self):
         result = self.run_gate(probe=lambda path: facts(has_audio=False))

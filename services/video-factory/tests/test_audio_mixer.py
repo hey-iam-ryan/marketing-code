@@ -238,6 +238,56 @@ class AudioLibraryTest(unittest.TestCase):
         self.assertEqual(failed_mix_report["files"], [])
         self.assertFalse(failed_mix_report["mixed"])
 
+    def test_report_keeps_title_attribution_and_license_name_for_used_files(self):
+        (self.root / "music").mkdir()
+        (self.root / "sfx").mkdir()
+        support.write_tiny_wav(self.root / "music" / "tense.wav")
+        support.write_tiny_wav(self.root / "sfx" / "whoosh.wav")
+        self.write_manifest(
+            {
+                "version": 1,
+                "music": [
+                    {
+                        "file": "music/tense.wav",
+                        "mood": "tense",
+                        "source": "https://commons.wikimedia.org/wiki/File:Ten.se",
+                        "license": "cc-by",
+                        "license_name": "CC BY 4.0",
+                        "title": "Ten",
+                        "attribution": "An Artist",
+                    }
+                ],
+                "effects": [
+                    {
+                        "file": "sfx/whoosh.wav",
+                        "kind": "whoosh",
+                        "source": "https://commons.wikimedia.org/wiki/File:Whoosh",
+                        "license": "CC0-1.0",
+                        "license_name": "CC0",
+                        "title": "Whoosh",
+                        "attribution": "An Artist",
+                    }
+                ],
+            }
+        )
+
+        plan = audio_mixer.select_audio(self.script, self.timeline, self.root)
+        report = plan.report(audio_mixed=True)
+
+        self.assertEqual(plan.music.title, "Ten")
+        self.assertEqual(plan.music.attribution, "An Artist")
+        self.assertEqual(plan.music.license_name, "CC BY 4.0")
+        by_kind = {item["kind"]: item for item in report["files"]}
+        music, effect = by_kind["music"], by_kind["whoosh"]
+        self.assertEqual(
+            (music["title"], music["attribution"], music["license_name"]),
+            ("Ten", "An Artist", "CC BY 4.0"),
+        )
+        self.assertEqual(
+            (effect["title"], effect["attribution"], effect["license_name"]),
+            ("Whoosh", "An Artist", "CC0"),
+        )
+
     def test_rejects_manifest_path_traversal_without_failing_render_plan(self):
         self.write_manifest(
             {

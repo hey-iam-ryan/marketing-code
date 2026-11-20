@@ -6,10 +6,15 @@ phá định dạng terminal khi Giám đốc đọc kết quả. Hàm dùng chu
 ``prompt_safe_text`` là mức chặt hơn cho chữ do model viết mà slice sau sẽ **ghép vào
 prompt** của writer/motion/image (T063): ngoài ký tự điều khiển, nó bỏ backtick, ngoặc
 nhọn và mọi dấu nháy để câu gợi ý không thể đóng khối dữ liệu hay mở một khối lệnh.
+``sanitize_credit_text`` dành cho metadata Internet trong dòng ghi công audio: bỏ URL,
+mention, hashtag, HTML và ký tự bidi, rồi cắt ngắn tên tác giả/tựa.
 """
 from __future__ import annotations
 
+import html
 import re
+import unicodedata
+import urllib.parse
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -47,3 +52,86 @@ def cap_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+CREDIT_TEXT_MAX = 80
+CREDIT_LICENSE_LABELS = frozenset(
+    {"CC0", "Public domain", "CC BY", "CC BY-SA"}
+    | {f"CC BY {version}.0" for version in (1, 2, 3, 4)}
+    | {f"CC BY-SA {version}.0" for version in (1, 2, 3, 4)}
+)
+_CREDIT_URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_CREDIT_MENTION = re.compile(r"(?<![\w@])@[\w.-]+")
+_CREDIT_HASHTAG = re.compile(r"(?<![\w#])#[\w]+")
+_HTML_TAG = re.compile(r"<[^>]*>")
+
+
+def sanitize_credit_text(
+    value: object, *, limit: int = CREDIT_TEXT_MAX, fallback: str = ""
+) -> str:
+    """Làm sạch metadata Internet trước khi ghép vào dòng ghi công.
+
+    Bỏ URL, @mention, #hashtag, HTML, ký tự điều khiển/bidi và gộp khoảng trắng;
+    cắt còn tối đa ``limit`` ký tự. Không bao giờ trả chuỗi rỗng khi có ``fallback``.
+    """
+    if not isinstance(value, str):
+        return fallback
+    text = html.unescape(value)
+    text = _HTML_TAG.sub(" ", text)
+    text = "".join(
+        " "
+        if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"}
+        else char
+        for char in text
+    )
+    text = _CREDIT_URL.sub(" ", text)
+    text = _CREDIT_MENTION.sub(" ", text)
+    text = _CREDIT_HASHTAG.sub(" ", text)
+    text = re.sub(r"[<>]", " ", text)
+    text = clean_text(text)
+    if not text:
+        return fallback
+    return cap_text(" ".join(text.split()), limit)
+
+
+def credit_license_label(key: str, raw: object = "") -> str:
+    """Nhãn giấy phép cố định, chỉ dùng ``key`` đã ánh xạ và phiên bản nếu nhận ra."""
+    text = ""
+    if isinstance(raw, str):
+        text = re.sub(r"[^a-z0-9]+", " ", raw.casefold()).strip()
+    tokens = text.split()
+    if key == "public-domain":
+        return "CC0" if "cc0" in tokens else "Public domain"
+    base = "CC BY-SA" if key == "cc-by-sa" else "CC BY"
+    match = re.search(r"\b([1-4]) 0\b", text)
+    return f"{base} {match.group(1)}.0" if match else base
+
+
+def commons_file_source(value: object) -> str:
+    """Trả URL nếu đúng trang file Commons do code dựng; ngược lại trả chuỗi rỗng."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or any(char.isspace() for char in text):
+        return ""
+    if any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in text):
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "commons.wikimedia.org"
+        or port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ""
+    path = urllib.parse.unquote(parsed.path)
+    if not path.startswith("/wiki/File:") or len(path) <= len("/wiki/File:"):
+        return ""
+    return text

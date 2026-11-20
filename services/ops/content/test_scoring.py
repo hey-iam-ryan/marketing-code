@@ -42,6 +42,8 @@ VALID = {
         {
             "id": "c1",
             "score": 4,
+            "story": 4,
+            "hook": "Tình tiết thật",
             "reason": "Có twist rõ",
             "facts": [
                 {
@@ -72,9 +74,13 @@ class SchemaTest(unittest.TestCase):
     def test_accepts_valid_payload(self):
         scores = parse_scores(VALID, ["c1"])
         self.assertEqual(len(scores), 1)
-        identifier, score, reason, facts = scores[0]
-        self.assertEqual((identifier, score, reason), ("c1", 4, "Có twist rõ"))
-        self.assertEqual(facts[0].sources, ("https://a.example/x", "https://b.example/y"))
+        parsed = scores[0]
+        self.assertEqual((parsed.id, parsed.score, parsed.story_score), ("c1", 4, 4))
+        self.assertEqual(parsed.hook, "Tình tiết thật")
+        self.assertEqual(parsed.reason, "Có twist rõ")
+        self.assertEqual(
+            parsed.facts[0].sources, ("https://a.example/x", "https://b.example/y")
+        )
 
     def test_rejects_prose(self):
         with self.assertRaises(ModelOutputError):
@@ -118,17 +124,61 @@ class SchemaTest(unittest.TestCase):
     def test_control_characters_are_stripped_from_reason_and_facts(self):
         payload = json.loads(json.dumps(VALID))
         payload["candidates"][0]["reason"] = "hay \u001b[31m"
+        payload["candidates"][0]["hook"] = "chi tiết\u001b"
         payload["candidates"][0]["facts"][0]["text"] = "\u0000Tình tiết\u001b"
         scores = parse_scores(payload, ["c1"])
-        _, _, reason, facts = scores[0]
-        self.assertEqual(reason, "hay")
-        self.assertEqual(facts[0].text, "Tình tiết")
+        parsed = scores[0]
+        self.assertEqual(parsed.reason, "hay")
+        self.assertEqual(parsed.hook, "chi tiết")
+        self.assertEqual(parsed.facts[0].text, "Tình tiết")
+
+
+class StoryScoreTest(unittest.TestCase):
+    def test_prompt_scores_story_ness_and_hook_from_sourced_facts(self):
+        for phrase in (
+            '"story"',
+            "0-5",
+            "macro news",
+            "summit",
+            "policy",
+            '"hook"',
+            "word-for-word",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SYSTEM_PROMPT)
+
+    def test_accepts_story_scores_from_zero_to_five(self):
+        for story_score in (0, 3, 5):
+            payload = json.loads(json.dumps(VALID))
+            payload["candidates"][0]["story"] = story_score
+            with self.subTest(story=story_score):
+                parsed = parse_scores(payload, ["c1"])[0]
+                self.assertEqual(parsed.story_score, story_score)
+
+    def test_rejects_bad_story_score(self):
+        for story_score in (-1, 6, True, "4", 2.5):
+            payload = json.loads(json.dumps(VALID))
+            payload["candidates"][0]["story"] = story_score
+            with self.subTest(story=story_score):
+                with self.assertRaises(ModelOutputError):
+                    parse_scores(payload, ["c1"])
+
+    def test_rejects_bad_hook_but_allows_empty(self):
+        for hook in (None, 5, ["a"], "x" * 1001):
+            payload = json.loads(json.dumps(VALID))
+            payload["candidates"][0]["hook"] = hook
+            with self.subTest(hook=hook):
+                with self.assertRaises(ModelOutputError):
+                    parse_scores(payload, ["c1"])
+        empty = json.loads(json.dumps(VALID))
+        empty["candidates"][0]["hook"] = "  "
+        self.assertEqual(parse_scores(empty, ["c1"])[0].hook, "")
 
 
 class VietnameseFieldTest(unittest.TestCase):
     def test_prompt_requires_vietnamese_reason_and_fact_text(self):
         self.assertIn(
-            'Every free-text field ("reason" and each "facts[].text")'
+            'Every free-text field ("reason", "hook" and each "facts[].text")'
             " MUST be written in natural Vietnamese",
             SYSTEM_PROMPT,
         )
