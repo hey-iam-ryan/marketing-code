@@ -50,7 +50,7 @@ def status_document() -> dict:
 
 def activity_document() -> dict:
     return {
-        "version": 1,
+        "version": 2,
         "generated_at": 1700000000.0,
         "window_seconds": 604800.0,
         "truncated": False,
@@ -160,8 +160,20 @@ class ReadSnapshotTest(TempFilesTest):
         self.assertIsNone(problem)
         self.assertEqual(payload, document)
 
+    def test_activity_version_two_document_is_accepted(self) -> None:
+        # Ops writes version 2 since T078; an older version 1 feed must still load.
+        for version in (1, 2):
+            with self.subTest(version=version):
+                document = dict(activity_document(), version=version)
+                path = self.write_json("activity.json", document)
+
+                payload, problem = plugin_api.read_snapshot(path, "activity")
+
+                self.assertIsNone(problem)
+                self.assertEqual(payload, document)
+
     def test_feed_with_pipeline_gates_and_steps_is_accepted(self) -> None:
-        # T078: the activity feed stays at version 1 and adds gates/steps/hashes
+        # T078: the activity feed is version 2 and adds gates/steps/hashes
         # additively. The reader must pass those fields through unchanged.
         job = dict(
             activity_document()["jobs"][0],
@@ -184,7 +196,7 @@ class ReadSnapshotTest(TempFilesTest):
 
         self.assertIsNone(problem)
         assert payload is not None
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], 2)
         stored = payload["jobs"][0]
         self.assertEqual(stored["script_hash"], "sha256:" + "a" * 64)
         self.assertEqual(stored["gates"]["package_qa"]["outcome"], "failed")
@@ -193,7 +205,7 @@ class ReadSnapshotTest(TempFilesTest):
         self.assertEqual(stored["publishAt"], 1700000000.0)
 
     def test_feed_with_director_block_is_accepted_unchanged(self) -> None:
-        # T084: the Render Director summary is another additive field at version 1.
+        # T084: the Render Director summary is another additive field in version 2.
         # This reader has no job-field whitelist (it passes the snapshot through),
         # so the test pins that the block reaches the dashboard untouched and a job
         # without one stays valid.
@@ -221,7 +233,7 @@ class ReadSnapshotTest(TempFilesTest):
 
         self.assertIsNone(problem)
         assert payload is not None
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], 2)
         self.assertEqual(payload["jobs"][0]["director"], director)
         self.assertNotIn("director", payload["jobs"][1])
 

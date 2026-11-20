@@ -6,9 +6,9 @@ tác duyệt/đăng vẫn nằm ở Telegram.
 
 Quy ước an toàn:
 
-* Chỉ chấp nhận schema ``version`` >= 1 (Ops thêm trường mà không đổi version; feed
-  mới hơn cũng đọc được vì trường lạ bị bỏ qua) và tệp tối đa 2 MiB (chặn tệp
-  phình/độc).
+* Chỉ chấp nhận schema ``version`` là số nguyên >= 1 (Ops ghi bản 2 từ T078 và chỉ
+  thêm trường; mirror/plugin bỏ qua trường lạ, nên tăng version không phải cách báo
+  thay đổi phá vỡ tương thích) và tệp tối đa 2 MiB (chặn tệp phình/độc).
 * Mọi lỗi được trả bằng mã cố định (``missing``, ``too_large``, ...), không trả
   đường dẫn tuyệt đối, giá trị biến môi trường hay văn bản ngoại lệ.
 * Đọc tệp trong ``asyncio.to_thread`` để không chặn event loop của gateway

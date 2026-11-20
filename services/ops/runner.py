@@ -1577,21 +1577,29 @@ def _approval_feed_reader(
 
 def _publish_feed_reader(
     approvals: _Approvals | None,
+    youtube_target: str = DEFAULT_YOUTUBE_TARGET,
 ) -> Callable[[str], dict[str, object] | None] | None:
     """Mã video, giờ hẹn và tài khoản đã biết từ hàng đợi đang dùng chung trong Ops.
 
     Trả mapping theo hợp đồng mới của feed (T078): ``remote_id`` giữ nguyên giá trị
-    chuỗi cũ cho dòng "Published link" trên thẻ Kanban, ``video_id`` cho tab Pipeline,
-    ``published_at`` là **giờ đăng theo lịch** (``status.publishAt`` của YouTube, T075)
-    và ``account`` là tài khoản đích. Chỉ trả khi đã có ít nhất một trong hai giá trị,
-    để job chưa đăng không tạo dòng rỗng.
+    chuỗi cũ cho dòng "Published link" trên thẻ Kanban, ``video_id`` **chỉ** cho tài
+    khoản YouTube (mã video 11 ký tự; ``remote_id`` của Telegram/X là mã tin nhắn, không
+    phải video), ``published_at`` là **giờ đăng theo lịch** (``status.publishAt`` của
+    YouTube, T075) và ``account`` là tài khoản đích. Job đã hủy trong hàng đợi không báo
+    giờ hẹn hay tài khoản (video đã bị xóa/không còn đăng), chỉ còn ``remote_id`` làm
+    bằng chứng cũ. Chỉ trả khi đã có ít nhất một giá trị, để job chưa đăng không tạo
+    dòng rỗng.
     """
     queues = getattr(approvals, 'account_queues', None)
     if not isinstance(queues, Mapping) or not queues:
         return None
+    youtube_account = (
+        youtube_target.strip() if isinstance(youtube_target, str) else ''
+    )
 
     def read(content_id: str) -> dict[str, object] | None:
         scheduled: dict[str, object] | None = None
+        cancelled_entry: dict[str, object] | None = None
         for account in sorted(queues):
             queue = queues[account]
             get = getattr(queue, 'get', None)
@@ -1603,14 +1611,16 @@ def _publish_feed_reader(
                 continue
             if job is None:
                 continue
+            cancelled = getattr(job, 'state', None) == 'cancelled'
             remote = getattr(job, 'remote_id', None)
             remote = remote.strip() if isinstance(remote, str) else ''
             publish_at = getattr(job, 'publish_at', None)
             entry: dict[str, object] = {}
             if remote:
                 entry['remote_id'] = remote
-                entry['video_id'] = remote
-            if (
+                if account == youtube_account:
+                    entry['video_id'] = remote
+            if not cancelled and (
                 isinstance(publish_at, (int, float))
                 and not isinstance(publish_at, bool)
                 and publish_at > 0
@@ -1618,13 +1628,19 @@ def _publish_feed_reader(
                 entry['published_at'] = float(publish_at)
             if not entry:
                 continue
-            entry['account'] = account
+            if not cancelled:
+                entry['account'] = account
+            if cancelled:
+                # Job đã hủy không còn là nguồn "đang đăng"; giữ làm bằng chứng cuối.
+                if cancelled_entry is None:
+                    cancelled_entry = entry
+                continue
             if remote:
                 # Mã đăng là bằng chứng mạnh nhất; giữ thứ tự ưu tiên của bản cũ.
                 return entry
             if scheduled is None:
                 scheduled = entry
-        return scheduled
+        return scheduled or cancelled_entry
 
     return read
 
@@ -1795,7 +1811,11 @@ def build_dispatcher(
             approvals=TelegramApprovalChannel(approvals.service),
             script_digest_of=script_digest_of,
             approval_reader=_approval_feed_reader(approvals),
-            publish_reader=_publish_feed_reader(approvals),
+            publish_reader=_publish_feed_reader(
+                approvals,
+                (env.get(YOUTUBE_TARGET_ENV) or '').strip()
+                or DEFAULT_YOUTUBE_TARGET,
+            ),
             max_total_seconds=(
                 scene_script.max_total_seconds if scene_script is not None else None
             ),

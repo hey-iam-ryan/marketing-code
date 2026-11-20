@@ -1957,8 +1957,11 @@ vẫn giữ bản 1.
   `publish_link` giữ nguyên nghĩa cũ; reader đăng có thể trả chuỗi `remote_id` (YouTube:
   mã video) hoặc mapping `{link, video_id, published_at, account, remote_id}`. Chỉ `link`
   `http(s)` được nhận làm link; `remote_id` giữ dòng "Published link" cũ khi không có URL.
-  `runner.py` đã trả mapping: `remote_id`/`video_id` từ hàng đợi và `published_at` là giờ
-  đăng theo lịch (`status.publishAt` của T075, kể cả trước khi video được tải lên). Cổng
+  `runner.py` đã trả mapping: `remote_id`/`video_id` từ hàng đợi, trong đó `video_id`
+  **chỉ** gán cho tài khoản YouTube (`YOUTUBE_TARGET`; `remote_id` của Telegram/X là mã
+  tin nhắn), và `published_at` là giờ đăng theo lịch (`status.publishAt` của T075, kể cả
+  trước khi video được tải lên). Job đã hủy trong hàng đợi không báo `publishAt` hay
+  `publish_account`, chỉ còn `remote_id` làm bằng chứng cũ. Cổng
   Brand Guard không có `at` (manifest không ghi mốc riêng cho điểm), nên `at` của cổng
   này là `null`. `attempt` là **lần thử** của bước (`dispatcher_jobs.step_attempts + 1`):
   lần đầu 1, mỗi lần thử lại sau lỗi 2, 3…
