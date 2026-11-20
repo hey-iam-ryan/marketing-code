@@ -255,7 +255,18 @@
             "seconds": 1800
           }
         ],
-        "events_truncated": false
+        "events_truncated": false,
+        "director": {
+          "status": "skipped",
+          "model": "deepseek-v4.1-flash",
+          "prompt_version": "render-director-v2",
+          "requests": 0,
+          "scenes_reviewed": 0,
+          "scenes_changed": 0,
+          "issues": [],
+          "reason": "config",
+          "checked_at": 1794978000
+        }
       },
       {
         "content_id": "vn-0345",
@@ -361,7 +372,27 @@
             "actor": "video-factory"
           }
         ],
-        "steps_truncated": false
+        "steps_truncated": false,
+        "director": {
+          "status": "reverted",
+          "model": "deepseek-v4.1-flash",
+          "prompt_version": "render-director-v2",
+          "requests": 5,
+          "scenes_reviewed": 5,
+          "scenes_changed": 2,
+          "issues": [
+            {
+              "label": "hien_som",
+              "count": 2
+            },
+            {
+              "label": "khac",
+              "count": 1
+            }
+          ],
+          "reason": "render_failed",
+          "checked_at": 1795065540
+        }
       },
       {
         "content_id": "vn-0344",
@@ -656,7 +687,27 @@
             "actor": "ops"
           }
         ],
-        "steps_truncated": false
+        "steps_truncated": false,
+        "director": {
+          "status": "changed",
+          "model": "deepseek-v4.1-flash",
+          "prompt_version": "render-director-v2",
+          "requests": 5,
+          "scenes_reviewed": 5,
+          "scenes_changed": 2,
+          "issues": [
+            {
+              "label": "hien_som",
+              "count": 2
+            },
+            {
+              "label": "khac",
+              "count": 1
+            }
+          ],
+          "reason": null,
+          "checked_at": 1794993900
+        }
       },
       {
         "content_id": "vn-0360",
@@ -758,7 +809,18 @@
             "seconds": 3600
           }
         ],
-        "events_truncated": false
+        "events_truncated": false,
+        "director": {
+          "status": "ok",
+          "model": "deepseek-v4.1-flash",
+          "prompt_version": "render-director-v2",
+          "requests": 4,
+          "scenes_reviewed": 4,
+          "scenes_changed": 0,
+          "issues": [],
+          "reason": null,
+          "checked_at": 1794738600
+        }
       },
       {
         "content_id": "vn-0332",
