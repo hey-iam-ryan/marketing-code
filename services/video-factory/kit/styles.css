@@ -597,6 +597,12 @@ body {
   width: 100%;
 }
 
+/* Ảnh full + caption 4 dòng + standfirst 5 dòng (có padding) vẫn nằm trong hộp
+   an toàn 1152px; ảnh cao hơn 500px sẽ đẩy khối chữ ra ngoài đáy. */
+.scene-body.tpl-news-image-zoom--full .preset-image img {
+  max-height: 500px;
+}
+
 .scene-body.tpl-news-image-zoom--split .preset-image img {
   max-height: 480px;
 }

@@ -90,14 +90,19 @@ LAYOUT_SAFE_HEIGHT = 1920 - LAYOUT_SAFE_TOP - LAYOUT_SAFE_BOTTOM
 FIT_TITLE = (64, 96, 4, True, 0.0)
 FIT_QUOTE = (64, 88, 9, True, 0.0)
 FIT_CAPTION = (40, 54, 4, False, 0.0)
-FIT_NARRATOR_CAPTION = (40, 52, 5, True, 0.0)
+FIT_NARRATOR_CAPTION = (40, 48, 5, True, 0.0)
 FIT_SUPPORT = (40, 48, 4, False, 0.0)
+# Standfirst của news-image-zoom là một khối có nền/padding riêng, cao hơn một dòng
+# support thường; 5 dòng ở cỡ 40 vẫn nằm trong hộp an toàn khi ảnh full đã hạ trần.
+FIT_NEWS_STANDFIRST = (40, 48, 5, False, 0.0)
 FIT_LABEL = (40, 44, 2, True, 0.0)
 FIT_KICKER = (40, 44, 2, True, 0.1)
 FIT_VALUE = (96, 176, 1, True, 0.0)
 FIT_EVENT = (40, 44, 3, False, 0.0)
-FIT_STICKER = (40, 64, 5, True, 0.0)
+FIT_STICKER = (40, 48, 5, True, 0.0)
 FIT_COMPARE = (48, 64, 6, True, 0.0)
+# Cột phải của biến thể asym hẹp (244px); 64px làm chữ 36 ký tự vượt 6 dòng.
+FIT_COMPARE_ASYM = (48, 48, 6, True, 0.0)
 FIT_COMPARE_LABEL = (40, 44, 4, True, 0.0)
 
 _SPACE_EM = 0.30
@@ -387,12 +392,12 @@ _TEMPLATES: dict[str, dict] = {
                 "text", required=True, max_chars=24, emphasis_style="underline",
                 hint="Nhãn vế trái, ví dụ NĂM 1998.",
             ),
-            "left_value": _slot("text", required=True, max_chars=40, emphasis_style="marker"),
+            "left_value": _slot("text", required=True, max_chars=36, emphasis_style="marker"),
             "right_label": _slot(
                 "text", required=True, max_chars=24, emphasis_style="underline",
                 hint="Nhãn vế phải, ví dụ NĂM 2026.",
             ),
-            "right_value": _slot("text", required=True, max_chars=40, emphasis_style="marker"),
+            "right_value": _slot("text", required=True, max_chars=36, emphasis_style="marker"),
             "emphasis": _slot("emphasis", required=False, max_chars=24, max_items=2),
         },
     },
@@ -1466,7 +1471,7 @@ def _render_news_image_zoom(
         scene,
         "standfirst",
         width=LAYOUT_COLUMN_WIDTH - 72,
-        preset=FIT_SUPPORT,
+        preset=FIT_NEWS_STANDFIRST,
     )
     lines = [
         f'<div class="{image_class}"{image_style}>',
@@ -1496,11 +1501,12 @@ def _render_split_compare(
         "stacked": (716, 716),
         "asym": (372, 244),
     }.get(str(scene["variant"]), (308, 308))
+    value_preset = FIT_COMPARE_ASYM if scene["variant"] == "asym" else FIT_COMPARE
     left_value_fit = _fit_slot(
-        scene, "left_value", width=widths[0], preset=FIT_COMPARE
+        scene, "left_value", width=widths[0], preset=value_preset
     )
     right_value_fit = _fit_slot(
-        scene, "right_value", width=widths[1], preset=FIT_COMPARE
+        scene, "right_value", width=widths[1], preset=value_preset
     )
     left_label_fit = _fit_slot(
         scene, "left_label", width=widths[0], preset=FIT_COMPARE_LABEL
