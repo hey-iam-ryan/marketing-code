@@ -39,7 +39,7 @@ B52 Blast thay vì xem thời sự. Ý tưởng và lời văn không giữ đư
   - Chửi thề nhẹ, thưa (gợi ý tối đa 1–2 lần mỗi video), dùng để nhấn cảm xúc, không chửi người xem.
 - Channel Bible mục 2–3 và Brand Guard cập nhật theo: bỏ cấm "lời tục" chung chung, thay bằng danh sách
   được/không được cụ thể ở trên.
-- Độ dài mục tiêu **45–75 giây**; nguồn mặc định **`mixed`, thiên chuyện lạ có thật** (Giám đốc đồng ý 20/11).
+- Độ dài mục tiêu **60–90 giây**, tối đa **120 giây** khi chuyện cần; nguồn mặc định **`mixed`, thiên chuyện lạ có thật** (Giám đốc đồng ý 20/11).
 
 ## Phase
 | # | Phase | Kết quả kiểm được |
@@ -58,6 +58,6 @@ Thứ tự: 01 → (02, 03 song song) → 04 → 05. 01 nhỏ, làm trong ngày.
 - Không tăng lỗi Brand Guard/fact check; không tình tiết nào thiếu nguồn.
 
 ## Quyết định cần Giám đốc
-- Độ dài mục tiêu: đề xuất **45–75 giây** cho Shorts (thay 90–120).
+- Độ dài mục tiêu: **60–90 giây** cho Shorts, tối đa **120 giây** khi chuyện cần (thay 90–120).
 - Tỉ lệ nguồn: đề xuất **mặc định `mixed` thiên chuyện lạ có thật**, `hot` chỉ khi Giám đốc hỏi thời sự;
   tin thời sự dùng làm "cửa vào" chuyện cũ cùng kiểu.

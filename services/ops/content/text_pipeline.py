@@ -200,7 +200,7 @@ WRITER_SYSTEM_PROMPT_TEMPLATE = (
 Write a scene-by-scene script in Vietnamese that follows the `scene-script` schema version 1.
 
 STORY FIRST (mandatory, this is why people watch):
-- Target a total duration of 45-75 seconds; go up to 120 seconds only when the story needs it.
+- Target a total duration of 60-90 seconds; go up to 120 seconds only when the story needs it.
 - Voice: casual and street, like telling a story to a friend. Use the categorised vocabulary in
   Channel Bible section 3: slang/Gen Z, exclamations and at most a couple of mild swear words from
   the allowed list. Short punchy lines, sentence fragments and exclamations. Vary the rhythm: a

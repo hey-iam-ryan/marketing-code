@@ -14,7 +14,7 @@ Writer kể như người kể chuyện tò mò, hóm hỉnh của kênh, không
   đặt trước, dài hơn): nhịp beat theo góc đã chọn; nhân vật và cái giá trong 10 giây đầu; cú lật trước giây 15;
   mỗi cảnh một ý; câu ngắn xen câu rất ngắn; được dùng ngôi thứ hai, câu hỏi tu từ, so sánh đời thường, trích
   lời có nguồn; cấm mở bằng ngày tháng/"theo báo…", cấm liệt kê số liệu liên tiếp.
-- Độ dài mục tiêu 45–75 giây (Giám đốc đã chốt).
+- Độ dài mục tiêu 60–90 giây, tối đa 120 giây khi chuyện cần (Giám đốc đã chốt).
 - **Giọng đời thường, bụi** (Giám đốc chốt): tiếng lóng, câu cụt, cảm thán; chửi thề nhẹ tối đa 1–2 lần mỗi
   video để nhấn cảm xúc. Cấm: tục tĩu ở tiêu đề, thumbnail, 7 giây đầu; miệt thị/kỳ thị; xúc phạm người thật
   có tên hoặc nạn nhân; nội dung tình dục; chửi người xem. Đối chiếu chính sách YouTube (advertiser-friendly,

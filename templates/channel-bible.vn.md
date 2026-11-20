@@ -31,7 +31,7 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 ph
 - **Minh bạch AI:** Mô tả video ghi rõ giọng đọc do AI tạo từ giọng của chủ kênh; bật cờ `containsSyntheticMedia` khi có hình hoặc giọng tổng hợp trông như thật.
 
 ## 3. Giọng văn
-- **Độ dài:** video `short` nhắm **45–75 giây**; tối đa **120 giây** khi chuyện cần, và không vượt giới hạn 180 giây của schema.
+- **Độ dài:** video `short` nhắm **60–90 giây**; tối đa **120 giây** khi chuyện cần, và không vượt giới hạn 180 giây của schema.
 - **Giọng:** đời thường, bụi, như nói với bạn. Câu ngắn tối đa 15 từ; câu cụt và cảm thán; nhịp câu ngắn xen câu rất ngắn. Không lên giọng phát thanh viên, không đọc bản tin.
 - **Mức hài hước:** nhẹ, 1–2 câu đùa mỗi video; kết bằng một câu chốt bất ngờ.
 - **Từ nên dùng:** "hóa ra", "chuyện là thế này", từ đời thường dễ hiểu. Chọn vài từ trong bảng dưới, không nhồi cả bảng vào một video.
@@ -72,7 +72,7 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 ph
 - **Từ cấm vì giật tít:** "sốc", "kinh hoàng" khi nội dung không đúng như vậy; "bạn sẽ không tin" (cấm tuyệt đối); mọi thông tin không có trong nguồn đã kiểm chứng.
 
 ## 4. Mở bài, giữ chân và kết bài
-- **Độ dài và nhịp:** nhắm 45–75 giây, tối đa 120 giây khi chuyện cần. Có một bước ngoặt, tiết lộ hoặc câu chốt mới ít nhất mỗi ~15 giây; không để hai cảnh liền nhau chỉ giải thích.
+- **Độ dài và nhịp:** nhắm 60–90 giây, tối đa 120 giây khi chuyện cần. Có một bước ngoặt, tiết lộ hoặc câu chốt mới ít nhất mỗi ~15 giây; không để hai cảnh liền nhau chỉ giải thích.
 - **Câu đầu tiên (0–3 giây):** bắt đầu ngay trong hành động hoặc bằng chi tiết có nguồn kỳ lạ/phi lý nhất. Không mở bằng ngày tháng, "theo báo…", giới thiệu kênh hay "hôm nay mình kể". Cấm các câu mở/kết cố định: "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin", "Biết thêm một chuyện rồi nhé".
 - **Sáu kiểu mở**, ghi đúng mã vào `video.hook_pattern`, không dùng cùng một kiểu trong 3 video liên tiếp:
   `hanh-dong` hành động đang diễn ra (in medias res); `con-so` con số hoặc đồ vật phi lý; `neu-la-ban` gọi trực tiếp "nếu là mày…"; `ket-qua-truoc` kết quả trước, nguyên nhân sau; `cau-trich` câu nói trích từ nguồn; `doi-lap` đối lập "ai cũng nghĩ X, sai bét".
@@ -129,7 +129,7 @@ Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các k�
 ## 11. Lịch sử thay đổi
 | Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
 |---|---|---|---|
-| 1.4 | 2026-11-20 | Giọng đường phố có kiểm soát: bảng tiếng lóng/cảm thán/chửi thề nhẹ kèm ví dụ, danh sách không bao giờ dùng, quy tắc 45–75 giây, sáu kiểu mở và ba kiểu kết ghi vào `hook_pattern`/`ending_pattern` | Quyết định của Giám đốc 2026-11-20; YouTube advertiser-friendly + hate/harassment, TikTok Community Guidelines (kiểm 2026-11-20) |
+| 1.4 | 2026-11-20 | Giọng đường phố có kiểm soát: bảng tiếng lóng/cảm thán/chửi thề nhẹ kèm ví dụ, danh sách không bao giờ dùng, quy tắc 60–90 giây, sáu kiểu mở và ba kiểu kết ghi vào `hook_pattern`/`ending_pattern` | Quyết định của Giám đốc 2026-11-20; YouTube advertiser-friendly + hate/harassment, TikTok Community Guidelines (kiểm 2026-11-20) |
 | 1.3 | 2026-11-18 | Bỏ câu mở/kết cố định; thêm quy tắc mở bài, vòng mở giữ chân và kết bài; căn vòng mở với twist trước giây 15 của Brand Guard | Issue #374 |
 | 1.2 | 2026-11-17 | Thời lượng kể tối đa 3 phút, ưu tiên ngắn gọn, theo quyết định của Giám đốc ngày 17/11/2026 | Issue #294, #307 |
 | 1.1 | 2026-11-15 | Đổi tên kênh thành **B52 Blast** (YouTube `@B52Blast`) theo quyết định của Giám đốc, thay cho Biết Thêm (`@bietthem.x`); chỉ đổi tên và handle, định vị, định dạng, nhân vật dẫn, giọng điệu, trụ cột và quy tắc giữ nguyên | — |

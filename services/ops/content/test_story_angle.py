@@ -202,6 +202,13 @@ class BuildPromptTest(unittest.TestCase):
         for pattern in ENDING_PATTERNS:
             self.assertIn(pattern, system)
 
+    def test_prompt_uses_the_director_length_target(self):
+        system, _ = build_prompt(FACTS)
+
+        self.assertIn("60-90 seconds", system)
+        self.assertIn("up to 120 seconds only when the story needs it", system)
+        self.assertIn("a new beat about every 15 seconds", system)
+
 
 class HistoryPatternTest(unittest.TestCase):
     def history(self, *patterns):
