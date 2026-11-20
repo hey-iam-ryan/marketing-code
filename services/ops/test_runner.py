@@ -717,10 +717,10 @@ class FeedReaderTest(unittest.TestCase):
 
         self.assertIsNone(reader('script', 'vn-0001'))
 
-    def test_publish_reader_returns_the_first_remote_id(self):
+    def test_publish_reader_returns_the_first_remote_id_with_its_account(self):
         empty = mock.Mock()
         empty.get.return_value = None
-        sent = mock.Mock(remote_id='yt-123')
+        sent = mock.Mock(remote_id='yt-123', publish_at=None)
         queue = mock.Mock()
         queue.get.return_value = sent
         approvals = mock.Mock(
@@ -729,8 +729,144 @@ class FeedReaderTest(unittest.TestCase):
 
         reader = runner_module._publish_feed_reader(approvals)
 
-        self.assertEqual(reader('vn-0001'), 'yt-123')
+        self.assertEqual(
+            reader('vn-0001'),
+            {'remote_id': 'yt-123', 'video_id': 'yt-123', 'account': 'youtube-main'},
+        )
         queue.get.assert_called_once_with('vn-0001', 'youtube-main')
+
+    def test_publish_reader_sets_video_id_only_for_the_youtube_account(self):
+        telegram = mock.Mock(
+            remote_id='msg-42', publish_at=None, state='sent'
+        )
+        empty = mock.Mock()
+        empty.get.return_value = None
+        approvals = mock.Mock(
+            account_queues={
+                'telegram-channel': mock.Mock(get=mock.Mock(return_value=telegram)),
+                'youtube-main': empty,
+            }
+        )
+
+        reader = runner_module._publish_feed_reader(approvals)
+
+        # remote_id của Telegram là mã tin nhắn; nó không được thành videoId.
+        self.assertEqual(
+            reader('vn-0001'),
+            {'remote_id': 'msg-42', 'account': 'telegram-channel'},
+        )
+
+    def test_publish_reader_uses_the_configured_youtube_account(self):
+        sent = mock.Mock(remote_id='yt-123', publish_at=None, state='sent')
+        approvals = mock.Mock(
+            account_queues={'yt-test': mock.Mock(get=mock.Mock(return_value=sent))}
+        )
+
+        reader = runner_module._publish_feed_reader(approvals, 'yt-test')
+
+        self.assertEqual(reader('vn-0001')['video_id'], 'yt-123')
+
+        # Với mặc định youtube-main, cùng tài khoản đó chỉ còn remote_id.
+        default_reader = runner_module._publish_feed_reader(approvals)
+        self.assertNotIn('video_id', default_reader('vn-0001'))
+
+    def test_publish_reader_adds_the_scheduled_publish_time(self):
+        sent = mock.Mock(remote_id='yt-123', publish_at=1_800_000_000.0)
+        queue = mock.Mock()
+        queue.get.return_value = sent
+        approvals = mock.Mock(account_queues={'youtube-main': queue})
+
+        reader = runner_module._publish_feed_reader(approvals)
+
+        self.assertEqual(
+            reader('vn-0001'),
+            {
+                'remote_id': 'yt-123',
+                'video_id': 'yt-123',
+                'published_at': 1_800_000_000.0,
+                'account': 'youtube-main',
+            },
+        )
+
+    def test_publish_reader_reports_a_schedule_before_the_upload(self):
+        sending = mock.Mock(remote_id=None, publish_at=1_800_000_000.0)
+        queue = mock.Mock()
+        queue.get.return_value = sending
+        reader = runner_module._publish_feed_reader(
+            mock.Mock(account_queues={'youtube-main': queue})
+        )
+
+        self.assertEqual(
+            reader('vn-0001'),
+            {'published_at': 1_800_000_000.0, 'account': 'youtube-main'},
+        )
+
+    def test_publish_reader_hides_the_schedule_and_account_of_a_cancelled_job(self):
+        cancelled = mock.Mock(
+            remote_id='yt-123', publish_at=1_800_000_000.0, state='cancelled'
+        )
+        reader = runner_module._publish_feed_reader(
+            mock.Mock(
+                account_queues={'youtube-main': mock.Mock(get=mock.Mock(return_value=cancelled))}
+            )
+        )
+
+        # Video đã hủy không còn giờ hẹn/tài khoản; remote_id vẫn là bằng chứng cũ.
+        self.assertEqual(
+            reader('vn-0001'),
+            {'remote_id': 'yt-123', 'video_id': 'yt-123'},
+        )
+
+    def test_publish_reader_ignores_a_cancelled_job_without_remote_id(self):
+        cancelled = mock.Mock(remote_id=None, publish_at=1_800_000_000.0, state='cancelled')
+        reader = runner_module._publish_feed_reader(
+            mock.Mock(
+                account_queues={'youtube-main': mock.Mock(get=mock.Mock(return_value=cancelled))}
+            )
+        )
+
+        self.assertIsNone(reader('vn-0001'))
+
+    def test_publish_reader_prefers_a_live_job_over_a_cancelled_one(self):
+        cancelled = mock.Mock(
+            remote_id='old-1', publish_at=None, state='cancelled'
+        )
+        sent = mock.Mock(remote_id='yt-123', publish_at=None, state='sent')
+        approvals = mock.Mock(
+            account_queues={
+                'telegram-channel': mock.Mock(get=mock.Mock(return_value=cancelled)),
+                'youtube-main': mock.Mock(get=mock.Mock(return_value=sent)),
+            }
+        )
+
+        reader = runner_module._publish_feed_reader(approvals)
+
+        self.assertEqual(reader('vn-0001')['remote_id'], 'yt-123')
+
+    def test_publish_reader_prefers_a_remote_id_over_a_bare_schedule(self):
+        scheduled = mock.Mock(remote_id=None, publish_at=1_800_000_000.0)
+        sent = mock.Mock(remote_id='yt-123', publish_at=1_800_000_000.0)
+        approvals = mock.Mock(
+            account_queues={
+                'telegram-channel': mock.Mock(get=mock.Mock(return_value=scheduled)),
+                'youtube-main': mock.Mock(get=mock.Mock(return_value=sent)),
+            }
+        )
+
+        reader = runner_module._publish_feed_reader(approvals)
+
+        self.assertEqual(reader('vn-0001')['remote_id'], 'yt-123')
+
+    def test_publish_reader_ignores_bool_and_non_positive_publish_times(self):
+        for publish_at in (True, False, 0, -1, '1800000000', None):
+            with self.subTest(publish_at=repr(publish_at)):
+                job = mock.Mock(remote_id='', publish_at=publish_at)
+                reader = runner_module._publish_feed_reader(
+                    mock.Mock(
+                        account_queues={'youtube-main': mock.Mock(get=mock.Mock(return_value=job))}
+                    )
+                )
+                self.assertIsNone(reader('vn-0001'))
 
     def test_publish_reader_is_none_without_queues(self):
         self.assertIsNone(runner_module._publish_feed_reader(None))

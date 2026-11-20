@@ -14,7 +14,7 @@ Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-07-hermes
 ## Tiêu chí nghiệm thu
 - [ ] Probe trước (chỉ đọc): dashboard nạp được plugin; kiểm nhãn "Orchestration: Auto" trên board so với `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`
 - [x] Plugin mount chỉ đọc vào `/opt/hermes/plugins/marketing-pipeline`; `ops-status` mount chỉ đọc; không route ghi; cập nhật `test_compose_mounts.py`
-- [ ] Feed mới có version; consumer cũ vẫn đọc được; bước chỉ thấy trong `content/` thêm sau khi PR của T072 merge
+- [x] Feed mới có version; consumer cũ vẫn đọc được; bước chỉ thấy trong `content/` thêm sau khi PR của T072 merge
 - [x] Tab nằm dưới Kanban trong nhóm Plugins, 6 tab chi tiết, khớp trạng thái thật; thiếu feed thì báo "No pipeline data yet"
 
 ## Ghi chú
@@ -26,7 +26,10 @@ Tiến độ 19/11 (tiếp, nhánh `feat/380-pipeline-feed`): Ops đã ghi bư�
 
 - Bảng mới `job_step_events` (append-only, tạo bằng `CREATE TABLE IF NOT EXISTS` nên DB cũ mở lên có bảng mới mà không mất job) thay vì thêm dòng vào `job_events`: `reports.py` (phần Nút thắt), `department_narrator.py` và `kanban-mirror` coi **mỗi** dòng `job_events` là một lần chuyển trạng thái, nên dòng cùng trạng thái sẽ làm hỏng số liệu nút thắt và bắn tin thừa lên Telegram. Orchestrator đã chốt hướng này (option 1) sau khi đo lại hai premise của plan.
 - Bước con ghi được: `voice`, `motion`, `frame_review`, `render_director`, `render`, `factcheck` (thẻ brief, chỉ ghi nhận), `package_qa`. Lỗi ghi bước con chỉ là WARNING, không đổi bước chính; `detail` đi qua bộ lọc làm sạch của feed trước khi lưu.
-- Feed giữ `version: 1` và thêm trường theo kiểu cộng thêm: `gates` (6 cổng), `steps` (tối đa 40 bước con mỗi job), `script_hash`, `package_hash`, `actor`, `videoId`/`publishAt`. Tăng version chờ `kanban-mirror` nhận `>=` (service của Vuong); `publishAt` chờ `runner.py` trả mapping (T075).
-- AC "Feed mới có version" **chưa tick**: phần "version mới" hoãn có lý do (xem trên), hai phần còn lại ("consumer cũ vẫn đọc được", "bước chỉ thấy trong `content/` thêm sau khi T072 merge") đã đạt.
+- Feed là **bản 2** theo kiểu cộng thêm: mọi trường bản 1 giữ nguyên nghĩa, thêm `gates` (6 cổng), `steps` (tối đa 40 bước con mỗi job), `script_hash`, `package_hash`, `actor`, `videoId`/`publishAt`, `publish_account` và `director` (T084). `kanban-mirror` và plugin nhận `version` là số nguyên `>= 1`, nên bản 2 đọc được mà không phải chờ service nào; `dispatcher-status.json` vẫn bản 1.
+- `publishAt` lấy từ mapping của `runner.py`: `remote_id`/`video_id` từ hàng đợi (chỉ gán `videoId` cho tài khoản YouTube) và `published_at` là giờ hẹn T075; job đã hủy trong hàng đợi không báo giờ hẹn/tài khoản.
+- AC "Feed mới có version" **đã tick**: bảy bước con chỉ thấy trong `content/` (voice, motion, frame_review, render_director, render, factcheck, package_qa) có test chứng minh đã vào feed sau khi T072 merge; consumer cũ bỏ qua trường lạ.
+
+Tiến độ 20/11: feed bản 2, `kanban-mirror` nhận `>= 1`, `publishAt` từ mapping `runner.py`; test Ops, `kanban-mirror` và plugin đều đạt.
 
 Vòng review 19/11 (Claude Sonnet + OpenCode), đã sửa 9 phát hiện: lỗi QA có tên luật trong `last_error` thay vì JSON cắt cụt; ghi cổng đóng gói/factcheck không làm hỏng bước chính (chỉ WARNING); feed có ngân sách byte 1,5 MB (cắt bước con job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ); tab đọc `gates`/`steps`/`actor`/hash/`videoId`/`publishAt` (Checks, Steps, Audit, thẻ); `attempt` là số lần thử (`step_attempts + 1`); đủ vai cho mọi cặp chuyển trạng thái; README khớp code (Brand Guard không có `at`, job `rejected` không có `actor`); link từ mapping chỉ nhận `http(s)`.

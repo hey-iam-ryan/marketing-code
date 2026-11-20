@@ -462,11 +462,11 @@ class MirrorTest(unittest.TestCase):
             json.dumps(payload, ensure_ascii=False), encoding="utf-8"
         )
 
-    def write_feed(self, jobs):
+    def write_feed(self, jobs, version=1):
         self.feed.write_text(
             json.dumps(
                 {
-                    "version": 1,
+                    "version": version,
                     "generated_at": NOW,
                     "window_seconds": 604800,
                     "truncated": False,
@@ -1176,6 +1176,29 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(
             len(self.task_for()["comments"]), mirror.MAX_EVENTS_PER_JOB
         )
+
+    def test_activity_feed_accepts_version_one_and_any_later_version(self):
+        for version in (1, 2, 5):
+            with self.subTest(version=version):
+                self.feed.write_text(
+                    json.dumps({"version": version, "jobs": [job()]}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(len(mirror._read_activity(str(self.feed))), 1)
+        self.write_feed([job()], version=2)
+        mirror.KanbanMirror(self.settings()).tick()
+        self.assertIsNotNone(self.task_for())
+
+    def test_activity_feed_rejects_bool_string_float_lower_and_missing_versions(self):
+        for version in (0, -1, True, False, "1", 2.0, None):
+            with self.subTest(version=repr(version)):
+                payload = {"jobs": [job()]}
+                if version is not None:
+                    payload["version"] = version
+                self.feed.write_text(json.dumps(payload), encoding="utf-8")
+                self.assertEqual(mirror._read_activity(str(self.feed)), [])
+        self.feed.write_text(json.dumps([job()]), encoding="utf-8")
+        self.assertEqual(mirror._read_activity(str(self.feed)), [])
 
     def test_invalid_jobs_and_broken_feed_are_skipped(self):
         mirror_service = mirror.KanbanMirror(self.settings())

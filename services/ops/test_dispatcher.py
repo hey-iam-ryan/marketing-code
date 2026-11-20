@@ -33,6 +33,7 @@ from approvals import (  # noqa: E402
     dispatcher_job_reader,
 )
 from dispatcher import (  # noqa: E402
+    ACTIVITY_FEED_VERSION,
     DIRECTOR_FILE_MAX_BYTES,
     DIRECTOR_ISSUE_LABELS,
     NEW,
@@ -1274,7 +1275,8 @@ class StateMachineTest(BaseDispatcherTest):
             packages_root=str(self.packages),
         )
 
-        self.assertEqual(feed["version"], 1)
+        self.assertEqual(feed["version"], ACTIVITY_FEED_VERSION)
+        self.assertEqual(feed["version"], 2)
         self.assertEqual(feed["generated_at"], NOW + 30)
         self.assertEqual(feed["window_seconds"], 7 * 24 * 60 * 60)
         self.assertFalse(feed["truncated"])
@@ -1445,7 +1447,7 @@ class StateMachineTest(BaseDispatcherTest):
         write_activity_feed(str(path), feed)
 
         payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], ACTIVITY_FEED_VERSION)
         self.assertEqual(payload["jobs"][0]["content_id"], CONTENT_ID)
         self.assertEqual(list(path.parent.glob(".dispatcher-activity-*")), [])
 
@@ -1520,7 +1522,7 @@ class StateMachineTest(BaseDispatcherTest):
 
         path = pathlib.Path(self.settings.activity_file)
         payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], ACTIVITY_FEED_VERSION)
         self.assertEqual(payload["generated_at"], NOW)
         self.assertEqual(
             [job["content_id"] for job in payload["jobs"]], [CONTENT_ID]
@@ -6134,7 +6136,7 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
             self.store, NOW, packages_root=str(self.packages), **kwargs
         )
 
-    def test_feed_keeps_version_one_and_adds_the_new_fields(self):
+    def test_feed_is_version_two_and_keeps_the_version_one_fields(self):
         self.seed(SCRIPT_REVIEW)
         write_package(self.packages, state="packaged")
         self.store.record_step_event(
@@ -6147,8 +6149,31 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
 
         feed = self.feed()
 
-        self.assertEqual(feed["version"], 1)
+        self.assertEqual(feed["version"], ACTIVITY_FEED_VERSION)
+        self.assertEqual(feed["version"], 2)
         job = feed["jobs"][0]
+        # Bản 1: các trường cũ vẫn giữ nguyên tên và nghĩa sau khi lên bản 2.
+        self.assertEqual(
+            {
+                "content_id",
+                "card_number",
+                "title",
+                "state",
+                "active",
+                "stopped",
+                "step_attempts",
+                "last_error",
+                "state_since",
+                "created_at",
+                "updated_at",
+                "brand_guard",
+                "approvals",
+                "publish_link",
+                "events",
+            }
+            - set(job),
+            set(),
+        )
         self.assertEqual(job["script_hash"], "sha256:" + "a" * 64)
         self.assertIsNone(job["package_hash"])
         self.assertEqual(job["actor"], "director")
@@ -6258,6 +6283,35 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
         self.assertEqual(job["publishAt"], NOW - 60)
         self.assertEqual(job["publish_link"], "https://youtu.be/abc123")
 
+    def test_publish_mapping_remote_id_keeps_the_legacy_publish_link(self):
+        self.seed(QUEUED)
+
+        job = self.feed(
+            publish_reader=lambda content_id: {
+                "remote_id": "abc123",
+                "video_id": "abc123",
+                "published_at": NOW + 60,
+                "account": "youtube-main",
+            }
+        )["jobs"][0]
+
+        self.assertEqual(job["publish_link"], "abc123")
+        self.assertEqual(job["videoId"], "abc123")
+        self.assertEqual(job["publishAt"], NOW + 60)
+        self.assertEqual(job["publish_account"], "youtube-main")
+
+    def test_publish_mapping_prefers_the_http_link_over_remote_id(self):
+        self.seed(QUEUED)
+
+        job = self.feed(
+            publish_reader=lambda content_id: {
+                "link": "https://youtu.be/abc123",
+                "remote_id": "abc123",
+            }
+        )["jobs"][0]
+
+        self.assertEqual(job["publish_link"], "https://youtu.be/abc123")
+
     def test_publish_string_id_becomes_video_id_only(self):
         self.seed(QUEUED)
 
@@ -6266,6 +6320,39 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
         self.assertEqual(job["videoId"], "abc123")
         self.assertIsNone(job["publishAt"])
         self.assertEqual(job["publish_link"], "abc123")
+
+    def test_every_content_observed_step_reaches_the_feed(self):
+        # Các bước con chỉ thấy được bên trong content/ (T072 đã merge) phải có mặt
+        # trong feed với đúng tên, vai và evidence ref.
+        self.seed(RENDERING)
+        observed = (
+            ("voice", "video-factory"),
+            ("motion", "video-factory"),
+            ("frame_review", "ops"),
+            ("render_director", "video-factory"),
+            ("render", "video-factory"),
+            ("factcheck", "ops"),
+            ("package_qa", "ops"),
+        )
+        for index, (step, _) in enumerate(observed, start=1):
+            self.store.record_step_event(
+                CONTENT_ID,
+                step=step,
+                outcome="ok",
+                detail=f"{step} done",
+                ref=f"ref-{index}",
+            )
+
+        steps = self.feed()["jobs"][0]["steps"]
+
+        self.assertEqual([item["step"] for item in steps], [step for step, _ in observed])
+        self.assertEqual(
+            [item["actor"] for item in steps], [actor for _, actor in observed]
+        )
+        self.assertEqual(
+            [item["detail"] for item in steps],
+            [f"{step} done" for step, _ in observed],
+        )
 
     def test_steps_are_capped_and_marked_truncated(self):
         self.seed(NEW)
@@ -6447,7 +6534,7 @@ class ActivityFeedDirectorTest(BaseDispatcherTest):
         feed = self.feed()
         director = feed["jobs"][0]["director"]
 
-        self.assertEqual(feed["version"], 1)
+        self.assertEqual(feed["version"], ACTIVITY_FEED_VERSION)
         self.assertEqual(director["status"], "changed")
         self.assertEqual(director["model"], "deepseek-v4.1-flash")
         self.assertEqual(director["prompt_version"], "render-director-v2")
