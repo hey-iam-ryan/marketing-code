@@ -85,6 +85,9 @@ class PublishedVideo:
     published_at: float
 
 
+MAX_TRANSIENT_REASON_CHARS = 160
+
+
 @dataclass
 class CollectionReport:
     """Kết quả một lượt thu; đủ để in tổng kết không chứa bí mật."""
@@ -96,6 +99,9 @@ class CollectionReport:
     checkpoints_no_data: int = 0
     unavailable: int = 0
     transient_errors: int = 0
+    # Lý do lỗi tạm thời đã làm sạch (MetricsTransient), tối đa 3 lý do khác nhau, để
+    # log và ``collector_runs.detail`` cho biết vì sao lượt chạy chỉ ``partial``.
+    transient_reasons: list[str] = field(default_factory=list)
     skipped_queues: list[str] = field(default_factory=list)
     skipped_videos: int = 0
     stop_reason: str = ""
@@ -109,6 +115,13 @@ class CollectionReport:
             return "partial"
         return "ok"
 
+    def note_transient(self, reason: object) -> None:
+        """Đếm một lỗi tạm thời và giữ lý do (đã làm sạch ở metrics), tối đa 3 lý do."""
+        self.transient_errors += 1
+        text = str(reason).strip()[:MAX_TRANSIENT_REASON_CHARS]
+        if text and text not in self.transient_reasons and len(self.transient_reasons) < 3:
+            self.transient_reasons.append(text)
+
     def summary(self) -> str:
         parts = [
             f"{self.videos_seen} video đã đăng",
@@ -121,6 +134,8 @@ class CollectionReport:
             parts.append(f"{self.unavailable} checkpoint không có quyền số liệu")
         if self.transient_errors:
             parts.append(f"{self.transient_errors} lỗi tạm thời (thử lại sau)")
+        if self.transient_reasons:
+            parts.append("lý do: " + "; ".join(self.transient_reasons))
         if self.skipped_videos:
             parts.append(f"{self.skipped_videos} video bị bỏ qua")
         if self.skipped_queues:
@@ -350,11 +365,11 @@ def collect_due(
                 "token_expired" if isinstance(exc, MetricsAuthError) else "quota"
             )
             break
-        except MetricsTransient:
-            result.transient_errors += 1
+        except MetricsTransient as exc:
+            result.note_transient(exc)
             continue
         if not isinstance(metrics, VideoMetrics):
-            result.transient_errors += 1
+            result.note_transient("kết quả số liệu không hợp lệ")
             continue
 
         if metrics.title:

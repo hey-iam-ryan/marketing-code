@@ -167,7 +167,7 @@ def _collect(
                 result.stop_reason = (
                     "token_expired" if isinstance(exc, MetricsAuthError) else "quota"
                 )
-        store.save_collector_run(now, result.status, "")
+        store.save_collector_run(now, result.status, "; ".join(result.transient_reasons))
         print(f"Đã thu: {result.summary()}.", file=out)
         if channel is None:
             print("Chưa có số liệu kênh (subscriber/giờ xem) trong lượt này.", file=out)
