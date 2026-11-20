@@ -1,7 +1,7 @@
 ---
 phase: 02
 title: "Gom về một topic"
-status: pending
+status: in-progress
 ---
 
 # Phase 02: Gom về một topic

@@ -37,6 +37,7 @@ from approvals import (  # noqa: E402
     MAX_UPDATES_PER_TICK,
     MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS,
     MIN_VIDEO_UPLOAD_BYTES_PER_SECOND,
+    OWN_BOT_ID_RETRY_SECONDS,
     RESENT_STATUS,
     ApprovalService,
     ApprovalSettings,
@@ -48,6 +49,7 @@ from approvals import (  # noqa: E402
     parse_callback_data,
     parse_delegation_intent,
     video_upload_timeout,
+    _missing_reply_target,
 )
 from ops_queue import (  # noqa: E402
     OpsQueue,
@@ -64,6 +66,7 @@ OWNER = 111
 APPROVER = 222
 SECOND_APPROVER = 333
 STRANGER = 424242
+BOT_ID = 999001
 CONTENT_ID = "vn-0001"
 SCRIPT_DIGEST = "sha256:" + "c" * 64
 NOW = 1_800_000_000.0
@@ -156,6 +159,13 @@ class FakeTelegram:
             if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
                 result = result[:limit]
             return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
+        if method == "getMe":
+            return 200, json.dumps(
+                {
+                    "ok": True,
+                    "result": {"id": BOT_ID, "username": "mkt_ops_test", "is_bot": True},
+                }
+            ).encode("utf-8")
         if method in ("sendMessage", "sendVideo"):
             self._message_id += 1
             self.sent_message_ids[method].append(self._message_id)
@@ -173,6 +183,47 @@ class FakeTelegram:
 
     def video_calls(self):
         return [call for call in self.calls if call["method"] == "sendVideo"]
+
+
+class ReplyRejectedTelegram(FakeTelegram):
+    """Trả một phản hồi lỗi cố định cho mọi lần gọi ``method`` (mô phỏng 400/413/2xx lỗi)."""
+
+    def __init__(
+        self,
+        *,
+        method="sendMessage",
+        status=400,
+        description="Bad Request: message to be replied not found",
+        raw=None,
+        require_reply=True,
+        updates=None,
+    ):
+        super().__init__(updates)
+        self.reject_method = method
+        self.status = status
+        self.description = description
+        self.raw = raw
+        self.require_reply = require_reply
+        self.rejections = 0
+        self.attempts = []
+
+    def __call__(self, url, data, timeout):
+        name = url.rsplit("/", 1)[-1]
+        has_reply = (
+            b'"reply_parameters"' in data or b'name="reply_parameters"' in data
+        )
+        self.attempts.append((name, has_reply))
+        if name == self.reject_method and (
+            not self.require_reply or has_reply
+        ):
+            self.rejections += 1
+            body = self.raw
+            if body is None:
+                body = json.dumps(
+                    {"ok": False, "description": self.description}
+                ).encode("utf-8")
+            return self.status, body
+        return super().__call__(url, data, timeout)
 
 
 class FakePlatform:
@@ -440,6 +491,24 @@ class ApprovalFlowTest(unittest.TestCase):
             clock=lambda: self.now[0],
             resend_dir=str(self.resend_dir),
             job_state_reader=self.job_state_reader,
+        )
+        self.addCleanup(service.close)
+        return service
+
+    def single_topic_service(self, *, thread_id=777, thread_root=None, transport=None):
+        """Service ở chế độ một topic (T055): topic chung, tùy chọn tra tin gốc."""
+        settings = replace(self.settings, message_thread_id=thread_id)
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=transport or self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+            resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
+            thread_root=thread_root,
         )
         self.addCleanup(service.close)
         return service
@@ -1391,6 +1460,258 @@ class ApprovalFlowTest(unittest.TestCase):
 
         self.assertFalse(outcomes[0].authorized)
         self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_single_topic_package_reply_lands_in_the_video_thread_and_is_pinned(self):
+        write_package(self.root)
+        looked_up = []
+
+        def thread_root(content_id):
+            looked_up.append(content_id)
+            return "4242"
+
+        service = self.single_topic_service(thread_root=thread_root)
+        request = service.post_request(CONTENT_ID)
+
+        self.assertEqual(looked_up, [CONTENT_ID])
+        # Video nối vào tin gốc của chuỗi phòng ban; nút nối tiếp vào video.
+        video = self.fake.video_calls()[0]["body"]
+        self.assertEqual(
+            json.loads(video["reply_parameters"]),
+            {"message_id": 4242, "allow_sending_without_reply": True},
+        )
+        self.assertEqual(video["message_thread_id"], "777")
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(button["message_thread_id"], 777)
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": int(request.video_message_id)},
+        )
+        pins = self.fake.bodies("pinChatMessage")
+        self.assertEqual(
+            pins[-1],
+            {
+                "chat_id": CHAT_ID,
+                "message_id": int(request.message_id),
+                "disable_notification": True,
+            },
+        )
+
+    def test_single_topic_script_reply_lands_in_the_video_thread_and_is_pinned(self):
+        service = self.single_topic_service(thread_root=lambda _content: "4242")
+
+        request = service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, pinned_hash="sha256:" + "0" * 64
+        )
+
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(button["message_thread_id"], 777)
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": 4242, "allow_sending_without_reply": True},
+        )
+        self.assertEqual(
+            self.fake.bodies("pinChatMessage")[-1]["message_id"],
+            int(request.message_id),
+        )
+
+    def test_single_topic_ignores_an_invalid_thread_root_and_still_posts(self):
+        write_package(self.root)
+
+        for index, value in enumerate((None, "", "abc", "-1", 4242)):
+            with self.subTest(value=value):
+                service = self.single_topic_service(
+                    thread_root=lambda _content, value=value: value
+                )
+                service.post_request(CONTENT_ID, now=NOW + index)
+
+        buttons = self.fake.bodies("sendMessage")
+        self.assertEqual(len(buttons), 5)
+        for button in buttons:
+            self.assertIn("reply_markup", button)
+        videos = self.fake.video_calls()
+        self.assertEqual(len(videos), 5)
+        for video in videos:
+            self.assertNotIn("reply_parameters", video["body"])
+
+    def test_single_topic_callback_from_the_old_topic_or_chat_is_rejected(self):
+        write_package(self.root)
+        service = self.single_topic_service()
+        request = service.post_request(CONTENT_ID)
+
+        self.press(request, update_id=1, thread_id=THREAD_ID, service=service)
+        self.press(
+            request, update_id=2, chat_id="-1009999999999", service=service
+        )
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            "không hợp lệ", self.fake.answers[-2]["text"]
+        )
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
+
+    def test_a_thread_root_in_another_topic_never_blocks_the_approval(self):
+        write_package(self.root)
+        # Tin gốc của topic cũ: tra cứu đã lọc theo chat/thread nên trả None.
+        service = self.single_topic_service(thread_root=lambda _content: None)
+
+        request = service.post_request(CONTENT_ID)
+
+        video = self.fake.video_calls()[0]["body"]
+        self.assertNotIn("reply_parameters", video)
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertIn("reply_markup", button)
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(
+            self.fake.bodies("pinChatMessage")[-1]["message_id"],
+            int(request.message_id),
+        )
+
+    def test_a_rejected_reply_is_retried_once_without_reply(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(method="sendMessage")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        request = service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        bodies = fake.bodies("sendMessage")
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn("reply_parameters", bodies[0])
+        self.assertIn("reply_markup", bodies[0])
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+        self.assertEqual(
+            fake.bodies("pinChatMessage")[-1]["message_id"],
+            int(request.message_id),
+        )
+
+    def test_a_rejected_video_reply_is_retried_once_without_reply(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(method="sendVideo")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        request = service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        videos = fake.video_calls()
+        self.assertEqual(len(videos), 1)
+        self.assertNotIn("reply_parameters", videos[0]["body"])
+        button = fake.bodies("sendMessage")[0]
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": int(request.video_message_id)},
+        )
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
+    def test_a_thread_not_found_reply_is_retried_once(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            description="Bad Request: message thread not found"
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        bodies = fake.bodies("sendMessage")
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn("reply_parameters", bodies[0])
+
+    def test_a_400_for_another_reason_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(description="Bad Request: chat not found")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+        self.assertIsNone(
+            self.store.latest_pending_request(CONTENT_ID, sent_only=False)
+        )
+
+    def test_a_413_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            status=413, description="Request Entity Too Large"
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+
+    def test_a_non_json_200_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(status=200, raw=b"not json")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+
+    def test_an_ok_false_200_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            status=200,
+            raw=b'{"ok": false, "description": "Bad Request: something"}',
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+
+    def test_a_reply_rejected_twice_stores_no_pending_request(self):
+        write_package(self.root)
+        self.fake.failures["sendMessage"] = (
+            400,
+            b'{"ok": false, "description": "Bad Request: message to be replied not found"}',
+        )
+
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242"
+        )
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertIsNone(
+            self.store.latest_pending_request(CONTENT_ID, sent_only=False)
+        )
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertEqual(len(self.fake.video_calls()), 1)
+        self.assertEqual(len(self.fake.bodies("deleteMessage")), 1)
 
     def test_reject_records_decision_and_creates_no_job(self):
         write_package(self.root)
@@ -2957,6 +3278,189 @@ class ApprovalDelegationTest(unittest.TestCase):
 
         self.assertIsNone(self.store.active_delegation(self.now[0]))
         self.assertEqual(self.confirmations(), [])
+
+    def test_single_topic_grants_only_in_the_shared_topic(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+
+        # Topic cũ không còn là topic duyệt: lệnh cấp quyền ở đó bị bỏ qua.
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 24 giờ",
+                date=int(self.now[0]),
+                thread_id=THREAD_ID,
+            )
+        )
+        service.tick(self.now[0])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+        self.fake.updates.append(
+            message_update(
+                2,
+                "tự duyệt 24 giờ",
+                date=int(self.now[0]),
+                thread_id=777,
+            )
+        )
+        service.tick(self.now[0])
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.max_videos_per_day, 3)
+
+    def staff_line_reply(
+        self,
+        *,
+        sender_id=BOT_ID,
+        sender_is_bot=True,
+        chat_id=CHAT_ID,
+        thread_id=THREAD_ID,
+    ):
+        reply = {
+            "message_id": 500,
+            "from": {"id": sender_id},
+            "chat": {"id": int(chat_id)},
+            "message_thread_id": thread_id,
+        }
+        if sender_is_bot:
+            reply["from"]["is_bot"] = True
+        return reply
+
+    def test_replying_to_a_staff_line_grants_in_the_shared_topic(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 24 giờ",
+                date=int(self.now[0]),
+                thread_id=777,
+                reply_to_message=self.staff_line_reply(thread_id=777),
+            )
+        )
+
+        service.tick(self.now[0])
+
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.max_videos_per_day, 3)
+
+    def test_replying_to_a_person_or_another_bot_never_grants(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+        for update_id, sender_id, is_bot in (
+            (1, STRANGER, False),
+            (2, BOT_ID + 1, True),
+        ):
+            with self.subTest(sender=sender_id, is_bot=is_bot):
+                self.fake.updates.append(
+                    message_update(
+                        update_id,
+                        "tự duyệt 24 giờ",
+                        date=int(self.now[0]),
+                        thread_id=777,
+                        reply_to_message=self.staff_line_reply(
+                            sender_id=sender_id,
+                            sender_is_bot=is_bot,
+                            thread_id=777,
+                        ),
+                    )
+                )
+                service.tick(self.now[0])
+                self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+        self.assertTrue(
+            any(
+                "trả lời tin của người khác" in text
+                for text in self.texts()
+            )
+        )
+
+    def test_replying_to_the_bot_in_another_topic_or_chat_never_grants(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+        for update_id, reply in enumerate(
+            (
+                self.staff_line_reply(thread_id=THREAD_ID),
+                self.staff_line_reply(
+                    chat_id="-1009999999999", thread_id=777
+                ),
+            ),
+            start=1,
+        ):
+            with self.subTest(reply=reply):
+                self.fake.updates.append(
+                    message_update(
+                        update_id,
+                        "tự duyệt 24 giờ",
+                        date=int(self.now[0]),
+                        thread_id=777,
+                        reply_to_message=reply,
+                    )
+                )
+                service.tick(self.now[0])
+                self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_non_owner_replying_to_a_staff_line_never_grants(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 24 giờ",
+                from_id=STRANGER,
+                date=int(self.now[0]),
+                thread_id=777,
+                reply_to_message=self.staff_line_reply(thread_id=777),
+            )
+        )
+
+        service.tick(self.now[0])
+
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+    def test_a_failed_get_me_fails_closed_and_is_cached(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+        self.fake.failures["getMe"] = (
+            500,
+            b'{"ok": false, "description": "Internal Server Error"}',
+        )
+
+        def send_reply(update_id, date):
+            self.fake.updates.append(
+                message_update(
+                    update_id,
+                    "tự duyệt 24 giờ",
+                    date=int(date),
+                    thread_id=777,
+                    reply_to_message=self.staff_line_reply(thread_id=777),
+                )
+            )
+            service.tick(date)
+
+        send_reply(1, self.now[0])
+        send_reply(2, self.now[0])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        # Lỗi getMe được nhớ 5 phút: hai tin liên tiếp chỉ gọi một lần.
+        self.assertEqual(len(self.fake.bodies("getMe")), 1)
+
+        self.now[0] += OWN_BOT_ID_RETRY_SECONDS + 1
+        send_reply(3, self.now[0])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(len(self.fake.bodies("getMe")), 2)
 
     def test_a_bot_message_never_grants(self):
         self.send("em tự duyệt đi", is_bot=True)
@@ -6391,6 +6895,80 @@ class SettingsTest(unittest.TestCase):
                 }
             )
 
+    def test_single_topic_overrides_the_approval_topic(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+                "APPROVAL_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "-1007777777777")
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_thread_replaces_the_legacy_thread_only(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+                "APPROVAL_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, CHAT_ID)
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_topic_makes_the_legacy_topic_variables_optional(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": CHAT_ID,
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, CHAT_ID)
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_topic_without_any_chat_id_fails_closed(self):
+        with self.assertRaises(ValueError):
+            approval_settings_from_env(
+                {
+                    "APPROVAL_ENABLED": "1",
+                    "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                    "TELEGRAM_OWNER_ID": "111",
+                    "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+                }
+            )
+
+    def test_malformed_single_topic_fails_closed(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+        for extra in (
+            {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": CHAT_ID},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "0"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "1"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"},
+            {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": "group", "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "7"},
+        ):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                approval_settings_from_env({**base, **extra})
+
     def test_callback_data_round_trip_and_limit(self):
         value = callback_data(ACTION_APPROVE, "package", "abcdefgh")
 
@@ -6400,6 +6978,43 @@ class SettingsTest(unittest.TestCase):
         self.assertIsNone(parse_callback_data("x" * 65))
         with self.assertRaises(ValueError):
             callback_data("publish", "package", "abcdefgh")
+
+
+class MissingReplyTargetTest(unittest.TestCase):
+    def test_only_400_not_found_errors_are_retried(self):
+        for message, expected in (
+            (
+                "sendMessage: HTTP 400 - Bad Request: message to be replied not found",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request: message thread not found",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request:"
+                " MESSAGE TO BE REPLIED NOT FOUND",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request: message to reply not found",
+                True,
+            ),
+            ("sendMessage: HTTP 400 - Bad Request: chat not found", False),
+            ("sendMessage: HTTP 400 - Bad Request: not enough rights", False),
+            ("sendMessage: HTTP 413 - Request Entity Too Large", False),
+            (
+                "sendMessage: phản hồi không ok -"
+                " Bad Request: message to be replied not found",
+                False,
+            ),
+            ("sendMessage: phản hồi không phải JSON", False),
+            ("sendMessage: HTTP 500 - Internal Server Error", False),
+        ):
+            with self.subTest(message=message):
+                self.assertIs(
+                    _missing_reply_target(PermanentError(message)), expected
+                )
 
 
 class ScheduleFakePlatform:

@@ -41,7 +41,8 @@ from dispatcher import (  # noqa: E402
 )
 from ops_queue import OpsQueue  # noqa: E402
 import runner as runner_module  # noqa: E402
-from runner import build_department_narrator  # noqa: E402
+from approvals import ApprovalSettings  # noqa: E402
+from runner import build_department_narrator, _single_topic_thread_root  # noqa: E402
 from video_reviews import VideoReviewStore  # noqa: E402
 
 CONTENT = "vn-0202"
@@ -273,6 +274,8 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("/data/youtube.db", settings.queues.values())
         self.assertEqual(settings.telegram_chat_id, "-1001234567890")
         self.assertEqual(settings.backfill_window_seconds, 7200.0)
+        self.assertIs(settings.single_topic, False)
+        self.assertIs(settings.legacy_roots_current_topic, True)
 
     def test_reads_and_validates_backfill_window(self):
         base = {
@@ -290,6 +293,190 @@ class SettingsTest(unittest.TestCase):
                     department_narrator_settings_from_env(
                         dict(base, DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS=invalid)
                     )
+
+    def test_single_topic_supplies_chat_and_thread(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "-1007777777777")
+        self.assertEqual(settings.thread_id, 77)
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, False)
+
+    def test_single_topic_on_the_same_department_topic_keeps_legacy_roots(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "-1007777777777",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "77",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, True)
+
+    def test_single_topic_on_another_department_topic_ignores_legacy_roots(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "-1007777777777",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, False)
+
+    def test_single_thread_replaces_only_the_department_thread(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "@phong-ban")
+        self.assertEqual(settings.thread_id, 77)
+
+    def test_invalid_single_topic_is_refused(self):
+        for value in ("0", "1", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    department_narrator_settings_from_env(
+                        {
+                            "DEPARTMENT_CHAT_ENABLED": "1",
+                            "TELEGRAM_SINGLE_TOPIC_THREAD_ID": value,
+                        }
+                    )
+
+
+class RootStoreTest(unittest.TestCase):
+    """T055: tin gốc lưu kèm chat/thread; đổi topic thì tạo chuỗi mới, không trả lời chéo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(Path(self.tmp.name) / "narrator.db")
+
+    def test_same_topic_keeps_the_first_root(self):
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+        store.set_root_message_id(
+            CONTENT, "100", NOW, chat_id="-100777", thread_id=77
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW + 1, chat_id="-100777", thread_id=77
+        )
+
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100777", 77), "100"
+        )
+
+    def test_a_new_topic_replaces_the_root(self):
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+        store.set_root_message_id(
+            CONTENT, "100", NOW, chat_id="-100777", thread_id=77
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW + 1, chat_id="-100888", thread_id=88
+        )
+
+        self.assertIsNone(store.root_message_for_topic(CONTENT, "-100777", 77))
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100888", 88), "200"
+        )
+
+    def test_an_old_database_gains_the_topic_columns(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO narrator_roots VALUES ('vn-0202', '100', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+
+        # Hàng cũ: hai topic cũ thì vẫn là tin gốc của topic hiện tại; bật một topic
+        # thì không biết hàng đó thuộc topic nào nên bỏ qua.
+        self.assertEqual(
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=True
+            ),
+            "100",
+        )
+        self.assertIsNone(
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=False
+            )
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW, chat_id="-100777", thread_id=77
+        )
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100777", 77), "200"
+        )
+
+    def test_a_failed_alter_keeps_the_legacy_read_and_write(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO narrator_roots VALUES ('vn-0202', '100', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with mock.patch.object(
+            NarratorStore,
+            "_add_root_column",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+
+        # Đọc theo dạng cũ: hàng legacy vẫn dùng được ở chế độ hai topic.
+        self.assertEqual(
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=True
+            ),
+            "100",
+        )
+        # Ghi theo dạng cũ không ném: trạng thái đã gửi vẫn được lưu sau đó.
+        store.set_root_message_id("vn-0203", "300", NOW)
+        self.assertEqual(
+            store.root_message_for_topic(
+                "vn-0203", "-100777", 77, accept_legacy=True
+            ),
+            "300",
+        )
+        self.assertIsNone(
+            store.root_message_for_topic(
+                "vn-0203", "-100777", 77, accept_legacy=False
+            )
+        )
 
 
 class TitleFilterTest(unittest.TestCase):
@@ -363,6 +550,117 @@ class LifecycleTest(NarratorCase):
             "Queued for publishing: youtube-main, telegram-channel", texts[7]
         )
         self.assertIn(f"Published: YouTube https://youtu.be/{VIDEO_ID}", texts[8])
+
+    def seed_legacy_root(self, message_id="900"):
+        store = NarratorStore(str(self.state_path))
+        store.set_root_message_id(CONTENT, message_id, self.clock.value)
+        store.close()
+
+    def test_legacy_root_is_reused_when_single_topic_is_off(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(single_topic=False)
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreater(len(send.calls), 0)
+        # Video đang dở vẫn nối vào tin gốc cũ, không tạo tin gốc thứ hai.
+        for call in send.calls:
+            self.assertEqual(call["reply_to"], "900")
+
+    def test_legacy_root_is_ignored_when_single_topic_is_on(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(
+            single_topic=True, legacy_roots_current_topic=False
+        )
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreaterEqual(len(send.calls), 2)
+        self.assertIsNone(send.calls[0]["reply_to"])
+        # Tin gốc mới của topic chung thay hàng legacy cho các tin sau.
+        self.assertEqual(send.calls[1]["reply_to"], "101")
+
+    def test_legacy_root_is_reused_when_single_topic_is_the_same_topic(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(
+            single_topic=True, legacy_roots_current_topic=True
+        )
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreater(len(send.calls), 0)
+        for call in send.calls:
+            self.assertEqual(call["reply_to"], "900")
+
+    def test_a_root_read_error_skips_the_tick_without_sending(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        with mock.patch.object(
+            narrator._store,
+            "root_message_for_topic",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertLogs(level="WARNING") as logs:
+                narrator.tick(self.clock.value + 1)
+
+        self.assertEqual(send.calls, [])
+        self.assertIn("gửi trùng", "\n".join(logs.output))
+        # Nhịp sau gửi đúng một lần mỗi sự kiện, nhịp nữa không gửi lặp.
+        narrator.tick(self.clock.value + 1)
+        count = len(send.calls)
+        self.assertGreater(count, 0)
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), count)
+
+    def test_a_root_write_error_does_not_resend_the_line(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        with mock.patch.object(
+            narrator._store,
+            "set_root_message_id",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertLogs(level="WARNING"):
+                narrator.tick(self.clock.value + 1)
+
+        first = len(send.calls)
+        self.assertGreater(first, 0)
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), first)
+
+    def test_a_failed_alter_still_marks_sent_and_does_not_repeat(self):
+        conn = sqlite3.connect(self.state_path)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(
+            NarratorStore,
+            "_add_root_column",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            narrator, send = self.narrator()
+
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        narrator.tick(self.clock.value + 1)
+        first = len(send.calls)
+        self.assertGreater(first, 0)
+
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), first)
 
     def test_sent_once_across_restarts(self):
         narrator, send = self.narrator()
@@ -1262,6 +1560,34 @@ class RunnerWiringTest(unittest.TestCase):
             built.stop()
             self.assertFalse(built.is_running)
 
+    def test_single_topic_builds_the_narrator_without_the_legacy_topic(self):
+        env = {
+            key: value
+            for key, value in self.env().items()
+            if not key.startswith("DEPARTMENT_CHAT_TELEGRAM_")
+        }
+        env.update(
+            {
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            built = build_department_narrator(
+                dict(
+                    env,
+                    DEPARTMENT_CHAT_STATE_DB=str(root / "narrator.db"),
+                    DISPATCHER_STATE_DB=str(root / "dispatcher.db"),
+                    OPS_REPORT_QUEUES=f"ops={root / 'ops.db'}",
+                ),
+                transport=lambda _url, _data, _timeout: (200, b'{"ok": true}'),
+            )
+            self.assertIsNotNone(built)
+            self.addCleanup(built.close)
+            self.assertEqual(built.narrator.settings.chat_id, "-1007777777777")
+            self.assertEqual(built.narrator.settings.thread_id, 77)
+
     def test_main_starts_and_closes_the_narrator(self):
         narrator = mock.Mock()
         with mock.patch.object(
@@ -1279,6 +1605,111 @@ class RunnerWiringTest(unittest.TestCase):
             runner_module.main(Path("heartbeat"), env=self.env())
         narrator.start.assert_called_once_with()
         narrator.close.assert_called_once_with()
+
+
+class SingleTopicThreadRootTest(unittest.TestCase):
+    """T055: tin duyệt chỉ nối chuỗi khi topic phòng ban trùng đúng topic duyệt."""
+
+    def settings(self, *, chat="-1007777777777", thread=77):
+        return ApprovalSettings(
+            chat_id=chat,
+            message_thread_id=thread,
+            owner_id=1,
+            target_queues={"telegram-main": "/tmp/ops.db"},
+        )
+
+    def env(self, **extra):
+        values = {
+            "DEPARTMENT_CHAT_ENABLED": "1",
+            "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+            "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+        }
+        values.update(extra)
+        return values
+
+    def test_disabled_without_the_shared_topic(self):
+        self.assertIsNone(_single_topic_thread_root({}, self.settings()))
+
+    def test_disabled_without_the_narrator(self):
+        env = self.env()
+        env.pop("DEPARTMENT_CHAT_ENABLED")
+        self.assertIsNone(_single_topic_thread_root(env, self.settings()))
+
+    def test_returns_the_narrator_root_for_the_shared_topic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1007777777777", thread_id=77
+            )
+            store.close()
+
+            lookup = _single_topic_thread_root(
+                self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings()
+            )
+
+            self.assertIsNotNone(lookup)
+            self.assertEqual(lookup(CONTENT), "4242")
+            self.assertIsNone(lookup("vn-9999"))
+
+    def test_a_root_from_another_topic_is_not_replied_to(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1009999999999", thread_id=77
+            )
+            store.close()
+
+            lookup = _single_topic_thread_root(
+                self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings()
+            )
+
+            self.assertIsNotNone(lookup)
+            self.assertIsNone(lookup(CONTENT))
+
+    def test_missing_state_database_still_returns_a_lookup(self):
+        lookup = _single_topic_thread_root(
+            self.env(DEPARTMENT_CHAT_STATE_DB="/nonexistent/narrator.db"),
+            self.settings(),
+        )
+
+        self.assertIsNotNone(lookup)
+        self.assertIsNone(lookup(CONTENT))
+
+    def test_a_department_chat_or_topic_mismatch_disables_the_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1007777777777", thread_id=77
+            )
+            store.close()
+
+            for env, settings in (
+                # Topic duyệt khác thread của topic chung.
+                (self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings(thread=78)),
+                # Không có chat chung, chat phòng ban khác chat duyệt.
+                (
+                    self.env(
+                        DEPARTMENT_CHAT_STATE_DB=db,
+                        TELEGRAM_SINGLE_TOPIC_CHAT_ID="",
+                        DEPARTMENT_CHAT_TELEGRAM_CHAT_ID="-100111",
+                    ),
+                    self.settings(),
+                ),
+                # Cùng thread nhưng chat duyệt khác chat phòng ban.
+                (self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings(chat="-100999")),
+            ):
+                with self.subTest(env=env, settings=settings):
+                    self.assertIsNone(_single_topic_thread_root(env, settings))
+
+    def test_malformed_single_topic_disables_the_lookup(self):
+        self.assertIsNone(
+            _single_topic_thread_root(
+                {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"}, self.settings()
+            )
+        )
 
 
 if __name__ == "__main__":

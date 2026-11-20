@@ -46,7 +46,10 @@ từ khóa ủy quyền luôn là thu hồi, không bao giờ cấp. Nhờ allow
 mới ("chẳng tự duyệt", "hổng ủy quyền") hay câu kể ("tôi sẽ ủy quyền sau") không thể
 thành lệnh cấp quyền. Với **cấp quyền**, tin chuyển tiếp, tin qua bot khác, tin trả lời
 trích nội dung khác, tin cũ hơn 2 phút và tin đã xử lý (khóa chat + message id lưu
-trong DB) bị bỏ qua; chủ nhận một dòng trả lời ngắn cho tin cũ/chuyển tiếp. Với **thu
+trong DB) bị bỏ qua; chủ nhận một dòng trả lời ngắn cho tin cũ/chuyển tiếp. Trả lời
+**một dòng do chính bot Ops gửi** trong cùng chat/topic (lời nhân viên, tin duyệt) được
+chấp nhận: ở topic chung đó là cách nói tự nhiên, và người gửi vẫn phải đúng
+``TELEGRAM_OWNER_ID``. Với **thu
 hồi**, chỉ cần đúng chủ + chat + topic: tin cũ, tin trả lời thẻ hay tin chuyển tiếp vẫn
 có hiệu lực, và dấu đã xử lý được ghi **sau** khi thu hồi commit nên chết giữa hai bước
 không làm mất lệnh.
@@ -91,6 +94,15 @@ ngay. Khi ``APPROVAL_ENABLED`` tắt, ``runner`` mở đường quét tối thi�
 sót mới được ghi WARNING. Lời gọi
 Telegram được gửi sau khi nhả khóa quyết định, không chặn Dispatcher/callback khác.
 
+T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (tùy chọn ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``)
+thì chat/thread hiệu lực của phần duyệt là topic chung, và tin duyệt trả lời **tin gốc
+của video** trong chuỗi phòng ban khi nơi gọi cấp hàm tra cứu. Hàm tra cứu chỉ trả tin
+gốc lưu **đúng chat/thread** hiệu lực, nên tin gốc của topic cũ bị bỏ qua; nếu Telegram
+vẫn từ chối trả lời, lần gửi được thử lại **một lần** không kèm ``reply_parameters`` —
+mất phần nối chuỗi chứ không bao giờ mất nút duyệt. Phép kiểm callback và lệnh ủy quyền
+vẫn so với đúng chat/thread hiệu lực này, nên nút hoặc lệnh từ topic cũ bị từ chối như
+mọi chat/topic lạ.
+
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
 
@@ -127,6 +139,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import package
 import publish_slots
+import telegram_topics
 from publish_slots import MIN_GAP_SECONDS
 from approval_resend import (
     EXPIRE_REASON_DIRECTOR_RESEND,
@@ -165,6 +178,7 @@ from telegram_channel import (
 ENABLED_ENV = "APPROVAL_ENABLED"
 CHAT_ID_ENV = "APPROVAL_TELEGRAM_CHAT_ID"
 THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
+SINGLE_TOPIC_CHAT_ID_ENV = telegram_topics.SINGLE_TOPIC_CHAT_ID_ENV
 OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
 APPROVER_IDS_ENV = "APPROVAL_APPROVER_IDS"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
@@ -175,6 +189,8 @@ DEFAULT_STATE_DB = "/data/ops-approvals.db"
 REPORT_TIMEZONE_ENV = "REPORT_TIMEZONE"
 DEFAULT_TIMEZONE = "Asia/Saigon"
 APPROVAL_POLL_INTERVAL_SECONDS = 1.0
+# T055: getMe lỗi thì tạm dừng hỏi lại trong 5 phút, tránh chặn thread poll mỗi tin.
+OWN_BOT_ID_RETRY_SECONDS = 300.0
 PROCESSING_TEXT = "Đang xử lý…"
 DEFAULT_DELEGATION_HOURS = 24.0
 DEFAULT_DELEGATION_VIDEOS = 3
@@ -978,29 +994,42 @@ def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
 def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
     """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
 
-    Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
-    ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
-    ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``,
-    ``APPROVAL_APPROVER_IDS`` và ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ
-    trống dùng mặc định (chỉ ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền
-    tự duyệt tắt).
+    Khi bật, bắt buộc có chat id, thread id, ``TELEGRAM_OWNER_ID`` và
+    ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném ``ValueError`` để nơi gọi tắt
+    tính năng với một dòng log (fail closed). Token bot do nơi gọi đọc riêng.
+    ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``, ``APPROVAL_APPROVER_IDS`` và
+    ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ trống dùng mặc định (chỉ
+    ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền tự duyệt tắt).
+
+    T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (và tùy chọn
+    ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``) thì topic chung thay cho cặp
+    ``APPROVAL_TELEGRAM_*``; cặp cũ được phép để trống. Giá trị hiệu lực vẫn được
+    chốt ở đây, nên callback và lệnh ủy quyền chỉ được nhận từ đúng topic đã cấu
+    hình — topic cũ bị từ chối như mọi chat/topic lạ.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
     if not _enabled(env.get(ENABLED_ENV)):
         return None
 
-    chat_id = _env_text(env, CHAT_ID_ENV)
+    single = telegram_topics.single_topic_from_env(env)
+    chat_id = telegram_topics.resolved_chat(env, CHAT_ID_ENV, single)
     if not chat_id:
-        raise ValueError(f"{CHAT_ID_ENV} phải được đặt khi bật duyệt Telegram")
+        raise ValueError(
+            f"{CHAT_ID_ENV} hoặc {SINGLE_TOPIC_CHAT_ID_ENV}"
+            " phải được đặt khi bật duyệt Telegram"
+        )
     if not _CHAT_ID_RE.fullmatch(chat_id):
         raise ValueError(
-            f"{CHAT_ID_ENV} phải là ID số của chat/group (ví dụ -1001234567890)"
+            f"{CHAT_ID_ENV} (hoặc {SINGLE_TOPIC_CHAT_ID_ENV})"
+            " phải là ID số của chat/group (ví dụ -1001234567890)"
         )
-    thread_id = _positive_int(
-        THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
-    )
+    if single is not None:
+        thread_id = single.thread_id
+    else:
+        thread_id = _positive_int(
+            THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
+        )
     owner_id = _positive_int(OWNER_ID_ENV, _env_text(env, OWNER_ID_ENV) or "")
     approver_ids = _approver_ids(
         APPROVER_IDS_ENV, _env_text(env, APPROVER_IDS_ENV), owner_id
@@ -1315,24 +1344,6 @@ def _contains_phrase(text: str, phrase: str) -> bool:
     ) is not None
 
 
-def _untrusted_delegation_message(message: Mapping[str, Any]) -> bool:
-    """Tin chuyển tiếp/qua bot/trả lời nội dung khác chỉ là dữ liệu.
-
-    Telegram gắn tin tạo topic vào ``reply_to_message`` của mọi tin trong topic;
-    ``reply_to_message.message_id`` bằng ``message_thread_id`` là gốc topic nên
-    không phải trả lời nội dung khác. Trả lời thật vào nội dung khác vẫn bị bỏ.
-    """
-    for key in _UNTRUSTED_MESSAGE_KEYS:
-        if key == "reply_to_message":
-            continue
-        if message.get(key) is not None:
-            return True
-    reply = message.get("reply_to_message")
-    if reply is None:
-        return False
-    return not _reply_is_topic_root(message, reply)
-
-
 def _reply_is_topic_root(
     message: Mapping[str, Any], reply: object
 ) -> bool:
@@ -1350,6 +1361,27 @@ def _reply_is_topic_root(
     if isinstance(thread_id, bool) or not isinstance(thread_id, int):
         return False
     return reply_id == thread_id
+
+
+# Chỉ những lỗi 400 này nghĩa là **tin được trả lời** không còn/không cùng topic;
+# gửi lại không kèm trả lời là an toàn. Lỗi 400 khác (sai chat, thiếu quyền…), 413,
+# hay 2xx nhưng `ok:false`/không phải JSON thì **không** thử lại: gửi lặp tin duyệt
+# hoặc tải video lần hai còn tệ hơn lỗi gốc.
+_MISSING_REPLY_TARGET_HINTS = (
+    "message to be replied not found",
+    "message to reply not found",
+    "replied message not found",
+    "reply message not found",
+    "thread not found",
+)
+
+
+def _missing_reply_target(exc: PermanentError) -> bool:
+    """``PermanentError`` có phải HTTP 400 báo tin trả lời/chuỗi không tìm thấy."""
+    text = str(exc).casefold()
+    if "http 400" not in text:
+        return False
+    return any(hint in text for hint in _MISSING_REPLY_TARGET_HINTS)
 
 
 def delegation_limits(
@@ -3277,6 +3309,7 @@ class ApprovalService:
         resend_min_interval_seconds: float = RESEND_MIN_INTERVAL_SECONDS,
         job_state_reader: Callable[[str], DispatcherJobView | None] | None = None,
         telegram_username: str | None = None,
+        thread_root: Callable[[str], str | None] | None = None,
     ) -> None:
         if not isinstance(settings, ApprovalSettings):
             raise TypeError("settings phải là ApprovalSettings")
@@ -3307,6 +3340,8 @@ class ApprovalService:
             telegram_username, str
         ):
             raise TypeError("telegram_username phải là chuỗi hoặc None")
+        if thread_root is not None and not callable(thread_root):
+            raise TypeError("thread_root phải là hàm gọi được hoặc None")
 
         self._settings = settings
         self._store = store
@@ -3327,6 +3362,11 @@ class ApprovalService:
         self._resend_min_interval = float(resend_min_interval_seconds)
         self._job_state_reader = job_state_reader
         self._telegram_username = _parse_telegram_username(telegram_username)
+        # T055: đọc id tin gốc của video trong topic phòng ban (chỉ khi một topic).
+        self._thread_root = thread_root
+        # Id của chính bot (getMe, cache); dùng để nhận ủy quyền khi trả lời lời nhân viên.
+        self._bot_id: int | None = None
+        self._bot_id_retry_at: float = 0.0
         self._notify_lock = threading.Lock()
         # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
         # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
@@ -3459,6 +3499,9 @@ class ApprovalService:
         short_id = self._create_pending(
             kind, content_id, created_at, package_hash, targets
         )
+        # T055: khi cả phòng ban ở một topic, tin duyệt nối vào đúng chuỗi của video
+        # (tin gốc người kể chuyện giữ cho content_id) thay vì đứng rời trong topic.
+        thread_root = self._thread_root_message_id(content_id)
         video_message_id: str | None = None
         try:
             if (
@@ -3480,6 +3523,7 @@ class ApprovalService:
                     video_bytes if video_bytes is not None else b"",
                     package_hash,
                     manifest or {},
+                    reply_to=thread_root,
                 )
                 self._store.set_video_message_id(short_id, video_message_id)
             params: dict[str, object] = {
@@ -3509,7 +3553,16 @@ class ApprovalService:
             if video_message_id is not None:
                 # Nút nằm ngay dưới video để Giám đốc xem rồi bấm, không lạc mất.
                 params["reply_parameters"] = {"message_id": int(video_message_id)}
-            data = self._call("sendMessage", params)
+            elif thread_root is not None:
+                # Kịch bản (hoặc gói chữ không có video): trả lời tin gốc của video
+                # trong chuỗi phòng ban; tin gốc bị xóa thì vẫn gửi, chỉ mất phần nối.
+                params["reply_parameters"] = {
+                    "message_id": int(thread_root),
+                    "allow_sending_without_reply": True,
+                }
+            data = self._call_with_reply_fallback(
+                "sendMessage", params, what="gửi yêu cầu duyệt"
+            )
         except BaseException:
             if video_message_id is not None:
                 # Tin nút không gửi được: xóa video vừa tải để lần thử lại không
@@ -4037,6 +4090,76 @@ class ApprovalService:
 
     # ------------------------------------------------------------ ủy quyền
 
+    def _own_bot_id(self) -> int | None:
+        """Id của chính bot Ops lấy từ ``getMe``; cache id và cả lần lỗi.
+
+        Dùng để nhận lệnh ủy quyền khi Giám đốc **trả lời một dòng nhân viên** trong
+        topic chung (dòng đó do chính bot Ops gửi). Lỗi được nhớ ``OWN_BOT_ID_RETRY_SECONDS``
+        để thread poll không gọi ``getMe`` lại cho từng tin; hết hạn thì thử lại. Trong
+        lúc lỗi, mọi lệnh dạng trả lời bị từ chối (fail closed), không cấp quyền.
+        """
+        if self._bot_id is not None:
+            return self._bot_id
+        now = float(self._clock())
+        if now < self._bot_id_retry_at:
+            return None
+        try:
+            data = self._call("getMe", {})
+        except (TransientError, PermanentError):
+            self._bot_id_retry_at = now + OWN_BOT_ID_RETRY_SECONDS
+            logging.getLogger(__name__).warning(
+                "Không đọc được getMe; tạm không nhận ủy quyền bằng trả lời"
+                " trong %s giây",
+                int(OWN_BOT_ID_RETRY_SECONDS),
+            )
+            return None
+        result = data.get("result")
+        raw = result.get("id") if isinstance(result, Mapping) else None
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            self._bot_id = raw
+        return self._bot_id
+
+    def _reply_is_own_bot_message(self, reply: object) -> bool:
+        """Tin được trả lời do chính bot Ops gửi, trong đúng chat/topic hiện tại."""
+        if not isinstance(reply, Mapping):
+            return False
+        chat = reply.get("chat")
+        if isinstance(chat, Mapping):
+            reply_chat = chat.get("id")
+            if reply_chat is not None and str(reply_chat) != self._settings.chat_id:
+                return False
+        reply_thread = reply.get("message_thread_id")
+        if isinstance(reply_thread, int) and not isinstance(reply_thread, bool):
+            if reply_thread != self._settings.message_thread_id:
+                return False
+        sender = reply.get("from")
+        sender_id = sender.get("id") if isinstance(sender, Mapping) else None
+        if not isinstance(sender_id, int) or isinstance(sender_id, bool):
+            return False
+        own_id = self._own_bot_id()
+        return own_id is not None and sender_id == own_id
+
+    def _untrusted_delegation_message(self, message: Mapping[str, Any]) -> bool:
+        """Tin chuyển tiếp/qua bot/trả lời nội dung khác chỉ là dữ liệu.
+
+        Telegram gắn tin tạo topic vào ``reply_to_message`` của mọi tin trong topic;
+        ``reply_to_message.message_id`` bằng ``message_thread_id`` là gốc topic nên
+        không phải trả lời nội dung khác. Trả lời **một dòng do chính bot Ops gửi**
+        (lời nhân viên, tin duyệt) trong cùng chat/topic được chấp nhận — đó là cách
+        nói tự nhiên trong topic chung. Trả lời tin của người khác/bot khác vẫn bị bỏ.
+        """
+        for key in _UNTRUSTED_MESSAGE_KEYS:
+            if key == "reply_to_message":
+                continue
+            if message.get(key) is not None:
+                return True
+        reply = message.get("reply_to_message")
+        if reply is None:
+            return False
+        if _reply_is_topic_root(message, reply):
+            return False
+        return not self._reply_is_own_bot_message(reply)
+
     def _handle_owner_message(
         self, message: Mapping[str, Any], now: float
     ) -> None:
@@ -4045,7 +4168,9 @@ class ApprovalService:
         Kiểm người gửi bằng code (không phải AI): đúng ``TELEGRAM_OWNER_ID``, đúng
         chat và đúng topic đã cấu hình. Tin của người khác, bot khác, nội dung
         thẻ/tool không đi qua đường này nên không bao giờ cấp quyền. Bộ lọc
-        chuyển tiếp/trả lời/tuổi tin **chỉ** áp cho cấp quyền; lệnh thu hồi của chủ
+        chuyển tiếp/tuổi tin **chỉ** áp cho cấp quyền; trả lời một dòng do chính bot
+        Ops gửi trong cùng chat/topic được chấp nhận (lời nhân viên/tin duyệt), còn
+        trả lời tin của người khác/bot khác thì không. Lệnh thu hồi của chủ
         trong đúng chat/topic luôn có hiệu lực, và tin đã xử lý được ghi sau khi
         thu hồi commit.
         """
@@ -4133,7 +4258,7 @@ class ApprovalService:
             logger.info("Đã thu hồi ủy quyền tự duyệt delegation=%s", revoked.id)
             return
 
-        if _untrusted_delegation_message(message):
+        if self._untrusted_delegation_message(message):
             logger.info(
                 "Bỏ qua tin nhắn ủy quyền chuyển tiếp/qua bot/trả lời nội dung khác"
             )
@@ -4142,8 +4267,8 @@ class ApprovalService:
                     str(chat_id),
                     message_id,
                     now,
-                    "Tin chuyển tiếp không được dùng để ủy quyền;"
-                    " anh nhắn lại nhé.",
+                    "Tin chuyển tiếp hoặc trả lời tin của người khác không được"
+                    " dùng để ủy quyền; anh nhắn tin mới nhé.",
                 )
             return
         if not valid_date or not valid_id:
@@ -5464,7 +5589,9 @@ class ApprovalService:
         if reply_to is not None:
             params["reply_parameters"] = {"message_id": reply_to}
         try:
-            self._call("sendMessage", params)
+            self._call_with_reply_fallback(
+                "sendMessage", params, what="gửi tin nhắn ủy quyền"
+            )
         except (TransientError, PermanentError):
             logging.getLogger(__name__).warning(
                 "Không gửi được tin nhắn ủy quyền vào topic #duyệt; bỏ qua"
@@ -7089,7 +7216,7 @@ class ApprovalService:
         except (TypeError, ValueError):
             return False
         try:
-            self._call(
+            self._call_with_reply_fallback(
                 "sendMessage",
                 {
                     "chat_id": self._settings.chat_id,
@@ -7098,6 +7225,7 @@ class ApprovalService:
                     "disable_web_page_preview": True,
                     "reply_parameters": {"message_id": message_id},
                 },
+                what="gửi dòng trạng thái duyệt",
             )
         except (TransientError, PermanentError):
             if strict:
@@ -7154,34 +7282,85 @@ class ApprovalService:
                 " chưa gửi yêu cầu duyệt"
             )
 
+    def _thread_root_message_id(self, content_id: str) -> str | None:
+        """Id tin gốc của video trong topic phòng ban, khi nơi gọi bật tra cứu.
+
+        T055: chỉ nối chuỗi khi cả phòng ban dùng chung một topic và nơi gọi đã xác
+        nhận topic đó trùng topic duyệt; lỗi tra cứu không bao giờ chặn gửi duyệt.
+        """
+        if self._thread_root is None:
+            return None
+        try:
+            value = self._thread_root(content_id)
+        except Exception:
+            return None
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if not text.isascii() or not text.isdigit() or int(text) <= 0:
+            return None
+        return text
+
     def _send_video(
         self,
         content_id: str,
         video_bytes: bytes,
         package_hash: str,
         manifest: Mapping[str, Any],
+        *,
+        reply_to: str | None = None,
     ) -> str:
         """Tải ``video_bytes`` lên đúng chat/topic bằng multipart; trả message_id.
 
         Không gắn nút và không dùng ``reply_markup``: tin video chỉ để Giám đốc xem
-        trước khi bấm nút ở tin nhắn duyệt bên dưới.
+        trước khi bấm nút ở tin nhắn duyệt bên dưới. ``reply_to`` (T055) nối video vào
+        tin gốc của chuỗi phòng ban khi cả phòng ban dùng chung một topic; tin gốc đã
+        bị xóa thì vẫn gửi.
         """
-        data = _post_bot_api_multipart(
-            self._api_base,
-            self._token,
-            "sendVideo",
-            {
-                "chat_id": self._settings.chat_id,
-                "message_thread_id": self._settings.message_thread_id,
-                "caption": _video_caption(manifest, content_id, package_hash),
-                "supports_streaming": True,
-            },
-            {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
-            video_upload_timeout(
-                self._settings.video_upload_timeout_seconds, len(video_bytes)
-            ),
-            self._transport,
-        )
+        fields: dict[str, object] = {
+            "chat_id": self._settings.chat_id,
+            "message_thread_id": self._settings.message_thread_id,
+            "caption": _video_caption(manifest, content_id, package_hash),
+            "supports_streaming": True,
+        }
+        if reply_to is not None:
+            fields["reply_parameters"] = json.dumps(
+                {
+                    "message_id": int(reply_to),
+                    "allow_sending_without_reply": True,
+                }
+            )
+        try:
+            data = _post_bot_api_multipart(
+                self._api_base,
+                self._token,
+                "sendVideo",
+                fields,
+                {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
+                video_upload_timeout(
+                    self._settings.video_upload_timeout_seconds, len(video_bytes)
+                ),
+                self._transport,
+            )
+        except PermanentError as exc:
+            if "reply_parameters" not in fields or not _missing_reply_target(exc):
+                raise
+            # Tin gốc lạc topic: tải lại video không kèm trả lời, đúng một lần.
+            fields.pop("reply_parameters", None)
+            logging.getLogger(__name__).warning(
+                "Không gửi được video duyệt vào chuỗi; gửi lại không kèm trả lời"
+            )
+            data = _post_bot_api_multipart(
+                self._api_base,
+                self._token,
+                "sendVideo",
+                fields,
+                {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
+                video_upload_timeout(
+                    self._settings.video_upload_timeout_seconds, len(video_bytes)
+                ),
+                self._transport,
+            )
         result = data.get("result")
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if message_id is None:
@@ -7387,6 +7566,32 @@ class ApprovalService:
             self._timeout,
             self._transport,
         )
+
+    def _call_with_reply_fallback(
+        self, method: str, params: Mapping[str, object], *, what: str
+    ) -> dict:
+        """Gọi Bot API; nếu trả lời vào chuỗi bị 400 thì gửi lại **một lần** không kèm.
+
+        Chỉ thử lại khi Telegram trả **HTTP 400** với mô tả "message to be replied not
+        found"/"thread not found" — tức là tin gốc không còn hoặc khác topic. Lỗi 400
+        khác (sai chat, thiếu quyền), 413, 2xx nhưng ``ok:false`` hoặc không phải JSON
+        thì **không** thử lại: gửi lặp tin duyệt/video còn tệ hơn lỗi gốc. Bỏ
+        ``reply_parameters`` và gửi lại đúng một lần; phần nối chuỗi mất, nút duyệt
+        thì không. Ghi WARNING không có chat/topic/token. Lỗi ở lần gửi lại được ném
+        như cũ.
+        """
+        try:
+            return self._call(method, params)
+        except PermanentError as exc:
+            if "reply_parameters" not in params or not _missing_reply_target(exc):
+                raise
+            retry = dict(params)
+            retry.pop("reply_parameters", None)
+            logging.getLogger(__name__).warning(
+                "Không trả lời được chuỗi khi %s; gửi lại không kèm trả lời",
+                what,
+            )
+            return self._call(method, retry)
 
 
 def _process_timezone(name: str | None) -> ZoneInfo:

@@ -105,7 +105,7 @@ Tiến độ: 20/25
 | T051 | MCP Ops báo rõ lỗi tạo kịch bản nháp và nhận content_id | xong | — | #253 |
 | T053 | Nối YouTube vào runner Ops để đăng gói video đã duyệt | xong | T014, T038 | #274 |
 | T054 | [Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | xong | — | #285 |
-| T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
+| T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | cho-duyet | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | xong | T056 | #289 |

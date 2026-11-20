@@ -119,6 +119,12 @@ Bảng giao việc chi tiết nằm ở `skills/truong-phong/bang-giao-viec.md`.
 | `#cơ-hội-trend` | Trend nóng khớp với chủ đề kênh |
 | `#dev` | Tiến độ của đội dev, Pull Request |
 
+Từ T055 có thể gom `#duyệt`, `#báo-cáo`, nháp kịch bản và lời nhân viên về một topic con
+"Phòng Marketing" bằng `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (tùy chọn
+`TELEGRAM_SINGLE_TOPIC_CHAT_ID`); để trống thì sơ đồ topic trên giữ nguyên. Luật duyệt và
+ủy quyền không đổi — chỉ chat/topic hiệu lực đổi. Chi tiết: `README.md` mục "Telegram: một
+topic..." và `services/ops/README.md`.
+
 Chỉ tài khoản Telegram trong allowlist (`TELEGRAM_ALLOWED_USERS`) mới ra lệnh được. Các thành viên trong danh sách ngang quyền, đều đóng vai Giám đốc (xem `docs/credentials.md`).
 
 ### 4.2 Lệnh

@@ -51,7 +51,7 @@ Mỗi video là một chuỗi trả lời (reply) nối nhau để dễ theo dõ
 | # | Phase | Trạng thái |
 |---|---|---|
 | 01 | [Người kể chuyện: sự kiện → lời nhân viên](phase-01-narrator.md) | in-progress |
-| 02 | [Gom về một topic](phase-02-single-topic.md) | pending |
+| 02 | [Gom về một topic](phase-02-single-topic.md) | in-progress |
 | 03 | [Bot riêng cho từng nhân viên (tùy chọn)](phase-03-persona-bots.md) | pending |
 
 ## Tiêu chí hoàn thành

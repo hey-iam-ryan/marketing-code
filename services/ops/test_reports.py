@@ -429,6 +429,37 @@ class SettingsFromEnvTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     report_settings_from_env(self.base_env(**overrides))
 
+    def test_single_topic_supplies_chat_and_thread(self):
+        settings = report_settings_from_env(
+            {
+                "REPORT_MORNING_TIME": "07:30",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "-1007777777777")
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_thread_replaces_only_the_report_thread(self):
+        settings = report_settings_from_env(
+            self.base_env(TELEGRAM_SINGLE_TOPIC_THREAD_ID="77")
+        )
+
+        self.assertEqual(settings.chat_id, "-1001234567890")
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_malformed_single_topic_is_rejected(self):
+        for overrides in (
+            {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-100777"},  # thiếu thread
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "0"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "1"},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValueError):
+                    report_settings_from_env(self.base_env(**overrides))
+
 
 class StateStoreTest(unittest.TestCase):
     def setUp(self):

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import approval_resend
 import ops_status
 import package
+import telegram_topics
 from content.brief import BriefError, load_brief, load_package_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
@@ -206,7 +207,23 @@ class ScriptDrafts:
         """Đích gửi: SCRIPT_REVIEW_* nếu đặt, nếu không dùng topic duyệt APPROVAL_*.
 
         Chat và thread luôn lấy cùng một nhóm biến để không ghép thread của chat khác.
+        T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` thì nháp kịch bản cũng đi vào
+        topic chung, chat lấy chat của topic chung nếu có.
         """
+        try:
+            single = telegram_topics.single_topic_from_env(self.settings)
+        except (TypeError, ValueError):
+            raise DraftError(
+                "Invalid Telegram send target configuration", stage="config"
+            ) from None
+        if single is not None:
+            if single.chat_id:
+                return single.chat_id, str(single.thread_id)
+            for prefix in ("SCRIPT_REVIEW", "APPROVAL"):
+                chat = self.settings.get(f"{prefix}_TELEGRAM_CHAT_ID", "").strip()
+                if chat:
+                    return chat, str(single.thread_id)
+            return "", str(single.thread_id)
         for prefix in ("SCRIPT_REVIEW", "APPROVAL"):
             chat = self.settings.get(f"{prefix}_TELEGRAM_CHAT_ID", "").strip()
             if chat:

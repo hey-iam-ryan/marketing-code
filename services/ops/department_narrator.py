@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 from dispatcher import _sanitize_error_detail
 from ops_queue import parse_queue_map
+import telegram_topics
 
 ENABLED_ENV = "DEPARTMENT_CHAT_ENABLED"
 CHAT_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID"
@@ -178,6 +179,11 @@ class NarratorSettings:
     backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS
     backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS
     backfill_window_seconds: float = DEFAULT_BACKFILL_WINDOW_SECONDS
+    # T055: bật khi topic phòng ban chính là topic chung.
+    single_topic: bool = False
+    # Hàng narrator_roots cũ (NULL chat/thread) có thuộc topic hiện tại không: đúng ở
+    # chế độ hai topic, và ở chế độ một topic khi topic chung trùng đúng topic cũ.
+    legacy_roots_current_topic: bool = True
 
 
 def department_narrator_settings_from_env(
@@ -187,24 +193,50 @@ def department_narrator_settings_from_env(
 
     Khi bật, bắt buộc chat id và thread id của topic phòng ban; thiếu/sai ném
     ``ValueError`` để runner ghi một dòng log và tắt phần này, Ops vẫn chạy.
+    T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (tùy chọn
+    ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``) thì lời nhân viên đi vào topic chung; cặp
+    ``DEPARTMENT_CHAT_TELEGRAM_*`` được phép để trống.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
     if not _enabled(env.get(ENABLED_ENV)):
         return None
 
-    chat_id = _env_text(env, CHAT_ID_ENV)
+    single = telegram_topics.single_topic_from_env(env)
+    chat_id = telegram_topics.resolved_chat(env, CHAT_ID_ENV, single)
     if not chat_id:
-        raise NarratorError(f"thiếu {CHAT_ID_ENV}")
-    raw_thread = _env_text(env, THREAD_ID_ENV)
-    if not raw_thread:
-        raise NarratorError(f"thiếu {THREAD_ID_ENV}")
-    try:
-        thread_id = int(raw_thread)
-    except ValueError as exc:
-        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0") from exc
-    if thread_id <= 0:
-        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0")
+        raise NarratorError(
+            f"thiếu {CHAT_ID_ENV} hoặc {telegram_topics.SINGLE_TOPIC_CHAT_ID_ENV}"
+        )
+    if single is not None:
+        thread_id = single.thread_id
+    else:
+        raw_thread = _env_text(env, THREAD_ID_ENV)
+        if not raw_thread:
+            raise NarratorError(f"thiếu {THREAD_ID_ENV}")
+        try:
+            thread_id = int(raw_thread)
+        except ValueError as exc:
+            raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0") from exc
+        if thread_id <= 0:
+            raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0")
+
+    # T055: hàng tin gốc cũ (không có chat/thread) thuộc topic hiện tại khi vẫn ở chế
+    # độ hai topic, hoặc khi topic chung trùng đúng topic phòng ban cũ. Khác topic thì
+    # bỏ qua để không trả lời chéo topic.
+    legacy_roots_current_topic = single is None
+    if single is not None:
+        legacy_chat = _env_text(env, CHAT_ID_ENV)
+        raw_legacy_thread = _env_text(env, THREAD_ID_ENV)
+        legacy_thread = (
+            int(raw_legacy_thread) if raw_legacy_thread.isdigit() else None
+        )
+        legacy_roots_current_topic = bool(
+            legacy_chat
+            and legacy_thread is not None
+            and legacy_thread == thread_id
+            and legacy_chat == chat_id
+        )
 
     return NarratorSettings(
         chat_id=chat_id,
@@ -217,6 +249,8 @@ def department_narrator_settings_from_env(
         backfill_window_seconds=_optional_seconds(
             env, BACKFILL_WINDOW_ENV, DEFAULT_BACKFILL_WINDOW_SECONDS
         ),
+        single_topic=single is not None,
+        legacy_roots_current_topic=legacy_roots_current_topic,
     )
 
 
@@ -825,7 +859,9 @@ CREATE TABLE IF NOT EXISTS narrator_events (
 CREATE TABLE IF NOT EXISTS narrator_roots (
     content_id TEXT PRIMARY KEY,
     message_id TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    chat_id    TEXT,
+    thread_id  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS narrator_meta (
@@ -865,7 +901,40 @@ class NarratorStore:
             self._conn.execute("PRAGMA journal_mode = WAL")
         except sqlite3.DatabaseError:
             pass
+        self._roots_topic_columns = False
         self._conn.executescript(_STATE_SCHEMA)
+        self._migrate_roots_table()
+
+    def _migrate_roots_table(self) -> None:
+        """Thêm chat/thread vào ``narrator_roots`` cho DB tạo trước T055.
+
+        Hàng cũ (NULL chat/thread) vẫn được coi là của topic hiện tại khi **tắt** chế
+        độ một topic (xem ``root_message_for_topic``), nên video đang dở không bị tạo
+        tin gốc thứ hai sau khi nâng cấp. Nếu ALTER lỗi (bảng bị khóa), cờ
+        ``_roots_topic_columns`` tắt: đọc/ghi dùng đúng ba cột cũ để ``mark_sent`` vẫn
+        chạy và không gửi lặp mỗi nhịp; lần khởi động sau thử lại.
+        """
+        try:
+            columns = {
+                str(row[1])
+                for row in self._conn.execute("PRAGMA table_info(narrator_roots)")
+            }
+        except sqlite3.Error:
+            self._roots_topic_columns = False
+            return
+        for name, decl in (("chat_id", "TEXT"), ("thread_id", "INTEGER")):
+            if name in columns:
+                continue
+            try:
+                self._add_root_column(name, decl)
+            except sqlite3.Error:
+                self._roots_topic_columns = False
+                return
+        self._roots_topic_columns = True
+
+    def _add_root_column(self, name: str, decl: str) -> None:
+        """Tách riêng để test mô phỏng ALTER lỗi; không dùng tên từ bên ngoài."""
+        self._conn.execute(f"ALTER TABLE narrator_roots ADD COLUMN {name} {decl}")
 
     def __repr__(self) -> str:
         return f"NarratorStore(path={self._path!r})"
@@ -933,22 +1002,91 @@ class NarratorStore:
                 (len(prefix), prefix),
             )
 
-    def root_message_id(self, content_id: str) -> str | None:
+    def root_message_for_topic(
+        self,
+        content_id: str,
+        chat_id: str,
+        thread_id: int,
+        *,
+        accept_legacy: bool = False,
+    ) -> str | None:
+        """Tin gốc của ``content_id`` trong đúng chat/topic hiện tại; ``None`` nếu khác.
+
+        Hàng cũ (tạo trước T055) có NULL chat/thread: khi ``accept_legacy`` (chế độ
+        **hai topic** — topic phòng ban là topic cũ, chưa đổi) thì coi là của chính
+        topic hiện tại để video đang dở không bị tạo tin gốc thứ hai; khi bật một topic
+        thì bỏ qua vì không biết hàng đó thuộc topic nào.
+
+        Lỗi SQLite tạm thời **được ném lại** để ``_deliver`` bỏ cả lượt: gửi tin rồi
+        mới phát hiện không đọc được tin gốc sẽ làm tin bị gửi lặp mỗi nhịp.
+        """
         with self._lock:
-            row = self._conn.execute(
-                "SELECT message_id FROM narrator_roots WHERE content_id = ?",
-                (content_id,),
-            ).fetchone()
-        return None if row is None else str(row["message_id"])
+            if self._roots_topic_columns:
+                row = self._conn.execute(
+                    "SELECT message_id, chat_id, thread_id FROM narrator_roots"
+                    " WHERE content_id = ?",
+                    (content_id,),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT message_id, NULL AS chat_id, NULL AS thread_id"
+                    " FROM narrator_roots WHERE content_id = ?",
+                    (content_id,),
+                ).fetchone()
+        if row is None:
+            return None
+        if row["chat_id"] is None or row["thread_id"] is None:
+            return str(row["message_id"]) if accept_legacy else None
+        if row["chat_id"] != str(chat_id):
+            return None
+        if int(row["thread_id"]) != int(thread_id):
+            return None
+        return str(row["message_id"])
 
     def set_root_message_id(
-        self, content_id: str, message_id: str, created_at: float
+        self,
+        content_id: str,
+        message_id: str,
+        created_at: float,
+        *,
+        chat_id: str | None = None,
+        thread_id: int | None = None,
     ) -> None:
+        """Ghi tin gốc kèm chat/thread; chỉ thay hàng cũ khi khác topic hiện tại.
+
+        Cùng topic thì giữ tin gốc đầu tiên (chuỗi không đổi). Khác topic — kể cả hàng
+        cũ chưa có chat/thread — thì thay bằng tin gốc mới để chuỗi tiếp tục ở topic
+        đang dùng. Nếu DB chưa có cột chat/thread (ALTER lỗi lúc mở), ghi theo dạng cũ
+        để trạng thái đã gửi vẫn được lưu.
+        """
         with self._lock, self._conn:
+            if not self._roots_topic_columns:
+                # ALTER lỗi lúc mở DB: ghi đúng ba cột cũ để mark_sent vẫn chạy và
+                # tin không bị gửi lặp mỗi nhịp. Chuỗi vẫn dùng được ở chế độ hai topic.
+                self._conn.execute(
+                    "INSERT INTO narrator_roots (content_id, message_id, created_at)"
+                    " VALUES (?, ?, ?) ON CONFLICT(content_id) DO NOTHING",
+                    (content_id, str(message_id), float(created_at)),
+                )
+                return
             self._conn.execute(
-                "INSERT INTO narrator_roots (content_id, message_id, created_at)"
-                " VALUES (?, ?, ?) ON CONFLICT(content_id) DO NOTHING",
-                (content_id, str(message_id), float(created_at)),
+                "INSERT INTO narrator_roots"
+                " (content_id, message_id, created_at, chat_id, thread_id)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(content_id) DO UPDATE SET"
+                " message_id = excluded.message_id,"
+                " created_at = excluded.created_at,"
+                " chat_id = excluded.chat_id,"
+                " thread_id = excluded.thread_id"
+                " WHERE narrator_roots.chat_id IS NOT excluded.chat_id"
+                " OR narrator_roots.thread_id IS NOT excluded.thread_id",
+                (
+                    content_id,
+                    str(message_id),
+                    float(created_at),
+                    None if chat_id is None else str(chat_id),
+                    None if thread_id is None else int(thread_id),
+                ),
             )
 
     def meta(self, key: str) -> str | None:
@@ -1482,7 +1620,19 @@ class DepartmentNarrator:
         """Gửi một tin và ghi trạng thái; ``False`` nghĩa là dừng lượt để thử lại sau."""
         state = self._store.attempt(key)
         attempts = 0 if state is None else state.attempts
-        reply_to = self._store.root_message_id(content_id)
+        try:
+            reply_to = self._store.root_message_for_topic(
+                content_id,
+                self.settings.chat_id,
+                self.settings.thread_id,
+                accept_legacy=self.settings.legacy_roots_current_topic,
+            )
+        except sqlite3.Error:
+            # Chưa gửi gì: bỏ cả lượt để nhịp sau thử lại, không tạo tin mồ côi.
+            self._log.warning(
+                "Không đọc được tin gốc của chuỗi; bỏ lượt này để không gửi trùng"
+            )
+            return False
         try:
             message_id = self._send(text, reply_to)
         except Exception:
@@ -1514,6 +1664,19 @@ class DepartmentNarrator:
             self._store.record_failure(key, content_id, attempts, now + delay)
             return False
         if reply_to is None:
-            self._store.set_root_message_id(content_id, message_id, now)
+            try:
+                self._store.set_root_message_id(
+                    content_id,
+                    message_id,
+                    now,
+                    chat_id=self.settings.chat_id,
+                    thread_id=self.settings.thread_id,
+                )
+            except sqlite3.Error:
+                # Tin đã gửi: không lưu được tin gốc thì thà mất phần nối chuỗi còn
+                # hơn để lượt sau gửi lặp đúng tin này.
+                self._log.warning(
+                    "Không lưu được tin gốc của chuỗi; tin đã gửi, chỉ mất phần nối"
+                )
         self._store.mark_sent(key, content_id, now)
         return True

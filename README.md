@@ -44,6 +44,87 @@ Phòng marketing gồm các AI agent, điều hành qua Telegram. **Hermes Agent
 Chi tiết: mục 12 trong tài liệu thiết kế. Dashboard Hermes qua Tailscale (tùy chọn, mặc định tắt):
 mục 12.6 cùng `docs/credentials.md`.
 
+## Telegram: một topic "Phòng Marketing" hay hai topic
+
+Mặc định Ops gửi theo topic riêng: `#báo-cáo` (báo cáo sáng/tuần) và `#duyệt` (nháp kịch
+bản, yêu cầu duyệt có nút ✅/❌, lời nhân viên). Từ T055 có thể gom tất cả về **một topic**
+"Phòng Marketing": tin nhắn của Hermes, lời nhân viên, nháp kịch bản, yêu cầu duyệt
+(ghim, trả lời đúng chuỗi của video) và báo cáo sáng/tuần. Đây là cấu hình, không phải
+bật/tắt code: các topic cũ vẫn chạy y như trước khi chưa đặt biến mới.
+
+Hai biến trong `shared/settings.env` trên server (không bí mật):
+
+| Biến | Ý nghĩa |
+|---|---|
+| `TELEGRAM_SINGLE_TOPIC_THREAD_ID` | ID **topic con** (số nguyên > 1; không dùng General). **Đặt là bật chế độ một topic**; để trống thì giữ hai topic cũ |
+| `TELEGRAM_SINGLE_TOPIC_CHAT_ID` | Chat/group của topic chung (ID số). Bỏ trống thì mỗi phần giữ chat id đang cấu hình — đúng khi mọi topic nằm trong cùng một group |
+
+### Chuyển từ hai topic sang một topic
+
+1. Trong group Telegram, tạo một **topic con** mới tên **Phòng Marketing** (hoặc chọn một
+   topic con đã có; **không dùng General** — Telegram không gắn `message_thread_id` cho
+   tin ở General, nên nút duyệt và lệnh ủy quyền sẽ không bao giờ hợp lệ). Group phải bật
+   **Topics**. Bot Ops (`TELEGRAM_CHANNEL_BOT_TOKEN`) phải là thành viên và có quyền
+   **gửi tin** và **ghim tin** trong topic đó (thiếu quyền ghim chỉ mất phần ghim).
+2. Lấy `thread_id`: mở topic → Copy link → link dạng
+   `https://t.me/c/<A>/<B>/<C>`; `thread_id` là `<B>` (số nguyên > 1), chat id là `-100<A>`.
+3. Thêm vào `shared/settings.env`:
+   ```sh
+   TELEGRAM_SINGLE_TOPIC_THREAD_ID=<B>
+   TELEGRAM_SINGLE_TOPIC_CHAT_ID=-100<A>   # bỏ trống nếu cùng group với topic cũ
+   ```
+   **Giữ nguyên** `APPROVAL_TELEGRAM_*`, `REPORT_TELEGRAM_*`, `DEPARTMENT_CHAT_TELEGRAM_*`
+   đang có: chúng không còn được dùng khi bật một topic nhưng là đường lùi (rollback).
+   Có thể đặt qua GitHub Variable cùng tên (`deploy.yml` đã truyền); lưu ý Variable rỗng
+   **không xóa** giá trị trên server.
+4. Deploy lại (`Deploy` workflow hoặc `scripts/deploy.sh`). Log Ops không ghi giá trị
+   chat/thread; kiểm tra bằng một tin thử trong topic chung. Cổng `check-deploy-config`
+   và `ops-preflight` kiểm **giá trị** của cặp biến này (chat mà thiếu thread, id không
+   phải số, hoặc thread id 1 đều chặn deploy), nên một biến gõ sai không làm Ops tắt im.
+5. Thử một video trọn luồng: nháp kịch bản → nút duyệt kịch bản → dựng → nút duyệt gói
+   → đăng. Mọi tin phải nằm trong topic chung; nút duyệt phải trả lời đúng chuỗi của
+   video và được ghim; báo cáo sáng cũng vào topic đó.
+6. Việc đang dở lúc chuyển: nút duyệt đã gửi ở topic cũ **hết hiệu lực** (callback từ
+   topic khác bị từ chối — đúng luật an toàn). Nhờ Hermes `resend_approval(<content_id>)`
+   để Ops gửi yêu cầu mới trong topic chung rồi bấm ở đó.
+7. Chuỗi cũ: `DEPARTMENT_CHAT_STATE_DB` giữ tin gốc của video đã kể ở topic cũ. Ops lưu
+   chat/thread cùng tin gốc và **chỉ trả lời khi trùng topic hiện tại**, nên tin gốc cũ bị
+   bỏ qua: nút duyệt vẫn gửi bình thường, chỉ mất phần nối chuỗi (nếu Telegram vẫn từ
+   chối trả lời, Ops gửi lại một lần không kèm trả lời — không bao giờ mất nút). Muốn
+   chuỗi sạch ngay từ video đầu tiên thì đổi `DEPARTMENT_CHAT_STATE_DB` sang tên tệp mới
+   (hoặc xóa tệp cũ) **trước khi deploy** — lần chạy đầu chỉ kể sự kiện mới, không đổ
+   lịch sử vào topic.
+
+### Quay lại hai topic (rollback)
+
+1. Trên server, sửa `shared/settings.env` và đặt **giá trị rỗng tường minh**:
+   ```sh
+   TELEGRAM_SINGLE_TOPIC_THREAD_ID=
+   TELEGRAM_SINGLE_TOPIC_CHAT_ID=
+   ```
+   CI **không bao giờ xóa key**: `scripts/write-settings-env.sh` chỉ đẩy key có giá trị
+   khác rỗng, nên xóa GitHub Variable **không** xóa dòng trên server — vẫn phải sửa file
+   trên server (hoặc khôi phục backup). Xóa Variable chỉ để lần deploy sau không ghi đè
+   lại giá trị.
+2. Deploy lại. Các cặp `APPROVAL_TELEGRAM_*`, `REPORT_TELEGRAM_*`,
+   `DEPARTMENT_CHAT_TELEGRAM_*` còn nguyên như trước khi chuyển, nên hệ thống trở lại
+   đúng hai topic cũ. Nếu đã lỡ xóa chúng, khôi phục từ backup
+   `shared/settings.env.bak-<mốc>` (xem `docs/credentials.md`).
+
+### Ranh giới an toàn (không đổi khi gom topic)
+
+- Nút ✅/❌ chỉ hợp lệ khi đến từ **đúng chat, đúng topic và đúng tin nhắn** đã gửi.
+  Bật một topic chỉ đổi topic hiệu lực; bấm nút trong topic cũ bị từ chối như topic lạ.
+- Lệnh ủy quyền tự duyệt vẫn chỉ nhận từ `TELEGRAM_OWNER_ID` trong đúng chat/topic hiệu
+  lực. Trong topic chung, Giám đốc có thể **trả lời một dòng do chính bot Ops gửi** (lời
+  nhân viên, tin duyệt); trả lời tin của người khác/bot khác thì không được dùng để cấp
+  quyền. Hermes **không bao giờ** tự duyệt, tự cấp/thu hồi ủy quyền hay gửi nút thay Ops.
+- Tin nhắn chat (kể cả chữ "duyệt") không bao giờ là phê duyệt; chỉ nút của bot Ops là
+  phê duyệt.
+
+Chi tiết cấu hình từng phần: `services/ops/README.md` (mục duyệt, báo cáo, người kể
+chuyện) và `docs/credentials.md`.
+
 ## Coding agent
 
 Claude (`claude-opus-5-5`) là master node, giao việc triển khai (code, test) cho worker Codex
