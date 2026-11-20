@@ -32,6 +32,17 @@
   --font-display: "Be Vietnam Pro", "DejaVu Sans", sans-serif;
   --stage-width: 1080px;
   --stage-height: 1920px;
+  /* Hợp đồng bố cục Shorts (chốt 2026-11-20). Hộp an toàn loại UI thật của
+     YouTube Shorts/TikTok: 288px trên (15%), 480px dưới (25%), 96px trái và
+     192px phải (cột nút like/comment 17,8%). Cột nội dung là phần còn lại,
+     rộng 792px và căn giữa trong hộp an toàn (tâm x=492). */
+  --layout-safe-top: 288px;
+  --layout-safe-bottom: 480px;
+  --layout-safe-left: 96px;
+  --layout-safe-right: 192px;
+  --layout-column-width: 792px;
+  --layout-gap: 40px;
+  --layout-gap-sm: 20px;
 }
 
 * {
@@ -76,7 +87,6 @@ body {
   justify-content: center;
   padding: 96px;
 }
-
 .scene.static {
   opacity: 1;
   animation: none;
@@ -113,7 +123,8 @@ body {
 
 .card {
   width: 100%;
-  padding: 72px;
+  max-width: 100%;
+  padding: 48px;
   border-radius: 48px;
   background: rgba(17, 28, 49, 0.92);
   border: 3px solid rgba(248, 250, 252, 0.14);
@@ -122,6 +133,7 @@ body {
 
 .frame {
   width: 100%;
+  max-width: 100%;
   border-radius: 40px;
   overflow: hidden;
   border: 6px solid rgba(248, 250, 252, 0.22);
@@ -131,31 +143,35 @@ body {
 .frame img,
 .frame video {
   display: block;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
+  max-height: 620px;
   height: auto;
+  margin: 0 auto;
 }
 
 .news-standfirst {
-  position: absolute;
-  left: 96px;
-  right: 96px;
-  bottom: 400px;
-  padding: 40px 48px;
-  border-left: 12px solid var(--brand-accent);
+  position: static;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 28px 36px;
+  border-left: 10px solid var(--brand-accent);
   background: rgba(11, 18, 32, 0.82);
-  border-radius: 0 30px 30px 0;
-  font-size: 48px;
+  border-radius: 0 28px 28px 0;
+  font-size: 44px;
   line-height: 1.25;
 }
 
 .map-grid {
   position: relative;
-  width: 860px;
-  height: 860px;
+  width: 660px;
+  max-width: 100%;
+  aspect-ratio: 1 / 1;
   border-radius: 50%;
   background:
-    linear-gradient(rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 86px 86px,
-    linear-gradient(90deg, rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 86px 86px,
+    linear-gradient(rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 66px 66px,
+    linear-gradient(90deg, rgba(203, 213, 225, 0.12) 1px, transparent 1px) 0 0 / 66px 66px,
     rgba(17, 28, 49, 0.9);
   border: 4px solid rgba(203, 213, 225, 0.28);
   overflow: hidden;
@@ -180,19 +196,22 @@ body {
 
 .timeline {
   position: relative;
-  width: 860px;
-  height: 620px;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
+  gap: 24px;
 }
 
 .timeline::before {
   content: "";
   position: absolute;
-  left: 44px;
-  top: 24px;
-  bottom: 24px;
+  left: 28px;
+  top: 16px;
+  bottom: 16px;
   width: 8px;
   border-radius: 4px;
   background: linear-gradient(var(--brand-accent-2), var(--brand-accent));
@@ -200,17 +219,19 @@ body {
 
 .timeline-event {
   position: relative;
-  padding-left: 132px;
-  font-size: 48px;
+  padding-left: 96px;
+  font-size: 44px;
+  line-height: 1.25;
+  text-align: left;
 }
 
 .timeline-event::before {
   content: "";
   position: absolute;
-  left: 28px;
-  top: 10px;
-  width: 40px;
-  height: 40px;
+  left: 12px;
+  top: 8px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--brand-bg);
   border: 8px solid var(--brand-accent-2);
@@ -218,18 +239,21 @@ body {
 
 .sticker {
   width: 420px;
+  max-width: 100%;
   height: 420px;
+  max-height: 420px;
   border-radius: 96px;
   display: flex;
   align-items: center;
   justify-content: center;
   text-align: center;
   padding: 40px;
+  overflow: hidden;
   background: var(--brand-accent);
   color: #111827;
   font-weight: 700;
-  font-size: 72px;
-  line-height: 1.05;
+  font-size: 64px;
+  line-height: 1.08;
   transform: rotate(-6deg);
   box-shadow: 0 36px 0 rgba(0, 0, 0, 0.28);
 }
@@ -237,164 +261,196 @@ body {
 .character-narrator {
   position: relative;
   display: flex;
-  width: 850px;
-  min-height: 1050px;
+  width: min(100%, 720px);
+  max-width: 100%;
+  min-height: 0;
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  padding: 72px;
+  gap: var(--layout-gap-sm);
+  padding: 48px;
   overflow: hidden;
   border: 6px solid var(--brand-fg);
-  border-radius: 64px;
+  border-radius: 56px;
   background: var(--brand-fg);
   color: var(--brand-bg);
   box-shadow: 0 40px 120px rgba(0, 0, 0, 0.38);
 }
 
-.character-narrator::before {
-  position: absolute;
-  top: 180px;
-  width: 560px;
-  height: 560px;
+.character-stage {
+  position: relative;
+  display: flex;
+  width: 440px;
+  max-width: 100%;
+  aspect-ratio: 1 / 1;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
   border-radius: 50%;
   background: var(--brand-accent);
-  content: "";
 }
 
 .character-art {
   z-index: 1;
   display: block;
-  width: 440px;
-  max-height: 620px;
+  width: auto;
+  height: 100%;
+  max-width: 100%;
   object-fit: contain;
 }
 
 .character-sparkle {
   position: absolute;
   z-index: 2;
-  top: 130px;
-  right: 120px;
-  width: 150px;
-  height: 150px;
+  top: 6px;
+  right: 6px;
+  width: 120px;
+  height: 120px;
 }
 
-.character-narrator[class*="character-mood-"]::after {
+.character-narrator[class*="character-mood-"] .character-stage::after {
   position: absolute;
   z-index: 3;
-  top: 170px;
-  right: 235px;
+  top: 18px;
+  left: 18px;
   display: grid;
-  width: 96px;
-  height: 96px;
+  width: 88px;
+  height: 88px;
   place-items: center;
   border: 5px solid var(--brand-bg);
   border-radius: 50%;
   background: var(--brand-fg);
   color: var(--brand-bg);
-  font-size: 64px;
+  font-size: 56px;
   font-weight: 700;
 }
 
-.character-mood-curious::after {
+.character-mood-curious .character-stage::after {
   content: "?";
 }
 
-.character-mood-surprised::after {
+.character-mood-surprised .character-stage::after {
   content: "!";
 }
 
-.character-mood-humorous::after {
+.character-mood-humorous .character-stage::after {
   content: "✦";
 }
 
-.character-mood-reassuring::after {
+.character-mood-reassuring .character-stage::after {
   content: "♥";
 }
 
 .character-caption {
   z-index: 1;
-  margin: 18px 0 0;
+  margin: 0;
   color: var(--brand-bg);
-  font-size: 54px;
+  font-size: 52px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.22;
   text-align: center;
 }
 
 .preset-card {
   width: 100%;
-  padding: 84px 72px;
-  border-radius: 56px;
+  max-width: 100%;
+  padding: 48px;
+  border-radius: 48px;
   background: rgba(17, 28, 49, 0.94);
   border: 4px solid rgba(248, 250, 252, 0.16);
   text-align: left;
 }
 
 .preset-card h1 {
-  font-size: 96px;
+  font-size: 88px;
   line-height: 1.08;
-  margin-bottom: 40px;
+  margin-bottom: 32px;
 }
 
 .preset-card p {
-  font-size: 52px;
+  font-size: 48px;
   line-height: 1.3;
   color: var(--brand-muted);
 }
 
 .preset-image {
   width: 100%;
+  max-width: 100%;
 }
 
 .preset-image img {
-  width: 100%;
-  max-height: 940px;
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 620px;
+  margin: 0 auto;
   object-fit: contain;
   border-radius: 48px;
   border: 6px solid rgba(248, 250, 252, 0.2);
 }
 
 .preset-image .caption {
-  margin-top: 24px;
+  margin-top: 20px;
   font-size: 48px;
-  line-height: 1.2;
+  line-height: 1.22;
 }
 
-.preset-clip video {
+.preset-clip {
   width: 100%;
+  max-width: 100%;
+}
+
+.preset-clip video,
+.preset-clip img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 620px;
+  margin: 0 auto;
+  object-fit: contain;
   border-radius: 48px;
   border: 8px solid var(--brand-accent);
 }
 
 /* ---------------------------------------------------------------------------
-   T052: vùng an toàn + biến thể bố cục cho bộ dựng cảnh xác định.
+   T052/T084: hợp đồng bố cục dùng chung cho 10 template x 30 biến thể.
 
    `scene_templates.py` dựng cảnh template bằng các class dưới đây; model chỉ chọn
-   template/biến thể và gửi chữ. Biến thể là class modifier
-   `tpl-<template>--<variant>` nên markup giống nhau giữa các biến thể, và code
-   không bao giờ chèn CSS do model gửi.
+   template/biến thể và gửi chữ. Mọi cảnh template là `.scene-safe` > `.scene-body`;
+   biến thể chỉ là modifier `tpl-<template>--<variant>` nên markup giống nhau.
 
-   Vùng an toàn Shorts: UI của YouTube che 12% trên và 20% dưới khung 1920px.
-   `.scene-safe` giữ chữ trong khoảng 260px..1500px (13,5% và 21,9%), chừa chỗ cho
-   thanh tiến độ ở `top: 270px`. Các lớp chữ mới đều >= 44px; tiêu đề dùng
-   `.headline` (104px) nên luôn >= 64px.
+   Một cột nội dung duy nhất cho mọi cảnh: rộng `--layout-column-width` (792px),
+   nằm trong hộp an toàn 96..888 x 288..1440. Cột được căn giữa trong hộp an toàn
+   nên tâm x=492, lệch trái 48px so với tâm khung để né cột nút like/comment.
+   Nhóm nội dung được căn giữa theo chiều dọc trong hộp; `gap` dùng thang chung.
 
-   Modifier đặt cạnh `.scene-body` nên quy tắc ở đây có độ ưu tiên cao hơn class
-   gốc của kit trong `animations.css` (file đó nạp sau `styles.css`).
+   Chữ tự co (`fit_*` bên dưới): `scene_templates.py` tính cỡ chữ trong khoảng
+   min..max và ghi `--fit: <px>`; CSS chỉ đọc biến đó. Vì vậy chữ dài luôn xuống
+   dòng trong hộp thay vì tràn ra ngoài, và `layout_check.py` đo lại bằng Chrome.
 --------------------------------------------------------------------------- */
 .scene-safe {
-  align-items: stretch;
-  padding: 260px 96px 420px;
+  align-items: center;
+  justify-content: center;
+  padding: var(--layout-safe-top) var(--layout-safe-right)
+    var(--layout-safe-bottom) var(--layout-safe-left);
 }
 
 .scene-body {
   display: flex;
-  flex: 1;
+  width: var(--layout-column-width);
+  max-width: 100%;
+  max-height: 100%;
   min-width: 0;
+  flex: 0 1 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 40px;
+  gap: var(--layout-gap);
+  text-align: center;
+}
+
+.scene-body > * {
+  max-width: 100%;
 }
 
 .tpl-kicker {
@@ -402,35 +458,37 @@ body {
   font-size: 44px;
   font-weight: 700;
   letter-spacing: 0.1em;
+  line-height: 1.2;
   text-transform: uppercase;
 }
 
 .tpl-support {
   color: var(--brand-muted);
-  font-size: 48px;
+  font-size: 46px;
   line-height: 1.25;
   text-align: center;
 }
 
 .tpl-caption {
-  margin-top: 24px;
+  margin-top: 16px;
   font-size: 48px;
   line-height: 1.25;
   text-align: center;
 }
 
 .kinetic-quote .tpl-support {
-  margin-top: 44px;
+  margin-top: 0;
 }
 
 .map-label {
-  padding: 14px 30px;
+  padding: 12px 28px;
   border-radius: 999px;
   background: rgba(11, 18, 32, 0.88);
   color: var(--brand-accent);
   font-size: 44px;
   font-weight: 700;
-  white-space: nowrap;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .map-road-a {
@@ -447,110 +505,86 @@ body {
   transform: rotate(-24deg);
 }
 
-/* big-number: số rất lớn / gọn cho số dài / căn trái. */
+/* big-number: số rất lớn / gọn cho số dài / căn trái. Cỡ chữ do `--fit` quyết định. */
 .scene-body.tpl-big-number--center {
   text-align: center;
 }
 
 .scene-body.tpl-big-number--left {
-  margin-right: auto;
   text-align: left;
 }
 
-.scene-body.tpl-big-number--left .big-number-value {
-  font-size: 208px;
-}
-
 .scene-body.tpl-big-number--compact .big-number-value {
-  font-size: 144px;
   letter-spacing: -0.04em;
 }
 
 /* clip-in-frame: đầy khung / trong khung viền / clip cạnh chú thích. */
-.scene-body.tpl-clip-in-frame--full {
-  width: 100%;
-}
-
+.scene-body.tpl-clip-in-frame--full,
 .scene-body.tpl-clip-in-frame--framed {
-  width: 92%;
+  width: var(--layout-column-width);
 }
 
 .scene-body.tpl-clip-in-frame--side {
-  width: 100%;
   flex-direction: row;
-  gap: 48px;
+  align-items: center;
+  gap: 32px;
 }
 
 .scene-body.tpl-clip-in-frame--side .preset-clip {
-  flex: 1 1 58%;
+  flex: 1 1 54%;
   min-width: 0;
 }
 
 .scene-body.tpl-clip-in-frame--side .tpl-caption {
-  flex: 0 1 38%;
+  flex: 0 1 40%;
   margin: 0;
   text-align: left;
 }
 
-/* illustrated-narrator: thẻ nhân vật chuẩn / gọn / rộng. */
+.scene-body.tpl-clip-in-frame--side .preset-clip video,
+.scene-body.tpl-clip-in-frame--side .preset-clip img {
+  max-height: 560px;
+}
+
+/* illustrated-narrator: thẻ nhân vật chuẩn / gọn / rộng; mọi thẻ căn giữa cột. */
 .scene-body.tpl-illustrated-narrator--card .character-narrator {
-  width: 850px;
+  width: min(100%, 720px);
 }
 
 .scene-body.tpl-illustrated-narrator--tight .character-narrator {
-  width: 720px;
-  margin-right: auto;
+  width: min(100%, 620px);
+}
+
+.scene-body.tpl-illustrated-narrator--full .character-narrator {
+  width: min(100%, 768px);
 }
 
 .scene-body.tpl-illustrated-narrator--tight .character-caption {
   text-align: left;
 }
 
-.scene-body.tpl-illustrated-narrator--full .character-narrator {
-  width: 940px;
-}
-
-/* kinetic-quote: căn trái / giữa / phải, cùng một markup. */
+/* kinetic-quote: căn trái / giữa / phải trong cùng một cột. */
 .scene-body.tpl-kinetic-quote--left {
-  margin-right: auto;
   text-align: left;
 }
 
 .scene-body.tpl-kinetic-quote--center {
-  width: 920px;
-  margin: 0 auto;
   text-align: center;
 }
 
 .scene-body.tpl-kinetic-quote--right {
-  margin-left: auto;
   text-align: right;
 }
 
-/* map: ghim giữa / lệch trái / lệch phải. */
-.scene-body.tpl-map--focus-center .map-grid {
-  width: 860px;
-  height: 860px;
-}
-
+/* map: ghim giữa / lệch trái / lệch phải; bản đồ luôn nằm gọn trong cột. */
 .scene-body.tpl-map--focus-center .map-pin {
   left: 48%;
   top: 46%;
 }
 
-.scene-body.tpl-map--focus-left .map-grid {
-  width: 900px;
-  height: 900px;
-}
-
 .scene-body.tpl-map--focus-left .map-pin {
   left: 30%;
   top: 52%;
-}
-
-.scene-body.tpl-map--focus-right .map-grid {
-  width: 800px;
-  height: 800px;
 }
 
 .scene-body.tpl-map--focus-right .map-pin {
@@ -564,108 +598,89 @@ body {
 }
 
 .scene-body.tpl-news-image-zoom--split .preset-image img {
-  max-height: 720px;
+  max-height: 480px;
 }
 
-.scene-body.tpl-news-image-zoom--split .news-standfirst {
-  position: static;
-  margin: 36px 0 0;
-}
-
-.scene-body.tpl-news-image-zoom--inset {
-  width: 84%;
+.scene-body.tpl-news-image-zoom--inset .preset-image {
+  width: 88%;
+  margin: 0 auto;
 }
 
 .scene-body.tpl-news-image-zoom--inset .preset-image img {
-  max-height: 720px;
+  max-height: 460px;
 }
 
 .scene-body.tpl-news-image-zoom--inset .news-standfirst {
-  position: static;
-  margin: 32px 0 0;
   padding: 0;
   border-left: none;
   background: none;
   color: var(--brand-muted);
-  font-size: 44px;
 }
 
 /* split-compare: hai cột / xếp dọc / cột lệch. */
-.scene-body.tpl-split-compare--split {
+.scene-body.tpl-split-compare--split,
+.scene-body.tpl-split-compare--stacked,
+.scene-body.tpl-split-compare--asym {
   display: grid;
-  width: 100%;
-  grid-template-columns: 1fr 1fr;
+  width: var(--layout-column-width);
   align-items: stretch;
-  gap: 32px;
+  gap: 24px;
+}
+
+.scene-body.tpl-split-compare--split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.scene-body.tpl-split-compare--split > .scene-progress,
+.scene-body.tpl-split-compare--asym > .scene-progress {
+  grid-column: 1 / -1;
 }
 
 .scene-body.tpl-split-compare--stacked {
-  display: grid;
-  width: 100%;
   grid-template-columns: 1fr;
-  gap: 28px;
-}
-
-.scene-body.tpl-split-compare--stacked .compare-panel {
-  min-height: 430px;
 }
 
 .scene-body.tpl-split-compare--asym {
-  display: grid;
-  width: 100%;
   grid-template-columns: 1.4fr 1fr;
-  align-items: stretch;
-  gap: 32px;
+}
+
+.scene-body.tpl-split-compare--stacked .compare-panel {
+  min-height: 0;
 }
 
 /* sticker-pop: nghiêng trái / nghiêng phải / phẳng. */
 .scene-body.tpl-sticker-pop--tilt-left .sticker {
-  width: 460px;
-  height: 460px;
   transform: rotate(-7deg);
 }
 
 .scene-body.tpl-sticker-pop--tilt-right .sticker {
-  width: 460px;
-  height: 460px;
   transform: rotate(6deg);
 }
 
 .scene-body.tpl-sticker-pop--flat .sticker {
-  width: 420px;
-  height: 420px;
   transform: none;
 }
 
-/* timeline: cột dọc / gọn / thẻ có nền. */
-.scene-body.tpl-timeline--vertical {
-  height: auto;
-  min-height: 620px;
-  justify-content: center;
-  gap: 44px;
-}
-
-.scene-body.tpl-timeline--compact {
+/* timeline: cột dọc / gọn / thẻ có nền; chiều cao theo nội dung, không cố định. */
+.scene-body.tpl-timeline--vertical,
+.scene-body.tpl-timeline--compact,
+.scene-body.tpl-timeline--boxed {
   height: auto;
   min-height: 0;
   justify-content: center;
-  gap: 22px;
+}
+
+.scene-body.tpl-timeline--compact {
+  gap: 16px;
 }
 
 .scene-body.tpl-timeline--compact .timeline-event {
-  padding-left: 112px;
-  font-size: 44px;
-}
-
-.scene-body.tpl-timeline--boxed {
-  height: auto;
-  min-height: 620px;
-  justify-content: center;
-  gap: 28px;
+  padding-left: 88px;
+  font-size: 42px;
 }
 
 .scene-body.tpl-timeline--boxed .timeline-event {
-  padding: 28px 36px 28px 132px;
+  padding: 22px 28px 22px 96px;
   border: 3px solid rgba(248, 250, 252, 0.12);
   border-radius: 28px;
   background: rgba(17, 28, 49, 0.92);
@@ -673,19 +688,77 @@ body {
 
 /* transition: wipe / thẻ giữa / cta (dùng .cta-lockup của kit). */
 .scene-body.tpl-transition--wipe {
-  width: 880px;
   text-align: left;
 }
 
-.scene-body.tpl-transition--card {
-  width: 900px;
+.scene-body.tpl-transition--card .card {
   text-align: center;
 }
 
-.scene-body.tpl-transition--card .headline {
-  font-size: 92px;
+.scene-body.tpl-transition--cta {
+  width: var(--layout-column-width);
 }
 
-.scene-body.tpl-transition--cta {
-  width: 100%;
+/* ---------------------------------------------------------------------------
+   T084: auto-fit. `scene_templates.py` chọn cỡ chữ trong khoảng min..max và ghi
+   `--fit`; nếu thiếu biến (mẫu viết tay) thì dùng cỡ mặc định. `overflow-wrap`
+   cho phép từ dài tách dòng thay vì tràn khỏi hộp.
+--------------------------------------------------------------------------- */
+.scene-body .fit-title,
+.scene-body .fit-quote,
+.scene-body .fit-caption,
+.scene-body .fit-support,
+.scene-body .fit-label,
+.scene-body .fit-value,
+.scene-body .fit-event,
+.scene-body .fit-sticker,
+.scene-body .fit-compare {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.scene-body .fit-title {
+  font-size: var(--fit, 96px);
+  line-height: 1.08;
+}
+
+.scene-body .fit-quote {
+  font-size: var(--fit, 88px);
+  line-height: 1.1;
+}
+
+.scene-body .fit-caption {
+  font-size: var(--fit, 52px);
+  line-height: 1.22;
+}
+
+.scene-body .fit-support {
+  font-size: var(--fit, 46px);
+  line-height: 1.25;
+}
+
+.scene-body .fit-label {
+  font-size: var(--fit, 44px);
+  line-height: 1.2;
+}
+
+.scene-body .fit-value {
+  font-size: var(--fit, 176px);
+  line-height: 1.05;
+}
+
+.scene-body .fit-event {
+  font-size: var(--fit, 44px);
+  line-height: 1.25;
+}
+
+.scene-body .fit-sticker {
+  font-size: var(--fit, 64px);
+  line-height: 1.08;
+}
+
+.scene-body .fit-compare {
+  font-size: var(--fit, 56px);
+  line-height: 1.15;
 }

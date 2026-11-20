@@ -741,25 +741,24 @@ class KitSamplesTest(unittest.TestCase):
             return match.group(1)
 
         standfirst = declarations(styles, ".news-standfirst")
-        bottom = re.search(r"\bbottom\s*:\s*(\d+(?:\.\d+)?)px", standfirst)
-        self.assertIsNotNone(bottom)
-        self.assertGreaterEqual(float(bottom.group(1)), 1920 * 0.20)
+        self.assertIn("position: static", standfirst)
+        self.assertNotRegex(standfirst, r"\bposition\s*:\s*absolute")
 
         caption = declarations(styles, ".preset-image .caption")
         self.assertNotRegex(caption, r"\bposition\s*:\s*absolute")
         self.assertIn("font-size: 48px", caption)
         image = declarations(styles, ".preset-image img")
-        self.assertIn("max-height: 940px", image)
+        self.assertIn("max-height: 620px", image)
         scene = declarations(styles, ".scene")
         self.assertIn("align-items: center", scene)
 
         progress = declarations(animations, ".scene-progress")
-        top = re.search(r"\btop\s*:\s*(\d+(?:\.\d+)?)px", progress)
-        self.assertIsNotNone(top)
-        self.assertGreaterEqual(float(top.group(1)), 1920 * 0.12)
+        self.assertIn("position: relative", progress)
+        self.assertNotIn("top: 270px", progress)
 
-        compact_number = declarations(animations, ".big-number-value.compact")
-        self.assertIn("font-size: clamp(112px, 13vw, 144px)", compact_number)
+        for name in ("--layout-safe-top", "--layout-safe-bottom", "--layout-safe-right"):
+            self.assertIn(name + ":", styles)
+        self.assertIn("--layout-column-width: 792px", styles)
 
         self.assertEqual(animations.count("@keyframes sweep-x"), 1)
         marker = declarations(animations, ".emphasis-marker::before")

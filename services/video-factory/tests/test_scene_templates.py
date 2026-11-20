@@ -245,9 +245,17 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(total, VARIANT_TOTAL)
 
     def test_safe_area_keeps_text_out_of_the_shorts_ui_zones(self):
-        top, bottom = css_padding(css_block(".scene-safe"))
-        self.assertGreaterEqual(top, 0.12 * STAGE_HEIGHT)
-        self.assertGreaterEqual(bottom, 0.20 * STAGE_HEIGHT)
+        block = css_block(".scene-safe")
+        self.assertIn("var(--layout-safe-top)", block)
+        self.assertIn("var(--layout-safe-bottom)", block)
+        self.assertGreaterEqual(
+            float(re.search(r"--layout-safe-top:\s*([\d.]+)px", CSS).group(1)),
+            0.12 * STAGE_HEIGHT,
+        )
+        self.assertGreaterEqual(
+            float(re.search(r"--layout-safe-bottom:\s*([\d.]+)px", CSS).group(1)),
+            0.20 * STAGE_HEIGHT,
+        )
 
     def test_text_classes_respect_the_font_size_floor(self):
         floors = {
@@ -426,7 +434,7 @@ class RenderMatrixTest(unittest.TestCase):
         slots = sample_slots("big-number")
         slots["value"] = "1.200.000"
         section, _ = render(entry("big-number", slots=slots))
-        self.assertIn('class="big-number-value compact"', section)
+        self.assertIn('class="big-number-value fit-value compact"', section)
 
     def test_narrator_mood_becomes_a_class_and_defaults_to_curious(self):
         section, _ = render(entry("illustrated-narrator", mood="surprised"))
@@ -1041,6 +1049,14 @@ class BeatRenderTest(unittest.TestCase):
             **kwargs,
         )
 
+    def assert_beat(self, section, class_name, effect, offset):
+        pattern = (
+            r'class="[^"]*\b' + re.escape(class_name) + r'\b[^"]*\b'
+            + re.escape(effect) + r'\b[^"]*"[^>]*style="[^"]*--beat: '
+            + re.escape(offset) + r's'
+        )
+        self.assertRegex(section, pattern)
+
     def test_beats_render_the_class_and_offset_from_the_parameter(self):
         payload = entry("kinetic-quote")
         payload["beats"] = [
@@ -1048,8 +1064,8 @@ class BeatRenderTest(unittest.TestCase):
             {"slot": "support", "sentence": 3, "effect": "fade-up"},
         ]
         section = self.render(payload, sentence_offsets=[0.0, 1.5, 3.5])
-        self.assertIn('class="headline fx-slide-left" style="--beat: 1.500s"', section)
-        self.assertIn('class="tpl-support fx-fade-up" style="--beat: 3.500s"', section)
+        self.assert_beat(section, "headline", "fx-slide-left", "1.500")
+        self.assert_beat(section, "tpl-support", "fx-fade-up", "3.500")
         self.assertNotIn("99", section)
 
     def test_beat_offset_is_clamped_below_the_scene_duration(self):
@@ -1063,7 +1079,7 @@ class BeatRenderTest(unittest.TestCase):
             assets=ASSETS,
             sentence_offsets=[0.0, 12.0],
         )
-        self.assertIn('class="headline fx-pop" style="--beat: 3.400s"', section)
+        self.assert_beat(section, "headline", "fx-pop", "3.400")
         self.assertNotIn("--beat: 12", section)
 
     def test_short_final_sentence_leaves_room_for_the_whole_effect(self):
@@ -1094,8 +1110,8 @@ class BeatRenderTest(unittest.TestCase):
             {"slot": "asset", "sentence": 2, "effect": "zoom-in"},
         ]
         section = self.render(payload, sentence_offsets=[0.0, 2.0])
-        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 2.000s"', section)
-        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+        self.assert_beat(section, "preset-image", "fx-zoom-in", "2.000")
+        self.assert_beat(section, "tpl-caption", "fx-fade-up", "2.000")
 
     def test_nested_caption_keeps_its_own_later_offset(self):
         payload = entry("news-image-zoom")
@@ -1104,8 +1120,8 @@ class BeatRenderTest(unittest.TestCase):
             {"slot": "caption", "sentence": 2, "effect": "fade-up"},
         ]
         section = self.render(payload, sentence_offsets=[0.0, 2.0])
-        self.assertIn('class="preset-image anim-zoom fx-zoom-in" style="--beat: 0.000s"', section)
-        self.assertIn('class="tpl-caption fx-fade-up" style="--beat: 2.000s"', section)
+        self.assert_beat(section, "preset-image", "fx-zoom-in", "0.000")
+        self.assert_beat(section, "tpl-caption", "fx-fade-up", "2.000")
 
     def test_every_effect_renders_html_that_passes_the_checker(self):
         for name in scene_templates.MOTION_EFFECTS:

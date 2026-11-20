@@ -7,12 +7,16 @@
 </head>
 <body>
   <main id="composition" data-composition-id="main" data-start="0" data-no-timeline data-width="1080" data-height="1920" data-duration="6" data-total-duration="6">
-    <section class="scene clip" data-scene-id="s6" data-start="0" data-duration="3" style="--start: 0s; --d: 3s;">
-      <h1 class="headline anim-wipe">Trước khi có kết cục</h1>
+    <section class="scene clip scene-safe" data-scene-id="s6" data-start="0" data-duration="3" style="--start: 0s; --d: 3s;">
+      <div class="scene-body tpl-transition--wipe">
+        <h1 class="headline fit-title anim-wipe">Trước khi có kết cục</h1>
+      </div>
     </section>
-    <section class="scene clip" data-scene-id="s7" data-start="3" data-duration="3" style="--start: 3s; --d: 3s;">
-      <div class="card anim-zoom">
-        <p class="subhead">Thành phố phải trả tiền thuê chỗ đặt cầu thang.</p>
+    <section class="scene clip scene-safe" data-scene-id="s7" data-start="3" data-duration="3" style="--start: 3s; --d: 3s;">
+      <div class="scene-body tpl-transition--card">
+        <div class="card anim-zoom">
+          <p class="tpl-support fit-support">Thành phố phải trả tiền thuê chỗ đặt cầu thang.</p>
+        </div>
       </div>
     </section>
   </main>

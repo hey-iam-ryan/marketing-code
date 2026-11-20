@@ -1026,7 +1026,8 @@ class ImageOverrideTest(PackageCase):
         self.assertIn('src="assets/ai-s1.png"', result.html)
         self.assertIn('src="assets/ai-s3.png"', result.html)
         self.assertIn("Đã chọn", result.html)
-        self.assertIn('<div class="news-standfirst anim-fade-up delay-1">Theo dõi kênh nhé</div>', result.html)
+        self.assertIn('class="news-standfirst fit-support anim-fade-up delay-1"', result.html)
+        self.assertIn(">Theo dõi kênh nhé</div>", result.html)
         self.assertIn('src="assets/s2-news.jpg"', result.html)
         self.assertEqual(request["motion"]["image_overrides"], ["s3"])
 
@@ -1042,7 +1043,8 @@ class ImageOverrideTest(PackageCase):
     def test_last_scene_uses_other_text_slot_for_cta(self):
         last = scene_entry("s3", "news-image-zoom", {"asset": "assets/s2-news.jpg", "caption": "C" * 80}, "full")
         result, _, request = self.run_with_images(plan_json(hook_entry(), news_entry(), last), assets=[*ASSETS, "assets/ai-s3.png"])
-        self.assertIn('news-standfirst anim-fade-up delay-1">' + "C" * 80, result.html)
+        self.assertIn("news-standfirst fit-support anim-fade-up delay-1", result.html)
+        self.assertIn('>' + "C" * 80 + "</div>", result.html)
         self.assertEqual(request["motion"]["image_overrides"], ["s3"])
 
     def test_custom_last_scene_truncates_narration_cta(self):
@@ -1051,7 +1053,8 @@ class ImageOverrideTest(PackageCase):
         script["scenes"][-1]["narration"] = "A" * (limit + 20)
         custom = {"id": "s3", "template": "custom", "reason": "minh họa", "html": custom_section("s3")}
         result, _, _ = self.run_with_images(plan_json(hook_entry(), news_entry(), custom), script=script, assets=[*ASSETS, "assets/ai-s3.png"])
-        self.assertIn('news-standfirst anim-fade-up delay-1">' + "A" * limit + "</div>", result.html)
+        self.assertIn("news-standfirst fit-support anim-fade-up delay-1", result.html)
+        self.assertIn('>' + "A" * limit + "</div>", result.html)
 
     def test_failed_image_override_preserves_original_scene(self):
         module = motion_module._load_tool("scene_templates")
@@ -1634,7 +1637,11 @@ class BeatMotionTest(PackageCase):
         self.assertEqual(result.template_scenes, ("s1", "s2", "s3"))
         self.assertEqual(result.beat_scenes, ("s1", "s2"))
         html = (self.package / "composition.html").read_text(encoding="utf-8")
-        self.assertIn('class="headline fx-slide-left" style="--beat: 1.000s"', html)
+        self.assertRegex(
+            html,
+            r'class="[^"]*\bheadline\b[^"]*\bfx-slide-left\b[^"]*"'
+            r'[^>]*style="[^"]*--beat: 1\.000s',
+        )
         self.assertIn(
             'class="preset-image anim-zoom fx-zoom-in" style="--beat: 0.000s"', html
         )
@@ -1652,8 +1659,10 @@ class BeatMotionTest(PackageCase):
         result = self.run_beats(client, sentence_durations=plain)
 
         self.assertEqual(result.beat_scenes, ("s1", "s2"))
-        self.assertIn(
-            'class="headline fx-slide-left" style="--beat: 1.000s"', result.html
+        self.assertRegex(
+            result.html,
+            r'class="[^"]*\bheadline\b[^"]*\bfx-slide-left\b[^"]*"'
+            r'[^>]*style="[^"]*--beat: 1\.000s',
         )
 
     def test_the_beat_prompt_lists_sentence_numbers_texts_and_offsets(self):

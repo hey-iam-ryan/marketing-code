@@ -15,6 +15,15 @@
     Mỗi cảnh là một <section class="scene clip"> có data-scene-id, data-start,
     data-duration và biến CSS --start/--d. data-start/data-duration là giây trên
     timeline; --start/--d chỉ để CSS/checker đọc lại.
+
+    Hợp đồng bố cục dùng chung (T084): đặt cảnh là
+    <section class="scene clip scene-safe"> và bọc nội dung trong đúng một
+    <div class="scene-body …">. `.scene-safe` chừa vùng an toàn Shorts 288px trên,
+    480px dưới, 96px trái, 192px phải; `.scene-body` là cột nội dung 792px căn giữa
+    hộp an toàn và căn giữa theo chiều dọc. Chữ dùng các lớp `fit-*`; cỡ chữ do
+    `scene_templates.py` tính và ghi `--fit: <px>`. Không tự đặt margin auto hay
+    width lớn hơn cột trong biến thể.
+
     Không dùng script (ngoại lệ duy nhất: <script src="kit/lottie-runner.js"> không
     có thuộc tính type), URL mạng, font ngoài hay thư viện bên thứ ba.
   -->
