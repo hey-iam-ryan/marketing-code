@@ -124,11 +124,13 @@ class ReportKind(str, Enum):
 
     @property
     def title(self) -> str:
-        return "Báo cáo sáng Ops" if self is ReportKind.MORNING else "Báo cáo tuần Ops"
+        return (
+            "Ops morning report" if self is ReportKind.MORNING else "Ops weekly report"
+        )
 
     @property
     def window_label(self) -> str:
-        return "24 giờ" if self is ReportKind.MORNING else "7 ngày"
+        return "24 hours" if self is ReportKind.MORNING else "7 days"
 
 
 # --------------------------------------------------------------------- tổng hợp
@@ -900,7 +902,7 @@ def _default_analyst_collector(env: Mapping[str, str]) -> AnalystCollector | Non
 
 
 def format_message(report: Mapping[str, Any]) -> str:
-    """Soạn tin nhắn tiếng Việt ngắn cho topic ``#báo-cáo`` từ dict số liệu.
+    """Soạn tin nhắn tiếng Anh ngắn cho topic ``#báo-cáo`` từ dict số liệu.
 
     Chỉ có số tổng và số theo nền tảng (chi tiết theo tài khoản nằm trong dict số
     liệu). Không chứa token hay nội dung bài. Tin nhắn được cắt an toàn theo giới hạn
@@ -929,8 +931,8 @@ def format_message(report: Mapping[str, Any]) -> str:
         kind.title + f" ({kind.window_label})",
         f"{_format_local(float(window['from']), tz)} → {_format_local(generated, tz)}"
         f" ({timezone})",
-        f"Đã đăng: {_count(totals, 'sent')} · Lỗi: {_count(totals, 'failed')}"
-        f" · Chờ đăng: {_count(totals, 'waiting')}",
+        f"Sent: {_count(totals, 'sent')} · Failed: {_count(totals, 'failed')}"
+        f" · Queued: {_count(totals, 'waiting')}",
     ]
     analyst = report.get("analyst")
     if analyst is not None:
@@ -943,7 +945,7 @@ def format_message(report: Mapping[str, Any]) -> str:
             raise TypeError("dev_progress trong report phải là mapping")
         lines.extend(_dev_progress_lines(dev_progress))
     if platforms:
-        lines.append("Theo nền tảng:")
+        lines.append("By platform:")
         for name in sorted(platforms):
             data = platforms[name]
             if not isinstance(data, Mapping):
@@ -952,16 +954,17 @@ def format_message(report: Mapping[str, Any]) -> str:
             in_flight = _count(data, "in_flight")
             cancelled = _count(data, "cancelled")
             if in_flight:
-                extra.append(f"đang gửi {in_flight}")
+                extra.append(f"sending {in_flight}")
             if cancelled:
-                extra.append(f"đã hủy {cancelled}")
+                extra.append(f"cancelled {cancelled}")
             suffix = f" · {' · '.join(extra)}" if extra else ""
             lines.append(
-                f"- {name}: đăng {_count(data, 'sent')}, lỗi {_count(data, 'failed')},"
-                f" chờ {_count(data, 'waiting')}{suffix}"
+                f"- {name}: sent {_count(data, 'sent')},"
+                f" failed {_count(data, 'failed')},"
+                f" queued {_count(data, 'waiting')}{suffix}"
             )
     else:
-        lines.append("Chưa có nền tảng nào được cấu hình.")
+        lines.append("No platforms configured yet.")
     pipeline = report.get("pipeline")
     if pipeline is not None:
         if not isinstance(pipeline, Mapping):
@@ -1616,6 +1619,10 @@ def _pipeline_int(value: object) -> int:
         return 0
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
 def _pipeline_age(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -1632,12 +1639,12 @@ def _pipeline_error(value: object) -> str | None:
 
 
 def _pipeline_lines(pipeline: Mapping[str, Any]) -> list[str]:
-    """Các dòng tiếng Việt của phần đường ống, mỗi danh sách tối đa 5 mục.
+    """Các dòng tiếng Anh của phần đường ống, mỗi danh sách tối đa 5 mục.
 
     Giá trị đến từ DB nên được làm phẳng và cắt độ dài; lỗi đã qua sanitizer của
     Dispatcher. Phần này không làm hỏng tin nhắn khi dữ liệu lạ.
     """
-    lines = ["Đường ống nội dung:"]
+    lines = ["Content pipeline:"]
 
     counts = pipeline.get("counts")
     if isinstance(counts, Mapping):
@@ -1647,38 +1654,39 @@ def _pipeline_lines(pipeline: Mapping[str, Any]) -> list[str]:
             if count:
                 parts.append(f"{_pipeline_text(name, 40)}: {count}")
         if parts:
-            lines.append("- Theo trạng thái: " + " · ".join(parts))
+            lines.append("- By state: " + " · ".join(parts))
 
     failing = pipeline.get("failing")
     if isinstance(failing, (list, tuple)) and failing:
-        lines.append("- Lỗi/dừng:")
+        lines.append("- Failed/stopped:")
         _append_pipeline_items(lines, failing, _pipeline_failing_line)
 
     pending = pipeline.get("pending_approvals")
     if isinstance(pending, (list, tuple)) and pending:
-        lines.append("- Chờ duyệt:")
+        lines.append("- Awaiting approval:")
         _append_pipeline_items(lines, pending, _pipeline_pending_line)
 
     failed = pipeline.get("failed_jobs")
     if isinstance(failed, (list, tuple)) and failed:
-        lines.append("- Lỗi đăng:")
+        lines.append("- Publish errors:")
         _append_pipeline_items(lines, failed, _pipeline_failed_line)
 
     delegation = pipeline.get("delegation")
     if isinstance(delegation, Mapping):
         if delegation.get("active"):
             limit = _pipeline_int(delegation.get("max_videos_per_day"))
+            videos = _pipeline_int(delegation.get("videos_today"))
+            scripts = _pipeline_int(delegation.get("scripts_today"))
             lines.append(
-                "- Ủy quyền tự duyệt: đang bật · tối đa "
-                f"{limit} video/ngày · hôm nay "
-                f"{_pipeline_int(delegation.get('videos_today'))} video,"
-                f" {_pipeline_int(delegation.get('scripts_today'))} kịch bản"
+                "- Auto-approval delegation: on · up to "
+                f"{limit} videos/day · today "
+                f"{_plural(videos, 'video')}, {_plural(scripts, 'script')}"
             )
         else:
-            lines.append("- Ủy quyền tự duyệt: đang tắt")
+            lines.append("- Auto-approval delegation: off")
 
     if len(lines) == 1:
-        lines.append("- Không có mục nào cần chú ý.")
+        lines.append("- Nothing needs attention.")
     return lines
 
 
@@ -1700,7 +1708,7 @@ def _append_pipeline_items(
         shown += 1
     remaining = len(items) - shown
     if remaining > 0:
-        lines.append(f"  - và {remaining} mục khác")
+        lines.append(f"  - and {remaining} more")
 
 
 def _pipeline_failing_line(item: Mapping[str, Any]) -> str:
@@ -1712,17 +1720,17 @@ def _pipeline_failing_line(item: Mapping[str, Any]) -> str:
     parts = [content_id]
     card_number = _pipeline_int(item.get("card_number"))
     if card_number:
-        parts.append(f"thẻ #{card_number}")
+        parts.append(f"card #{card_number}")
     state = _pipeline_text(item.get("state"), 40)
     if state:
         parts.append(state)
     error = _pipeline_error(item.get("error"))
     if error:
-        parts.append(f"lỗi: {error}")
+        parts.append(f"error: {error}")
     if item.get("stopped"):
         attempts = _pipeline_int(item.get("step_attempts"))
         parts.append(
-            f"đã dừng sau {attempts} lần thử" if attempts else "đã dừng"
+            f"stopped after {attempts} attempts" if attempts else "stopped"
         )
     return " · ".join(parts)
 
@@ -1747,10 +1755,10 @@ def _pipeline_failed_line(item: Mapping[str, Any]) -> str:
         parts.append(account)
     attempts = _pipeline_int(item.get("attempts"))
     if attempts:
-        parts.append(f"{attempts} lần thử")
+        parts.append(f"{attempts} attempts")
     error = _pipeline_error(item.get("error"))
     if error:
-        parts.append(f"lỗi: {error}")
+        parts.append(f"error: {error}")
     return " · ".join(parts)
 
 
@@ -2015,12 +2023,12 @@ def _read_bottleneck_sources(
 
 
 def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
-    """Các dòng "Nút thắt" ngắn: tối đa 3 bước chậm, 3 lỗi và 14 dòng.
+    """Các dòng "Bottleneck" ngắn: tối đa 3 bước chậm, 3 lỗi và 14 dòng.
 
     Dữ liệu đến từ DB nên được làm phẳng và cắt độ dài; lỗi đã qua sanitizer của
     Dispatcher. Bước không có đủ trung vị/p90 bị bỏ qua thay vì làm hỏng tin nhắn.
     """
-    lines = ["Nút thắt (7 ngày):"]
+    lines = ["Bottleneck (7 days):"]
 
     steps = section.get("steps")
     if isinstance(steps, (list, tuple)):
@@ -2030,7 +2038,7 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
                 break
             if not isinstance(item, Mapping):
                 continue
-            from_state = _pipeline_text(item.get("from_state"), 40) or "tạo"
+            from_state = _pipeline_text(item.get("from_state"), 40) or "create"
             to_state = _pipeline_text(item.get("to_state"), 40)
             median = _pipeline_age(item.get("median_seconds"))
             p90 = _pipeline_age(item.get("p90_seconds"))
@@ -2038,9 +2046,9 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
             if not to_state or median is None or p90 is None:
                 continue
             lines.append(
-                f"- {from_state} → {to_state} · trung vị"
+                f"- {from_state} → {to_state} · median"
                 f" {ops_status._format_age(median)} ·"
-                f" p90 {ops_status._format_age(p90)} ({count} lượt)"
+                f" p90 {ops_status._format_age(p90)} ({count} runs)"
             )
             shown += 1
 
@@ -2051,12 +2059,12 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
         error_count = _pipeline_int(problem.get("errors"))
         parts = []
         if retry_count:
-            parts.append(f"{retry_count} lần thử lại")
+            parts.append(f"{retry_count} retries")
         if error_count:
-            parts.append(f"{error_count} lỗi")
+            parts.append(f"{error_count} errors")
         if state and parts:
             lines.append(
-                f"- Nhiều lần thử/lỗi nhất: {state} · " + " · ".join(parts)
+                f"- Most retries/errors: {state} · " + " · ".join(parts)
             )
 
     errors = section.get("errors")
@@ -2073,13 +2081,13 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
             count = _pipeline_int(item.get("count"))
             error_lines.append(f"  - {message}" + (f" ({count})" if count else ""))
         if error_lines:
-            lines.append("- Lỗi hay gặp:")
+            lines.append("- Common errors:")
             lines.extend(error_lines)
 
     waits = section.get("approval_waits")
     if isinstance(waits, Mapping):
         parts = []
-        for kind, label in (("script", "kịch bản"), ("package", "gói")):
+        for kind, label in (("script", "script"), ("package", "package")):
             data = waits.get(kind)
             if not isinstance(data, Mapping):
                 continue
@@ -2089,11 +2097,11 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
             if not count or median is None or p90 is None:
                 continue
             parts.append(
-                f"{label} trung vị {ops_status._format_age(median)}"
+                f"{label} median {ops_status._format_age(median)}"
                 f" · p90 {ops_status._format_age(p90)} ({count})"
             )
         lines.append(
-            "- Chờ duyệt: " + ("; ".join(parts) if parts else "chưa có số liệu")
+            "- Awaiting approval: " + ("; ".join(parts) if parts else "no data yet")
         )
 
     counts = section.get("step_counts")
@@ -2113,26 +2121,26 @@ def _bottleneck_lines(section: Mapping[str, Any]) -> list[str]:
                 parts.append(f"{_pipeline_text(state, 40)} {count}")
         published = _pipeline_int(section.get("published"))
         lines.append(
-            "- Video qua bước: "
-            + (" · ".join(parts) if parts else "chưa có")
-            + f" · đã duyệt gói, bàn giao đăng {published}"
+            "- Videos through steps: "
+            + (" · ".join(parts) if parts else "none")
+            + f" · packages approved and handed to publishing {published}"
         )
 
     return lines[:MAX_BOTTLENECK_LINES]
 
 
 def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
-    """Các dòng "Việc dev": số xong/tổng, tối đa 5 việc mở và việc chờ Giám đốc.
+    """Các dòng "Dev work": số xong/tổng, tối đa 5 việc mở và việc chờ Giám đốc.
 
-    Phần này không có thì báo "chưa có số liệu"; dữ liệu lạ được làm phẳng, cắt ngắn
+    Phần này không có thì báo "no data yet"; dữ liệu lạ được làm phẳng, cắt ngắn
     và bỏ qua thay vì làm hỏng tin nhắn. Chỉ là chữ thuần (Telegram không bật
     ``parse_mode``), cùng cách xử lý với phần đường ống.
     """
     if not section.get("available"):
-        return ["Việc dev: chưa có số liệu"]
+        return ["Dev work: no data yet"]
     done = _pipeline_int(section.get("done"))
     total = _pipeline_int(section.get("total"))
-    lines = [f"Việc dev: {done}/{total} xong"]
+    lines = [f"Dev work: {done}/{total} done"]
 
     items = section.get("items")
     if isinstance(items, (list, tuple)):
@@ -2151,7 +2159,7 @@ def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
             shown += 1
         remaining = _pipeline_int(section.get("remaining"))
         if remaining:
-            lines.append(f"- và {remaining} việc khác")
+            lines.append(f"- and {remaining} more tasks")
 
     waiting_parts: list[str] = []
     waiting = section.get("waiting")
@@ -2168,9 +2176,10 @@ def _dev_progress_lines(section: Mapping[str, Any]) -> list[str]:
             waiting_parts.append(f"{task_id} · {title}" if title else task_id)
     waiting_remaining = _pipeline_int(section.get("waiting_remaining"))
     if waiting_remaining:
-        waiting_parts.append(f"và {waiting_remaining} việc khác")
+        waiting_parts.append(f"and {waiting_remaining} more tasks")
     lines.append(
-        "Chờ Giám đốc: " + ("; ".join(waiting_parts) if waiting_parts else "không có")
+        "Waiting for the Director: "
+        + ("; ".join(waiting_parts) if waiting_parts else "none")
     )
     return lines
 

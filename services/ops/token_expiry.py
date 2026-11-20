@@ -243,7 +243,7 @@ def check_tokens(
 
 
 def format_message(alerts: Iterable[TokenAlert]) -> str:
-    """Soạn tin nhắn tiếng Việt ngắn cho Telegram.
+    """Soạn tin nhắn tiếng Anh ngắn cho Telegram.
 
     Chỉ nêu tên token, thời gian còn lại và việc cần làm; không chứa giá trị token và
     không in mốc hạn thô. Trả chuỗi rỗng khi không có cảnh báo.
@@ -255,36 +255,40 @@ def format_message(alerts: Iterable[TokenAlert]) -> str:
     if not alert_list:
         return ""
 
-    lines = ["Cảnh báo token:"]
+    lines = ["Token expiry warning:"]
     for alert in sorted(alert_list, key=_urgency_key):
         if alert.level is AlertLevel.EXPIRED:
             lines.append(
-                f"- {alert.name}: ĐÃ HẾT HẠN. Cần gia hạn hoặc ủy quyền lại ngay."
+                f"- {alert.name}: EXPIRED. Renew or re-authorize now."
             )
         elif alert.level is AlertLevel.WARN:
             lines.append(
-                f"- {alert.name}: còn khoảng {format_duration(alert.seconds_remaining)}"
-                f" (ngưỡng {format_duration(alert.threshold_seconds)})."
-                " Cần gia hạn hoặc ủy quyền lại."
+                f"- {alert.name}: about {format_duration(alert.seconds_remaining)}"
+                f" left (threshold {format_duration(alert.threshold_seconds)})."
+                " Renew or re-authorize."
             )
         else:
             lines.append(
-                f"- {alert.name}: chưa rõ hạn. Cần kiểm tra và cập nhật hạn"
-                " hoặc ủy quyền lại."
+                f"- {alert.name}: expiry unknown. Check and update the expiry"
+                " or re-authorize."
             )
     return "\n".join(lines)
 
 
 def format_duration(seconds: float) -> str:
-    """Đổi số giây thành cụm tiếng Việt gần đúng: ngày, giờ hoặc phút (làm tròn lên)."""
+    """Đổi số giây thành cụm tiếng Anh gần đúng: ngày, giờ hoặc phút (làm tròn lên)."""
     value = _require_number("seconds", seconds)
     if value >= DAY_SECONDS:
-        return f"{math.ceil(value / DAY_SECONDS)} ngày"
+        return _plural(math.ceil(value / DAY_SECONDS), "day")
     if value >= 3_600:
-        return f"{math.ceil(value / 3_600)} giờ"
+        return _plural(math.ceil(value / 3_600), "hour")
     if value >= 60:
-        return f"{math.ceil(value / 60)} phút"
-    return "dưới 1 phút"
+        return _plural(math.ceil(value / 60), "minute")
+    return "under 1 minute"
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def run_check(

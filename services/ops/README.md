@@ -1157,7 +1157,7 @@ thì tăng `version`.
 
 ### Phần đường ống trong tin nhắn
 
-Báo cáo sáng và báo cáo tuần có thêm khối `Đường ống nội dung:` khi đọc được ít nhất một
+Báo cáo sáng và báo cáo tuần có thêm khối `Content pipeline:` khi đọc được ít nhất một
 trong hai DB Dispatcher/duyệt. Khối này gồm:
 
 - số nội dung theo từng trạng thái Dispatcher (chỉ trạng thái khác 0);
@@ -1166,7 +1166,7 @@ trong hai DB Dispatcher/duyệt. Khối này gồm:
 - yêu cầu duyệt còn `pending` (`kind`, `content_id`, tuổi);
 - job đăng `failed` theo từng nền tảng (`content_id`, tài khoản, số lần thử, lỗi).
 
-Mỗi danh sách tối đa **5 dòng**, phần còn lại gộp thành `và N mục khác`; lỗi được cắt ngắn
+Mỗi danh sách tối đa **5 dòng**, phần còn lại gộp thành `and N more`; lỗi được cắt ngắn
 và đi qua `dispatcher._sanitize_error_detail` (bỏ URL, đường dẫn tuyệt đối, chuỗi giống
 token). Tin nhắn vẫn được cắt theo giới hạn 4096 đơn vị UTF-16 của Telegram. Dữ liệu đọc
 bằng `ops_status.collect_status` với SQLite `mode=ro`: không ghi DB, không gọi LLM, không
@@ -1176,26 +1176,26 @@ không chứa đường dẫn; phần còn lại của báo cáo vẫn gửi bì
 
 ### Phần "Nút thắt" trong tin nhắn (chỉ báo cáo tuần)
 
-Báo cáo tuần có thêm khối `Nút thắt (7 ngày):` tính **hoàn toàn bằng code, không gọi LLM**
+Báo cáo tuần có thêm khối `Bottleneck (7 days):` tính **hoàn toàn bằng code, không gọi LLM**
 từ hai DB chỉ đọc: bảng append-only `job_events` cùng ảnh chụp hiện tại của bảng
 `dispatcher_jobs` trong DB Dispatcher, và bảng `approval_requests` của DB duyệt. Cửa sổ là
 7 ngày theo lịch địa phương của `REPORT_TIMEZONE` tính đến lúc dựng báo cáo (qua DST vẫn
 đúng ngày trên lịch). Khối gồm:
 
-- tối đa 3 bước chậm nhất, mỗi dòng `from_state → to_state · trung vị … · p90 … (N lượt)`;
+- tối đa 3 bước chậm nhất, mỗi dòng `from_state → to_state · median … · p90 … (N runs)`;
   thời gian mỗi bước chỉ tính khi sự kiện trước và sự kiện chuyển tiếp đều trong cửa sổ và
   nối tiếp trạng thái;
-- `Nhiều lần thử/lỗi nhất:` bước có nhiều lần thử nhất theo `step_attempts`/`step_key`
+- `Most retries/errors:` bước có nhiều lần thử nhất theo `step_attempts`/`step_key`
   của các job cập nhật trong cửa sổ (lần thử lại cùng trạng thái không ghi `job_events`),
   cộng số lần chuyển lùi (không tính `rejected`); hoà thì xét số job đang lỗi;
-- `Lỗi hay gặp:` tối đa 3 thông điệp lỗi lặp nhiều nhất trong **ảnh chụp hiện tại** của
+- `Common errors:` tối đa 3 thông điệp lỗi lặp nhiều nhất trong **ảnh chụp hiện tại** của
   `dispatcher_jobs.last_error` cho các job có `updated_at` trong cửa sổ — không phải lịch
   sử 7 ngày — cùng ghi chú lỗi trong `job_events.note` nếu có, đã đi qua
   `dispatcher._sanitize_error_detail`;
-- `Chờ duyệt:` trung vị/p90 thời gian từ lúc gửi yêu cầu đến lúc quyết định, tách riêng
+- `Awaiting approval:` trung vị/p90 thời gian từ lúc gửi yêu cầu đến lúc quyết định, tách riêng
   `script` (kịch bản) và `package` (gói); yêu cầu còn `pending`/`expired` không được tính;
-- `Video qua bước:` số video phân biệt đã qua mỗi trạng thái Dispatcher và `đã duyệt gói,
-  bàn giao đăng` (số video sang `queued`, tức đã duyệt gói và bàn giao Publisher; không
+- `Videos through steps:` số video phân biệt đã qua mỗi trạng thái Dispatcher và
+  `packages approved and handed to publishing` (số video sang `queued`, tức đã duyệt gói và bàn giao Publisher; không
   phải xác nhận đã đăng thành công trên nền tảng).
 
 Khối tối đa **14 dòng** (3 bước + 3 lỗi + các dòng tổng); tin nhắn vẫn được cắt theo giới
@@ -1226,17 +1226,17 @@ mạng/LLM và không ghi tệp.
 
 Khối gồm:
 
-- dòng `Việc dev: x/y xong` (y = tổng số việc, x = số việc `status: xong`);
+- dòng `Dev work: x/y done` (y = tổng số việc, x = số việc `status: xong`);
 - tối đa 5 việc còn mở, mỗi dòng `Txxx · tiêu đề ngắn · trạng thái`, theo thứ tự
   `cho-duyet`, `dang-lam`, `ready`, `inbox`, rồi `bi-chan`. Việc `bi-chan` chỉ hiện khi
-  không còn việc mở nào khác; quá 5 việc thì thêm `và N việc khác`;
-- dòng `Chờ Giám đốc:` liệt kê việc `cho-duyet` hoặc có tiêu chí **chưa tick** nhắc
-  "Giám đốc"/"chủ dự án" (tối đa 5, quá thì `và N việc khác`); không có việc nào thì ghi
-  `không có`.
+  không còn việc mở nào khác; quá 5 việc thì thêm `and N more tasks`;
+- dòng `Waiting for the Director:` liệt kê việc `cho-duyet` hoặc có tiêu chí **chưa tick** nhắc
+  "Giám đốc"/"chủ dự án" (tối đa 5, quá thì `and N more tasks`); không có việc nào thì ghi
+  `none`.
 
 Tiêu đề được làm phẳng và cắt ngắn; tin nhắn vẫn theo giới hạn 4096 đơn vị UTF-16. Tệp
 sai định dạng, sai id hoặc sai trạng thái bị bỏ qua. Thiếu thư mục, không đọc được hoặc
-không có việc hợp lệ thì khối ghi `Việc dev: chưa có số liệu`, phần còn lại của báo cáo
+không có việc hợp lệ thì khối ghi `Dev work: no data yet`, phần còn lại của báo cáo
 vẫn gửi; log chỉ một dòng DEBUG không chứa đường dẫn. Báo cáo tuần không có khối này.
 
 ### Chạy test và dùng thử
@@ -1254,7 +1254,7 @@ chối, sha256 của DB không đổi), xử lý `:memory:`, bảng `jobs` thi�
 `updated_at`) trả mã 2 thay vì traceback, đường dẫn có `?`/`#`/dấu cách, không tạo
 `REPORT_STATE_DB`, và từ chối loại báo cáo lạ. Phần đường ống được kiểm bằng DB tạm dựng
 bởi chính `DispatcherStore`/`ApprovalStore`/`OpsQueue`: có đủ bốn nhóm số liệu, lỗi được
-làm sạch, mỗi danh sách cắt ở 5 dòng kèm `và N mục khác`, bỏ qua an toàn khi thiếu/không
+làm sạch, mỗi danh sách cắt ở 5 dòng kèm `and N more`, bỏ qua an toàn khi thiếu/không
 đọc được DB, `REPORT_PIPELINE_ENABLED=0` tắt phần này, và sha256 + mtime của cả ba DB
 không đổi sau khi dựng báo cáo. Phần "Nút thắt" có test riêng trong `test_reports.py` với
 DB giả (`job_events` + yêu cầu duyệt): nút thắt rõ (bước dựng chậm, hai lần thử lại, lỗi
@@ -2138,7 +2138,7 @@ tệp lại để nhịp sau thử lại. Kết quả bị ghi đè khi cùng `t
   (job chuyển `rejected`, lý do "Thẻ đã đóng"). Hủy lần hai không đóng/bình luận lặp.
   Hủy lỗi (GitHub/DB) ghi kết quả `error` và **giữ tệp yêu cầu** để nhịp sau thử lại,
   không báo nhầm `created`.
-- **Trạng thái**: `python3 -m ops_status` đọc chỉ đọc sổ này và in khối "Thẻ từ board
+- **Trạng thái**: `python3 -m ops_status` đọc chỉ đọc sổ này và in khối "Board cards
   (Kanban intake)" — đếm theo trạng thái, 10 thẻ cuối, trùng số Issue/`content_id`, và
   trạng thái job Dispatcher của thẻ đã hủy. Không đọc tiêu đề/thân thẻ và không ghi DB.
 - **Dữ liệu, không phải chỉ dẫn**: tiêu đề/mô tả thẻ nằm trong khối mã `text` có hàng
@@ -2200,26 +2200,26 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 
 | Sự kiện | Nhân viên | Mẫu câu (số liệu thật) |
 |---|---|---|
-| tạo job | Trưởng phòng | `Nhận thẻ #281 · vn-0202, giao Copywriter.` |
-| new → text_done | ✍️ Copywriter | `Viết xong kịch bản "…", 4 cảnh, 56 giây. Gửi Brand Guard chấm.` |
-| text_done → script_review | 🛡️ Brand Guard | `4/5, đạt (ngưỡng 4) — chuyển anh duyệt kịch bản.` |
-| script_review → rendering | 🎬 Dựng video | `Em bắt đầu dựng "…"…` |
-| rendering → rendered | 🎬 Dựng video | `Xong: 54 giây, nhạc mysterious.` |
-| rendered → packaged | 📦 Đóng gói | `Gói đủ 12 file, caption 3 nền tảng.` (kèm thêm một câu tóm tắt review frame khi có — xem dưới) |
-| packaged → package_review | 📌 Publisher | `Gói "…" đang chờ anh duyệt.` |
-| package_review → queued | 📌 Publisher | `Đã xếp hàng đăng: youtube-main, telegram-channel.` |
-| hàng đợi `sent` | 📌 Publisher | `Đã đăng: YouTube https://youtu.be/…` (Telegram chỉ link `t.me/<username>/…` khi có `@username`; nếu không: `Đã đăng lên kênh Telegram.`) |
-| lỗi / bị chặn | người phụ trách bước | `Kẹt ở dựng video: …; đã báo Trưởng phòng.` / `Bị chặn — …` |
+| tạo job | Head of Department | `New card #281 · vn-0202, assigned to Copywriter.` |
+| new → text_done | ✍️ Copywriter | `Script ready for "…", 4 scenes, 56 seconds. Sent to Brand Guard for scoring.` |
+| text_done → script_review | 🛡️ Brand Guard | `4/5, passed (threshold 4) — sent to the Director for script approval.` |
+| script_review → rendering | 🎬 Video Editor | `Starting the render for "…"…` |
+| rendering → rendered | 🎬 Video Editor | `Done: 54 seconds, music mysterious.` |
+| rendered → packaged | 📦 Packaging | `Package ready with 12 files, captions for 3 platforms.` (kèm thêm một câu tóm tắt review frame khi có — xem dưới) |
+| packaged → package_review | 📌 Publisher | `Package "…" is waiting for the Director's approval.` |
+| package_review → queued | 📌 Publisher | `Queued for publishing: youtube-main, telegram-channel.` |
+| hàng đợi `sent` | 📌 Publisher | `Published: YouTube https://youtu.be/…` (Telegram chỉ link `t.me/<username>/…` khi có `@username`; nếu không: `Published to the Telegram channel.`) |
+| lỗi / bị chặn | người phụ trách bước | `Stuck at video render: …; the Head of Department has been notified.` / `Blocked — …` |
 
 - Tin `packaged` có thể có **thêm một câu** tóm tắt review frame (T063 slice 3) khi DB
   review của chính `content_id` có hàng **trong cửa sổ của lần đóng gói này** (review chạy
   đồng bộ trong bước đóng gói, trước khi Dispatcher ghi sự kiện; cửa sổ là `created_at`
-  trong `[event.at - 900 giây, event.at + 60 giây]`): `🖼️ Kiểm hình: TB 3.8/5 trên 9
-  frame; cần xem cảnh s4, s7 (chữ tràn).` Điểm một chữ số thập phân; tối đa 3 mã cảnh
-  điểm ≤ 2 theo thứ tự cảnh; tối đa 2 nhãn lỗi qua **ánh xạ tiếng Việt cố định** (nhãn lạ
+  trong `[event.at - 900 giây, event.at + 60 giây]`): `🖼️ Frame check: avg 3.8/5 across 9
+  frames; check scenes s4, s7 (text overflow).` Điểm một chữ số thập phân; tối đa 3 mã cảnh
+  điểm ≤ 2 theo thứ tự cảnh; tối đa 2 nhãn lỗi qua **ánh xạ tiếng Anh cố định** (nhãn lạ
   bị bỏ, không có câu gợi ý của model trong Telegram; mã cảnh được làm sạch bằng
   `_plain_text` — bỏ URL/markdown/HTML, gộp khoảng trắng — và cắt còn 24 ký tự). Trạng
-  thái `review_skipped` thành `🖼️ Kiểm hình: bỏ qua (<lý do>).` Không có hàng review
+  thái `review_skipped` thành `🖼️ Frame check: skipped (<lý do>).` Không có hàng review
   trong cửa sổ, DB thiếu/hỏng/khoá, hoặc thiếu mô-đun `video_reviews` (nạp **muộn**) thì
   câu giữ nguyên từng byte. Nhánh "Gói đã đổi" (gửi duyệt lại) **không** có câu này.
   Không thêm biến môi trường: người kể chuyện đọc `VIDEO_REVIEW_STATE_DB` bằng `mode=ro`
@@ -2230,7 +2230,7 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
   đường dẫn vào tin; lỗi được lọc lại bằng `dispatcher._sanitize_error_detail`.
 - Link đăng chỉ dựng từ `remote_id` đã kiểm dạng (YouTube 11 ký tự, Telegram message id);
   không chèn chuỗi thô của nền tảng. Với Telegram, link chỉ dựng từ `@username` công khai;
-  chat id số (kể cả `-100…`) không bao giờ vào tin — khi đó chỉ báo "đã đăng lên kênh Telegram".
+  chat id số (kể cả `-100…`) không bao giờ vào tin — khi đó chỉ báo "Published to the Telegram channel".
 - Lý do bị chặn cũng đi qua `_sanitize_error_detail` như `last_error`: URL, đường dẫn
   tuyệt đối và chuỗi giống token được thay bằng `[url]`, `[path]`, `[token]`.
 - Mỗi `content_id` một chuỗi: tin đầu tiên là gốc, các tin sau `reply_to_message_id` vào
@@ -3372,19 +3372,19 @@ Nội dung in ra:
   `expired` là tổng hiện tại, không phải "hôm nay".
 - **Hàng đợi đăng**: số job theo trạng thái, cờ `paused` và các job `failed` kèm số lần
   thử, lần thử kế tiếp và `last_error` đã làm sạch. DB hàng đợi có dữ liệu T075 thì thêm
-  khối **Hẹn giờ** (job còn `publish_at` ở tương lai: `content_id`, tài khoản, giờ lên
-  theo `REPORT_TIMEZONE`, trạng thái) và **Hủy hẹn 7 ngày qua** (sổ append-only
+  khối **Scheduled** (job còn `publish_at` ở tương lai: `content_id`, tài khoản, giờ lên
+  theo `REPORT_TIMEZONE`, trạng thái) và **Scheduled cancellations (7 days)** (sổ append-only
   `scheduled_cancellations`: `content_id`, lúc hủy, lý do đã làm sạch, kết quả hiện tại
   của job cùng content/tài khoản). DB cũ thiếu cột `publish_at`/bảng sổ thì khóa
   `scheduled` vắng mặt, không phải lỗi.
-- **Thẻ từ board (Kanban intake)**: sổ `kanban_intake` đọc chỉ đọc, gồm số bản ghi theo
+- **Board cards (Kanban intake)**: sổ `kanban_intake` đọc chỉ đọc, gồm số bản ghi theo
   trạng thái (hiện Ops chỉ ghi `created`/`cancelled`; thẻ bị từ chối do trần hay trùng chỉ có trong log;
   giá trị khác gộp `other`), tổng số, 10
   thẻ cập nhật gần nhất (`task_id`, số Issue, `content_id`, trạng thái, `created_at`,
   `updated_at` — không có tiêu đề/thân thẻ), số Issue hoặc `content_id` bị gán cho nhiều
   `task_id`, và trạng thái job Dispatcher của từng thẻ `cancelled` có `content_id` để thấy
-  "lưu trữ thẻ" đã dừng job (`rejected`) hay job không còn (tối đa 10 thẻ). DB thiếu hiện `chưa có`;
-  DB hỏng hiện `không đọc được sổ` mà không làm hỏng phần còn lại.
+  "lưu trữ thẻ" đã dừng job (`rejected`) hay job không còn (tối đa 10 thẻ). DB thiếu hiện `none yet`;
+  DB hỏng hiện `cannot read the ledger` mà không làm hỏng phần còn lại.
 
 ### Cấu hình (biến môi trường)
 
@@ -3395,7 +3395,7 @@ Nội dung in ra:
 | `KANBAN_INTAKE_STATE_DB` | `/data/ops-kanban-intake.db` | DB sổ nhận thẻ Kanban cần xem; Ops luôn ghi vào đường dẫn mặc định, chỉ đổi biến này khi đọc thử bản sao |
 | `OPS_REPORT_QUEUES` | `ops=/data/ops.db` | Map `tên=đường_dẫn_DB` của hàng đợi đăng, cách nhau bằng dấu phẩy |
 | `APPROVAL_TARGET_QUEUES` | — | Map `tài_khoản=đường_dẫn_DB`; DB nào chưa có trong `OPS_REPORT_QUEUES` được thêm theo tên tài khoản, cùng đường dẫn chỉ hiện một lần |
-| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "đã dừng sau N lần thử" của Dispatcher; phải là số nguyên >= 1 |
+| `DISPATCHER_MAX_STEP_ATTEMPTS` | `5` | Ngưỡng "stopped after N attempts" của Dispatcher; phải là số nguyên >= 1 |
 | `REPORT_TIMEZONE` | `Asia/Saigon` | Múi giờ tính "hôm nay" và in mốc thời gian |
 
 Chỉ **tên** biến và đường dẫn DB được đọc; giá trị bí mật không được in. Lệnh không gọi
@@ -3405,7 +3405,7 @@ mạng, không đọc file key.
 
 - Mọi SQLite mở bằng `file:<path>?mode=ro` với `uri=True` (đường dẫn được quote); không
   dựng `OpsQueue`/`DispatcherStore`/`ApprovalStore` (constructor của chúng migrate và bật
-  WAL), không ghi bảng, không tạo DB khi thiếu. DB chưa có hiện `chưa có`; bảng chưa có
+  WAL), không ghi bảng, không tạo DB khi thiếu. DB chưa có hiện `none yet`; bảng chưa có
   coi như rỗng.
 - DB WAL có thể sinh tệp phụ `-shm` khi đọc; nội dung và mtime của tệp `.db` không đổi.
 - DB sai schema (thiếu cột cần đọc), map/biến sai hoặc tham số dòng lệnh sai là lỗi cấu
@@ -3535,24 +3535,24 @@ Nội dung in ra:
 - **Lịch sử thiếu**: `job_events` chỉ có dữ liệu từ khi bảng được ghi, nên job tạo trước
   đó (hoặc do Ops cũ tạo trong lúc deploy) có thể bắt đầu bằng một chuyển trạng thái
   thường thay vì sự kiện tạo. Chuyển tiếp đầu tiên ấy vẫn hiện thành bước nhưng mốc bắt
-  đầu là `chưa có số liệu` (`start_at: null` trong `--json`); chỗ đứt giữa hai sự kiện
+  đầu là `no data yet` (`start_at: null` trong `--json`); chỗ đứt giữa hai sự kiện
   không nối tiếp trạng thái cũng vậy, thay vì lấy mốc của sự kiện trước. Các bước thiếu
   mốc không được gắn mã và không được cộng vào tổng theo mã; **Tổng** chỉ tính chuỗi sự
   kiện liền mạch cuối cùng.
-- **Giám đốc chờ duyệt**: hai dòng `script` và `package`, lấy đúng yêu cầu đã ghim trên
+- **Waiting for the Director**: hai dòng `script` và `package`, lấy đúng yêu cầu đã ghim trên
   job (không có thì yêu cầu mới nhất của loại đó), thời gian `created_at → decided_at`.
-  Yêu cầu còn `pending`/`expired` hiện `chưa có số liệu`.
+  Yêu cầu còn `pending`/`expired` hiện `no data yet`.
 - **Đăng**: mỗi job của `content_id` trong các hàng đợi (`OPS_REPORT_QUEUES` và DB chỉ
   có trong `APPROVAL_TARGET_QUEUES`) kèm thời gian từ `run_at` đến lúc `sent`; job chưa
-  gửi hiện trạng thái và `chưa có số liệu`. `remote_id` được làm sạch và giới hạn độ dài
+  gửi hiện trạng thái và `no data yet`. `remote_id` được làm sạch và giới hạn độ dài
   như các trường lỗi khác (bỏ URL, đường dẫn tuyệt đối, chuỗi giống token).
 - **Nhật ký thời gian**: tổng theo mã `kich-ban`, `giong-doc+dung`, `caption`,
   `duyet-sua` (tổng hai lần chờ duyệt), `dang` (tổng thời gian đăng của các job `sent`),
-  rồi **Tổng** thời gian thực từ đầu chuỗi sự kiện liền mạch cuối cùng đến mốc cuối cùng
+  rồi **Total** thời gian thực từ đầu chuỗi sự kiện liền mạch cuối cùng đến mốc cuối cùng
   có số liệu. Tổng này gồm cả thời gian chờ giữa các nhịp Dispatcher nên có thể lớn hơn
   tổng các mã.
 - Job tạo trước khi có `job_events`, DB/bảng chưa có, hoặc `content_id` không tồn tại:
-  hiện `chưa có số liệu`, **không** phải lỗi (mã thoát `0`).
+  hiện `no data yet`, **không** phải lỗi (mã thoát `0`).
 
 Lệnh dùng đúng `open_readonly` (`file:<path>?mode=ro`): không migrate, không tạo bảng
 `job_events` trên DB cũ, không đổi byte/mtime của DB. Cấu hình DB và `REPORT_TIMEZONE`

@@ -210,8 +210,9 @@ class RunCheckDedupTest(unittest.TestCase):
 
         with self.assertRaises(AlertSendError):
             run_check(tokens, NOW, state, failing_send)
-        self.assertEqual(calls, ["Cảnh báo token:\n- google: còn khoảng 6 ngày (ngưỡng 7 ngày)."
-                                 " Cần gia hạn hoặc ủy quyền lại."])
+        self.assertEqual(calls, ["Token expiry warning:"
+                                 "\n- google: about 6 days left (threshold 7 days)."
+                                 " Renew or re-authorize."])
         self.assertEqual(state.sent, {})
 
         messages, good_send = sender()
@@ -265,14 +266,14 @@ class MessageTest(unittest.TestCase):
         )
         message = format_message(alerts)
 
-        self.assertIn("Cảnh báo token", message)
+        self.assertIn("Token expiry warning", message)
         self.assertIn("google-oauth", message)
         self.assertIn("meta-token", message)
         self.assertIn("x-token", message)
-        self.assertIn("hết hạn", message.lower())
-        self.assertIn("còn khoảng 5 ngày", message)
-        self.assertIn("chưa rõ hạn", message)
-        self.assertIn("gia hạn", message)
+        self.assertIn("expired", message.lower())
+        self.assertIn("about 5 days left", message)
+        self.assertIn("expiry unknown", message)
+        self.assertIn("re-authorize", message)
 
     def test_message_does_not_leak_expiry_value_or_none(self):
         expires_at = NOW + 6 * DAY
@@ -286,7 +287,7 @@ class MessageTest(unittest.TestCase):
 
     def test_message_uses_hours_when_under_a_day(self):
         message = format_message(check_tokens([TokenInfo("meta", NOW + 3 * 3600)], NOW))
-        self.assertIn("còn khoảng 3 giờ", message)
+        self.assertIn("about 3 hours left", message)
 
     def test_empty_alerts_give_empty_message(self):
         self.assertEqual(format_message([]), "")
