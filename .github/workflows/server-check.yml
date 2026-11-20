@@ -109,6 +109,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -238,5 +239,10 @@ jobs:
           printf '\n[Log của lần chạy](%s)\n' "$RUN_URL" >>"$REPORT_FILE"
           cat "$REPORT_FILE" >>"$GITHUB_STEP_SUMMARY"
           if [ -n "$ISSUE" ]; then
-            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            # PR không phải Issue trong GraphQL; dùng đúng lệnh để báo cáo tới PR.
+            if gh pr view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json number >/dev/null 2>&1; then
+              gh pr comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            else
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            fi
           fi
