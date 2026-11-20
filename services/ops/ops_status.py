@@ -58,8 +58,8 @@ USAGE = (
 )
 STATUS_FORMAT_VERSION = 1
 TIMELINE_FORMAT_VERSION = 1
-MISSING_DATA = "chưa có số liệu"
-APPROVAL_WAIT_LABEL = "Giám đốc chờ duyệt"
+MISSING_DATA = "no data yet"
+APPROVAL_WAIT_LABEL = "Waiting for the Director"
 _TIMELINE_STEP_CODES = {
     (dispatcher.NEW, dispatcher.TEXT_DONE): "kich-ban",
     (dispatcher.RENDERING, dispatcher.RENDERED): "giong-doc+dung",
@@ -132,11 +132,11 @@ _INTAKE_COLUMNS = frozenset(
 )
 _INTAKE_STATES = ("created", "cancelled", "rejected", "error")
 _INTAKE_STATE_LABELS = {
-    "created": "đã tạo",
-    "cancelled": "đã hủy",
-    "rejected": "bị từ chối",
-    "error": "lỗi",
-    "other": "khác",
+    "created": "created",
+    "cancelled": "cancelled",
+    "rejected": "rejected",
+    "error": "error",
+    "other": "other",
 }
 _INTAKE_RECENT_LIMIT = 10
 # Sổ hủy hẹn giờ (T075): chỉ hiện các lần hủy trong 7 ngày gần nhất.
@@ -145,12 +145,12 @@ _SCHEDULED_LEDGER_COLUMNS = frozenset(
     {"id", "content_id", "account", "publish_at", "cancelled_at", "reason"}
 )
 _SCHEDULED_OUTCOME_LABELS = {
-    "cancelled": "đã hủy, video không lên",
-    "sent": "job hiện tại: sent (đã tải lên)",
-    "queued": "job mới đang chờ",
-    "sending": "job mới đang gửi",
-    "failed": "job mới lỗi",
-    "missing": "không còn job",
+    "cancelled": "cancelled, video did not go live",
+    "sent": "current job: sent (uploaded)",
+    "queued": "new job queued",
+    "sending": "new job sending",
+    "failed": "new job failed",
+    "missing": "no job left",
 }
 
 
@@ -732,7 +732,7 @@ def _attach_intake_dispatcher_states(
 class DispatcherStatusError(Exception):
     """Bản trạng thái không đọc/không hiểu được; ``code`` cho máy đọc.
 
-    Thông điệp luôn là câu tiếng Việt an toàn (không đường dẫn, không nội dung tệp),
+    Thông điệp luôn là câu tiếng Anh an toàn (không đường dẫn, không nội dung tệp),
     để tool MCP trả lỗi rõ thay vì "Lỗi nội bộ".
     """
 
@@ -890,15 +890,15 @@ def collect_dispatcher_jobs(
             age_seconds=None,
             code=_STATUS_SNAPSHOT_MISSING,
             error=(
-                "Ops chưa cập nhật trạng thái; chưa có bản trạng thái,"
-                " có thể Ops đang dừng"
+                "Ops has not updated its status yet; no status snapshot,"
+                " Ops may be stopped"
             ),
         )
     except OSError:
         _LOG.warning("ops_status: không đọc được bản trạng thái Dispatcher")
         raise DispatcherStatusError(
             _STATUS_SNAPSHOT_UNREADABLE,
-            "Không đọc được bản trạng thái của Ops; có thể Ops đang dừng",
+            "Cannot read the Ops status snapshot; Ops may be stopped",
         ) from None
     try:
         generated_at, counts, jobs = _parse_status_snapshot(json.loads(raw))
@@ -906,7 +906,7 @@ def collect_dispatcher_jobs(
         _LOG.warning("ops_status: bản trạng thái Dispatcher không hợp lệ")
         raise DispatcherStatusError(
             _STATUS_SNAPSHOT_INVALID,
-            "Bản trạng thái của Ops không hợp lệ; chờ Ops cập nhật lại",
+            "The Ops status snapshot is invalid; wait for Ops to update it",
         ) from None
 
     age = max(0.0, now - generated_at)
@@ -926,8 +926,8 @@ def collect_dispatcher_jobs(
             jobs=jobs,
             code=_STATUS_SNAPSHOT_STALE,
             error=(
-                f"Ops chưa cập nhật trạng thái {minutes} phút;"
-                " có thể Ops đang dừng"
+                f"Ops has not updated its status for {minutes} minutes;"
+                " Ops may be stopped"
             ),
         )
     return _status_payload(
@@ -1350,18 +1350,22 @@ def collect_timeline(
 
 def _format_age(seconds: float | None) -> str:
     if seconds is None:
-        return "không rõ"
+        return "unknown"
     total = int(seconds)
     days, remainder = divmod(total, 86_400)
     hours, remainder = divmod(remainder, 3_600)
     minutes, secs = divmod(remainder, 60)
     if days:
-        return f"{days} ngày {hours} giờ"
+        return f"{_plural(days, 'day')} {_plural(hours, 'hour')}"
     if hours:
-        return f"{hours} giờ {minutes} phút"
+        return f"{_plural(hours, 'hour')} {_plural(minutes, 'minute')}"
     if minutes:
-        return f"{minutes} phút"
-    return f"{secs} giây"
+        return _plural(minutes, "minute")
+    return _plural(secs, "second")
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def _format_time(epoch: float, tz: ZoneInfo) -> str:
@@ -1384,28 +1388,28 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
     """Văn bản dễ dán vào comment "Nhật ký thời gian" của Issue T036."""
     tz = ZoneInfo(str(timeline["timezone"]))
     lines = [
-        f"Dòng thời gian {timeline['content_id']} —"
+        f"Timeline {timeline['content_id']} —"
         f" {_format_time(float(timeline['generated_at']), tz)}"
         f" ({timeline['timezone']})"
     ]
     if timeline["present"]:
-        parts = [f"trạng thái: {timeline['state']}"]
+        parts = [f"state: {timeline['state']}"]
         if timeline["card_number"] is not None:
-            parts.append(f"thẻ #{timeline['card_number']}")
+            parts.append(f"card #{timeline['card_number']}")
         if timeline["created_at"] is not None:
             parts.append(
-                "tạo job " + _format_time(float(timeline["created_at"]), tz)
+                "job created " + _format_time(float(timeline["created_at"]), tz)
             )
         lines.append(" · ".join(parts))
     else:
         lines.append(f"Dispatcher: {MISSING_DATA}")
 
-    lines.extend(["", "Bước:"])
+    lines.extend(["", "Steps:"])
     if timeline["steps"]:
         for step in timeline["steps"]:
             line = (
-                f"- {step['from_state'] or 'tạo job'} → {step['to_state']}"
-                f" · bắt đầu {_timeline_start(step['start_at'], tz)}"
+                f"- {step['from_state'] or 'job created'} → {step['to_state']}"
+                f" · start {_timeline_start(step['start_at'], tz)}"
                 f" · {_timeline_duration(step['duration_seconds'])}"
             )
             if step["code"]:
@@ -1414,18 +1418,18 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
     else:
         lines.append(f"- {MISSING_DATA}")
 
-    lines.extend(["", "Chờ duyệt:"])
+    lines.extend(["", "Approval waits:"])
     for wait in timeline["approval_waits"]:
         if wait["short_id"] is None:
             lines.append(f"- {wait['label']} · {wait['kind']}: {MISSING_DATA}")
             continue
         line = (
             f"- {wait['label']} · {wait['kind']} ({wait['short_id']}):"
-            f" gửi {_format_time(float(wait['created_at']), tz)}"
+            f" sent {_format_time(float(wait['created_at']), tz)}"
         )
         if wait["decided_at"] is not None:
             line += (
-                f" → duyệt {_format_time(float(wait['decided_at']), tz)}"
+                f" → approved {_format_time(float(wait['decided_at']), tz)}"
                 f" · {_timeline_duration(wait['duration_seconds'])}"
             )
         else:
@@ -1434,13 +1438,13 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
             line += f" · {wait['state']}"
         lines.append(line)
 
-    lines.extend(["", "Đăng:"])
+    lines.extend(["", "Publishing:"])
     if timeline["publishes"]:
         for publish in timeline["publishes"]:
             line = f"- {publish['queue']} · {publish['account']}:"
             if publish["sent_at"] is not None:
                 line += (
-                    f" đã đăng {_format_time(float(publish['sent_at']), tz)}"
+                    f" published {_format_time(float(publish['sent_at']), tz)}"
                     f" · {_timeline_duration(publish['duration_seconds'])}"
                 )
                 if publish["remote_id"]:
@@ -1451,24 +1455,27 @@ def format_timeline(timeline: Mapping[str, Any]) -> str:
     else:
         lines.append(f"- {MISSING_DATA}")
 
-    lines.extend(["", "Nhật ký thời gian:"])
+    lines.extend(["", "Time log:"])
     for code, seconds in timeline["codes"].items():
         lines.append(f"- {code}: {_timeline_duration(seconds)}")
-    lines.append(f"Tổng: {_timeline_duration(timeline['total_seconds'])}")
+    lines.append(f"Total: {_timeline_duration(timeline['total_seconds'])}")
     return "\n".join(lines)
 
 
 def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
-    """Khối ngắn "Thẻ từ board" của sổ nhận thẻ Kanban, nhãn tiếng Việt."""
+    """Khối ngắn "Board cards" của sổ nhận thẻ Kanban, nhãn tiếng Anh."""
     if not data.get("present"):
-        return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): chưa có"]
+        return [f"Board cards (Kanban intake, {INTAKE_DB_ENV}): none yet"]
     if data.get("error"):
-        return [f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}): ❌ không đọc được sổ"]
+        return [
+            f"Board cards (Kanban intake, {INTAKE_DB_ENV}):"
+            " ❌ cannot read the ledger"
+        ]
     counts = data.get("counts") or {}
     lines = [
-        f"Thẻ từ board (Kanban intake, {INTAKE_DB_ENV}):"
-        f" {int(data.get('total', 0))} thẻ",
-        "  Theo trạng thái: "
+        f"Board cards (Kanban intake, {INTAKE_DB_ENV}):"
+        f" {_plural(int(data.get('total', 0)), 'card')}",
+        "  By state: "
         + _counts_line(
             {
                 label: int(counts.get(state, 0))
@@ -1478,7 +1485,7 @@ def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
     ]
     recent = data.get("recent") or []
     if recent:
-        lines.append("  Gần nhất:")
+        lines.append("  Latest:")
         for record in recent:
             lines.append(
                 "  - "
@@ -1486,79 +1493,84 @@ def _format_intake_block(data: Mapping[str, Any], tz: ZoneInfo) -> list[str]:
                     (
                         str(record["task_id"]),
                         f"Issue #{record['issue_number']}",
-                        str(record["content_id"] or "không có content_id"),
+                        str(record["content_id"] or "no content_id"),
                         str(record["state"]),
-                        "tạo " + _format_time(float(record["created_at"]), tz),
-                        "cập nhật "
+                        "created at " + _format_time(float(record["created_at"]), tz),
+                        "updated at "
                         + _format_time(float(record["updated_at"]), tz),
                     )
                 )
             )
     else:
-        lines.append("  Chưa có thẻ nào.")
+        lines.append("  No cards yet.")
 
     for record in data.get("cancelled") or []:
-        state = record.get("dispatcher_state") or "không có job"
+        state = record.get("dispatcher_state") or "no job"
         lines.append(
-            f"  Đã hủy: {record['task_id']} · {record['content_id']}"
+            f"  Cancelled: {record['task_id']} · {record['content_id']}"
             f" · Dispatcher: {state}"
         )
 
     duplicates = data.get("duplicates") or {}
     duplicate_lines = [
-        f"  Trùng số Issue #{item['issue_number']}: "
+        f"  Duplicate issue #{item['issue_number']}: "
         + ", ".join(str(task_id) for task_id in item["task_ids"])
         for item in duplicates.get("issue_numbers") or []
     ]
     duplicate_lines.extend(
-        f"  Trùng content_id {item['content_id']}: "
+        f"  Duplicate content_id {item['content_id']}: "
         + ", ".join(str(task_id) for task_id in item["task_ids"])
         for item in duplicates.get("content_ids") or []
     )
-    lines.extend(duplicate_lines or ["  Trùng số Issue/content_id: không có"])
+    lines.extend(duplicate_lines or ["  Duplicate issue/content_id: none"])
     return lines
 
 
 def format_human(status: Mapping[str, Any]) -> str:
     tz = ZoneInfo(str(status["timezone"]))
     lines = [
-        f"Trạng thái Ops — {_format_time(float(status['generated_at']), tz)}"
+        f"Ops status — {_format_time(float(status['generated_at']), tz)}"
         f" ({status['timezone']})",
         "",
     ]
 
     data = status["dispatcher"]
     if not data["present"]:
-        lines.append(f"Dispatcher ({DISPATCHER_DB_ENV}): chưa có")
+        lines.append(f"Dispatcher ({DISPATCHER_DB_ENV}): none yet")
     else:
         total = sum(int(value) for value in data["counts"].values())
-        lines.append(f"Dispatcher ({DISPATCHER_DB_ENV}): {total} job")
-        lines.append("  Theo trạng thái: " + _counts_line(data["counts"]))
+        lines.append(
+            f"Dispatcher ({DISPATCHER_DB_ENV}): {_plural(total, 'job')}"
+        )
+        lines.append("  By state: " + _counts_line(data["counts"]))
         if data["jobs"]:
             for job in data["jobs"]:
                 parts = [
                     str(job["content_id"]),
-                    f"thẻ #{job['card_number']}",
+                    f"card #{job['card_number']}",
                     str(job["state"]),
                     _format_age(job["age_seconds"]),
                 ]
                 if job["last_error"]:
-                    parts.append(f"lỗi: {job['last_error']}")
+                    parts.append(f"error: {job['last_error']}")
                 if job["stopped"]:
-                    parts.append(f"đã dừng sau {job['step_attempts']} lần thử")
+                    parts.append(
+                        f"stopped after {_plural(job['step_attempts'], 'attempt')}"
+                    )
                 lines.append("  - " + " · ".join(parts))
         else:
-            lines.append("  Không có job đang chạy hoặc lỗi.")
+            lines.append("  No running or failed jobs.")
 
     lines.append("")
     data = status["approvals"]
     if not data["present"]:
-        lines.append(f"Duyệt ({APPROVAL_DB_ENV}): chưa có")
+        lines.append(f"Approvals ({APPROVAL_DB_ENV}): none yet")
     else:
         pending = data["pending"]
         if pending:
             lines.append(
-                f"Duyệt ({APPROVAL_DB_ENV}): {len(pending)} yêu cầu chờ"
+                f"Approvals ({APPROVAL_DB_ENV}):"
+                f" {_plural(len(pending), 'pending request')}"
             )
             for request in pending:
                 lines.append(
@@ -1573,10 +1585,10 @@ def format_human(status: Mapping[str, Any]) -> str:
                     )
                 )
         else:
-            lines.append(f"Duyệt ({APPROVAL_DB_ENV}): không có yêu cầu chờ")
+            lines.append(f"Approvals ({APPROVAL_DB_ENV}): no pending requests")
         lines.append(
-            f"  Hết hiệu lực: {data['expired']} (tổng)"
-            f" · đã quyết định hôm nay: {data['decided_today']}"
+            f"  Expired: {data['expired']} (total)"
+            f" · decided today: {data['decided_today']}"
         )
         delegation = data.get("delegation") or {}
         if (
@@ -1586,33 +1598,37 @@ def format_human(status: Mapping[str, Any]) -> str:
         ):
             active = delegation.get("active")
             if isinstance(active, Mapping):
+                videos = delegation.get("videos_today", 0)
+                scripts = delegation.get("scripts_today", 0)
                 lines.append(
-                    "  Ủy quyền tự duyệt: đến "
+                    "  Auto-approval delegation: until "
                     + _format_time(float(active["expires_at"]), tz)
-                    + f" · tối đa {active['max_videos_per_day']} video/ngày"
-                    + f" · hôm nay: {delegation.get('videos_today', 0)} video,"
-                    f" {delegation.get('scripts_today', 0)} kịch bản"
+                    + " · up to "
+                    + _plural(int(active["max_videos_per_day"]), "video")
+                    + "/day"
+                    + f" · today: {_plural(videos, 'video')},"
+                    f" {_plural(scripts, 'script')}"
                 )
             else:
-                lines.append("  Ủy quyền tự duyệt: đang tắt")
+                lines.append("  Auto-approval delegation: off")
 
     lines.append("")
-    lines.append("Hàng đợi đăng:")
+    lines.append("Publish queues:")
     for name, queue in status["queues"].items():
         if not queue["present"]:
-            lines.append(f"- {name}: chưa có")
+            lines.append(f"- {name}: none yet")
             continue
-        state = "đang tạm dừng" if queue["paused"] else "chạy bình thường"
+        state = "paused" if queue["paused"] else "running normally"
         lines.append(f"- {name}: {state} · {_counts_line(queue['counts'])}")
         for job in queue["failed"]:
             parts = [
-                f"lỗi: {job['content_id']}",
+                f"error: {job['content_id']}",
                 str(job["account"]),
-                f"{job['attempts']} lần thử",
+                _plural(job["attempts"], "attempt"),
             ]
             if job["next_attempt_at"] is not None:
                 parts.append(
-                    "lần thử kế tiếp: "
+                    "next attempt: "
                     + _format_time(float(job["next_attempt_at"]), tz)
                 )
             if job["last_error"]:
@@ -1622,7 +1638,9 @@ def format_human(status: Mapping[str, Any]) -> str:
         if isinstance(scheduled, Mapping):
             upcoming = scheduled.get("upcoming") or []
             if upcoming:
-                lines.append(f"  Hẹn giờ: {len(upcoming)} video")
+                lines.append(
+                    f"  Scheduled: {_plural(len(upcoming), 'video')}"
+                )
                 for item in upcoming:
                     lines.append(
                         "  - "
@@ -1630,17 +1648,20 @@ def format_human(status: Mapping[str, Any]) -> str:
                             (
                                 str(item["content_id"]),
                                 str(item["account"]),
-                                "lên "
+                                "goes live "
                                 + _format_time(float(item["publish_at"]), tz),
                                 str(item["state"]),
                             )
                         )
                     )
             else:
-                lines.append("  Hẹn giờ: không có video nào")
+                lines.append("  Scheduled: no videos")
             cancellations = scheduled.get("cancellations") or []
             if cancellations:
-                lines.append(f"  Hủy hẹn 7 ngày qua: {len(cancellations)}")
+                lines.append(
+                    "  Scheduled cancellations (7 days):"
+                    f" {len(cancellations)}"
+                )
                 for item in cancellations:
                     outcome = str(item["outcome"])
                     lines.append(
@@ -1648,16 +1669,16 @@ def format_human(status: Mapping[str, Any]) -> str:
                         + " · ".join(
                             (
                                 str(item["content_id"]),
-                                "hủy "
+                                "cancelled "
                                 + _format_time(float(item["cancelled_at"]), tz),
-                                "lý do: " + str(item["reason"]),
-                                "kết quả: "
+                                "reason: " + str(item["reason"]),
+                                "outcome: "
                                 + _SCHEDULED_OUTCOME_LABELS.get(outcome, outcome),
                             )
                         )
                     )
             else:
-                lines.append("  Hủy hẹn 7 ngày qua: không có")
+                lines.append("  Scheduled cancellations (7 days): none")
 
     lines.append("")
     lines.extend(_format_intake_block(status.get("intake") or {}, tz))
@@ -1666,7 +1687,8 @@ def format_human(status: Mapping[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "Có job lỗi hoặc đã dừng sau số lần thử tối đa (mã thoát 1).",
+                "There are failed jobs or jobs stopped after the maximum"
+                " attempts (exit code 1).",
             ]
         )
     return "\n".join(lines)

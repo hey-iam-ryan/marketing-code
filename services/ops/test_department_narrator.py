@@ -20,10 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from department_narrator import (  # noqa: E402
     DepartmentNarrator,
+    DispatcherEvent,
     FRAME_REVIEW_MATCH_SKEW_SECONDS,
     FRAME_REVIEW_MATCH_WINDOW_SECONDS,
     NarratorSettings,
     NarratorStore,
+    PackageFacts,
+    _render_event,
     department_narrator_settings_from_env,
     filter_title,
 )
@@ -333,7 +336,7 @@ class LifecycleTest(NarratorCase):
         self.assertEqual(len(send.calls), 9)
         root = send.calls[0]
         self.assertIsNone(root["reply_to"])
-        self.assertIn("Trưởng phòng:", root["text"])
+        self.assertIn("Head of Department:", root["text"])
         self.assertIn(f"#{CARD}", root["text"])
         self.assertIn(CONTENT, root["text"])
         root_id = "101"
@@ -342,19 +345,24 @@ class LifecycleTest(NarratorCase):
 
         texts = [call["text"] for call in send.calls]
         self.assertIn("✍️ Copywriter:", texts[1])
-        self.assertIn("4 cảnh", texts[1])
-        self.assertIn("56 giây", texts[1])
+        self.assertIn("4 scenes", texts[1])
+        self.assertIn("56 seconds", texts[1])
         self.assertNotIn("https", texts[1])
         self.assertNotIn("**", texts[1])
         self.assertNotIn("evil.example", texts[1])
-        self.assertIn("🛡️ Brand Guard: 4/5, đạt", texts[2])
-        self.assertIn("🎬 Dựng video:", texts[3])
-        self.assertIn("bắt đầu dựng", texts[3])
-        self.assertIn("Xong: 54 giây, nhạc mysterious", texts[4])
-        self.assertIn("📦 Đóng gói: Gói đủ 5 file, caption 3 nền tảng", texts[5])
+        self.assertIn("🛡️ Brand Guard: 4/5, passed", texts[2])
+        self.assertIn("🎬 Video Editor:", texts[3])
+        self.assertIn("Starting the render", texts[3])
+        self.assertIn("Done: 54 seconds, music mysterious", texts[4])
+        self.assertIn(
+            "📦 Packaging: Package ready with 5 files, captions for 3 platforms",
+            texts[5],
+        )
         self.assertIn("📌 Publisher:", texts[6])
-        self.assertIn("Đã xếp hàng đăng: youtube-main, telegram-channel", texts[7])
-        self.assertIn(f"Đã đăng: YouTube https://youtu.be/{VIDEO_ID}", texts[8])
+        self.assertIn(
+            "Queued for publishing: youtube-main, telegram-channel", texts[7]
+        )
+        self.assertIn(f"Published: YouTube https://youtu.be/{VIDEO_ID}", texts[8])
 
     def test_sent_once_across_restarts(self):
         narrator, send = self.narrator()
@@ -384,7 +392,7 @@ class LifecycleTest(NarratorCase):
         narrator.tick(self.clock.value)
         self.assertEqual(len(send.calls), 2)
         self.assertIn("✍️ Copywriter:", send.calls[1]["text"])
-        self.assertIn("Bị chặn", send.calls[1]["text"])
+        self.assertIn("Blocked", send.calls[1]["text"])
         self.assertIn("Thẻ thiếu nguồn thứ hai", send.calls[1]["text"])
 
     def test_error_event_posts_once_and_hides_paths(self):
@@ -399,9 +407,9 @@ class LifecycleTest(NarratorCase):
         )
         narrator.tick(self.clock.value + 1)
         self.assertEqual(len(send.calls), 2)
-        self.assertIn("Kẹt ở", send.calls[1]["text"])
+        self.assertIn("Stuck at", send.calls[1]["text"])
         self.assertIn("[path]", send.calls[1]["text"])
-        self.assertIn("đã báo Trưởng phòng", send.calls[1]["text"])
+        self.assertIn("the Head of Department has been notified", send.calls[1]["text"])
         self.assertNotIn("/srv", send.calls[1]["text"])
         self.assertNotIn("https", send.calls[1]["text"])
 
@@ -432,7 +440,9 @@ def review_frame(
 class FrameReviewSummaryTest(NarratorCase):
     """T063 slice 3: câu tóm tắt review frame thêm vào đúng tin ``packaged``."""
 
-    BASE = "📦 Đóng gói: Gói đủ 5 file, caption 3 nền tảng."
+    BASE = (
+        "📦 Packaging: Package ready with 5 files, captions for 3 platforms."
+    )
 
     def seed_review(
         self,
@@ -517,7 +527,7 @@ class FrameReviewSummaryTest(NarratorCase):
         packaged = [
             call["text"]
             for call in send.calls
-            if call["text"].startswith("📦 Đóng gói:")
+            if call["text"].startswith("📦 Packaging:")
         ]
         self.assertTrue(packaged)
         return packaged[-1]
@@ -552,7 +562,7 @@ class FrameReviewSummaryTest(NarratorCase):
         return [
             call["text"]
             for call in send.calls
-            if call["text"].startswith("📦 Đóng gói:")
+            if call["text"].startswith("📦 Packaging:")
         ]
 
     def test_packaged_appends_the_review_summary(self):
@@ -574,7 +584,8 @@ class FrameReviewSummaryTest(NarratorCase):
         self.assertEqual(
             text,
             self.BASE
-            + " 🖼️ Kiểm hình: TB 3.8/5 trên 4 frame; cần xem cảnh s2 (chữ tràn).",
+            + " 🖼️ Frame check: avg 3.8/5 across 4 frames;"
+            " check scenes s2 (text overflow).",
         )
 
     def test_low_scenes_are_listed_once_in_video_order(self):
@@ -598,10 +609,10 @@ class FrameReviewSummaryTest(NarratorCase):
             avg_score=2.75,
         )
         text = self.narrate_packaged(review_db=review_db)
-        self.assertIn("TB 2.8/5 trên 4 frame", text)
-        self.assertIn("cần xem cảnh s2, s3", text)
-        self.assertEqual(text.count("chữ tràn"), 1)
-        self.assertIn("lỗi AI", text)
+        self.assertIn("avg 2.8/5 across 4 frames", text)
+        self.assertIn("check scenes s2, s3", text)
+        self.assertEqual(text.count("text overflow"), 1)
+        self.assertIn("AI artifact", text)
 
     def test_low_scene_list_is_capped_in_the_sentence(self):
         review_db = self.seed_review(
@@ -615,7 +626,8 @@ class FrameReviewSummaryTest(NarratorCase):
         self.assertEqual(
             text,
             self.BASE
-            + " 🖼️ Kiểm hình: TB 1.0/5 trên 4 frame; cần xem cảnh s1, s2, s3.",
+            + " 🖼️ Frame check: avg 1.0/5 across 4 frames;"
+            " check scenes s1, s2, s3.",
         )
 
     def test_no_review_keeps_the_sentence_byte_for_byte(self):
@@ -640,8 +652,8 @@ class FrameReviewSummaryTest(NarratorCase):
             created_at=NOW - FRAME_REVIEW_MATCH_WINDOW_SECONDS + 60.0,
         )
         text = self.narrate_packaged(review_db=review_db)
-        self.assertIn("TB 2.0/5", text)
-        self.assertIn("cần xem cảnh s2", text)
+        self.assertIn("avg 2.0/5", text)
+        self.assertIn("check scenes s2", text)
 
     def test_review_after_the_packaged_event_is_still_matched_within_the_skew(self):
         review_db = self.seed_review(
@@ -649,7 +661,7 @@ class FrameReviewSummaryTest(NarratorCase):
             avg_score=4.0,
             created_at=NOW + 5 + FRAME_REVIEW_MATCH_SKEW_SECONDS,
         )
-        self.assertIn("TB 4.0/5", self.narrate_packaged(review_db=review_db))
+        self.assertIn("avg 4.0/5", self.narrate_packaged(review_db=review_db))
 
     def test_review_from_an_earlier_packaging_is_not_attached_to_a_new_one(self):
         narrator, send = self.narrator()
@@ -675,7 +687,7 @@ class FrameReviewSummaryTest(NarratorCase):
             narrator.tick(self.clock.value)
         packaged = self.packaged_messages(send)
         self.assertEqual(len(packaged), 2)
-        self.assertIn("TB 1.0/5", packaged[0])
+        self.assertIn("avg 1.0/5", packaged[0])
         self.assertEqual(packaged[1], self.BASE)
 
     def test_repackage_with_a_fresh_review_shows_the_new_summary(self):
@@ -713,10 +725,12 @@ class FrameReviewSummaryTest(NarratorCase):
             narrator.tick(self.clock.value)
         packaged = self.packaged_messages(send)
         self.assertEqual(len(packaged), 2)
-        self.assertIn("TB 1.0/5", packaged[0])
+        self.assertIn("avg 1.0/5", packaged[0])
         self.assertEqual(
             packaged[1],
-            self.BASE + " 🖼️ Kiểm hình: TB 2.0/5 trên 1 frame; cần xem cảnh s7 (lỗi AI).",
+            self.BASE
+            + " 🖼️ Frame check: avg 2.0/5 across 1 frame;"
+            " check scenes s7 (AI artifact).",
         )
 
     def test_review_is_read_for_the_packaged_event_not_cached_from_an_earlier_one(self):
@@ -738,8 +752,8 @@ class FrameReviewSummaryTest(NarratorCase):
             narrator.tick(self.clock.value)
         packaged = self.packaged_messages(send)
         self.assertEqual(len(packaged), 1)
-        self.assertIn("TB 2.0/5", packaged[0])
-        self.assertIn("cần xem cảnh s3", packaged[0])
+        self.assertIn("avg 2.0/5", packaged[0])
+        self.assertIn("check scenes s3", packaged[0])
 
     def test_label_map_covers_every_label_of_the_frame_review_enum(self):
         from content.frame_review import ISSUE_LABELS  # noqa: PLC0415
@@ -760,7 +774,7 @@ class FrameReviewSummaryTest(NarratorCase):
         )
         text = self.narrate_packaged(review_db=review_db)
         self.assertEqual(
-            text, self.BASE + " 🖼️ Kiểm hình: bỏ qua (quota)."
+            text, self.BASE + " 🖼️ Frame check: skipped (quota)."
         )
 
     def test_hostile_scene_and_labels_cannot_inject_markup_or_links(self):
@@ -791,8 +805,8 @@ class FrameReviewSummaryTest(NarratorCase):
             "text_overflow",
         ):
             self.assertNotIn(forbidden, text)
-        self.assertIn("cần xem cảnh", text)
-        self.assertIn("chữ tràn", text)
+        self.assertIn("check scenes", text)
+        self.assertIn("text overflow", text)
 
     def test_resend_branch_keeps_its_text_and_gets_no_summary(self):
         review_db = self.seed_review(
@@ -800,7 +814,7 @@ class FrameReviewSummaryTest(NarratorCase):
         )
         self.assertEqual(
             self.narrate_packaged(review_db=review_db, resend=True),
-            "📦 Đóng gói: Gói đã đổi; gửi duyệt lại.",
+            "📦 Packaging: Package changed; sent for re-approval.",
         )
 
     def test_missing_review_module_keeps_the_sentence(self):
@@ -816,6 +830,45 @@ class FrameReviewSummaryTest(NarratorCase):
         path = self.root / "corrupt-video-reviews.db"
         path.write_bytes(b"not a sqlite database")
         self.assertEqual(self.narrate_packaged(review_db=path), self.BASE)
+
+
+class SingularTextTest(unittest.TestCase):
+    """Số đếm bằng 1 dùng danh từ số ít trong tin tiếng Anh."""
+
+    def event(self, from_state, to_state):
+        return DispatcherEvent(1, CONTENT, NOW, from_state, to_state)
+
+    def test_text_done_uses_singular_scene_and_second(self):
+        text = _render_event(
+            self.event("new", "text_done"),
+            None,
+            PackageFacts(scene_count=1, script_seconds=56),
+        )
+        self.assertEqual(
+            text,
+            "✍️ Copywriter: Script ready for vn-0202, 1 scene, 56 seconds."
+            " Sent to Brand Guard for scoring.",
+        )
+
+    def test_rendered_uses_singular_second(self):
+        text = _render_event(
+            self.event("rendering", "rendered"),
+            None,
+            PackageFacts(rendered_seconds=1),
+        )
+        self.assertEqual(text, "🎬 Video Editor: Done: 1 second")
+
+    def test_packaged_uses_singular_file_and_platform(self):
+        text = _render_event(
+            self.event("rendered", "packaged"),
+            None,
+            PackageFacts(file_count=1, caption_platforms=1),
+        )
+        self.assertEqual(
+            text,
+            "📦 Packaging: Package ready with 1 file,"
+            " captions for 1 platform.",
+        )
 
 
 class PublishedLinkTest(NarratorCase):
@@ -837,7 +890,7 @@ class PublishedLinkTest(NarratorCase):
         calls = self.publish_telegram("-1001234567890")
         self.assertEqual(len(calls), 1)
         text = calls[0]["text"]
-        self.assertIn("đã đăng lên kênh telegram", text.casefold())
+        self.assertIn("published to the telegram channel", text.casefold())
         self.assertNotIn("1001234567890", text)
         self.assertNotIn("4242", text)
         self.assertNotIn("t.me/c", text)
@@ -876,9 +929,9 @@ class BackfillTest(NarratorCase):
         narrator.tick(NOW + 20_010)
         texts = [call["text"] for call in send.calls]
         self.assertEqual(len(texts), 2)
-        self.assertIn("bỏ qua", texts[0].casefold())
+        self.assertIn("skipped", texts[0].casefold())
         self.assertIn("3", texts[0])
-        self.assertIn("Dựng video", texts[1])
+        self.assertIn("Video Editor", texts[1])
 
         narrator.tick(NOW + 20_020)
         self.assertEqual(len(send.calls), 2)
@@ -955,8 +1008,8 @@ class OrderingTest(NarratorCase):
 
         narrator.tick(NOW + 100)  # gửi lại tin bước, rồi mới kể lỗi
         self.assertEqual(len(calls), 3)
-        self.assertIn("Nhận thẻ", calls[1])
-        self.assertIn("Kẹt ở", calls[2])
+        self.assertIn("New card", calls[1])
+        self.assertIn("Stuck at", calls[2])
 
     def test_published_message_waits_for_the_step_message_backoff(self):
         calls = []
@@ -978,10 +1031,10 @@ class OrderingTest(NarratorCase):
 
         narrator.tick(NOW + 1)
         self.assertEqual(len(calls), 1)
-        self.assertFalse(any("Đã đăng" in text for text in calls))
+        self.assertFalse(any("Published" in text for text in calls))
 
         narrator.tick(NOW + 100)
-        self.assertTrue(any("Đã đăng" in text for text in calls))
+        self.assertTrue(any("Published" in text for text in calls))
 
 
 class ErrorScanTest(NarratorCase):
@@ -1017,7 +1070,7 @@ class ErrorScanTest(NarratorCase):
         self.store.set_error(CONTENT, "bước chữ: lỗi kết nối", NOW + 3)
         narrator.tick(NOW + 4)
         self.assertEqual(len(send.calls), 2)
-        self.assertIn("Kẹt ở", send.calls[1]["text"])
+        self.assertIn("Stuck at", send.calls[1]["text"])
 
 
 class RejectedReasonTest(NarratorCase):

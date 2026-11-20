@@ -277,8 +277,8 @@ A non-empty `last_error` during `rendering` may only be a stale-wait note (a slo
 is still waiting, not necessarily a failure; read `stopped` and `step_attempts` before concluding
 "failed". `stopped: true` means the retry limit was reached and a human must act (the Dispatcher retries
 only after the card is marked `tt:ready` again). If the tool returns `stale: true`/`ok: false` with a
-`code` and `error` (for example "Ops chưa cập nhật trạng thái N phút; có thể Ops đang dừng"), report
-that exact message to the Director and do not guess the state from old data.
+`code` and `error` (for example "Ops has not updated its status for N minutes; Ops may be stopped"),
+report that exact message to the Director and do not guess the state from old data.
 
 **Never** use the script-package manifest state (`list_script_drafts`) to decide whether a video is
 rendering or stuck. `script_approved` only means the **script was approved**; the value does not change

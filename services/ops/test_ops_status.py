@@ -218,28 +218,28 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(code, 1, self.err.getvalue())
         self.assertEqual(self.err.getvalue(), "")
         text = self.out.getvalue()
-        self.assertIn("Trạng thái Ops —", text)
+        self.assertIn("Ops status —", text)
         self.assertIn("(Asia/Saigon)", text)
-        self.assertIn("Dispatcher (DISPATCHER_STATE_DB): 3 job", text)
+        self.assertIn("Dispatcher (DISPATCHER_STATE_DB): 3 jobs", text)
         self.assertIn(
             "new: 1 · text_done: 1 · script_review: 0 · rendering: 0 · rendered: 0"
             " · packaged: 0 · package_review: 0 · queued: 1 · rejected: 0",
             text,
         )
-        self.assertIn("vn-0001 · thẻ #11 · new · 1 giờ 0 phút", text)
-        self.assertIn("đã dừng sau 5 lần thử", text)
-        self.assertIn("vn-0003 · thẻ #13 · text_done · 30 phút", text)
-        self.assertNotIn("vn-0002 · thẻ", text)
-        self.assertIn("Duyệt (APPROVAL_STATE_DB): 1 yêu cầu chờ", text)
-        self.assertIn("package · vn-0001 · AbCdEfGh · 2 giờ 0 phút", text)
-        self.assertIn("Hết hiệu lực: 1 (tổng) · đã quyết định hôm nay: 1", text)
+        self.assertIn("vn-0001 · card #11 · new · 1 hour 0 minutes", text)
+        self.assertIn("stopped after 5 attempts", text)
+        self.assertIn("vn-0003 · card #13 · text_done · 30 minutes", text)
+        self.assertNotIn("vn-0002 · card", text)
+        self.assertIn("Approvals (APPROVAL_STATE_DB): 1 pending request", text)
+        self.assertIn("package · vn-0001 · AbCdEfGh · 2 hours 0 minutes", text)
+        self.assertIn("Expired: 1 (total) · decided today: 1", text)
         self.assertIn(
-            "- ops: đang tạm dừng · queued: 1 · sending: 0 · sent: 1 · failed: 1"
+            "- ops: paused · queued: 1 · sending: 0 · sent: 1 · failed: 1"
             " · cancelled: 0",
             text,
         )
-        self.assertIn("vn-0003 · telegram-main · 1 lần thử", text)
-        self.assertIn("mã thoát 1", text)
+        self.assertIn("vn-0003 · telegram-main · 1 attempt", text)
+        self.assertIn("exit code 1", text)
         # Lỗi được làm sạch trước khi in.
         self.assertIn("[url]", text)
         self.assertIn("[path]", text)
@@ -257,7 +257,7 @@ class StatusTest(unittest.TestCase):
 
         self.assertEqual(code, 0, self.err.getvalue())
         self.assertEqual(self.err.getvalue(), "")
-        self.assertGreaterEqual(self.out.getvalue().count("chưa có"), 3)
+        self.assertGreaterEqual(self.out.getvalue().count("none yet"), 3)
         self.assertFalse((self.root / "missing").exists())
 
     def test_exit_zero_when_nothing_is_failing(self):
@@ -287,8 +287,8 @@ class StatusTest(unittest.TestCase):
         code = self.run_status()
 
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertNotIn("mã thoát 1", self.out.getvalue())
-        self.assertIn("Không có job đang chạy hoặc lỗi.", self.out.getvalue())
+        self.assertNotIn("exit code 1", self.out.getvalue())
+        self.assertIn("No running or failed jobs.", self.out.getvalue())
 
     # ------------------------------------------------------------------ JSON
 
@@ -392,9 +392,9 @@ class StatusTest(unittest.TestCase):
 
         self.assertEqual(code, 1)  # job lỗi của dispatcher vẫn giữ mã thoát 1
         text = self.out.getvalue()
-        self.assertIn("Ủy quyền tự duyệt: đến ", text)
-        self.assertIn("tối đa 3 video/ngày", text)
-        self.assertIn("hôm nay: 1 video, 0 kịch bản", text)
+        self.assertIn("Auto-approval delegation: until ", text)
+        self.assertIn("up to 3 videos/day", text)
+        self.assertIn("today: 1 video, 0 scripts", text)
 
     def test_dispatcher_jobs_reader_reports_state_age_and_safe_error(self):
         self.build_all()
@@ -434,7 +434,7 @@ class StatusTest(unittest.TestCase):
         self.assertIs(data["present"], False)
         self.assertIs(data["stale"], False)
         self.assertEqual(data["code"], "status_snapshot_missing")
-        self.assertIn("Ops chưa cập nhật trạng thái", data["error"])
+        self.assertIn("Ops has not updated its status", data["error"])
         self.assertEqual(data["jobs"], [])
         self.assertEqual(data["counts"][dispatcher.NEW], 0)
         self.assertFalse((self.root / "missing.json").exists())
@@ -454,7 +454,7 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(data["code"], "status_snapshot_stale")
         self.assertEqual(
             data["error"],
-            "Ops chưa cập nhật trạng thái 10 phút; có thể Ops đang dừng",
+            "Ops has not updated its status for 10 minutes; Ops may be stopped",
         )
         self.assertEqual(data["age_seconds"], 600)
         self.assertTrue(data["jobs"])
@@ -494,7 +494,7 @@ class StatusTest(unittest.TestCase):
             ops_status.collect_dispatcher_jobs(self.env, NOW)
 
         self.assertEqual(caught.exception.code, "status_snapshot_unreadable")
-        self.assertIn("có thể Ops đang dừng", str(caught.exception))
+        self.assertIn("Ops may be stopped", str(caught.exception))
 
     def test_approval_target_queues_are_used_when_report_queues_are_unset(self):
         self.build_queue(paused=False)
@@ -779,22 +779,22 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(code, 0, self.err.getvalue())
         self.assertEqual(self.err.getvalue(), "")
         text = self.out.getvalue()
-        self.assertIn("Dòng thời gian vn-0001 —", text)
+        self.assertIn("Timeline vn-0001 —", text)
         self.assertIn("(Asia/Saigon)", text)
         self.assertIn("new → text_done", text)
         self.assertIn("kich-ban", text)
         self.assertIn("giong-doc+dung", text)
         self.assertIn("caption", text)
-        self.assertEqual(text.count("Giám đốc chờ duyệt"), 2)
+        self.assertEqual(text.count("Waiting for the Director"), 2)
         self.assertIn("script", text)
         self.assertIn("package", text)
         self.assertIn("ops · telegram-main", text)
-        self.assertIn("- kich-ban: 10 phút", text)
-        self.assertIn("- giong-doc+dung: 40 phút", text)
-        self.assertIn("- caption: 5 phút", text)
-        self.assertIn("- duyet-sua: 25 phút", text)
-        self.assertIn("- dang: 20 phút", text)
-        self.assertIn("Tổng: 1 giờ 42 phút", text)
+        self.assertIn("- kich-ban: 10 minutes", text)
+        self.assertIn("- giong-doc+dung: 40 minutes", text)
+        self.assertIn("- caption: 5 minutes", text)
+        self.assertIn("- duyet-sua: 25 minutes", text)
+        self.assertIn("- dang: 20 minutes", text)
+        self.assertIn("Total: 1 hour 42 minutes", text)
 
     def test_json_output_has_steps_waits_publishes_and_total(self):
         self.build_lifecycle()
@@ -836,7 +836,7 @@ class TimelineTest(unittest.TestCase):
 
         waits = {wait["kind"]: wait for wait in data["approval_waits"]}
         self.assertEqual(set(waits), {"script", "package"})
-        self.assertEqual(waits["script"]["label"], "Giám đốc chờ duyệt")
+        self.assertEqual(waits["script"]["label"], "Waiting for the Director")
         self.assertEqual(waits["script"]["short_id"], "ScriptAA")
         self.assertEqual(waits["script"]["created_at"], self.t0 + 660)
         self.assertEqual(waits["script"]["decided_at"], self.t0 + 1_560)
@@ -894,7 +894,7 @@ class TimelineTest(unittest.TestCase):
         self.out = io.StringIO()
         code = self.run_timeline()
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertIn("chưa có số liệu", self.out.getvalue())
+        self.assertIn("no data yet", self.out.getvalue())
 
         # Lệnh chỉ đọc không được tạo bảng mới trên DB cũ.
         conn = sqlite3.connect(self.dispatcher_db)
@@ -947,7 +947,7 @@ class TimelineTest(unittest.TestCase):
         code = self.run_timeline()
         self.assertEqual(code, 0, self.err.getvalue())
         self.assertIn(
-            "script_review → rendering · bắt đầu chưa có số liệu",
+            "script_review → rendering · start no data yet",
             self.out.getvalue(),
         )
 
@@ -989,7 +989,7 @@ class TimelineTest(unittest.TestCase):
         code = self.run_timeline()
         self.assertEqual(code, 0, self.err.getvalue())
         self.assertIn(
-            "text_done → script_review · bắt đầu chưa có số liệu",
+            "text_done → script_review · start no data yet",
             self.out.getvalue(),
         )
 
@@ -1005,7 +1005,7 @@ class TimelineTest(unittest.TestCase):
         )
 
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertIn("chưa có số liệu", self.out.getvalue())
+        self.assertIn("no data yet", self.out.getvalue())
 
     def test_publish_remote_id_is_sanitized_and_capped(self):
         self.dispatcher_clock["now"] = self.t0
@@ -1085,7 +1085,7 @@ class TimelineTest(unittest.TestCase):
                 self.assertIn("python3 -m ops_status", self.err.getvalue())
 
 
-INTAKE_HEADING = "Thẻ từ board (Kanban intake, KANBAN_INTAKE_STATE_DB)"
+INTAKE_HEADING = "Board cards (Kanban intake, KANBAN_INTAKE_STATE_DB)"
 
 
 class IntakeStatusTest(unittest.TestCase):
@@ -1196,7 +1196,7 @@ class IntakeStatusTest(unittest.TestCase):
         self.out = io.StringIO()
         code = self.run_status()
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertIn(f"{INTAKE_HEADING}: chưa có", self.out.getvalue())
+        self.assertIn(f"{INTAKE_HEADING}: none yet", self.out.getvalue())
 
         # JSON cũ vẫn còn nguyên và version không đổi khi chỉ thêm khóa.
         self.assertEqual(data["version"], 1)
@@ -1216,8 +1216,8 @@ class IntakeStatusTest(unittest.TestCase):
         self.out = io.StringIO()
         code = self.run_status()
         self.assertEqual(code, 0, self.err.getvalue())
-        self.assertIn(f"{INTAKE_HEADING}: 0 thẻ", self.out.getvalue())
-        self.assertIn("Chưa có thẻ nào.", self.out.getvalue())
+        self.assertIn(f"{INTAKE_HEADING}: 0 cards", self.out.getvalue())
+        self.assertIn("No cards yet.", self.out.getvalue())
 
     def test_unreadable_intake_db_does_not_break_status(self):
         pathlib.Path(self.intake_db).write_bytes(b"not a sqlite database at all" * 100)
@@ -1342,9 +1342,9 @@ class IntakeStatusTest(unittest.TestCase):
         code = self.run_status()
         self.assertEqual(code, 0, self.err.getvalue())
         text = self.out.getvalue()
-        self.assertIn("Đã hủy: t_k1 · vn-0400 · Dispatcher: rejected", text)
-        self.assertIn("Đã hủy: t_k2 · vn-0401 · Dispatcher: không có job", text)
-        self.assertNotIn("Đã hủy: t_k3", text)
+        self.assertIn("Cancelled: t_k1 · vn-0400 · Dispatcher: rejected", text)
+        self.assertIn("Cancelled: t_k2 · vn-0401 · Dispatcher: no job", text)
+        self.assertNotIn("Cancelled: t_k3", text)
 
     # ------------------------------------------------------------------ an toàn
 
@@ -1403,7 +1403,7 @@ class IntakeStatusTest(unittest.TestCase):
 
     # ------------------------------------------------------------------ văn bản
 
-    def test_text_output_has_the_vietnamese_intake_block(self):
+    def test_text_output_has_the_english_intake_block(self):
         self.create_schema()
         self.build_rejected_job()
         self.insert("t_k1", 400, "vn-0400", "cancelled", NOW - 120, NOW - 60)
@@ -1413,28 +1413,28 @@ class IntakeStatusTest(unittest.TestCase):
 
         self.assertEqual(code, 0, self.err.getvalue())
         text = self.out.getvalue()
-        self.assertIn(f"{INTAKE_HEADING}: 2 thẻ", text)
+        self.assertIn(f"{INTAKE_HEADING}: 2 cards", text)
         self.assertIn(
-            "Theo trạng thái: đã tạo: 1 · đã hủy: 1 · bị từ chối: 0"
-            " · lỗi: 0 · khác: 0",
+            "By state: created: 1 · cancelled: 1 · rejected: 0"
+            " · error: 0 · other: 0",
             text,
         )
-        self.assertIn("Gần nhất:", text)
+        self.assertIn("Latest:", text)
         self.assertIn(
             f"- t_c1 · Issue #401 · vn-0401 · created"
-            f" · tạo {self.local_time(NOW - 60)}"
-            f" · cập nhật {self.local_time(NOW)}",
+            f" · created at {self.local_time(NOW - 60)}"
+            f" · updated at {self.local_time(NOW)}",
             text,
         )
         self.assertIn(
             f"- t_k1 · Issue #400 · vn-0400 · cancelled"
-            f" · tạo {self.local_time(NOW - 120)}"
-            f" · cập nhật {self.local_time(NOW - 60)}",
+            f" · created at {self.local_time(NOW - 120)}"
+            f" · updated at {self.local_time(NOW - 60)}",
             text,
         )
-        self.assertIn("Đã hủy: t_k1 · vn-0400 · Dispatcher: rejected", text)
-        self.assertIn("Trùng số Issue/content_id: không có", text)
-        self.assertNotIn("mã thoát 1", text)
+        self.assertIn("Cancelled: t_k1 · vn-0400 · Dispatcher: rejected", text)
+        self.assertIn("Duplicate issue/content_id: none", text)
+        self.assertNotIn("exit code 1", text)
 
 
 class FakeScheduledPlatform(FakePlatform):
@@ -1709,16 +1709,16 @@ class ScheduledPublishStatusTest(unittest.TestCase):
 
         self.assertEqual(code, 0, self.err.getvalue())
         text = self.out.getvalue()
-        self.assertIn("Hẹn giờ: 1 video", text)
+        self.assertIn("Scheduled: 1 video", text)
         self.assertIn(
-            f"- vn-1001 · youtube-main · lên {self.local_time(NOW + 3600)} · sent",
+            f"- vn-1001 · youtube-main · goes live {self.local_time(NOW + 3600)} · sent",
             text,
         )
-        self.assertIn("Hủy hẹn 7 ngày qua: 1", text)
+        self.assertIn("Scheduled cancellations (7 days): 1", text)
         self.assertIn(
-            f"- vn-1002 · hủy {self.local_time(NOW)}"
-            " · lý do: gọi [url] lỗi tại [path] [token]"
-            " · kết quả: đã hủy, video không lên",
+            f"- vn-1002 · cancelled {self.local_time(NOW)}"
+            " · reason: gọi [url] lỗi tại [path] [token]"
+            " · outcome: cancelled, video did not go live",
             text,
         )
         self.assertNotIn("https://", text)

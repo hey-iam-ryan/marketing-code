@@ -79,41 +79,41 @@ _HTML_TAG_RE = re.compile(r"<[^>]{0,300}>")
 _SAFE_CHARS = frozenset(" .,:;!?'\"()[]-–—…«»&%+")
 _CAPTION_PLATFORMS = ("youtube", "telegram", "x")
 _FRAME_REVIEW_STATUSES = frozenset({"reviewed", "partial", "review_skipped"})
-# Ánh xạ nhãn lỗi cố định sang câu tiếng Việt. Nhãn lạ bị bỏ, nên chữ do model viết
+# Ánh xạ nhãn lỗi cố định sang câu tiếng Anh. Nhãn lạ bị bỏ, nên chữ do model viết
 # không bao giờ vào Telegram.
 _FRAME_REVIEW_LABELS: Mapping[str, str] = {
-    "text_overflow": "chữ tràn",
-    "text_overlap": "chữ đè",
-    "text_hard_to_read": "chữ khó đọc",
-    "ai_artifact": "lỗi AI",
-    "distorted_image": "hình méo",
-    "off_brand": "lệch brand",
-    "empty_scene": "cảnh trống",
-    "real_person_likeness": "mặt giống người thật",
-    "low_contrast": "tương phản thấp",
-    "other": "khác",
+    "text_overflow": "text overflow",
+    "text_overlap": "text overlap",
+    "text_hard_to_read": "hard to read",
+    "ai_artifact": "AI artifact",
+    "distorted_image": "distorted image",
+    "off_brand": "off brand",
+    "empty_scene": "empty scene",
+    "real_person_likeness": "real person likeness",
+    "low_contrast": "low contrast",
+    "other": "other",
 }
 
 _ROLE_BY_STATE: Mapping[str, tuple[str, str]] = {
-    "new": ("", "Trưởng phòng"),
+    "new": ("", "Head of Department"),
     "text_done": ("✍️", "Copywriter"),
     "script_review": ("🛡️", "Brand Guard"),
-    "rendering": ("🎬", "Dựng video"),
-    "rendered": ("🎬", "Dựng video"),
-    "packaged": ("📦", "Đóng gói"),
+    "rendering": ("🎬", "Video Editor"),
+    "rendered": ("🎬", "Video Editor"),
+    "packaged": ("📦", "Packaging"),
     "package_review": ("📌", "Publisher"),
     "queued": ("📌", "Publisher"),
-    "rejected": ("⚠️", "Trưởng phòng"),
+    "rejected": ("⚠️", "Head of Department"),
 }
 _STEP_LABELS = {
-    "new": "bước chữ",
-    "text_done": "bước chữ",
-    "script_review": "duyệt kịch bản",
-    "render": "dựng video",
-    "rendering": "dựng video",
-    "rendered": "đóng gói",
-    "packaged": "gửi duyệt gói",
-    "package_review": "duyệt gói",
+    "new": "writing step",
+    "text_done": "writing step",
+    "script_review": "script review",
+    "render": "video render",
+    "rendering": "video render",
+    "rendered": "packaging",
+    "packaged": "package approval",
+    "package_review": "package review",
 }
 
 
@@ -254,7 +254,15 @@ def _seconds(value: object) -> str:
         return ""
     if abs(number - round(number)) < 0.05:
         return f"{int(round(number))}"
-    return f"{number:.1f}".replace(".", ",")
+    return f"{number:.1f}"
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def _seconds_label(seconds: str) -> str:
+    return f"{seconds} second" if seconds == "1" else f"{seconds} seconds"
 
 
 def _persona(state: str) -> str:
@@ -615,21 +623,23 @@ def _read_job(conn: sqlite3.Connection | None, content_id: str) -> JobView | Non
 def _frame_review_sentence(facts: FrameReviewFacts | None) -> str:
     """Câu thêm cho tin ``packaged``; rỗng khi chưa có review hoặc chưa có điểm.
 
-    Mẫu cố định, không gọi LLM: nhãn lỗi qua ánh xạ tiếng Việt, không kèm câu gợi ý.
+    Mẫu cố định, không gọi LLM: nhãn lỗi qua ánh xạ tiếng Anh, không kèm câu gợi ý.
     """
     if facts is None:
         return ""
     if facts.status == "review_skipped":
         suffix = f" ({facts.skip_reason})" if facts.skip_reason else ""
-        return f"🖼️ Kiểm hình: bỏ qua{suffix}."
+        return f"🖼️ Frame check: skipped{suffix}."
     if facts.avg_score is None:
         return ""
+    frames = facts.frames_reviewed or 0
+    frame_word = "frame" if frames == 1 else "frames"
     line = (
-        f"🖼️ Kiểm hình: TB {facts.avg_score:.1f}/5 trên"
-        f" {facts.frames_reviewed or 0} frame"
+        f"🖼️ Frame check: avg {facts.avg_score:.1f}/5 across"
+        f" {frames} {frame_word}"
     )
     if facts.low_scenes:
-        line += "; cần xem cảnh " + ", ".join(facts.low_scenes)
+        line += "; check scenes " + ", ".join(facts.low_scenes)
     if facts.labels:
         rendered = ", ".join(_FRAME_REVIEW_LABELS[label] for label in facts.labels)
         line += f" ({rendered})"
@@ -640,7 +650,7 @@ def _render_event(
     event: DispatcherEvent, job: JobView | None, facts: PackageFacts
 ) -> str:
     """Mẫu câu cố định cho một lần chuyển bước; không dùng LLM, không đọc DB."""
-    content_id = _plain_text(event.content_id, limit=48) or "(không rõ mã)"
+    content_id = _plain_text(event.content_id, limit=48) or "(unknown id)"
     card = f"#{job.card_number}" if job is not None and job.card_number else ""
     title = facts.title
     titled = f"“{title}”" if title else content_id
@@ -648,71 +658,91 @@ def _render_event(
     source = event.from_state or ""
 
     if event.from_state is None and target == "new":
-        prefix = f"Nhận thẻ {card} · " if card else "Nhận thẻ mới · "
-        return f"Trưởng phòng: {prefix}{content_id}, giao Copywriter."
+        prefix = f"New card {card} · " if card else "New card · "
+        return f"Head of Department: {prefix}{content_id}, assigned to Copywriter."
 
     if target == "text_done":
         if source and source != "new":
             return (
-                "🛡️ Brand Guard: Kịch bản đã đổi sau khi duyệt;"
-                " trả Copywriter sửa và duyệt lại."
+                "🛡️ Brand Guard: Script changed after approval;"
+                " sending it back to the Copywriter to fix and re-review."
             )
-        line = f"✍️ Copywriter: Viết xong kịch bản {titled}"
+        line = f"✍️ Copywriter: Script ready for {titled}"
         parts = []
         if facts.scene_count:
-            parts.append(f"{facts.scene_count} cảnh")
+            parts.append(_plural(facts.scene_count, "scene"))
         seconds = _seconds(facts.script_seconds)
         if seconds:
-            parts.append(f"{seconds} giây")
+            parts.append(_seconds_label(seconds))
         if parts:
             line += ", " + ", ".join(parts)
-        return line + ". Gửi Brand Guard chấm."
+        return line + ". Sent to Brand Guard for scoring."
 
     if target == "script_review":
         if facts.score is None:
-            return "🛡️ Brand Guard: chưa có điểm — chuyển anh duyệt kịch bản."
-        verdict = "chưa đạt" if facts.passed is False else "đạt"
+            return (
+                "🛡️ Brand Guard: no score yet —"
+                " sent to the Director for script approval."
+            )
+        verdict = "failed" if facts.passed is False else "passed"
         line = f"🛡️ Brand Guard: {facts.score}/5, {verdict}"
         if facts.threshold is not None:
-            line += f" (ngưỡng {facts.threshold})"
+            line += f" (threshold {facts.threshold})"
         if facts.passed is False:
             if facts.guard_reason:
-                line += f" vì {facts.guard_reason}"
-            return line + "; trả Copywriter sửa."
-        return line + " — chuyển anh duyệt kịch bản."
+                line += f" because {facts.guard_reason}"
+            return line + "; sending it back to the Copywriter."
+        return line + " — sent to the Director for script approval."
 
     if target == "rendering":
-        return f"🎬 Dựng video: Em bắt đầu dựng {titled}…"
+        return f"🎬 Video Editor: Starting the render for {titled}…"
 
     if target == "rendered":
         seconds = _seconds(facts.rendered_seconds or facts.script_seconds)
-        line = f"🎬 Dựng video: Xong: {seconds} giây" if seconds else "🎬 Dựng video: Xong."
+        line = (
+            f"🎬 Video Editor: Done: {_seconds_label(seconds)}"
+            if seconds
+            else "🎬 Video Editor: Done."
+        )
         if facts.music_mood:
-            line = line.rstrip(".") + f", nhạc {facts.music_mood}."
+            line = line.rstrip(".") + f", music {facts.music_mood}."
         return line
 
     if target == "packaged":
         if source == "package_review":
-            return "📦 Đóng gói: Gói đã đổi; gửi duyệt lại."
+            return "📦 Packaging: Package changed; sent for re-approval."
         if facts.file_count is not None:
-            line = f"📦 Đóng gói: Gói đủ {facts.file_count} file"
+            line = (
+                "📦 Packaging: Package ready with "
+                f"{_plural(facts.file_count, 'file')}"
+            )
             if facts.caption_platforms is not None:
-                line += f", caption {facts.caption_platforms} nền tảng"
+                line += (
+                    ", captions for "
+                    f"{_plural(facts.caption_platforms, 'platform')}"
+                )
             text = line + "."
         else:
-            text = "📦 Đóng gói: Gói đã đóng xong."
+            text = "📦 Packaging: Package is complete."
         review = _frame_review_sentence(facts.frame_review)
         if not review:
             return text
         return f"{text} {review}"
 
     if target == "package_review":
-        return f"📌 Publisher: Gói {titled} đang chờ anh duyệt."
+        return (
+            f"📌 Publisher: Package {titled} is waiting for the"
+            " Director's approval."
+        )
 
     if target == "queued":
         if facts.targets:
-            return "📌 Publisher: Đã xếp hàng đăng: " + ", ".join(facts.targets) + "."
-        return "📌 Publisher: Đã xếp hàng đăng."
+            return (
+                "📌 Publisher: Queued for publishing: "
+                + ", ".join(facts.targets)
+                + "."
+            )
+        return "📌 Publisher: Queued for publishing."
 
     if target == "rejected":
         # "Người phụ trách bước": thẻ mới/bước chữ thuộc Copywriter, không phải Trưởng phòng.
@@ -724,13 +754,16 @@ def _render_event(
                 "" if raw_reason is None else raw_reason, limit=120
             ),
             limit=120,
-        ) or "không rõ lý do"
-        return f"{persona}: ❌ Bị chặn — {reason}; đã báo Trưởng phòng."
+        ) or "unknown reason"
+        return (
+            f"{persona}: ❌ Blocked — {reason};"
+            " the Head of Department has been notified."
+        )
 
     persona = _persona(source or target)
     return (
-        f"{persona}: {content_id} chuyển"
-        f" {source or 'mới'} → {target}."
+        f"{persona}: {content_id} moved"
+        f" {source or 'new'} → {target}."
     )
 
 
@@ -740,16 +773,16 @@ def _render_error(job: JobView) -> str:
     reason = _plain_text(
         _sanitize_error_detail(job.last_error, limit=160), limit=160
     )
-    label = _STEP_LABELS.get(step, "xử lý")
+    label = _STEP_LABELS.get(step, "processing")
     # Dispatcher đã ghi sẵn "<bước>: <lỗi>"; dùng nhãn đó thay vì lặp lại.
     head, separator, tail = reason.partition(": ")
     if separator and tail and len(head) <= 40:
         label = _plain_text(head, limit=40) or label
         reason = tail
-    reason = reason or "không rõ lý do"
+    reason = reason or "unknown reason"
     return (
-        f"{_persona(role_state)}: ⚠️ Kẹt ở {label}: {reason};"
-        " đã báo Trưởng phòng."
+        f"{_persona(role_state)}: ⚠️ Stuck at {label}: {reason};"
+        " the Head of Department has been notified."
     )
 
 
@@ -772,7 +805,7 @@ def _published_link(
             return "Telegram", f"https://t.me/{chat[1:]}/{token}"
         return "Telegram", ""
     if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token):
-        return name, f"mã {token}"
+        return name, f"id {token}"
     return name, ""
 
 
@@ -1198,7 +1231,7 @@ class DepartmentNarrator:
     def _packaged_facts(self, event: DispatcherEvent) -> PackageFacts:
         """Số liệu gói kèm review frame **của chính sự kiện ``packaged`` này**.
 
-        Nhánh "Gói đã đổi; gửi duyệt lại" (nguồn ``package_review``) không hiện câu tóm
+        Nhánh "Package changed; sent for re-approval" (nguồn ``package_review``) không hiện câu tóm
         tắt, nên không đọc DB review cho nhánh đó.
         """
         facts = self._facts(event.content_id)
@@ -1288,8 +1321,9 @@ class DepartmentNarrator:
         hours = self.settings.backfill_window_seconds / 3600.0
         window = str(int(hours)) if hours.is_integer() else f"{hours:.1f}"
         return (
-            f"Trưởng phòng: Bỏ qua {count} bước cũ hơn {window} giờ"
-            " để topic khỏi ngập; kể tiếp từ bây giờ."
+            f"Head of Department: Skipped {_plural(count, 'step')} older than"
+            f" {window} hours"
+            " to avoid flooding the topic; narrating from now on."
         )
 
     def _narrate_errors(self, now: float) -> bool:
@@ -1404,11 +1438,11 @@ class DepartmentNarrator:
                         self.settings.telegram_chat_id,
                     )
                     if link:
-                        text = f"📌 Publisher: Đã đăng: {platform} {link}."
+                        text = f"📌 Publisher: Published: {platform} {link}."
                     elif platform == "Telegram":
-                        text = "📌 Publisher: Đã đăng lên kênh Telegram."
+                        text = "📌 Publisher: Published to the Telegram channel."
                     else:
-                        text = f"📌 Publisher: Đã đăng: {platform}."
+                        text = f"📌 Publisher: Published: {platform}."
                     if not self._deliver(key, content_id, text, now):
                         self._blocked_content.add(content_id)
                         break

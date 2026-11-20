@@ -341,7 +341,7 @@ class BuildReportsTest(unittest.TestCase):
         self.assertEqual(transport.calls[0]['body']['message_thread_id'], 17)
         self.assertEqual(transport.calls[0]['timeout'], REPORT_SEND_TIMEOUT_SECONDS)
         self.assertEqual(REPORT_SEND_TIMEOUT_SECONDS, 5.0)
-        self.assertIn('Báo cáo sáng Ops', transport.calls[0]['body']['text'])
+        self.assertIn('Ops morning report', transport.calls[0]['body']['text'])
         self.assertEqual(reports.tick(at(2026, 11, 11, 7, 31)), [])
         self.assertEqual(len(transport.calls), 1)
 
@@ -374,8 +374,8 @@ class BuildReportsTest(unittest.TestCase):
         reports.tick(at(2026, 11, 11, 7, 30))
 
         text = transport.calls[0]['body']['text']
-        self.assertIn('Đường ống nội dung:', text)
-        self.assertIn('vn-0001 · thẻ #1', text)
+        self.assertIn('Content pipeline:', text)
+        self.assertIn('vn-0001 · card #1', text)
         self.assertIn('lỗi tạm thời', text)
         self.assertNotIn(dispatcher_db, text)
         self.assertNotIn('missing-approvals.db', text)

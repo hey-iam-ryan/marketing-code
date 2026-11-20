@@ -66,7 +66,7 @@ class ReportSectionTest(unittest.TestCase):
         self.assertIn("analyst", report)
         self.assertIn("Phân tích tuần", message)
         self.assertIn("Top 1", message)
-        self.assertIn("Theo nền tảng:", message)
+        self.assertIn("By platform:", message)
 
     def test_morning_report_has_no_analyst_field_by_default(self):
         report = build_report(ReportKind.MORNING, {}, NOW)
@@ -79,7 +79,7 @@ class ReportSectionTest(unittest.TestCase):
             ReportKind.WEEKLY, {}, NOW, analyst={"version": 1}
         )
         message = format_message(report)
-        self.assertIn("Báo cáo tuần Ops", message)
+        self.assertIn("Ops weekly report", message)
 
     def test_line_limit_and_length_are_enforced(self):
         section = {
@@ -160,7 +160,7 @@ class RunnerAnalystTest(unittest.TestCase):
             self.assertEqual(runner.tick(NOW), [ReportKind.WEEKLY])
 
         self.assertEqual(len(self.messages), 1)
-        self.assertIn("Báo cáo tuần Ops", self.messages[0])
+        self.assertIn("Ops weekly report", self.messages[0])
         self.assertNotIn("Phân tích tuần", self.messages[0])
         self.assertNotIn("secret-value-123", str(logs.output))
 
@@ -210,7 +210,7 @@ class RunnerAnalystTest(unittest.TestCase):
 
         self.assertIn("Phân tích tuần", self.messages[0])
         self.assertIn("chưa cấu hình model", self.messages[0])
-        self.assertIn("Báo cáo tuần Ops", self.messages[0])
+        self.assertIn("Ops weekly report", self.messages[0])
 
 
 if __name__ == "__main__":

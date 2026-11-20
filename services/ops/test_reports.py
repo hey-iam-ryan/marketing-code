@@ -260,19 +260,19 @@ class FormatMessageTest(unittest.TestCase):
         }
         message = format_message(build_report(ReportKind.MORNING, jobs, NOW))
 
-        self.assertIn("Báo cáo sáng Ops (24 giờ)", message)
-        self.assertIn("Đã đăng: 1 · Lỗi: 1 · Chờ đăng: 0", message)
-        self.assertIn("Theo nền tảng:", message)
-        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
-        self.assertIn("- youtube: đăng 0, lỗi 1, chờ 0", message)
+        self.assertIn("Ops morning report (24 hours)", message)
+        self.assertIn("Sent: 1 · Failed: 1 · Queued: 0", message)
+        self.assertIn("By platform:", message)
+        self.assertIn("- telegram: sent 1, failed 0, queued 0", message)
+        self.assertIn("- youtube: sent 0, failed 1, queued 0", message)
         self.assertIn("(Asia/Saigon)", message)
         self.assertNotIn("telegram-main", message)  # chi tiết tài khoản ở dict số liệu
 
     def test_weekly_title_and_no_platform_message(self):
         message = format_message(build_report(ReportKind.WEEKLY, {}, NOW))
 
-        self.assertIn("Báo cáo tuần Ops (7 ngày)", message)
-        self.assertIn("Chưa có nền tảng nào được cấu hình.", message)
+        self.assertIn("Ops weekly report (7 days)", message)
+        self.assertIn("No platforms configured yet.", message)
 
     def test_message_limit_counts_utf16_code_units(self):
         platforms = {
@@ -813,8 +813,8 @@ class DryRunTest(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("Báo cáo sáng Ops (24 giờ)", out.getvalue())
-        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", out.getvalue())
+        self.assertIn("Ops morning report (24 hours)", out.getvalue())
+        self.assertIn("- telegram: sent 1, failed 0, queued 0", out.getvalue())
         self.assertEqual(self.db_sha256(), before)
         self.assertFalse(pathlib.Path(self.state_db).exists())
 
@@ -831,7 +831,7 @@ class DryRunTest(unittest.TestCase):
         )
 
         self.assertEqual(code, 0)
-        self.assertIn("Báo cáo tuần Ops (7 ngày)", out.getvalue())
+        self.assertIn("Ops weekly report (7 days)", out.getvalue())
 
     def test_cli_rejects_unknown_kind(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1009,19 +1009,20 @@ class PipelineReportTest(unittest.TestCase):
             build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
         )
 
-        self.assertIn("Đường ống nội dung:", message)
+        self.assertIn("Content pipeline:", message)
         self.assertIn(
-            "Theo trạng thái: new: 1 · text_done: 1 · queued: 1 · rejected: 1",
+            "By state: new: 1 · text_done: 1 · queued: 1 · rejected: 1",
             message,
         )
         self.assertNotIn("script_review: 0", message)
-        self.assertIn("Lỗi/dừng:", message)
-        self.assertIn("vn-0001 · thẻ #11 · new · lỗi:", message)
-        self.assertIn("đã dừng sau 5 lần thử", message)
-        self.assertIn("Chờ duyệt:", message)
-        self.assertIn("package · vn-0001 · 2 giờ 0 phút", message)
-        self.assertIn("Lỗi đăng:", message)
-        self.assertIn("telegram · vn-0003 · telegram-main · 1 lần thử", message)
+        self.assertIn("Failed/stopped:", message)
+        self.assertIn("vn-0001 · card #11 · new · error:", message)
+        self.assertIn("stopped after 5 attempts", message)
+        self.assertIn("Awaiting approval:", message)
+        self.assertIn("package · vn-0001 · 2 hours 0 minutes", message)
+        self.assertIn("Publish errors:", message)
+        self.assertIn("telegram · vn-0003 · telegram-main · 1 attempt", message)
+        self.assertNotIn("1 attempts", message)
         for secret in (
             "https://",
             "/srv/",
@@ -1050,7 +1051,7 @@ class PipelineReportTest(unittest.TestCase):
             self.assertNotIn(path, str(logs.output))
         report = build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
         self.assertNotIn("pipeline", report)
-        self.assertNotIn("Đường ống nội dung:", format_message(report))
+        self.assertNotIn("Content pipeline:", format_message(report))
         self.assertFalse(missing.exists())
 
     def test_pipeline_section_is_omitted_when_paths_are_not_configured(self):
@@ -1108,8 +1109,8 @@ class PipelineReportTest(unittest.TestCase):
 
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("Đường ống nội dung:", out.getvalue())
-        self.assertIn("vn-0001 · thẻ #11", out.getvalue())
+        self.assertIn("Content pipeline:", out.getvalue())
+        self.assertIn("vn-0001 · card #11", out.getvalue())
 
     def test_long_lists_are_capped_per_section(self):
         status = {
@@ -1162,11 +1163,11 @@ class PipelineReportTest(unittest.TestCase):
             build_report(ReportKind.WEEKLY, {}, NOW, pipeline=section)
         )
 
-        self.assertEqual(message.count("thẻ #"), 5)
+        self.assertEqual(message.count("card #"), 5)
         self.assertEqual(message.count("package · c"), 5)
         self.assertEqual(message.count("telegram · c"), 5)
-        self.assertEqual(message.count("và 3 mục khác"), 2)
-        self.assertEqual(message.count("và 7 mục khác"), 1)
+        self.assertEqual(message.count("and 3 more"), 2)
+        self.assertEqual(message.count("and 7 more"), 1)
         self.assertNotIn("x" * 900, message)
         self.assertLessEqual(
             len(message.encode("utf-16-le")) // 2, MAX_MESSAGE_LENGTH
@@ -1209,9 +1210,9 @@ class DelegationReportTest(unittest.TestCase):
             build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
         )
 
-        self.assertIn("Ủy quyền tự duyệt: đang bật", message)
-        self.assertIn("tối đa 3 video/ngày", message)
-        self.assertIn("hôm nay 2 video, 1 kịch bản", message)
+        self.assertIn("Auto-approval delegation: on", message)
+        self.assertIn("up to 3 videos/day", message)
+        self.assertIn("today 2 videos, 1 script", message)
 
     def test_revoked_delegation_is_reported_as_off(self):
         section = build_pipeline_section(
@@ -1240,7 +1241,7 @@ class DelegationReportTest(unittest.TestCase):
             build_report(ReportKind.MORNING, {}, NOW, pipeline=section)
         )
 
-        self.assertIn("Ủy quyền tự duyệt: đang tắt", message)
+        self.assertIn("Auto-approval delegation: off", message)
 
 
 class DevProgressReportTest(unittest.TestCase):
@@ -1293,13 +1294,13 @@ class DevProgressReportTest(unittest.TestCase):
         )
         message = format_message(report)
 
-        self.assertIn("Việc dev: 1/3 xong", message)
+        self.assertIn("Dev work: 1/3 done", message)
         self.assertIn("- T002 · Việc chờ duyệt · cho-duyet", message)
         self.assertIn("- T003 · Việc cần Giám đốc chốt · ready", message)
-        self.assertIn("Chờ Giám đốc: ", message)
+        self.assertIn("Waiting for the Director: ", message)
         self.assertIn("T002 · Việc chờ duyệt", message)
         self.assertIn("T003 · Việc cần Giám đốc chốt", message)
-        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
+        self.assertIn("- telegram: sent 1, failed 0, queued 0", message)
 
     def test_missing_tasks_directory_says_no_data_and_still_sends(self):
         report = build_report(
@@ -1310,10 +1311,10 @@ class DevProgressReportTest(unittest.TestCase):
         )
         message = format_message(report)
 
-        self.assertIn("Việc dev: chưa có số liệu", message)
-        self.assertIn("Báo cáo sáng Ops (24 giờ)", message)
-        self.assertIn("- telegram: đăng 1, lỗi 0, chờ 0", message)
-        self.assertNotIn("Chờ Giám đốc:", message)
+        self.assertIn("Dev work: no data yet", message)
+        self.assertIn("Ops morning report (24 hours)", message)
+        self.assertIn("- telegram: sent 1, failed 0, queued 0", message)
+        self.assertNotIn("Waiting for the Director:", message)
 
     def test_long_titles_are_shortened_and_the_message_is_trimmed_safely(self):
         self.write_task("T001", "x" * 500, "inbox")
@@ -1349,7 +1350,7 @@ class DevProgressReportTest(unittest.TestCase):
 
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("Việc dev: 0/1 xong", out.getvalue())
+        self.assertIn("Dev work: 0/1 done", out.getvalue())
         self.assertIn("- T001 · Việc trong báo cáo · dang-lam", out.getvalue())
 
     def test_cli_preview_without_tasks_directory_still_prints_the_report(self):
@@ -1367,8 +1368,8 @@ class DevProgressReportTest(unittest.TestCase):
         )
 
         self.assertEqual(code, 0, err.getvalue())
-        self.assertIn("Báo cáo sáng Ops (24 giờ)", out.getvalue())
-        self.assertIn("Việc dev: chưa có số liệu", out.getvalue())
+        self.assertIn("Ops morning report (24 hours)", out.getvalue())
+        self.assertIn("Dev work: no data yet", out.getvalue())
 
     def test_weekly_report_does_not_include_dev_progress(self):
         self.write_task("T001", "Việc chờ duyệt", "cho-duyet")
@@ -1382,7 +1383,7 @@ class DevProgressReportTest(unittest.TestCase):
             )
         )
 
-        self.assertNotIn("Việc dev:", message)
+        self.assertNotIn("Dev work:", message)
 
 
 class RunnerDevProgressTest(unittest.TestCase):
@@ -1429,8 +1430,8 @@ class RunnerDevProgressTest(unittest.TestCase):
 
         self.assertEqual(runner.tick(NOW), [ReportKind.MORNING, ReportKind.WEEKLY])
         self.assertEqual(calls, [True])
-        self.assertIn("Việc dev: 1/2 xong", self.messages[0])
-        self.assertNotIn("Việc dev:", self.messages[1])
+        self.assertIn("Dev work: 1/2 done", self.messages[0])
+        self.assertNotIn("Dev work:", self.messages[1])
 
     def test_dev_progress_source_failure_does_not_block_the_report(self):
         def broken():
@@ -1450,8 +1451,8 @@ class RunnerDevProgressTest(unittest.TestCase):
 
         self.assertEqual(sent, [ReportKind.MORNING])
         self.assertEqual(len(self.messages), 1)
-        self.assertIn("Báo cáo sáng Ops", self.messages[0])
-        self.assertNotIn("Việc dev:", self.messages[0])
+        self.assertIn("Ops morning report", self.messages[0])
+        self.assertNotIn("Dev work:", self.messages[0])
         self.assertNotIn("secret-value-123", str(logs.output))
         self.assertNotIn("/tmp/private-tasks", str(logs.output))
 
@@ -1497,8 +1498,8 @@ class RunnerPipelineTest(unittest.TestCase):
         self.assertEqual(calls, [NOW])
         self.assertEqual(len(self.messages), 2)
         for message in self.messages:
-            self.assertIn("Đường ống nội dung:", message)
-            self.assertIn("Theo trạng thái: new: 1", message)
+            self.assertIn("Content pipeline:", message)
+            self.assertIn("By state: new: 1", message)
 
     def test_pipeline_source_failure_does_not_block_the_report(self):
         def broken(_now):
@@ -1518,8 +1519,8 @@ class RunnerPipelineTest(unittest.TestCase):
 
         self.assertEqual(sent, [ReportKind.MORNING])
         self.assertEqual(len(self.messages), 1)
-        self.assertIn("Báo cáo sáng Ops", self.messages[0])
-        self.assertNotIn("Đường ống nội dung:", self.messages[0])
+        self.assertIn("Ops morning report", self.messages[0])
+        self.assertNotIn("Content pipeline:", self.messages[0])
         self.assertNotIn("secret-value-123", str(logs.output))
         self.assertNotIn("/tmp/private.db", str(logs.output))
 
@@ -1534,7 +1535,7 @@ BOTTLENECK_CLEAN_ERROR = (
 
 
 class BottleneckReportTest(unittest.TestCase):
-    """Phần "Nút thắt" của báo cáo tuần, đọc job_events, ảnh chụp job và duyệt giả."""
+    """Phần "Bottleneck" của báo cáo tuần, đọc job_events, ảnh chụp job và duyệt giả."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1776,24 +1777,24 @@ class BottleneckReportTest(unittest.TestCase):
             build_report(ReportKind.WEEKLY, {}, NOW, bottleneck=section)
         )
 
-        self.assertIn("Nút thắt (7 ngày):", message)
+        self.assertIn("Bottleneck (7 days):", message)
         self.assertIn(
-            "rendering → rendered · trung vị 10 phút · p90 14 phút (3 lượt)",
+            "rendering → rendered · median 10 minutes · p90 14 minutes (3 runs)",
             message,
         )
         self.assertIn(
-            "Nhiều lần thử/lỗi nhất: render · 9 lần thử lại · 4 lỗi",
+            "Most retries/errors: render · 9 retries · 4 errors",
             message,
         )
-        self.assertIn("Lỗi hay gặp:", message)
+        self.assertIn("Common errors:", message)
         self.assertIn(BOTTLENECK_CLEAN_ERROR, message)
         self.assertIn(
-            "Chờ duyệt: kịch bản trung vị 2 phút · p90 4 phút (3);"
-            " gói trung vị 15 phút · p90 19 phút (2)",
+            "Awaiting approval: script median 2 minutes · p90 4 minutes (3);"
+            " package median 15 minutes · p90 19 minutes (2)",
             message,
         )
-        self.assertIn("đã duyệt gói, bàn giao đăng 3", message)
-        self.assertNotIn("đã đăng", message)
+        self.assertIn("packages approved and handed to publishing 3", message)
+        self.assertNotIn("published", message)
         self.assertEqual(
             sum(
                 1
@@ -1807,6 +1808,27 @@ class BottleneckReportTest(unittest.TestCase):
         )
         for secret in ("https://", "/srv/", "abcdefghijklmnopqrstuvwxyz0123456789"):
             self.assertNotIn(secret, message)
+
+    def test_singular_bottleneck_counts_read_naturally(self):
+        section = {
+            "steps": [
+                {
+                    "from_state": "new",
+                    "to_state": "text_done",
+                    "median_seconds": 60,
+                    "p90_seconds": 60,
+                    "count": 1,
+                }
+            ],
+            "problem_step": {"state": "render", "retries": 1, "errors": 1},
+        }
+
+        message = format_message(
+            build_report(ReportKind.WEEKLY, {}, NOW, bottleneck=section)
+        )
+
+        self.assertIn("(1 run)", message)
+        self.assertIn("Most retries/errors: render · 1 retry · 1 error", message)
 
     def test_same_state_retries_come_from_step_attempts(self):
         self.create_schema()
@@ -1965,14 +1987,14 @@ class BottleneckReportTest(unittest.TestCase):
         report = build_report(ReportKind.MORNING, {}, NOW, bottleneck=section)
 
         self.assertNotIn("bottleneck", report)
-        self.assertNotIn("Nút thắt", format_message(report))
+        self.assertNotIn("Bottleneck", format_message(report))
 
     def test_empty_databases_skip_the_section(self):
         self.create_schema()
 
         self.assertIsNone(bottleneck_section_from_env(self.env, NOW))
         message = format_message(build_report(ReportKind.WEEKLY, {}, NOW))
-        self.assertNotIn("Nút thắt", message)
+        self.assertNotIn("Bottleneck", message)
 
     def test_missing_tables_are_treated_as_empty_databases(self):
         for path in (self.dispatcher_db, self.approvals_db):
@@ -2047,7 +2069,7 @@ class BottleneckReportTest(unittest.TestCase):
 
         self.assertEqual(code, 0, err.getvalue())
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("Nút thắt (7 ngày):", out.getvalue())
+        self.assertIn("Bottleneck (7 days):", out.getvalue())
         self.assertIn("rendering → rendered", out.getvalue())
 
     def test_window_boundaries_follow_the_report_timezone(self):
@@ -2435,9 +2457,9 @@ class RunnerBottleneckTest(unittest.TestCase):
         self.assertEqual(runner.tick(NOW), [ReportKind.MORNING, ReportKind.WEEKLY])
         self.assertEqual(calls, [NOW])
         self.assertEqual(len(self.messages), 2)
-        self.assertNotIn("Nút thắt", self.messages[0])
-        self.assertIn("Nút thắt (7 ngày):", self.messages[1])
-        self.assertIn("Chờ duyệt: chưa có số liệu", self.messages[1])
+        self.assertNotIn("Bottleneck", self.messages[0])
+        self.assertIn("Bottleneck (7 days):", self.messages[1])
+        self.assertIn("Awaiting approval: no data yet", self.messages[1])
 
     def test_bottleneck_source_failure_does_not_block_the_report(self):
         def broken(_now):
@@ -2457,8 +2479,8 @@ class RunnerBottleneckTest(unittest.TestCase):
 
         self.assertEqual(sent, [ReportKind.WEEKLY])
         self.assertEqual(len(self.messages), 1)
-        self.assertIn("Báo cáo tuần Ops", self.messages[0])
-        self.assertNotIn("Nút thắt", self.messages[0])
+        self.assertIn("Ops weekly report", self.messages[0])
+        self.assertNotIn("Bottleneck", self.messages[0])
         self.assertNotIn("secret-value-123", str(logs.output))
         self.assertNotIn("/tmp/private.db", str(logs.output))
 
