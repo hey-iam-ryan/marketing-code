@@ -41,6 +41,8 @@ SCORES = {
         {
             "id": "c1",
             "score": 5,
+            "story": 4,
+            "hook": "Tình tiết một",
             "reason": "hay",
             "facts": [
                 {
@@ -52,6 +54,8 @@ SCORES = {
         {
             "id": "c2",
             "score": 4,
+            "story": 2,
+            "hook": "Tình tiết hai",
             "reason": "khá",
             "facts": [
                 {
@@ -98,6 +102,8 @@ TREND_SCORES = {
         {
             "id": "c1",
             "score": 4,
+            "story": 3,
+            "hook": "Tình tiết trending",
             "reason": "hay",
             "facts": [
                 {
@@ -224,6 +230,8 @@ class StoriesCliTest(unittest.TestCase):
                 {
                     "id": f"c{index}",
                     "score": score,
+                    "story": 3,
+                    "hook": f"Tình tiết {index}",
                     "reason": "lý do",
                     "facts": [
                         {
@@ -310,7 +318,7 @@ class StoriesCliTest(unittest.TestCase):
         story = json.loads(out)["stories"][0]
         self.assertEqual(story["trend_score"], 1.0)
         self.assertEqual(story["trend_sources"], ["Reddit r/nottheonion"])
-        self.assertEqual(story["final_score"], 4.3)
+        self.assertEqual(story["final_score"], 7.3)
         self.assertEqual(story["score"], 4)
 
     def test_missing_env_returns_2_without_network(self):
@@ -365,6 +373,8 @@ class StoriesCliTest(unittest.TestCase):
                 {
                     "id": "c1",
                     "score": 5,
+                    "story": 3,
+                    "hook": "chỉ một nguồn",
                     "reason": "hay",
                     "facts": [
                         {"text": "chỉ một nguồn", "sources": ["https://en.wikipedia.org/wiki/A"]}

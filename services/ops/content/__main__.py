@@ -150,6 +150,8 @@ def _print_stories(run: StoryRun, out) -> None:
         if story.trend_sources:
             print(f"   Nguồn xu hướng: {', '.join(story.trend_sources)}", file=out)
         print(f"   Vì sao: {story.reason}", file=out)
+        if story.hook_detail:
+            print(f"   Chi tiết lạ (có nguồn): {story.hook_detail}", file=out)
         print("   Tình tiết đã kiểm chứng:", file=out)
         for fact in story.facts:
             print(f"   - {fact.text}", file=out)

@@ -59,8 +59,15 @@ def scores(*rows):
     return {"candidates": list(rows)}
 
 
-def row(identifier, score, facts):
-    return {"id": identifier, "score": score, "reason": "lý do", "facts": facts}
+def row(identifier, score, facts, story=0, hook=None):
+    return {
+        "id": identifier,
+        "score": score,
+        "story": story,
+        "hook": hook if hook is not None else (facts[0]["text"] if facts else ""),
+        "reason": "lý do",
+        "facts": facts,
+    }
 
 
 def make_client(transport, payload):
@@ -147,6 +154,76 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual([story.id for story in run.stories], ["c2", "c3"])
 
+    def test_story_ness_outranks_a_barely_newsworthy_story(self):
+        transport = self.fake_fetch()
+        facts = lambda title: [
+            {
+                "text": "tình tiết",
+                "sources": [f"https://en.wikipedia.org/wiki/{title}", "https://b.example/y"],
+            }
+        ]
+        client = make_client(
+            transport,
+            scores(
+                row("c1", 5, facts("A"), story=0),
+                row("c2", 4, facts("B"), story=4),
+            ),
+        )
+        run = source_stories(transport, client, limit=2, top=2, rss_feeds=[], day=DAY)
+
+        self.assertEqual([story.id for story in run.stories], ["c2", "c1"])
+        payload = run.as_dict()["stories"][0]
+        self.assertEqual(payload["story_score"], 4)
+        self.assertEqual(payload["final_score"], 8.0)
+        self.assertEqual(payload["score"], 4)
+
+    def test_hook_detail_uses_the_model_hook_when_it_is_a_verified_fact(self):
+        transport = self.fake_fetch()
+        facts = [
+            {
+                "text": "tình tiết thứ nhất",
+                "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
+            },
+            {
+                "text": "chi tiết lạ nhất",
+                "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
+            },
+        ]
+        client = make_client(transport, scores(row("c1", 4, facts, hook="chi tiết lạ nhất")))
+        run = source_stories(transport, client, limit=1, top=1, rss_feeds=[], day=DAY)
+
+        story = run.stories[0]
+        self.assertEqual(story.hook_detail, "chi tiết lạ nhất")
+        self.assertEqual(story.as_dict(1)["hook_detail"], "chi tiết lạ nhất")
+
+    def test_hook_detail_falls_back_to_a_sourced_fact_when_the_hook_is_unverified(self):
+        facts = [
+            {
+                "text": "tình tiết thứ nhất",
+                "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
+            },
+            {
+                "text": "tình tiết thứ hai",
+                "sources": ["https://en.wikipedia.org/wiki/A", "https://b.example/y"],
+            },
+        ]
+        for hook in ("chi tiết model tự nghĩ", ""):
+            with self.subTest(hook=hook):
+                transport = self.fake_fetch()
+                client = make_client(
+                    transport, scores(row("c1", 4, facts, hook=hook))
+                )
+                run = source_stories(
+                    transport, client, limit=1, top=1, rss_feeds=[], day=DAY
+                )
+                story = run.stories[0]
+                texts = [fact.text for fact in story.facts]
+                self.assertIn(story.hook_detail, texts)
+                hook_fact = next(
+                    fact for fact in story.facts if fact.text == story.hook_detail
+                )
+                self.assertGreaterEqual(len(hook_fact.sources), 2)
+
     def test_injected_source_text_cannot_change_output_shape(self):
         transport = FakeTransport()
         evil = {
@@ -178,8 +255,9 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(
             set(payload["stories"][0]),
             {
-                "rank", "id", "title", "summary", "url", "publisher", "score", "reason",
-                "facts", "trend_score", "trend_sources", "final_score",
+                "rank", "id", "title", "summary", "url", "publisher", "score",
+                "story_score", "hook_detail", "reason", "facts", "trend_score",
+                "trend_sources", "final_score",
             },
         )
         # Chỉ dẫn vẫn nằm ở trường dữ liệu, không trở thành khóa hay định dạng mới.

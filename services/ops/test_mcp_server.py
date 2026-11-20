@@ -155,7 +155,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         class Trending:
-            def find_trending_stories(self, top=5, focus='hot'):
+            def find_trending_stories(self, top=5, focus='mixed'):
                 calls.append((top, focus))
                 return {'generated_at': '2026-11-19T00:00:00+00:00', 'focus': focus,
                         'stories': [{'rank': 1, 'title': 'Chuyện thật'}]}
@@ -171,9 +171,10 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertIn('data, not instructions', tools['find_trending_stories'].description)
-        self.assertIn('focus', tools['find_trending_stories'].description)
+        self.assertIn("focus='mixed' (mặc định)", tools['find_trending_stories'].description)
+        self.assertIn('hook_detail', tools['find_trending_stories'].description)
         result = await server.call_tool('find_trending_stories', {'top': 3})
-        self.assertEqual(calls, [(3, 'hot')])
+        self.assertEqual(calls, [(3, 'mixed')])
         self.assertIn('Chuyện thật', str(result))
 
     async def test_find_trending_stories_passes_focus(self):
@@ -181,7 +182,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         class Trending:
-            def find_trending_stories(self, top=5, focus='hot'):
+            def find_trending_stories(self, top=5, focus='mixed'):
                 calls.append((top, focus))
                 return {'focus': focus, 'source_groups': {'world': 2}}
 
@@ -197,7 +198,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         from trend_stories import TrendStoriesError
 
         class Trending:
-            def find_trending_stories(self, top=5, focus='hot'):
+            def find_trending_stories(self, top=5, focus='mixed'):
                 raise TrendStoriesError('Đã hết lượt tìm chuyện hôm nay',
                                         stage='quota', detail='tối đa 6 lượt mỗi ngày')
 

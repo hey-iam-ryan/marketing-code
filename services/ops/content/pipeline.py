@@ -9,27 +9,35 @@ from typing import TYPE_CHECKING
 from content.corroborate import Evidence, evidence_for
 from content.factcheck import Fact, verified_facts
 from content.policy import is_verification_source
-from content.scoring import OpenRouterClient, score_candidates
+from content.scoring import CandidateScore, OpenRouterClient, score_candidates
 from content.sources import Candidate, SourceError, fetch_candidates
+from content.textutil import clean_text
 
 if TYPE_CHECKING:
     from content.trends import TrendConfig
 
 DEFAULT_CANDIDATES = 10
 DEFAULT_TOP = 5
+# Điểm chất kể (0–5) cộng thẳng vào điểm kênh (1–5): một chuyện vừa vặn kênh nhưng
+# không có nhân vật/cú lật vẫn phải xếp dưới một chuyện kể được.
+STORY_WEIGHT = 1.0
 
 
 @dataclass(frozen=True)
 class Story:
     """Một chuyện đã qua chấm điểm và kiểm chứng fact.
 
-    ``score`` là điểm phù hợp kênh (1–5); ``final_score`` = ``score`` + trọng số xu hướng ×
-    ``trend_score``. ``trend_sources`` chỉ để Giám đốc biết tín hiệu đến từ đâu.
+    ``score`` là điểm phù hợp kênh (1–5), ``story_score`` là chất kể (0–5);
+    ``final_score`` = ``score`` + ``STORY_WEIGHT`` × ``story_score`` + trọng số xu hướng ×
+    ``trend_score``. ``hook_detail`` là chi tiết lạ nhất **đã có nguồn** trong ``facts``.
+    ``trend_sources`` chỉ để Giám đốc biết tín hiệu đến từ đâu.
     """
 
     id: str
     candidate: Candidate
     score: int
+    story_score: int
+    hook_detail: str
     reason: str
     facts: tuple[Fact, ...]
     trend_score: float = 0.0
@@ -45,6 +53,8 @@ class Story:
             "url": self.candidate.url,
             "publisher": self.candidate.publisher,
             "score": self.score,
+            "story_score": self.story_score,
+            "hook_detail": self.hook_detail,
             "trend_score": round(self.trend_score, 3),
             "trend_sources": list(self.trend_sources),
             "final_score": round(self.final_score, 3),
@@ -88,6 +98,15 @@ def _items(
         }
         for index, candidate in enumerate(candidates)
     ]
+
+
+def _pick_hook(proposed: str, facts: Sequence[Fact]) -> str:
+    """Chọn hook: hook model khai nếu đúng một fact đã kiểm, ngược lại fact nhiều nguồn nhất."""
+    cleaned = clean_text(proposed)
+    for fact in facts:
+        if fact.text == cleaned:
+            return fact.text
+    return max(facts, key=lambda fact: len(fact.sources)).text
 
 
 def source_stories(
@@ -158,8 +177,8 @@ def source_stories(
         )
     items = _items(candidates, evidence)
     scores = score_candidates(client, items, attempts=attempts)
-    by_id: Mapping[str, tuple[int, str, tuple[Fact, ...]]] = {
-        identifier: (score, reason, facts) for identifier, score, reason, facts in scores
+    by_id: Mapping[str, CandidateScore] = {
+        candidate_score.id: candidate_score for candidate_score in scores
     }
     missing = len(candidates) - len(by_id)
     if missing > 0:
@@ -171,7 +190,9 @@ def source_stories(
         identifier = f"c{index + 1}"
         if identifier not in by_id:
             continue
-        score, reason, facts = by_id[identifier]
+        candidate_score = by_id[identifier]
+        score = candidate_score.score
+        story_score = candidate_score.story_score
         # URL trend (watch YouTube, permalink Reddit, Google Trends explore) chỉ là tín hiệu
         # chủ đề: không vào allow-list và không phải host neo của fact.
         candidate_url = (
@@ -182,7 +203,9 @@ def source_stories(
             *(item.url for item in evidence[index] if is_verification_source(item.url)),
         ]
         checked = verified_facts(
-            facts, candidate_url=candidate_url, allowed_sources=allowed_sources
+            candidate_score.facts,
+            candidate_url=candidate_url,
+            allowed_sources=allowed_sources,
         )
         if not checked:
             dropped_no_fact += 1
@@ -193,11 +216,15 @@ def source_stories(
                 id=identifier,
                 candidate=candidate,
                 score=score,
-                reason=reason,
+                story_score=story_score,
+                hook_detail=_pick_hook(candidate_score.hook, checked),
+                reason=candidate_score.reason,
                 facts=checked,
                 trend_score=trend_score,
                 trend_sources=candidate.trend_sources,
-                final_score=round(score + trend_weight * trend_score, 3),
+                final_score=round(
+                    score + STORY_WEIGHT * story_score + trend_weight * trend_score, 3
+                ),
             )
         )
 
@@ -206,7 +233,14 @@ def source_stories(
             f"bỏ {dropped_no_fact} ứng viên không còn tình tiết đủ 2 nguồn khác tên miền "
             "trong danh sách nguồn đã lấy và có host trùng nguồn ứng viên"
         )
-    scored.sort(key=lambda story: (-story.final_score, -story.score, int(story.id[1:])))
+    scored.sort(
+        key=lambda story: (
+            -story.final_score,
+            -story.story_score,
+            -story.score,
+            int(story.id[1:]),
+        )
+    )
     return StoryRun(
         candidates_seen=len(candidates),
         stories=tuple(scored[:top]),
