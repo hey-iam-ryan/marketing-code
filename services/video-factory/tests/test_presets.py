@@ -32,7 +32,8 @@ class PresetTest(unittest.TestCase):
         self.assertIn('href="kit/styles.css"', html)
         self.assertIn('href="kit/animations.css"', html)
         self.assertNotIn("/opt/video-factory", html)
-        self.assertIn('class="scene clip"', html)
+        self.assertIn('class="scene clip scene-safe"', html)
+        self.assertIn('scene-body', html)
         self.assertIn('data-start="0.000"', html)
         self.assertIn('data-start="4.000"', html)
 

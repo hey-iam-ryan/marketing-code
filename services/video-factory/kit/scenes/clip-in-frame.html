@@ -7,10 +7,12 @@
 </head>
 <body>
   <main id="composition" data-composition-id="main" data-start="0" data-no-timeline data-width="1080" data-height="1920" data-duration="5" data-total-duration="5">
-    <section class="scene clip" data-scene-id="s2" data-start="0" data-duration="5" style="--start: 0s; --d: 5s;">
-      <div class="preset-clip anim-fade-up">
-        <video class="anim-drift" src="assets/example-news.mp4" muted loop playsinline></video>
-        <p class="caption">Clip gốc dài tối đa 5 giây, có lời kể đè lên</p>
+    <section class="scene clip scene-safe" data-scene-id="s2" data-start="0" data-duration="5" style="--start: 0s; --d: 5s;">
+      <div class="scene-body tpl-clip-in-frame--full">
+        <div class="preset-clip anim-fade-up">
+          <video class="anim-drift" src="assets/example-news.mp4" muted loop playsinline></video>
+        </div>
+        <p class="tpl-caption fit-caption">Clip gốc dài tối đa 5 giây, có lời kể đè lên</p>
       </div>
     </section>
   </main>

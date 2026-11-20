@@ -8,11 +8,15 @@
 </head>
 <body>
   <main id="composition" data-composition-id="main" data-start="0" data-no-timeline data-width="1080" data-height="1920" data-duration="4" data-total-duration="4">
-    <section id="illustrated-narrator" class="scene clip" data-scene-id="s1" data-start="0" data-duration="4" style="--start: 0s; --d: 4s;">
-      <div class="character-narrator character-mood-curious">
-        <div class="character-sparkle" data-lottie-src="kit/animations/mood-sparkle.json"></div>
-        <img class="character-art" src="kit/characters/peep-37.svg" alt="Người kể chuyện minh họa" />
-        <p class="character-caption">Hóa ra chuyện này là thật.</p>
+    <section id="illustrated-narrator" class="scene clip scene-safe" data-scene-id="s1" data-start="0" data-duration="4" style="--start: 0s; --d: 4s;">
+      <div class="scene-body tpl-illustrated-narrator--card">
+        <div class="character-narrator character-mood-curious">
+          <div class="character-stage">
+            <div class="character-sparkle" data-lottie-src="kit/animations/mood-sparkle.json"></div>
+            <img class="character-art" src="kit/characters/peep-37.svg" alt="Người kể chuyện minh họa" />
+          </div>
+          <p class="character-caption fit-caption">Hóa ra chuyện này là thật.</p>
+        </div>
       </div>
     </section>
   </main>

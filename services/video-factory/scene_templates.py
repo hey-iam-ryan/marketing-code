@@ -76,6 +76,166 @@ MAX_BEATS_PER_SCENE = 6
 WORD_REVEAL_MAX_INDEX = 12
 BIG_NUMBER_COMPACT_ABOVE = 6
 
+# Hợp đồng bố cục với kit/styles.css (T084). Hộp an toàn 96..888 x 288..1440 của
+# khung 1080x1920; cột nội dung 792px. `layout_check.py` và test đối chiếu các số
+# này với biến CSS để không lệch.
+LAYOUT_COLUMN_WIDTH = 792
+LAYOUT_SAFE_TOP = 288
+LAYOUT_SAFE_BOTTOM = 480
+LAYOUT_SAFE_LEFT = 96
+LAYOUT_SAFE_RIGHT = 192
+LAYOUT_SAFE_HEIGHT = 1920 - LAYOUT_SAFE_TOP - LAYOUT_SAFE_BOTTOM
+
+# Cỡ chữ tự co: (min, max, số dòng tối đa, đậm, letter-spacing em).
+FIT_TITLE = (64, 96, 4, True, 0.0)
+FIT_QUOTE = (64, 88, 9, True, 0.0)
+FIT_CAPTION = (40, 54, 4, False, 0.0)
+FIT_NARRATOR_CAPTION = (40, 48, 5, True, 0.0)
+FIT_SUPPORT = (40, 48, 4, False, 0.0)
+# Standfirst của news-image-zoom là một khối có nền/padding riêng, cao hơn một dòng
+# support thường; 5 dòng ở cỡ 40 vẫn nằm trong hộp an toàn khi ảnh full đã hạ trần.
+FIT_NEWS_STANDFIRST = (40, 48, 5, False, 0.0)
+FIT_LABEL = (40, 44, 2, True, 0.0)
+FIT_KICKER = (40, 44, 2, True, 0.1)
+FIT_VALUE = (96, 176, 1, True, 0.0)
+FIT_EVENT = (40, 44, 3, False, 0.0)
+FIT_STICKER = (40, 48, 5, True, 0.0)
+FIT_COMPARE = (48, 64, 6, True, 0.0)
+# Cột phải của biến thể asym hẹp (244px); 64px làm chữ 36 ký tự vượt 6 dòng.
+FIT_COMPARE_ASYM = (48, 48, 6, True, 0.0)
+FIT_COMPARE_LABEL = (40, 44, 4, True, 0.0)
+
+_SPACE_EM = 0.30
+_NARROW_CHARS = frozenset("iIlj|.,:;!'’‘()[]{}")
+_WIDE_CHARS = frozenset("mwMW@%&")
+# Hệ số an toàn: ước lượng bảo thủ để chữ thật (Be Vietnam Pro/DejaVu) không vượt
+# trần dòng khi font fallback rộng hơn bảng ký tự. Đo bằng Chrome trong test.
+FIT_WIDTH_SAFETY = 0.9
+
+
+class Fit:
+    """Cỡ chữ đã chọn, số dòng ước lượng và trần dòng của một khối chữ."""
+
+    __slots__ = ("size", "lines", "max_lines")
+
+    def __init__(self, size: int, lines: int, max_lines: int = 0) -> None:
+        self.size = int(size)
+        self.lines = int(lines)
+        self.max_lines = int(max_lines)
+
+    def __repr__(self) -> str:  # pragma: no cover - chẩn đoán
+        return f"Fit(size={self.size}, lines={self.lines}, max={self.max_lines})"
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, Fit)
+            and self.size == other.size
+            and self.lines == other.lines
+            and self.max_lines == other.max_lines
+        )
+
+
+def _char_em(char: str) -> float:
+    """Ước lượng độ rộng của một ký tự theo em (bảo thủ, đủ dấu tiếng Việt)."""
+    if char.isspace():
+        return _SPACE_EM
+    if char in _NARROW_CHARS:
+        return 0.34
+    if char in _WIDE_CHARS:
+        return 0.92
+    if char.isdigit():
+        return 0.60
+    if char.isupper():
+        return 0.70
+    return 0.58
+
+
+def _text_width(text: str, size: int, *, bold: bool, letter_spacing: float) -> float:
+    scale = 1.03 if bold else 1.0
+    width = sum(_char_em(char) for char in text) * size * scale
+    width += letter_spacing * size * max(0, len(text) - 1)
+    return width
+
+
+def _hard_line_count(
+    text: str, size: int, width: float, *, bold: bool, letter_spacing: float
+) -> int:
+    words = text.split()
+    if not words:
+        return 0
+    space = _text_width(" ", size, bold=bold, letter_spacing=letter_spacing)
+    lines = 1
+    current = 0.0
+    for word in words:
+        word_width = _text_width(
+            word, size, bold=bold, letter_spacing=letter_spacing
+        )
+        if current <= 0:
+            current = word_width
+        elif current + space + word_width <= width + 0.5:
+            current += space + word_width
+        else:
+            lines += 1
+            current = word_width
+        # `overflow-wrap: anywhere` tách từ dài thành nhiều dòng thay vì tràn hộp.
+        while current > width + 0.5:
+            lines += 1
+            current -= width
+    return lines
+
+
+def fit_font_size(
+    text: str | Sequence[str],
+    *,
+    width: float,
+    max_lines: int,
+    min_size: int,
+    max_size: int,
+    bold: bool = False,
+    letter_spacing: float = 0.0,
+    max_height: float | None = None,
+    line_height: float = 1.2,
+) -> Fit:
+    """Chọn cỡ chữ lớn nhất trong ``min_size..max_size`` vừa ``width`` và ``max_lines``.
+
+    Ước lượng độ rộng ký tự theo bảng bảo thủ (chữ hoa/dấu tiếng Việt rộng hơn chữ
+    thường) và mô phỏng xuống dòng theo từ, tách từ dài như ``overflow-wrap:anywhere``.
+    Trả ``Fit(size, lines)``; nếu ngay cỡ nhỏ nhất vẫn quá số dòng thì trả cỡ nhỏ nhất
+    (``layout_check``/Chrome sẽ báo tràn thay vì code âm thầm cắt chữ).
+    """
+    if isinstance(text, str):
+        hard_lines = [text]
+    else:
+        hard_lines = [str(item) for item in text]
+    hard_lines = [line for line in hard_lines if line.strip()]
+    if not hard_lines:
+        return Fit(int(max_size), 0, max_lines)
+    if width <= 0 or max_lines < 1:
+        raise SceneTemplateError("fit_font_size cần width > 0 và max_lines >= 1")
+    if min_size <= 0 or max_size < min_size:
+        raise SceneTemplateError("fit_font_size cần 0 < min_size <= max_size")
+    usable = float(width) * FIT_WIDTH_SAFETY
+    for size in range(int(max_size), int(min_size) - 1, -1):
+        lines = sum(
+            _hard_line_count(
+                line, size, usable, bold=bold, letter_spacing=letter_spacing
+            )
+            for line in hard_lines
+        )
+        if lines > max_lines:
+            continue
+        if max_height is not None and lines * size * line_height > max_height + 0.5:
+            continue
+        return Fit(size, lines, max_lines)
+    lines = sum(
+        _hard_line_count(
+            line, int(min_size), usable, bold=bold, letter_spacing=letter_spacing
+        )
+        for line in hard_lines
+    )
+    return Fit(int(min_size), lines, max_lines)
+
+
 # Bộ từ vựng hiệu ứng beat (T070 slice 1): tên model được chọn -> class CSS trong
 # ``kit/animations.css``. Model chỉ chọn tên; mọi mốc thời gian do code sinh từ
 # ``sentence_offsets``. Thêm hiệu ứng mới phải thêm cả class CSS trong kit.
@@ -232,12 +392,12 @@ _TEMPLATES: dict[str, dict] = {
                 "text", required=True, max_chars=24, emphasis_style="underline",
                 hint="Nhãn vế trái, ví dụ NĂM 1998.",
             ),
-            "left_value": _slot("text", required=True, max_chars=40, emphasis_style="marker"),
+            "left_value": _slot("text", required=True, max_chars=36, emphasis_style="marker"),
             "right_label": _slot(
                 "text", required=True, max_chars=24, emphasis_style="underline",
                 hint="Nhãn vế phải, ví dụ NĂM 2026.",
             ),
-            "right_value": _slot("text", required=True, max_chars=40, emphasis_style="marker"),
+            "right_value": _slot("text", required=True, max_chars=36, emphasis_style="marker"),
             "emphasis": _slot("emphasis", required=False, max_chars=24, max_items=2),
         },
     },
@@ -1063,17 +1223,63 @@ def _slot_rich(
 BeatStyle = tuple[str, str]  # (class hiệu ứng, mốc giây đã định dạng)
 
 
-def _with_beat(class_name: str, beat: BeatStyle | None) -> tuple[str, str]:
-    """Class + thuộc tính ``style`` của một phần tử có beat (rỗng nếu không có)."""
-    if not beat:
+def _fit_slot(
+    scene: Mapping,
+    name: str,
+    *,
+    width: float,
+    preset: tuple[int, int, int, bool, float],
+    hard_lines: bool = False,
+    max_height: float | None = None,
+) -> Fit:
+    """Chọn cỡ chữ cho một slot chữ; slot rỗng trả ``Fit(max, 0)``."""
+    value = scene["slots"].get(name)
+    if not value:
+        return Fit(preset[1], 0)
+    min_size, max_size, max_lines, bold, letter_spacing = preset
+    text: str | Sequence[str]
+    if hard_lines and isinstance(value, (list, tuple)):
+        text = [str(item) for item in value]
+    else:
+        text = str(value)
+    return fit_font_size(
+        text,
+        width=width,
+        max_lines=max_lines,
+        min_size=min_size,
+        max_size=max_size,
+        bold=bold,
+        letter_spacing=letter_spacing,
+        max_height=max_height,
+    )
+
+
+def _with_beat(
+    class_name: str, beat: BeatStyle | None, fit: Fit | None = None
+) -> tuple[str, str]:
+    """Class + thuộc tính ``style`` của một phần tử (beat và/hoặc cỡ chữ tự co)."""
+    declarations: list[str] = []
+    if fit is not None and fit.lines:
+        declarations.append(f"--fit: {fit.size}px")
+        if fit.max_lines:
+            declarations.append(f"--fit-lines: {fit.max_lines}")
+    if beat:
+        class_name = f"{class_name} {beat[0]}"
+        declarations.append(f"--beat: {beat[1]}s")
+    if not declarations:
         return class_name, ""
-    return f"{class_name} {beat[0]}", f' style="--beat: {beat[1]}s"'
+    return class_name, f' style="{"; ".join(declarations)}"'
 
 
-def _p(class_name: str, inner: str, beat: BeatStyle | None = None) -> str:
+def _p(
+    class_name: str,
+    inner: str,
+    beat: BeatStyle | None = None,
+    fit: Fit | None = None,
+) -> str:
     if not inner:
         return ""
-    name, style = _with_beat(class_name, beat)
+    name, style = _with_beat(class_name, beat, fit)
     return f'<p class="{name}"{style}>{inner}</p>'
 
 
@@ -1104,18 +1310,29 @@ _BASE_LAYOUT_CLASSES: dict[str, str] = {
 def _render_big_number(
     scene: Mapping, beats: Mapping[str, BeatStyle]
 ) -> list[str]:
-    value_class = "big-number-value"
+    value_class = "big-number-value fit-value"
     if scene["variant"] == "compact" or len(scene["slots"]["value"]) > BIG_NUMBER_COMPACT_ABOVE:
         value_class += " compact"
     value, _ = _slot_rich(scene, "value", reveal=True)
     support, _ = _slot_rich(scene, "support")
     label, _ = _slot_rich(scene, "label")
-    value_class, value_style = _with_beat(value_class, beats.get("value"))
+    value_fit = _fit_slot(
+        scene, "value", width=LAYOUT_COLUMN_WIDTH, preset=FIT_VALUE
+    )
+    label_fit = _fit_slot(
+        scene, "label", width=LAYOUT_COLUMN_WIDTH, preset=FIT_LABEL
+    )
+    support_fit = _fit_slot(
+        scene, "support", width=LAYOUT_COLUMN_WIDTH, preset=FIT_SUPPORT
+    )
+    value_class, value_style = _with_beat(
+        value_class, beats.get("value"), value_fit
+    )
     lines = [
         _progress(),
-        _p("big-number-label", label, beats.get("label")),
+        _p("big-number-label fit-label", label, beats.get("label"), label_fit),
         f'<p class="{value_class}"{value_style}>{value}</p>',
-        _p("tpl-support", support, beats.get("support")),
+        _p("tpl-support fit-support", support, beats.get("support"), support_fit),
     ]
     return [line for line in lines if line]
 
@@ -1127,10 +1344,14 @@ def _render_clip_in_frame(
     caption, _ = _slot_rich(scene, "caption")
     video = f'<video class="anim-drift" src="{asset}" muted loop playsinline></video>'
     wrapper = "frame" if scene["variant"] == "framed" else "preset-clip"
+    width = 310 if scene["variant"] == "side" else LAYOUT_COLUMN_WIDTH
+    preset = (FIT_CAPTION[0], FIT_CAPTION[1], 7 if scene["variant"] == "side" else 4,
+              FIT_CAPTION[3], FIT_CAPTION[4])
+    caption_fit = _fit_slot(scene, "caption", width=width, preset=preset)
     name, style = _with_beat(f"{wrapper} anim-fade-up", beats.get("asset"))
     return [
         f'<div class="{name}"{style}>{video}</div>',
-        _p("tpl-caption", caption, beats.get("caption")),
+        _p("tpl-caption fit-caption", caption, beats.get("caption"), caption_fit),
     ]
 
 
@@ -1139,11 +1360,23 @@ def _render_illustrated_narrator(
 ) -> list[str]:
     mood = scene.get("mood") or _TEMPLATES["illustrated-narrator"]["default_mood"]
     caption, _ = _slot_rich(scene, "caption")
+    card_width = {"card": 720, "tight": 620, "full": 768}.get(
+        str(scene["variant"]), 720
+    )
+    caption_fit = _fit_slot(
+        scene,
+        "caption",
+        width=card_width - 96 - 12,
+        preset=FIT_NARRATOR_CAPTION,
+        max_height=LAYOUT_SAFE_HEIGHT - 48 - 48 - 440 - 20 - 56,
+    )
     return [
         f'<div class="character-narrator character-mood-{mood}">',
-        f'  <div class="character-sparkle" data-lottie-src="{CHARACTER_ANIMATION}"></div>',
-        f'  <img class="character-art" src="{CHARACTER_ART}" alt="Người kể chuyện minh họa">',
-        f"  {_p('character-caption', caption, beats.get('caption'))}",
+        '  <div class="character-stage">',
+        f'    <div class="character-sparkle" data-lottie-src="{CHARACTER_ANIMATION}"></div>',
+        f'    <img class="character-art" src="{CHARACTER_ART}" alt="Người kể chuyện minh họa">',
+        "  </div>",
+        f"  {_p('character-caption fit-caption', caption, beats.get('caption'), caption_fit)}",
         "</div>",
     ]
 
@@ -1165,12 +1398,27 @@ def _render_kinetic_quote(
     headline = "<br> ".join(rendered)
     kicker, _ = _slot_rich(scene, "kicker")
     support, _ = _slot_rich(scene, "support")
-    headline_class, headline_style = _with_beat("headline", beats.get("lines"))
+    headline_fit = _fit_slot(
+        scene,
+        "lines",
+        width=LAYOUT_COLUMN_WIDTH,
+        preset=FIT_QUOTE,
+        hard_lines=True,
+    )
+    kicker_fit = _fit_slot(
+        scene, "kicker", width=LAYOUT_COLUMN_WIDTH, preset=FIT_KICKER
+    )
+    support_fit = _fit_slot(
+        scene, "support", width=LAYOUT_COLUMN_WIDTH, preset=FIT_SUPPORT
+    )
+    headline_class, headline_style = _with_beat(
+        "headline fit-quote", beats.get("lines"), headline_fit
+    )
     lines = [
         _progress(),
-        _p("tpl-kicker", kicker, beats.get("kicker")),
+        _p("tpl-kicker fit-label", kicker, beats.get("kicker"), kicker_fit),
         f'<h1 class="{headline_class}"{headline_style}>{headline}</h1>',
-        _p("tpl-support", support, beats.get("support")),
+        _p("tpl-support fit-support", support, beats.get("support"), support_fit),
     ]
     return [line for line in lines if line]
 
@@ -1178,7 +1426,18 @@ def _render_kinetic_quote(
 def _render_map(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str]:
     label, _ = _slot_rich(scene, "label")
     caption, _ = _slot_rich(scene, "caption")
-    lines = [_p("map-label", label, beats.get("label"))]
+    label_fit = _fit_slot(
+        scene,
+        "label",
+        width=LAYOUT_COLUMN_WIDTH - 56,
+        preset=FIT_LABEL,
+    )
+    caption_fit = _fit_slot(
+        scene, "caption", width=LAYOUT_COLUMN_WIDTH, preset=FIT_CAPTION
+    )
+    lines = [
+        _p("map-label fit-label", label, beats.get("label"), label_fit)
+    ]
     lines.extend(
         [
             '<div class="map-grid anim-zoom">',
@@ -1186,7 +1445,12 @@ def _render_map(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str]:
             '  <div class="map-road map-road-b"></div>',
             '  <div class="map-pin anim-pulse"></div>',
             "</div>",
-            _p("tpl-support anim-fade-up delay-1", caption, beats.get("caption")),
+            _p(
+                "tpl-support fit-support anim-fade-up delay-1",
+                caption,
+                beats.get("caption"),
+                caption_fit,
+            ),
         ]
     )
     return [line for line in lines if line]
@@ -1200,15 +1464,26 @@ def _render_news_image_zoom(
     standfirst, _ = _slot_rich(scene, "standfirst")
     alt = html.escape(str(scene["slots"]["caption"])[:ALT_MAX_CHARS], quote=True)
     image_class, image_style = _with_beat("preset-image anim-zoom", beats.get("asset"))
+    caption_fit = _fit_slot(
+        scene, "caption", width=LAYOUT_COLUMN_WIDTH, preset=FIT_CAPTION
+    )
+    standfirst_fit = _fit_slot(
+        scene,
+        "standfirst",
+        width=LAYOUT_COLUMN_WIDTH - 72,
+        preset=FIT_NEWS_STANDFIRST,
+    )
     lines = [
         f'<div class="{image_class}"{image_style}>',
         f'  <img class="anim-slow-zoom" src="{asset}" alt="{alt}">',
-        f"  {_p('tpl-caption', caption, beats.get('caption'))}",
+        f"  {_p('tpl-caption fit-caption', caption, beats.get('caption'), caption_fit)}",
         "</div>",
     ]
     if standfirst:
         name, style = _with_beat(
-            "news-standfirst anim-fade-up delay-1", beats.get("standfirst")
+            "news-standfirst fit-support anim-fade-up delay-1",
+            beats.get("standfirst"),
+            standfirst_fit,
         )
         lines.append(f'<div class="{name}"{style}>{standfirst}</div>')
     return lines
@@ -1221,15 +1496,33 @@ def _render_split_compare(
     left_value, _ = _slot_rich(scene, "left_value")
     right_label, _ = _slot_rich(scene, "right_label")
     right_value, _ = _slot_rich(scene, "right_value")
+    widths = {
+        "split": (308, 308),
+        "stacked": (716, 716),
+        "asym": (372, 244),
+    }.get(str(scene["variant"]), (308, 308))
+    value_preset = FIT_COMPARE_ASYM if scene["variant"] == "asym" else FIT_COMPARE
+    left_value_fit = _fit_slot(
+        scene, "left_value", width=widths[0], preset=value_preset
+    )
+    right_value_fit = _fit_slot(
+        scene, "right_value", width=widths[1], preset=value_preset
+    )
+    left_label_fit = _fit_slot(
+        scene, "left_label", width=widths[0], preset=FIT_COMPARE_LABEL
+    )
+    right_label_fit = _fit_slot(
+        scene, "right_label", width=widths[1], preset=FIT_COMPARE_LABEL
+    )
     return [
         _progress(),
         '<div class="compare-panel anim-fade-up">',
-        f"  {_p('compare-label', left_label, beats.get('left_label'))}",
-        f"  {_p('compare-value', left_value, beats.get('left_value'))}",
+        f"  {_p('compare-label fit-label', left_label, beats.get('left_label'), left_label_fit)}",
+        f"  {_p('compare-value fit-compare', left_value, beats.get('left_value'), left_value_fit)}",
         "</div>",
         '<div class="compare-panel anim-fade-up delay-1">',
-        f"  {_p('compare-label', right_label, beats.get('right_label'))}",
-        f"  {_p('compare-value', right_value, beats.get('right_value'))}",
+        f"  {_p('compare-label fit-label', right_label, beats.get('right_label'), right_label_fit)}",
+        f"  {_p('compare-value fit-compare', right_value, beats.get('right_value'), right_value_fit)}",
         "</div>",
     ]
 
@@ -1248,17 +1541,28 @@ def _render_sticker_pop(
         )
         rendered.append(html_line)
     support, _ = _slot_rich(scene, "support")
-    sticker_class, sticker_style = _with_beat("sticker anim-pop", beats.get("lines"))
+    sticker_fit = _fit_slot(
+        scene, "lines", width=340, preset=FIT_STICKER, hard_lines=True
+    )
+    support_fit = _fit_slot(
+        scene, "support", width=LAYOUT_COLUMN_WIDTH, preset=FIT_SUPPORT
+    )
+    sticker_class, sticker_style = _with_beat(
+        "sticker fit-sticker anim-pop", beats.get("lines"), sticker_fit
+    )
     lines = [
         f'<div class="{sticker_class}"{sticker_style}>{"<br>".join(rendered)}</div>'
     ]
     if support:
-        lines.append(_p("tpl-support", support, beats.get("support")))
+        lines.append(
+            _p("tpl-support fit-support", support, beats.get("support"), support_fit)
+        )
     return lines
 
 
 def _render_timeline(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str]:
     lines: list[str] = []
+    width = 792 - 96 - 28
     for index, event in enumerate(scene["slots"]["events"]):
         delay = f" delay-{index}" if 0 < index <= 3 else ""
         inner, _ = _rich(
@@ -1266,8 +1570,22 @@ def _render_timeline(scene: Mapping, beats: Mapping[str, BeatStyle]) -> list[str
             terms=scene["slots"].get("emphasis") or (),
             style="underline",
         )
+        event_fit = fit_font_size(
+            str(event),
+            width=width,
+            max_lines=FIT_EVENT[2],
+            min_size=FIT_EVENT[0],
+            max_size=FIT_EVENT[1],
+            bold=FIT_EVENT[3],
+            letter_spacing=FIT_EVENT[4],
+        )
         lines.append(
-            _p("timeline-event anim-fade-up" + delay, inner, beats.get("events"))
+            _p(
+                "timeline-event fit-event anim-fade-up" + delay,
+                inner,
+                beats.get("events"),
+                event_fit,
+            )
         )
     return lines
 
@@ -1279,24 +1597,45 @@ def _render_transition(
     headline, _ = _slot_rich(scene, "headline")
     support, _ = _slot_rich(scene, "support")
     if scene["variant"] == "wipe":
+        inner_width = LAYOUT_COLUMN_WIDTH
+    elif scene["variant"] == "card":
+        inner_width = LAYOUT_COLUMN_WIDTH - 96 - 6
+    else:
+        inner_width = LAYOUT_COLUMN_WIDTH - 88 - 12
+    headline_fit = _fit_slot(
+        scene, "headline", width=inner_width, preset=FIT_TITLE
+    )
+    kicker_fit = _fit_slot(
+        scene, "kicker", width=inner_width, preset=FIT_KICKER
+    )
+    support_fit = _fit_slot(
+        scene, "support", width=inner_width, preset=FIT_SUPPORT
+    )
+    if scene["variant"] == "wipe":
         headline_class, headline_style = _with_beat(
-            "headline anim-wipe", beats.get("headline")
+            "headline fit-title anim-wipe", beats.get("headline"), headline_fit
         )
         lines = [
-            _p("tpl-kicker", kicker, beats.get("kicker")),
+            _p("tpl-kicker fit-label", kicker, beats.get("kicker"), kicker_fit),
             f'<h1 class="{headline_class}"{headline_style}>{headline}</h1>',
-            _p("tpl-support", support, beats.get("support")),
+            _p("tpl-support fit-support", support, beats.get("support"), support_fit),
         ]
         return [line for line in lines if line]
-    headline_class, headline_style = _with_beat("headline", beats.get("headline"))
+    headline_class, headline_style = _with_beat(
+        "headline fit-title", beats.get("headline"), headline_fit
+    )
     container = "card" if scene["variant"] == "card" else "cta-lockup"
     animation = "anim-zoom" if scene["variant"] == "card" else "anim-fade-up"
     lines = [f'<div class="{container} {animation}">']
     if kicker:
-        lines.append(f"  {_p('tpl-kicker', kicker, beats.get('kicker'))}")
+        lines.append(
+            f"  {_p('tpl-kicker fit-label', kicker, beats.get('kicker'), kicker_fit)}"
+        )
     lines.append(f'  <h2 class="{headline_class}"{headline_style}>{headline}</h2>')
     if support:
-        lines.append(f"  {_p('tpl-support', support, beats.get('support'))}")
+        lines.append(
+            f"  {_p('tpl-support fit-support', support, beats.get('support'), support_fit)}"
+        )
     lines.append("</div>")
     return lines
 

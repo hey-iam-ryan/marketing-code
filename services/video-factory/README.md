@@ -28,8 +28,9 @@ script.yaml + scene durations ──(Ops: LLM motion + code dựng)──> compo
 | `protocol.py` | Hợp đồng file, ghi nguyên tử, từ chối symlink/đường dẫn thoát gói, marker `.render.inprogress` |
 | `worker.py` | Vòng lặp một yêu cầu/lần: lượt giọng (cổng `scene_script.py` + nhãn AI trước TTS, đo WAV thật, lưu `voice/` + `voice.json`) và lượt dựng (dùng lại giọng đã lưu, hình–tiếng lệch ≤ 0,2 giây), copy input vào thư mục dựng riêng rồi kiểm tra/dựng bản copy, ghi report, `render.done` sau cùng |
 | `presets.py` + `kit/presets/` | 3 preset dự phòng (thẻ chữ, ảnh zoom, clip trong khung) |
-| `scene_templates.py` | Bộ dựng cảnh xác định từ kế hoạch JSON (T052 phase 1, beat T070): `catalog()`, `validate_scene_plan()`, `render_scene()`, `build_document()`; 10 template kit x 30 biến thể bố cục, slot chữ được escape/cắt giới hạn, timing + mốc beat chỉ từ tham số |
-| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu, vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` |
+| `scene_templates.py` | Bộ dựng cảnh xác định từ kế hoạch JSON (T052 phase 1, beat T070): `catalog()`, `validate_scene_plan()`, `render_scene()`, `build_document()`; 10 template kit x 30 biến thể bố cục, slot chữ được escape/cắt giới hạn, timing + mốc beat chỉ từ tham số; cỡ chữ tự co (`fit_font_size`) trong khoảng min/max và số dòng tối đa |
+| `layout_check.py` | Đo hộp bố cục bằng Chrome headless (T084): mỗi dòng chữ và khối phải nằm trong vùng an toàn Shorts, không chồng nhau, không bị cắt; phần `check_boxes` là hình học thuần chạy ở mọi nơi |
+| `kit/` | Khung HTML 1080x1920, CSS biến thương hiệu, animation keyframes, 10 cảnh mẫu, vùng an toàn `.scene-safe`/`.scene-body`, cột nội dung 792px, 30 class biến thể `tpl-<template>--<variant>` và các lớp `fit-*` cho chữ tự co |
 
 ## Kế hoạch cảnh JSON (T052 phase 1)
 
@@ -93,6 +94,65 @@ thẻ chữ/ảnh của kit, `<source>` trực tiếp trong `<video>`), markup k
 class lạ, lồng `<section>`, thuộc tính thời gian trên phần tử con, `position: fixed`,
 `!important`, `<video>` thiếu `muted` — để cảnh đó bị coi là lỗi kế hoạch thay vì lọt vào
 composition.
+
+## Vùng an toàn và bố cục cảnh (T084)
+
+Mọi cảnh template dùng **một hợp đồng bố cục** trong `kit/styles.css` (biến CSS ở
+`:root`, class `.scene-safe` / `.scene-body`):
+
+| Vùng | Pixel trên khung 1080x1920 | Ghi chú |
+|---|---|---|
+| Trên | 288 px (15%) | thanh Shorts + tai thỏ/status bar |
+| Dưới | 480 px (25%) | title, kênh, mô tả, progress bar |
+| Trái | 96 px (8,9%) | lề chữ |
+| Phải | 192 px (17,8%) | cột like/comment/share |
+| Cột nội dung | 792 px, căn giữa hộp an toàn (tâm x=492) | một cột cho cả 30 biến thể |
+
+Số liệu đối chiếu ngày **2026-11-20**: Google Ads "universal safe zone" cho video dọc
+(Shorts) là 288/672/48/192 px. TikTok In-Feed trên file mẫu 720x1280 là 240/660/120/120 px,
+cột nút phải 300 px từ y=840; nhân 1,5 khi quy về 1080x1920 được 360/990/180 px. Bản
+672 px dưới của Google là cho quảng cáo có CTA; UI organic mà Giám đốc thấy chiếm khoảng
+10–14% trên, 20–25% dưới và 12–15% phải (SocialKit/Reformat, đọc cùng ngày). Kit chọn
+**288/480/96/192** cho YouTube Shorts: né thanh trên và cột nút phải, chừa đáy 25% theo
+UI organic và giữ vùng dựng dùng được. Khung này không phủ hết UI TikTok in-feed (TikTok
+cần đáy sâu hơn); bản TikTok-first phải tăng đáy theo số quy đổi ở trên.
+
+`.scene-safe` căn giữa nhóm nội dung theo chiều dọc trong hộp; `.scene-body` là cột
+792 px dùng `--layout-gap` chung. Biến thể `tpl-*` chỉ đổi căn chữ/bố cục bên trong,
+không đổi cột và không dùng `margin: auto` để đẩy khối lệch tâm.
+
+### Chữ tự co
+
+`render_scene` chọn cỡ chữ trong khoảng min/max của từng lớp (`fit-title`,
+`fit-quote`, `fit-caption`, `fit-support`, `fit-label`, `fit-value`, `fit-event`,
+`fit-sticker`, `fit-compare`) và ghi `--fit: <px>` cùng trần `--fit-lines: <n>`;
+CSS đọc `--fit`, còn `overflow-wrap: anywhere` tách từ dài. Bảng ước lượng độ rộng ký tự bảo thủ cho chữ
+hoa/dấu tiếng Việt, nên chữ dài xuống dòng trong hộp thay vì tràn sang cột UI. Vùng
+minh họa (`character-stage`, `preset-image`, `map-grid`, clip) và caption là hai phần
+tử riêng, không chồng lên nhau; nhãn bản đồ nằm ngoài hình tròn.
+
+### Kiểm tra bố cục
+
+`layout_check.py` đo bằng đúng Chrome mà HyperFrames dùng: tắt animation, đo
+`getBoundingClientRect` của từng dòng chữ/khối rồi báo `OUTSIDE_SAFE_AREA`,
+`OVERLAP`, `CLIPPED_TEXT` hoặc `TOO_MANY_LINES`. Chạy 30 biến thể với chữ tiếng Việt
+dài:
+
+```sh
+cd services/video-factory
+python3 layout_check.py                 # cần Chrome/Chromium; --chrome <path> nếu lạ
+python3 -m unittest tests.test_layout_check -v
+```
+
+Test tự bỏ qua phần Chrome khi máy không có trình duyệt; phần hình học thuần và hợp
+đồng CSS vẫn chạy ở mọi nơi. Trong image video-factory (Dockerfile cài headless shell),
+`tests/test_layout_check.py` chạy đủ 30 biến thể. CI tải font Be Vietnam Pro bản ghim
+(cùng commit/sha256 với Dockerfile) vào `services/video-factory/fonts/` trước khi chạy
+test nên Chrome đo đúng font production; probe đặt `<base>` về thư mục kit nên `../fonts/`
+trong CSS được tải. Máy không có font đo bằng DejaVu/fallback và bảng ước lượng đã chừa
+10% cho fallback rộng hơn. Đặt `VIDEO_FACTORY_CHROME` nếu Chrome nằm ngoài các đường dẫn
+mặc định.
+
 
 ## Giao thức file
 

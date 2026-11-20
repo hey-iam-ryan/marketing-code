@@ -7,7 +7,7 @@ trong image; runner và tài nguyên đều được copy trước khi container
 | File | Dùng để |
 |---|---|
 | `base.html` | Khung HTML gốc; `<main>` gốc giữ `data-composition-id`/`data-start="0"`/`data-no-timeline`/`data-width`/`data-height`/`data-duration`, cảnh là `<section class="scene clip" data-scene-id=... data-start=... data-duration=...>` |
-| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; vùng an toàn `.scene-safe`/`.scene-body` và 30 class biến thể `tpl-<template>--<variant>` cho bộ dựng cảnh JSON (T052) |
+| `styles.css` | Biến màu/font thương hiệu, layout thẻ chữ, khung ảnh/clip, bản đồ, timeline, sticker, so sánh và số lớn; hợp đồng vùng an toàn `.scene-safe`/`.scene-body`, cột nội dung 792px, 30 class biến thể `tpl-<template>--<variant>` và các lớp `fit-*` cho chữ tự co (T052/T084) |
 | `animations.css` | Helper thuần CSS: `anim-fade-up`, `anim-zoom`, `anim-pop`, `anim-wipe`, `.word-reveal`, `.emphasis-marker`, `.emphasis-underline`, `.scene-progress`, `.cta-lockup` và 8 hiệu ứng beat `fx-*` (`fx-fade-up`, `fx-pop`, `fx-slide-left`, `fx-slide-right`, `fx-zoom-in`, `fx-pan`, `fx-line-reveal`, `fx-highlight`) |
 | `scenes/*.html` | 10 mẫu đầy đủ: `news-image-zoom`, `clip-in-frame`, `map`, `timeline`, `sticker-pop`, `transition`, `kinetic-quote`, `big-number`, `split-compare`, `illustrated-narrator` |
 | `presets/*.html` | 3 preset cố định (thẻ chữ, ảnh zoom, clip trong khung); placeholder `{{TEN}}` do `presets.py` điền |
@@ -92,10 +92,20 @@ biến thể bố cục và chữ cho các slot; module kiểm tra kế hoạch 
   `.scene-body` cộng class gốc của kit (nếu có) và đúng một modifier
   `.tpl-<template>--<variant>`; biến thể chỉ đổi CSS nên markup giống nhau. Không còn
   class `layout-*`.
-- **Vùng an toàn:** `.scene-safe` giữ chữ trong khoảng 260px–1500px của khung 1920px
-  (UI Shorts che 12% trên và 20% dưới); `.scene-body` là cột flex căn giữa. Các lớp
-  chữ dùng chung: `.tpl-kicker`, `.tpl-caption`, `.tpl-support`, cùng class kit sẵn có
-  (`.headline`, `.big-number-value`, `.compare-value`, `.timeline-event`, ...).
+- **Vùng an toàn (T084):** `.scene-safe` chừa 288px trên (15%), 480px dưới (25%),
+  96px trái và 192px phải (cột nút 17,8%); hộp còn lại là 96..888 x 288..1440.
+  `.scene-body` là **một** cột 792px (`--layout-column-width`) căn giữa hộp an toàn
+  (tâm x=492, lệch trái 48px để né cột nút phải) và căn giữa nhóm nội dung theo chiều
+  dọc. Mọi biến thể chỉ đổi căn chữ/bố cục bên trong cột.
+- **Chữ tự co:** `scene_templates.py` chọn cỡ chữ trong min/max và ghi `--fit`; CSS
+  dùng các lớp `.fit-title`, `.fit-quote`, `.fit-caption`, `.fit-support`, `.fit-label`,
+  `.fit-value`, `.fit-event`, `.fit-sticker`, `.fit-compare`. Không đặt cỡ chữ cố
+  định trong modifier biến thể. Các lớp chữ dùng chung khác: `.tpl-kicker`,
+  `.tpl-caption`, `.tpl-support`, `.headline`, `.big-number-value`, `.compare-value`,
+  `.timeline-event`.
+- **Kiểm tra:** `python3 layout_check.py` đo 30 biến thể bằng Chrome headless; test
+  `tests/test_layout_check.py` báo lỗi khi hộp ra ngoài vùng an toàn, chồng nhau hoặc
+  bị cắt.
 - **An toàn dữ liệu:** mọi chuỗi model gửi được HTML-escape (`quote=True`) và cắt theo
   `max_chars`; id cảnh chỉ nhận `[A-Za-z0-9_-]`; asset phải nằm trong danh sách của gói
   và đúng loại ảnh/clip; không có placeholder `{{TEN}}` nào được thay thế. Timing

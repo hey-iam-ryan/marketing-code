@@ -7,13 +7,15 @@
 </head>
 <body>
   <main id="composition" data-composition-id="main" data-start="0" data-no-timeline data-width="1080" data-height="1920" data-duration="6" data-total-duration="6">
-    <section class="scene clip" data-scene-id="s1" data-start="0" data-duration="6" style="--start: 0s; --d: 6s;">
-      <div class="preset-image anim-zoom">
-        <img class="anim-slow-zoom" src="assets/example-news.jpg" alt="Ảnh tin tức minh họa">
-        <p class="caption anim-fly-left">Thành phố bán một cầu thang công cộng</p>
-      </div>
-      <div class="news-standfirst anim-fade-up delay-1">
-        Hồ sơ giả lập cho thấy giao dịch diễn ra nhiều năm trước.
+    <section class="scene clip scene-safe" data-scene-id="s1" data-start="0" data-duration="6" style="--start: 0s; --d: 6s;">
+      <div class="scene-body tpl-news-image-zoom--full">
+        <div class="preset-image anim-zoom">
+          <img class="anim-slow-zoom" src="assets/example-news.jpg" alt="Ảnh tin tức minh họa">
+          <p class="tpl-caption fit-caption anim-fly-left">Thành phố bán một cầu thang công cộng</p>
+        </div>
+        <div class="news-standfirst fit-support anim-fade-up delay-1">
+          Hồ sơ giả lập cho thấy giao dịch diễn ra nhiều năm trước.
+        </div>
       </div>
     </section>
   </main>

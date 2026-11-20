@@ -1,6 +1,8 @@
-<section class="scene clip" data-scene-id="{{SCENE_ID}}" data-start="{{START}}" data-duration="{{DURATION}}" style="--start: {{START}}s; --d: {{DURATION}}s;">
-  <div class="preset-clip anim-fade-up">
-    <video class="anim-drift" src="{{ASSET}}" muted loop playsinline></video>
-    <p class="caption">{{TITLE}}</p>
+<section class="scene clip scene-safe" data-scene-id="{{SCENE_ID}}" data-start="{{START}}" data-duration="{{DURATION}}" style="--start: {{START}}s; --d: {{DURATION}}s;">
+  <div class="scene-body">
+    <div class="preset-clip anim-fade-up">
+      <video class="anim-drift" src="{{ASSET}}" muted loop playsinline></video>
+      <p class="fit-caption">{{TITLE}}</p>
+    </div>
   </div>
 </section>
