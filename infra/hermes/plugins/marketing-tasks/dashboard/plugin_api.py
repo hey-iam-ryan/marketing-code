@@ -194,7 +194,8 @@ def _read_regular(path: str) -> bytes:
         raise FrontError(PROBLEM_NOT_REGULAR)
     if info.st_size > MAX_FILE_BYTES:
         raise FrontError(PROBLEM_TOO_LARGE)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # O_NONBLOCK: nếu tệp bị thay bằng FIFO giữa lstat và open, open không treo luồng.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
