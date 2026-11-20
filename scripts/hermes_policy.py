@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Kiểm tra allowlist toolset và chính sách Kanban của Hermes bằng cấu trúc YAML.
+"""Kiểm tra allowlist toolset, chính sách Kanban và giới hạn context phiên Hermes.
 
-Chỉ đọc ``platform_toolsets``, ``agent.disabled_toolsets`` và ``kanban`` trong
-infra/hermes/config.example.yaml bằng một bộ đọc YAML tối giản (thư viện chuẩn).
+Chỉ đọc ``platform_toolsets``, ``agent.disabled_toolsets``, ``kanban`` và ``compression``
+trong infra/hermes/config.example.yaml bằng một bộ đọc YAML tối giản (thư viện chuẩn).
 Cách này bắt được cả preset/alias nguy hiểm thay vì chỉ tìm terminal/file/execute_code.
 
 Dùng:
@@ -33,13 +33,40 @@ KANBAN_DISPATCH_KEYS = ("dispatch_in_gateway", "review_dispatch")
 KANBAN_ORCHESTRATION_KEYS = ("auto_decompose",)
 KANBAN_DISPATCH_LABEL = "Kanban tắt dispatcher (gateway và review)"
 KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận thẻ"
+# Giới hạn context phiên (v0.22.5): không có cơ chế tự reset phiên gateway theo thời gian
+# trong core, nên các khóa ``compression`` là hàng rào chi phí thực sự. Trần token phải
+# thấp hơn nhiều so với cửa sổ 1M của model để mỗi lượt không gửi lại toàn bộ lịch sử.
+COMPRESSION_KEYS = ("threshold_tokens", "idle_compact_after_seconds", "proactive_prune_tokens")
+MAX_THRESHOLD_TOKENS = 200_000
+MAX_IDLE_COMPACT_SECONDS = 86_400
+MAX_PROACTIVE_PRUNE_TOKENS = 100_000
+COMPRESSION_THRESHOLD_LABEL = "Compression có trần token tuyệt đối"
+COMPRESSION_IDLE_LABEL = "Compression nén phiên im lâu khi quay lại"
+COMPRESSION_PRUNE_LABEL = "Compression dọn tool result cũ sớm"
 CHECK_LABELS = (
     "Toolset Telegram chỉ gồm allowlist an toàn",
     "Toolset CLI chỉ gồm allowlist an toàn",
     "Agent tắt terminal/file/execute_code toàn cục",
     KANBAN_DISPATCH_LABEL,
     KANBAN_ORCHESTRATION_LABEL,
+    COMPRESSION_THRESHOLD_LABEL,
+    COMPRESSION_IDLE_LABEL,
+    COMPRESSION_PRUNE_LABEL,
 )
+
+
+def _yaml_positive_int(raw: str, key: str, max_value: int) -> tuple[int | None, str]:
+    # Hermes đọc số từ config; policy chỉ nhận số nguyên dương viết trần để tránh
+    # giá trị bị hiểu khác đi (chuỗi trong nháy, float, hậu tố đơn vị).
+    value = raw.strip()
+    if not re.fullmatch(r"[0-9]+", value):
+        return None, f"compression.{key} phải là số nguyên dương (không đặt trong nháy)"
+    number = int(value)
+    if number <= 0:
+        return None, f"compression.{key} phải lớn hơn 0"
+    if number > max_value:
+        return None, f"compression.{key} phải <= {max_value} (đang {number})"
+    return number, ""
 
 
 def _yaml_bool(raw: str, key: str) -> bool:
@@ -72,11 +99,14 @@ def _inline_list(raw: str) -> list[str]:
     return items
 
 
-def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None, dict[str, object]]:
-    """Trả (platform_toolsets, disabled_toolsets, kanban). Ném ValueError nếu sai cấu trúc."""
+def parse_config(
+    path: Path,
+) -> tuple[dict[str, list[str]], list[str] | None, dict[str, object], dict[str, str]]:
+    """Trả (platform_toolsets, disabled_toolsets, kanban, compression). Ném ValueError nếu sai cấu trúc."""
     platforms: dict[str, list[str]] = {}
     disabled: list[str] | None = None
     kanban: dict[str, object] = {}
+    compression: dict[str, str] = {}
     section = ""
     active_list: list[str] | None = None
     active_kind = ""
@@ -179,7 +209,19 @@ def parse_config(path: Path) -> tuple[dict[str, list[str]], list[str] | None, di
                 continue
             # Giá trị lồng nhau của khóa không kiểm tra: bỏ qua.
             continue
-    return platforms, disabled, kanban
+        if section == "compression":
+            if indent == 2:
+                key, sep, rest = content.partition(":")
+                if not sep:
+                    raise ValueError("compression phải là các khóa dạng tên: giá_trị")
+                key = key.strip()
+                # Các khóa compression khác (threshold, tail_mode, ...) không kiểm tra.
+                if key in COMPRESSION_KEYS:
+                    compression[key] = rest.strip()
+                continue
+            # Giá trị lồng nhau (ví dụ model_thresholds): bỏ qua.
+            continue
+    return platforms, disabled, kanban, compression
 
 
 def _check_kanban(kanban: dict[str, object]) -> list[tuple[str, str, str]]:
@@ -206,10 +248,58 @@ def _check_kanban(kanban: dict[str, object]) -> list[tuple[str, str, str]]:
     return results
 
 
+def _check_compression(compression: dict[str, str]) -> list[tuple[str, str, str]]:
+    results: list[tuple[str, str, str]] = []
+
+    problems: list[str] = []
+    threshold: int | None = None
+    if "threshold_tokens" not in compression:
+        problems.append("không thấy compression.threshold_tokens")
+    else:
+        threshold, reason = _yaml_positive_int(
+            compression["threshold_tokens"], "threshold_tokens", MAX_THRESHOLD_TOKENS
+        )
+        if reason:
+            problems.append(reason)
+    results.append(("FAIL" if problems else "OK", COMPRESSION_THRESHOLD_LABEL, "; ".join(problems)))
+
+    problems = []
+    if "idle_compact_after_seconds" not in compression:
+        problems.append("không thấy compression.idle_compact_after_seconds")
+    else:
+        _, reason = _yaml_positive_int(
+            compression["idle_compact_after_seconds"],
+            "idle_compact_after_seconds",
+            MAX_IDLE_COMPACT_SECONDS,
+        )
+        if reason:
+            problems.append(reason)
+    results.append(("FAIL" if problems else "OK", COMPRESSION_IDLE_LABEL, "; ".join(problems)))
+
+    problems = []
+    prune: int | None = None
+    if "proactive_prune_tokens" not in compression:
+        problems.append("không thấy compression.proactive_prune_tokens")
+    else:
+        prune, reason = _yaml_positive_int(
+            compression["proactive_prune_tokens"],
+            "proactive_prune_tokens",
+            MAX_PROACTIVE_PRUNE_TOKENS,
+        )
+        if reason:
+            problems.append(reason)
+    if prune is not None and threshold is not None and prune >= threshold:
+        problems.append(
+            "compression.proactive_prune_tokens phải nhỏ hơn compression.threshold_tokens"
+        )
+    results.append(("FAIL" if problems else "OK", COMPRESSION_PRUNE_LABEL, "; ".join(problems)))
+    return results
+
+
 def check_config(path: Path) -> list[tuple[str, str, str]]:
     results: list[tuple[str, str, str]] = []
     try:
-        platforms, disabled, kanban = parse_config(path)
+        platforms, disabled, kanban, compression = parse_config(path)
     except (OSError, ValueError) as exc:
         reason = "không đọc được config" if isinstance(exc, OSError) else str(exc)
         return [("FAIL", label, reason) for label in CHECK_LABELS]
@@ -239,11 +329,14 @@ def check_config(path: Path) -> list[tuple[str, str, str]]:
         else:
             results.append(("OK", label, ""))
     results.extend(_check_kanban(kanban))
+    results.extend(_check_compression(compression))
     return results
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Kiểm tra allowlist toolset và chính sách Kanban Hermes")
+    parser = argparse.ArgumentParser(
+        description="Kiểm tra allowlist toolset, chính sách Kanban và giới hạn context Hermes"
+    )
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args(argv)
 
