@@ -28,6 +28,13 @@ HERMES_PIPELINE_PLUGIN_MOUNT = (
     "./hermes/plugins/marketing-pipeline:/opt/hermes/plugins/marketing-pipeline:ro"
 )
 HERMES_PIPELINE_STATUS_MOUNT = "ops-status:/ops-status:ro"
+HERMES_TASKS_PLUGIN_MOUNT = (
+    "./hermes/plugins/marketing-tasks:/opt/hermes/plugins/marketing-tasks:ro"
+)
+HERMES_TASKS_DATA_MOUNTS = (
+    "../tasks:/opt/repo/tasks:ro",
+    "../streams:/opt/repo/streams:ro",
+)
 
 _LOAD_TOOL_RE = re.compile(r'_load_tool\(\s*"([A-Za-z0-9_.-]+)"\s*\)')
 
@@ -164,6 +171,36 @@ class HermesPipelinePluginMountTest(unittest.TestCase):
             "PIPELINE_ACTIVITY_FILE: ${PIPELINE_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}",
             text,
         )
+
+
+class HermesTasksTabMountTest(unittest.TestCase):
+    """T083: tab Tasks đọc tasks/ và streams/ của repo, chỉ đọc, plugin ngoài HERMES_HOME."""
+
+    def test_plugin_is_mounted_read_only(self):
+        self.assertIn(HERMES_TASKS_PLUGIN_MOUNT, service_volume_lines("hermes"))
+
+    def test_plugin_is_not_mounted_into_hermes_home(self):
+        for volume in service_volume_lines("hermes"):
+            if "marketing-tasks" in volume:
+                with self.subTest(volume=volume):
+                    self.assertNotIn("/opt/data", volume)
+
+    def test_tasks_and_streams_are_mounted_read_only(self):
+        lines = service_volume_lines("hermes")
+        for mount in HERMES_TASKS_DATA_MOUNTS:
+            with self.subTest(mount=mount):
+                self.assertIn(mount, lines)
+
+    def test_every_tasks_tab_mount_is_read_only(self):
+        for volume in service_volume_lines("hermes"):
+            if "marketing-tasks" in volume or "/opt/repo/" in volume:
+                with self.subTest(volume=volume):
+                    self.assertTrue(volume.endswith(":ro"), f"{volume} phải mount chỉ đọc")
+
+    def test_env_points_at_the_read_only_mounts(self):
+        text = compose_text()
+        self.assertIn("TASKS_DIR: /opt/repo/tasks", text)
+        self.assertIn("STREAMS_DIR: /opt/repo/streams", text)
 
 
 class OpsSchedulingEnvTest(unittest.TestCase):

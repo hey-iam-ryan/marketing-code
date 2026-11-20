@@ -98,6 +98,9 @@ services:
       # Tab Pipeline chỉ đọc hai bản JSON Ops ghi trên volume ops-status (mount bên dưới).
       PIPELINE_STATUS_FILE: ${PIPELINE_STATUS_FILE:-/ops-status/dispatcher-status.json}
       PIPELINE_ACTIVITY_FILE: ${PIPELINE_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
+      # Tab Tasks (T083) đọc tasks/ và streams/ của bản repo đã deploy qua hai mount chỉ đọc bên dưới.
+      TASKS_DIR: /opt/repo/tasks
+      STREAMS_DIR: /opt/repo/streams
     volumes:
       # Chính sách tool và MCP là file chỉ đọc, cập nhật qua PR.
       - ./hermes/config.example.yaml:${HERMES_HOME_IN_CONTAINER:-/opt/data}/config.yaml:ro
@@ -118,6 +121,13 @@ services:
       # Bản trạng thái + dòng thời gian của Dispatcher. Ops là người ghi duy nhất;
       # Hermes chỉ đọc để hiển thị tab Pipeline.
       - ops-status:/ops-status:ro
+      # Plugin tab Tasks (T083): cùng quy ước với plugin Pipeline, mount vào thư mục plugin
+      # đóng gói của image, KHÔNG vào /opt/data. Chỉ đọc, sửa qua PR.
+      - ./hermes/plugins/marketing-tasks:/opt/hermes/plugins/marketing-tasks:ro
+      # Việc dev của repo (tasks/ và streams/) để tab Tasks hiển thị. Chỉ đọc; số liệu đổi
+      # theo mỗi lần deploy, trạng thái vẫn đổi bằng PR sửa `status:`.
+      - ../tasks:/opt/repo/tasks:ro
+      - ../streams:/opt/repo/streams:ro
     # Hermes ở bridge network nội bộ; Caddy host network chuyển tiếp tới địa chỉ cố định
     # 10.250.0.10:9119. Không publish 9119 của Hermes ra host.
     networks:

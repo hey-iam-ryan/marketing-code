@@ -319,6 +319,22 @@ python3 -m content assets-check /packages/vn-0001
   chấm thật trong repo; chất lượng model `:free`, feed RSS và điều khoản nguồn cần kiểm lại
   tại thời điểm chạy.
 
+### Tab Tasks của dashboard Hermes (T083)
+
+Plugin chỉ đọc `infra/hermes/plugins/marketing-tasks/` (tab "Tasks", sau tab Pipeline) hiển thị việc dev
+còn lại theo người, lấy từ tiền tố `[Tên]` trong `title:` của `tasks/` (không tiền tố vào cột "Unassigned").
+Không đọc volume `ops-status`, không gọi GitHub hay LLM, không có route ghi (chỉ `GET /api/plugins/marketing-tasks/tasks`).
+
+- **Nguồn**: `tasks/` và `streams/` của bản repo đã deploy, mount chỉ đọc vào container `hermes` tại
+  `/opt/repo/tasks` và `/opt/repo/streams` (biến `TASKS_DIR`, `STREAMS_DIR`). Số liệu đổi theo mỗi lần deploy;
+  trạng thái vẫn đổi bằng PR sửa `status:`.
+- **Quy tắc đọc**: frontmatter theo cùng quy tắc của `scripts/roadmap.py` (`STATUSES`, khóa cho phép; test so với
+  bản gốc). Chỉ tệp `T*.md`/`S*.md` là tệp thường (không symlink), tối đa 256 KiB và 1000 tệp mỗi thư mục. Tệp
+  lỗi bị bỏ qua và nêu trong `problems` bằng tên tệp + mã cố định, không làm hỏng cả tab. API chỉ trả tiêu đề
+  và số tiêu chí tick/tổng, không trả thân tệp.
+- **Kiểm sau deploy**: Server check `hermes-kanban` báo plugin `marketing-tasks` có trong
+  `GET /api/dashboard/plugins`.
+
 ### Chạy test
 
 ```sh
