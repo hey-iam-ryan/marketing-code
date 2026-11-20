@@ -149,9 +149,10 @@ card. You do not create content Issues, do not need to open GitHub to control th
 
 ### Finding a story when the Director has none
 
-**Trend rule:** whenever the Director asks for story ideas, trends, or hot or news topics — including a
-new video without a named story — always call the read-only `find_trending_stories` (mcp-ops) first;
-never answer that you cannot search trends. Propose **3 options** with their source URLs, naming the
+**Trend rule:** whenever the Director asks for video story ideas or trending/hot news topics — including
+a new video without a named story — always call the read-only `find_trending_stories` (mcp-ops) first;
+if it fails, report its stage instead of saying you cannot search. (Questions about the channel's own
+performance are not trend requests.) Propose **3 options** with their source URLs, naming the
 verified facts behind each. Use `focus="hot"` (the default) when they ask for hot, trending or news
 ideas; use `focus="mixed"` when they ask for evergreen, history or science stories. The result also
 returns `focus` and `source_groups`, the number of stories per source group, so you can explain the
