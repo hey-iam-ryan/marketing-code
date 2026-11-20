@@ -295,6 +295,29 @@ class PromoteTest(PackageFixture):
         self.assertNotIn("Whoosh", telegram)
         self.assertEqual(package.read_manifest(self.root, CONTENT_ID)["state"], "packaged")
 
+    def test_oversized_credit_block_fails_qa_without_crashing(self):
+        audio_files = [
+            {
+                "kind": "music",
+                "file": f"music/track-{index}.ogg",
+                "source": "https://commons.wikimedia.org/wiki/File:"
+                + f"Track_{index}",
+                "license": "CC BY 4.0",
+                "title": f"Track {index} " + "t" * 70,
+                "attribution": f"Artist {index} " + "a" * 70,
+            }
+            for index in range(30)
+        ]
+        self.make_package(report_data=report_doc({"files": audio_files}))
+
+        code, out, err = self.run_cli()
+
+        self.assertEqual(code, EXIT_QA_FAILED)
+        self.assertIn("QA-AUDIO-CREDIT", out + err)
+        self.assertEqual(
+            package.read_manifest(self.root, CONTENT_ID)["state"], "script_approved"
+        )
+
     def test_json_output_reports_state_and_hash(self):
         self.make_package()
         code, out, err = self.run_cli(extra=("--json",))

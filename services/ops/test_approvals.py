@@ -5439,6 +5439,35 @@ class ApprovalDelegationTest(unittest.TestCase):
         self.assertEqual(self.queue.list_jobs(), [])
         self.assertFalse(self.auto_edits())
 
+    @unittest.expectedFailure
+    def test_old_package_without_audio_credit_is_not_auto_approved(self):
+        """Gap tạm thời: approvals.py chưa đưa ``audio_credits`` vào bộ luật bắt buộc.
+
+        Test này mô tả hành vi đúng (gói cũ có CC BY thiếu credit phải chờ nút Giám đốc);
+        khi Max cập nhật ``approvals._PACKAGE_QA_REQUIRED_RULES``/kiểm tra attribution,
+        test sẽ unexpectedly succeed và cần bỏ ``expectedFailure``.
+        """
+        self.send("em tự duyệt đi")
+        self.write_auto_package(
+            report={
+                "audio": {
+                    "files": [
+                        {
+                            "file": "music/calm.ogg",
+                            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+                            "license": "CC BY 4.0",
+                        }
+                    ]
+                }
+            }
+        )
+
+        request = self.service.post_request(CONTENT_ID)
+
+        self.assertEqual(
+            self.store.get_request(request.short_id).state, "pending"
+        )
+
     def test_failed_package_qa_keeps_the_buttons(self):
         self.send("em tự duyệt đi")
         self.write_auto_package(

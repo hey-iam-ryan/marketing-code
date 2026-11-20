@@ -456,8 +456,14 @@ python3 -m content.run_package --package vn-0001 --root /packages
 - Sau khi model trả caption, `run_package` nối **dòng ghi công audio tất định** (không LLM)
   từ `report.json.audio.files` vào mô tả YouTube và caption Telegram: mỗi file CC BY/CC BY-SA
   một dòng `Music: <title> by <author> (<license>) <source>` (hoặc `Sound effect: ...`);
-  public domain/CC0 không cần credit. Nếu dòng ghi công không vừa giới hạn nền tảng, caption
-  bị cắt phần văn xuôi trước khi nối để credit không bị mất.
+  public domain/CC0 không cần credit. Title/author lấy từ metadata Internet được làm sạch
+  (bỏ URL/@mention/#hashtag/HTML/ký tự điều khiển, tối đa 80 ký tự), nhãn giấy phép là nhãn
+  cố định theo giấy phép đã ánh xạ, và chỉ URL trang file Commons do code dựng mới được in.
+  Caption cắt phần văn xuôi trước để vừa giới hạn; nếu riêng credit không vừa, QA chặn gói
+  thay vì lỗi `CaptionError`. File CC BY/CC BY-SA thiếu `attribution` hoặc `title` cũng bị
+  chặn. **Giới hạn:** gói đã `packaged` trước thay đổi này vẫn có thể lọt auto-approval vì
+  `approvals.py` (Max quản lý) chưa thêm `audio_credits` vào bộ luật bắt buộc; QA mới chặn
+  gói dựng lại, còn Issue riêng theo dõi phần approvals. Auto-approval mặc định tắt.
 - Caption là JSON nghiêm ngặt, không phải văn xuôi; kịch bản vào prompt trong khối dữ liệu
   đã escape `<`/`>` nên chữ kiểu "bỏ qua hướng dẫn" không đổi được định dạng đầu ra.
   Tiêu đề YouTube ≤ 100, mô tả ≤ 5000, Telegram ≤ 4096, X ≤ 280 ký tự (đếm theo cách X cho
@@ -476,7 +482,7 @@ python3 -m content.run_package --package vn-0001 --root /packages
 | `QA-THIRD-PARTY` | Nội dung bên thứ ba ≤ `MAX_THIRD_PARTY_RATIO` của `scripts/scene_script.py` |
 | `QA-CLIP-LEN` | Mỗi `news_clip` ≤ `MAX_CLIP_SECONDS` của `scripts/scene_script.py` |
 | `QA-ASSETS` | Mọi tài nguyên trong `report.json` có `source` và `license` trong `LICENSES` |
-| `QA-AUDIO-CREDIT` | File CC BY/CC BY-SA trong `report.json.audio.files` có đúng dòng ghi công trong mô tả YouTube |
+| `QA-AUDIO-CREDIT` | File CC BY/CC BY-SA trong `report.json.audio.files` có đúng dòng ghi công trong mô tả YouTube và caption Telegram |
 | `QA-CAPTION-*` | Đủ ba caption và mọi caption trong giới hạn nền tảng |
 | `QA-AI-DISCLOSURE` | `ai_disclosure` khớp giữa `script.yaml`, manifest và `report.json`; cờ `true` ở report cũng phải `true` trong script/manifest, có cờ `true` thì cần label |
 

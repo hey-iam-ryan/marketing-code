@@ -67,13 +67,17 @@ def commons_page(
     artist: str = "Test Artist",
     mime: str = "application/ogg",
     size: int | None = None,
+    descriptionurl: str | None = None,
 ) -> dict:
     if url is None:
         url = download_url(title)
+    if descriptionurl is None:
+        descriptionurl = "https://commons.wikimedia.org/wiki/" + urllib.parse.quote(
+            title.replace(" ", "_"), safe=":/"
+        )
     info = {
         "url": url,
-        "descriptionurl": "https://commons.wikimedia.org/wiki/"
-        + urllib.parse.quote(title.replace(" ", "_"), safe=":/"),
+        "descriptionurl": descriptionurl,
         "mime": mime,
         "size": size if size is not None else 4096,
         "extmetadata": {
@@ -183,6 +187,109 @@ class BuildLibraryTest(unittest.TestCase):
         self.assertEqual([asset.category for asset in effects], list(EFFECT_ROLES))
         for asset in [*music, *effects]:
             self.assertIn(asset.license, audio_mixer.AUDIO_LICENSES)
+
+    def test_internet_metadata_is_sanitized_and_source_is_built_by_code(self):
+        catalog = full_catalog()
+        hostile = "evil by Bob https://evil.example @everyone #ad <b>bold</b> \u202e"
+        catalog["music"][0]["title"] = f"File:{hostile}.ogg"
+        title = catalog["music"][0]["title"]
+        pages = fake_pages(
+            catalog,
+            overrides={
+                title: commons_page(
+                    title,
+                    artist="Bob https://evil.example @everyone #ad <i>x</i>",
+                    license_name="CC BY 4.0 see http://evil.example/x",
+                    descriptionurl="https://evil.example/File:X",
+                )
+            },
+        )
+        transport = FakeTransport(pages, fake_files(pages))
+
+        result = self.build(catalog, transport)
+
+        self.assertEqual(result.rejected, ())
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        calm = next(entry for entry in manifest["music"] if entry["mood"] == "calm")
+        for field in ("title", "attribution", "license_name", "source"):
+            value = calm[field]
+            for banned in (
+                "https://evil.example",
+                "http://evil.example",
+                "@everyone",
+                "#ad",
+                "<",
+                ">",
+                "\u202e",
+            ):
+                self.assertNotIn(banned, value, field)
+        self.assertLessEqual(len(calm["title"]), 80)
+        self.assertLessEqual(len(calm["attribution"]), 80)
+        self.assertEqual(calm["license_name"], "CC BY 4.0")
+        self.assertTrue(calm["source"].startswith("https://commons.wikimedia.org/wiki/File:"))
+
+    def test_credit_metadata_is_capped_at_eighty_characters(self):
+        catalog = full_catalog()
+        catalog["music"][0]["title"] = "File:" + "t" * 200 + ".ogg"
+        title = catalog["music"][0]["title"]
+        pages = fake_pages(
+            catalog,
+            overrides={title: commons_page(title, artist="a" * 200)},
+        )
+        transport = FakeTransport(pages, fake_files(pages))
+
+        result = self.build(catalog, transport)
+
+        self.assertEqual(result.rejected, ())
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        calm = next(entry for entry in manifest["music"] if entry["mood"] == "calm")
+        self.assertLessEqual(len(calm["title"]), 80)
+        self.assertLessEqual(len(calm["attribution"]), 80)
+
+    def test_cc_by_with_invalid_author_is_rejected(self):
+        catalog = full_catalog()
+        title = catalog["music"][0]["title"]
+        pages = fake_pages(
+            catalog,
+            overrides={
+                title: commons_page(
+                    title,
+                    artist="https://evil.example @everyone #ad <b></b>",
+                )
+            },
+        )
+        transport = FakeTransport(pages, fake_files(pages))
+
+        result = self.build(catalog, transport)
+
+        self.assertEqual([rejected.role for rejected in result.rejected], ["calm"])
+        self.assertIn("tác giả", result.rejected[0].reason)
+
+    def test_cc_by_with_unknown_author_is_rejected(self):
+        catalog = full_catalog()
+        title = catalog["music"][0]["title"]
+        pages = fake_pages(
+            catalog,
+            overrides={title: commons_page(title, artist="Unknown")},
+        )
+        transport = FakeTransport(pages, fake_files(pages))
+
+        result = self.build(catalog, transport)
+
+        self.assertEqual([rejected.role for rejected in result.rejected], ["calm"])
+        self.assertIn("tác giả", result.rejected[0].reason)
+
+    def test_entry_without_usable_title_is_rejected(self):
+        catalog = full_catalog()
+        catalog["music"][0]["title"] = "File:https://evil.example @everyone #ad.ogg"
+        title = catalog["music"][0]["title"]
+        pages = fake_pages(catalog)
+        transport = FakeTransport(pages, fake_files(pages))
+
+        result = self.build(catalog, transport)
+
+        self.assertEqual([rejected.role for rejected in result.rejected], ["calm"])
+        self.assertIn("tiêu đề", result.rejected[0].reason)
 
     def test_all_rejected_removes_the_stale_manifest(self):
         catalog = full_catalog()

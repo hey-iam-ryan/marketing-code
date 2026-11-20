@@ -41,6 +41,11 @@ from content.assets import (  # noqa: E402
     map_commons_license,
     require_downloadable,
 )
+from content.textutil import (  # noqa: E402
+    commons_file_source,
+    credit_license_label,
+    sanitize_credit_text,
+)
 from content.http import (  # noqa: E402
     DEFAULT_TIMEOUT_SECONDS,
     USER_AGENT,
@@ -208,12 +213,17 @@ def load_catalog(path: str | os.PathLike[str]) -> Catalog:
 
 
 def _display_title(title: str, author: str) -> str:
-    name = title[len("File:") :] if title.startswith("File:") else title
-    name = pathlib.PurePosixPath(name).stem.replace("_", " ").strip()
+    name = sanitize_credit_text(title, limit=240, fallback="")
+    if name.casefold().startswith("file:"):
+        name = name[len("File:") :]
+    name = pathlib.PurePosixPath(name).stem
+    name = sanitize_credit_text(name.replace("_", " "), fallback="")
+    if name.casefold() in {"unknown", "untitled"}:
+        return ""
     suffix = f" by {author}"
     if author and name.casefold().endswith(suffix.casefold()):
         name = name[: -len(suffix)].strip()
-    return name or "Untitled"
+    return name
 
 
 def _safe_relative(value: object) -> str | None:
@@ -348,7 +358,9 @@ def _resolve(transport: Transport, entry: CatalogEntry, max_bytes: int) -> _Reso
         )
     if entry.section == "effects" and license_key == "cc-by-sa":
         raise _Rejected("CC BY-SA chỉ được dùng cho nhạc nền, không dùng cho hiệu ứng")
-    author = _extmetadata_value(info, "Artist")
+    author = sanitize_credit_text(_extmetadata_value(info, "Artist"), fallback="")
+    if author.casefold() == "unknown":
+        author = ""
     if license_key in ATTRIBUTED_LICENSES and not author:
         raise _Rejected(f"giấy phép {license_key} bắt buộc có tác giả để ghi công")
     download_url = str(info.get("url", "")).strip()
@@ -368,21 +380,20 @@ def _resolve(transport: Transport, entry: CatalogEntry, max_bytes: int) -> _Reso
     size = info.get("size")
     if isinstance(size, int) and not isinstance(size, bool) and size > max_bytes:
         raise _Rejected(f"kích thước {size} byte vượt giới hạn {max_bytes} byte")
-    source = str(info.get("descriptionurl", "")).strip()
-    parsed_source = urllib.parse.urlparse(source)
-    if (
-        parsed_source.hostname != "commons.wikimedia.org"
-        or not urllib.parse.unquote(parsed_source.path).startswith("/wiki/File:")
-    ):
-        source = _file_page(entry.title)
+    source = _file_page(entry.title)
+    if not commons_file_source(source):
+        raise _Rejected("không dựng được URL trang file Commons hợp lệ")
+    title = _display_title(entry.title, author)
+    if not title:
+        raise _Rejected("thiếu tiêu đề hợp lệ sau khi làm sạch")
     return _Resolved(
         entry=entry,
         download_url=download_url,
         source=source,
         license=license_key,
-        license_name=license_name,
+        license_name=credit_license_label(license_key, license_name),
         attribution=author or "Unknown",
-        title=_display_title(entry.title, author),
+        title=title,
         suffix=suffix,
     )
 

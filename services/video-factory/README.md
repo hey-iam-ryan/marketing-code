@@ -230,9 +230,16 @@ Giấy phép lạ vẫn giữ file trong kế hoạch nhưng worker ghi cảnh b
 
 Với file CC BY/CC BY-SA thật sự được trộn, `run_package` nối một dòng ghi công tất định
 (``Music: <title> by <author> (<license>) <source>`` hoặc ``Sound effect: ...``) vào mô tả
-YouTube và caption Telegram. Public domain/CC0 không cần dòng này. Package QA chặn gói nếu
-`report.json.audio.files` có file CC BY/CC BY-SA mà mô tả YouTube thiếu đúng dòng ghi công,
-nên auto-approval cũng không đi qua được. **CC BY-SA chỉ dùng cho nhạc nền**: ShareAlike áp
+YouTube và caption Telegram. Title/author lấy từ metadata Internet được làm sạch (bỏ
+URL/@mention/#hashtag/HTML/ký tự điều khiển, tối đa 80 ký tự), nhãn giấy phép là nhãn cố
+định theo giấy phép đã ánh xạ, và chỉ URL trang file Commons do code dựng mới được in.
+Public domain/CC0 không cần dòng này. Package QA chặn gói nếu `report.json.audio.files` có
+file CC BY/CC BY-SA mà thiếu đúng dòng ghi công trong YouTube hoặc Telegram, nên
+auto-approval cũng không đi qua được; nếu riêng credit không vừa giới hạn nền tảng, QA
+chặn thay vì làm hỏng lượt đóng gói. File CC BY/CC BY-SA thiếu `attribution` hoặc
+`title` cũng bị chặn. Gói đã `packaged` trước thay đổi này còn lọt auto-approval cho tới
+khi `approvals.py` thêm `audio_credits` vào bộ luật bắt buộc (Issue riêng, Max quản lý);
+auto-approval mặc định tắt. **CC BY-SA chỉ dùng cho nhạc nền**: ShareAlike áp
 cho chính file audio (và bản phối lại nó), không kéo theo video; builder từ chối CC BY-SA
 cho hiệu ứng. Ưu tiên CC0/public domain hoặc CC BY; nếu chưa chắc về nghĩa vụ ShareAlike
 thì không đưa file CC BY-SA vào catalog.

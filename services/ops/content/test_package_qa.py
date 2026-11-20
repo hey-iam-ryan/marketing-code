@@ -284,6 +284,49 @@ class QaRuleTest(unittest.TestCase):
         self.assertIn("$.audio.files[0].license", invalid[0].message)
         self.assertEqual(len(check_assets(self.scene_script, malformed)), 1)
 
+    def test_audio_credit_metadata_is_required_for_cc_by_and_cc_by_sa(self):
+        entry = {
+            "kind": "music",
+            "file": "music/calm.ogg",
+            "source": "https://commons.wikimedia.org/wiki/File:Calm",
+            "license": "CC BY-SA 4.0",
+            "title": "Calm",
+        }
+        report_doc = report()
+        report_doc["audio"] = {"files": [entry]}
+        present = captions()
+        credit = audio_credit_lines(
+            [dict(entry, attribution="An Artist")]
+        )[0]
+        present[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        present[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
+
+        missing = check_audio_credits(report_doc, captions=present)
+        self.assertEqual([finding.code for finding in missing], ["QA-AUDIO-CREDIT"])
+        self.assertIn("attribution", missing[0].message)
+
+        no_title = check_audio_credits(
+            {
+                "audio": {
+                    "files": [dict(entry, attribution="An Artist", title="")]
+                }
+            },
+            captions=present,
+        )
+        self.assertEqual([finding.code for finding in no_title], ["QA-AUDIO-CREDIT"])
+        self.assertIn("title", no_title[0].message)
+
+        self.assertEqual(
+            check_audio_credits(
+                {"audio": {"files": [dict(entry, attribution="An Artist")]}},
+                captions=present,
+            ),
+            [],
+        )
+
     def test_audio_credits_are_required_for_cc_by_and_cc_by_sa_only(self):
         entry = {
             "kind": "music",
@@ -303,12 +346,21 @@ class QaRuleTest(unittest.TestCase):
             "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
             f"{credit}\n\n#bietthem #chuyenla\n"
         )
+        present[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
         cc0 = dict(entry, license="CC0-1.0", license_name="CC0")
 
         failed = check_audio_credits(report_doc, captions=missing)
         self.assertEqual([finding.code for finding in failed], ["QA-AUDIO-CREDIT"])
         self.assertIn(credit, failed[0].message)
         self.assertEqual(check_audio_credits(report_doc, captions=present), [])
+        youtube_only = captions()
+        youtube_only[YOUTUBE_FILE] = (
+            "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
+            f"{credit}\n\n#bietthem #chuyenla\n"
+        )
+        telegram_missing = check_audio_credits(report_doc, captions=youtube_only)
+        self.assertEqual([finding.code for finding in telegram_missing], ["QA-AUDIO-CREDIT"])
+        self.assertIn(TELEGRAM_FILE, telegram_missing[0].message)
         self.assertEqual(
             check_audio_credits(
                 {"audio": {"files": [cc0]}}, captions=missing
@@ -449,6 +501,7 @@ class RunQaTest(unittest.TestCase):
             "Tiêu đề ngắn\n\nMô tả ngắn cho video.\n\n"
             f"{credit}\n\n#bietthem #chuyenla\n"
         )
+        caption_map[TELEGRAM_FILE] = f"Một đoạn ngắn cho Telegram.\n\n{credit}\n"
         report_doc = report(disclosure=DISCLOSURE)
         report_doc["audio"] = {"files": [entry]}
 

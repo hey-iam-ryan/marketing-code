@@ -25,6 +25,12 @@ from content.captions import (  # noqa: E402
     x_text_length,
 )
 from content.llm import QuotaExhausted  # noqa: E402
+from content.textutil import (  # noqa: E402
+    CREDIT_LICENSE_LABELS,
+    CREDIT_TEXT_MAX,
+    commons_file_source,
+    credit_license_label,
+)
 
 CONTENT_ID = "vn-0001"
 
@@ -313,6 +319,141 @@ class AudioCreditTest(unittest.TestCase):
         self.assertEqual(credited, captions)
         self.assertEqual(credited.youtube_description.count(line), 1)
         self.assertEqual(credited.telegram.count(line), 1)
+
+    def test_credit_text_strips_urls_mentions_hashtags_html_and_controls(self):
+        hostile = "evil by Bob https://evil.example @everyone #ad <b>bold</b> \u202e"
+        entry = audio_entry(
+            title=hostile,
+            attribution="Bob https://evil.example @everyone #ad <i>x</i>",
+            license="CC BY 4.0 see http://evil.example/x",
+            license_name="CC BY 4.0 see http://evil.example/x",
+            source="https://evil.example/File:X",
+        )
+
+        line = audio_credit_lines([entry])[0]
+
+        for banned in ("https://evil.example", "http://evil.example", "@everyone", "#ad", "<", ">", "\u202e"):
+            self.assertNotIn(banned, line)
+        self.assertIn("(CC BY 4.0)", line)
+        self.assertIn("Music:", line)
+        self.assertNotIn("evil.example/File:X", line)
+
+    def test_missing_author_or_title_produces_no_credit(self):
+        for overrides in (
+            {"attribution": ""},
+            {"attribution": "Unknown"},
+            {"attribution": "https://evil.example @everyone #ad"},
+            {"title": ""},
+            {"title": "Unknown"},
+            {"title": "https://evil.example @everyone #ad"},
+        ):
+            with self.subTest(**overrides):
+                self.assertEqual(audio_credit_lines([audio_entry(**overrides)]), ())
+
+    def test_credit_title_and_author_are_capped(self):
+        entry = audio_entry(title="t" * 200, attribution="a" * 200)
+
+        line = audio_credit_lines([entry])[0]
+
+        self.assertIn("t" * (CREDIT_TEXT_MAX - 1) + "…", line)
+        self.assertIn("a" * (CREDIT_TEXT_MAX - 1) + "…", line)
+
+    def test_credit_license_label_is_fixed_not_raw(self):
+        for raw, expected in (
+            ("CC BY 4.0 see http://evil.example/x", "CC BY 4.0"),
+            ("CC BY-SA 3.0 @everyone", "CC BY-SA 3.0"),
+            ("CC0 1.0 https://evil.example", "CC0"),
+        ):
+            with self.subTest(raw=raw):
+                entry = audio_entry(
+                    license=raw,
+                    license_name=raw,
+                )
+                lines = audio_credit_lines([entry])
+                if expected == "CC0":
+                    self.assertEqual(lines, ())
+                    continue
+                self.assertIn(f"({expected})", lines[0])
+                self.assertIn(expected, CREDIT_LICENSE_LABELS)
+        self.assertEqual(credit_license_label("public-domain", "CC0 1.0"), "CC0")
+        self.assertEqual(
+            credit_license_label("public-domain", "Public domain"), "Public domain"
+        )
+
+    def test_only_commons_file_pages_are_allowed_as_source(self):
+        canonical = "https://commons.wikimedia.org/wiki/File:Study_And_Relax.ogg"
+        self.assertEqual(commons_file_source(canonical), canonical)
+        for rejected in (
+            "http://commons.wikimedia.org/wiki/File:X",
+            "https://evil.example/wiki/File:X",
+            "https://commons.wikimedia.org/wiki/Special:Redirect/X",
+            "https://commons.wikimedia.org/wiki/File:X?x=1",
+            "https://commons.wikimedia.org/wiki/File:X#frag",
+        ):
+            with self.subTest(source=rejected):
+                self.assertEqual(commons_file_source(rejected), "")
+
+    def test_non_commons_source_is_omitted(self):
+        entry = audio_entry(source="https://evil.example/File:X")
+
+        line = audio_credit_lines([entry])[0]
+
+        self.assertNotIn("evil.example", line)
+        self.assertNotIn("http", line)
+
+    def test_oversized_credit_block_is_budgeted_without_raising(self):
+        entries = [
+            audio_entry(
+                file=f"music/track-{index}.ogg",
+                title=f"Track {index} " + "t" * 70,
+                attribution=f"Artist {index} " + "a" * 70,
+            )
+            for index in range(30)
+        ]
+        captions = CaptionSet(
+            youtube_title="Tiêu đề",
+            youtube_description="Mô tả " * 1000,
+            hashtags=("#bietthem",),
+            telegram="Tin " * 1000,
+            x="ngắn",
+        )
+
+        credited = add_audio_credits(captions, entries)
+
+        self.assertLessEqual(len(credited.youtube_description), 5000 - len(" #bietthem"))
+        self.assertLessEqual(len(credited.telegram), 4096)
+        self.assertIn("Track 0", credited.youtube_description)
+        self.assertNotIn("Track 29", credited.youtube_description)
+        self.assertIn("Track 0", credited.telegram)
+        self.assertNotIn("Track 29", credited.telegram)
+
+    def test_youtube_and_telegram_budgets_are_independent(self):
+        entries = [
+            audio_entry(
+                file=f"music/track-{index}.ogg",
+                title=f"Track {index} " + "t" * 70,
+                attribution=f"Artist {index} " + "a" * 70,
+            )
+            for index in range(18)
+        ]
+        captions = parse_caption_payload(caption_json())
+
+        credited = add_audio_credits(captions, entries)
+
+        self.assertIn("Track 17", credited.youtube_description)
+        self.assertNotIn("Track 17", credited.telegram)
+        self.assertLessEqual(len(credited.youtube_description), 5000)
+        self.assertLessEqual(len(credited.telegram), 4096)
+
+    def test_unfittable_credit_is_skipped_without_raising(self):
+        entry = audio_entry(
+            source="https://commons.wikimedia.org/wiki/File:" + "x" * 5000
+        )
+        captions = parse_caption_payload(caption_json())
+
+        credited = add_audio_credits(captions, [entry])
+
+        self.assertEqual(credited, captions)
 
     def test_credits_are_kept_within_platform_limits(self):
         long = CaptionSet(

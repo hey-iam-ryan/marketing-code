@@ -29,6 +29,12 @@ from typing import Any, Mapping, Sequence
 
 from content.llm import ChatClient, ModelOutputError, extract_json_text, json_data_text
 from content.prompt_rules import VIETNAMESE_OUTPUT_RULE
+from content.textutil import (
+    CREDIT_TEXT_MAX,
+    commons_file_source,
+    credit_license_label,
+    sanitize_credit_text,
+)
 
 YOUTUBE_FILE = "captions/youtube.txt"
 TELEGRAM_FILE = "captions/telegram.txt"
@@ -335,42 +341,52 @@ def audio_credit_license(value: object) -> str | None:
 
 def _credit_author(entry: Mapping[str, Any]) -> str:
     for key in ("attribution", "author", "credit"):
-        value = entry.get(key)
-        if isinstance(value, str) and value.strip():
-            return " ".join(value.split())
-    return "Unknown"
+        value = sanitize_credit_text(
+            entry.get(key), limit=CREDIT_TEXT_MAX, fallback=""
+        )
+        if value and value.casefold() != "unknown":
+            return value
+    return ""
 
 
 def _credit_title(entry: Mapping[str, Any], author: str) -> str:
     raw = entry.get("title")
-    if isinstance(raw, str) and raw.strip():
-        name = raw.strip()
-        if name.casefold().startswith("file:"):
-            name = name[len("File:") :]
-        name = pathlib.PurePosixPath(name).stem
-    else:
-        raw_file = entry.get("file")
-        name = pathlib.PurePosixPath(raw_file).stem if isinstance(raw_file, str) else ""
-    name = " ".join(name.replace("_", " ").split())
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    name = sanitize_credit_text(raw, limit=240, fallback="")
+    if name.casefold().startswith("file:"):
+        name = name[len("File:") :]
+    name = pathlib.PurePosixPath(name).stem
+    name = sanitize_credit_text(name.replace("_", " "), fallback="")
+    if name.casefold() in {"unknown", "untitled"}:
+        return ""
     suffix = f" by {author}"
-    if author != "Unknown" and name.casefold().endswith(suffix.casefold()):
+    if author and name.casefold().endswith(suffix.casefold()):
         name = name[: -len(suffix)].strip()
-    return name or "Untitled"
+    return name
 
 
 def _credit_display_license(entry: Mapping[str, Any], key: str) -> str:
     raw = entry.get("license_name")
     if not isinstance(raw, str) or not raw.strip():
         raw = entry.get("license")
-    value = raw.strip() if isinstance(raw, str) else ""
-    canonical = value.casefold().replace("_", "-")
-    if key == "cc-by" and canonical in {"cc-by", "cc by"}:
-        return "CC BY"
-    if key == "cc-by-sa" and canonical in {"cc-by-sa", "cc by-sa"}:
-        return "CC BY-SA"
-    if value:
-        return value
-    return "CC BY-SA" if key == "cc-by-sa" else "CC BY"
+    return credit_license_label(key, raw)
+
+
+def audio_credit_missing_fields(entry: Mapping[str, Any]) -> tuple[str, ...]:
+    """Các trường bắt buộc còn thiếu để dựng credit cho file CC BY/CC BY-SA."""
+    key = audio_credit_license(entry.get("license"))
+    if key is None:
+        key = audio_credit_license(entry.get("license_name"))
+    if key is None:
+        return ()
+    missing: list[str] = []
+    author = _credit_author(entry)
+    if not author:
+        missing.append("attribution")
+    if not _credit_title(entry, author):
+        missing.append("title")
+    return tuple(missing)
 
 
 def audio_credit_lines(audio_files: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -385,15 +401,19 @@ def audio_credit_lines(audio_files: Sequence[Mapping[str, Any]]) -> tuple[str, .
             key = audio_credit_license(entry.get("license_name"))
         if key is None:
             continue
-        source = entry.get("source")
-        if not isinstance(source, str) or not source.strip():
+        fields = audio_credit_missing_fields(entry)
+        if fields:
             continue
+        source = commons_file_source(entry.get("source"))
         author = _credit_author(entry)
+        title = _credit_title(entry, author)
         label = "Music" if entry.get("kind") == "music" or "mood" in entry else "Sound effect"
         line = (
-            f"{label}: {_credit_title(entry, author)} by {author} "
-            f"({_credit_display_license(entry, key)}) {' '.join(source.split())}"
+            f"{label}: {title} by {author} "
+            f"({_credit_display_license(entry, key)})"
         )
+        if source:
+            line = f"{line} {source}"
         file_key = entry.get("file")
         dedupe = file_key if isinstance(file_key, str) and file_key else line
         if dedupe in seen:
@@ -403,12 +423,25 @@ def audio_credit_lines(audio_files: Sequence[Mapping[str, Any]]) -> tuple[str, .
     return tuple(lines)
 
 
-def _append_credit_block(text: str, block: str, limit: int) -> str:
-    if len(block) + 2 > limit:
-        raise CaptionError("không đủ chỗ cho dòng ghi công audio trong giới hạn nền tảng")
+def _fit_credit_block(lines: Sequence[str], limit: int) -> str:
+    """Chọn các dòng ghi công trọn vẹn vừa giới hạn, không cắt giữa dòng."""
+    chosen: list[str] = []
+    for line in lines:
+        candidate = "\n".join((*chosen, line))
+        if len(candidate) + 2 <= limit:
+            chosen.append(line)
+    return "\n".join(chosen)
+
+
+def _append_credit_block(text: str, lines: Sequence[str], limit: int) -> str:
+    block = _fit_credit_block(lines, limit)
+    if not block:
+        return text
     base = text.strip()
     room = limit - len(block) - 2
-    if len(base) > room:
+    if room <= 0:
+        base = ""
+    elif len(base) > room:
         base = _truncate_block(base, room)
     return block if not base else f"{base}\n\n{block}"
 
@@ -429,11 +462,11 @@ def add_audio_credits(
     youtube_description = captions.youtube_description
     if youtube_lines:
         youtube_description = _append_credit_block(
-            youtube_description, "\n".join(youtube_lines), youtube_budget
+            youtube_description, youtube_lines, youtube_budget
         )
     telegram = captions.telegram
     if telegram_lines:
-        telegram = _append_credit_block(telegram, "\n".join(telegram_lines), TELEGRAM_MAX)
+        telegram = _append_credit_block(telegram, telegram_lines, TELEGRAM_MAX)
     return replace(
         captions,
         youtube_description=youtube_description,

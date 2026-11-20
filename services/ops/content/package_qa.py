@@ -53,6 +53,7 @@ from content.captions import (
     YOUTUBE_FILE,
     YOUTUBE_TITLE_MAX,
     audio_credit_lines,
+    audio_credit_missing_fields,
     audio_files_from_report,
     x_text_length,
 )
@@ -582,31 +583,52 @@ def check_audio_credits(
     package_dir: Path | None = None,
 ) -> list[QaFinding]:
     """Luật: file CC BY/CC BY-SA trong ``report.json`` phải có dòng ghi công."""
-    youtube: str | None = None
-    if captions is not None:
-        value = captions.get(YOUTUBE_FILE)
-        youtube = value if isinstance(value, str) else None
-    elif package_dir is not None:
-        try:
-            youtube = _read_package_text(package_dir, YOUTUBE_FILE)
-        except (package.PackageError, OSError, UnicodeDecodeError):
-            youtube = None
-    if youtube is None:
+    texts: dict[str, str] = {}
+    for relpath in (YOUTUBE_FILE, TELEGRAM_FILE):
+        text: str | None = None
+        if captions is not None:
+            value = captions.get(relpath)
+            text = value if isinstance(value, str) else None
+        elif package_dir is not None:
+            try:
+                text = _read_package_text(package_dir, relpath)
+            except (package.PackageError, OSError, UnicodeDecodeError):
+                text = None
+        if text is not None:
+            texts[relpath] = text
+    if not texts:
         return []
 
     results: list[QaFinding] = []
     for index, entry in enumerate(audio_files_from_report(report)):
-        expected = audio_credit_lines([entry])
-        if not expected or expected[0] in youtube:
-            continue
         file = entry.get("file")
         name = file if isinstance(file, str) and file.strip() else f"#{index}"
+        fields = audio_credit_missing_fields(entry)
+        if fields:
+            results.append(
+                QaFinding(
+                    RULE_AUDIO_CREDITS,
+                    "QA-AUDIO-CREDIT",
+                    f"$.audio.files[{index}] ({name}): thiếu "
+                    f"{', '.join(fields)} để ghi công audio",
+                )
+            )
+            continue
+        expected = audio_credit_lines([entry])
+        if not expected:
+            continue
+        missing = [relpath for relpath, text in texts.items() if expected[0] not in text]
+        if not missing:
+            continue
+        line = expected[0]
+        if len(line) > 300:
+            line = line[:299] + "…"
         results.append(
             QaFinding(
                 RULE_AUDIO_CREDITS,
                 "QA-AUDIO-CREDIT",
                 f"$.audio.files[{index}] ({name}): thiếu dòng ghi công trong "
-                f"{YOUTUBE_FILE}: {expected[0]}",
+                f"{', '.join(missing)}: {line}",
             )
         )
     return results
