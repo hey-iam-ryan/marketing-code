@@ -154,6 +154,29 @@ STEP_OUTCOMES = frozenset(
 MAX_STEP_DETAIL_CHARS = 200
 MAX_FEED_STEPS_PER_JOB = 40
 
+# T084: khối ``director`` của feed, đọc từ ``director.json`` trong thư mục gói (T070).
+# Tệp nhỏ và do Ops ghi; feed chỉ lấy trường cần cho dashboard, không lấy ``scenes``
+# hay hash. Thiếu/hỏng/quá lớn thì job không có khối, feed vẫn nguyên.
+DIRECTOR_FEED_NAME = "director.json"
+DIRECTOR_FILE_MAX_BYTES = 256 * 1024
+MAX_DIRECTOR_REASON_CHARS = 120
+MAX_DIRECTOR_IDENT_CHARS = 60
+MAX_DIRECTOR_COUNT = 1000
+MAX_DIRECTOR_ISSUE_ROWS = 6
+DIRECTOR_FEED_STATUSES = frozenset({"ok", "changed", "skipped", "reverted"})
+# Bản sao danh mục nhãn ĐÓNG của ``content.render_director.ISSUE_LABELS``; test đối
+# chiếu hai tập bằng nhau, nên thêm/bớt nhãn ở một nơi là test đỏ ngay.
+DIRECTOR_ISSUE_LABELS = frozenset(
+    {
+        "hien_som",
+        "lo_cau_sau",
+        "canh_dung_yen",
+        "chuyen_canh_gay",
+        "chu_de_hinh",
+        "khac",
+    }
+)
+
 _RENDER_TIMEOUT_ERROR = "video-factory chưa trả kết quả sau "
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _BRIEF_FENCE_RE = re.compile(
@@ -1462,6 +1485,121 @@ def _feed_brand_guard(
     return result
 
 
+def _director_count(value: object) -> int | None:
+    """Số đếm của Đạo diễn: số nguyên ``0…MAX_DIRECTOR_COUNT``, còn lại là ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= MAX_DIRECTOR_COUNT else None
+
+
+def _director_ident(value: object) -> str | None:
+    """Model/prompt version đã làm sạch và cắt ngắn; trống thì ``None``."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return _sanitize_feed_text(value, limit=MAX_DIRECTOR_IDENT_CHARS) or None
+
+
+def _director_epoch(value: object) -> float | None:
+    """``checked_at`` ISO-8601 trong ``director.json`` → epoch giây cho feed.
+
+    ``DirectorOutcome.as_record`` ghi ISO có múi giờ UTC; giá trị thiếu múi giờ được
+    coi là UTC. Giá trị lạ thành ``None`` thay vì làm hỏng cả khối.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    try:
+        epoch = moment.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+    return epoch if math.isfinite(epoch) else None
+
+
+def _director_issue_rows(value: object) -> list[dict[str, Any]]:
+    """Nhãn lỗi Đạo diễn đã gộp: chỉ nhãn trong danh mục đóng, nhiều lần đứng trước."""
+    counts: dict[str, int] = {}
+    rows = value if isinstance(value, list) else []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        labels = row.get("labels")
+        if not isinstance(labels, (list, tuple)):
+            continue
+        for label in labels:
+            if not isinstance(label, str) or label not in DIRECTOR_ISSUE_LABELS:
+                continue
+            counts[label] = min(counts.get(label, 0) + 1, MAX_DIRECTOR_COUNT)
+    ordered = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return [
+        {"label": label, "count": count}
+        for label, count in ordered[:MAX_DIRECTOR_ISSUE_ROWS]
+    ]
+
+
+def _feed_director(
+    packages_root: str | None, content_id: str
+) -> dict[str, Any] | None:
+    """Khối ``director`` của job từ ``director.json`` trong gói; thiếu/hỏng thì ``None``.
+
+    Chỉ đọc tệp nhỏ (trần :data:`DIRECTOR_FILE_MAX_BYTES`, chặn **trước** khi parse) và
+    chỉ lấy trường dashboard cần: trạng thái lượt, số cảnh, nhãn lỗi đã gộp trong danh
+    mục đóng, model/prompt, lý do đã làm sạch và mốc kiểm. Không có ``scenes``, hash hay
+    đường dẫn. Mọi lỗi đọc/parse đều thành ``None`` (tối đa một dòng WARNING), không
+    bao giờ ném: Đạo diễn không được làm hỏng feed.
+    """
+    try:
+        path = (
+            package.packages_root(packages_root) / content_id / DIRECTOR_FEED_NAME
+        )
+        with open(path, "rb") as handle:
+            raw = handle.read(DIRECTOR_FILE_MAX_BYTES + 1)
+    except (OSError, TypeError, ValueError):
+        return None
+    if len(raw) > DIRECTOR_FILE_MAX_BYTES:
+        logging.getLogger(__name__).warning(
+            "Đạo diễn dựng %s: bỏ khối feed, %s quá lớn",
+            content_id,
+            DIRECTOR_FEED_NAME,
+        )
+        return None
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(record, Mapping):
+        return None
+    version = record.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return None
+    status = record.get("status")
+    if not isinstance(status, str) or status not in DIRECTOR_FEED_STATUSES:
+        return None
+    reason = record.get("reason")
+    return {
+        "status": status,
+        "model": _director_ident(record.get("model")),
+        "prompt_version": _director_ident(record.get("prompt_version")),
+        "requests": _director_count(record.get("requests")),
+        "scenes_reviewed": _director_count(record.get("scenes_reviewed")),
+        "scenes_changed": _director_count(record.get("scenes_changed")),
+        "issues": _director_issue_rows(record.get("issues")),
+        "reason": (
+            _sanitize_feed_text(reason, limit=MAX_DIRECTOR_REASON_CHARS)
+            if isinstance(reason, str) and reason.strip()
+            else None
+        ),
+        "checked_at": _director_epoch(record.get("checked_at")),
+    }
+
+
 def _feed_approvals(
     content_id: str,
     reader: Callable[[str, str], Mapping[str, Any] | None] | None,
@@ -1804,6 +1942,7 @@ def _activity_job(
         "script_hash": job.script_hash,
         "package_hash": job.package_hash,
         "brand_guard": brand_guard,
+        "director": _feed_director(packages_root, job.content_id),
         "gates": _feed_gates(gate_steps, brand_guard, approvals),
         "approvals": approvals,
         "publish_link": publish_link,
@@ -1827,12 +1966,13 @@ def _feed_json_bytes(value: object) -> int:
 def _trim_feed_to_budget(
     payload: dict[str, Any], max_bytes: int
 ) -> dict[str, Any]:
-    """Giữ tệp feed dưới ngân sách byte: cắt bước con (job cũ trước), rồi sự kiện.
+    """Giữ tệp feed dưới ngân sách byte: cắt bước con/khối Đạo diễn (job cũ trước), rồi sự kiện.
 
-    Job cũ bị cắt trước để job mới — thứ Giám đốc đang xem — giữ đủ chi tiết. Nếu
-    vẫn vượt sau khi bỏ hết bước con và sự kiện (dữ liệu cực đoan), bỏ cả job cũ
-    nhất và đặt ``truncated``; nhờ vậy tệp không bao giờ vượt ngân sách và plugin
-    không bỏ toàn bộ nguồn vì quá 2 MiB.
+    Job cũ bị cắt trước để job mới — thứ Giám đốc đang xem — giữ đủ chi tiết. Khối
+    ``director`` nhỏ nhưng đi cùng bước con của job cũ (cùng là chi tiết của một lượt
+    đã xong); hết bước con mới tới sự kiện. Nếu vẫn vượt sau khi bỏ hết (dữ liệu cực
+    đoan), bỏ cả job cũ nhất và đặt ``truncated``; nhờ vậy tệp không bao giờ vượt ngân
+    sách và plugin không bỏ toàn bộ nguồn vì quá 2 MiB.
     """
     if (
         isinstance(max_bytes, bool)
@@ -1849,13 +1989,21 @@ def _trim_feed_to_budget(
     for job in reversed(jobs):  # danh sách xếp job mới trước; cũ nhất ở cuối
         if size <= max_bytes:
             break
+        dropped = False
         steps = job.get("steps")
-        if not isinstance(steps, list) or not steps:
+        if isinstance(steps, list) and steps:
+            # Trừ dư một chút cho ``steps_truncated`` và dấu ngoặc; cắt dư thì vô hại.
+            size -= max(0, _feed_json_bytes(steps) - 48)
+            job["steps"] = []
+            job["steps_truncated"] = True
+            dropped = True
+        director = job.get("director")
+        if isinstance(director, Mapping):
+            size -= max(0, _feed_json_bytes(director) - 40)
+            job["director"] = None
+            dropped = True
+        if not dropped:
             continue
-        # Trừ dư một chút cho ``steps_truncated`` và dấu ngoặc; cắt dư thì vô hại.
-        size -= max(0, _feed_json_bytes(steps) - 48)
-        job["steps"] = []
-        job["steps_truncated"] = True
     size = _feed_json_bytes(payload)
     for job in reversed(jobs):
         if size <= max_bytes:
@@ -1900,8 +2048,10 @@ def build_activity_feed(
     T078 bổ sung **theo kiểu cộng thêm** (feed giữ ``version: 1``): ``gates`` (sáu cổng),
     ``steps`` (bước con voice/motion/frame_review/render_director/render/factcheck/
     package_qa), ``script_hash``, ``package_hash``, ``actor``, ``videoId``/``publishAt``.
-    Reader cũ bỏ qua trường lạ; consumer kiểm tra version bằng dấu ``!=`` (kanban-mirror)
-    vẫn đọc được, nên việc tăng version chờ tới khi service đó nhận ``>=``.
+    T084 thêm ``director`` (kết quả Đạo diễn dựng đọc từ ``director.json`` của gói, hoặc
+    ``None`` khi gói chưa có/tệp hỏng). Reader cũ bỏ qua trường lạ; consumer kiểm tra
+    version bằng dấu ``!=`` (kanban-mirror) vẫn đọc được, nên việc tăng version chờ tới
+    khi service đó nhận ``>=``.
 
     Tệp luôn nằm dưới ``max_bytes`` (mặc định :data:`ACTIVITY_FEED_MAX_BYTES`): quá
     ngân sách thì cắt bước con của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ —
@@ -6001,6 +6151,10 @@ __all__ = [
     "DEFAULT_RENDER_TIMEOUT_SECONDS",
     "DEFAULT_STATE_DB",
     "DEFAULT_STATUS_FILE",
+    "DIRECTOR_FEED_NAME",
+    "DIRECTOR_FEED_STATUSES",
+    "DIRECTOR_FILE_MAX_BYTES",
+    "DIRECTOR_ISSUE_LABELS",
     "Dispatcher",
     "DispatcherError",
     "DispatcherJob",
@@ -6015,6 +6169,10 @@ __all__ = [
     "MAX_RENDER_TIMEOUT_SECONDS",
     "MAX_FEED_STEPS_PER_JOB",
     "MAX_STEP_DETAIL_CHARS",
+    "MAX_DIRECTOR_COUNT",
+    "MAX_DIRECTOR_IDENT_CHARS",
+    "MAX_DIRECTOR_ISSUE_ROWS",
+    "MAX_DIRECTOR_REASON_CHARS",
     "MIN_INTERVAL_SECONDS",
     "MIN_RENDER_TIMEOUT_SECONDS",
     "PackagePipelineStep",
