@@ -3,18 +3,20 @@
 Không mạng: dây chuyền được thay bằng hàm giả trả ``StoryRun``; cache và hạn mức dùng
 thư mục tạm. Lượt chạy thật dùng đúng ``source_stories`` như lệnh ``stories``.
 """
+import dataclasses
 import pathlib
 import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from content.factcheck import Fact  # noqa: E402
 from content.pipeline import DEFAULT_CANDIDATES, Story, StoryRun  # noqa: E402
-from content.sources import Candidate  # noqa: E402
+from content.sources import DEFAULT_RSS_CATALOG, Candidate  # noqa: E402
 from trend_stories import (  # noqa: E402
     MAX_TOP,
     TrendStories,
@@ -23,6 +25,40 @@ from trend_stories import (  # noqa: E402
 
 NOW = 1_760_000_000.0
 HOUR = 3_600.0
+
+
+@dataclasses.dataclass(frozen=True)
+class DatedCandidate:
+    title: str
+    summary: str
+    url: str
+    publisher: str
+    published: object = None
+
+
+def at(hours_ago):
+    return datetime.fromtimestamp(NOW - hours_ago * HOUR, timezone.utc)
+
+
+def dated_story(index, *, published=None, url=None):
+    return Story(
+        id=f"c{index}",
+        candidate=DatedCandidate(
+            title=f"Chuyện {index}",
+            summary="tóm tắt",
+            url=url or f"https://news{index}.example/story",
+            publisher="Báo Thử",
+            published=published,
+        ),
+        score=5,
+        reason=f"vì sao {index}",
+        facts=(
+            Fact(
+                text=f"Tình tiết {index}",
+                sources=("https://a.example/x", "https://b.example/y"),
+            ),
+        ),
+    )
 
 
 def story(index, *, score=5):
@@ -118,6 +154,8 @@ class FindTrendingStoriesTest(Base):
             result["stories"][0]["facts"][0]["sources"],
             ["https://a.example/x", "https://b.example/y"],
         )
+        self.assertEqual(result["focus"], "hot")
+        self.assertEqual(result["source_groups"], {"other": 2})
         self.assertTrue(result["generated_at"].endswith("+00:00"))
 
     def test_cache_hit_within_ttl_does_not_run_the_pipeline(self):
@@ -189,7 +227,7 @@ class FindTrendingStoriesTest(Base):
             clock=self.clock,
         )
         with mock.patch("trend_stories.source_stories", side_effect=fake_source):
-            result = service.find_trending_stories(top=3)
+            result = service.find_trending_stories(top=3, focus="mixed")
 
         self.assertIs(captured["transport"], transport)
         self.assertIs(captured["client"], service.client)
@@ -199,7 +237,9 @@ class FindTrendingStoriesTest(Base):
         self.assertFalse(captured["gdelt_enabled"])
         self.assertFalse(captured["trend_config"].enabled)
         self.assertIsNone(captured["rss_feeds"])
+        self.assertTrue(captured["include_wikipedia"])
         self.assertEqual(result["top"], 3)
+        self.assertEqual(result["focus"], "mixed")
 
     def test_run_past_the_deadline_returns_timeout_without_cache(self):
         def slow(top, client, transport):
@@ -315,6 +355,220 @@ class FindTrendingStoriesTest(Base):
         result = service.find_trending_stories(top=1)
         self.assertEqual(result["top"], 1)
         self.assertEqual(len(self.calls), 1)
+
+
+class FocusTest(Base):
+    def run_default_pipeline(self, *, focus="hot", **extra):
+        captured = {}
+
+        def fake_source(transport_arg, client_arg, **kwargs):
+            captured.update(kwargs)
+            return run_of(1)
+
+        service = TrendStories(
+            self.env(**extra),
+            transport=object(),
+            client=Client(),
+            clock=self.clock,
+        )
+        with mock.patch("trend_stories.source_stories", side_effect=fake_source):
+            result = service.find_trending_stories(top=2, focus=focus)
+        return captured, result
+
+    def test_hot_focus_uses_world_and_vietnam_feeds_without_wikipedia(self):
+        captured, result = self.run_default_pipeline(focus="hot")
+
+        expected = [
+            url for group, url in DEFAULT_RSS_CATALOG if group in {"world", "vietnam"}
+        ]
+        self.assertEqual(captured["rss_feeds"], expected)
+        self.assertFalse(captured["include_wikipedia"])
+        self.assertEqual(result["focus"], "hot")
+        for group, url in DEFAULT_RSS_CATALOG:
+            if group in {"science", "culture"}:
+                self.assertNotIn(url, captured["rss_feeds"])
+
+    def test_hot_focus_honours_operator_feeds(self):
+        captured, _ = self.run_default_pipeline(
+            focus="hot",
+            STORY_RSS_FEEDS="https://feeds.bbci.co.uk/news/world/rss.xml,"
+                            "https://vnexpress.net/rss/the-gioi.rss",
+        )
+
+        self.assertEqual(
+            captured["rss_feeds"],
+            [
+                "https://feeds.bbci.co.uk/news/world/rss.xml",
+                "https://vnexpress.net/rss/the-gioi.rss",
+            ],
+        )
+        self.assertFalse(captured["include_wikipedia"])
+
+    def test_mixed_focus_keeps_the_full_catalog_and_wikipedia(self):
+        captured, result = self.run_default_pipeline(
+            focus="mixed", STORY_TREND_WEIGHT="0.45"
+        )
+
+        self.assertIsNone(captured["rss_feeds"])
+        self.assertTrue(captured["include_wikipedia"])
+        self.assertEqual(captured["trend_config"].weight, 0.45)
+        self.assertEqual(result["focus"], "mixed")
+
+    def test_hot_trend_weight_defaults_to_point_six(self):
+        captured, _ = self.run_default_pipeline(focus="hot")
+
+        self.assertEqual(captured["trend_config"].weight, 0.6)
+
+    def test_hot_trend_weight_is_clamped_to_zero_and_one(self):
+        for raw, expected in (("5", 1.0), ("-3", 0.0), ("0.9", 0.9)):
+            with self.subTest(raw=raw):
+                captured, _ = self.run_default_pipeline(
+                    focus="hot",
+                    TREND_STORIES_CACHE_MINUTES="0",
+                    TREND_STORIES_HOT_TREND_WEIGHT=raw,
+                )
+                self.assertEqual(captured["trend_config"].weight, expected)
+
+    def test_invalid_hot_trend_weight_is_a_config_error(self):
+        service = TrendStories(
+            self.env(TREND_STORIES_HOT_TREND_WEIGHT="heavy"),
+            client=Client(),
+            clock=self.clock,
+            pipeline=lambda top, client, transport: self.calls.append(top) or run_of(1),
+        )
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1)
+
+        self.assertEqual(caught.exception.stage, "config")
+        self.assertIn("TREND_STORIES_HOT_TREND_WEIGHT", caught.exception.detail)
+        self.assertEqual(self.calls, [])
+
+    def test_hot_drops_old_stories_but_keeps_unknown_times(self):
+        stories = (
+            dated_story(1, published=at(72)),
+            dated_story(2, published=at(2)),
+            story(3),
+        )
+        run = StoryRun(candidates_seen=3, stories=stories, warnings=())
+        service = self.make(run=lambda: run)
+
+        result = service.find_trending_stories(top=3)
+
+        self.assertEqual(
+            [item["title"] for item in result["stories"]], ["Chuyện 2", "Chuyện 3"]
+        )
+        self.assertEqual([item["rank"] for item in result["stories"]], [1, 2])
+        self.assertTrue(any("48" in warning for warning in result["warnings"]))
+
+    def test_hot_accepts_an_iso_published_time(self):
+        stories = (
+            dated_story(1, published=at(72).isoformat()),
+            dated_story(2, published=at(1).isoformat()),
+        )
+        run = StoryRun(candidates_seen=2, stories=stories, warnings=())
+        service = self.make(run=lambda: run)
+
+        result = service.find_trending_stories(top=2)
+
+        self.assertEqual([item["title"] for item in result["stories"]], ["Chuyện 2"])
+
+    def test_hot_max_age_hours_is_configurable(self):
+        stories = (dated_story(1, published=at(30)), dated_story(2, published=at(2)))
+        run = StoryRun(candidates_seen=2, stories=stories, warnings=())
+        service = self.make(run=lambda: run, TREND_STORIES_HOT_MAX_AGE_HOURS="24")
+
+        result = service.find_trending_stories(top=2)
+
+        self.assertEqual([item["title"] for item in result["stories"]], ["Chuyện 2"])
+
+    def test_mixed_focus_does_not_apply_the_age_filter(self):
+        stories = (dated_story(1, published=at(720)), dated_story(2, published=at(2)))
+        run = StoryRun(candidates_seen=2, stories=stories, warnings=())
+        service = self.make(run=lambda: run)
+
+        result = service.find_trending_stories(top=2, focus="mixed")
+
+        self.assertEqual(
+            [item["title"] for item in result["stories"]], ["Chuyện 1", "Chuyện 2"]
+        )
+
+    def test_invalid_hot_max_age_is_a_config_error(self):
+        for raw in ("0", "-2", "soon", "nan"):
+            with self.subTest(raw=raw):
+                service = self.make(TREND_STORIES_HOT_MAX_AGE_HOURS=raw)
+                with self.assertRaises(TrendStoriesError) as caught:
+                    service.find_trending_stories(top=1)
+                self.assertEqual(caught.exception.stage, "config")
+                self.assertIn(
+                    "TREND_STORIES_HOT_MAX_AGE_HOURS", caught.exception.detail
+                )
+        self.assertEqual(self.calls, [])
+
+    def test_cache_is_separated_by_focus(self):
+        service = self.make()
+
+        first = service.find_trending_stories(top=1)
+        mixed = service.find_trending_stories(top=1, focus="mixed")
+        again_hot = service.find_trending_stories(top=1)
+        again_mixed = service.find_trending_stories(top=1, focus="mixed")
+
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(first["focus"], "hot")
+        self.assertEqual(mixed["focus"], "mixed")
+        self.assertTrue(again_hot["cached"])
+        self.assertTrue(again_mixed["cached"])
+        self.assertEqual(again_hot["generated_at"], first["generated_at"])
+        self.assertEqual(again_mixed["generated_at"], mixed["generated_at"])
+
+    def test_daily_cap_is_shared_by_focus(self):
+        service = self.make(
+            TREND_STORIES_CACHE_MINUTES="0", TREND_STORIES_DAILY_LIMIT="1"
+        )
+        service.find_trending_stories(top=1, focus="hot")
+        with self.assertRaises(TrendStoriesError) as caught:
+            service.find_trending_stories(top=1, focus="mixed")
+
+        self.assertEqual(caught.exception.stage, "quota")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_invalid_focus_is_a_request_error(self):
+        for value in ("hot-news", "", 5, None):
+            with self.subTest(focus=value):
+                service = self.make()
+                with self.assertRaises(TrendStoriesError) as caught:
+                    service.find_trending_stories(top=1, focus=value)
+                self.assertEqual(caught.exception.stage, "request")
+                self.assertIn("focus", str(caught.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_source_group_counts_are_returned(self):
+        stories = (
+            dated_story(1, url="https://www.theguardian.com/world/2026/nov/20/x"),
+            dated_story(2, url="https://www.bbc.com/news/world-123"),
+            dated_story(3, url="https://vnexpress.net/the-gioi/x.html"),
+            dated_story(4, url="https://en.wikipedia.org/wiki/X"),
+            dated_story(5, url="https://www.nasa.gov/news-release/x/"),
+            dated_story(6, url="https://example.org/story"),
+        )
+        run = StoryRun(candidates_seen=6, stories=stories, warnings=())
+        service = self.make(run=lambda: run)
+
+        result = service.find_trending_stories(top=6, focus="mixed")
+
+        self.assertEqual(
+            result["source_groups"],
+            {"world": 2, "vietnam": 1, "wikipedia": 1, "science": 1, "other": 1},
+        )
+
+    def test_cached_result_keeps_focus_and_group_counts(self):
+        service = self.make()
+        service.find_trending_stories(top=2)
+
+        cached = service.find_trending_stories(top=1)
+
+        self.assertTrue(cached["cached"])
+        self.assertEqual(cached["focus"], "hot")
+        self.assertEqual(cached["source_groups"], {"other": 1})
 
 
 if __name__ == "__main__":

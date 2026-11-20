@@ -14,14 +14,19 @@ import os
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from content.domains import source_host
 from content.http import default_transport, gdelt_throttled, wikimedia_throttled
 from content.llm import LLMError, ModelConfigError, QuotaExhausted
 from content.pipeline import DEFAULT_CANDIDATES, source_stories
 from content.scoring import client_from_env
+from content.sources import DEFAULT_RSS_CATALOG
 from content.trends import TrendConfig, TrendConfigError
 
 DEFAULT_TOP = 5
@@ -33,11 +38,86 @@ MAX_DAILY_LIMIT = 50
 DEFAULT_RUN_TIMEOUT_SECONDS = 600
 MAX_RUN_TIMEOUT_SECONDS = 899
 
+DEFAULT_FOCUS = "hot"
+FOCUSES = ("hot", "mixed")
+HOT_FEED_GROUPS = ("world", "vietnam")
+DEFAULT_HOT_TREND_WEIGHT = 0.6
+DEFAULT_HOT_MAX_AGE_HOURS = 48.0
+
 CACHE_FILE_ENV = "TREND_STORIES_CACHE_FILE"
 STATE_DB_ENV = "TREND_STORIES_STATE_DB"
 CACHE_MINUTES_ENV = "TREND_STORIES_CACHE_MINUTES"
 DAILY_LIMIT_ENV = "TREND_STORIES_DAILY_LIMIT"
 RUN_TIMEOUT_ENV = "TREND_STORIES_RUN_TIMEOUT_SECONDS"
+HOT_TREND_WEIGHT_ENV = "TREND_STORIES_HOT_TREND_WEIGHT"
+HOT_MAX_AGE_ENV = "TREND_STORIES_HOT_MAX_AGE_HOURS"
+
+# Feed BBC nằm ở bbci.co.uk còn bài viết ở bbc.co.uk/bbc.com; các host còn lại của
+# danh mục trùng tên miền đăng ký với bài viết nên chỉ cần bảng dẫn xuất từ catalog.
+_HOST_GROUP_ALIASES = {"bbc.co.uk": "world", "bbc.com": "world"}
+_UNKNOWN = object()
+
+
+def _catalog_host_groups():
+    groups = {}
+    for group, feed in DEFAULT_RSS_CATALOG:
+        host = source_host(feed)
+        if host:
+            groups.setdefault(host, group)
+    groups.update(_HOST_GROUP_ALIASES)
+    return groups
+
+
+_HOST_GROUPS = _catalog_host_groups()
+
+
+def _source_group(url):
+    """Nhóm nguồn của một URL bài viết theo catalog mặc định (hoặc wikipedia/other)."""
+    host = source_host("" if url is None else str(url))
+    if not host:
+        return "other"
+    if host == "wikipedia.org":
+        return "wikipedia"
+    return _HOST_GROUPS.get(host, "other")
+
+
+def _group_counts(stories):
+    counts = {}
+    for item in stories:
+        group = _source_group(item.get("url"))
+        counts[group] = counts.get(group, 0) + 1
+    return dict(sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])))
+
+
+def _published_at(candidate):
+    """Thời điểm đăng (epoch giây) nếu ứng viên có, ngược lại ``None``."""
+    value = getattr(candidate, "published", _UNKNOWN)
+    if value is _UNKNOWN:
+        value = getattr(candidate, "published_at", _UNKNOWN)
+    if value is _UNKNOWN or value is None:
+        return None
+    try:
+        if isinstance(value, datetime):
+            moment = value
+        elif isinstance(value, bool):
+            return None
+        elif isinstance(value, (int, float)):
+            moment = datetime.fromtimestamp(float(value), timezone.utc)
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                moment = parsedate_to_datetime(text)
+        else:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.timestamp()
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
 
 
 class TrendStoriesError(Exception):
@@ -101,6 +181,64 @@ class TrendStories:
             )
         return max(1, min(MAX_TOP, value))
 
+    @staticmethod
+    def _focus(value):
+        text = value.strip().casefold() if isinstance(value, str) else ""
+        if text not in FOCUSES:
+            raise TrendStoriesError(
+                "focus không hợp lệ", stage="request",
+                detail="focus phải là 'hot' (tin nóng) hoặc 'mixed' (như trước)",
+            )
+        return text
+
+    def _hot_trend_weight(self):
+        raw = str(
+            self.settings.get(HOT_TREND_WEIGHT_ENV) or DEFAULT_HOT_TREND_WEIGHT
+        ).strip()
+        try:
+            weight = float(raw)
+        except ValueError:
+            raise TrendStoriesError(
+                "Cấu hình trọng số tin nóng không hợp lệ", stage="config",
+                detail=f"{HOT_TREND_WEIGHT_ENV} phải là số từ 0 đến 1",
+            ) from None
+        if not math.isfinite(weight):
+            raise TrendStoriesError(
+                "Cấu hình trọng số tin nóng không hợp lệ", stage="config",
+                detail=f"{HOT_TREND_WEIGHT_ENV} phải là số từ 0 đến 1",
+            )
+        return max(0.0, min(1.0, weight))
+
+    def _hot_max_age_hours(self):
+        raw = str(
+            self.settings.get(HOT_MAX_AGE_ENV) or DEFAULT_HOT_MAX_AGE_HOURS
+        ).strip()
+        try:
+            hours = float(raw)
+        except ValueError:
+            raise TrendStoriesError(
+                "Cấu hình tuổi tin nóng không hợp lệ", stage="config",
+                detail=f"{HOT_MAX_AGE_ENV} phải là số giờ hữu hạn > 0",
+            ) from None
+        if not math.isfinite(hours) or hours <= 0:
+            raise TrendStoriesError(
+                "Cấu hình tuổi tin nóng không hợp lệ", stage="config",
+                detail=f"{HOT_MAX_AGE_ENV} phải là số giờ hữu hạn > 0",
+            )
+        return hours
+
+    def _drop_old_stories(self, stories, max_age_hours):
+        cutoff = float(self.clock()) - max_age_hours * 3600
+        kept = []
+        dropped = 0
+        for story in stories:
+            published = _published_at(story.candidate)
+            if published is not None and published < cutoff:
+                dropped += 1
+                continue
+            kept.append(story)
+        return tuple(kept), dropped
+
     def _run_timeout(self):
         raw = str(
             self.settings.get(RUN_TIMEOUT_ENV) or DEFAULT_RUN_TIMEOUT_SECONDS
@@ -147,17 +285,38 @@ class TrendStories:
             payload = json.loads(self._cache_path().read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return None
+        return payload if isinstance(payload, dict) else None
+
+    def _cache_entry(self, cache, focus):
+        """Lượt cache của đúng ``focus``; file cũ (một khối) chỉ dùng cho ``mixed``."""
+        if cache is None:
+            return None
+        focuses = cache.get("focuses")
+        if isinstance(focuses, dict):
+            entry = focuses.get(focus)
+        elif focus == "mixed":
+            entry = cache
+        else:
+            return None
+        if not isinstance(entry, dict):
+            return None
         if (
-            not isinstance(payload, dict)
-            or isinstance(payload.get("saved_at"), bool)
-            or not isinstance(payload.get("saved_at"), (int, float))
-            or not isinstance(payload.get("stories"), list)
+            isinstance(entry.get("saved_at"), bool)
+            or not isinstance(entry.get("saved_at"), (int, float))
+            or not isinstance(entry.get("stories"), list)
         ):
             return None
-        return payload
+        return entry
 
-    def _write_cache(self, payload):
+    def _write_cache(self, focus, entry):
         path = self._cache_path()
+        existing = self._read_cache() or {}
+        focuses = existing.get("focuses")
+        focuses = dict(focuses) if isinstance(focuses, dict) else {}
+        if "saved_at" in existing and "stories" in existing:
+            focuses.setdefault("mixed", existing)
+        focuses[focus] = entry
+        payload = {"focuses": focuses}
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
         tmp.write_text(
@@ -165,16 +324,20 @@ class TrendStories:
         )
         os.replace(tmp, path)
 
-    def _from_cache(self, cache, top, age):
-        stories = [item for item in cache.get("stories", []) if isinstance(item, dict)]
+    def _from_cache(self, entry, top, age, focus):
+        stories = [
+            item for item in entry.get("stories", []) if isinstance(item, dict)
+        ][:top]
         return {
-            "generated_at": cache.get("generated_at"),
+            "generated_at": entry.get("generated_at"),
             "cached": True,
             "cache_age_seconds": int(age),
             "top": top,
-            "candidates_seen": cache.get("candidates_seen"),
-            "stories": stories[:top],
-            "warnings": list(cache.get("warnings") or ()),
+            "focus": focus,
+            "source_groups": _group_counts(stories),
+            "candidates_seen": entry.get("candidates_seen"),
+            "stories": stories,
+            "warnings": list(entry.get("warnings") or ()),
         }
 
     # ---------------------------------------------------------- hạn mức theo ngày
@@ -249,7 +412,9 @@ class TrendStories:
 
     # --------------------------------------------------------------- dây chuyền
 
-    def _default_pipeline(self, top, client, transport):
+    def _default_pipeline(
+        self, top, client, transport, *, focus=DEFAULT_FOCUS, hot_weight=None
+    ):
         env = self.settings
         try:
             feed_budget = float(env.get("STORY_FEED_BUDGET_SECONDS", "90"))
@@ -268,17 +433,29 @@ class TrendStories:
                 detail="kiểm tra các biến STORY_TREND_*",
             ) from None
         configured = str(env.get("STORY_RSS_FEEDS") or "").strip()
-        feeds = (
+        operator_feeds = (
             [item.strip() for item in configured.split(",") if item.strip()]
             if configured else None
         )
+        if focus == "hot":
+            weight = (
+                self._hot_trend_weight() if hot_weight is None else hot_weight
+            )
+            trend_config = replace(trend_config, weight=weight)
+            feeds = operator_feeds or [
+                url
+                for group, url in DEFAULT_RSS_CATALOG
+                if group in HOT_FEED_GROUPS
+            ]
+        else:
+            feeds = operator_feeds
         return source_stories(
             transport,
             client,
             limit=DEFAULT_CANDIDATES,
             top=top,
             rss_feeds=feeds,
-            include_wikipedia=True,
+            include_wikipedia=focus != "hot",
             language="en",
             trend_config=trend_config,
             environ=env,
@@ -353,16 +530,23 @@ class TrendStories:
 
     # ------------------------------------------------------------------ công khai
 
-    def find_trending_stories(self, top=DEFAULT_TOP):
-        """Trả top chuyện đã kiểm chứng; cache trong TTL, giới hạn lượt thật mỗi ngày."""
+    def find_trending_stories(self, top=DEFAULT_TOP, focus=DEFAULT_FOCUS):
+        """Trả top chuyện đã kiểm chứng; cache trong TTL, giới hạn lượt thật mỗi ngày.
+
+        ``focus="hot"`` chỉ đọc feed nhóm ``world``/``vietnam``, bỏ Wikipedia, nâng trọng
+        số xu hướng và bỏ chuyện cũ hơn ``TREND_STORIES_HOT_MAX_AGE_HOURS`` khi ứng viên
+        có thời điểm đăng. ``focus="mixed"`` giữ hành vi cũ. Cache tách theo focus, còn
+        hạn mức ngày dùng chung một bộ đếm.
+        """
         top = self._top(top)
+        focus = self._focus(focus)
         minutes = self._cache_minutes()
         now = float(self.clock())
-        cache = self._read_cache()
-        if cache is not None and minutes > 0:
-            age = max(0.0, now - float(cache["saved_at"]))
+        entry = self._cache_entry(self._read_cache(), focus)
+        if entry is not None and minutes > 0:
+            age = max(0.0, now - float(entry["saved_at"]))
             if age < minutes * 60:
-                return self._from_cache(cache, top, age)
+                return self._from_cache(entry, top, age, focus)
         if not self.lock.acquire(blocking=False):
             raise TrendStoriesError(
                 "Đang có một lượt tìm chuyện (busy)", stage="busy",
@@ -370,13 +554,17 @@ class TrendStories:
             )
         try:
             now = float(self.clock())
-            cache = self._read_cache()
-            if cache is not None and minutes > 0:
-                age = max(0.0, now - float(cache["saved_at"]))
+            entry = self._cache_entry(self._read_cache(), focus)
+            if entry is not None and minutes > 0:
+                age = max(0.0, now - float(entry["saved_at"]))
                 if age < minutes * 60:
-                    return self._from_cache(cache, top, age)
+                    return self._from_cache(entry, top, age, focus)
 
             run_timeout = self._run_timeout()
+            hot_weight = hot_max_age = None
+            if focus == "hot":
+                hot_weight = self._hot_trend_weight()
+                hot_max_age = self._hot_max_age_hours()
             remaining, day = self._quota(1)
             transport = self.transport or gdelt_throttled(
                 wikimedia_throttled(default_transport())
@@ -388,7 +576,9 @@ class TrendStories:
                 self._refund(day)
                 raise self._translate(exc) from None
             before = int(getattr(client, "requests_used", 0))
-            pipeline = self.pipeline or self._default_pipeline
+            pipeline = self.pipeline or partial(
+                self._default_pipeline, focus=focus, hot_weight=hot_weight
+            )
             try:
                 run = self._pipeline_with_deadline(
                     pipeline, top, client, transport, started, run_timeout
@@ -406,6 +596,18 @@ class TrendStories:
                     self._refund(day)
                 raise self._translate(exc) from None
 
+            stories = run.stories
+            warnings = list(run.warnings)
+            if focus == "hot":
+                stories, dropped = self._drop_old_stories(stories, hot_max_age)
+                if dropped:
+                    warnings.append(
+                        f"bỏ {dropped} chuyện cũ hơn {hot_max_age:g} giờ (focus hot)"
+                    )
+            payloads = [
+                _story_payload(story, rank)
+                for rank, story in enumerate(stories, start=1)
+            ]
             generated_at = datetime.fromtimestamp(
                 float(self.clock()), timezone.utc
             ).isoformat(timespec="seconds")
@@ -414,25 +616,21 @@ class TrendStories:
                 "cached": False,
                 "cache_age_seconds": 0,
                 "top": top,
+                "focus": focus,
+                "source_groups": _group_counts(payloads[:top]),
                 "candidates_seen": run.candidates_seen,
-                "stories": [
-                    _story_payload(story, rank)
-                    for rank, story in enumerate(run.stories[:top], start=1)
-                ],
-                "warnings": list(run.warnings),
+                "stories": payloads[:top],
+                "warnings": warnings,
                 "remaining_today": remaining,
             }
             try:
-                if run.stories:
-                    self._write_cache({
+                if payloads:
+                    self._write_cache(focus, {
                         "saved_at": float(self.clock()),
                         "generated_at": generated_at,
                         "candidates_seen": run.candidates_seen,
-                        "stories": [
-                            _story_payload(story, rank)
-                            for rank, story in enumerate(run.stories, start=1)
-                        ],
-                        "warnings": list(run.warnings),
+                        "stories": payloads,
+                        "warnings": warnings,
                     })
             except OSError:
                 result["warnings"].append(

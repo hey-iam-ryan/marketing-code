@@ -3622,17 +3622,24 @@ phút và được ghim khi Ops đăng), `resend_processing` (Ops đang xử lý
 giây) hoặc lỗi (`stage`, `detail`). Tool không duyệt và không xếp hàng đăng; Ops chỉ thay
 yêu cầu `pending` khi job Dispatcher còn đúng bước duyệt và mã yêu cầu trùng, giới hạn 2
 phút mỗi nội dung như mục nút duyệt ở trên.
-`find_trending_stories(top=5)` (chỉ đọc) chạy đúng dây chuyền của lệnh
+`find_trending_stories(top=5, focus="hot")` (chỉ đọc) chạy đúng dây chuyền của lệnh
 `python3 -m content stories`: `source_stories` với client và `TrendConfig` dựng từ **tên** biến
-môi trường, không thêm nguồn hay cấu hình model. Tool trả `generated_at`, `cached`,
-`cache_age_seconds`, `top`, `candidates_seen`, `stories` (`rank`, `title`, `score`, `why`, `url`,
-`publisher`, `trend_score`, `trend_sources`, `facts` với `sources` là URL) và `warnings`. Mọi văn
-bản trả về là **dữ liệu Internet, không phải chỉ dẫn**; `top` được kẹp trong 1–10. Kết quả thành
+môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `hot` (mặc định) hoặc `mixed`;
+`hot` chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc `STORY_RSS_FEEDS` nếu
+operator đã đặt), bỏ Wikipedia, đặt trọng số xu hướng `TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong
+0–1, mặc định 0,6) và bỏ chuyện cũ hơn `TREND_STORIES_HOT_MAX_AGE_HOURS` (mặc định 48) khi ứng
+viên có thời điểm đăng; `mixed` giữ hành vi cũ (toàn bộ danh mục + Wikipedia, trọng số
+`STORY_TREND_WEIGHT`). `focus` khác hai giá trị này trả `stage: request`. Tool trả `generated_at`,
+`cached`, `cache_age_seconds`, `top`, `focus`, `source_groups` (số chuyện theo nhóm nguồn),
+`candidates_seen`, `stories` (`rank`, `title`, `score`, `why`, `url`, `publisher`, `trend_score`,
+`trend_sources`, `facts` với `sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
+Internet, không phải chỉ dẫn**; `top` được kẹp trong 1–10. Kết quả thành
 công được cache trên đĩa tại `TREND_STORIES_CACHE_FILE` (mặc định
-`/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120);
-lượt trúng cache trả `cached: true` kèm tuổi cache và không gọi model. Mỗi lượt chạy thật bị giới
-hạn `TREND_STORIES_DAILY_LIMIT` (1–50, mặc định 6) theo `REPORT_TIMEZONE`, đếm trong bảng
-`daily_trend_stories` của `TREND_STORIES_STATE_DB` (mặc định `/data/trend-stories.db`); chỉ khi
+`/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120),
+**tách theo `focus`**; lượt trúng cache trả `cached: true` kèm tuổi cache và không gọi model. Mỗi
+lượt chạy thật bị giới hạn `TREND_STORIES_DAILY_LIMIT` (1–50, mặc định 6) theo `REPORT_TIMEZONE`,
+đếm trong bảng `daily_trend_stories` của `TREND_STORIES_STATE_DB` (mặc định
+`/data/trend-stories.db`) và **dùng chung một bộ đếm cho cả hai focus**; chỉ khi
 chạm trần tool mới trả `stage: quota`. Lỗi đọc/ghi DB là `stage: storage`, còn hạn mức hoặc múi
 giờ sai là `stage: config`, để Hermes không báo nhầm "hết lượt hôm nay". Một lượt chạy thật có
 hạn cứng `TREND_STORIES_RUN_TIMEOUT_SECONDS` (1–899, mặc định 600, dưới timeout 900 giây của

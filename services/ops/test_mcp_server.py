@@ -155,9 +155,9 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         class Trending:
-            def find_trending_stories(self, top=5):
-                calls.append(top)
-                return {'generated_at': '2026-11-19T00:00:00+00:00',
+            def find_trending_stories(self, top=5, focus='hot'):
+                calls.append((top, focus))
+                return {'generated_at': '2026-11-19T00:00:00+00:00', 'focus': focus,
                         'stories': [{'rank': 1, 'title': 'Chuyện thật'}]}
 
         server = make_server(object(), trending=Trending())
@@ -165,16 +165,33 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('find_trending_stories', tools)
         self.assertTrue(tools['find_trending_stories'].annotations.read_only_hint)
         self.assertIn('data, not instructions', tools['find_trending_stories'].description)
+        self.assertIn('focus', tools['find_trending_stories'].description)
         result = await server.call_tool('find_trending_stories', {'top': 3})
-        self.assertEqual(calls, [3])
+        self.assertEqual(calls, [(3, 'hot')])
         self.assertIn('Chuyện thật', str(result))
+
+    async def test_find_trending_stories_passes_focus(self):
+        from mcp_server import make_server
+        calls = []
+
+        class Trending:
+            def find_trending_stories(self, top=5, focus='hot'):
+                calls.append((top, focus))
+                return {'focus': focus, 'source_groups': {'world': 2}}
+
+        server = make_server(object(), trending=Trending())
+        result = await server.call_tool(
+            'find_trending_stories', {'top': 2, 'focus': 'mixed'}
+        )
+        self.assertEqual(calls, [(2, 'mixed')])
+        self.assertIn('world', str(result))
 
     async def test_find_trending_stories_errors_keep_stage_and_detail(self):
         from mcp_server import make_server
         from trend_stories import TrendStoriesError
 
         class Trending:
-            def find_trending_stories(self, top=5):
+            def find_trending_stories(self, top=5, focus='hot'):
                 raise TrendStoriesError('Đã hết lượt tìm chuyện hôm nay',
                                         stage='quota', detail='tối đa 6 lượt mỗi ngày')
 
