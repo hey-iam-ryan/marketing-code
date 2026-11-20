@@ -39,6 +39,8 @@ import package
 from content.captions import (
     CaptionError,
     CaptionSet,
+    add_audio_credits,
+    audio_files_from_report,
     generate_captions,
     YOUTUBE_FILE,
 )
@@ -396,7 +398,9 @@ def main(
                 transport or default_transport(),
                 environ=environment,
             )
-        captions = generate_captions(script_doc, active)
+        captions = add_audio_credits(
+            generate_captions(script_doc, active), audio_files_from_report(report)
+        )
     except QuotaExhausted as exc:
         print(f"⛔ {exc}", file=errors)
         print("   Gói giữ nguyên state; thử lại sau khi hạn mức reset.", file=errors)
