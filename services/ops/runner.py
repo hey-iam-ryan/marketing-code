@@ -27,6 +27,7 @@ from typing import Callable, Iterable, Mapping, Protocol
 
 import oauth_refresh
 import package
+import telegram_topics
 import x_intent
 from department_narrator import (
     DepartmentNarrator,
@@ -37,6 +38,7 @@ from department_narrator import (
 from ops_queue import OpsQueue, PermanentError, Platform, TransientError, parse_queue_map
 from approvals import (
     ApprovalService,
+    ApprovalSettings,
     ApprovalStore,
     approval_settings_from_env,
     cancel_delegated_jobs_without_service,
@@ -342,6 +344,37 @@ class _Approvals:
             queue.close()
 
 
+def _single_topic_thread_root(
+    env: Mapping[str, str],
+    settings: ApprovalSettings,
+) -> Callable[[str], str | None] | None:
+    """Hàm tra tin gốc của video khi topic phòng ban **trùng đúng** topic duyệt (T055).
+
+    Chỉ có ở chế độ một topic **và** khi người kể chuyện đang bật với cùng chat/thread:
+    tin duyệt trả lời tin gốc của chuỗi video thay vì đứng rời. Trả ``None`` khi chưa
+    bật một topic, khi người kể chuyện tắt/hỏng, hoặc khi chat/topic khác — trả lời vào
+    tin của topic khác sẽ bị Telegram từ chối hoặc nối nhầm chuỗi. Đọc ``narrator_roots``
+    ở chế độ chỉ đọc; thiếu DB thì mỗi lần tra trả ``None``.
+    """
+    try:
+        single = telegram_topics.single_topic_from_env(env)
+        narrator = department_narrator_settings_from_env(env)
+    except (TypeError, ValueError):
+        return None
+    if single is None or narrator is None:
+        return None
+    if single.thread_id != settings.message_thread_id:
+        return None
+    if (narrator.chat_id, narrator.thread_id) != (
+        settings.chat_id,
+        settings.message_thread_id,
+    ):
+        return None
+    return lambda content_id: telegram_topics.narrator_root_message(
+        narrator.state_db, content_id
+    )
+
+
 def build_approvals(
     env: Mapping[str, str],
     *,
@@ -432,6 +465,7 @@ def build_approvals(
             ),
             telegram_username=(env.get('TELEGRAM_CHANNEL_CHAT_ID') or '').strip()
             or None,
+            thread_root=_single_topic_thread_root(env, settings),
         )
     except (OSError, sqlite3.Error):
         # Quét khởi động lỗi DB không được làm Ops chết; tắt phần duyệt và để
@@ -710,6 +744,14 @@ def build_x_intent(
             ' APPROVAL_TARGET_QUEUES'
         )
         return None
+    # T055: topic chung thay chat/thread riêng của phần duyệt khi đã bật.
+    try:
+        single = telegram_topics.single_topic_from_env(env)
+    except (TypeError, ValueError):
+        single = None
+    if single is not None:
+        chat = single.chat_id or chat
+        thread_raw = str(single.thread_id)
     missing = [name for name, value in (
         ('TELEGRAM_CHANNEL_BOT_TOKEN', token),
         ('APPROVAL_TELEGRAM_CHAT_ID', chat),

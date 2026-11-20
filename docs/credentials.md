@@ -161,6 +161,7 @@ nguyên dòng đang có trên server.
 | Nhóm | GitHub Variable (cùng tên key trong `settings.env`) |
 |---|---|
 | Kênh Telegram | `TELEGRAM_CHANNEL_CHAT_ID`, `TELEGRAM_CHANNEL_TARGET` |
+| Một topic (T055) | `TELEGRAM_SINGLE_TOPIC_CHAT_ID`, `TELEGRAM_SINGLE_TOPIC_THREAD_ID` |
 | Duyệt | `APPROVAL_ENABLED`, `APPROVAL_TELEGRAM_CHAT_ID`, `APPROVAL_TELEGRAM_THREAD_ID`, `APPROVAL_STATE_DB`, `APPROVAL_TARGET_QUEUES`, `APPROVAL_APPROVER_IDS`, `APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS`, `APPROVAL_DELEGATION_ENABLED` |
 | Kho gói | `PACKAGES_ROOT`, `PACKAGE_RETENTION_DAYS` |
 | Báo cáo | `REPORT_MORNING_TIME`, `REPORT_WEEKLY_DAY`, `REPORT_WEEKLY_TIME`, `REPORT_TIMEZONE`, `REPORT_TELEGRAM_CHAT_ID`, `REPORT_TELEGRAM_THREAD_ID`, `REPORT_STATE_DB`, `OPS_REPORT_QUEUES` |
@@ -224,6 +225,8 @@ Bảng dưới chỉ ghi **tên**, mức bắt buộc và nguồn lấy giá tr�
 | `OPENROUTER_API_KEY` (Secret) | Hermes | Có | Model cho Hermes, chấm ứng viên chuyện và dây chuyền chữ | openrouter.ai → Keys; đặt trần chi tiêu, chỉ dùng model `:free` |
 | `HERMES_GITHUB_TOKEN` (Secret) | Hermes | Có | Token GitHub cho Hermes (ghi vào `GITHUB_TOKEN` của `hermes.env`) | Fine-grained token, chỉ repo `marketing-code`, Issues read/write, Contents read |
 | `APPROVAL_ENABLED` (Variable) | Telegram duyệt | Có | Bật nút ✅ duyệt | Đặt `1` (code nhận `1`, `true`, `yes`, `on`) |
+| `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (Variable) | Một topic (T055) | Không (mặc định hai topic) | Topic "Phòng Marketing" chung cho duyệt, báo cáo, nháp kịch bản và lời nhân viên; đặt là bật chế độ một topic | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`); để trống (hoặc xóa trên `shared/settings.env`) thì quay lại hai topic |
+| `TELEGRAM_SINGLE_TOPIC_CHAT_ID` (Variable) | Một topic (T055) | Không | Chat/group của topic chung; bỏ trống thì mỗi phần giữ chat id đang cấu hình (cùng group) | ID số của group; từ link trên thì chat id là `-100<A>`. Chỉ đặt khi cần chat khác chat của topic duyệt |
 | `APPROVAL_TELEGRAM_CHAT_ID` (Variable) | Telegram duyệt | Có | Chat/group chứa topic `#duyệt` | ID số của group (có thể âm); từ link `t.me/c/<A>/<B>/<C>` thì chat id là `-100<A>` |
 | `APPROVAL_TELEGRAM_THREAD_ID` (Variable) | Telegram duyệt | Có | Topic `#duyệt` | Số dương lấy từ link `t.me/c/<A>/<B>/<C>` (phần `<B>`) |
 | `APPROVAL_APPROVER_IDS` (Variable) | Telegram duyệt | Không (mặc định chỉ `TELEGRAM_OWNER_ID`) | Danh sách ID số người được bấm ✅/❌ trong `#duyệt`, cách nhau bằng dấu phẩy; một người bất kỳ bấm là đủ, người bấm trước có hiệu lực | Mỗi người nhắn `@userinfobot`, lấy dòng `Id: <số>`; chỉ ID số dương, không `*`/username/tên |
@@ -311,11 +314,14 @@ T032 đọc thêm **tên** model `MODEL_WRITER_VN` và `MODEL_REVIEWER` (không 
 
 `REPORT_TELEGRAM_CHAT_ID` và `REPORT_TELEGRAM_THREAD_ID` (chat/topic `#báo-cáo`) là
 **cấu hình không bí mật**, nằm trong `settings.env`, không nằm trong file key; cả hai bắt buộc
-khi bật báo cáo (thiếu một cái thì báo cáo tắt). Bot gửi báo cáo dùng chung
+khi bật báo cáo (thiếu một cái thì báo cáo tắt), trừ khi đã bật một topic chung bằng
+`TELEGRAM_SINGLE_TOPIC_THREAD_ID`. Bot gửi báo cáo dùng chung
 `TELEGRAM_CHANNEL_BOT_TOKEN` của Ops.
 
 `APPROVAL_TELEGRAM_CHAT_ID` và `APPROVAL_TELEGRAM_THREAD_ID` (chat/topic `#duyệt`) cũng là
-**cấu hình không bí mật** trong `settings.env`. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
+**cấu hình không bí mật** trong `settings.env`; đặt `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (và
+tùy chọn `TELEGRAM_SINGLE_TOPIC_CHAT_ID`) thì phần duyệt dùng topic chung và hai biến này
+được phép để trống. `APPROVAL_TARGET_QUEUES` (ánh xạ tài khoản
 đích → DB hàng đợi của nền tảng, dạng `tên=đường_dẫn`) cũng nằm trong `settings.env`.
 `TELEGRAM_CHANNEL_CHAT_ID` (kênh đích để đăng gói đã duyệt) và `TELEGRAM_CHANNEL_TARGET`
 (tên tài khoản đích trong `APPROVAL_TARGET_QUEUES`, mặc định `telegram-channel`) cũng là cấu

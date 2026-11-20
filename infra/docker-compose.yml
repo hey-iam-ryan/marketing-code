@@ -156,6 +156,9 @@ services:
       # Kho gói nội dung dùng chung với Video Factory (T031); đường dẫn lấy từ settings.env.
       PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
       PACKAGE_RETENTION_DAYS: ${PACKAGE_RETENTION_DAYS:-14}
+      # Một topic "Phòng Marketing" (T055); để trống = hai topic cũ chạy như trước.
+      TELEGRAM_SINGLE_TOPIC_CHAT_ID: ${TELEGRAM_SINGLE_TOPIC_CHAT_ID:-}
+      TELEGRAM_SINGLE_TOPIC_THREAD_ID: ${TELEGRAM_SINGLE_TOPIC_THREAD_ID:-}
       # Báo cáo sáng/tuần (T022); để trống giờ = tắt. Token bot nằm trong ops.env.
       REPORT_MORNING_TIME: ${REPORT_MORNING_TIME:-}
       REPORT_WEEKLY_DAY: ${REPORT_WEEKLY_DAY:-}
@@ -403,6 +406,9 @@ services:
       PACKAGES_ROOT: ${PACKAGES_ROOT:-/packages}
       BRIEFS_DIR: /briefs
       OPS_REPO_ROOT: /app
+      # Một topic "Phòng Marketing" (T055); để trống = hai topic cũ chạy như trước.
+      TELEGRAM_SINGLE_TOPIC_CHAT_ID: ${TELEGRAM_SINGLE_TOPIC_CHAT_ID:-}
+      TELEGRAM_SINGLE_TOPIC_THREAD_ID: ${TELEGRAM_SINGLE_TOPIC_THREAD_ID:-}
       SCRIPT_REVIEW_TELEGRAM_CHAT_ID: ${SCRIPT_REVIEW_TELEGRAM_CHAT_ID:-}
       SCRIPT_REVIEW_TELEGRAM_THREAD_ID: ${SCRIPT_REVIEW_TELEGRAM_THREAD_ID:-}
       # Để trống SCRIPT_REVIEW_* thì gửi vào topic duyệt của thẻ duyệt.

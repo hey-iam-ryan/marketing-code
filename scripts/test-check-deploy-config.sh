@@ -244,15 +244,28 @@ if [ "$RC" -eq 0 ] && grep -q "REPORT_TELEGRAM_CHAT_ID" "$TMP/out" \
    && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out" && grep -q "không bắt buộc" "$TMP/out"; then
   ok "không có lịch báo cáo: chat/thread không bắt buộc"; else bad "báo cáo tắt (rc=$RC)"; fi
 
-# 10. Có lịch báo cáo nhưng thiếu chat/thread: thoát 1.
+# 10. Có lịch báo cáo nhưng thiếu chat/thread và chưa bật một topic: thoát 1.
 make_fixtures
-for n in REPORT_TELEGRAM_CHAT_ID REPORT_TELEGRAM_THREAD_ID; do
+for n in REPORT_TELEGRAM_CHAT_ID REPORT_TELEGRAM_THREAD_ID \
+         TELEGRAM_SINGLE_TOPIC_THREAD_ID TELEGRAM_SINGLE_TOPIC_CHAT_ID; do
   drop_name "$n"
 done
 run_check owner/marketing-code - 0
 if [ "$RC" -eq 1 ] && grep -q "REPORT_TELEGRAM_CHAT_ID" "$TMP/out" \
    && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out"; then
   ok "có lịch báo cáo: chat/thread bắt buộc"; else bad "lịch báo cáo thiếu chat/thread (rc=$RC)"; fi
+
+# 10b. T055: bật một topic thì chat/thread riêng của duyệt và báo cáo không bắt buộc.
+make_fixtures
+for n in APPROVAL_TELEGRAM_CHAT_ID APPROVAL_TELEGRAM_THREAD_ID \
+         REPORT_TELEGRAM_CHAT_ID REPORT_TELEGRAM_THREAD_ID; do
+  drop_name "$n"
+done
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 0 ] && grep -q "APPROVAL_TELEGRAM_THREAD_ID" "$TMP/out" \
+   && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out" \
+   && grep -q "không bắt buộc" "$TMP/out" && grep -q "Một topic" "$TMP/out"; then
+  ok "một topic: chat/thread riêng không bắt buộc"; else bad "một topic thay chat/thread riêng (rc=$RC)"; fi
 
 # 11. TELEGRAM_CHANNEL_TARGET không bắt buộc (mặc định telegram-channel): thoát 0.
 make_fixtures

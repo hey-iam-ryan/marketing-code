@@ -57,6 +57,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import approvals
 import dispatcher
 import ops_status
+import telegram_topics
 from dev_progress import dev_progress_section_from_env
 from dispatcher import _sanitize_error_detail, _write_json_atomic
 from ops_queue import Job, PermanentError, State, TransientError, parse_queue_map
@@ -1123,6 +1124,10 @@ def report_settings_from_env(
     ``REPORT_TIMEZONE``, ``REPORT_TELEGRAM_CHAT_ID``, ``REPORT_TELEGRAM_THREAD_ID``,
     ``REPORT_STATE_DB``, ``OPS_REPORT_QUEUES``. ``REPORT_PIPELINE_ENABLED`` được đọc
     riêng khi dựng phần đường ống. Token bot do nơi gọi đọc riêng.
+
+    T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (tùy chọn
+    ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``) thì báo cáo đi vào topic chung thay cho cặp
+    ``REPORT_TELEGRAM_*``; cặp cũ được phép để trống.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
@@ -1130,21 +1135,29 @@ def report_settings_from_env(
     if schedule is None:
         return None
 
-    chat_id = _env_text(env, "REPORT_TELEGRAM_CHAT_ID")
+    single = telegram_topics.single_topic_from_env(env)
+    chat_id = telegram_topics.resolved_chat(
+        env, "REPORT_TELEGRAM_CHAT_ID", single
+    )
     if not chat_id:
         raise ValueError(
-            "REPORT_TELEGRAM_CHAT_ID phải được đặt khi bật báo cáo định kỳ"
+            "REPORT_TELEGRAM_CHAT_ID hoặc"
+            f" {telegram_topics.SINGLE_TOPIC_CHAT_ID_ENV}"
+            " phải được đặt khi bật báo cáo định kỳ"
         )
 
-    thread_raw = _env_text(env, "REPORT_TELEGRAM_THREAD_ID")
-    if not thread_raw:
-        raise ValueError(
-            "REPORT_TELEGRAM_THREAD_ID phải được đặt khi bật báo cáo định kỳ"
-            " (topic #báo-cáo); báo cáo tắt nếu thiếu"
-        )
-    if not thread_raw.isdigit() or int(thread_raw) <= 0:
-        raise ValueError("REPORT_TELEGRAM_THREAD_ID phải là số nguyên > 0")
-    message_thread_id = int(thread_raw)
+    if single is not None:
+        message_thread_id: int | None = single.thread_id
+    else:
+        thread_raw = _env_text(env, "REPORT_TELEGRAM_THREAD_ID")
+        if not thread_raw:
+            raise ValueError(
+                "REPORT_TELEGRAM_THREAD_ID phải được đặt khi bật báo cáo định kỳ"
+                " (topic #báo-cáo); báo cáo tắt nếu thiếu"
+            )
+        if not thread_raw.isdigit() or int(thread_raw) <= 0:
+            raise ValueError("REPORT_TELEGRAM_THREAD_ID phải là số nguyên > 0")
+        message_thread_id = int(thread_raw)
 
     state_db = _env_text(env, "REPORT_STATE_DB") or DEFAULT_STATE_DB
     queues_raw = _env_text(env, "OPS_REPORT_QUEUES") or DEFAULT_QUEUES

@@ -530,6 +530,46 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(body['chat_id'], 'review-chat')
         self.assertNotIn('message_thread_id', body)
 
+    def test_single_topic_sends_the_draft_to_the_shared_topic(self):
+        config = {k: v for k, v in self.config.items() if not k.startswith('SCRIPT_REVIEW_')}
+        config.update({
+            'APPROVAL_TELEGRAM_CHAT_ID': 'approval-chat',
+            'APPROVAL_TELEGRAM_THREAD_ID': '34',
+            'TELEGRAM_SINGLE_TOPIC_THREAD_ID': '77',
+        })
+        ScriptDrafts(config, telegram_transport=self.transport)._sender().send('thu')
+        body = self.transport.calls[-1]['body']
+        self.assertEqual((body['chat_id'], body['message_thread_id']), ('approval-chat', 77))
+
+        # Chat id của topic chung thắng chat id riêng của topic duyệt.
+        config.update({
+            'SCRIPT_REVIEW_TELEGRAM_CHAT_ID': 'review-chat',
+            'SCRIPT_REVIEW_TELEGRAM_THREAD_ID': '12',
+            'TELEGRAM_SINGLE_TOPIC_CHAT_ID': '-1007777777777',
+        })
+        ScriptDrafts(config, telegram_transport=self.transport)._sender().send('thu')
+        body = self.transport.calls[-1]['body']
+        self.assertEqual(
+            (body['chat_id'], body['message_thread_id']),
+            ('-1007777777777', 77),
+        )
+
+    def test_single_topic_without_any_chat_fails_as_a_config_error(self):
+        config = {k: v for k, v in self.config.items() if not k.startswith('SCRIPT_REVIEW_')}
+        config['TELEGRAM_SINGLE_TOPIC_THREAD_ID'] = '77'
+        with self.assertRaises(DraftError) as caught:
+            ScriptDrafts(config, telegram_transport=self.transport).get_bot_info()
+        self.assertEqual(caught.exception.stage, 'config')
+        self.assertEqual(self.transport.calls, [])
+
+    def test_malformed_single_topic_fails_as_a_config_error(self):
+        config = {k: v for k, v in self.config.items()}
+        config['TELEGRAM_SINGLE_TOPIC_CHAT_ID'] = '-100777'
+        with self.assertRaises(DraftError) as caught:
+            ScriptDrafts(config, telegram_transport=self.transport).get_bot_info()
+        self.assertEqual(caught.exception.stage, 'config')
+        self.assertEqual(self.transport.calls, [])
+
     def test_hermes_bot_token_is_not_used(self):
         config = {k: v for k, v in self.config.items() if k != 'TELEGRAM_CHANNEL_BOT_TOKEN'}
         config['TELEGRAM_BOT_TOKEN'] = 'hermes-token'

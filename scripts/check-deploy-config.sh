@@ -27,6 +27,7 @@ FEATURE_GROUPS=(
   "Planner/thẻ nội dung"
   "Báo cáo"
   "Phòng ban sống"
+  "Một topic"
   "Ops DB"
   "Model"
   "YouTube"
@@ -73,7 +74,7 @@ HERMES_GITHUB_TOKEN|Hermes|1|
 OPENCODE_GO_API_KEY|Hermes|0|chỉ khi dùng OpenCode Go
 APPROVAL_ENABLED|Telegram duyệt|1|
 APPROVAL_TELEGRAM_CHAT_ID|Telegram duyệt|1|
-APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|
+APPROVAL_TELEGRAM_THREAD_ID|Telegram duyệt|1|topic #duyệt; không bắt buộc khi đặt TELEGRAM_SINGLE_TOPIC_THREAD_ID
 APPROVAL_TARGET_QUEUES|Telegram duyệt|1|
 APPROVAL_APPROVER_IDS|Telegram duyệt|0|tùy chọn; TELEGRAM_OWNER_ID luôn duyệt được
 APPROVAL_STATE_DB|Telegram duyệt|0|
@@ -112,8 +113,8 @@ PLANNER_ALLOWED_DOMAINS|Planner/thẻ nội dung|0|
 REPORT_MORNING_TIME|Báo cáo|recommended|báo cáo sáng; Giám đốc muốn ở phase này
 REPORT_WEEKLY_DAY|Báo cáo|0|báo cáo tuần, tùy chọn
 REPORT_WEEKLY_TIME|Báo cáo|0|báo cáo tuần, tùy chọn
-REPORT_TELEGRAM_CHAT_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
-REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo
+REPORT_TELEGRAM_CHAT_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo và chưa bật một topic
+REPORT_TELEGRAM_THREAD_ID|Báo cáo|schedule|chỉ bắt buộc khi có lịch báo cáo và chưa bật một topic
 REPORT_TIMEZONE|Báo cáo|0|
 REPORT_STATE_DB|Báo cáo|0|
 OPS_REPORT_QUEUES|Báo cáo|0|
@@ -122,6 +123,8 @@ DEPARTMENT_CHAT_TELEGRAM_CHAT_ID|Phòng ban sống|0|topic phòng ban, chỉ khi
 DEPARTMENT_CHAT_TELEGRAM_THREAD_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
 DEPARTMENT_CHAT_STATE_DB|Phòng ban sống|0|SQLite riêng của người kể chuyện
 DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS|Phòng ban sống|0|bỏ qua sự kiện cũ hơn số giây này khi bật lại; mặc định 7200
+TELEGRAM_SINGLE_TOPIC_CHAT_ID|Một topic|0|T055, chat/group của topic chung; trống thì giữ chat id từng phần
+TELEGRAM_SINGLE_TOPIC_THREAD_ID|Một topic|0|T055, topic chung cho duyệt/báo cáo/nháp/phòng ban; trống = hai topic cũ
 OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)
 MODEL_CHEAP|Model|0|
 MODEL_WRITER_VN|Model|0|
@@ -267,6 +270,17 @@ while IFS= read -r name; do
   esac
 done <"$WORK/variables.txt"
 
+# T055: bật một topic thì chat/thread riêng của duyệt và báo cáo không còn bắt buộc.
+# Chỉ bỏ yêu cầu chat khi có cả chat id của topic chung; thread chung luôn thay được thread riêng.
+single_topic_thread_present=0
+single_topic_chat_present=0
+if grep -Fxq TELEGRAM_SINGLE_TOPIC_THREAD_ID "$WORK/variables.txt"; then
+  single_topic_thread_present=1
+fi
+if grep -Fxq TELEGRAM_SINGLE_TOPIC_CHAT_ID "$WORK/variables.txt"; then
+  single_topic_chat_present=1
+fi
+
 # Bản ghi kỳ vọng: tên, loại, nhóm, mức, bắt buộc hiệu lực, ghi chú. Tên lạ là lỗi.
 : >"$WORK/expected.txt"
 while IFS=$'\t' read -r name kind; do
@@ -281,6 +295,16 @@ while IFS=$'\t' read -r name kind; do
     1) eff=1 ;;
     schedule) if [ "$report_schedule_present" = "1" ]; then eff=1; fi ;;
   esac
+  if [ "$single_topic_thread_present" = "1" ]; then
+    case "$name" in
+      APPROVAL_TELEGRAM_THREAD_ID|REPORT_TELEGRAM_THREAD_ID) eff=0 ;;
+    esac
+    if [ "$single_topic_chat_present" = "1" ]; then
+      case "$name" in
+        APPROVAL_TELEGRAM_CHAT_ID|REPORT_TELEGRAM_CHAT_ID) eff=0 ;;
+      esac
+    fi
+  fi
   printf '%s|%s|%s|%s|%s|%s\n' "$name" "$kind" "$group" "$level" "$eff" "$note" \
     >>"$WORK/expected.txt"
 done <"$WORK/deploy-names.txt"

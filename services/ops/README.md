@@ -908,6 +908,34 @@ Hành vi:
   chỉ phần "đã báo" là không đổi.
 
 
+## Một topic "Phòng Marketing" (`telegram_topics.py`, T055)
+
+Mặc định Ops gửi theo ba cặp biến riêng: duyệt (`APPROVAL_TELEGRAM_*`), báo cáo
+(`REPORT_TELEGRAM_*`) và người kể chuyện (`DEPARTMENT_CHAT_TELEGRAM_*`); `ops-mcp` dùng
+`SCRIPT_REVIEW_TELEGRAM_*` rồi lùi về cặp duyệt. Hai biến tùy chọn dưới đây gom các
+phần đó về **một topic** khi Giám đốc muốn cả phòng ban trao đổi ở một chỗ.
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `TELEGRAM_SINGLE_TOPIC_THREAD_ID` | trống = tắt | ID topic chung, số nguyên > 0. **Đặt là bật chế độ một topic**; để trống thì ba cặp biến cũ chạy y như trước (tương thích ngược) |
+| `TELEGRAM_SINGLE_TOPIC_CHAT_ID` | trống | Chat/group của topic chung (ID số). Bỏ trống thì mỗi phần giữ chat id đang cấu hình — đúng khi mọi topic nằm trong cùng một group. Đặt chat id mà thiếu thread id là lỗi cấu hình (fail closed) |
+
+- Giá trị **hiệu lực** được chốt một lần lúc đọc cấu hình. Phép kiểm callback và lệnh ủy
+  quyền vẫn so với đúng chat/thread hiệu lực đó, nên nút bấm hoặc lệnh ủy quyền từ topic
+  cũ bị từ chối như mọi chat/topic lạ; `TELEGRAM_OWNER_ID` và danh sách người duyệt không
+  đổi. Bật một topic **không** nới lỏng bất kỳ luật duyệt nào.
+- Khi topic phòng ban trùng đúng topic duyệt, tin duyệt trả lời **tin gốc của chuỗi video**
+  (`narrator_roots` trong `DEPARTMENT_CHAT_STATE_DB`, đọc `mode=ro`); gói có video thì tin
+  video cũng nối vào chuỗi đó rồi nút nằm dưới video. Tin gốc bị xóa thì tin duyệt vẫn
+  gửi (`allow_sending_without_reply`), chỉ mất phần nối chuỗi. Tin duyệt vẫn được ghim.
+- Tra cứu tin gốc chỉ bật khi thread id trùng và chat id hiệu lực trùng; khác một trong
+  hai thì tin duyệt đứng riêng như trước, không bao giờ trả lời sang topic khác.
+- Cấu hình sai (chat id không phải ID số, thread id không phải số dương) làm phần liên
+  quan tắt với một dòng log như mọi cấu hình sai khác; Ops vẫn chạy.
+
+Hướng dẫn chuyển từ hai topic sang một topic và cách quay lại: `README.md` ở gốc repo,
+mục "Telegram: một topic "Phòng Marketing" hay hai topic".
+
 ## Báo cáo sáng và báo cáo tuần (`reports.py`)
 
 Việc định kỳ của Dispatcher (mục 4.4 và 9 Phase 4 thiết kế): gửi báo cáo sáng (24 giờ)
@@ -941,6 +969,10 @@ thiếu `TELEGRAM_CHANNEL_BOT_TOKEN`, `REPORT_TELEGRAM_CHAT_ID` hoặc
 `REPORT_TELEGRAM_THREAD_ID`, hoặc cấu hình sai, thì service ghi **một dòng log** (không
 có bí mật) và tắt báo cáo (fail closed); phần đăng bài không bị ảnh hưởng. Token và nội
 dung tin nhắn không được ghi log, kể cả khi lỗi.
+
+T055: đặt `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (và tùy chọn `TELEGRAM_SINGLE_TOPIC_CHAT_ID`)
+thì báo cáo đi vào topic chung đó; `REPORT_TELEGRAM_CHAT_ID`/`REPORT_TELEGRAM_THREAD_ID`
+được phép để trống (xem mục "Một topic").
 
 ### Hành vi lịch
 
@@ -1329,6 +1361,9 @@ trong danh sách bấm là đủ, không cần owner; người bấm sau khi yê
 từ chối, quyết định đầu tiên giữ nguyên. Thành viên trong `TELEGRAM_ALLOWED_USERS` của
 Hermes **không** duyệt được nếu không nằm trong danh sách duyệt của Ops; Hermes vẫn không
 bao giờ bấm duyệt thay.
+T055: đặt `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (và tùy chọn `TELEGRAM_SINGLE_TOPIC_CHAT_ID`)
+thì `APPROVAL_TELEGRAM_*` được phép để trống và phần duyệt dùng topic chung; callback và
+lệnh ủy quyền chỉ được nhận từ đúng chat/thread hiệu lực đó (xem mục "Một topic").
 
 `APPROVAL_APPROVER_IDS` do CI quản lý như các key `settings.env` khác: GitHub Variable
 **rỗng không xoá** giá trị đang có trên server (CI chỉ đẩy key đã đặt). Muốn bỏ bớt người,
@@ -1555,9 +1590,11 @@ của người khác, bot khác, nội dung thẻ hay kết quả tool không ba
   `state`, có `decided_at`/`decided_by`, kèm job trong hàng đợi khi ✅ gói. Không thấy dòng
   INFO nào nghĩa là callback chưa tới bot (kiểm tra WARNING `Không đọc được callback duyệt`
   và xung đột webhook/getUpdates).
-- Callback phải đến từ **đúng tin nhắn duyệt** trong topic `#duyệt`: `message_thread_id`
-  trùng `APPROVAL_TELEGRAM_THREAD_ID` và `message_id` trùng ID đã lưu lúc gửi. Mã ngắn
-  hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ, không xếp hàng.
+- Callback phải đến từ **đúng tin nhắn duyệt** trong topic đã cấu hình: `message_thread_id`
+  trùng thread id hiệu lực (`APPROVAL_TELEGRAM_THREAD_ID`, hoặc
+  `TELEGRAM_SINGLE_TOPIC_THREAD_ID` khi bật một topic) và `message_id` trùng ID đã lưu lúc
+  gửi. Mã ngắn hợp lệ nhưng bấm từ topic/tin nhắn khác bị từ chối như nút không hợp lệ,
+  không xếp hàng.
 - Khi gửi yêu cầu, Ops tính `package_hash` từ file thật và chốt danh sách `targets` của
   manifest; cả hai được lưu cùng mã ngắn và hiện trong nội dung tin nhắn (`Đăng lên: ...`).
   Đây là bản Giám đốc nhìn thấy. ✅ từ một người trong danh sách duyệt (đúng chat, đúng
@@ -2276,6 +2313,11 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 Dùng lại **bot Ops** (`TELEGRAM_CHANNEL_BOT_TOKEN`) và `sendMessage`; mô-đun **chỉ gửi**,
 không mở `getUpdates` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì phần này tắt
 bằng một dòng log, Ops vẫn chạy.
+
+T055: đặt `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (và tùy chọn `TELEGRAM_SINGLE_TOPIC_CHAT_ID`)
+thì lời nhân viên đi vào topic chung; `DEPARTMENT_CHAT_TELEGRAM_*` được phép để trống.
+Khi topic chung trùng topic duyệt, tin duyệt nối vào tin gốc của chuỗi video do mô-đun
+này ghi (xem mục "Một topic").
 
 Bật trên server: đặt `DEPARTMENT_CHAT_ENABLED`, chat id và thread id trong
 `settings.env` (CI quản lý qua Variable cùng tên; `DEPARTMENT_CHAT_STATE_DB` để trống

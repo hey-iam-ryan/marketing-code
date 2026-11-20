@@ -444,6 +444,24 @@ class ApprovalFlowTest(unittest.TestCase):
         self.addCleanup(service.close)
         return service
 
+    def single_topic_service(self, *, thread_id=777, thread_root=None):
+        """Service ở chế độ một topic (T055): topic chung, tùy chọn tra tin gốc."""
+        settings = replace(self.settings, message_thread_id=thread_id)
+        service = ApprovalService(
+            settings,
+            self.store,
+            {"telegram-main": self.queue, "telegram-channel": self.queue},
+            bot_token=TOKEN,
+            transport=self.fake,
+            packages_root=str(self.root),
+            clock=lambda: self.now[0],
+            resend_dir=str(self.resend_dir),
+            job_state_reader=self.job_state_reader,
+            thread_root=thread_root,
+        )
+        self.addCleanup(service.close)
+        return service
+
     def buttons(self):
         bodies = self.fake.bodies("sendMessage")
         self.assertTrue(bodies)
@@ -1391,6 +1409,95 @@ class ApprovalFlowTest(unittest.TestCase):
 
         self.assertFalse(outcomes[0].authorized)
         self.assertEqual(self.queue.list_jobs(), [])
+
+    def test_single_topic_package_reply_lands_in_the_video_thread_and_is_pinned(self):
+        write_package(self.root)
+        looked_up = []
+
+        def thread_root(content_id):
+            looked_up.append(content_id)
+            return "4242"
+
+        service = self.single_topic_service(thread_root=thread_root)
+        request = service.post_request(CONTENT_ID)
+
+        self.assertEqual(looked_up, [CONTENT_ID])
+        # Video nối vào tin gốc của chuỗi phòng ban; nút nối tiếp vào video.
+        video = self.fake.video_calls()[0]["body"]
+        self.assertEqual(
+            json.loads(video["reply_parameters"]),
+            {"message_id": 4242, "allow_sending_without_reply": True},
+        )
+        self.assertEqual(video["message_thread_id"], "777")
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(button["message_thread_id"], 777)
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": int(request.video_message_id)},
+        )
+        pins = self.fake.bodies("pinChatMessage")
+        self.assertEqual(
+            pins[-1],
+            {
+                "chat_id": CHAT_ID,
+                "message_id": int(request.message_id),
+                "disable_notification": True,
+            },
+        )
+
+    def test_single_topic_script_reply_lands_in_the_video_thread_and_is_pinned(self):
+        service = self.single_topic_service(thread_root=lambda _content: "4242")
+
+        request = service.post_request(
+            CONTENT_ID, kind=KIND_SCRIPT, pinned_hash="sha256:" + "0" * 64
+        )
+
+        button = self.fake.bodies("sendMessage")[0]
+        self.assertEqual(button["message_thread_id"], 777)
+        self.assertEqual(
+            button["reply_parameters"],
+            {"message_id": 4242, "allow_sending_without_reply": True},
+        )
+        self.assertEqual(
+            self.fake.bodies("pinChatMessage")[-1]["message_id"],
+            int(request.message_id),
+        )
+
+    def test_single_topic_ignores_an_invalid_thread_root_and_still_posts(self):
+        write_package(self.root)
+
+        for index, value in enumerate((None, "", "abc", "-1", 4242)):
+            with self.subTest(value=value):
+                service = self.single_topic_service(
+                    thread_root=lambda _content, value=value: value
+                )
+                service.post_request(CONTENT_ID, now=NOW + index)
+
+        buttons = self.fake.bodies("sendMessage")
+        self.assertEqual(len(buttons), 5)
+        for button in buttons:
+            self.assertIn("reply_markup", button)
+        videos = self.fake.video_calls()
+        self.assertEqual(len(videos), 5)
+        for video in videos:
+            self.assertNotIn("reply_parameters", video["body"])
+
+    def test_single_topic_callback_from_the_old_topic_or_chat_is_rejected(self):
+        write_package(self.root)
+        service = self.single_topic_service()
+        request = service.post_request(CONTENT_ID)
+
+        self.press(request, update_id=1, thread_id=THREAD_ID, service=service)
+        self.press(
+            request, update_id=2, chat_id="-1009999999999", service=service
+        )
+
+        self.assertEqual(self.store.get_request(request.short_id).state, "pending")
+        self.assertEqual(self.queue.list_jobs(), [])
+        self.assertIn(
+            "không hợp lệ", self.fake.answers[-2]["text"]
+        )
+        self.assertIn("không có quyền", self.fake.answers[-1]["text"])
 
     def test_reject_records_decision_and_creates_no_job(self):
         write_package(self.root)
@@ -2957,6 +3064,37 @@ class ApprovalDelegationTest(unittest.TestCase):
 
         self.assertIsNone(self.store.active_delegation(self.now[0]))
         self.assertEqual(self.confirmations(), [])
+
+    def test_single_topic_grants_only_in_the_shared_topic(self):
+        service = self.make_service(
+            replace(self.settings, message_thread_id=777)
+        )
+        self.addCleanup(service.close)
+
+        # Topic cũ không còn là topic duyệt: lệnh cấp quyền ở đó bị bỏ qua.
+        self.fake.updates.append(
+            message_update(
+                1,
+                "tự duyệt 24 giờ",
+                date=int(self.now[0]),
+                thread_id=THREAD_ID,
+            )
+        )
+        service.tick(self.now[0])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+
+        self.fake.updates.append(
+            message_update(
+                2,
+                "tự duyệt 24 giờ",
+                date=int(self.now[0]),
+                thread_id=777,
+            )
+        )
+        service.tick(self.now[0])
+        delegation = self.store.active_delegation(self.now[0])
+        self.assertIsNotNone(delegation)
+        self.assertEqual(delegation.max_videos_per_day, 3)
 
     def test_a_bot_message_never_grants(self):
         self.send("em tự duyệt đi", is_bot=True)
@@ -6390,6 +6528,79 @@ class SettingsTest(unittest.TestCase):
                     "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
                 }
             )
+
+    def test_single_topic_overrides_the_approval_topic(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+                "APPROVAL_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "-1007777777777")
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_thread_replaces_the_legacy_thread_only(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+                "APPROVAL_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, CHAT_ID)
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_topic_makes_the_legacy_topic_variables_optional(self):
+        settings = approval_settings_from_env(
+            {
+                "APPROVAL_ENABLED": "1",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": CHAT_ID,
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                "TELEGRAM_OWNER_ID": "111",
+                "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, CHAT_ID)
+        self.assertEqual(settings.message_thread_id, 77)
+
+    def test_single_topic_without_any_chat_id_fails_closed(self):
+        with self.assertRaises(ValueError):
+            approval_settings_from_env(
+                {
+                    "APPROVAL_ENABLED": "1",
+                    "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+                    "TELEGRAM_OWNER_ID": "111",
+                    "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+                }
+            )
+
+    def test_malformed_single_topic_fails_closed(self):
+        base = {
+            "APPROVAL_ENABLED": "1",
+            "APPROVAL_TELEGRAM_CHAT_ID": CHAT_ID,
+            "APPROVAL_TELEGRAM_THREAD_ID": "42",
+            "TELEGRAM_OWNER_ID": "111",
+            "APPROVAL_TARGET_QUEUES": "telegram-main=/tmp/tg.db",
+        }
+        for extra in (
+            {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": CHAT_ID},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "0"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"},
+            {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": "group", "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "7"},
+        ):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                approval_settings_from_env({**base, **extra})
 
     def test_callback_data_round_trip_and_limit(self):
         value = callback_data(ACTION_APPROVE, "package", "abcdefgh")

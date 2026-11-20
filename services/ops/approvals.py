@@ -91,6 +91,12 @@ ngay. Khi ``APPROVAL_ENABLED`` tắt, ``runner`` mở đường quét tối thi�
 sót mới được ghi WARNING. Lời gọi
 Telegram được gửi sau khi nhả khóa quyết định, không chặn Dispatcher/callback khác.
 
+T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (tùy chọn ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``)
+thì chat/thread hiệu lực của phần duyệt là topic chung, và tin duyệt trả lời **tin gốc
+của video** trong chuỗi phòng ban khi nơi gọi cấp hàm tra cứu; tin gốc bị xóa thì tin
+duyệt vẫn gửi. Phép kiểm callback và lệnh ủy quyền vẫn so với đúng chat/thread hiệu lực
+này, nên nút hoặc lệnh từ topic cũ bị từ chối như mọi chat/topic lạ.
+
 Tham chiếu: ``docs/design-phong-marketing-ai.md`` mục 4.1 (topic ``#duyệt``), mục 7
 (kiểm tra hash hai lần) và mục 9 Phase 4.
 
@@ -127,6 +133,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import package
 import publish_slots
+import telegram_topics
 from publish_slots import MIN_GAP_SECONDS
 from approval_resend import (
     EXPIRE_REASON_DIRECTOR_RESEND,
@@ -165,6 +172,8 @@ from telegram_channel import (
 ENABLED_ENV = "APPROVAL_ENABLED"
 CHAT_ID_ENV = "APPROVAL_TELEGRAM_CHAT_ID"
 THREAD_ID_ENV = "APPROVAL_TELEGRAM_THREAD_ID"
+SINGLE_TOPIC_CHAT_ID_ENV = telegram_topics.SINGLE_TOPIC_CHAT_ID_ENV
+SINGLE_TOPIC_THREAD_ID_ENV = telegram_topics.SINGLE_TOPIC_THREAD_ID_ENV
 OWNER_ID_ENV = "TELEGRAM_OWNER_ID"
 APPROVER_IDS_ENV = "APPROVAL_APPROVER_IDS"
 STATE_DB_ENV = "APPROVAL_STATE_DB"
@@ -978,29 +987,42 @@ def video_upload_timeout(base_seconds: float, size_bytes: int) -> float:
 def approval_settings_from_env(env: Mapping[str, str]) -> ApprovalSettings | None:
     """Đọc cấu hình duyệt; trả ``None`` khi ``APPROVAL_ENABLED`` tắt (mặc định).
 
-    Khi bật, bắt buộc có ``APPROVAL_TELEGRAM_CHAT_ID``, ``APPROVAL_TELEGRAM_THREAD_ID``,
-    ``TELEGRAM_OWNER_ID`` và ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném
-    ``ValueError`` để nơi gọi tắt tính năng với một dòng log (fail closed). Token bot do
-    nơi gọi đọc riêng. ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``,
-    ``APPROVAL_APPROVER_IDS`` và ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ
-    trống dùng mặc định (chỉ ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền
-    tự duyệt tắt).
+    Khi bật, bắt buộc có chat id, thread id, ``TELEGRAM_OWNER_ID`` và
+    ``APPROVAL_TARGET_QUEUES``; thiếu hoặc sai thì ném ``ValueError`` để nơi gọi tắt
+    tính năng với một dòng log (fail closed). Token bot do nơi gọi đọc riêng.
+    ``APPROVAL_VIDEO_UPLOAD_TIMEOUT_SECONDS``, ``APPROVAL_APPROVER_IDS`` và
+    ``APPROVAL_DELEGATION_ENABLED`` là tùy chọn; bỏ trống dùng mặc định (chỉ
+    ``TELEGRAM_OWNER_ID`` được duyệt, công tắc ủy quyền tự duyệt tắt).
+
+    T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (và tùy chọn
+    ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``) thì topic chung thay cho cặp
+    ``APPROVAL_TELEGRAM_*``; cặp cũ được phép để trống. Giá trị hiệu lực vẫn được
+    chốt ở đây, nên callback và lệnh ủy quyền chỉ được nhận từ đúng topic đã cấu
+    hình — topic cũ bị từ chối như mọi chat/topic lạ.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
     if not _enabled(env.get(ENABLED_ENV)):
         return None
 
-    chat_id = _env_text(env, CHAT_ID_ENV)
+    single = telegram_topics.single_topic_from_env(env)
+    chat_id = telegram_topics.resolved_chat(env, CHAT_ID_ENV, single)
     if not chat_id:
-        raise ValueError(f"{CHAT_ID_ENV} phải được đặt khi bật duyệt Telegram")
+        raise ValueError(
+            f"{CHAT_ID_ENV} hoặc {SINGLE_TOPIC_CHAT_ID_ENV}"
+            " phải được đặt khi bật duyệt Telegram"
+        )
     if not _CHAT_ID_RE.fullmatch(chat_id):
         raise ValueError(
-            f"{CHAT_ID_ENV} phải là ID số của chat/group (ví dụ -1001234567890)"
+            f"{CHAT_ID_ENV} (hoặc {SINGLE_TOPIC_CHAT_ID_ENV})"
+            " phải là ID số của chat/group (ví dụ -1001234567890)"
         )
-    thread_id = _positive_int(
-        THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
-    )
+    if single is not None:
+        thread_id = single.thread_id
+    else:
+        thread_id = _positive_int(
+            THREAD_ID_ENV, _env_text(env, THREAD_ID_ENV) or ""
+        )
     owner_id = _positive_int(OWNER_ID_ENV, _env_text(env, OWNER_ID_ENV) or "")
     approver_ids = _approver_ids(
         APPROVER_IDS_ENV, _env_text(env, APPROVER_IDS_ENV), owner_id
@@ -3277,6 +3299,7 @@ class ApprovalService:
         resend_min_interval_seconds: float = RESEND_MIN_INTERVAL_SECONDS,
         job_state_reader: Callable[[str], DispatcherJobView | None] | None = None,
         telegram_username: str | None = None,
+        thread_root: Callable[[str], str | None] | None = None,
     ) -> None:
         if not isinstance(settings, ApprovalSettings):
             raise TypeError("settings phải là ApprovalSettings")
@@ -3307,6 +3330,8 @@ class ApprovalService:
             telegram_username, str
         ):
             raise TypeError("telegram_username phải là chuỗi hoặc None")
+        if thread_root is not None and not callable(thread_root):
+            raise TypeError("thread_root phải là hàm gọi được hoặc None")
 
         self._settings = settings
         self._store = store
@@ -3327,6 +3352,8 @@ class ApprovalService:
         self._resend_min_interval = float(resend_min_interval_seconds)
         self._job_state_reader = job_state_reader
         self._telegram_username = _parse_telegram_username(telegram_username)
+        # T055: đọc id tin gốc của video trong topic phòng ban (chỉ khi một topic).
+        self._thread_root = thread_root
         self._notify_lock = threading.Lock()
         # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
         # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
@@ -3459,6 +3486,9 @@ class ApprovalService:
         short_id = self._create_pending(
             kind, content_id, created_at, package_hash, targets
         )
+        # T055: khi cả phòng ban ở một topic, tin duyệt nối vào đúng chuỗi của video
+        # (tin gốc người kể chuyện giữ cho content_id) thay vì đứng rời trong topic.
+        thread_root = self._thread_root_message_id(content_id)
         video_message_id: str | None = None
         try:
             if (
@@ -3480,6 +3510,7 @@ class ApprovalService:
                     video_bytes if video_bytes is not None else b"",
                     package_hash,
                     manifest or {},
+                    reply_to=thread_root,
                 )
                 self._store.set_video_message_id(short_id, video_message_id)
             params: dict[str, object] = {
@@ -3509,6 +3540,13 @@ class ApprovalService:
             if video_message_id is not None:
                 # Nút nằm ngay dưới video để Giám đốc xem rồi bấm, không lạc mất.
                 params["reply_parameters"] = {"message_id": int(video_message_id)}
+            elif thread_root is not None:
+                # Kịch bản (hoặc gói chữ không có video): trả lời tin gốc của video
+                # trong chuỗi phòng ban; tin gốc bị xóa thì vẫn gửi, chỉ mất phần nối.
+                params["reply_parameters"] = {
+                    "message_id": int(thread_root),
+                    "allow_sending_without_reply": True,
+                }
             data = self._call("sendMessage", params)
         except BaseException:
             if video_message_id is not None:
@@ -7154,28 +7192,59 @@ class ApprovalService:
                 " chưa gửi yêu cầu duyệt"
             )
 
+    def _thread_root_message_id(self, content_id: str) -> str | None:
+        """Id tin gốc của video trong topic phòng ban, khi nơi gọi bật tra cứu.
+
+        T055: chỉ nối chuỗi khi cả phòng ban dùng chung một topic và nơi gọi đã xác
+        nhận topic đó trùng topic duyệt; lỗi tra cứu không bao giờ chặn gửi duyệt.
+        """
+        if self._thread_root is None:
+            return None
+        try:
+            value = self._thread_root(content_id)
+        except Exception:
+            return None
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if not text.isascii() or not text.isdigit() or int(text) <= 0:
+            return None
+        return text
+
     def _send_video(
         self,
         content_id: str,
         video_bytes: bytes,
         package_hash: str,
         manifest: Mapping[str, Any],
+        *,
+        reply_to: str | None = None,
     ) -> str:
         """Tải ``video_bytes`` lên đúng chat/topic bằng multipart; trả message_id.
 
         Không gắn nút và không dùng ``reply_markup``: tin video chỉ để Giám đốc xem
-        trước khi bấm nút ở tin nhắn duyệt bên dưới.
+        trước khi bấm nút ở tin nhắn duyệt bên dưới. ``reply_to`` (T055) nối video vào
+        tin gốc của chuỗi phòng ban khi cả phòng ban dùng chung một topic; tin gốc đã
+        bị xóa thì vẫn gửi.
         """
+        fields: dict[str, object] = {
+            "chat_id": self._settings.chat_id,
+            "message_thread_id": self._settings.message_thread_id,
+            "caption": _video_caption(manifest, content_id, package_hash),
+            "supports_streaming": True,
+        }
+        if reply_to is not None:
+            fields["reply_parameters"] = json.dumps(
+                {
+                    "message_id": int(reply_to),
+                    "allow_sending_without_reply": True,
+                }
+            )
         data = _post_bot_api_multipart(
             self._api_base,
             self._token,
             "sendVideo",
-            {
-                "chat_id": self._settings.chat_id,
-                "message_thread_id": self._settings.message_thread_id,
-                "caption": _video_caption(manifest, content_id, package_hash),
-                "supports_streaming": True,
-            },
+            fields,
             {"video": (VIDEO_BASENAME, video_bytes, VIDEO_MIME_TYPE)},
             video_upload_timeout(
                 self._settings.video_upload_timeout_seconds, len(video_bytes)

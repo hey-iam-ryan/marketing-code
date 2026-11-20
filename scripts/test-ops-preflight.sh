@@ -107,8 +107,24 @@ PY
 
 BASE=(--settings "$FIX/settings.env.fixture" --secrets "$FIX/ops.env.fixture" --no-docker)
 
+# env_value đọc dòng cuối, nên nối thêm dòng vào bản sao fixture để ghi đè.
+settings_with() {  # $1 = tên file, các tham số còn lại = dòng nối thêm
+  local file="$TMP/$1"
+  shift
+  cp "$FIX/settings.env.fixture" "$file"
+  printf '%s\n' "$@" >>"$file"
+  printf '%s' "$file"
+}
+
 run_case "cấu hình hợp lệ, cờ duyệt bật" 0 "APPROVAL_ENABLED: đang bật" \
   -- env bash "$SCRIPT" "${BASE[@]}"
+
+run_case "một topic thay chat/thread duyệt" 0 "TELEGRAM_SINGLE_TOPIC_THREAD_ID thay topic duyệt riêng" \
+  -- env bash "$SCRIPT" \
+     --settings "$(settings_with single-topic.env \
+       'APPROVAL_TELEGRAM_CHAT_ID=' 'APPROVAL_TELEGRAM_THREAD_ID=' \
+       TELEGRAM_SINGLE_TOPIC_CHAT_ID=-1000000000000 TELEGRAM_SINGLE_TOPIC_THREAD_ID=55)" \
+     --secrets "$FIX/ops.env.fixture" --no-docker
 
 run_case "cờ tắt thì trường chỉ cần khi bật được để trống" 0 "APPROVAL_ENABLED: đang tắt" \
   -- env bash "$SCRIPT" --settings "$FIX/settings-off.env.fixture" \

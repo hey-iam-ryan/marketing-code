@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 from dispatcher import _sanitize_error_detail
 from ops_queue import parse_queue_map
+import telegram_topics
 
 ENABLED_ENV = "DEPARTMENT_CHAT_ENABLED"
 CHAT_ID_ENV = "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID"
@@ -187,24 +188,33 @@ def department_narrator_settings_from_env(
 
     Khi bật, bắt buộc chat id và thread id của topic phòng ban; thiếu/sai ném
     ``ValueError`` để runner ghi một dòng log và tắt phần này, Ops vẫn chạy.
+    T055: đặt ``TELEGRAM_SINGLE_TOPIC_THREAD_ID`` (tùy chọn
+    ``TELEGRAM_SINGLE_TOPIC_CHAT_ID``) thì lời nhân viên đi vào topic chung; cặp
+    ``DEPARTMENT_CHAT_TELEGRAM_*`` được phép để trống.
     """
     if not isinstance(env, Mapping):
         raise TypeError("env phải là mapping")
     if not _enabled(env.get(ENABLED_ENV)):
         return None
 
-    chat_id = _env_text(env, CHAT_ID_ENV)
+    single = telegram_topics.single_topic_from_env(env)
+    chat_id = telegram_topics.resolved_chat(env, CHAT_ID_ENV, single)
     if not chat_id:
-        raise NarratorError(f"thiếu {CHAT_ID_ENV}")
-    raw_thread = _env_text(env, THREAD_ID_ENV)
-    if not raw_thread:
-        raise NarratorError(f"thiếu {THREAD_ID_ENV}")
-    try:
-        thread_id = int(raw_thread)
-    except ValueError as exc:
-        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0") from exc
-    if thread_id <= 0:
-        raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0")
+        raise NarratorError(
+            f"thiếu {CHAT_ID_ENV} hoặc {telegram_topics.SINGLE_TOPIC_CHAT_ID_ENV}"
+        )
+    if single is not None:
+        thread_id = single.thread_id
+    else:
+        raw_thread = _env_text(env, THREAD_ID_ENV)
+        if not raw_thread:
+            raise NarratorError(f"thiếu {THREAD_ID_ENV}")
+        try:
+            thread_id = int(raw_thread)
+        except ValueError as exc:
+            raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0") from exc
+        if thread_id <= 0:
+            raise NarratorError(f"{THREAD_ID_ENV} phải là số nguyên > 0")
 
     return NarratorSettings(
         chat_id=chat_id,

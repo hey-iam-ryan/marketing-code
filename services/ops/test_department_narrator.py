@@ -41,7 +41,8 @@ from dispatcher import (  # noqa: E402
 )
 from ops_queue import OpsQueue  # noqa: E402
 import runner as runner_module  # noqa: E402
-from runner import build_department_narrator  # noqa: E402
+from approvals import ApprovalSettings  # noqa: E402
+from runner import build_department_narrator, _single_topic_thread_root  # noqa: E402
 from video_reviews import VideoReviewStore  # noqa: E402
 
 CONTENT = "vn-0202"
@@ -290,6 +291,31 @@ class SettingsTest(unittest.TestCase):
                     department_narrator_settings_from_env(
                         dict(base, DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS=invalid)
                     )
+
+    def test_single_topic_supplies_chat_and_thread(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "-1007777777777")
+        self.assertEqual(settings.thread_id, 77)
+
+    def test_single_thread_replaces_only_the_department_thread(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "@phong-ban",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertEqual(settings.chat_id, "@phong-ban")
+        self.assertEqual(settings.thread_id, 77)
 
 
 class TitleFilterTest(unittest.TestCase):
@@ -1262,6 +1288,34 @@ class RunnerWiringTest(unittest.TestCase):
             built.stop()
             self.assertFalse(built.is_running)
 
+    def test_single_topic_builds_the_narrator_without_the_legacy_topic(self):
+        env = {
+            key: value
+            for key, value in self.env().items()
+            if not key.startswith("DEPARTMENT_CHAT_TELEGRAM_")
+        }
+        env.update(
+            {
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            built = build_department_narrator(
+                dict(
+                    env,
+                    DEPARTMENT_CHAT_STATE_DB=str(root / "narrator.db"),
+                    DISPATCHER_STATE_DB=str(root / "dispatcher.db"),
+                    OPS_REPORT_QUEUES=f"ops={root / 'ops.db'}",
+                ),
+                transport=lambda _url, _data, _timeout: (200, b'{"ok": true}'),
+            )
+            self.assertIsNotNone(built)
+            self.addCleanup(built.close)
+            self.assertEqual(built.narrator.settings.chat_id, "-1007777777777")
+            self.assertEqual(built.narrator.settings.thread_id, 77)
+
     def test_main_starts_and_closes_the_narrator(self):
         narrator = mock.Mock()
         with mock.patch.object(
@@ -1279,6 +1333,91 @@ class RunnerWiringTest(unittest.TestCase):
             runner_module.main(Path("heartbeat"), env=self.env())
         narrator.start.assert_called_once_with()
         narrator.close.assert_called_once_with()
+
+
+class SingleTopicThreadRootTest(unittest.TestCase):
+    """T055: tin duyệt chỉ nối chuỗi khi topic phòng ban trùng đúng topic duyệt."""
+
+    def settings(self, *, chat="-1007777777777", thread=77):
+        return ApprovalSettings(
+            chat_id=chat,
+            message_thread_id=thread,
+            owner_id=1,
+            target_queues={"telegram-main": "/tmp/ops.db"},
+        )
+
+    def env(self, **extra):
+        values = {
+            "DEPARTMENT_CHAT_ENABLED": "1",
+            "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+            "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+        }
+        values.update(extra)
+        return values
+
+    def test_disabled_without_the_shared_topic(self):
+        self.assertIsNone(_single_topic_thread_root({}, self.settings()))
+
+    def test_disabled_without_the_narrator(self):
+        env = self.env()
+        env.pop("DEPARTMENT_CHAT_ENABLED")
+        self.assertIsNone(_single_topic_thread_root(env, self.settings()))
+
+    def test_returns_the_narrator_root_for_the_shared_topic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(CONTENT, "4242", NOW)
+            store.close()
+
+            lookup = _single_topic_thread_root(
+                self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings()
+            )
+
+            self.assertIsNotNone(lookup)
+            self.assertEqual(lookup(CONTENT), "4242")
+            self.assertIsNone(lookup("vn-9999"))
+
+    def test_missing_state_database_still_returns_a_lookup(self):
+        lookup = _single_topic_thread_root(
+            self.env(DEPARTMENT_CHAT_STATE_DB="/nonexistent/narrator.db"),
+            self.settings(),
+        )
+
+        self.assertIsNotNone(lookup)
+        self.assertIsNone(lookup(CONTENT))
+
+    def test_a_department_chat_or_topic_mismatch_disables_the_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(CONTENT, "4242", NOW)
+            store.close()
+
+            for env, settings in (
+                # Topic duyệt khác thread của topic chung.
+                (self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings(thread=78)),
+                # Không có chat chung, chat phòng ban khác chat duyệt.
+                (
+                    self.env(
+                        DEPARTMENT_CHAT_STATE_DB=db,
+                        TELEGRAM_SINGLE_TOPIC_CHAT_ID="",
+                        DEPARTMENT_CHAT_TELEGRAM_CHAT_ID="-100111",
+                    ),
+                    self.settings(),
+                ),
+                # Cùng thread nhưng chat duyệt khác chat phòng ban.
+                (self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings(chat="-100999")),
+            ):
+                with self.subTest(env=env, settings=settings):
+                    self.assertIsNone(_single_topic_thread_root(env, settings))
+
+    def test_malformed_single_topic_disables_the_lookup(self):
+        self.assertIsNone(
+            _single_topic_thread_root(
+                {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"}, self.settings()
+            )
+        )
 
 
 if __name__ == "__main__":

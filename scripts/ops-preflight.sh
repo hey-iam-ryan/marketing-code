@@ -254,8 +254,17 @@ if [ "$SETTINGS_OK" -eq 1 ]; then
   require_name "$SETTINGS" APPROVAL_TARGET_QUEUES "settings.env"
   require_name "$SETTINGS" PACKAGES_ROOT "settings.env"
   if [ "$approval_on" -eq 1 ]; then
-    require_name "$SETTINGS" APPROVAL_TELEGRAM_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
-    require_name "$SETTINGS" APPROVAL_TELEGRAM_THREAD_ID "settings.env (APPROVAL_ENABLED đang bật)"
+    # T055: một topic chung thay được chat/thread riêng của phần duyệt.
+    single_thread="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_THREAD_ID || true)"
+    single_chat="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_CHAT_ID || true)"
+    if [ -z "$single_chat" ]; then
+      require_name "$SETTINGS" APPROVAL_TELEGRAM_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
+    fi
+    if [ -z "$single_thread" ]; then
+      require_name "$SETTINGS" APPROVAL_TELEGRAM_THREAD_ID "settings.env (APPROVAL_ENABLED đang bật)"
+    else
+      ok "TELEGRAM_SINGLE_TOPIC_THREAD_ID thay topic duyệt riêng"
+    fi
     require_name "$SETTINGS" TELEGRAM_CHANNEL_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
   fi
   # DISPATCHER_GITHUB_REPO để trống thì code dùng hey-iam-ryan/marketing-code, nên không bắt buộc.
