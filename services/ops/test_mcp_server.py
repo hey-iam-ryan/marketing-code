@@ -243,7 +243,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                         result = await client.list_tools()
                         self.assertEqual({tool.name for tool in result.tools}, {'list_briefs', 'list_script_drafts', 'list_dispatcher_jobs', 'get_bot_info', 'create_script_draft', 'send_script_draft', 'revise_script', 'resend_approval', 'find_trending_stories'})
                         response = await client.call_tool('create_script_draft', {'brief_id': 'brief'})
-                        self.assertIn('Thiếu cấu hình', str(response))
+                        self.assertIn('Missing', str(response))
                         self.assertIsNone(process.poll())
         finally:
             process.terminate()

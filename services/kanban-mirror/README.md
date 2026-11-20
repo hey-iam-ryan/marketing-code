@@ -49,23 +49,24 @@ video. Xem mục [Tạo video từ board](#tạo-video-từ-board).
 
 | Bước Dispatcher | Cột Kanban | Tiêu đề / cách chuyển |
 |---|---|---|
-| `new` | Triage | `✍️ Đang viết · <content_id> · …` bằng `create --triage` |
-| `text_done` | Triage | `🛡️ Chấm Brand Guard · …`, cập nhật bằng `edit --title` |
-| `rendering` | Triage | `🎬 Đang dựng · …`, cập nhật bằng `edit --title` |
-| `rendered` | Triage | `📦 Đóng gói · …`, cập nhật bằng `edit --title` |
-| `packaged` | Triage | `⏳ Chờ duyệt gói · …`, cập nhật bằng `edit --title` |
-| `script_review`, `package_review` | Blocked | `⏳ Chờ duyệt kịch bản/gói · …`, tạo thẳng bằng `create --initial-status blocked` |
-| `queued` | Done | `📌 Chờ đăng · …`, có link đăng thì `✅ Đã đăng · …`; `complete --result …` |
-| `rejected` | Blocked | `⛔ Bị từ chối · …`, tạo thẳng bằng `create --initial-status blocked` |
-| job dừng sau số lần thử tối đa | Blocked | `🔴 Cần xử lý · …`, cùng cách trên |
+| `new` | Triage | `✍️ Writing · <content_id> · …` bằng `create --triage` |
+| `text_done` | Triage | `🛡️ Brand Guard review · …`, cập nhật bằng `edit --title` |
+| `rendering` | Triage | `🎬 Rendering · …`, cập nhật bằng `edit --title` |
+| `rendered` | Triage | `📦 Packaging · …`, cập nhật bằng `edit --title` |
+| `packaged` | Triage | `⏳ Package review · …`, cập nhật bằng `edit --title` |
+| `script_review`, `package_review` | Blocked | `⏳ Script review` / `⏳ Package review · …`, tạo thẳng bằng `create --initial-status blocked` |
+| `queued` | Done | `📌 Waiting to publish · …`, có link đăng thì `✅ Published · …`; `complete --result …` |
+| `rejected` | Blocked | `⛔ Rejected · …`, tạo thẳng bằng `create --initial-status blocked` |
+| job dừng sau số lần thử tối đa | Blocked | `🔴 Needs attention · …`, cùng cách trên |
 
 **Vì sao chờ duyệt nằm ở Blocked, không phải Review?** Hermes v0.22.5 chỉ cho
 `request-review` và `block` đi từ `running`/`ready`, còn `complete` nhận
 `running|ready|blocked|review`; `create` chỉ nhận `triage` hoặc
 `--initial-status blocked` (`running` bị ánh xạ thành `ready`). Không có lệnh CLI nào
 đưa thẻ từ `triage`/`blocked` sang `review` mà không tạo `ready` trước. Mirror thà để
-thẻ chờ duyệt ở **Blocked** với tiêu đề `⏳ Chờ duyệt …`, assignee `👔 Giám đốc` và ưu
-tiên cao nhất, còn hơn tạo `ready` — vì `ready` là tín hiệu bộ điều phối có thể nhận.
+thẻ chờ duyệt ở **Blocked** với tiêu đề `⏳ Script review …` (hoặc `⏳ Package review …`),
+assignee `👔 Giám đốc` và ưu tiên cao nhất, còn hơn tạo `ready` — vì `ready` là tín hiệu bộ
+điều phối có thể nhận.
 Khi Hermes có lệnh chuyển an toàn sang `review`, chỉ cần đổi `desired_status`. Vì
 `create --initial-status blocked` không nhận `block_kind`, thân thẻ ghi rõ
 `needs_input` (chờ duyệt) hoặc `capability` (lỗi/từ chối) để Giám đốc phân loại.
@@ -90,7 +91,7 @@ thẳng ở trạng thái an toàn đích thay vì tạo Triage rồi chuyển.
 
 Lỗi CLI chỉ ghi log và thử lại nhịp sau; vòng lặp không chết. Bình luận chỉ được ghi khi sự kiện
 có `id` lớn hơn `last_event_id` đã lưu, nên khởi động lại không tạo bình luận trùng. Mỗi sự
-kiện là một bình luận của persona bước đích, dạng `⏳ Đang viết → Chờ duyệt kịch bản (42s)`
+kiện là một bình luận của persona bước đích, dạng `⏳ Writing → Script review (42s)`
 kèm ghi chú đã làm sạch; không bao giờ ghi trùng.
 
 ## Tạo video từ board
@@ -111,7 +112,8 @@ Quy trình trên board:
 
 1. **Nhịp đầu thấy thẻ ở Ready.** Mirror ghi **một** tệp yêu cầu `create` (nguyên tử, tên là
    `task_id`; bỏ qua nếu đã có request hoặc result), rồi **đưa thẻ ra khỏi Ready ngay** bằng
-   `block --kind needs_input` và tiêu đề `⏳ Đang nhận việc · …`. Thẻ của người vẫn còn nguyên.
+   `block --kind needs_input` và tiêu đề `⏳ Taking the job · …`. Mirror nhận cả tiền tố
+   tiếng Việt cũ `⏳ Đang nhận việc` để thẻ đang chạy không bị lồng tiền tố. Thẻ của người vẫn còn nguyên.
 2. **Ops tạo Issue.** Ops ghi `results/<task_id>.json` với `status:"created"`, số Issue và
    `content_id`.
 3. **Nhận thẻ làm thẻ video.** Mirror bình luận **một lần** vào thẻ (link Issue + `content_id`)
@@ -119,7 +121,7 @@ Quy trình trên board:
    tiêu đề, thân, người phụ trách và bình luận trên **chính thẻ của Giám đốc**; không tạo thẻ
    thứ hai cho cùng `content_id` (nếu đã có thẻ mirror cũ, thẻ đó được archive).
 4. **Từ chối/lỗi.** Kết quả `rejected`/`error` được bình luận **một lần** và tiêu đề đổi thành
-   `⛔ Không nhận: <lý do>`. Thẻ đã bị chặn `needs_input` từ bước 1 nên mirror **không gọi
+   `⛔ Not accepted: <lý do>`. Thẻ đã bị chặn `needs_input` từ bước 1 nên mirror **không gọi
    `block` lần hai**: v0.22.5 từ chối đặt lại `block_kind` trên thẻ đã blocked, và mirror ghi
    dấu `rejected` trong state thay vì thử lại mỗi nhịp. Chỉ thẻ còn `running|ready` mới được
    chặn bằng `block --kind capability`.
@@ -150,19 +152,19 @@ Hợp đồng tệp đầy đủ (trường JSON, giới hạn, cách Ops xử l
 ## Trên board trông thế nào
 
 Board có tên **Phòng Marketing**, icon 🎬 và mô tả
-"Dây chuyền video: mỗi thẻ là một video; thẻ ở Ready bắt đầu, duyệt bằng nút Telegram".
+"Video pipeline: each card is one video; cards in Ready start the run; approvals use Telegram buttons".
 Dashboard mở thẳng board này; mỗi video là một thẻ, cột theo bước, tiêu đề ≤ 80 ký tự.
 
 ```text
 Triage
 ┌──────────────────────────────────────────────────────────────┐
-│ 🎬 Đang dựng · vn-0204 · Vì sao Einstein nổi tiếng          │
+│ 🎬 Rendering · vn-0204 · Vì sao Einstein nổi tiếng           │
 │ 👤 🎬 Dựng video · P1 · 💬 4 bình luận                       │
 └──────────────────────────────────────────────────────────────┘
 
 Blocked
 ┌──────────────────────────────────────────────────────────────┐
-│ ⏳ Chờ duyệt kịch bản · vn-0205 · Một ngày ở Đà Lạt          │
+│ ⏳ Script review · vn-0205 · Một ngày ở Đà Lạt               │
 │ 👤 👔 Giám đốc · P3                                          │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -170,36 +172,36 @@ Blocked
 Thân thẻ của video đầu tiên:
 
 ```markdown
-**Thẻ #204** · [Issue #204](https://github.com/hey-iam-ryan/marketing-code/issues/204)
+**Card #204** · [Issue #204](https://github.com/hey-iam-ryan/marketing-code/issues/204)
 **Video:** Vì sao Einstein nổi tiếng
-**Mã nội dung:** `vn-0204`
-**Bước hiện tại:** 🎬 Đang dựng
-**Brand Guard:** 4/5, ngưỡng 4 (đạt)
-**Duyệt:** kịch bản: đã duyệt sau 12 phút 0 giây
-**Lỗi cuối:** không có
-**Cập nhật:** 14:20 17/11
+**Content ID:** `vn-0204`
+**Current step:** 🎬 Rendering
+**Brand Guard:** 4/5, threshold 4 (passed)
+**Approval:** script: approved after 12m 0s
+**Last error:** none
+**Updated:** 14:20 17/11
 
-| Bước | Bắt đầu | Giây | Lần thử |
+| Step | Started | Seconds | Attempt |
 | --- | --- | --- | --- |
-| ✍️ Đang viết → 🛡️ Chấm Brand Guard | 14:02 17/11 | 48 | 1 |
-| 🛡️ Chấm Brand Guard → ⏳ Chờ duyệt kịch bản | 14:03 17/11 | 61 | 1 |
+| ✍️ Writing → 🛡️ Brand Guard review | 14:02 17/11 | 48 | 1 |
+| 🛡️ Brand Guard review → ⏳ Script review | 14:03 17/11 | 61 | 1 |
 ```
 
-Thẻ ghim **📊 Nút thắt 7 ngày** nằm cùng board, ví dụ:
+Thẻ ghim **📊 7-day bottleneck** nằm cùng board, ví dụ:
 
 ```markdown
-**Nút thắt 7 ngày** (cửa sổ báo cáo tuần)
+**7-day bottleneck** (weekly reporting window)
 
-**Bước chậm:**
-- 🎬 Đang dựng → 📦 Đóng gói: trung vị 10 phút, p90 14 phút (3 lượt)
+**Slow steps:**
+- 🎬 Rendering → 📦 Packaging: median 10m 0s, p90 14m 0s (3 runs)
 
-**Nhiều lần thử/lỗi:** render · 9 lần thử lại · 4 lỗi
+**Most retries/errors:** render · 9 retries · 4 errors
 
-**Lỗi hay gặp:**
+**Frequent errors:**
 - render lỗi mạng (2)
 
-**Chờ duyệt:** kịch bản trung vị 2 phút, p90 4 phút (3); gói trung vị 15 phút, p90 19 phút (2)
-**Video qua bước:** ✍️ Đang viết 9 · 🎬 Đang dựng 9 · 📌 Chờ đăng 3
+**Approvals:** script median 2m 0s, p90 4m 24s (3); package median 15m 0s, p90 19m 0s (2)
+**Videos by step:** ✍️ Writing 9 · 🎬 Rendering 9 · 📌 Waiting to publish 3
 
 **Views (7 days):**
 - Average % watched: 54.2% (5 videos)
@@ -230,9 +232,9 @@ khối `views` (`views_section_from_env`, đọc `ANALYST_DB` chỉ đọc) cho 
 liệu. Mirror hiện ba dòng **tiếng Anh** "Views (7 days)"; thiếu khối thì không có dòng nào.
 Ops là **người ghi duy nhất**; mirror chỉ đọc.
 
-## Thẻ ghim "Nút thắt 7 ngày"
+## Thẻ ghim "7-day bottleneck"
 
-Mirror giữ đúng một thẻ `📊 Nút thắt 7 ngày` trên cùng board (khóa idempotency
+Mirror giữ đúng một thẻ `📊 7-day bottleneck` trên cùng board (khóa idempotency
 `ops:summary:bottleneck:g<cycle>`, tạo bằng `--triage`, không bao giờ `ready`), assignee
 `👔 Giám đốc`, ưu tiên cao nhất. Thân thẻ là số liệu trong tệp nút thắt; mirror chỉ gọi
 `edit --body` khi **nội dung đổi** (bỏ `generated_at` khỏi thân nên cùng số liệu thì

@@ -1355,8 +1355,9 @@ chối, **không đổi gì**. Mỗi nội dung được gửi lại tối đa m
 chối hoặc đua với quyết định không tiêu hạn mức. Khi expire thành công, Ops ghi tệp trả
 lời cho `ops-mcp` **ngay sau** thay đổi store và **trước** mọi lời gọi Telegram (sửa tin,
 bỏ ghim chỉ là best-effort), nên một lần gửi lại đã ghi không bị báo nhầm là thất bại.
-`ops-mcp` chờ tối đa 30 giây; hết giờ thì trả `status: resend_processing` ("Ops đang xử
-lý, kiểm tra lại sau ít giây") thay vì lỗi, và giữ tệp yêu cầu để Ops còn xử lý. Dispatcher
+`ops-mcp` chờ tối đa 30 giây; hết giờ thì trả `status: resend_processing` ("Ops is
+processing the resend request; new ✅/❌ buttons should appear in about a minute if Ops
+received it, so check again in a few seconds") thay vì lỗi, và giữ tệp yêu cầu để Ops còn xử lý. Dispatcher
 gửi yêu cầu mới (kèm video với gói video) ở cuối `#duyệt` và ghim tin mới trong khoảng một
 phút. Không có yêu cầu đang chờ, `content_id` sai dạng, đang trong 2 phút hoặc job không
 còn đúng bước duyệt: tool trả lỗi rõ ràng và **không có gì được duyệt**. Ops dọn tệp
@@ -2134,7 +2135,7 @@ tệp lại để nhịp sau thử lại. Kết quả bị ghi đè khi cùng `t
   Chết giữa lúc tạo Issue và lúc ghi kết quả không sinh Issue thứ hai; khởi động lại với
   DB mất vẫn nhận ra Issue cũ bằng marker.
 - **Hủy**: yêu cầu `cancel` đóng Issue đã ánh xạ và thêm bình luận
-  "Giám đốc lưu trữ thẻ trên board Kanban". Dispatcher đã coi thẻ đóng là dừng job
+  "Director archived the card on the Kanban board". Dispatcher đã coi thẻ đóng là dừng job
   (job chuyển `rejected`, lý do "Thẻ đã đóng"). Hủy lần hai không đóng/bình luận lặp.
   Hủy lỗi (GitHub/DB) ghi kết quả `error` và **giữ tệp yêu cầu** để nhịp sau thử lại,
   không báo nhầm `created`.
@@ -3714,9 +3715,9 @@ Lỗi của `create_script_draft` giữ khóa `error` và thêm các trường s
 
 ```json
 {
-  "error": "Brief không hợp lệ: title không hợp lệ",
+  "error": "Invalid brief: title is invalid",
   "stage": "brief",
-  "detail": "title không hợp lệ",
+  "detail": "title is invalid",
   "requests": 0,
   "quota_consumed": false
 }
@@ -3742,12 +3743,12 @@ thêm `revision_count`, `remaining_revisions_today`, `buttons` (luôn là `dispa
 đăng nút) và `message`. Manifest của gói viết lại có `revision_count` (tăng mỗi lần)
 và `revised_at` (ISO) cạnh `prompt_version` để Analyst tách nhóm.
 `get_bot_info` gọi `getMe` và `getChatMember` để báo tên bot cùng trạng thái của bot trong chat
-duyệt (`member`, `administrator`, `left`... hoặc "không truy cập được"), không gửi tin và không
+duyệt (`member`, `administrator`, `left`... hoặc "unreachable"), không gửi tin và không
 trả chat id. Các tool đọc không trả nội dung kịch bản; không có nút duyệt hay đưa bài vào hàng
 đợi đăng.
 
 Bot của Ops phải là thành viên group có topic `#duyệt` và được gửi tin trong topic đó.
-Nếu `get_bot_info` báo `left`, `kicked` hoặc "không truy cập được", thêm lại bot vào group hoặc
+Nếu `get_bot_info` báo `left`, `kicked` hoặc "unreachable", thêm lại bot vào group hoặc
 sửa chat id. MCP cố ý không mở các tool Telegram thô như `send_message` tới chat tùy ý,
 `get_updates` hay `set_webhook`: Ops và Hermes đang nhận cập nhật từ bot, và chỉ Publisher được đăng
 sau khi Giám đốc duyệt. Cách mô tả quyền bot tham khảo
