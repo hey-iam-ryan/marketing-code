@@ -2308,6 +2308,9 @@ Gói `analyst/` (thư viện chuẩn):
   analytics, CTR, revenue độc lập). 403 quota/rate limit là lỗi tạm thời và dừng lượt.
 - **401** (token hết hạn/không hợp lệ) dừng lượt chạy, không đánh dấu checkpoint, và ghi
   trạng thái `token_expired` để báo cáo tuần nêu rõ. 400/404/410 ghi `unavailable`.
+- Khi một nhóm số liệu ghi `unavailable`, `statistics_reason`/`analytics_reason` lưu lý do
+  ngắn đã làm sạch (giai đoạn, mã HTTP, `error.errors[].reason` hoặc `not in response`);
+  `scripts/server-analyst-check.sh` in lý do này. DB cũ được thêm cột khi mở, hàng cũ để trống.
 - Analytics trả 200 nhưng **không có dòng dữ liệu**: ghi `pending` và thử lại ở lượt sau
   (dữ liệu Analytics trễ 24–72 h). Quá mốc checkpoint kế tiếp mà vẫn rỗng thì chốt
   `no_data` và không thử lại. Snapshot `pending` không được dùng để xếp hạng.

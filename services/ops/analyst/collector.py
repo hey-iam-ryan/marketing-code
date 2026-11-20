@@ -378,6 +378,8 @@ def collect_due(
                 "analytics_status": metrics.analytics_status,
                 "ctr_status": metrics.ctr_status,
                 "revenue_status": metrics.revenue_status,
+                "statistics_reason": metrics.statistics_reason,
+                "analytics_reason": metrics.analytics_reason,
             }
             if checkpoint in pending:
                 store.update_snapshot(

@@ -25,6 +25,9 @@ Phân loại lỗi (theo review PR #114):
   không ghi checkpoint, lần chạy sau thử lại.
 - Analytics trả 200 nhưng không có dòng dữ liệu: ``pending`` (dữ liệu có độ trễ); collector
   sẽ thử lại tới mốc checkpoint kế tiếp rồi ghi ``no_data``.
+- Khi một nhóm số liệu thành ``unavailable``, ``statistics_reason``/``analytics_reason`` giữ
+  lý do ngắn đã làm sạch: giai đoạn, mã HTTP và ``error.errors[].reason`` (hoặc
+  ``not in response`` khi phản hồi 200 thiếu video). Không chứa token, header hay thân phản hồi.
 
 Transport có cùng dạng với ``youtube_channel.py``::
 
@@ -53,6 +56,7 @@ DEFAULT_ANALYTICS_BASE = "https://youtubeanalytics.googleapis.com"
 DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REASON_CHARS = 120
 
 STATUS_OK = "ok"
 STATUS_UNAVAILABLE = "unavailable"
@@ -141,6 +145,8 @@ class VideoMetrics:
     analytics_status: str = STATUS_OK
     ctr_status: str = STATUS_UNAVAILABLE
     revenue_status: str = STATUS_UNAVAILABLE
+    statistics_reason: Optional[str] = None
+    analytics_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -301,7 +307,14 @@ class YoutubeMetricsClient:
         _require_text("video_id", video_id)
         _require_epoch("published_at", published_at)
         _require_epoch("captured_at", captured_at)
-        title, views, likes, comments, stats_status = self._fetch_statistics(video_id)
+        (
+            title,
+            views,
+            likes,
+            comments,
+            stats_status,
+            stats_reason,
+        ) = self._fetch_statistics(video_id)
         analytics = self._fetch_video_analytics(video_id, published_at, captured_at)
         ctr, ctr_status = self._fetch_video_ctr(video_id, published_at, captured_at)
         revenue, revenue_status = self._fetch_video_revenue(
@@ -322,6 +335,8 @@ class YoutubeMetricsClient:
             analytics_status=analytics[4],
             ctr_status=ctr_status,
             revenue_status=revenue_status,
+            statistics_reason=stats_reason,
+            analytics_reason=analytics[5],
         )
 
     def fetch_channel(self, captured_at: float) -> ChannelMetrics:
@@ -340,18 +355,29 @@ class YoutubeMetricsClient:
 
     def _fetch_statistics(
         self, video_id: str
-    ) -> Tuple[Optional[str], Optional[int], Optional[int], Optional[int], str]:
+    ) -> Tuple[
+        Optional[str], Optional[int], Optional[int], Optional[int], str, Optional[str]
+    ]:
         query = urllib.parse.urlencode(
             {"part": "snippet,statistics", "id": video_id}
         )
-        status, data = self._get(
-            "đọc thống kê video", f"{self._api_base}/youtube/v3/videos?{query}"
+        status, data, reason = self._get(
+            "đọc thống kê video",
+            f"{self._api_base}/youtube/v3/videos?{query}",
+            reason_stage="statistics",
         )
         if status != 200:
-            return None, None, None, None, _status_for(status)
+            return None, None, None, None, _status_for(status), reason
         items = data.get("items")
         if not isinstance(items, list) or not items or not isinstance(items[0], dict):
-            return None, None, None, None, STATUS_UNAVAILABLE
+            return (
+                None,
+                None,
+                None,
+                None,
+                STATUS_UNAVAILABLE,
+                _missing_reason("statistics"),
+            )
         item = items[0]
         snippet = item.get("snippet")
         title = None
@@ -359,18 +385,26 @@ class YoutubeMetricsClient:
             title = _clean_title(snippet["title"])
         statistics = item.get("statistics")
         if not isinstance(statistics, dict):
-            return title, None, None, None, STATUS_UNAVAILABLE
+            return (
+                title,
+                None,
+                None,
+                None,
+                STATUS_UNAVAILABLE,
+                _missing_reason("statistics"),
+            )
         return (
             title,
             _parse_int(statistics.get("viewCount")),
             _parse_int(statistics.get("likeCount")),
             _parse_int(statistics.get("commentCount")),
             STATUS_OK,
+            None,
         )
 
     def _fetch_channel_statistics(self) -> Tuple[Optional[int], str]:
         query = urllib.parse.urlencode({"part": "statistics", "mine": "true"})
-        status, data = self._get(
+        status, data, _reason = self._get(
             "đọc thống kê kênh", f"{self._api_base}/youtube/v3/channels?{query}"
         )
         if status != 200:
@@ -393,6 +427,7 @@ class YoutubeMetricsClient:
         Optional[float],
         Optional[int],
         str,
+        Optional[str],
     ]:
         query = self._analytics_query(
             published_at,
@@ -400,22 +435,24 @@ class YoutubeMetricsClient:
             ",".join(VIDEO_METRICS),
             video_id=video_id,
         )
-        status, data = self._get(
+        status, data, reason = self._get(
             "đọc Analytics video",
             f"{self._analytics_base}/v2/reports?{query}",
+            reason_stage="analytics",
         )
         if status != 200:
-            return None, None, None, None, _status_for(status)
+            return None, None, None, None, _status_for(status), reason
         row = _first_report_row(data)
         if row is None:
             # Analytics có độ trễ 24–72 h; chưa có dòng không có nghĩa là checkpoint xong.
-            return None, None, None, None, STATUS_PENDING
+            return None, None, None, None, STATUS_PENDING, None
         return (
             _parse_float(row.get("estimatedMinutesWatched")),
             _parse_float(row.get("averageViewDuration")),
             _parse_float(row.get("averageViewPercentage")),
             _parse_int(row.get("subscribersGained")),
             STATUS_OK,
+            None,
         )
 
     def _fetch_video_ctr(
@@ -424,7 +461,7 @@ class YoutubeMetricsClient:
         query = self._analytics_query(
             published_at, captured_at, CTR_METRIC, video_id=video_id
         )
-        status, data = self._get(
+        status, data, _reason = self._get(
             "đọc CTR video", f"{self._analytics_base}/v2/reports?{query}"
         )
         if status != 200:
@@ -444,7 +481,7 @@ class YoutubeMetricsClient:
         query = self._analytics_query(
             published_at, captured_at, REVENUE_METRIC, video_id=video_id
         )
-        status, data = self._get(
+        status, data, _reason = self._get(
             "đọc doanh thu video", f"{self._analytics_base}/v2/reports?{query}"
         )
         if status != 200:
@@ -468,7 +505,7 @@ class YoutubeMetricsClient:
                 "metrics": "estimatedMinutesWatched",
             }
         )
-        status, data = self._get(
+        status, data, _reason = self._get(
             "đọc Analytics kênh",
             f"{self._analytics_base}/v2/reports?{query}",
         )
@@ -499,8 +536,15 @@ class YoutubeMetricsClient:
 
     # ------------------------------------------------------------------ HTTP
 
-    def _get(self, stage: str, url: str) -> Tuple[int, dict]:
-        """Gọi API; trả ``(status, body)`` hoặc ném lỗi đã phân loại."""
+    def _get(
+        self, stage: str, url: str, *, reason_stage: Optional[str] = None
+    ) -> Tuple[int, dict, str]:
+        """Gọi API; trả ``(status, body, reason)`` hoặc ném lỗi đã phân loại.
+
+        ``reason`` chỉ có giá trị khi phản hồi không dùng được nhưng không phải lỗi tạm
+        thời: chuỗi ngắn đã làm sạch nêu ``reason_stage`` (statistics/analytics), mã HTTP
+        và ``error.errors[].reason``. Không chứa token, header hay thân phản hồi.
+        """
         headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
         try:
             status, _response_headers, raw = self._transport(
@@ -533,13 +577,13 @@ class YoutubeMetricsClient:
                     self._safe(f"{stage}: HTTP 403 hết hạn mức, dừng lượt này")
                 )
             if reasons & _SCOPE_FORBIDDEN_REASONS:
-                return status, {}
+                return status, {}, self._reason(reason_stage or stage, status, raw)
             # 403 không rõ là thiếu scope: coi là tạm thời để không bỏ checkpoint oan.
             raise MetricsTransient(
                 self._safe(f"{stage}: HTTP 403 không rõ nguyên nhân, thử lại sau")
             )
         if not 200 <= status < 300:
-            return status, {}
+            return status, {}, self._reason(reason_stage or stage, status, raw)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -548,7 +592,15 @@ class YoutubeMetricsClient:
             ) from None
         if not isinstance(data, dict):
             raise MetricsTransient(self._safe(f"{stage}: phản hồi không phải object JSON"))
-        return 200, data
+        return 200, data, ""
+
+    def _reason(self, stage: str, status: int, raw: bytes) -> str:
+        """Lý do ngắn đã làm sạch cho trạng thái ``unavailable``."""
+        detail = _first_error_reason(raw)
+        text = f"{stage}: HTTP {status}"
+        if detail:
+            text = f"{text} {detail}"
+        return _sanitize_reason(self._safe(text))
 
     def _safe(self, message: str) -> str:
         token = self._token
@@ -566,6 +618,41 @@ def _status_for(http_status: int) -> str:
         return STATUS_UNAVAILABLE
     # Mã lạ (3xx/4xx khác) không nên thử lại vô hạn: ghi unavailable cho checkpoint.
     return STATUS_UNAVAILABLE
+
+
+def _missing_reason(stage: str) -> str:
+    """Lý do khi phản hồi 200 nhưng thiếu đối tượng/khối số liệu cần đọc."""
+    return _sanitize_reason(f"{stage}: not in response")
+
+
+def _first_error_reason(raw: bytes) -> str:
+    """Lấy ``error.errors[].reason`` đầu tiên (fallback ``error.status``)."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    if not isinstance(data, Mapping):
+        return ""
+    error = data.get("error")
+    if not isinstance(error, Mapping):
+        return ""
+    entries = error.get("errors")
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                reason = entry.get("reason")
+                if isinstance(reason, str) and reason.strip():
+                    return _sanitize_reason(reason.strip(), limit=60)
+    status = error.get("status")
+    if isinstance(status, str) and status.strip():
+        return _sanitize_reason(status.strip(), limit=60)
+    return ""
+
+
+def _sanitize_reason(text: str, *, limit: int = MAX_REASON_CHARS) -> str:
+    """Bỏ ký tự điều khiển, gộp khoảng trắng và cắt ngắn lý do."""
+    printable = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(printable.split())[:limit]
 
 
 def _error_reasons(raw: bytes) -> set[str]:
