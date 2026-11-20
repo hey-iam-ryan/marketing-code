@@ -119,7 +119,8 @@ Score every criterion from 0 to 2: 0 = absent, 1 = partial, 2 = clear and specif
 5. open_loop — an open question is planted and answered before the video ends.
 6. voice — conversational storytelling, without "theo báo..." attribution or a list of
    separate updates.
-7. length — total duration at most 75 seconds.
+7. length — total duration at most 75 seconds. If `duration_s` is null or any scene
+   duration is missing, the length is unknown: score 0.
 8. ending — a closing line that belongs to this story, not a generic "bạn nghĩ sao?" or a
    fixed channel sign-off.
 
@@ -219,12 +220,13 @@ def _field(value: object) -> str:
     return clean_text(value)[:MAX_FIELD_CHARS]
 
 
-def _duration(value: object) -> float:
+def _duration(value: object) -> float | None:
+    """Số giây của cảnh, hoặc ``None`` khi thiếu/không hợp lệ (không coi là 0)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
+        return None
     number = float(value)
     if not math.isfinite(number) or number < 0:
-        return 0.0
+        return None
     return number
 
 
@@ -241,11 +243,15 @@ def script_payload(script: Mapping[str, object]) -> dict[str, object]:
 
     scenes: list[dict[str, object]] = []
     total = 0.0
+    missing_duration = 0
     for scene in raw_scenes[:MAX_SCENES]:
         if not isinstance(scene, Mapping):
             continue
         duration = _duration(scene.get("duration_s"))
-        total += duration
+        if duration is None:
+            missing_duration += 1
+        else:
+            total += duration
         scenes.append(
             {"narration": _field(scene.get("narration")), "duration_s": duration}
         )
@@ -260,7 +266,8 @@ def script_payload(script: Mapping[str, object]) -> dict[str, object]:
         "title": _field(video.get("title")),
         "hook": _field(video.get("hook")),
         "frame": _field(video.get("frame")),
-        "duration_s": round(total, 1),
+        # Thiếu giây của bất kỳ cảnh nào thì tổng là không xác định, không phải 0 giây.
+        "duration_s": round(total, 1) if scenes and not missing_duration else None,
         "scenes": scenes,
         "facts": facts,
     }
@@ -278,13 +285,30 @@ def build_judge_prompt(script: Mapping[str, object]) -> tuple[str, str]:
     return SYSTEM_PROMPT, user
 
 
+def judge_client_from_env(
+    transport: Any = None, *, environ: Mapping[str, str] | None = None
+) -> Any:
+    """Dựng client **riêng** cho judge, cùng model rẻ nhưng tách bộ đếm request.
+
+    Không dùng chung client với ``content.pipeline.score_candidates``: lần thử lại schema
+    của scoring sẽ ăn vào trần của judge (và ngược lại). ``judge_script`` chỉ gọi một lần.
+    """
+    from content.scoring import client_from_env
+
+    return client_from_env(transport, environ=environ)
+
+
 def judge_script(
     client: Any,
     script: Mapping[str, object],
     *,
     max_tokens: int = DEFAULT_JUDGE_MAX_TOKENS,
 ) -> RubricScore | None:
-    """Gọi **một** request chấm kịch bản; lỗi model/đầu ra trả ``None`` (fail-soft)."""
+    """Gọi **một** request chấm kịch bản; lỗi model/đầu ra trả ``None`` (fail-soft).
+
+    ``client`` phải là client riêng cho judge (xem ``judge_client_from_env``), không dùng
+    chung với client đã chấm ứng viên.
+    """
     try:
         system, user = build_judge_prompt(script)
         content = client.complete(
@@ -304,6 +328,7 @@ __all__ = [
     "MAX_TOTAL",
     "RubricScore",
     "build_judge_prompt",
+    "judge_client_from_env",
     "judge_script",
     "parse_judgement",
     "rubric_label",

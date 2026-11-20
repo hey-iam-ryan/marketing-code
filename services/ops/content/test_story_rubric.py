@@ -7,18 +7,21 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from content.llm import ModelError, ModelOutputError  # noqa: E402
+from content.scoring import ENV_API_KEY, ENV_MAX_REQUESTS, ENV_MODEL  # noqa: E402
 from content.story_rubric import (  # noqa: E402
     CRITERIA,
     CRITERION_KEYS,
     MAX_REASON_CHARS,
     MAX_TOTAL,
     build_judge_prompt,
+    judge_client_from_env,
     judge_script,
     parse_judgement,
     rubric_label,
     score_rubric,
     script_payload,
 )
+from content.test_support import FakeTransport, openrouter_envelope  # noqa: E402
 
 NEWS_SCRIPT = {
     "version": 1,
@@ -251,9 +254,28 @@ class PromptTest(unittest.TestCase):
         payload = script_payload({})
         self.assertEqual(
             payload,
-            {"title": "", "hook": "", "frame": "", "duration_s": 0.0,
+            {"title": "", "hook": "", "frame": "", "duration_s": None,
              "scenes": [], "facts": []},
         )
+
+    def test_missing_scene_duration_makes_length_unknown_not_zero(self):
+        script = {
+            "video": {"title": "Chuyện", "hook": "Mở đầu"},
+            "scenes": [
+                {"id": "s1", "duration_s": 5, "narration": "Mở đầu"},
+                {"id": "s2", "narration": "Thiếu giây"},
+            ],
+        }
+
+        payload = script_payload(script)
+        system, _ = build_judge_prompt(script)
+
+        self.assertIsNone(payload["duration_s"])
+        self.assertEqual(
+            [scene["duration_s"] for scene in payload["scenes"]], [5.0, None]
+        )
+        self.assertIn("`duration_s` is null", system)
+        self.assertIn("score 0", system)
 
     def test_prompt_quotes_script_as_untrusted_data(self):
         evil = {
@@ -290,6 +312,30 @@ class JudgeTest(unittest.TestCase):
         self.assertGreaterEqual(story.total, 11)
         self.assertEqual(story.label, "chuyen")
         self.assertGreater(story.total, news.total)
+
+    def test_judge_client_factory_owns_a_one_request_budget(self):
+        env = {
+            ENV_API_KEY: "test-key-not-real",
+            ENV_MODEL: "openrouter/test-model:free",
+            ENV_MAX_REQUESTS: "1",
+        }
+        transport = FakeTransport().add(
+            "https://openrouter.ai/api/v1/chat/completions",
+            200,
+            openrouter_envelope(json.dumps(judgement(STORY_SCORES))),
+        )
+        client = judge_client_from_env(transport, environ=env)
+
+        result = judge_script(client, STORY_SCRIPT)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.total, 16)
+        self.assertEqual(client.requests_used, 1)
+        self.assertEqual(len(transport.calls), 1)
+
+        # Trần request là của riêng client này; lượt thứ hai fail-soft, không ném.
+        self.assertIsNone(judge_script(client, STORY_SCRIPT))
+        self.assertEqual(len(transport.calls), 1)
 
     def test_judge_makes_one_request_with_json_mode(self):
         client = FakeJudge(judgement(STORY_SCORES))

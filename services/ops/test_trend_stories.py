@@ -620,6 +620,43 @@ class FocusTest(Base):
         self.assertEqual(result["stories"][0]["story_score"], 0)
         self.assertEqual(self.calls, [])
 
+    def test_cached_hook_requires_two_distinct_domains(self):
+        entry = {
+            "saved_at": NOW - 60,
+            "generated_at": "2026-11-20T00:00:00+00:00",
+            "candidates_seen": 1,
+            "stories": [
+                {
+                    "rank": 1,
+                    "title": "Chuyện cũ",
+                    "url": "https://vnexpress.net/the-gioi/x.html",
+                    "facts": [
+                        {
+                            "text": "ba nguồn cùng tên miền",
+                            "sources": [
+                                "https://a.example/x",
+                                "https://www.a.example/y",
+                                "https://news.a.example/z",
+                            ],
+                        },
+                        {"text": "chỉ một nguồn", "sources": ["https://c.example/x"]},
+                    ],
+                }
+            ],
+            "warnings": [],
+        }
+        (self.root / "cache.json").write_text(
+            json.dumps({"focuses": {"mixed": entry}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        service = self.make()
+
+        result = service.find_trending_stories(top=1)
+
+        self.assertTrue(result["cached"])
+        self.assertEqual(result["stories"][0]["hook_detail"], "")
+        self.assertEqual(self.calls, [])
+
     def test_cached_hot_entry_still_drops_wikipedia_and_science(self):
         entry = {
             "saved_at": NOW - 60,

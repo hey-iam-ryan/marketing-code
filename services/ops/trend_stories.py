@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from content.domains import source_host
+from content.domains import distinct_hosts, source_host
 from content.http import default_transport, gdelt_throttled, wikimedia_throttled
 from content.llm import LLMError, ModelConfigError, QuotaExhausted
 from content.pipeline import DEFAULT_CANDIDATES, source_stories
@@ -157,13 +157,16 @@ def _cached_story(item):
             continue
         text = fact.get("text")
         sources = fact.get("sources")
-        if (
-            isinstance(text, str)
-            and text.strip()
-            and isinstance(sources, (list, tuple))
-            and len(sources) > best
-        ):
-            chosen, best = text, len(sources)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not isinstance(sources, (list, tuple)):
+            continue
+        urls = tuple(source for source in sources if isinstance(source, str))
+        # Cache có thể hỏng: chỉ dựng lại hook từ fact đủ 2 tên miền độc lập như fact check.
+        if len(distinct_hosts(urls)) < 2:
+            continue
+        if len(urls) > best:
+            chosen, best = text, len(urls)
     story["hook_detail"] = chosen
     return story
 
