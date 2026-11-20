@@ -152,6 +152,10 @@ class MCPConfigurationTest(unittest.TestCase):
             '${TREND_STORIES_DAILY_LIMIT:-6}',
         )
         self.assertEqual(
+            service['environment']['TREND_STORIES_HOT_TREND_WEIGHT'],
+            '${TREND_STORIES_HOT_TREND_WEIGHT:-0.6}',
+        )
+        self.assertEqual(
             service['environment']['STORY_TREND_ENABLED'],
             '${STORY_TREND_ENABLED:-1}',
         )

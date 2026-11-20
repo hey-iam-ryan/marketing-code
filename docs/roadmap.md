@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 61/82 task xong.
+Tiến độ chung: 63/83 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -60,7 +60,7 @@ Tiến độ: 24/31
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 10/16
+Tiến độ: 10/17
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -80,10 +80,11 @@ Tiến độ: 10/16
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | xong | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
 | T082 | [Hậu] POC đẩy video vào hộp thư TikTok | dang-lam | — | #431 |
+| T083 | Tab Tasks trên dashboard Hermes: task dev còn lại theo người | inbox | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
-Tiến độ: 18/25
+Tiến độ: 20/25
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -103,12 +104,12 @@ Tiến độ: 18/25
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | inbox | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
 | T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
-| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | cho-duyet | T056 | #289 |
+| T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | xong | T056 | #289 |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | #315 |
 | T065 | [Ryan] Cho mọi người trong danh sách duyệt bấm nút duyệt | xong | — | #325 |
 | T066 | [Ryan] Hermes nhận việc đúng năng lực và báo kẹt cho Giám đốc | xong | — | #321 |
 | T067 | [Ryan] Theo dõi nhân viên AI trên trang Kanban của Hermes | dang-lam | — | #327 |
 | T068 | [Ryan] Dispatcher ghi tiến độ từng bước và Hermes đọc đúng trạng thái | xong | — | #328 |
-| T069 | [Ryan] Kanban của Hermes làm bảng điều khiển luồng việc | ready | — | #349 |
+| T069 | [Ryan] Kanban của Hermes làm bảng điều khiển luồng việc | xong | — | #349 |
 | T077 | [Hậu] Nghiên cứu chính sách X và dựng Publisher X | xong | — | #379 |

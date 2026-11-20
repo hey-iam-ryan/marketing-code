@@ -1,4 +1,5 @@
-"""Kiểm thử scripts/hermes_policy.py: allowlist toolset Telegram/CLI và tắt toàn cục.
+"""Kiểm thử scripts/hermes_policy.py: allowlist toolset Telegram/CLI, tắt toàn cục,
+chính sách Kanban và giới hạn context của phiên.
 
 Chạy: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -23,6 +24,9 @@ platform_toolsets:
 mcp_servers:
   github:
     url: https://example.invalid/mcp/
+compression:
+  threshold_tokens: 64000
+  proactive_prune_tokens: 48000
 kanban:
   dispatch_in_gateway: false
   review_dispatch: false
@@ -34,6 +38,19 @@ agent:
 
 KANBAN_DISPATCH_LABEL = "Kanban tắt dispatcher (gateway và review)"
 KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận thẻ"
+COMPRESSION_THRESHOLD_LABEL = "Compression có trần token tuyệt đối"
+COMPRESSION_ENABLED_LABEL = "Compression không bị tắt"
+COMPRESSION_PRUNE_LABEL = "Compression dọn tool result cũ sớm"
+COMPRESSION_LABELS = (
+    COMPRESSION_THRESHOLD_LABEL,
+    COMPRESSION_ENABLED_LABEL,
+    COMPRESSION_PRUNE_LABEL,
+)
+COMPRESSION_BLOCK = (
+    "compression:\n"
+    "  threshold_tokens: 64000\n"
+    "  proactive_prune_tokens: 48000\n"
+)
 
 
 class HermesPolicyTest(unittest.TestCase):
@@ -52,7 +69,7 @@ class HermesPolicyTest(unittest.TestCase):
     def test_repo_config_is_safe(self):
         results = hermes_policy.check_config(EXAMPLE)
         self.assertEqual([], self.failed(results))
-        self.assertEqual(5, len(results))
+        self.assertEqual(8, len(results))
 
     def test_good_minimal_config(self):
         results = self.check(GOOD)
@@ -101,11 +118,11 @@ class HermesPolicyTest(unittest.TestCase):
 
     def test_duplicate_top_level_agent_rejected(self):
         results = self.check(GOOD + "agent:\n  max_turns: 5\n")
-        self.assertEqual(5, len(self.failed(results)))
+        self.assertEqual(8, len(self.failed(results)))
 
     def test_duplicate_top_level_platform_toolsets_rejected(self):
         results = self.check(GOOD + "platform_toolsets:\n  cli: [skills]\n")
-        self.assertEqual(5, len(self.failed(results)))
+        self.assertEqual(8, len(self.failed(results)))
 
     def test_kanban_dispatch_enabled_rejected(self):
         results = self.check(GOOD.replace("dispatch_in_gateway: false", "dispatch_in_gateway: true"))
@@ -163,6 +180,59 @@ class HermesPolicyTest(unittest.TestCase):
         text = GOOD.replace("  dispatch_profiles: []", "  dispatch_profiles:\n    - default")
         results = self.check(text)
         self.assertIn(KANBAN_ORCHESTRATION_LABEL, self.failed(results))
+
+    def test_compression_section_missing_rejected(self):
+        results = self.check(GOOD.replace(COMPRESSION_BLOCK, ""))
+        # Thiếu ``enabled`` là mặc định bật; chỉ trần token và dọn tool result là bắt buộc.
+        expected = [label for label in COMPRESSION_LABELS if label != COMPRESSION_ENABLED_LABEL]
+        self.assertEqual(expected, self.failed(results))
+
+    def test_compression_threshold_missing_rejected(self):
+        text = GOOD.replace("  threshold_tokens: 64000\n", "")
+        results = self.check(text)
+        self.assertIn(COMPRESSION_THRESHOLD_LABEL, self.failed(results))
+
+    def test_compression_threshold_invalid_rejected(self):
+        for value in ("null", '"64000"', "64_000", "1.5", "0", "-1", "200001", "64k"):
+            with self.subTest(value=value):
+                text = GOOD.replace("  threshold_tokens: 64000", f"  threshold_tokens: {value}")
+                results = self.check(text)
+                self.assertIn(COMPRESSION_THRESHOLD_LABEL, self.failed(results))
+
+    def test_compression_threshold_at_safe_max_accepted(self):
+        text = GOOD.replace("  threshold_tokens: 64000", "  threshold_tokens: 200000")
+        self.assertEqual([], self.failed(self.check(text)))
+
+    def test_compression_disabled_rejected(self):
+        text = GOOD.replace("compression:\n", "compression:\n  enabled: false\n", 1)
+        results = self.check(text)
+        self.assertIn(hermes_policy.COMPRESSION_ENABLED_LABEL, self.failed(results))
+
+    def test_compression_enabled_true_or_absent_accepted(self):
+        for text in (GOOD, GOOD.replace("compression:\n", "compression:\n  enabled: true\n", 1)):
+            with self.subTest(text=text[-80:]):
+                results = self.check(text)
+                self.assertNotIn(hermes_policy.COMPRESSION_ENABLED_LABEL, self.failed(results))
+
+    def test_compression_prune_missing_rejected(self):
+        text = GOOD.replace("  proactive_prune_tokens: 48000\n", "")
+        results = self.check(text)
+        self.assertIn(COMPRESSION_PRUNE_LABEL, self.failed(results))
+
+    def test_compression_prune_invalid_rejected(self):
+        for value in ("null", '"48000"', "0", "-1", "100001", "48k"):
+            with self.subTest(value=value):
+                text = GOOD.replace(
+                    "  proactive_prune_tokens: 48000",
+                    f"  proactive_prune_tokens: {value}",
+                )
+                results = self.check(text)
+                self.assertIn(COMPRESSION_PRUNE_LABEL, self.failed(results))
+
+    def test_compression_prune_not_before_threshold_rejected(self):
+        text = GOOD.replace("  threshold_tokens: 64000", "  threshold_tokens: 48000")
+        results = self.check(text)
+        self.assertIn(COMPRESSION_PRUNE_LABEL, self.failed(results))
 
 
 if __name__ == "__main__":

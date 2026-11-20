@@ -67,6 +67,16 @@ def fmt(value, digits=1):
     return str(value)
 
 
+def reason_text(s_status, a_status, s_reason, a_reason):
+    """Chỉ hiện lý do khi trạng thái tương ứng là unavailable; DB cũ không có cột thì trống."""
+    parts = []
+    if s_status == "unavailable" and s_reason:
+        parts.append(str(s_reason))
+    if a_status == "unavailable" and a_reason:
+        parts.append(str(a_reason))
+    return "; ".join(parts).replace("|", "/")[:200] or "—"
+
+
 print(f"ANALYST_ENABLED: {env.get('ANALYST_ENABLED', '') or '(trống)'}")
 print(f"ANALYST_DB: {env.get('ANALYST_DB', '') or '(trống)'}")
 print(f"Giờ server (UTC): {ts(time.time())}")
@@ -104,28 +114,38 @@ try:
             "SELECT platform, video_id, account, title, published_at FROM videos ORDER BY published_at"
         ).fetchall()
         print(f"Số video: {len(videos)}")
-        print("| Đăng (UTC) | Nền tảng | Video | Tiêu đề | Mốc | Views | % xem TB | Giây xem TB | Thống kê/Analytics |")
-        print("|---|---|---|---|---|---|---|---|---|")
+        snapshot_columns = {
+            str(row[1]) for row in db.execute("PRAGMA table_info(snapshots)")
+        }
+        reason_columns = (
+            "statistics_reason, analytics_reason"
+            if {"statistics_reason", "analytics_reason"} <= snapshot_columns
+            else "NULL AS statistics_reason, NULL AS analytics_reason"
+        )
+        print("| Đăng (UTC) | Nền tảng | Video | Tiêu đề | Mốc | Views | % xem TB | Giây xem TB | Thống kê/Analytics | Lý do |")
+        print("|---|---|---|---|---|---|---|---|---|---|")
         for platform, video_id, account, title, published in videos:
             snaps = {
                 row[0]: row[1:]
                 for row in db.execute(
                     "SELECT checkpoint, views, avg_view_percentage, avg_view_duration, "
-                    "statistics_status, analytics_status FROM snapshots "
-                    "WHERE platform = ? AND video_id = ?",
+                    "statistics_status, analytics_status, "
+                    + reason_columns
+                    + " FROM snapshots WHERE platform = ? AND video_id = ?",
                     (platform, video_id),
                 )
             }
             label = (title or "").replace("|", "/")[:50]
             if not snaps:
-                print(f"| {ts(published)} | {platform} | {video_id} | {label} | chưa có | — | — | — | — |")
+                print(f"| {ts(published)} | {platform} | {video_id} | {label} | chưa có | — | — | — | — | — |")
             for checkpoint in CHECKPOINTS:
                 if checkpoint not in snaps:
                     continue
-                views, pct, dur, s_status, a_status = snaps[checkpoint]
+                views, pct, dur, s_status, a_status, s_reason, a_reason = snaps[checkpoint]
                 print(
                     f"| {ts(published)} | {platform} | {video_id} | {label} | {checkpoint} | {fmt(views)} | "
-                    f"{fmt(pct)} | {fmt(dur, 0)} | {s_status}/{a_status} |"
+                    f"{fmt(pct)} | {fmt(dur, 0)} | {s_status}/{a_status} | "
+                    f"{reason_text(s_status, a_status, s_reason, a_reason)} |"
                 )
         print()
         print("5 lượt collect gần nhất:")

@@ -184,6 +184,113 @@ class VideoMetricsTest(unittest.TestCase):
         self.assertEqual(metrics.analytics_status, STATUS_UNAVAILABLE)
         self.assertIsNone(metrics.views)
 
+    def test_403_forbidden_records_sanitized_reason(self):
+        client, _ = self.client(videos=error(403, "forbidden"))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertEqual(metrics.statistics_status, STATUS_UNAVAILABLE)
+        self.assertEqual(
+            metrics.statistics_reason, "statistics: HTTP 403 forbidden"
+        )
+        self.assertIsNone(metrics.analytics_reason)
+
+    def test_403_insufficient_permissions_records_reason(self):
+        client, _ = self.client(
+            analytics=error(403, "insufficientPermissions"),
+            ctr=error(403, "insufficientPermissions"),
+        )
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertEqual(metrics.analytics_status, STATUS_UNAVAILABLE)
+        self.assertEqual(
+            metrics.analytics_reason,
+            "analytics: HTTP 403 insufficientPermissions",
+        )
+        self.assertIsNone(metrics.statistics_reason)
+
+    def test_404_records_video_not_found_reason(self):
+        client, _ = self.client(videos=error(404, "videoNotFound"))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertEqual(metrics.statistics_status, STATUS_UNAVAILABLE)
+        self.assertEqual(
+            metrics.statistics_reason,
+            "statistics: HTTP 404 videoNotFound",
+        )
+
+    def test_video_missing_from_200_records_not_in_response(self):
+        client, _ = self.client(videos=ok({"items": []}))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertEqual(metrics.statistics_status, STATUS_UNAVAILABLE)
+        self.assertEqual(
+            metrics.statistics_reason, "statistics: not in response"
+        )
+
+    def test_ok_statuses_have_no_reason(self):
+        client, _ = self.client()
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertIsNone(metrics.statistics_reason)
+        self.assertIsNone(metrics.analytics_reason)
+
+    def test_reasons_never_contain_token(self):
+        body = {
+            "error": {
+                "message": f"failed with Bearer {TOKEN}",
+                "errors": [{"reason": "forbidden"}],
+            }
+        }
+        client, _ = self.client(videos=(403, {}, json.dumps(body).encode("utf-8")))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        reason = metrics.statistics_reason
+        self.assertIsNotNone(reason)
+        self.assertNotIn(TOKEN, reason)
+        self.assertNotIn("Bearer", reason)
+
+    def test_token_echoed_in_api_reason_is_not_stored(self):
+        long_token = "ya29." + "a1B2c3D4" * 10
+        body = {"error": {"errors": [{"reason": long_token}]}}
+        client, _ = self.client(videos=(404, {}, json.dumps(body).encode("utf-8")))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        reason = metrics.statistics_reason or ""
+        self.assertNotIn(long_token[:20], reason)
+        self.assertIn("HTTP 404", reason)
+
+    def test_reason_strips_control_characters(self):
+        body = {
+            "error": {
+                "message": "gone",
+                "errors": [{"reason": "videoNotFound\t\n"}],
+            }
+        }
+        client, _ = self.client(videos=(404, {}, json.dumps(body).encode("utf-8")))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        reason = metrics.statistics_reason
+        self.assertEqual(reason, "statistics: HTTP 404 videoNotFound")
+        self.assertNotIn("\n", reason)
+        self.assertNotIn("\t", reason)
+
+    def test_long_api_reason_is_dropped_not_truncated(self):
+        # Mã lý do API là chuỗi ngắn; chuỗi dài bị bỏ hẳn để không lưu nửa token.
+        client, _ = self.client(videos=error(400, "f" * 500))
+
+        metrics = client.fetch_video("vid-1", PUBLISHED, CAPTURED)
+
+        self.assertEqual(metrics.statistics_status, STATUS_UNAVAILABLE)
+        self.assertEqual(metrics.statistics_reason, "statistics: HTTP 400")
+
     def test_unknown_403_is_transient_not_unavailable(self):
         client, _ = self.client(videos=error(403))
         with self.assertRaises(MetricsTransient):
