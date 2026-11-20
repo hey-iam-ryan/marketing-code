@@ -65,6 +65,26 @@ jobs:
           gh issue list --state all --limit 1000 --json number,labels >"$labels"
           python3 scripts/roadmap.py check --labels-json "$labels"
 
+      # Chrome đo bố cục trong services/video-factory/tests/test_layout_check.py phải
+      # dùng đúng font production. Runner self-hosted không cài Be Vietnam Pro nên tải
+      # bản ghim (cùng commit/sha256 với Dockerfile) vào services/video-factory/fonts/
+      # để probe đọc qua <base>; không commit font vào repo.
+      - name: Tải font Be Vietnam Pro cho test bố cục (ghim sha256)
+        env:
+          BE_VIETNAM_PRO_COMMIT: c13390277dfb1fcc7415d84ef7ef9cfc1e52f8c1
+        run: |
+          set -euo pipefail
+          dir=services/video-factory/fonts
+          mkdir -p "$dir"
+          base="https://raw.githubusercontent.com/google/fonts/${BE_VIETNAM_PRO_COMMIT}/ofl/bevietnampro"
+          for file in BeVietnamPro-Regular.ttf BeVietnamPro-Bold.ttf; do
+            curl -fsSL --retry 3 --retry-delay 5 -o "$dir/$file" "$base/$file"
+          done
+          printf '%s  %s\n' \
+            'cd1ef6e9d7db28ad5cdb88a65ccbe693870e60d340b791f349d248342b4fe4c3' "$dir/BeVietnamPro-Regular.ttf" \
+            '7f738fe5c43c8872807b20e2d30d42163618de8a4daf7f48a939adac32c16847' "$dir/BeVietnamPro-Bold.ttf" \
+            | sha256sum -c -
+
       - name: Kiểm thử hook push và roadmap
         run: |
           bash scripts/test-pre-push.sh

@@ -146,10 +146,12 @@ python3 -m unittest tests.test_layout_check -v
 
 Test tự bỏ qua phần Chrome khi máy không có trình duyệt; phần hình học thuần và hợp
 đồng CSS vẫn chạy ở mọi nơi. Trong image video-factory (Dockerfile cài headless shell),
-`tests/test_layout_check.py` chạy đủ 30 biến thể. Probe đặt `<base>` về thư mục kit nên
-`../fonts/` trong CSS được tải khi font có mặt (image có Be Vietnam Pro); máy không có
-font đo bằng DejaVu/fallback và bảng ước lượng đã chừa 10% cho fallback rộng hơn. Đặt
-`VIDEO_FACTORY_CHROME` nếu Chrome nằm ngoài các đường dẫn mặc định.
+`tests/test_layout_check.py` chạy đủ 30 biến thể. CI tải font Be Vietnam Pro bản ghim
+(cùng commit/sha256 với Dockerfile) vào `services/video-factory/fonts/` trước khi chạy
+test nên Chrome đo đúng font production; probe đặt `<base>` về thư mục kit nên `../fonts/`
+trong CSS được tải. Máy không có font đo bằng DejaVu/fallback và bảng ước lượng đã chừa
+10% cho fallback rộng hơn. Đặt `VIDEO_FACTORY_CHROME` nếu Chrome nằm ngoài các đường dẫn
+mặc định.
 
 
 ## Giao thức file
