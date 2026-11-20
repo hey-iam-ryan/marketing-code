@@ -35,14 +35,13 @@ có sẵn để chặn chi phí, còn ranh giới phiên vẫn do Giám đốc c
 ```yaml
 compression:
   threshold_tokens: 64000
-  idle_compact_after_seconds: 21600
   proactive_prune_tokens: 48000
 ```
 
 - `threshold_tokens: 64000`: nén khi context vượt 64K thay vì chờ 500K. Với `tail_mode: lean`, đuôi giữ lại
   bị kẹp ở 10K–25K token (2,5% cửa sổ), nên sau nén context thường còn ~25–35K; trước lần nén kế tiếp cao
   nhất là 64K. Đây là trần chi phí mỗi lượt, không phụ thuộc model 1M.
-- `idle_compact_after_seconds: 21600` (6 giờ): phiên quay lại sau một đêm hoặc khoảng nghỉ dài được nén ngay
+- Không đặt `idle_compact_after_seconds`: review đối chiếu `gateway/run.py` thấy gateway đặt lại mốc hoạt động mỗi lượt trước khi xét nén, nên khóa này không có tác dụng với Telegram (ban đầu đặt 21600, đã gỡ)
   trước lượt trả lời đầu tiên, thay vì gửi lại nguyên lịch sử cũ. Bỏ qua khi context đã ≤ 12,8K
   (64.000 × `target_ratio` 0,20), nên phiên nhỏ không bị nén vô ích.
 - `proactive_prune_tokens: 48000`: dọn kết quả tool cũ bằng đường tất định, không gọi LLM, sớm hơn 16K so với
@@ -66,7 +65,7 @@ Không đổi `compression.threshold`, model/provider, auxiliary, skill hay SOUL
 - `infra/hermes/config.example.yaml`: thêm mục `compression:` với ba khóa trên, kèm comment và link nguồn
   v0.22.5; không thêm khóa không tồn tại.
 - `scripts/hermes_policy.py`: đọc thêm mục `compression` và kiểm ba nhóm: `threshold_tokens` phải là số
-  nguyên dương ≤ 200.000; `idle_compact_after_seconds` phải là số nguyên dương ≤ 86.400; `proactive_prune_tokens`
+  nguyên dương ≤ 200.000; `enabled` để trống hoặc `true` (không được tắt nén); `proactive_prune_tokens`
   phải là số nguyên dương ≤ 100.000 và nhỏ hơn `threshold_tokens`. Từ chối số trong nháy, `null`, float,
   hậu tố đơn vị và giá trị 0/âm. Các kiểm tra toolset/Kanban giữ nguyên.
 - `scripts/test_hermes_policy.py`: thêm 10 ca (thiếu mục, thiếu khóa, giá trị sai/0/âm/quá trần, giá trị đúng
@@ -99,3 +98,7 @@ Không đổi `compression.threshold`, model/provider, auxiliary, skill hay SOUL
 `python3 scripts/hermes_policy.py --config infra/hermes/config.example.yaml` (8 dòng OK, mã thoát 0),
 `bash scripts/test-verify-hermes.sh` (30 ca đạt), `bash -n` cho hai script shell, `python3 scripts/check_repo.py`
 và `git diff --check`. Không chạy Docker, không deploy, không đụng server.
+
+## Cập nhật sau review
+
+Review xác nhận ba khóa có trong v0.22.5 và Hermes khởi động an toàn với `HERMES_SKIP_CONFIG_MIGRATION=1`. Hai điểm: `idle_compact_after_seconds` không chạy trên gateway (đã gỡ), và bản tóm tắt khi nén dùng chính model chính (`auxiliary.compression` không đặt), nên vẫn tiêu hạn mức OpenCode Go nhưng ít hơn nhiều so với gửi lại 268K token mỗi lượt. Giám đốc vẫn nên gửi `/new` khi bắt đầu việc mới.

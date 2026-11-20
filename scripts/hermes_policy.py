@@ -36,12 +36,11 @@ KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận th�
 # Giới hạn context phiên (v0.22.5): không có cơ chế tự reset phiên gateway theo thời gian
 # trong core, nên các khóa ``compression`` là hàng rào chi phí thực sự. Trần token phải
 # thấp hơn nhiều so với cửa sổ 1M của model để mỗi lượt không gửi lại toàn bộ lịch sử.
-COMPRESSION_KEYS = ("threshold_tokens", "idle_compact_after_seconds", "proactive_prune_tokens")
+COMPRESSION_KEYS = ("enabled", "threshold_tokens", "proactive_prune_tokens")
 MAX_THRESHOLD_TOKENS = 200_000
-MAX_IDLE_COMPACT_SECONDS = 86_400
 MAX_PROACTIVE_PRUNE_TOKENS = 100_000
 COMPRESSION_THRESHOLD_LABEL = "Compression có trần token tuyệt đối"
-COMPRESSION_IDLE_LABEL = "Compression nén phiên im lâu khi quay lại"
+COMPRESSION_ENABLED_LABEL = "Compression không bị tắt"
 COMPRESSION_PRUNE_LABEL = "Compression dọn tool result cũ sớm"
 CHECK_LABELS = (
     "Toolset Telegram chỉ gồm allowlist an toàn",
@@ -50,7 +49,7 @@ CHECK_LABELS = (
     KANBAN_DISPATCH_LABEL,
     KANBAN_ORCHESTRATION_LABEL,
     COMPRESSION_THRESHOLD_LABEL,
-    COMPRESSION_IDLE_LABEL,
+    COMPRESSION_ENABLED_LABEL,
     COMPRESSION_PRUNE_LABEL,
 )
 
@@ -263,18 +262,13 @@ def _check_compression(compression: dict[str, str]) -> list[tuple[str, str, str]
             problems.append(reason)
     results.append(("FAIL" if problems else "OK", COMPRESSION_THRESHOLD_LABEL, "; ".join(problems)))
 
+    # ``idle_compact_after_seconds`` không có tác dụng trên gateway Telegram ở v0.22.5 (mốc hoạt
+    # động được đặt lại mỗi lượt trước khi xét nén), nên chỉ kiểm nén không bị tắt.
     problems = []
-    if "idle_compact_after_seconds" not in compression:
-        problems.append("không thấy compression.idle_compact_after_seconds")
-    else:
-        _, reason = _yaml_positive_int(
-            compression["idle_compact_after_seconds"],
-            "idle_compact_after_seconds",
-            MAX_IDLE_COMPACT_SECONDS,
-        )
-        if reason:
-            problems.append(reason)
-    results.append(("FAIL" if problems else "OK", COMPRESSION_IDLE_LABEL, "; ".join(problems)))
+    enabled = compression.get("enabled")
+    if enabled is not None and enabled.strip().lower() != "true":
+        problems.append("compression.enabled phải để trống hoặc true (không đặt trong nháy)")
+    results.append(("FAIL" if problems else "OK", COMPRESSION_ENABLED_LABEL, "; ".join(problems)))
 
     problems = []
     prune: int | None = None

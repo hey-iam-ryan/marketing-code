@@ -26,7 +26,6 @@ mcp_servers:
     url: https://example.invalid/mcp/
 compression:
   threshold_tokens: 64000
-  idle_compact_after_seconds: 21600
   proactive_prune_tokens: 48000
 kanban:
   dispatch_in_gateway: false
@@ -40,11 +39,11 @@ agent:
 KANBAN_DISPATCH_LABEL = "Kanban tắt dispatcher (gateway và review)"
 KANBAN_ORCHESTRATION_LABEL = "Kanban không tự decompose và không nhận thẻ"
 COMPRESSION_THRESHOLD_LABEL = "Compression có trần token tuyệt đối"
-COMPRESSION_IDLE_LABEL = "Compression nén phiên im lâu khi quay lại"
+COMPRESSION_ENABLED_LABEL = "Compression không bị tắt"
 COMPRESSION_PRUNE_LABEL = "Compression dọn tool result cũ sớm"
 COMPRESSION_LABELS = (
     COMPRESSION_THRESHOLD_LABEL,
-    COMPRESSION_IDLE_LABEL,
+    COMPRESSION_ENABLED_LABEL,
     COMPRESSION_PRUNE_LABEL,
 )
 COMPRESSION_BLOCK = (
@@ -185,7 +184,9 @@ class HermesPolicyTest(unittest.TestCase):
 
     def test_compression_section_missing_rejected(self):
         results = self.check(GOOD.replace(COMPRESSION_BLOCK, ""))
-        self.assertEqual(list(COMPRESSION_LABELS), self.failed(results))
+        # Thiếu ``enabled`` là mặc định bật; chỉ trần token và dọn tool result là bắt buộc.
+        expected = [label for label in COMPRESSION_LABELS if label != COMPRESSION_ENABLED_LABEL]
+        self.assertEqual(expected, self.failed(results))
 
     def test_compression_threshold_missing_rejected(self):
         text = GOOD.replace("  threshold_tokens: 64000\n", "")
@@ -203,25 +204,16 @@ class HermesPolicyTest(unittest.TestCase):
         text = GOOD.replace("  threshold_tokens: 64000", "  threshold_tokens: 200000")
         self.assertEqual([], self.failed(self.check(text)))
 
-    def test_compression_idle_missing_rejected(self):
-        text = GOOD.replace("  idle_compact_after_seconds: 21600\n", "")
+    def test_compression_disabled_rejected(self):
+        text = GOOD.replace("compression:\n", "compression:\n  enabled: false\n", 1)
         results = self.check(text)
-        self.assertIn(COMPRESSION_IDLE_LABEL, self.failed(results))
+        self.assertIn(hermes_policy.COMPRESSION_ENABLED_LABEL, self.failed(results))
 
-    def test_compression_idle_invalid_rejected(self):
-        for value in ("null", '"21600"', "0", "-1", "86401", "6h"):
-            with self.subTest(value=value):
-                text = GOOD.replace(
-                    "  idle_compact_after_seconds: 21600",
-                    f"  idle_compact_after_seconds: {value}",
-                )
+    def test_compression_enabled_true_or_absent_accepted(self):
+        for text in (GOOD, GOOD.replace("compression:\n", "compression:\n  enabled: true\n", 1)):
+            with self.subTest(text=text[-80:]):
                 results = self.check(text)
-                self.assertIn(COMPRESSION_IDLE_LABEL, self.failed(results))
-
-    def test_compression_idle_at_safe_max_accepted(self):
-        text = GOOD.replace("  idle_compact_after_seconds: 21600",
-                            "  idle_compact_after_seconds: 86400")
-        self.assertEqual([], self.failed(self.check(text)))
+                self.assertNotIn(hermes_policy.COMPRESSION_ENABLED_LABEL, self.failed(results))
 
     def test_compression_prune_missing_rejected(self):
         text = GOOD.replace("  proactive_prune_tokens: 48000\n", "")
