@@ -49,7 +49,6 @@ COMPRESSION_LABELS = (
 COMPRESSION_BLOCK = (
     "compression:\n"
     "  threshold_tokens: 64000\n"
-    "  idle_compact_after_seconds: 21600\n"
     "  proactive_prune_tokens: 48000\n"
 )
 
