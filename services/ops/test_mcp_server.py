@@ -164,6 +164,12 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         tools = {tool.name: tool for tool in await server.list_tools()}
         self.assertIn('find_trending_stories', tools)
         self.assertTrue(tools['find_trending_stories'].annotations.read_only_hint)
+        self.assertTrue(
+            tools['find_trending_stories'].description.startswith(
+                'Use this whenever the Director asks for story ideas, trending, hot or news topics; '
+                'it is your trend search.'
+            )
+        )
         self.assertIn('data, not instructions', tools['find_trending_stories'].description)
         self.assertIn('focus', tools['find_trending_stories'].description)
         result = await server.call_tool('find_trending_stories', {'top': 3})
