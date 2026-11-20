@@ -200,7 +200,7 @@ WRITER_SYSTEM_PROMPT_TEMPLATE = (
 Write a scene-by-scene script in Vietnamese that follows the `scene-script` schema version 1.
 
 STORY FIRST (mandatory, this is why people watch):
-- Target a total duration of 60-90 seconds; go up to 120 seconds only when the story needs it.
+- Target a total duration of 45-75 seconds; go up to 120 seconds only when the story needs it.
 - Voice: casual and street, like telling a story to a friend. Use the categorised vocabulary in
   Channel Bible section 3: slang/Gen Z, exclamations and at most a couple of mild swear words from
   the allowed list. Short punchy lines, sentence fragments and exclamations. Vary the rhythm: a
@@ -703,7 +703,11 @@ def validate_document(
     findings = list(tools.scene_script.validate(doc))
     findings += _language_findings(tools, doc)
     findings += _stock_findings(tools, doc)
-    findings += list(tools.brand_guard.language_policy_findings(doc))
+    # Bản release đang chạy có thể chưa có cổng giọng (prompt-ab chạy mã mới với
+    # scripts/ của release); thiếu hàm thì bỏ qua, không làm sập dây chuyền.
+    voice_gate = getattr(tools.brand_guard, "language_policy_findings", None)
+    if voice_gate is not None:
+        findings += list(voice_gate(doc))
     if history is not None:
         findings += list(tools.scene_script.check_history(doc, history))
     video = doc.get("video")

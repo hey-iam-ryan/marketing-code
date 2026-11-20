@@ -312,7 +312,7 @@ class PipelineTest(unittest.TestCase):
         reviewer = FakeRole(REVIEWER_MODEL, [guard_response(5)], "reviewer")
         self.run_pipeline(writer, reviewer)
         prompt = writer.messages[0][0]["content"]
-        self.assertIn("60-90 seconds", prompt)
+        self.assertIn("45-75 seconds", prompt)
         self.assertIn("up to 120 seconds", prompt)
         self.assertIn("including in negated form", prompt)
         for text in ("every scene where possible", "chart_code", "map_code", "timeline_code",
@@ -327,7 +327,7 @@ class PipelineTest(unittest.TestCase):
 
         self.assertIn("STORY FIRST (mandatory", system)
         self.assertLess(system.index("STORY FIRST"), system.index("SECURITY RULES"))
-        self.assertIn("Target a total duration of 60-90 seconds", system)
+        self.assertIn("Target a total duration of 45-75 seconds", system)
         self.assertIn("up to 120 seconds", system)
         self.assertIn("A new turn, reveal or punchline at least every ~15 seconds", system)
 
@@ -1026,6 +1026,17 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual([error.code for error in errors], ["BG-FORBIDDEN"])
         self.assertEqual(errors[0].path, "$.scenes[2].narration")
+
+    def test_validate_document_tolerates_a_release_without_the_voice_gate(self):
+        tools = replace(self.tools, brand_guard=object())
+        _, errors = validate_document(
+            tools,
+            script_doc(),
+            content_id=CONTENT_ID,
+            frame="su-that-dang-sau",
+            history=None,
+        )
+        self.assertEqual(errors, [])
 
     def stock_errors(self, doc):
         _, errors = validate_document(

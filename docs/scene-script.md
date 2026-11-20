@@ -83,7 +83,7 @@ kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đ�
 | Mã | Quy tắc | Căn cứ |
 |---|---|---|
 | `SCHEMA` | Đủ trường bắt buộc, đúng kiểu và giá trị cho phép, id cảnh không trùng | `design:` mục 9 (kịch bản theo cảnh, YAML) |
-| `BG-LENGTH` | Tổng thời lượng `short` tối đa 180 giây; writer nhắm 60–90 giây, tối đa 120 giây khi chuyện cần | Channel Bible VN mục 3 |
+| `BG-LENGTH` | Tổng thời lượng `short` tối đa 180 giây; writer nhắm 45–75 giây, tối đa 120 giây khi chuyện cần | Channel Bible VN mục 3 |
 | `BG-UNIQUE` | Mỗi video có `unique_value` | `design:207` |
 | `BG-TEXT-TEMPLATE` | Chữ trên hình luôn chèn bằng template | `design:187` |
 | `BG-HOOK-CARD` | Video `short`: `scenes[0].visual.on_screen_text` có 3–6 từ | Quyết định Giám đốc 2026-11-20, Channel Bible VN mục 4 |

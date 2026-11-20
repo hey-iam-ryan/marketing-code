@@ -676,6 +676,22 @@ class DraftTest(unittest.TestCase):
         self.assertIn('mở đầu bằng bức điện giả', user)
         self.assertIn('trong nhịp Dispatcher kế tiếp', result['message'])
 
+    def test_angle_client_is_attached_to_the_run_mapping_for_quota_accounting(self):
+        fake_angle = FakeRole(ANGLE_MODEL, [angle_response(selected=1)], 'angle')
+
+        with mock.patch('script_drafts.angle_client_from_env', return_value=fake_angle):
+            active = self.service._clients_with_angle()
+
+        self.assertIs(active['angle'], fake_angle)
+        self.assertNotIn('angle', self.clients)
+        fake_angle.requests_used = 1
+        self.assertEqual(
+            self.service._requests_used(
+                active, {'writer-vn': 0, 'reviewer': 0, 'angle': 0}
+            ),
+            1,
+        )
+
     def test_revise_script_can_select_another_angle(self):
         self._seed_draft()
         self._jobs('script_review')
