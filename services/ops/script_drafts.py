@@ -15,6 +15,7 @@ import package
 from content.brief import BriefError, load_brief, load_package_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
+from content.story_angle import angle_client_from_env
 from content.run_text import run_text
 from content.text_pipeline import (
     DEFAULT_BIBLE,
@@ -501,6 +502,11 @@ class ScriptDrafts:
         if not bible_text.strip():
             raise TextPipelineError("Channel Bible rỗng")
         tools = load_repo_tools(repo_root)
+        angle = clients.get("angle") if hasattr(clients, "get") else None
+        if angle is None:
+            angle = angle_client_from_env(
+                self.llm_transport or default_transport(), environ=self.settings
+            )
         return run_text_pipeline(
             brief=brief,
             bible_text=bible_text,
@@ -514,6 +520,7 @@ class ScriptDrafts:
             allow_approved_revision=False,
             revision_count=revision_count,
             revised_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            angle=angle,
         )
 
     def revise_script(self, content_id, note):

@@ -22,12 +22,14 @@ from content.run_text import (  # noqa: E402
     main,
 )
 from content.test_text_pipeline import (  # noqa: E402
+    ANGLE_MODEL,
     CONTENT_ID,
     REPO_ROOT,
     REVIEWER_MODEL,
     SAMPLE_BRIEF,
     WRITER_MODEL,
     FakeRole,
+    angle_response,
     guard_response,
     script_text,
 )
@@ -83,7 +85,7 @@ class RunTextCliTest(unittest.TestCase):
         self.assertIn("writer-vn=1", output)
         self.assertIn("reviewer=1", output)
         self.assertIn("Brand Guard: 4/5", output)
-        self.assertIn("1.3 (chính thức)", output)
+        self.assertIn("1.4 (chính thức)", output)
         self.assertNotIn("OPENROUTER_API_KEY", output + self.err.getvalue())
 
     def test_cli_reports_request_counts_as_json(self):
@@ -93,6 +95,21 @@ class RunTextCliTest(unittest.TestCase):
         payload = json.loads(self.out.getvalue())
         self.assertEqual(payload["requests"], {"writer-vn": 1, "reviewer": 1})
         self.assertEqual(payload["brand_guard"]["score"], 5)
+
+    def test_cli_runs_the_injected_angle_step_and_reports_it(self):
+        role_clients = clients([script_text()], [guard_response(4)])
+        role_clients["angle"] = FakeRole(ANGLE_MODEL, [angle_response(selected=1)], "angle")
+
+        code = self.run_cli(role_clients, "--json")
+
+        self.assertEqual(code, EXIT_OK)
+        payload = json.loads(self.out.getvalue())
+        self.assertEqual(payload["requests"]["angle"], 1)
+        self.assertIn("angle", payload)
+        script = (self.root / CONTENT_ID / "script.yaml").read_text(encoding="utf-8")
+        self.assertIn("angle:", script)
+        manifest = package.read_manifest(self.root, CONTENT_ID)
+        self.assertEqual(manifest["angle"]["hook_pattern"], "con-so")
 
     def test_cli_below_threshold_returns_needs_director(self):
         role_clients = clients(

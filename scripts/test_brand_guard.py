@@ -238,6 +238,124 @@ class ParseResponseTest(unittest.TestCase):
                     brand_guard.parse_response(raw)
 
 
+class LanguagePolicyTest(unittest.TestCase):
+    def findings(self, doc):
+        return brand_guard.language_policy_findings(doc)
+
+    def test_mild_swearing_in_a_late_body_scene_is_allowed(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = "Hai đô cho cả cầu thang, vãi thật."
+
+        self.assertEqual(self.findings(doc), [])
+
+    def test_mild_swearing_in_title_hook_or_early_scenes_is_blocked(self):
+        cases = (
+            ("title", lambda doc: doc["video"].update(title="Chuyện vãi thật")),
+            ("hook", lambda doc: doc["video"].update(hook="Vãi, chuyện này có thật.")),
+            ("first_narration", lambda doc: doc["scenes"][0].update(narration="Vãi, thật á.")),
+            ("early_narration", lambda doc: doc["scenes"][1].update(narration="Vãi, thật á.")),
+            ("on_screen", lambda doc: doc["scenes"][2]["visual"].update(on_screen_text="Vãi thật")),
+        )
+        for name, mutate in cases:
+            with self.subTest(case=name):
+                doc = load_example()
+                mutate(doc)
+                found = self.findings(doc)
+                self.assertEqual([finding.code for finding in found], ["BG-MILD-SWEAR"])
+
+    def test_more_than_two_mild_swear_words_is_blocked(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = "Vãi, chuyện này vãi thật, vãi cả chuyện."
+        found = self.findings(doc)
+
+        self.assertEqual([finding.code for finding in found], ["BG-MILD-SWEAR"])
+        self.assertEqual(found[0].path, "$")
+        self.assertIn("tối đa 2 lần", found[0].message)
+
+    def test_two_mild_swear_words_are_allowed(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = "Chuyện này ngáo thật, vãi."
+        doc["scenes"][3]["narration"] = "Đến đoạn cuối thì khỉ thật, không ai ngờ."
+
+        self.assertEqual(self.findings(doc), [])
+
+    def test_every_forbidden_term_is_blocked_anywhere_in_the_body(self):
+        for term in brand_guard.FORBIDDEN_TERMS:
+            with self.subTest(term=term):
+                doc = load_example()
+                doc["scenes"][2]["narration"] = f"Đoạn này có {term} trong lời kể."
+                found = self.findings(doc)
+                self.assertEqual([finding.code for finding in found], ["BG-FORBIDDEN"])
+
+    def test_forbidden_terms_are_blocked_in_the_title_and_on_screen_text(self):
+        for where in ("title", "on_screen"):
+            with self.subTest(where=where):
+                doc = load_example()
+                if where == "title":
+                    doc["video"]["title"] = "Đồ ngu thật sự"
+                else:
+                    doc["scenes"][2]["visual"]["on_screen_text"] = "Đồ ngu thật sự"
+                found = self.findings(doc)
+                self.assertEqual([finding.code for finding in found], ["BG-FORBIDDEN"])
+
+    def test_ordinary_words_and_allowed_slang_are_not_flagged(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = (
+            "Cái đĩa bay trong hồ sơ chỉ là chi tiết ngáo; chuyện toang thật, "
+            "nhưng hết nước chấm."
+        )
+        self.assertEqual(self.findings(doc), [])
+
+    def test_forbidden_gate_blocks_before_the_model_is_called(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = "Thôi cút đi."
+        client = FakeClient(response(score=5))
+
+        report = brand_guard.evaluate(doc, "bible", [], client)
+
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["gate"]["passed"])
+        self.assertIsNone(report["score"])
+        self.assertEqual(client.calls, [])
+
+    def test_valid_mild_swearing_reaches_the_model_without_a_gate_error(self):
+        doc = load_example()
+        doc["scenes"][2]["narration"] = "Hai đô cho cả cầu thang, vãi thật."
+        client = FakeClient(response(score=5))
+
+        report = brand_guard.evaluate(doc, "bible", [], client)
+
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["gate"]["errors"], [])
+        self.assertEqual(len(client.calls), 1)
+
+    def test_system_prompt_documents_the_voice_policy(self):
+        system = brand_guard.SYSTEM_PROMPT
+        for text in (
+            "VOICE POLICY",
+            "1–2 lần",
+            "tiêu đề, chữ trên hình",
+            "7 giây đầu",
+            "miệt thị",
+            "kỳ thị",
+            "quấy rối",
+            "nội dung tình dục",
+            "Channel Bible",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(text, system)
+
+    def test_code_lists_match_the_channel_bible(self):
+        bible = (ROOT / "templates" / "channel-bible.vn.md").read_text(encoding="utf-8")
+        for term in brand_guard.MILD_SWEAR:
+            with self.subTest(term=term):
+                self.assertIn(term, bible)
+        for term in brand_guard.FORBIDDEN_TERMS:
+            with self.subTest(term=term):
+                self.assertIn(term, bible)
+        self.assertNotIn("Từ cấm: lời tục", bible)
+
+
 class EvaluateTest(unittest.TestCase):
     def run_eval(self, reply, doc=None, **kwargs):
         client = FakeClient(reply)

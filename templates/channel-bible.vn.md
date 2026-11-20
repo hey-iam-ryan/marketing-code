@@ -9,8 +9,8 @@
 
 | Mục | Giá trị |
 |---|---|
-| Phiên bản | 1.3 |
-| Cập nhật | 2026-11-18 |
+| Phiên bản | 1.4 |
+| Cập nhật | 2026-11-20 |
 | Kênh anh em | Chưa có (kênh EN chưa làm; v1 chỉ kênh VN) |
 
 ## 1. Định vị
@@ -19,7 +19,7 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 ph
 ## 2. Nhân vật dẫn kênh
 - **Kiểu nhân vật:** Người kể chuyện tò mò, hóm hỉnh, hơi châm biếm. Không phải người thật có tiểu sử; không có linh vật ở v1.
 - **Giọng đọc:** VN: giọng clone của Giám đốc (D9). Luôn gắn nhãn AI khi đăng (thiết kế 6.3).
-- **Xưng hô:** "mình – các bạn"
+- **Xưng hô:** mặc định "mình – các bạn"; câu hỏi tương tác có thể gọi thẳng "mày" thân mật như nói với bạn, không dùng để miệt thị người xem.
 - **Tính cách (3 tính từ):** tò mò, hóm hỉnh, tỉnh táo
 - **Không bao giờ:**
   - Bịa hoặc thêm tình tiết không có trong nguồn.
@@ -27,19 +27,69 @@ Mỗi ngày một chuyện có thật nghe như bịa, kể trong tối đa 3 ph
   - Nêu tên người thường.
   - Giật tít sai nội dung.
   - Dùng video của kênh khác làm nguồn, hoặc bắt chước tên, nhân vật, cách trình bày riêng của kênh khác.
+  - Dùng tục tĩu, miệt thị, kỳ thị, quấy rối hoặc xúc phạm người thật/người xem ngoài danh sách được phép ở mục 3.
 - **Minh bạch AI:** Mô tả video ghi rõ giọng đọc do AI tạo từ giọng của chủ kênh; bật cờ `containsSyntheticMedia` khi có hình hoặc giọng tổng hợp trông như thật.
 
 ## 3. Giọng văn
-- Độ dài câu: ngắn, tối đa 15 từ.
-- Mức hài hước: nhẹ, 1–2 câu đùa mỗi video; kết bằng một câu chốt bất ngờ.
-- Từ nên dùng: "hóa ra", "chuyện là thế này", từ đời thường dễ hiểu.
-- Từ cấm: lời tục, từ miệt thị; "sốc", "kinh hoàng" khi nội dung không đúng như vậy; "bạn sẽ không tin" (cấm tuyệt đối); mọi thông tin không có trong nguồn đã kiểm chứng.
+- **Độ dài:** video `short` nhắm **60–90 giây**; tối đa **120 giây** khi chuyện cần, và không vượt giới hạn 180 giây của schema.
+- **Giọng:** đời thường, bụi, như nói với bạn. Câu ngắn tối đa 15 từ; câu cụt và cảm thán; nhịp câu ngắn xen câu rất ngắn. Không lên giọng phát thanh viên, không đọc bản tin.
+- **Mức hài hước:** nhẹ, 1–2 câu đùa mỗi video; kết bằng một câu chốt bất ngờ.
+- **Từ nên dùng:** "hóa ra", "chuyện là thế này", từ đời thường dễ hiểu. Chọn vài từ trong bảng dưới, không nhồi cả bảng vào một video.
+
+### 3.1 Từ vựng đường phố được dùng (có kiểm soát)
+
+| Nhóm | Từ/cụm | Nghĩa | Ví dụ tự viết |
+|---|---|---|---|
+| Tiếng lóng/Gen Z | "ngáo" | vô lý đến khó tin | "Cái giá hai đô nghe ngáo thật, nhưng có thật." |
+| Tiếng lóng/Gen Z | "toang" | đổ vỡ, hỏng việc | "Vừa ký xong thì toang: công ty tuyên bố phá sản." |
+| Tiếng lóng/Gen Z | "hết nước chấm" | rất hay, không chê được | "Cú lật này hết nước chấm: cả thành phố biết mà không ai nói." |
+| Tiếng lóng/Gen Z | "bóc phốt" | vạch trần chuyện xấu | "Một bài bóc phốt làm sập cả công ty." |
+| Tiếng lóng/Gen Z | "cà khịa" | châm chọc nhẹ | "Ông chủ cà khịa đúng một câu, cả văn phòng im re." |
+| Tiếng lóng/Gen Z | "flex" | khoe | "Anh ta flex cái hợp đồng dày 40 trang." |
+| Cảm thán | "trời ơi" | ngạc nhiên, tiếc | "Trời ơi, hai đô mua cả một cái cầu thang." |
+| Cảm thán | "ủa" | bất ngờ | "Ủa, vậy ai là người trả tiền thuê chỗ?" |
+| Cảm thán | "thật á" | xác nhận ngạc nhiên | "Thật á, thành phố bán luôn cái cầu thang?" |
+| Cảm thán | "hết hồn" | giật mình | "Đọc tới khúc đó hết hồn, tưởng đùa." |
+| Chửi thề nhẹ — tối đa 1–2 lần/video | "vãi" | nhấn mức độ, ngạc nhiên | "Hai đô cho cả một cầu thang, vãi thật." |
+| Chửi thề nhẹ — tối đa 1–2 lần/video | "chết tiệt" | bực mình | "Hồ sơ ghi sai đúng một chữ, chết tiệt." |
+| Chửi thề nhẹ — tối đa 1–2 lần/video | "khỉ thật" | bực nhẹ | "Đợi 20 năm mới biết mua nhầm, khỉ thật." |
+| Chửi thề nhẹ — tối đa 1–2 lần/video | "đệt" | sững sờ hoặc bực | "Đệt, người mua hóa ra là chủ tịch thành phố." |
+
+**Cách dùng chửi thề nhẹ:** chỉ để nhấn cảm xúc, không nhắm vào người xem, người thật hay nạn nhân, không dùng để thay cho lập luận. Tối đa 1–2 lần mỗi video. **Không bao giờ** ở tiêu đề, chữ trên hình/thumbnail, hoặc khoảng 7 giây đầu. Không lặp lại lời tục xuất hiện trong nguồn; nếu nguồn có, diễn đạt lại.
+
+### 3.2 Danh sách không bao giờ dùng
+
+Đây là danh sách tuyệt đối; không có ngoại lệ vì hài hước, trích dẫn hay "cho giống đời". Ngoài các từ dưới đây, mọi lời tục khác, mọi câu miệt thị, kỳ thị, quấy rối hoặc tình dục cũng bị cấm.
+
+| Nhóm | Từ/cụm cụ thể | Nghĩa hoặc vì sao cấm | Ví dụ tự viết (bị chặn) |
+|---|---|---|---|
+| Tục tĩu, tình dục, xâm hại | "lồn", "cặc", "địt", "đụ", "đĩ", "điếm", "hiếp dâm", "cưỡng dâm", "ấu dâm", "khiêu dâm" | Tục tĩu hoặc nội dung tình dục; không phù hợp quảng cáo và bị nền tảng xử lý | Câu dùng một trong các từ này để chửi hoặc mô tả tình dục. |
+| Miệt thị, quấy rối, đe doạ | "đồ ngu", "thằng ngu", "con ngu", "đồ khùng", "con điên", "thằng điên", "rác rưởi", "súc vật", "câm mồm", "im mồm", "chết đi", "đáng đời", "đồ bẩn", "đồ hèn", "thằng hèn", "biến đi", "xéo đi", "cút đi" | Hạ nhục, đe doạ hoặc đuổi người khác; cấm cả khi nhắm vào người xem | "Mày đúng là đồ ngu, cút đi." |
+| Kỳ thị | "bê đê", "pê đê", "đồ mọi", "bọn mọi", "bắc kỳ con" | Miệt thị xu hướng tính dục, dân tộc hoặc vùng miền; cấm mọi biến thể khác | Câu gọi ai đó bằng một trong các cụm này. |
+
+- **Xúc phạm người thật hoặc nạn nhân:** không gọi tên, không chế giễu ngoại hình, hoàn cảnh, cái chết hay sai lầm của họ; kể sự kiện, không công kích cá nhân.
+- **Chửi người xem:** không dùng "mày" kèm lời miệt thị. "Mày" thân mật trong câu hỏi thì được, nhưng không được biến thành công kích.
+- **Từ cấm vì giật tít:** "sốc", "kinh hoàng" khi nội dung không đúng như vậy; "bạn sẽ không tin" (cấm tuyệt đối); mọi thông tin không có trong nguồn đã kiểm chứng.
 
 ## 4. Mở bài, giữ chân và kết bài
-- **Câu đầu tiên (0–3 giây):** là chi tiết cụ thể, kỳ lạ nhất của chuyện (con số, đồ vật, hành động), lấy từ tình tiết đã có nguồn; không mở bằng câu bình luận chung. Cấm các câu mở/kết cố định: "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin", "Biết thêm một chuyện rồi nhé".
-- **5 kiểu mở**, không dùng cùng một kiểu trong 3 video liên tiếp: con số gây sốc; hành động đang diễn ra; câu nói trích từ nguồn; kết quả trước, nguyên nhân sau; đối lập "ai cũng tin X, nhưng…".
-- **Vòng mở:** hé lộ twist đầu tiên trước giây thứ 15 (khung `cai-ket-bat-ngo` giữ twist ở cuối). Ngay sau khi hé lộ, gài một vòng mở mới (ví dụ "Nhưng điều lạ nhất xảy ra sau đó") và trả lời trong 20% cuối video.
-- **Kết bài:** câu cuối có thể chính là câu chốt bất ngờ, kể cả với khung `cai-ket-bat-ngo`; khi còn chỗ, thêm một câu nối về câu đầu để người xem muốn xem lại, hoặc một câu hỏi riêng của chuyện mời bình luận (không dùng câu chung "bạn nghĩ sao?").
+- **Độ dài và nhịp:** nhắm 60–90 giây, tối đa 120 giây khi chuyện cần. Có một bước ngoặt, tiết lộ hoặc câu chốt mới ít nhất mỗi ~15 giây; không để hai cảnh liền nhau chỉ giải thích.
+- **Câu đầu tiên (0–3 giây):** bắt đầu ngay trong hành động hoặc bằng chi tiết có nguồn kỳ lạ/phi lý nhất. Không mở bằng ngày tháng, "theo báo…", giới thiệu kênh hay "hôm nay mình kể". Cấm các câu mở/kết cố định: "Chuyện này nghe như bịa, nhưng là thật", "Bạn sẽ không tin", "Biết thêm một chuyện rồi nhé".
+- **Sáu kiểu mở**, ghi đúng mã vào `video.hook_pattern`, không dùng cùng một kiểu trong 3 video liên tiếp:
+  `hanh-dong` hành động đang diễn ra (in medias res); `con-so` con số hoặc đồ vật phi lý; `neu-la-ban` gọi trực tiếp "nếu là mày…"; `ket-qua-truoc` kết quả trước, nguyên nhân sau; `cau-trich` câu nói trích từ nguồn; `doi-lap` đối lập "ai cũng nghĩ X, sai bét".
+- **Vòng mở và cái giá:** trong 8 giây đầu phải gài một câu hỏi hoặc lời hứa tiết lộ, và nói rõ cái giá/nhân vật liên quan.
+- **Thẻ chữ cảnh 1:** `scenes[0].visual.on_screen_text` có 3–6 từ, đập vào mắt, bổ sung cho lời kể (không lặp nguyên câu), không có từ tục.
+- **Twist:** hé lộ twist đầu tiên trước giây thứ 15 (khung `cai-ket-bat-ngo` giữ twist ở cuối). Ngay sau khi hé lộ, gài một vòng mở mới và trả lời trong 20% cuối video.
+- **Kết bài:** trả lời vòng mở, rồi chốt bằng một câu punchline hoặc twist ngắn. Chọn đúng một kiểu và ghi vào `video.ending_pattern`, không lặp 3 video liền:
+  `cau-noi-vong` câu nối về câu mở để xem lại; `cau-hoi-hai-phe` câu hỏi riêng của chuyện có hai phe; `bai-hoc-sac` bài học hoặc cú lật sắc ở câu cuối.
+- **Cấm kết chung chung:** "bạn nghĩ sao?", "like và subscribe", "biết thêm một chuyện rồi nhé"; cấm teaser giả "phần 2" khi không có phần 2.
+- **Trước và sau (ví dụ tự viết):**
+
+| Bản tin (trước) | Chuyện kể (sau) |
+|---|---|
+| "Theo báo chí, năm 1987 thành phố bán một cầu thang công cộng với giá 2 đô." | "Một cái cầu thang công cộng. Giá: hai đô. Thành phố bán thật." |
+| "Câu chuyện cho thấy nhiều người không đồng tình với quyết định." | "Hai đô mua cả cầu thang. Mày đứng về phe nào: người mua hay thành phố?" |
+| "Cuối cùng, mọi chuyện đã được giải quyết." | "Cầu thang vẫn đứng đó. Giá vẫn hai đô. Chỉ có chủ là đổi." |
+
 - **Trung thực ở hook:** mọi chi tiết ở hook phải đúng theo tình tiết có nguồn; không phóng đại, không bịa số.
 - **Chuyển đoạn:** chuyển đoạn bằng câu cụ thể của chuyện, không dùng câu chung lặp lại.
 
@@ -79,6 +129,7 @@ Chưa điền. Cần 3 hook được duyệt và 3 hook bị loại từ các k�
 ## 11. Lịch sử thay đổi
 | Phiên bản | Ngày | Thay đổi | Bằng chứng (video/số liệu) |
 |---|---|---|---|
+| 1.4 | 2026-11-20 | Giọng đường phố có kiểm soát: bảng tiếng lóng/cảm thán/chửi thề nhẹ kèm ví dụ, danh sách không bao giờ dùng, quy tắc 60–90 giây, sáu kiểu mở và ba kiểu kết ghi vào `hook_pattern`/`ending_pattern` | Quyết định của Giám đốc 2026-11-20; YouTube advertiser-friendly + hate/harassment, TikTok Community Guidelines (kiểm 2026-11-20) |
 | 1.3 | 2026-11-18 | Bỏ câu mở/kết cố định; thêm quy tắc mở bài, vòng mở giữ chân và kết bài; căn vòng mở với twist trước giây 15 của Brand Guard | Issue #374 |
 | 1.2 | 2026-11-17 | Thời lượng kể tối đa 3 phút, ưu tiên ngắn gọn, theo quyết định của Giám đốc ngày 17/11/2026 | Issue #294, #307 |
 | 1.1 | 2026-11-15 | Đổi tên kênh thành **B52 Blast** (YouTube `@B52Blast`) theo quyết định của Giám đốc, thay cho Biết Thêm (`@bietthem.x`); chỉ đổi tên và handle, định vị, định dạng, nhân vật dẫn, giọng điệu, trụ cột và quy tắc giữ nguyên | — |

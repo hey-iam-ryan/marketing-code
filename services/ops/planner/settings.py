@@ -216,7 +216,7 @@ FRAME_KEYWORDS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 DEFAULT_BIBLE = BibleProfile(
-    version="1.3",
+    version="1.4",
     frames=tuple(
         BibleFrame(code=code, label=label, keywords=keywords)
         for code, (label, keywords) in FRAME_KEYWORDS.items()

@@ -11,7 +11,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import approval_resend
 import ops_status
 import package
-from content.test_text_pipeline import REPO_ROOT, SAMPLE_BRIEF, FakeRole, WRITER_MODEL, REVIEWER_MODEL, script_text, guard_response
+from content.test_text_pipeline import (
+    ANGLE_MODEL, REPO_ROOT, SAMPLE_BRIEF, FakeRole, REVIEWER_MODEL, WRITER_MODEL,
+    angle_option, angle_response, guard_response, script_text,
+)
+from content.story_angle import ANGLE_PATTERNS
 from content.text_pipeline import load_repo_tools
 from script_drafts import DraftError, ScriptDrafts
 from test_telegram_channel import FakeTransport
@@ -671,6 +675,34 @@ class DraftTest(unittest.TestCase):
         self.assertIn('<ghi-chu-viet-lai>', user)
         self.assertIn('mở đầu bằng bức điện giả', user)
         self.assertIn('trong nhịp Dispatcher kế tiếp', result['message'])
+
+    def test_revise_script_can_select_another_angle(self):
+        self._seed_draft()
+        self._jobs('script_review')
+        clients = self._use_clients()
+        options = [
+            angle_option(
+                pattern,
+                hook=f'Hook góc {index + 1}.',
+                hook_pattern=('hanh-dong', 'con-so', 'neu-la-ban', 'cau-trich', 'doi-lap')[index],
+                ending_pattern=('cau-noi-vong', 'cau-hoi-hai-phe', 'bai-hoc-sac')[index % 3],
+            )
+            for index, pattern in enumerate(ANGLE_PATTERNS)
+        ]
+        clients['angle'] = FakeRole(
+            ANGLE_MODEL, [angle_response(selected=1, options=options)], 'angle'
+        )
+
+        result = self.service.revise_script('vn-0001', 'kể theo góc 2')
+
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['requests']['angle'], 1)
+        import yaml
+        script = yaml.safe_load(
+            (self.root / 'packages' / 'vn-0001' / 'script.yaml').read_text(encoding='utf-8')
+        )
+        self.assertEqual(script['video']['angle']['hook'], 'Hook góc 2.')
+        self.assertEqual(script['video']['hook_pattern'], 'con-so')
 
     def test_revise_refuses_dispatcher_states_other_than_script_review(self):
         self._seed_draft()

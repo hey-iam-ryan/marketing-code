@@ -71,7 +71,7 @@ def script_doc() -> dict:
                 "visual": {
                     "type": "text_card",
                     "description": "Thẻ chữ mở đầu",
-                    "on_screen_text": "Mở đầu",
+                    "on_screen_text": "Mở đầu câu chuyện",
                     "text_render": "template",
                 },
             },
