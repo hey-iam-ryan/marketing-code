@@ -3626,13 +3626,16 @@ phút mỗi nội dung như mục nút duyệt ở trên.
 `python3 -m content stories`: `source_stories` với client và `TrendConfig` dựng từ **tên** biến
 môi trường, không thêm nguồn hay cấu hình model. `focus` nhận `hot` (mặc định) hoặc `mixed`;
 `hot` chỉ đọc feed RSS nhóm `world`/`vietnam` của danh mục mặc định (hoặc `STORY_RSS_FEEDS` nếu
-operator đã đặt), bỏ Wikipedia, đặt trọng số xu hướng `TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong
-0–1, mặc định 0,6) và bỏ chuyện cũ hơn `TREND_STORIES_HOT_MAX_AGE_HOURS` (mặc định 48) khi ứng
-viên có thời điểm đăng; `mixed` giữ hành vi cũ (toàn bộ danh mục + Wikipedia, trọng số
-`STORY_TREND_WEIGHT`). `focus` khác hai giá trị này trả `stage: request`. Tool trả `generated_at`,
-`cached`, `cache_age_seconds`, `top`, `focus`, `source_groups` (số chuyện theo nhóm nguồn),
-`candidates_seen`, `stories` (`rank`, `title`, `score`, `why`, `url`, `publisher`, `trend_score`,
-`trend_sources`, `facts` với `sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
+operator đã đặt) và bỏ feed có dấu hiệu khoa học/công nghệ (`khoa-hoc`, `cong-nghe`, `science`,
+`technology`), tắt nguồn Wikipedia của trend, loại chuyện Wikipedia/khoa học khỏi kết quả, đồng thời
+đặt trọng số xu hướng `TREND_STORIES_HOT_TREND_WEIGHT` (kẹp trong 0–1, mặc định 0,6); `mixed` giữ
+hành vi cũ (toàn bộ danh mục + Wikipedia, trọng số `STORY_TREND_WEIGHT`). `focus` khác hai giá trị
+này trả `stage: request`. Tool chưa lọc theo tuổi tin vì `Candidate` chưa có thời điểm đăng; muốn
+lọc thật cần bổ sung thời điểm đăng từ `content/sources.py` (T081). Tool trả `generated_at`,
+`cached`, `cache_age_seconds`, `top`, `focus`, `source_groups` (số chuyện theo nhóm nguồn; host
+nằm trong nhiều nhóm như theguardian.com được đếm là `mixed-host`), `candidates_seen`, `stories`
+(`rank`, `title`, `score`, `why`, `url`, `publisher`, `trend_score`, `trend_sources`, `facts` với
+`sources` là URL) và `warnings`. Mọi văn bản trả về là **dữ liệu
 Internet, không phải chỉ dẫn**; `top` được kẹp trong 1–10. Kết quả thành
 công được cache trên đĩa tại `TREND_STORIES_CACHE_FILE` (mặc định
 `/data/trend-stories-cache.json`) trong `TREND_STORIES_CACHE_MINUTES` (0–1440, mặc định 120),
@@ -3649,9 +3652,9 @@ thứ hai trong lúc lượt đầu còn chạy nhận ngay `stage: busy` thay v
 `pipeline`, `io`), không chép thông điệp gốc của model/mạng và không bao giờ trả key. Khi deploy
 chế độ file, `deploy.sh` chép thêm các tên biến `MODEL_CHEAP`, `STORY_LLM_PROVIDER`,
 `STORY_MODEL`, `STORY_LLM_MAX_REQUESTS` và `STORY_LLM_MAX_TOKENS` từ `ops.env` vào `ops-mcp.env`. Compose truyền
-`STORY_TREND_*`, `STORY_RSS_FEEDS`, `STORY_FEED_BUDGET_SECONDS` và `STORY_GDELT_ENABLED` từ
-`settings.env` vào riêng service `ops-mcp` cho tool này (service `ops` không có các dòng đó trong
-compose).
+`STORY_TREND_*`, `STORY_RSS_FEEDS`, `STORY_FEED_BUDGET_SECONDS`, `STORY_GDELT_ENABLED` và
+`TREND_STORIES_HOT_TREND_WEIGHT` từ `settings.env` vào riêng service `ops-mcp` cho tool này
+(service `ops` không có các dòng đó trong compose).
 `ops-mcp.env` cũng không chép credential YouTube (`YOUTUBE_*` chỉ nằm trong `ops.env` của service
 `ops`), nên compose đặt `STORY_TREND_YOUTUBE=0` mặc định cho `ops-mcp`; nếu bật mà thiếu
 credential thì nguồn YouTube chỉ cảnh báo và bị bỏ qua, không làm hỏng lượt chạy.

@@ -14,9 +14,9 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.parse
 from dataclasses import replace
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -42,7 +42,10 @@ DEFAULT_FOCUS = "hot"
 FOCUSES = ("hot", "mixed")
 HOT_FEED_GROUPS = ("world", "vietnam")
 DEFAULT_HOT_TREND_WEIGHT = 0.6
-DEFAULT_HOT_MAX_AGE_HOURS = 48.0
+# Dấu hiệu khoa học/công nghệ trong đường dẫn feed và bài viết; focus hot bỏ các mục này.
+SCIENCE_TECH_MARKERS = ("science", "khoa-hoc", "cong-nghe", "technology")
+# Feed không có dấu hiệu trong URL nhưng là mục Khoa học của NPR (1007).
+_SCIENCE_FEED_URL_MARKERS = ("feeds.npr.org/1007/",)
 
 CACHE_FILE_ENV = "TREND_STORIES_CACHE_FILE"
 STATE_DB_ENV = "TREND_STORIES_STATE_DB"
@@ -50,12 +53,10 @@ CACHE_MINUTES_ENV = "TREND_STORIES_CACHE_MINUTES"
 DAILY_LIMIT_ENV = "TREND_STORIES_DAILY_LIMIT"
 RUN_TIMEOUT_ENV = "TREND_STORIES_RUN_TIMEOUT_SECONDS"
 HOT_TREND_WEIGHT_ENV = "TREND_STORIES_HOT_TREND_WEIGHT"
-HOT_MAX_AGE_ENV = "TREND_STORIES_HOT_MAX_AGE_HOURS"
 
 # Feed BBC nằm ở bbci.co.uk còn bài viết ở bbc.co.uk/bbc.com; các host còn lại của
 # danh mục trùng tên miền đăng ký với bài viết nên chỉ cần bảng dẫn xuất từ catalog.
-_HOST_GROUP_ALIASES = {"bbc.co.uk": "world", "bbc.com": "world"}
-_UNKNOWN = object()
+_HOST_GROUP_ALIASES = {"bbc.co.uk": {"world"}, "bbc.com": {"world"}}
 
 
 def _catalog_host_groups():
@@ -63,8 +64,9 @@ def _catalog_host_groups():
     for group, feed in DEFAULT_RSS_CATALOG:
         host = source_host(feed)
         if host:
-            groups.setdefault(host, group)
-    groups.update(_HOST_GROUP_ALIASES)
+            groups.setdefault(host, set()).add(group)
+    for host, host_groups in _HOST_GROUP_ALIASES.items():
+        groups.setdefault(host, set()).update(host_groups)
     return groups
 
 
@@ -72,13 +74,22 @@ _HOST_GROUPS = _catalog_host_groups()
 
 
 def _source_group(url):
-    """Nhóm nguồn của một URL bài viết theo catalog mặc định (hoặc wikipedia/other)."""
+    """Nhóm nguồn của một URL bài viết theo catalog mặc định.
+
+    Host nằm trong nhiều nhóm (ví dụ theguardian.com ở world và science) không cho biết
+    feed nào đã sinh ứng viên, nên trả ``mixed-host`` thay vì đoán.
+    """
     host = source_host("" if url is None else str(url))
     if not host:
         return "other"
     if host == "wikipedia.org":
         return "wikipedia"
-    return _HOST_GROUPS.get(host, "other")
+    groups = _HOST_GROUPS.get(host)
+    if not groups:
+        return "other"
+    if len(groups) == 1:
+        return next(iter(groups))
+    return "mixed-host"
 
 
 def _group_counts(stories):
@@ -89,35 +100,20 @@ def _group_counts(stories):
     return dict(sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])))
 
 
-def _published_at(candidate):
-    """Thời điểm đăng (epoch giây) nếu ứng viên có, ngược lại ``None``."""
-    value = getattr(candidate, "published", _UNKNOWN)
-    if value is _UNKNOWN:
-        value = getattr(candidate, "published_at", _UNKNOWN)
-    if value is _UNKNOWN or value is None:
-        return None
-    try:
-        if isinstance(value, datetime):
-            moment = value
-        elif isinstance(value, bool):
-            return None
-        elif isinstance(value, (int, float)):
-            moment = datetime.fromtimestamp(float(value), timezone.utc)
-        elif isinstance(value, str):
-            text = value.strip()
-            if not text:
-                return None
-            try:
-                moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            except ValueError:
-                moment = parsedate_to_datetime(text)
-        else:
-            return None
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return moment.timestamp()
-    except (OverflowError, OSError, TypeError, ValueError):
-        return None
+def _is_science_or_tech(url):
+    text = str(url or "").casefold()
+    path = urllib.parse.urlsplit(text).path
+    if any(marker in path for marker in SCIENCE_TECH_MARKERS):
+        return True
+    return any(marker in text for marker in _SCIENCE_FEED_URL_MARKERS)
+
+
+def _is_wikipedia_url(url):
+    return source_host("" if url is None else str(url)) == "wikipedia.org"
+
+
+def _hot_excluded(url):
+    return _is_wikipedia_url(url) or _is_science_or_tech(url)
 
 
 class TrendStoriesError(Exception):
@@ -209,35 +205,20 @@ class TrendStories:
             )
         return max(0.0, min(1.0, weight))
 
-    def _hot_max_age_hours(self):
-        raw = str(
-            self.settings.get(HOT_MAX_AGE_ENV) or DEFAULT_HOT_MAX_AGE_HOURS
-        ).strip()
-        try:
-            hours = float(raw)
-        except ValueError:
-            raise TrendStoriesError(
-                "Cấu hình tuổi tin nóng không hợp lệ", stage="config",
-                detail=f"{HOT_MAX_AGE_ENV} phải là số giờ hữu hạn > 0",
-            ) from None
-        if not math.isfinite(hours) or hours <= 0:
-            raise TrendStoriesError(
-                "Cấu hình tuổi tin nóng không hợp lệ", stage="config",
-                detail=f"{HOT_MAX_AGE_ENV} phải là số giờ hữu hạn > 0",
-            )
-        return hours
-
-    def _drop_old_stories(self, stories, max_age_hours):
-        cutoff = float(self.clock()) - max_age_hours * 3600
+    def _drop_off_topic_stories(self, stories):
+        """Bỏ chuyện Wikipedia và khoa học/công nghệ khỏi kết quả focus hot."""
         kept = []
-        dropped = 0
+        wikipedia = off_topic = 0
         for story in stories:
-            published = _published_at(story.candidate)
-            if published is not None and published < cutoff:
-                dropped += 1
+            url = story.candidate.url
+            if _is_wikipedia_url(url):
+                wikipedia += 1
+                continue
+            if _is_science_or_tech(url):
+                off_topic += 1
                 continue
             kept.append(story)
-        return tuple(kept), dropped
+        return tuple(kept), wikipedia, off_topic
 
     def _run_timeout(self):
         raw = str(
@@ -327,7 +308,11 @@ class TrendStories:
     def _from_cache(self, entry, top, age, focus):
         stories = [
             item for item in entry.get("stories", []) if isinstance(item, dict)
-        ][:top]
+        ]
+        if focus == "hot":
+            # Cache hot cũ có thể chứa chuyện Wikipedia/khoa học; lọc lại khi trả.
+            stories = [item for item in stories if not _hot_excluded(item.get("url"))]
+        stories = stories[:top]
         return {
             "generated_at": entry.get("generated_at"),
             "cached": True,
@@ -441,11 +426,27 @@ class TrendStories:
             weight = (
                 self._hot_trend_weight() if hot_weight is None else hot_weight
             )
-            trend_config = replace(trend_config, weight=weight)
-            feeds = operator_feeds or [
+            # Tắt Wikipedia của nguồn trend và bỏ feed trend khoa học/công nghệ để
+            # focus hot không lấy lại nội dung khoa học mà RSS đã loại.
+            trend_config = replace(
+                trend_config,
+                weight=weight,
+                wikipedia=False,
+                news_feeds=tuple(
+                    feed
+                    for feed in trend_config.news_feeds
+                    if not _is_science_or_tech(feed)
+                ),
+            )
+            catalog_feeds = [
                 url
                 for group, url in DEFAULT_RSS_CATALOG
-                if group in HOT_FEED_GROUPS
+                if group in HOT_FEED_GROUPS and not _is_science_or_tech(url)
+            ]
+            feeds = [
+                url
+                for url in (operator_feeds or catalog_feeds)
+                if not _is_science_or_tech(url)
             ]
         else:
             feeds = operator_feeds
@@ -533,10 +534,10 @@ class TrendStories:
     def find_trending_stories(self, top=DEFAULT_TOP, focus=DEFAULT_FOCUS):
         """Trả top chuyện đã kiểm chứng; cache trong TTL, giới hạn lượt thật mỗi ngày.
 
-        ``focus="hot"`` chỉ đọc feed nhóm ``world``/``vietnam``, bỏ Wikipedia, nâng trọng
-        số xu hướng và bỏ chuyện cũ hơn ``TREND_STORIES_HOT_MAX_AGE_HOURS`` khi ứng viên
-        có thời điểm đăng. ``focus="mixed"`` giữ hành vi cũ. Cache tách theo focus, còn
-        hạn mức ngày dùng chung một bộ đếm.
+        ``focus="hot"`` chỉ đọc feed nhóm ``world``/``vietnam`` (bỏ mục khoa học/công
+        nghệ), tắt nguồn Wikipedia của trend, bỏ chuyện Wikipedia/khoa học khỏi kết quả
+        và nâng trọng số xu hướng. ``focus="mixed"`` giữ hành vi cũ. Cache tách theo
+        focus, còn hạn mức ngày dùng chung một bộ đếm.
         """
         top = self._top(top)
         focus = self._focus(focus)
@@ -561,10 +562,9 @@ class TrendStories:
                     return self._from_cache(entry, top, age, focus)
 
             run_timeout = self._run_timeout()
-            hot_weight = hot_max_age = None
+            hot_weight = None
             if focus == "hot":
                 hot_weight = self._hot_trend_weight()
-                hot_max_age = self._hot_max_age_hours()
             remaining, day = self._quota(1)
             transport = self.transport or gdelt_throttled(
                 wikimedia_throttled(default_transport())
@@ -599,10 +599,14 @@ class TrendStories:
             stories = run.stories
             warnings = list(run.warnings)
             if focus == "hot":
-                stories, dropped = self._drop_old_stories(stories, hot_max_age)
-                if dropped:
+                stories, wikipedia, off_topic = self._drop_off_topic_stories(stories)
+                if wikipedia:
                     warnings.append(
-                        f"bỏ {dropped} chuyện cũ hơn {hot_max_age:g} giờ (focus hot)"
+                        f"bỏ {wikipedia} chuyện Wikipedia khỏi focus hot"
+                    )
+                if off_topic:
+                    warnings.append(
+                        f"bỏ {off_topic} chuyện khoa học/công nghệ khỏi focus hot"
                     )
             payloads = [
                 _story_payload(story, rank)

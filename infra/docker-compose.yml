@@ -429,6 +429,7 @@ services:
       TREND_STORIES_CACHE_MINUTES: ${TREND_STORIES_CACHE_MINUTES:-120}
       TREND_STORIES_DAILY_LIMIT: ${TREND_STORIES_DAILY_LIMIT:-6}
       TREND_STORIES_RUN_TIMEOUT_SECONDS: ${TREND_STORIES_RUN_TIMEOUT_SECONDS:-600}
+      TREND_STORIES_HOT_TREND_WEIGHT: ${TREND_STORIES_HOT_TREND_WEIGHT:-0.6}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Asia/Saigon}
       # Kênh yêu cầu gửi lại duyệt; chỉ ghi tệp content_id đã kiểm vào volume hẹp,
       # không có quyền ghi vào DB duyệt hay hàng đợi đăng.
