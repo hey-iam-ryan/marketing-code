@@ -541,7 +541,12 @@ def _migrate_snapshots(conn: sqlite3.Connection) -> None:
     }
     for name, declaration in additions.items():
         if name not in columns:
-            conn.execute(f"ALTER TABLE snapshots ADD COLUMN {name} {declaration}")
+            try:
+                conn.execute(f"ALTER TABLE snapshots ADD COLUMN {name} {declaration}")
+            except sqlite3.OperationalError as exc:
+                # Tiến trình khác (collect/weekly) vừa thêm cùng cột sau lúc đọc PRAGMA.
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
 
 def _channel_snapshot(row: sqlite3.Row) -> ChannelSnapshotRow:

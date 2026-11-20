@@ -152,6 +152,28 @@ class VideoStoreTest(unittest.TestCase):
         snapshot = self.store.list_snapshots("youtube", "vid-1")[0]
         self.assertEqual(snapshot.analytics_reason, "analytics: not in response")
 
+    def test_migration_tolerates_a_column_added_by_another_process(self):
+        # Hai tiến trình mở DB cũ cùng lúc: tiến trình kia đã thêm cột giữa lúc đọc
+        # PRAGMA và lúc ALTER; migration không được làm chết lượt chạy.
+        from analyst import store as store_module
+
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE snapshots (id INTEGER)")
+        real_execute = conn.execute
+        calls = {"n": 0}
+
+        class RacingConn:
+            def execute(self, sql, *args):
+                if sql.startswith("ALTER TABLE") and calls["n"] == 0:
+                    calls["n"] += 1
+                    real_execute(sql, *args)  # tiến trình kia thêm trước
+                return real_execute(sql, *args)
+
+        store_module._migrate_snapshots(RacingConn())
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(snapshots)")}
+        self.assertIn("statistics_reason", columns)
+        self.assertIn("analytics_reason", columns)
+
     def test_old_schema_database_is_migrated_with_null_reasons(self):
         path = str(pathlib.Path(self.tmp.name) / "old.db")
         conn = sqlite3.connect(path)
