@@ -17,14 +17,17 @@ Vùng an toàn của Shorts (1080x1920), chốt ngày 2026-11-20:
 - Google Ads "universal safe zone" cho video dọc (dùng cho Shorts): trên 288 px
   (15%), dưới 672 px (35%), trái 48 px (4,4%), phải 192 px (17,8%). Bản 672 px dưới
   là cho quảng cáo có CTA; video organic không cần chừa sâu vậy.
-- TikTok In-Feed (file mẫu 720x1280 quy về 1080x1920): trên 240 px, dưới 660 px,
-  trái/phải 120 px, và cột nút phải rộng 300 px từ y=840 trở xuống.
+- TikTok In-Feed (file mẫu 720x1280): trên 240 px, dưới 660 px, trái/phải 120 px,
+  cột nút phải rộng 300 px từ y=840 trở xuống; nhân 1,5 khi quy về 1080x1920 được
+  360/990/180 px. Đây là tham chiếu, không phải khung dựng của kit.
 - Hợp của UI organic mà Giám đốc thấy (2026-11-20): trên ~10-14%, dưới ~20-25%,
   phải ~12-15%.
 
-Hợp đồng của kit chọn **trên 288 px, dưới 480 px, trái 96 px, phải 192 px**: chừa
-đủ thanh trên và cột nút phải theo Google, chừa đáy 25% theo UI organic/TikTok và
-giữ vùng dựng còn dùng được. Cột nội dung là 792 px, căn giữa trong hộp an toàn
+Hợp đồng của kit chọn **trên 288 px, dưới 480 px, trái 96 px, phải 192 px** cho
+YouTube Shorts: chừa đủ thanh trên và cột nút phải theo Google, chừa đáy 25% theo
+UI organic và giữ vùng dựng còn dùng được. Khung này không phủ hết UI TikTok
+in-feed (TikTok cần đáy sâu hơn); muốn bản TikTok-first phải tăng đáy theo số quy
+đổi ở trên. Cột nội dung là 792 px, căn giữa trong hộp an toàn
 (tâm x=492, lệch trái 48 px so với tâm khung để né cột nút phải).
 
 Không dùng thư viện ngoài; chỉ thư viện chuẩn và Chrome có sẵn (không tải mạng).
@@ -287,10 +290,14 @@ _PROBE_SCRIPT = r"""
       document.body.appendChild(pre);
     }
   }
-  setTimeout(reportOnce, 120);
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(reportOnce, reportOnce);
+  function reportAfterFonts() {
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(reportOnce, reportOnce);
+    } else {
+      reportOnce();
+    }
   }
+  setTimeout(reportAfterFonts, 120);
 })();
 </script>
 """
@@ -501,7 +508,7 @@ _VIDEO_SRC_RE = re.compile(
 
 def prepare_probe(html_text: str, kit_dir: str | Path) -> str:
     """Tài liệu tự chứa để Chrome đo: CSS kit inline, tắt animation, asset thay thế."""
-    root = Path(kit_dir)
+    root = Path(kit_dir).resolve()
     styles: list[str] = []
 
     def replace_link(match: re.Match[str]) -> str:
@@ -522,6 +529,12 @@ def prepare_probe(html_text: str, kit_dir: str | Path) -> str:
     )
     document = _ART_SRC_RE.sub(lambda match: match.group(1) + _ART_PLACEHOLDER + match.group(3), document)
     document = _IMAGE_SRC_RE.sub(lambda match: match.group(1) + _IMAGE_PLACEHOLDER + match.group(3), document)
+    base = f'<base href="{root.as_uri().rstrip("/")}/">'
+    head = re.search(r"<head\b[^>]*>", document, re.IGNORECASE)
+    if head is None:
+        document = base + document
+    else:
+        document = document[: head.end()] + base + document[head.end() :]
     inline = "\n".join(styles)
     reset = (
         "<style id=\"layout-probe-reset\">"

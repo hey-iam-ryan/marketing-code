@@ -109,11 +109,13 @@ Mọi cảnh template dùng **một hợp đồng bố cục** trong `kit/styles
 | Cột nội dung | 792 px, căn giữa hộp an toàn (tâm x=492) | một cột cho cả 30 biến thể |
 
 Số liệu đối chiếu ngày **2026-11-20**: Google Ads "universal safe zone" cho video dọc
-(Shorts) là 288/672/48/192 px; TikTok In-Feed (file 720x1280 quy về 1080x1920) là
-240/660/120/120 px, cột nút phải 300 px từ y=840. Bản 672 px dưới của Google là cho
-quảng cáo có CTA; UI organic mà Giám đốc thấy chiếm khoảng 10–14% trên, 20–25% dưới và
-12–15% phải (SocialKit/Reformat, đọc cùng ngày). Kit chọn **288/480/96/192** để né
-thanh trên và cột nút phải, vẫn chừa đáy 25% và giữ vùng dựng dùng được.
+(Shorts) là 288/672/48/192 px. TikTok In-Feed trên file mẫu 720x1280 là 240/660/120/120 px,
+cột nút phải 300 px từ y=840; nhân 1,5 khi quy về 1080x1920 được 360/990/180 px. Bản
+672 px dưới của Google là cho quảng cáo có CTA; UI organic mà Giám đốc thấy chiếm khoảng
+10–14% trên, 20–25% dưới và 12–15% phải (SocialKit/Reformat, đọc cùng ngày). Kit chọn
+**288/480/96/192** cho YouTube Shorts: né thanh trên và cột nút phải, chừa đáy 25% theo
+UI organic và giữ vùng dựng dùng được. Khung này không phủ hết UI TikTok in-feed (TikTok
+cần đáy sâu hơn); bản TikTok-first phải tăng đáy theo số quy đổi ở trên.
 
 `.scene-safe` căn giữa nhóm nội dung theo chiều dọc trong hộp; `.scene-body` là cột
 792 px dùng `--layout-gap` chung. Biến thể `tpl-*` chỉ đổi căn chữ/bố cục bên trong,
@@ -143,9 +145,11 @@ python3 -m unittest tests.test_layout_check -v
 ```
 
 Test tự bỏ qua phần Chrome khi máy không có trình duyệt; phần hình học thuần và hợp
-đồng CSS vẫn chạy ở mọi nơi. Trong image/CI có Chrome (Dockerfile cài headless shell),
-`tests/test_layout_check.py` chạy đủ 30 biến thể. Đặt `VIDEO_FACTORY_CHROME` nếu Chrome
-nằm ngoài các đường dẫn mặc định.
+đồng CSS vẫn chạy ở mọi nơi. Trong image video-factory (Dockerfile cài headless shell),
+`tests/test_layout_check.py` chạy đủ 30 biến thể. Probe đặt `<base>` về thư mục kit nên
+`../fonts/` trong CSS được tải khi font có mặt (image có Be Vietnam Pro); máy không có
+font đo bằng DejaVu/fallback và bảng ước lượng đã chừa 10% cho fallback rộng hơn. Đặt
+`VIDEO_FACTORY_CHROME` nếu Chrome nằm ngoài các đường dẫn mặc định.
 
 
 ## Giao thức file

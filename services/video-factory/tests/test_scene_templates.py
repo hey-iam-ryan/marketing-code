@@ -250,11 +250,11 @@ class CatalogTest(unittest.TestCase):
         self.assertIn("var(--layout-safe-bottom)", block)
         self.assertGreaterEqual(
             float(re.search(r"--layout-safe-top:\s*([\d.]+)px", CSS).group(1)),
-            0.12 * STAGE_HEIGHT,
+            0.15 * STAGE_HEIGHT,
         )
         self.assertGreaterEqual(
             float(re.search(r"--layout-safe-bottom:\s*([\d.]+)px", CSS).group(1)),
-            0.20 * STAGE_HEIGHT,
+            0.25 * STAGE_HEIGHT,
         )
 
     def test_text_classes_respect_the_font_size_floor(self):

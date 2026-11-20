@@ -125,8 +125,8 @@ class LayoutContractTest(unittest.TestCase):
 
     def test_safe_area_respects_current_shorts_guidance(self):
         # Google Ads universal vertical: top 15%, right 17.8% (checked 2026-11-20).
-        self.assertGreaterEqual(layout_check.SAFE_TOP, 0.12 * layout_check.STAGE_HEIGHT)
-        self.assertGreaterEqual(layout_check.SAFE_BOTTOM, 0.20 * layout_check.STAGE_HEIGHT)
+        self.assertGreaterEqual(layout_check.SAFE_TOP, 0.15 * layout_check.STAGE_HEIGHT)
+        self.assertGreaterEqual(layout_check.SAFE_BOTTOM, 0.25 * layout_check.STAGE_HEIGHT)
         self.assertGreaterEqual(layout_check.SAFE_RIGHT, 0.12 * layout_check.STAGE_WIDTH)
         self.assertGreaterEqual(layout_check.SAFE_LEFT, 0.05 * layout_check.STAGE_WIDTH)
 
@@ -233,6 +233,36 @@ class KitSamplesUseTheContractTest(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertIn("scene-safe", text)
                 self.assertIn("scene-body", text)
+
+
+class ProbeDocumentTest(unittest.TestCase):
+    def test_probe_uses_the_kit_as_base_for_relative_font_urls(self):
+        with tempfile.TemporaryDirectory(prefix="layout-kit-") as name:
+            kit = Path(name) / "kit"
+            kit.mkdir()
+            (kit / "styles.css").write_text(
+                '@font-face{font-family:"X";src:url("../fonts/X.ttf")}',
+                encoding="utf-8",
+            )
+            html = (
+                '<!doctype html><html><head>'
+                '<link rel="stylesheet" href="kit/styles.css">'
+                "</head><body></body></html>"
+            )
+            probe = layout_check.prepare_probe(html, kit)
+            base = kit.resolve().as_uri().rstrip("/") + "/"
+        self.assertIn(f'<base href="{base}">', probe)
+        self.assertIn("../fonts/X.ttf", probe)
+        self.assertNotIn('href="kit/styles.css"', probe)
+
+    def test_probe_waits_for_fonts_before_reporting(self):
+        with tempfile.TemporaryDirectory(prefix="layout-kit-") as name:
+            probe = layout_check.prepare_probe(
+                "<html><head></head><body></body></html>", name
+            )
+        self.assertIn("document.fonts.ready", probe)
+        self.assertIn("setTimeout(reportAfterFonts, 120)", probe)
+        self.assertNotIn("setTimeout(reportOnce, 120)", probe)
 
 
 class ChromeLayoutTest(unittest.TestCase):
