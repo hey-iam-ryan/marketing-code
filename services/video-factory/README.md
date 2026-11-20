@@ -286,6 +286,45 @@ chọn ở gói script. Prompt writer (T050) đã sinh hai nhãn này từ tập
 `scripts/scene_script.py`; khi tải thư viện, đặt `mood`/`kind` trong manifest theo đúng
 tập đó để nhạc và hiệu ứng khớp kịch bản.
 
+### Dựng thư viện audio
+
+Công cụ vận hành `scripts/build-audio-library.py` đọc catalog tiêu đề file Commons đã
+commit tại `templates/audio-library.catalog.json` (đã đối chiếu ngày 2026-11-20), chỉ
+nhận giấy phép public domain/CC0/CC BY/CC BY-SA, tải file vào `music/` + `effects/`,
+và ghi `manifest.json` phiên bản 1. Mục không đạt giấy phép, host, đuôi file hoặc giới
+hạn 20 MB bị báo lý do và bỏ qua; manifest chỉ liệt kê file đã nhận và lệnh trả mã 1
+nếu có mục bị bỏ qua. Chạy lại an toàn: file cùng sha256 được giữ nguyên, manifest chỉ
+đổi khi nội dung đổi. Không cần key và không commit file âm thanh.
+
+Chạy từ bản deploy trên server (mặc định `$HOME/marketing-deploy/src`) và thử
+`--dry-run` trước; dry-run chỉ in kế hoạch, không tải hay ghi gì:
+
+```sh
+cd "$HOME/marketing-deploy/src"
+python3 scripts/build-audio-library.py \
+  --catalog templates/audio-library.catalog.json \
+  --out /srv/marketing/audio --dry-run
+```
+
+Thư mục `/srv/marketing/audio` có thể vẫn thuộc `root` (Compose tạo bằng
+`create_host_path`), nên lần ghi thật cần `sudo` hoặc chown cho user vận hành trước:
+
+```sh
+sudo mkdir -p /srv/marketing/audio
+sudo chown "$(id -un):$(id -gn)" /srv/marketing/audio   # hoặc giữ quyền root và dùng sudo
+python3 scripts/build-audio-library.py \
+  --catalog templates/audio-library.catalog.json \
+  --out /srv/marketing/audio
+```
+
+Mount read-only thấy file mới ngay, nhưng nên khởi động lại container để chắc chắn;
+nếu không, lần render kế tiếp vẫn đọc manifest mới:
+
+```sh
+cd "$HOME/marketing-deploy/infra"
+docker compose --profile video restart video-factory
+```
+
 ## POC giọng đọc (T008)
 
 Bộ POC so **VieNeu-TTS v3 Turbo (Apache-2.0)**, **Kokoro** và **tự thu âm** trên cùng
