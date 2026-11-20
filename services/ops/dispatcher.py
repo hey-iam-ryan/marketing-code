@@ -90,7 +90,11 @@ DEFAULT_STATUS_FILE = "/ops-status/dispatcher-status.json"
 DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
 STATUS_SNAPSHOT_VERSION = 1
 STATUS_SNAPSHOT_MAX_AGE_SECONDS = 300
-ACTIVITY_FEED_VERSION = 1
+# Bản của dispatcher-activity.json. Bản 2 (T078) thêm bước con, cổng, hash, vai và
+# videoId/publishAt **theo kiểu cộng thêm**: mọi trường của bản 1 giữ nguyên nghĩa, nên
+# consumer cũ bỏ qua trường lạ vẫn đọc được; reader kiểm tra `>= 1` (kanban-mirror,
+# plugin) nhận cả bản 2. Xem docstring ``build_activity_feed`` để biết từng bản.
+ACTIVITY_FEED_VERSION = 2
 ACTIVITY_WINDOW_SECONDS = 7 * 24 * 60 * 60
 ACTIVITY_MAX_JOBS = 200
 ACTIVITY_MAX_EVENTS_PER_JOB = 50
@@ -1845,8 +1849,10 @@ def _feed_publish(raw: object) -> dict[str, Any]:
     """Link/mã video/thời điểm đăng từ giá trị reader trả về.
 
     Reader cũ trả chuỗi ``remote_id`` (YouTube: mã video 11 ký tự). Hợp đồng mới cho
-    phép mapping ``{link, video_id, published_at, account}``; cả hai đều được nhận để
-    ``runner.py`` (T075) nâng cấp sau mà không phải sửa feed. Link chỉ nhận URL
+    phép mapping ``{link, video_id, published_at, account, remote_id}``; cả hai đều được
+    nhận. ``remote_id`` là giá trị cũ dùng cho ``publish_link`` (bằng chứng đã đăng trên
+    thẻ Kanban) khi mapping không có ``link`` http(s); nhờ vậy ``runner.py`` trả mapping
+    để có ``publishAt`` mà không mất dòng "Published link" của bản cũ. Link chỉ nhận URL
     ``http(s)`` — chuỗi khác (``javascript:``, ``ftp:``) bị bỏ, không đưa lên dashboard.
     """
     result: dict[str, Any] = {
@@ -1854,6 +1860,7 @@ def _feed_publish(raw: object) -> dict[str, Any]:
         "video_id": None,
         "published_at": None,
         "account": None,
+        "remote_id": None,
     }
     if isinstance(raw, Mapping):
         link = raw.get("link")
@@ -1864,6 +1871,9 @@ def _feed_publish(raw: object) -> dict[str, Any]:
         video = raw.get("video_id", raw.get("videoId"))
         if isinstance(video, str) and video.strip():
             result["video_id"] = _sanitize_feed_link(video, limit=64)
+        remote = raw.get("remote_id")
+        if isinstance(remote, str) and remote.strip():
+            result["remote_id"] = _sanitize_feed_link(remote, limit=64)
         published = _feed_epoch(raw.get("published_at", raw.get("publishAt")))
         result["published_at"] = published
         account = raw.get("account")
@@ -1905,7 +1915,13 @@ def _activity_job(
     steps_truncated = len(steps) > step_limit
     steps = steps[-step_limit:] if step_limit else []
     gate_steps = _feed_steps(store.latest_step_events(job.content_id))
-    publish = {"link": None, "video_id": None, "published_at": None, "account": None}
+    publish = {
+        "link": None,
+        "video_id": None,
+        "published_at": None,
+        "account": None,
+        "remote_id": None,
+    }
     raw_publish: object = None
     if publish_reader is not None:
         try:
@@ -1919,6 +1935,10 @@ def _activity_job(
         publish_link = _sanitize_feed_link(raw_publish)
     elif publish["link"] is not None:
         publish_link = publish["link"]
+    elif publish["remote_id"] is not None:
+        # Mapping của runner giữ ``remote_id`` cho dòng "Published link" như hợp đồng
+        # chuỗi cũ, còn ``link`` chỉ dành cho URL http(s) thật.
+        publish_link = publish["remote_id"]
     brand_guard = _feed_brand_guard(
         packages_root, job.content_id, manifest_cache
     )
@@ -2050,13 +2070,14 @@ def build_activity_feed(
     hai yêu cầu duyệt và link đăng nếu Ops biết. Không có chat id, đường dẫn tuyệt đối
     hay nguyên văn nội dung Internet.
 
-    T078 bổ sung **theo kiểu cộng thêm** (feed giữ ``version: 1``): ``gates`` (sáu cổng),
-    ``steps`` (bước con voice/motion/frame_review/render_director/render/factcheck/
-    package_qa), ``script_hash``, ``package_hash``, ``actor``, ``videoId``/``publishAt``.
-    T084 thêm ``director`` (kết quả Đạo diễn dựng đọc từ ``director.json`` của gói, hoặc
-    ``None`` khi gói chưa có/tệp hỏng). Reader cũ bỏ qua trường lạ; consumer kiểm tra
-    version bằng dấu ``!=`` (kanban-mirror) vẫn đọc được, nên việc tăng version chờ tới
-    khi service đó nhận ``>=``.
+    **Bản 2** (:data:`ACTIVITY_FEED_VERSION`) là bản 1 cộng thêm, không đổi nghĩa trường
+    cũ: mỗi job thêm ``gates`` (sáu cổng), ``steps`` (bước con voice/motion/frame_review/
+    render_director/render/factcheck/package_qa, tối đa 40, ``steps_truncated`` khi cắt),
+    ``script_hash``, ``package_hash``, ``actor`` (vai đang giữ job), ``videoId``,
+    ``publishAt``, ``publish_account`` và ``director`` (kết quả Đạo diễn dựng, T084);
+    mỗi sự kiện chuyển trạng thái thêm ``actor``. Reader cũ bỏ qua trường lạ; reader
+    kiểm tra phiên bản bằng ``>= 1`` (kanban-mirror, plugin) đọc được cả bản 1 và 2, nên
+    Ops nâng version không phải chờ service khác.
 
     Tệp luôn nằm dưới ``max_bytes`` (mặc định :data:`ACTIVITY_FEED_MAX_BYTES`): quá
     ngân sách thì cắt bước con của job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ —

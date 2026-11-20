@@ -91,7 +91,11 @@ DEFAULT_STATE_PATH = "/state/state.json"
 STATE_ENV = "KANBAN_MIRROR_STATE_PATH"
 LOCK_SUFFIX = ".lock"
 STATE_VERSION = 1
-ACTIVITY_VERSION = 1
+# Bản thấp nhất của feed Ops mà mirror đọc được. Ops ghi ``version: 2`` (T078 thêm
+# bước con, cổng, hash, vai và videoId/publishAt theo kiểu cộng thêm); mirror nhận
+# mọi bản ``>= 1`` vì trường lạ bị bỏ qua, nhờ vậy Ops nâng version không cần chờ
+# mirror. Chỉ từ chối bản cũ hơn hoặc giá trị không phải số nguyên.
+ACTIVITY_MIN_VERSION = 1
 BOTTLENECK_VERSION = 1
 MAX_JOBS = 200
 MAX_EVENTS_PER_JOB = 50
@@ -435,7 +439,13 @@ def _read_activity(path: str) -> list[dict[str, Any]]:
     except ValueError:
         _LOG.warning("dòng thời gian %s không phải JSON hợp lệ; bỏ nhịp này", path)
         return []
-    if not isinstance(data, Mapping) or data.get("version") != ACTIVITY_VERSION:
+    version = data.get("version") if isinstance(data, Mapping) else None
+    if (
+        not isinstance(data, Mapping)
+        or isinstance(version, bool)
+        or not isinstance(version, int)
+        or version < ACTIVITY_MIN_VERSION
+    ):
         _LOG.warning("dòng thời gian %s sai phiên bản; bỏ nhịp này", path)
         return []
     jobs = data.get("jobs")

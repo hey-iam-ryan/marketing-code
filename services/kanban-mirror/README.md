@@ -212,7 +212,11 @@ Thẻ ghim **📊 7-day bottleneck** nằm cùng board, ví dụ:
 ## Dữ liệu vào
 
 Dispatcher ghi nguyên tử `/ops-status/dispatcher-activity.json` (`DISPATCHER_ACTIVITY_FILE`), gồm
-job còn chạy hoặc kết thúc trong 7 ngày, tối đa 200 job và 50 sự kiện mỗi job. Mỗi job có:
+job còn chạy hoặc kết thúc trong 7 ngày, tối đa 200 job và 50 sự kiện mỗi job. Mirror nhận
+`version` là **số nguyên ≥ 1** (không nhận `true`/`false`, chuỗi hay số thực): Ops ghi bản
+`2` từ T078 (thêm `gates`, `steps`, hash, `actor`, `videoId`/`publishAt`, `director` theo
+kiểu cộng thêm), mirror bỏ qua trường lạ nên bản `1` và mọi bản mới hơn vẫn đọc được. Mỗi
+job có:
 
 - `content_id`, `card_number`, `title` (đã lọc), `state`, `active`, `stopped`, `step_attempts`;
 - `last_error` đã làm sạch, `state_since`, `created_at`, `updated_at`;

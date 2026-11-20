@@ -1577,13 +1577,21 @@ def _approval_feed_reader(
 
 def _publish_feed_reader(
     approvals: _Approvals | None,
-) -> Callable[[str], str | None] | None:
-    """Link/mã đăng đã biết từ hàng đợi đang dùng chung trong tiến trình Ops."""
+) -> Callable[[str], dict[str, object] | None] | None:
+    """Mã video, giờ hẹn và tài khoản đã biết từ hàng đợi đang dùng chung trong Ops.
+
+    Trả mapping theo hợp đồng mới của feed (T078): ``remote_id`` giữ nguyên giá trị
+    chuỗi cũ cho dòng "Published link" trên thẻ Kanban, ``video_id`` cho tab Pipeline,
+    ``published_at`` là **giờ đăng theo lịch** (``status.publishAt`` của YouTube, T075)
+    và ``account`` là tài khoản đích. Chỉ trả khi đã có ít nhất một trong hai giá trị,
+    để job chưa đăng không tạo dòng rỗng.
+    """
     queues = getattr(approvals, 'account_queues', None)
     if not isinstance(queues, Mapping) or not queues:
         return None
 
-    def read(content_id: str) -> str | None:
+    def read(content_id: str) -> dict[str, object] | None:
+        scheduled: dict[str, object] | None = None
         for account in sorted(queues):
             queue = queues[account]
             get = getattr(queue, 'get', None)
@@ -1593,10 +1601,30 @@ def _publish_feed_reader(
                 job = get(content_id, account)
             except Exception:  # noqa: BLE001
                 continue
-            remote = getattr(job, 'remote_id', None) if job is not None else None
-            if isinstance(remote, str) and remote.strip():
-                return remote.strip()
-        return None
+            if job is None:
+                continue
+            remote = getattr(job, 'remote_id', None)
+            remote = remote.strip() if isinstance(remote, str) else ''
+            publish_at = getattr(job, 'publish_at', None)
+            entry: dict[str, object] = {}
+            if remote:
+                entry['remote_id'] = remote
+                entry['video_id'] = remote
+            if (
+                isinstance(publish_at, (int, float))
+                and not isinstance(publish_at, bool)
+                and publish_at > 0
+            ):
+                entry['published_at'] = float(publish_at)
+            if not entry:
+                continue
+            entry['account'] = account
+            if remote:
+                # Mã đăng là bằng chứng mạnh nhất; giữ thứ tự ưu tiên của bản cũ.
+                return entry
+            if scheduled is None:
+                scheduled = entry
+        return scheduled
 
     return read
 
