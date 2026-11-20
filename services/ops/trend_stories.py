@@ -38,7 +38,7 @@ MAX_DAILY_LIMIT = 50
 DEFAULT_RUN_TIMEOUT_SECONDS = 600
 MAX_RUN_TIMEOUT_SECONDS = 899
 
-DEFAULT_FOCUS = "hot"
+DEFAULT_FOCUS = "mixed"
 FOCUSES = ("hot", "mixed")
 HOT_FEED_GROUPS = ("world", "vietnam")
 DEFAULT_HOT_TREND_WEIGHT = 0.6
@@ -130,6 +130,8 @@ def _story_payload(story, rank):
         "rank": rank,
         "title": story.candidate.title,
         "score": story.score,
+        "story_score": story.story_score,
+        "hook_detail": story.hook_detail,
         "why": story.reason,
         "url": story.candidate.url,
         "publisher": story.candidate.publisher,
@@ -139,6 +141,31 @@ def _story_payload(story, rank):
             {"text": fact.text, "sources": list(fact.sources)} for fact in story.facts
         ],
     }
+
+
+def _cached_story(item):
+    """Chuẩn hóa story trong cache cũ: luôn có ``story_score`` và ``hook_detail`` có nguồn."""
+    story = dict(item)
+    story.setdefault("story_score", 0)
+    hook = story.get("hook_detail")
+    if isinstance(hook, str) and hook.strip():
+        return story
+    chosen = ""
+    best = -1
+    for fact in story.get("facts") or ():
+        if not isinstance(fact, dict):
+            continue
+        text = fact.get("text")
+        sources = fact.get("sources")
+        if (
+            isinstance(text, str)
+            and text.strip()
+            and isinstance(sources, (list, tuple))
+            and len(sources) > best
+        ):
+            chosen, best = text, len(sources)
+    story["hook_detail"] = chosen
+    return story
 
 
 class TrendStories:
@@ -183,7 +210,10 @@ class TrendStories:
         if text not in FOCUSES:
             raise TrendStoriesError(
                 "focus không hợp lệ", stage="request",
-                detail="focus phải là 'hot' (tin nóng) hoặc 'mixed' (như trước)",
+                detail=(
+                    "focus phải là 'mixed' (mặc định, chuyện lạ có thật) hoặc 'hot' "
+                    "(tin thời sự, chỉ khi Giám đốc hỏi)"
+                ),
             )
         return text
 
@@ -307,7 +337,9 @@ class TrendStories:
 
     def _from_cache(self, entry, top, age, focus):
         stories = [
-            item for item in entry.get("stories", []) if isinstance(item, dict)
+            _cached_story(item)
+            for item in entry.get("stories", [])
+            if isinstance(item, dict)
         ]
         if focus == "hot":
             # Cache hot cũ có thể chứa chuyện Wikipedia/khoa học; lọc lại khi trả.
@@ -534,10 +566,11 @@ class TrendStories:
     def find_trending_stories(self, top=DEFAULT_TOP, focus=DEFAULT_FOCUS):
         """Trả top chuyện đã kiểm chứng; cache trong TTL, giới hạn lượt thật mỗi ngày.
 
-        ``focus="hot"`` chỉ đọc feed nhóm ``world``/``vietnam`` (bỏ mục khoa học/công
-        nghệ), tắt nguồn Wikipedia của trend, bỏ chuyện Wikipedia/khoa học khỏi kết quả
-        và nâng trọng số xu hướng. ``focus="mixed"`` giữ hành vi cũ. Cache tách theo
-        focus, còn hạn mức ngày dùng chung một bộ đếm.
+        ``focus="mixed"`` là mặc định: mọi nhóm nguồn + Wikipedia, thiên chuyện lạ có
+        thật theo điểm chất kể. ``focus="hot"`` chỉ dùng khi Giám đốc hỏi thời sự: chỉ đọc
+        feed nhóm ``world``/``vietnam`` (bỏ mục khoa học/công nghệ), tắt nguồn Wikipedia
+        của trend, bỏ chuyện Wikipedia/khoa học khỏi kết quả và nâng trọng số xu hướng.
+        Cache tách theo focus, còn hạn mức ngày dùng chung một bộ đếm.
         """
         top = self._top(top)
         focus = self._focus(focus)
