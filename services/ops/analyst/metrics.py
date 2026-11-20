@@ -88,7 +88,15 @@ Transport = Callable[
 
 _TRANSIENT_HTTP_CODES = frozenset({408, 429})
 _UNAVAILABLE_HTTP_CODES = frozenset({400, 403, 404, 410})
-_SCOPE_FORBIDDEN_REASONS = frozenset({"forbidden", "insufficientPermissions"})
+# Lý do 403 lâu dài: thiếu scope/quyền, hoặc API chưa bật trong dự án Google Cloud. Lỗi kiểu
+# mới của Google đặt lý do trong ``error.details[].reason`` (vd. ACCESS_TOKEN_SCOPE_INSUFFICIENT).
+_SCOPE_FORBIDDEN_REASONS = frozenset({
+    "forbidden",
+    "insufficientPermissions",
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    "SERVICE_DISABLED",
+    "accessNotConfigured",
+})
 _QUOTA_REASONS = frozenset(
     {
         "quotaExceeded",
@@ -579,9 +587,15 @@ class YoutubeMetricsClient:
                 )
             if reasons & _SCOPE_FORBIDDEN_REASONS:
                 return status, {}, self._reason(reason_stage or stage, status, raw)
-            # 403 không rõ là thiếu scope: coi là tạm thời để không bỏ checkpoint oan.
+            # 403 không rõ là thiếu scope: coi là tạm thời để không bỏ checkpoint oan; kèm mã lý
+            # do của API (chỉ mã đã kiểm dạng) để người vận hành biết phải sửa gì.
+            codes = ", ".join(sorted(code for code in reasons if _API_CODE_RE.fullmatch(code)))
             raise MetricsTransient(
-                self._safe(f"{stage}: HTTP 403 không rõ nguyên nhân, thử lại sau")
+                self._safe(
+                    f"{stage}: HTTP 403 không rõ nguyên nhân"
+                    + (f" ({codes})" if codes else "")
+                    + ", thử lại sau"
+                )
             )
         if not 200 <= status < 300:
             return status, {}, self._reason(reason_stage or stage, status, raw)
@@ -632,7 +646,7 @@ _API_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,39}")
 
 
 def _first_error_reason(raw: bytes) -> str:
-    """Lấy ``error.errors[].reason`` đầu tiên (fallback ``error.status``)."""
+    """Lấy ``error.errors[].reason`` rồi ``error.details[].reason`` đầu tiên (fallback ``error.status``)."""
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -642,13 +656,14 @@ def _first_error_reason(raw: bytes) -> str:
     error = data.get("error")
     if not isinstance(error, Mapping):
         return ""
-    entries = error.get("errors")
-    if isinstance(entries, list):
-        for entry in entries:
-            if isinstance(entry, Mapping):
-                reason = entry.get("reason")
-                if isinstance(reason, str) and _API_CODE_RE.fullmatch(reason.strip()):
-                    return reason.strip()
+    for key in ("errors", "details"):
+        entries = error.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    reason = entry.get("reason")
+                    if isinstance(reason, str) and _API_CODE_RE.fullmatch(reason.strip()):
+                        return reason.strip()
     status = error.get("status")
     if isinstance(status, str) and _API_CODE_RE.fullmatch(status.strip()):
         return status.strip()
@@ -673,11 +688,12 @@ def _error_reasons(raw: bytes) -> set[str]:
     if not isinstance(error, Mapping):
         return set()
     reasons: set[str] = set()
-    entries = error.get("errors")
-    if isinstance(entries, list):
-        for entry in entries:
-            if isinstance(entry, Mapping) and isinstance(entry.get("reason"), str):
-                reasons.add(entry["reason"])
+    for key in ("errors", "details"):
+        entries = error.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, Mapping) and isinstance(entry.get("reason"), str):
+                    reasons.add(entry["reason"])
     status = error.get("status")
     if isinstance(status, str):
         reasons.add(status)
