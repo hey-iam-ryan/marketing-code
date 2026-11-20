@@ -189,6 +189,8 @@ DEFAULT_STATE_DB = "/data/ops-approvals.db"
 REPORT_TIMEZONE_ENV = "REPORT_TIMEZONE"
 DEFAULT_TIMEZONE = "Asia/Saigon"
 APPROVAL_POLL_INTERVAL_SECONDS = 1.0
+# T055: getMe lỗi thì tạm dừng hỏi lại trong 5 phút, tránh chặn thread poll mỗi tin.
+OWN_BOT_ID_RETRY_SECONDS = 300.0
 PROCESSING_TEXT = "Đang xử lý…"
 DEFAULT_DELEGATION_HOURS = 24.0
 DEFAULT_DELEGATION_VIDEOS = 3
@@ -1359,6 +1361,27 @@ def _reply_is_topic_root(
     if isinstance(thread_id, bool) or not isinstance(thread_id, int):
         return False
     return reply_id == thread_id
+
+
+# Chỉ những lỗi 400 này nghĩa là **tin được trả lời** không còn/không cùng topic;
+# gửi lại không kèm trả lời là an toàn. Lỗi 400 khác (sai chat, thiếu quyền…), 413,
+# hay 2xx nhưng `ok:false`/không phải JSON thì **không** thử lại: gửi lặp tin duyệt
+# hoặc tải video lần hai còn tệ hơn lỗi gốc.
+_MISSING_REPLY_TARGET_HINTS = (
+    "message to be replied not found",
+    "message to reply not found",
+    "replied message not found",
+    "reply message not found",
+    "thread not found",
+)
+
+
+def _missing_reply_target(exc: PermanentError) -> bool:
+    """``PermanentError`` có phải HTTP 400 báo tin trả lời/chuỗi không tìm thấy."""
+    text = str(exc).casefold()
+    if "http 400" not in text:
+        return False
+    return any(hint in text for hint in _MISSING_REPLY_TARGET_HINTS)
 
 
 def delegation_limits(
@@ -3343,6 +3366,7 @@ class ApprovalService:
         self._thread_root = thread_root
         # Id của chính bot (getMe, cache); dùng để nhận ủy quyền khi trả lời lời nhân viên.
         self._bot_id: int | None = None
+        self._bot_id_retry_at: float = 0.0
         self._notify_lock = threading.Lock()
         # Dùng chung cho thread callback và thread Dispatcher: kiểm hạn mức, ghi quyết
         # định tự duyệt và xếp hàng là một khối, nên hai nhịp không thể vượt trần.
@@ -4067,16 +4091,27 @@ class ApprovalService:
     # ------------------------------------------------------------ ủy quyền
 
     def _own_bot_id(self) -> int | None:
-        """Id của chính bot Ops lấy từ ``getMe``, cache sau lần đầu; lỗi trả ``None``.
+        """Id của chính bot Ops lấy từ ``getMe``; cache id và cả lần lỗi.
 
         Dùng để nhận lệnh ủy quyền khi Giám đốc **trả lời một dòng nhân viên** trong
-        topic chung (dòng đó do chính bot Ops gửi). Không cache lỗi: lần sau thử lại.
+        topic chung (dòng đó do chính bot Ops gửi). Lỗi được nhớ ``OWN_BOT_ID_RETRY_SECONDS``
+        để thread poll không gọi ``getMe`` lại cho từng tin; hết hạn thì thử lại. Trong
+        lúc lỗi, mọi lệnh dạng trả lời bị từ chối (fail closed), không cấp quyền.
         """
         if self._bot_id is not None:
             return self._bot_id
+        now = float(self._clock())
+        if now < self._bot_id_retry_at:
+            return None
         try:
             data = self._call("getMe", {})
         except (TransientError, PermanentError):
+            self._bot_id_retry_at = now + OWN_BOT_ID_RETRY_SECONDS
+            logging.getLogger(__name__).warning(
+                "Không đọc được getMe; tạm không nhận ủy quyền bằng trả lời"
+                " trong %s giây",
+                int(OWN_BOT_ID_RETRY_SECONDS),
+            )
             return None
         result = data.get("result")
         raw = result.get("id") if isinstance(result, Mapping) else None
@@ -7307,8 +7342,8 @@ class ApprovalService:
                 ),
                 self._transport,
             )
-        except PermanentError:
-            if "reply_parameters" not in fields:
+        except PermanentError as exc:
+            if "reply_parameters" not in fields or not _missing_reply_target(exc):
                 raise
             # Tin gốc lạc topic: tải lại video không kèm trả lời, đúng một lần.
             fields.pop("reply_parameters", None)
@@ -7537,16 +7572,18 @@ class ApprovalService:
     ) -> dict:
         """Gọi Bot API; nếu trả lời vào chuỗi bị 400 thì gửi lại **một lần** không kèm.
 
-        Telegram từ chối trả lời vào tin của chat/topic khác (kể cả
-        ``allow_sending_without_reply``), trả ``PermanentError``. Một tin gốc lạc
-        topic không được phép làm mất yêu cầu duyệt: bỏ ``reply_parameters`` và gửi
-        lại đúng một lần; phần nối chuỗi mất, nút duyệt thì không. Ghi WARNING không
-        có chat/topic/token. Lỗi ở lần gửi lại được ném như cũ.
+        Chỉ thử lại khi Telegram trả **HTTP 400** với mô tả "message to be replied not
+        found"/"thread not found" — tức là tin gốc không còn hoặc khác topic. Lỗi 400
+        khác (sai chat, thiếu quyền), 413, 2xx nhưng ``ok:false`` hoặc không phải JSON
+        thì **không** thử lại: gửi lặp tin duyệt/video còn tệ hơn lỗi gốc. Bỏ
+        ``reply_parameters`` và gửi lại đúng một lần; phần nối chuỗi mất, nút duyệt
+        thì không. Ghi WARNING không có chat/topic/token. Lỗi ở lần gửi lại được ném
+        như cũ.
         """
         try:
             return self._call(method, params)
-        except PermanentError:
-            if "reply_parameters" not in params:
+        except PermanentError as exc:
+            if "reply_parameters" not in params or not _missing_reply_target(exc):
                 raise
             retry = dict(params)
             retry.pop("reply_parameters", None)

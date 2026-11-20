@@ -31,7 +31,6 @@ import telegram_topics
 import x_intent
 from department_narrator import (
     DepartmentNarrator,
-    NarratorSettings,
     NarratorStore,
     department_narrator_settings_from_env,
 )
@@ -1532,19 +1531,7 @@ def build_department_narrator(
         return None
 
     if packages_root is not None:
-        settings = NarratorSettings(
-            chat_id=settings.chat_id,
-            thread_id=settings.thread_id,
-            state_db=settings.state_db,
-            dispatcher_db=settings.dispatcher_db,
-            packages_root=packages_root,
-            queues=settings.queues,
-            telegram_chat_id=settings.telegram_chat_id,
-            max_attempts=settings.max_attempts,
-            backoff_base_seconds=settings.backoff_base_seconds,
-            backoff_max_seconds=settings.backoff_max_seconds,
-            backfill_window_seconds=settings.backfill_window_seconds,
-        )
+        settings = replace(settings, packages_root=packages_root)
 
     store: NarratorStore | None = None
     try:

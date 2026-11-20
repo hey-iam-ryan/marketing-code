@@ -926,10 +926,13 @@ phần đó về **một topic** khi Giám đốc muốn cả phòng ban trao đ
   đổi. Bật một topic **không** nới lỏng bất kỳ luật duyệt nào.
 - Khi topic phòng ban trùng đúng topic duyệt, tin duyệt trả lời **tin gốc của chuỗi video**.
   `narrator_roots` lưu kèm chat/thread lúc tạo tin gốc và Ops chỉ trả lời khi cả hai trùng
-  topic hiệu lực; tin gốc của topic cũ bị bỏ qua (không bao giờ trả lời chéo topic). Nếu
-  Telegram vẫn từ chối trả lời (400), lần gửi được thử lại **một lần** không kèm
-  `reply_parameters`: mất phần nối chuỗi, không bao giờ mất nút duyệt. Gói có video thì tin
-  video cũng nối vào chuỗi đó rồi nút nằm dưới video; tin duyệt vẫn được ghim.
+  topic hiệu lực; tin gốc của topic cũ bị bỏ qua (không bao giờ trả lời chéo topic). Chỉ
+  khi Telegram trả **HTTP 400** báo không tìm thấy tin trả lời/chuỗi ("message to be replied
+  not found", "thread not found"…), lần gửi được thử lại **một lần** không kèm
+  `reply_parameters`: mất phần nối chuỗi, không bao giờ mất nút duyệt. Lỗi 400 khác, 413,
+  hay 2xx nhưng `ok:false`/không phải JSON **không** thử lại (tránh gửi lặp tin duyệt hoặc
+  tải video hai lần). Gói có video thì tin video cũng nối vào chuỗi đó rồi nút nằm dưới
+  video; tin duyệt vẫn được ghim.
 - Tra cứu tin gốc chỉ bật khi thread id trùng, chat id hiệu lực trùng và người kể chuyện
   đang bật; khác một trong ba thì tin duyệt đứng riêng như trước, không bao giờ trả lời
   sang topic khác.
@@ -2282,9 +2285,12 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 - Lý do bị chặn cũng đi qua `_sanitize_error_detail` như `last_error`: URL, đường dẫn
   tuyệt đối và chuỗi giống token được thay bằng `[url]`, `[path]`, `[token]`.
 - Mỗi `content_id` một chuỗi: tin đầu tiên là gốc, các tin sau `reply_to_message_id` vào
-  gốc. Tin gốc lưu kèm chat/thread (T055); đổi topic thì chuỗi mới bắt đầu ở topic mới,
-  không bao giờ trả lời sang topic cũ. Tin gốc bị xóa không làm kẹt chuỗi
-  (`allow_sending_without_reply`).
+  gốc. Tin gốc lưu kèm chat/thread (T055). Hàng cũ chưa có chat/thread (tạo trước T055)
+  vẫn được dùng khi chế độ một topic **tắt** (topic phòng ban vẫn là topic cũ), hoặc khi
+  bật một topic mà topic chung **trùng đúng** topic phòng ban cũ; khác topic thì hàng cũ
+  bị bỏ qua và chuỗi mới bắt đầu ở topic chung. Nếu DB chưa kịp thêm cột (ALTER lỗi lúc
+  mở), Ops đọc/ghi theo dạng ba cột cũ để trạng thái đã gửi vẫn được lưu, không gửi lặp
+  mỗi nhịp. Tin gốc bị xóa không làm kẹt chuỗi (`allow_sending_without_reply`).
 
 ### Chống trùng, thử lại và khởi động lại
 

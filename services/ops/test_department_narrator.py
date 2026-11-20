@@ -274,6 +274,8 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("/data/youtube.db", settings.queues.values())
         self.assertEqual(settings.telegram_chat_id, "-1001234567890")
         self.assertEqual(settings.backfill_window_seconds, 7200.0)
+        self.assertIs(settings.single_topic, False)
+        self.assertIs(settings.legacy_roots_current_topic, True)
 
     def test_reads_and_validates_backfill_window(self):
         base = {
@@ -303,6 +305,36 @@ class SettingsTest(unittest.TestCase):
 
         self.assertEqual(settings.chat_id, "-1007777777777")
         self.assertEqual(settings.thread_id, 77)
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, False)
+
+    def test_single_topic_on_the_same_department_topic_keeps_legacy_roots(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "-1007777777777",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "77",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, True)
+
+    def test_single_topic_on_another_department_topic_ignores_legacy_roots(self):
+        settings = department_narrator_settings_from_env(
+            {
+                "DEPARTMENT_CHAT_ENABLED": "1",
+                "DEPARTMENT_CHAT_TELEGRAM_CHAT_ID": "-1007777777777",
+                "DEPARTMENT_CHAT_TELEGRAM_THREAD_ID": "42",
+                "TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-1007777777777",
+                "TELEGRAM_SINGLE_TOPIC_THREAD_ID": "77",
+            }
+        )
+
+        self.assertIs(settings.single_topic, True)
+        self.assertIs(settings.legacy_roots_current_topic, False)
 
     def test_single_thread_replaces_only_the_department_thread(self):
         settings = department_narrator_settings_from_env(
@@ -383,15 +415,67 @@ class RootStoreTest(unittest.TestCase):
         store = NarratorStore(self.db)
         self.addCleanup(store.close)
 
-        # Hàng cũ không có topic: không trả lời chéo topic, và lần kể mới thay tin gốc.
+        # Hàng cũ: hai topic cũ thì vẫn là tin gốc của topic hiện tại; bật một topic
+        # thì không biết hàng đó thuộc topic nào nên bỏ qua.
+        self.assertEqual(
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=True
+            ),
+            "100",
+        )
         self.assertIsNone(
-            store.root_message_for_topic(CONTENT, "-100777", 77)
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=False
+            )
         )
         store.set_root_message_id(
             CONTENT, "200", NOW, chat_id="-100777", thread_id=77
         )
         self.assertEqual(
             store.root_message_for_topic(CONTENT, "-100777", 77), "200"
+        )
+
+    def test_a_failed_alter_keeps_the_legacy_read_and_write(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO narrator_roots VALUES ('vn-0202', '100', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with mock.patch.object(
+            NarratorStore,
+            "_add_root_column",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+
+        # Đọc theo dạng cũ: hàng legacy vẫn dùng được ở chế độ hai topic.
+        self.assertEqual(
+            store.root_message_for_topic(
+                CONTENT, "-100777", 77, accept_legacy=True
+            ),
+            "100",
+        )
+        # Ghi theo dạng cũ không ném: trạng thái đã gửi vẫn được lưu sau đó.
+        store.set_root_message_id("vn-0203", "300", NOW)
+        self.assertEqual(
+            store.root_message_for_topic(
+                "vn-0203", "-100777", 77, accept_legacy=True
+            ),
+            "300",
+        )
+        self.assertIsNone(
+            store.root_message_for_topic(
+                "vn-0203", "-100777", 77, accept_legacy=False
+            )
         )
 
 
@@ -466,6 +550,117 @@ class LifecycleTest(NarratorCase):
             "Queued for publishing: youtube-main, telegram-channel", texts[7]
         )
         self.assertIn(f"Published: YouTube https://youtu.be/{VIDEO_ID}", texts[8])
+
+    def seed_legacy_root(self, message_id="900"):
+        store = NarratorStore(str(self.state_path))
+        store.set_root_message_id(CONTENT, message_id, self.clock.value)
+        store.close()
+
+    def test_legacy_root_is_reused_when_single_topic_is_off(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(single_topic=False)
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreater(len(send.calls), 0)
+        # Video đang dở vẫn nối vào tin gốc cũ, không tạo tin gốc thứ hai.
+        for call in send.calls:
+            self.assertEqual(call["reply_to"], "900")
+
+    def test_legacy_root_is_ignored_when_single_topic_is_on(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(
+            single_topic=True, legacy_roots_current_topic=False
+        )
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreaterEqual(len(send.calls), 2)
+        self.assertIsNone(send.calls[0]["reply_to"])
+        # Tin gốc mới của topic chung thay hàng legacy cho các tin sau.
+        self.assertEqual(send.calls[1]["reply_to"], "101")
+
+    def test_legacy_root_is_reused_when_single_topic_is_the_same_topic(self):
+        self.seed_legacy_root()
+        narrator, send = self.narrator(
+            single_topic=True, legacy_roots_current_topic=True
+        )
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+
+        narrator.tick(self.clock.value + 1)
+
+        self.assertGreater(len(send.calls), 0)
+        for call in send.calls:
+            self.assertEqual(call["reply_to"], "900")
+
+    def test_a_root_read_error_skips_the_tick_without_sending(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        with mock.patch.object(
+            narrator._store,
+            "root_message_for_topic",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertLogs(level="WARNING") as logs:
+                narrator.tick(self.clock.value + 1)
+
+        self.assertEqual(send.calls, [])
+        self.assertIn("gửi trùng", "\n".join(logs.output))
+        # Nhịp sau gửi đúng một lần mỗi sự kiện, nhịp nữa không gửi lặp.
+        narrator.tick(self.clock.value + 1)
+        count = len(send.calls)
+        self.assertGreater(count, 0)
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), count)
+
+    def test_a_root_write_error_does_not_resend_the_line(self):
+        narrator, send = self.narrator()
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        with mock.patch.object(
+            narrator._store,
+            "set_root_message_id",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            with self.assertLogs(level="WARNING"):
+                narrator.tick(self.clock.value + 1)
+
+        first = len(send.calls)
+        self.assertGreater(first, 0)
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), first)
+
+    def test_a_failed_alter_still_marks_sent_and_does_not_repeat(self):
+        conn = sqlite3.connect(self.state_path)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(
+            NarratorStore,
+            "_add_root_column",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            narrator, send = self.narrator()
+
+        narrator.tick(self.clock.value)  # gieo mốc
+        self.lifecycle()
+        narrator.tick(self.clock.value + 1)
+        first = len(send.calls)
+        self.assertGreater(first, 0)
+
+        narrator.tick(self.clock.value + 1)
+        self.assertEqual(len(send.calls), first)
 
     def test_sent_once_across_restarts(self):
         narrator, send = self.narrator()

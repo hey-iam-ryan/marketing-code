@@ -37,6 +37,7 @@ from approvals import (  # noqa: E402
     MAX_UPDATES_PER_TICK,
     MAX_VIDEO_UPLOAD_TIMEOUT_SECONDS,
     MIN_VIDEO_UPLOAD_BYTES_PER_SECOND,
+    OWN_BOT_ID_RETRY_SECONDS,
     RESENT_STATUS,
     ApprovalService,
     ApprovalSettings,
@@ -48,6 +49,7 @@ from approvals import (  # noqa: E402
     parse_callback_data,
     parse_delegation_intent,
     video_upload_timeout,
+    _missing_reply_target,
 )
 from ops_queue import (  # noqa: E402
     OpsQueue,
@@ -184,12 +186,25 @@ class FakeTelegram:
 
 
 class ReplyRejectedTelegram(FakeTelegram):
-    """Từ chối đúng một lần mọi tin có ``reply_parameters`` (mô phỏng 400 cross-topic)."""
+    """Trả một phản hồi lỗi cố định cho mọi lần gọi ``method`` (mô phỏng 400/413/2xx lỗi)."""
 
-    def __init__(self, *, method="sendMessage", updates=None):
+    def __init__(
+        self,
+        *,
+        method="sendMessage",
+        status=400,
+        description="Bad Request: message to be replied not found",
+        raw=None,
+        require_reply=True,
+        updates=None,
+    ):
         super().__init__(updates)
         self.reject_method = method
-        self.rejected = 0
+        self.status = status
+        self.description = description
+        self.raw = raw
+        self.require_reply = require_reply
+        self.rejections = 0
         self.attempts = []
 
     def __call__(self, url, data, timeout):
@@ -198,21 +213,16 @@ class ReplyRejectedTelegram(FakeTelegram):
             b'"reply_parameters"' in data or b'name="reply_parameters"' in data
         )
         self.attempts.append((name, has_reply))
-        if (
-            name == self.reject_method
-            and has_reply
-            and self.rejected == 0
+        if name == self.reject_method and (
+            not self.require_reply or has_reply
         ):
-            self.rejected = 1
-            return (
-                400,
-                json.dumps(
-                    {
-                        "ok": False,
-                        "description": "Bad Request: message to be replied not found",
-                    }
-                ).encode("utf-8"),
-            )
+            self.rejections += 1
+            body = self.raw
+            if body is None:
+                body = json.dumps(
+                    {"ok": False, "description": self.description}
+                ).encode("utf-8")
+            return self.status, body
         return super().__call__(url, data, timeout)
 
 
@@ -1568,7 +1578,7 @@ class ApprovalFlowTest(unittest.TestCase):
 
         request = service.post_request(CONTENT_ID)
 
-        self.assertEqual(fake.rejected, 1)
+        self.assertEqual(fake.rejections, 1)
         bodies = fake.bodies("sendMessage")
         self.assertEqual(len(bodies), 1)
         self.assertNotIn("reply_parameters", bodies[0])
@@ -1590,7 +1600,7 @@ class ApprovalFlowTest(unittest.TestCase):
 
         request = service.post_request(CONTENT_ID)
 
-        self.assertEqual(fake.rejected, 1)
+        self.assertEqual(fake.rejections, 1)
         videos = fake.video_calls()
         self.assertEqual(len(videos), 1)
         self.assertNotIn("reply_parameters", videos[0]["body"])
@@ -1602,6 +1612,86 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(
             self.store.get_request(request.short_id).state, "pending"
         )
+
+    def test_a_thread_not_found_reply_is_retried_once(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            description="Bad Request: message thread not found"
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        bodies = fake.bodies("sendMessage")
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn("reply_parameters", bodies[0])
+
+    def test_a_400_for_another_reason_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(description="Bad Request: chat not found")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+        self.assertIsNone(
+            self.store.latest_pending_request(CONTENT_ID, sent_only=False)
+        )
+
+    def test_a_413_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            status=413, description="Request Entity Too Large"
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+
+    def test_a_non_json_200_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(status=200, raw=b"not json")
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
+
+    def test_an_ok_false_200_is_not_retried(self):
+        write_package(self.root)
+        fake = ReplyRejectedTelegram(
+            status=200,
+            raw=b'{"ok": false, "description": "Bad Request: something"}',
+        )
+        service = self.single_topic_service(
+            thread_root=lambda _content: "4242", transport=fake
+        )
+
+        with self.assertRaises(PermanentError):
+            service.post_request(CONTENT_ID)
+
+        self.assertEqual(fake.rejections, 1)
+        attempts = [item for item in fake.attempts if item[0] == "sendMessage"]
+        self.assertEqual(len(attempts), 1)
 
     def test_a_reply_rejected_twice_stores_no_pending_request(self):
         write_package(self.root)
@@ -3339,7 +3429,7 @@ class ApprovalDelegationTest(unittest.TestCase):
 
         self.assertIsNone(self.store.active_delegation(self.now[0]))
 
-    def test_a_failed_get_me_fails_closed_for_replies(self):
+    def test_a_failed_get_me_fails_closed_and_is_cached(self):
         service = self.make_service(
             replace(self.settings, message_thread_id=777)
         )
@@ -3348,19 +3438,29 @@ class ApprovalDelegationTest(unittest.TestCase):
             500,
             b'{"ok": false, "description": "Internal Server Error"}',
         )
-        self.fake.updates.append(
-            message_update(
-                1,
-                "tự duyệt 24 giờ",
-                date=int(self.now[0]),
-                thread_id=777,
-                reply_to_message=self.staff_line_reply(thread_id=777),
+
+        def send_reply(update_id, date):
+            self.fake.updates.append(
+                message_update(
+                    update_id,
+                    "tự duyệt 24 giờ",
+                    date=int(date),
+                    thread_id=777,
+                    reply_to_message=self.staff_line_reply(thread_id=777),
+                )
             )
-        )
+            service.tick(date)
 
-        service.tick(self.now[0])
-
+        send_reply(1, self.now[0])
+        send_reply(2, self.now[0])
         self.assertIsNone(self.store.active_delegation(self.now[0]))
+        # Lỗi getMe được nhớ 5 phút: hai tin liên tiếp chỉ gọi một lần.
+        self.assertEqual(len(self.fake.bodies("getMe")), 1)
+
+        self.now[0] += OWN_BOT_ID_RETRY_SECONDS + 1
+        send_reply(3, self.now[0])
+        self.assertIsNone(self.store.active_delegation(self.now[0]))
+        self.assertEqual(len(self.fake.bodies("getMe")), 2)
 
     def test_a_bot_message_never_grants(self):
         self.send("em tự duyệt đi", is_bot=True)
@@ -6878,6 +6978,43 @@ class SettingsTest(unittest.TestCase):
         self.assertIsNone(parse_callback_data("x" * 65))
         with self.assertRaises(ValueError):
             callback_data("publish", "package", "abcdefgh")
+
+
+class MissingReplyTargetTest(unittest.TestCase):
+    def test_only_400_not_found_errors_are_retried(self):
+        for message, expected in (
+            (
+                "sendMessage: HTTP 400 - Bad Request: message to be replied not found",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request: message thread not found",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request:"
+                " MESSAGE TO BE REPLIED NOT FOUND",
+                True,
+            ),
+            (
+                "sendMessage: HTTP 400 - Bad Request: message to reply not found",
+                True,
+            ),
+            ("sendMessage: HTTP 400 - Bad Request: chat not found", False),
+            ("sendMessage: HTTP 400 - Bad Request: not enough rights", False),
+            ("sendMessage: HTTP 413 - Request Entity Too Large", False),
+            (
+                "sendMessage: phản hồi không ok -"
+                " Bad Request: message to be replied not found",
+                False,
+            ),
+            ("sendMessage: phản hồi không phải JSON", False),
+            ("sendMessage: HTTP 500 - Internal Server Error", False),
+        ):
+            with self.subTest(message=message):
+                self.assertIs(
+                    _missing_reply_target(PermanentError(message)), expected
+                )
 
 
 class ScheduleFakePlatform:
