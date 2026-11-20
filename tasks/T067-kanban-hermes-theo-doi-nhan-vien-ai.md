@@ -15,7 +15,7 @@ trong dashboard Hermes, kèm dòng thời gian từng bước và báo cáo nút
 - [x] Ops ghi dòng thời gian job (bước, giây, lần thử, lỗi, điểm Brand Guard, chờ duyệt) vào volume `ops-status`
 - [x] Service `kanban-mirror` phản chiếu lên board qua CLI chính thức, không bao giờ đặt `ready`, idempotent
 - [ ] Dashboard bật qua Tailscale, board hiển thị một video đi trọn luồng
-- [ ] Báo cáo tuần có mục "Nút thắt" (trung vị, p90, lần thử, lỗi hay gặp, chờ duyệt)
+- [x] Báo cáo tuần có mục "Nút thắt" (trung vị, p90, lần thử, lỗi hay gặp, chờ duyệt)
 
 ## Ghi chú
 Chờ PR #317 (T065) merge. Không ghi thẳng `kanban.db`, không gọi LLM, không mount Docker socket.
