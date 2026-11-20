@@ -209,6 +209,51 @@ class CollectDueTest(unittest.TestCase):
         self.assertEqual(second.checkpoints_saved, 0)
         self.assertEqual(len(fetcher.calls), 1)
 
+    def test_unavailable_reason_is_saved_per_snapshot(self):
+        fetcher = FakeFetcher(
+            result=VideoMetrics(
+                statistics_status=STATUS_UNAVAILABLE,
+                analytics_status=STATUS_UNAVAILABLE,
+                statistics_reason="statistics: HTTP 403 forbidden",
+                analytics_reason="analytics: HTTP 403 insufficientPermissions",
+            )
+        )
+
+        collect_due(self.store, [self.video()], fetcher, NOW)
+
+        for snapshot in self.store.list_snapshots("youtube", "vid-1"):
+            self.assertEqual(
+                snapshot.statistics_reason, "statistics: HTTP 403 forbidden"
+            )
+            self.assertEqual(
+                snapshot.analytics_reason,
+                "analytics: HTTP 403 insufficientPermissions",
+            )
+
+    def test_pending_snapshot_update_records_reason(self):
+        pending = FakeFetcher(
+            result=VideoMetrics(analytics_status=STATUS_PENDING)
+        )
+        collect_due(self.store, [self.video(NOW - 2 * DAY)], pending, NOW)
+        unavailable = FakeFetcher(
+            result=VideoMetrics(
+                statistics_status=STATUS_UNAVAILABLE,
+                analytics_status=STATUS_UNAVAILABLE,
+                statistics_reason="statistics: not in response",
+                analytics_reason="analytics: HTTP 403 forbidden",
+            )
+        )
+
+        collect_due(
+            self.store, [self.video(NOW - 2 * DAY)], unavailable, NOW + 3_600
+        )
+
+        snapshot = self.store.list_snapshots("youtube", "vid-1")[0]
+        self.assertEqual(
+            snapshot.statistics_reason, "statistics: not in response"
+        )
+        self.assertEqual(snapshot.analytics_reason, "analytics: HTTP 403 forbidden")
+
     def test_analytics_pending_is_retried_then_completed(self):
         pending = FakeFetcher(
             result=VideoMetrics(

@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     analytics_status      TEXT NOT NULL,
     ctr_status            TEXT NOT NULL DEFAULT 'unavailable',
     revenue_status        TEXT NOT NULL DEFAULT 'unavailable',
+    statistics_reason     TEXT,
+    analytics_reason      TEXT,
     PRIMARY KEY (platform, video_id, checkpoint)
 ) WITHOUT ROWID;
 
@@ -101,6 +103,8 @@ class SnapshotRow:
     revenue: Optional[float] = None
     ctr_status: str = "unavailable"
     revenue_status: str = "unavailable"
+    statistics_reason: Optional[str] = None
+    analytics_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -231,6 +235,8 @@ class AnalystStore:
         analytics_status: str = "ok",
         ctr_status: str = "unavailable",
         revenue_status: str = "unavailable",
+        statistics_reason: Optional[str] = None,
+        analytics_reason: Optional[str] = None,
     ) -> bool:
         """Ghi snapshot nếu chưa có; trả ``True`` khi ghi mới (idempotent)."""
         _require_text("platform", platform)
@@ -244,8 +250,9 @@ class AnalystStore:
             "INSERT INTO snapshots (platform, video_id, checkpoint, captured_at, views,"
             " likes, comments, minutes_watched, avg_view_duration,"
             " avg_view_percentage, subscribers_gained, ctr, revenue,"
-            " statistics_status, analytics_status, ctr_status, revenue_status)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " statistics_status, analytics_status, ctr_status, revenue_status,"
+            " statistics_reason, analytics_reason)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(platform, video_id, checkpoint) DO NOTHING",
             (
                 platform,
@@ -265,6 +272,8 @@ class AnalystStore:
                 analytics_status,
                 ctr_status,
                 revenue_status,
+                _optional_reason(statistics_reason),
+                _optional_reason(analytics_reason),
             ),
         )
         return cursor.rowcount == 1
@@ -289,6 +298,8 @@ class AnalystStore:
         analytics_status: str = "ok",
         ctr_status: str = "unavailable",
         revenue_status: str = "unavailable",
+        statistics_reason: Optional[str] = None,
+        analytics_reason: Optional[str] = None,
     ) -> bool:
         """Cập nhật snapshot đang ``pending`` (retry Analytics); không tạo hàng mới."""
         _require_text("platform", platform)
@@ -298,7 +309,8 @@ class AnalystStore:
             "UPDATE snapshots SET captured_at = ?, views = ?, likes = ?, comments = ?,"
             " minutes_watched = ?, avg_view_duration = ?, avg_view_percentage = ?,"
             " subscribers_gained = ?, ctr = ?, revenue = ?, statistics_status = ?,"
-            " analytics_status = ?, ctr_status = ?, revenue_status = ?"
+            " analytics_status = ?, ctr_status = ?, revenue_status = ?,"
+            " statistics_reason = ?, analytics_reason = ?"
             " WHERE platform = ? AND video_id = ? AND checkpoint = ?"
             " AND (analytics_status = 'pending' OR ctr_status = 'pending'"
             " OR revenue_status = 'pending')",
@@ -317,6 +329,8 @@ class AnalystStore:
                 analytics_status,
                 ctr_status,
                 revenue_status,
+                _optional_reason(statistics_reason),
+                _optional_reason(analytics_reason),
                 platform,
                 video_id,
                 checkpoint,
@@ -522,10 +536,17 @@ def _migrate_snapshots(conn: sqlite3.Connection) -> None:
         "revenue": "REAL",
         "ctr_status": "TEXT NOT NULL DEFAULT 'unavailable'",
         "revenue_status": "TEXT NOT NULL DEFAULT 'unavailable'",
+        "statistics_reason": "TEXT",
+        "analytics_reason": "TEXT",
     }
     for name, declaration in additions.items():
         if name not in columns:
-            conn.execute(f"ALTER TABLE snapshots ADD COLUMN {name} {declaration}")
+            try:
+                conn.execute(f"ALTER TABLE snapshots ADD COLUMN {name} {declaration}")
+            except sqlite3.OperationalError as exc:
+                # Tiến trình khác (collect/weekly) vừa thêm cùng cột sau lúc đọc PRAGMA.
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
 
 def _channel_snapshot(row: sqlite3.Row) -> ChannelSnapshotRow:
@@ -568,6 +589,8 @@ def _snapshot(row: sqlite3.Row) -> SnapshotRow:
         revenue=_optional_number(row["revenue"]),
         ctr_status=str(row["ctr_status"]),
         revenue_status=str(row["revenue_status"]),
+        statistics_reason=_optional_reason(row["statistics_reason"], strict=False),
+        analytics_reason=_optional_reason(row["analytics_reason"], strict=False),
     )
 
 
@@ -596,6 +619,26 @@ def _optional_int(value: object) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return int(value)
+
+
+MAX_REASON_CHARS = 120
+
+
+def _optional_reason(value: object, *, strict: bool = True) -> Optional[str]:
+    """Lý do ngắn: bỏ ký tự điều khiển, gộp khoảng trắng, cắt 120 ký tự.
+
+    Khi đọc DB (``strict=False``), ô hỏng/không phải chữ được coi là không có lý do để
+    lượt ``collect`` mỗi giờ không chết vì một hàng lỗi.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        if not strict:
+            return None
+        raise TypeError("reason phải là chuỗi hoặc None")
+    printable = "".join(ch if ch.isprintable() else " " for ch in value)
+    text = " ".join(printable.split())[:MAX_REASON_CHARS]
+    return text or None
 
 
 def snapshots_by_checkpoint(
