@@ -1,7 +1,7 @@
 <!-- Sinh tự động bởi `python3 scripts/roadmap.py render`. Không sửa tay: sửa streams/ và tasks/. -->
 # Roadmap
 
-Tiến độ chung: 65/84 task xong.
+Tiến độ chung: 65/87 task xong.
 
 ## S1 — Phase 1: Telegram + Hermes (#2) — xong
 
@@ -60,7 +60,7 @@ Tiến độ: 24/31
 
 ## S3 — Phase 3: Tích hợp nền tảng (service Ops) (#9) — dang-lam
 
-Tiến độ: 12/18
+Tiến độ: 12/21
 
 | ID | Việc | Trạng thái | Chờ | Issue |
 |---|---|---|---|---|
@@ -82,6 +82,9 @@ Tiến độ: 12/18
 | T082 | [Hậu] POC đẩy video vào hộp thư TikTok | dang-lam | — | #431 |
 | T083 | Tab Tasks trên dashboard Hermes: task dev còn lại theo người | xong | — | — |
 | T084 | Kết quả Đạo diễn dựng trên tab Pipeline của dashboard Hermes | xong | — | — |
+| T085 | [Hậu] Xin Giám đốc cho phép chạy POC hộp thư TikTok | ready | — | — |
+| T086 | [Hậu] Tạo app TikTok for Developers với scope video.upload | ready | — | — |
+| T087 | [Hậu] Tạo tài khoản TikTok thử nhận video vào hộp thư | ready | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
