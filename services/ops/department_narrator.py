@@ -835,7 +835,9 @@ CREATE TABLE IF NOT EXISTS narrator_events (
 CREATE TABLE IF NOT EXISTS narrator_roots (
     content_id TEXT PRIMARY KEY,
     message_id TEXT NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    chat_id    TEXT,
+    thread_id  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS narrator_meta (
@@ -876,6 +878,32 @@ class NarratorStore:
         except sqlite3.DatabaseError:
             pass
         self._conn.executescript(_STATE_SCHEMA)
+        self._migrate_roots_table()
+
+    def _migrate_roots_table(self) -> None:
+        """Thêm chat/thread vào ``narrator_roots`` cho DB tạo trước T055.
+
+        Hàng cũ không có topic nên bị coi là khác topic (không trả lời vào chuỗi);
+        người kể chuyện sẽ tạo tin gốc mới ở topic hiện tại. Không bao giờ xóa hàng cũ.
+        """
+        try:
+            columns = {
+                str(row[1])
+                for row in self._conn.execute("PRAGMA table_info(narrator_roots)")
+            }
+        except sqlite3.Error:
+            return
+        for name, decl in (("chat_id", "TEXT"), ("thread_id", "INTEGER")):
+            if name in columns:
+                continue
+            try:
+                self._conn.execute(
+                    f"ALTER TABLE narrator_roots ADD COLUMN {name} {decl}"
+                )
+            except sqlite3.Error:
+                # Bảng bị khóa/không ghi được: lần khởi động sau thử lại; chuỗi tạm
+                # dừng nhưng Ops vẫn chạy (mỗi lượt kể nuốt lỗi SQLite).
+                return
 
     def __repr__(self) -> str:
         return f"NarratorStore(path={self._path!r})"
@@ -943,22 +971,65 @@ class NarratorStore:
                 (len(prefix), prefix),
             )
 
-    def root_message_id(self, content_id: str) -> str | None:
+    def root_message_for_topic(
+        self, content_id: str, chat_id: str, thread_id: int
+    ) -> str | None:
+        """Tin gốc của ``content_id`` **trong đúng chat/topic** hiện tại; ``None`` nếu khác.
+
+        Hàng cũ (tạo trước T055) không có chat/thread nên bị coi là khác topic: chuỗi
+        cũ ở topic khác không bao giờ bị trả lời sang topic mới.
+        """
         with self._lock:
-            row = self._conn.execute(
-                "SELECT message_id FROM narrator_roots WHERE content_id = ?",
-                (content_id,),
-            ).fetchone()
-        return None if row is None else str(row["message_id"])
+            try:
+                row = self._conn.execute(
+                    "SELECT message_id, chat_id, thread_id FROM narrator_roots"
+                    " WHERE content_id = ?",
+                    (content_id,),
+                ).fetchone()
+            except sqlite3.Error:
+                return None
+        if row is None:
+            return None
+        if row["chat_id"] != str(chat_id):
+            return None
+        if row["thread_id"] is None or int(row["thread_id"]) != int(thread_id):
+            return None
+        return str(row["message_id"])
 
     def set_root_message_id(
-        self, content_id: str, message_id: str, created_at: float
+        self,
+        content_id: str,
+        message_id: str,
+        created_at: float,
+        *,
+        chat_id: str | None = None,
+        thread_id: int | None = None,
     ) -> None:
+        """Ghi tin gốc kèm chat/thread; chỉ thay hàng cũ khi khác topic hiện tại.
+
+        Cùng topic thì giữ tin gốc đầu tiên (chuỗi không đổi). Khác topic — kể cả hàng
+        cũ chưa có chat/thread — thì thay bằng tin gốc mới để chuỗi tiếp tục ở topic
+        đang dùng.
+        """
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO narrator_roots (content_id, message_id, created_at)"
-                " VALUES (?, ?, ?) ON CONFLICT(content_id) DO NOTHING",
-                (content_id, str(message_id), float(created_at)),
+                "INSERT INTO narrator_roots"
+                " (content_id, message_id, created_at, chat_id, thread_id)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(content_id) DO UPDATE SET"
+                " message_id = excluded.message_id,"
+                " created_at = excluded.created_at,"
+                " chat_id = excluded.chat_id,"
+                " thread_id = excluded.thread_id"
+                " WHERE narrator_roots.chat_id IS NOT excluded.chat_id"
+                " OR narrator_roots.thread_id IS NOT excluded.thread_id",
+                (
+                    content_id,
+                    str(message_id),
+                    float(created_at),
+                    None if chat_id is None else str(chat_id),
+                    None if thread_id is None else int(thread_id),
+                ),
             )
 
     def meta(self, key: str) -> str | None:
@@ -1492,7 +1563,9 @@ class DepartmentNarrator:
         """Gửi một tin và ghi trạng thái; ``False`` nghĩa là dừng lượt để thử lại sau."""
         state = self._store.attempt(key)
         attempts = 0 if state is None else state.attempts
-        reply_to = self._store.root_message_id(content_id)
+        reply_to = self._store.root_message_for_topic(
+            content_id, self.settings.chat_id, self.settings.thread_id
+        )
         try:
             message_id = self._send(text, reply_to)
         except Exception:
@@ -1524,6 +1597,12 @@ class DepartmentNarrator:
             self._store.record_failure(key, content_id, attempts, now + delay)
             return False
         if reply_to is None:
-            self._store.set_root_message_id(content_id, message_id, now)
+            self._store.set_root_message_id(
+                content_id,
+                message_id,
+                now,
+                chat_id=self.settings.chat_id,
+                thread_id=self.settings.thread_id,
+            )
         self._store.mark_sent(key, content_id, now)
         return True

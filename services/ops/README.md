@@ -917,19 +917,22 @@ phần đó về **một topic** khi Giám đốc muốn cả phòng ban trao đ
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `TELEGRAM_SINGLE_TOPIC_THREAD_ID` | trống = tắt | ID topic chung, số nguyên > 0. **Đặt là bật chế độ một topic**; để trống thì ba cặp biến cũ chạy y như trước (tương thích ngược) |
+| `TELEGRAM_SINGLE_TOPIC_THREAD_ID` | trống = tắt | ID **topic con**, số nguyên > 1 (không dùng General: Telegram không gắn `message_thread_id` cho tin ở General). **Đặt là bật chế độ một topic**; để trống thì ba cặp biến cũ chạy y như trước (tương thích ngược) |
 | `TELEGRAM_SINGLE_TOPIC_CHAT_ID` | trống | Chat/group của topic chung (ID số). Bỏ trống thì mỗi phần giữ chat id đang cấu hình — đúng khi mọi topic nằm trong cùng một group. Đặt chat id mà thiếu thread id là lỗi cấu hình (fail closed) |
 
 - Giá trị **hiệu lực** được chốt một lần lúc đọc cấu hình. Phép kiểm callback và lệnh ủy
   quyền vẫn so với đúng chat/thread hiệu lực đó, nên nút bấm hoặc lệnh ủy quyền từ topic
   cũ bị từ chối như mọi chat/topic lạ; `TELEGRAM_OWNER_ID` và danh sách người duyệt không
   đổi. Bật một topic **không** nới lỏng bất kỳ luật duyệt nào.
-- Khi topic phòng ban trùng đúng topic duyệt, tin duyệt trả lời **tin gốc của chuỗi video**
-  (`narrator_roots` trong `DEPARTMENT_CHAT_STATE_DB`, đọc `mode=ro`); gói có video thì tin
-  video cũng nối vào chuỗi đó rồi nút nằm dưới video. Tin gốc bị xóa thì tin duyệt vẫn
-  gửi (`allow_sending_without_reply`), chỉ mất phần nối chuỗi. Tin duyệt vẫn được ghim.
-- Tra cứu tin gốc chỉ bật khi thread id trùng và chat id hiệu lực trùng; khác một trong
-  hai thì tin duyệt đứng riêng như trước, không bao giờ trả lời sang topic khác.
+- Khi topic phòng ban trùng đúng topic duyệt, tin duyệt trả lời **tin gốc của chuỗi video**.
+  `narrator_roots` lưu kèm chat/thread lúc tạo tin gốc và Ops chỉ trả lời khi cả hai trùng
+  topic hiệu lực; tin gốc của topic cũ bị bỏ qua (không bao giờ trả lời chéo topic). Nếu
+  Telegram vẫn từ chối trả lời (400), lần gửi được thử lại **một lần** không kèm
+  `reply_parameters`: mất phần nối chuỗi, không bao giờ mất nút duyệt. Gói có video thì tin
+  video cũng nối vào chuỗi đó rồi nút nằm dưới video; tin duyệt vẫn được ghim.
+- Tra cứu tin gốc chỉ bật khi thread id trùng, chat id hiệu lực trùng và người kể chuyện
+  đang bật; khác một trong ba thì tin duyệt đứng riêng như trước, không bao giờ trả lời
+  sang topic khác.
 - Cấu hình sai (chat id không phải ID số, thread id không phải số dương) làm phần liên
   quan tắt với một dòng log như mọi cấu hình sai khác; Ops vẫn chạy.
 
@@ -1435,7 +1438,11 @@ của người khác, bot khác, nội dung thẻ hay kết quả tool không ba
   `message_id` lưu trong `APPROVAL_STATE_DB`) bị bỏ qua, nên khởi động lại hoặc phát
   lại update không áp lại quyền cũ; chủ nhận một dòng trả lời ngắn cho tin cũ/chuyển
   tiếp. `reply_to_message` trỏ đúng tin gốc của topic (`message_id` bằng
-  `message_thread_id`) không bị coi là trích nội dung khác. Với **thu hồi**, chỉ cần
+  `message_thread_id`) không bị coi là trích nội dung khác. Trả lời **một dòng do chính
+  bot Ops gửi** (lời nhân viên, tin duyệt) trong cùng chat/topic cũng được chấp nhận —
+  ở topic chung đó là cách nói tự nhiên; id bot lấy một lần bằng `getMe` và cache, lỗi
+  thì fail closed (không cấp quyền). Trả lời tin của người khác/bot khác vẫn bị bỏ và
+  nhận câu giải thích đúng lý do. Với **thu hồi**, chỉ cần
   đúng chủ + chat + topic: tin cũ, tin trả lời thẻ hay tin chuyển tiếp vẫn có hiệu
   lực; dấu đã xử lý được ghi **sau** khi thu hồi commit nên chết giữa hai bước không
   làm mất lệnh.
@@ -1518,7 +1525,10 @@ của người khác, bot khác, nội dung thẻ hay kết quả tool không ba
   của video có tiêu đề ngắn, `content_id` và tiền tố hash đã chốt. Tin video không có
   nút. Tin nhắn duyệt được gửi dạng **trả lời tin video** (`reply_parameters` với
   `message_id` của video), nên hai tin luôn nằm cạnh nhau. ID tin video được lưu cùng
-  yêu cầu (`video_message_id`); DB cũ được thêm cột bằng migration khi mở.
+  yêu cầu (`video_message_id`); DB cũ được thêm cột bằng migration khi mở. Ở chế độ một
+  topic (T055), tin video/tin nút còn nối vào tin gốc của chuỗi phòng ban khi tin gốc đó
+  thuộc đúng chat/topic hiệu lực; Telegram từ chối trả lời thì Ops gửi lại **một lần**
+  không kèm `reply_parameters` (mất phần nối, không mất nút).
 - Gói được coi là **gói video** khi manifest khai `video.mp4` hoặc có ít nhất một đích
   là nền tảng video (ví dụ `youtube-main`; mọi tiền tố không nằm trong danh sách nền
   tảng chữ đều bị coi là video để fail closed). Gói **chỉ có chữ** — không khai video và
@@ -2272,7 +2282,9 @@ Trạng thái riêng (mã sự kiện đã kể, tin gốc theo `content_id`, co
 - Lý do bị chặn cũng đi qua `_sanitize_error_detail` như `last_error`: URL, đường dẫn
   tuyệt đối và chuỗi giống token được thay bằng `[url]`, `[path]`, `[token]`.
 - Mỗi `content_id` một chuỗi: tin đầu tiên là gốc, các tin sau `reply_to_message_id` vào
-  gốc. Tin gốc bị xóa không làm kẹt chuỗi (`allow_sending_without_reply`).
+  gốc. Tin gốc lưu kèm chat/thread (T055); đổi topic thì chuỗi mới bắt đầu ở topic mới,
+  không bao giờ trả lời sang topic cũ. Tin gốc bị xóa không làm kẹt chuỗi
+  (`allow_sending_without_reply`).
 
 ### Chống trùng, thử lại và khởi động lại
 

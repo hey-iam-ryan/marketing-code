@@ -317,6 +317,83 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.chat_id, "@phong-ban")
         self.assertEqual(settings.thread_id, 77)
 
+    def test_invalid_single_topic_is_refused(self):
+        for value in ("0", "1", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    department_narrator_settings_from_env(
+                        {
+                            "DEPARTMENT_CHAT_ENABLED": "1",
+                            "TELEGRAM_SINGLE_TOPIC_THREAD_ID": value,
+                        }
+                    )
+
+
+class RootStoreTest(unittest.TestCase):
+    """T055: tin gốc lưu kèm chat/thread; đổi topic thì tạo chuỗi mới, không trả lời chéo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(Path(self.tmp.name) / "narrator.db")
+
+    def test_same_topic_keeps_the_first_root(self):
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+        store.set_root_message_id(
+            CONTENT, "100", NOW, chat_id="-100777", thread_id=77
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW + 1, chat_id="-100777", thread_id=77
+        )
+
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100777", 77), "100"
+        )
+
+    def test_a_new_topic_replaces_the_root(self):
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+        store.set_root_message_id(
+            CONTENT, "100", NOW, chat_id="-100777", thread_id=77
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW + 1, chat_id="-100888", thread_id=88
+        )
+
+        self.assertIsNone(store.root_message_for_topic(CONTENT, "-100777", 77))
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100888", 88), "200"
+        )
+
+    def test_an_old_database_gains_the_topic_columns(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "CREATE TABLE narrator_roots (content_id TEXT PRIMARY KEY,"
+                " message_id TEXT NOT NULL, created_at REAL NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO narrator_roots VALUES ('vn-0202', '100', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        store = NarratorStore(self.db)
+        self.addCleanup(store.close)
+
+        # Hàng cũ không có topic: không trả lời chéo topic, và lần kể mới thay tin gốc.
+        self.assertIsNone(
+            store.root_message_for_topic(CONTENT, "-100777", 77)
+        )
+        store.set_root_message_id(
+            CONTENT, "200", NOW, chat_id="-100777", thread_id=77
+        )
+        self.assertEqual(
+            store.root_message_for_topic(CONTENT, "-100777", 77), "200"
+        )
+
 
 class TitleFilterTest(unittest.TestCase):
     def test_strips_links_markdown_and_control_characters(self):
@@ -1367,7 +1444,9 @@ class SingleTopicThreadRootTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = str(Path(tmp) / "narrator.db")
             store = NarratorStore(db)
-            store.set_root_message_id(CONTENT, "4242", NOW)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1007777777777", thread_id=77
+            )
             store.close()
 
             lookup = _single_topic_thread_root(
@@ -1377,6 +1456,22 @@ class SingleTopicThreadRootTest(unittest.TestCase):
             self.assertIsNotNone(lookup)
             self.assertEqual(lookup(CONTENT), "4242")
             self.assertIsNone(lookup("vn-9999"))
+
+    def test_a_root_from_another_topic_is_not_replied_to(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "narrator.db")
+            store = NarratorStore(db)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1009999999999", thread_id=77
+            )
+            store.close()
+
+            lookup = _single_topic_thread_root(
+                self.env(DEPARTMENT_CHAT_STATE_DB=db), self.settings()
+            )
+
+            self.assertIsNotNone(lookup)
+            self.assertIsNone(lookup(CONTENT))
 
     def test_missing_state_database_still_returns_a_lookup(self):
         lookup = _single_topic_thread_root(
@@ -1391,7 +1486,9 @@ class SingleTopicThreadRootTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = str(Path(tmp) / "narrator.db")
             store = NarratorStore(db)
-            store.set_root_message_id(CONTENT, "4242", NOW)
+            store.set_root_message_id(
+                CONTENT, "4242", NOW, chat_id="-1007777777777", thread_id=77
+            )
             store.close()
 
             for env, settings in (

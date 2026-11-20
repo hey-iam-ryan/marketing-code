@@ -53,7 +53,10 @@ esac
 # `variable get <TÊN>`: chỉ trả giá trị của đúng một biến không bí mật đã thoả thuận.
 if [ "$kind" = "variable" ] && [ "${1:-}" = "get" ]; then
   name="${2:-}"
-  [ "$name" = "APPROVAL_TARGET_QUEUES" ] || { echo "fake gh: chỉ được đọc APPROVAL_TARGET_QUEUES" >&2; exit 4; }
+  case "$name" in
+    APPROVAL_TARGET_QUEUES|TELEGRAM_SINGLE_TOPIC_THREAD_ID|TELEGRAM_SINGLE_TOPIC_CHAT_ID) ;;
+    *) echo "fake gh: chỉ được đọc biến không bí mật đã thoả thuận" >&2; exit 4 ;;
+  esac
   awk -F'\t' -v n="$name" '$1 == n { print $2 }' "$fixture"
   exit 0
 fi
@@ -91,6 +94,9 @@ make_fixtures() {  # danh sách TÊN lấy từ deploy.yml; cột 2/3 là dữ l
             # Giá trị giả của biến không bí mật này phải chứa mọi đích mặc định của brief.
             printf '%s\ttelegram-channel=/data/ops.db,youtube-main=/data/youtube.db\tfake-value-sentinel\n' \
               "$name" >>"$TMP/gh/variables.txt"
+          elif [ "$name" = "TELEGRAM_SINGLE_TOPIC_THREAD_ID" ] || [ "$name" = "TELEGRAM_SINGLE_TOPIC_CHAT_ID" ]; then
+            # T055: có TÊN nhưng giá trị rỗng = chế độ một topic TẮT (như runtime).
+            printf '%s\t\n' "$name" >>"$TMP/gh/variables.txt"
           else
             printf '%s\t2026-11-15T00:00:00Z\tfake-value-sentinel\n' "$name" >>"$TMP/gh/variables.txt"
           fi
@@ -257,6 +263,8 @@ if [ "$RC" -eq 1 ] && grep -q "REPORT_TELEGRAM_CHAT_ID" "$TMP/out" \
 
 # 10b. T055: bật một topic thì chat/thread riêng của duyệt và báo cáo không bắt buộc.
 make_fixtures
+set_variable_value TELEGRAM_SINGLE_TOPIC_CHAT_ID -1001234567890
+set_variable_value TELEGRAM_SINGLE_TOPIC_THREAD_ID 77
 for n in APPROVAL_TELEGRAM_CHAT_ID APPROVAL_TELEGRAM_THREAD_ID \
          REPORT_TELEGRAM_CHAT_ID REPORT_TELEGRAM_THREAD_ID; do
   drop_name "$n"
@@ -266,6 +274,50 @@ if [ "$RC" -eq 0 ] && grep -q "APPROVAL_TELEGRAM_THREAD_ID" "$TMP/out" \
    && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out" \
    && grep -q "không bắt buộc" "$TMP/out" && grep -q "Một topic" "$TMP/out"; then
   ok "một topic: chat/thread riêng không bắt buộc"; else bad "một topic thay chat/thread riêng (rc=$RC)"; fi
+
+# 10c. T055/P3: Variable một topic có TÊN nhưng giá trị RỖNG = tắt, nên cặp cũ vẫn bắt buộc.
+make_fixtures
+for n in APPROVAL_TELEGRAM_CHAT_ID APPROVAL_TELEGRAM_THREAD_ID \
+         REPORT_TELEGRAM_CHAT_ID REPORT_TELEGRAM_THREAD_ID; do
+  drop_name "$n"
+done
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "APPROVAL_TELEGRAM_THREAD_ID" "$TMP/out" \
+   && grep -q "REPORT_TELEGRAM_THREAD_ID" "$TMP/out" \
+   && grep -qi "bắt buộc" "$TMP/out"; then
+  ok "một topic rỗng không nới cổng: cặp cũ vẫn bắt buộc"; else bad "một topic rỗng (rc=$RC)"; fi
+
+# 10d. T055/P3+P4: giá trị sai phải chặn deploy với thông điệp rõ.
+make_fixtures
+set_variable_value TELEGRAM_SINGLE_TOPIC_THREAD_ID abc
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "TELEGRAM_SINGLE_TOPIC_THREAD_ID" "$TMP/out" \
+   && grep -q "số nguyên > 1" "$TMP/out"; then
+  ok "thread id không phải số: chặn deploy"; else bad "thread id không phải số (rc=$RC)"; fi
+
+make_fixtures
+set_variable_value TELEGRAM_SINGLE_TOPIC_CHAT_ID '-100abc'
+set_variable_value TELEGRAM_SINGLE_TOPIC_THREAD_ID 77
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "TELEGRAM_SINGLE_TOPIC_CHAT_ID" "$TMP/out" \
+   && grep -q "ID số" "$TMP/out"; then
+  ok "chat id không phải số: chặn deploy"; else bad "chat id không phải số (rc=$RC)"; fi
+
+# 10e. T055/P4: có chat id mà thiếu thread id: chặn deploy, không để Ops tắt im lặng.
+make_fixtures
+set_variable_value TELEGRAM_SINGLE_TOPIC_CHAT_ID -1001234567890
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "TELEGRAM_SINGLE_TOPIC_CHAT_ID" "$TMP/out" \
+   && grep -q "thiếu TELEGRAM_SINGLE_TOPIC_THREAD_ID" "$TMP/out"; then
+  ok "chat id thiếu thread id: chặn deploy"; else bad "chat id thiếu thread id (rc=$RC)"; fi
+
+# 10f. T055/P5: General (thread id 1) không nhận message_thread_id nên bị từ chối.
+make_fixtures
+set_variable_value TELEGRAM_SINGLE_TOPIC_THREAD_ID 1
+run_check owner/marketing-code - 0
+if [ "$RC" -eq 1 ] && grep -q "TELEGRAM_SINGLE_TOPIC_THREAD_ID" "$TMP/out" \
+   && grep -q "General" "$TMP/out"; then
+  ok "thread id 1 (General): chặn deploy"; else bad "thread id 1 (rc=$RC)"; fi
 
 # 11. TELEGRAM_CHANNEL_TARGET không bắt buộc (mặc định telegram-channel): thoát 0.
 make_fixtures

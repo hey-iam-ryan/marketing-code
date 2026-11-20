@@ -126,6 +126,31 @@ run_case "một topic thay chat/thread duyệt" 0 "TELEGRAM_SINGLE_TOPIC_THREAD_
        TELEGRAM_SINGLE_TOPIC_CHAT_ID=-1000000000000 TELEGRAM_SINGLE_TOPIC_THREAD_ID=55)" \
      --secrets "$FIX/ops.env.fixture" --no-docker
 
+run_case "một topic: chat id mà thiếu thread id" 1 "thiếu TELEGRAM_SINGLE_TOPIC_THREAD_ID" \
+  -- env bash "$SCRIPT" \
+     --settings "$(settings_with single-topic-chat-only.env \
+       'APPROVAL_TELEGRAM_CHAT_ID=' 'APPROVAL_TELEGRAM_THREAD_ID=' \
+       TELEGRAM_SINGLE_TOPIC_CHAT_ID=-1000000000000)" \
+     --secrets "$FIX/ops.env.fixture" --no-docker
+
+run_case "một topic: thread id không phải số" 1 "TELEGRAM_SINGLE_TOPIC_THREAD_ID phải là số nguyên > 1" \
+  -- env bash "$SCRIPT" \
+     --settings "$(settings_with single-topic-bad-thread.env \
+       TELEGRAM_SINGLE_TOPIC_THREAD_ID=abc)" \
+     --secrets "$FIX/ops.env.fixture" --no-docker
+
+run_case "một topic: thread id 1 là General" 1 "topic con, không dùng General" \
+  -- env bash "$SCRIPT" \
+     --settings "$(settings_with single-topic-general.env \
+       TELEGRAM_SINGLE_TOPIC_THREAD_ID=1)" \
+     --secrets "$FIX/ops.env.fixture" --no-docker
+
+run_case "một topic: chat id không phải số" 1 "TELEGRAM_SINGLE_TOPIC_CHAT_ID phải là ID số" \
+  -- env bash "$SCRIPT" \
+     --settings "$(settings_with single-topic-bad-chat.env \
+       TELEGRAM_SINGLE_TOPIC_CHAT_ID=-100abc TELEGRAM_SINGLE_TOPIC_THREAD_ID=55)" \
+     --secrets "$FIX/ops.env.fixture" --no-docker
+
 run_case "cờ tắt thì trường chỉ cần khi bật được để trống" 0 "APPROVAL_ENABLED: đang tắt" \
   -- env bash "$SCRIPT" --settings "$FIX/settings-off.env.fixture" \
      --secrets "$FIX/ops.env.fixture" --no-docker

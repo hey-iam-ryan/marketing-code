@@ -253,17 +253,57 @@ fi
 if [ "$SETTINGS_OK" -eq 1 ]; then
   require_name "$SETTINGS" APPROVAL_TARGET_QUEUES "settings.env"
   require_name "$SETTINGS" PACKAGES_ROOT "settings.env"
+  # T055: kiểm GIÁ TRỊ của cặp "một topic" (runtime fail-closed nếu sai), không chỉ tên.
+  single_thread="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_THREAD_ID || true)"
+  single_chat="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_CHAT_ID || true)"
+  if [ -n "$single_chat" ] && [ -z "$single_thread" ]; then
+    bad "Có TELEGRAM_SINGLE_TOPIC_CHAT_ID nhưng thiếu TELEGRAM_SINGLE_TOPIC_THREAD_ID trong settings.env; đặt thread id hoặc xóa chat id"
+  fi
+  if [ -n "$single_thread" ]; then
+    case "$single_thread" in
+      *[!0-9]*)
+        bad "TELEGRAM_SINGLE_TOPIC_THREAD_ID phải là số nguyên > 1 (topic con, không dùng General)"
+        ;;
+      *)
+        if [ "$single_thread" -le 1 ]; then
+          bad "TELEGRAM_SINGLE_TOPIC_THREAD_ID phải là số nguyên > 1 (topic con, không dùng General)"
+        else
+          ok "TELEGRAM_SINGLE_TOPIC_THREAD_ID có giá trị hợp lệ"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$single_chat" ]; then
+    single_chat_digits="${single_chat#-}"
+    case "$single_chat_digits" in
+      *[!0-9]*|'')
+        bad "TELEGRAM_SINGLE_TOPIC_CHAT_ID phải là ID số của group (ví dụ -1001234567890)"
+        ;;
+      *)
+        ok "TELEGRAM_SINGLE_TOPIC_CHAT_ID có giá trị hợp lệ"
+        ;;
+    esac
+  fi
   if [ "$approval_on" -eq 1 ]; then
-    # T055: một topic chung thay được chat/thread riêng của phần duyệt.
-    single_thread="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_THREAD_ID || true)"
-    single_chat="$(env_value "$SETTINGS" TELEGRAM_SINGLE_TOPIC_CHAT_ID || true)"
+    # Topic chung chỉ thay chat/thread riêng khi giá trị hợp lệ (đã kiểm ở trên).
+    single_valid=0
+    if [ -n "$single_thread" ]; then
+      case "$single_thread" in
+        *[!0-9]*) ;;
+        *)
+          if [ "$single_thread" -gt 1 ]; then
+            single_valid=1
+          fi
+          ;;
+      esac
+    fi
     if [ -z "$single_chat" ]; then
       require_name "$SETTINGS" APPROVAL_TELEGRAM_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
     fi
-    if [ -z "$single_thread" ]; then
-      require_name "$SETTINGS" APPROVAL_TELEGRAM_THREAD_ID "settings.env (APPROVAL_ENABLED đang bật)"
-    else
+    if [ "$single_valid" -eq 1 ]; then
       ok "TELEGRAM_SINGLE_TOPIC_THREAD_ID thay topic duyệt riêng"
+    else
+      require_name "$SETTINGS" APPROVAL_TELEGRAM_THREAD_ID "settings.env (APPROVAL_ENABLED đang bật)"
     fi
     require_name "$SETTINGS" TELEGRAM_CHANNEL_CHAT_ID "settings.env (APPROVAL_ENABLED đang bật)"
   fi

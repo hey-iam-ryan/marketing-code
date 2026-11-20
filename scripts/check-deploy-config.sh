@@ -200,6 +200,48 @@ if grep -Fxq COMPOSE_PROFILES "$WORK/variables.txt"; then
   fi
 fi
 
+# T055: cặp "một topic" phải đọc GIÁ TRỊ (như runtime), không chỉ tên: Variable rỗng
+# không bật chế độ một topic, và giá trị sai phải chặn deploy thay vì để Ops tắt im lặng.
+single_topic_thread=""
+single_topic_chat=""
+for name in TELEGRAM_SINGLE_TOPIC_THREAD_ID TELEGRAM_SINGLE_TOPIC_CHAT_ID; do
+  value=""
+  if grep -Fxq "$name" "$WORK/variables.txt"; then
+    value="$(gh variable get "$name" -R "$REPO" 2>/dev/null)" \
+      || die "Không đọc được Variable $name của $REPO (kiểm tra gh auth status)."
+    case "$value" in
+      *$'\n'*) die "$name phải là một dòng (giá trị nhiều dòng không dùng được)." ;;
+    esac
+    value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  fi
+  case "$name" in
+    TELEGRAM_SINGLE_TOPIC_THREAD_ID) single_topic_thread="$value" ;;
+    *) single_topic_chat="$value" ;;
+  esac
+done
+
+if [ -n "$single_topic_chat" ] && [ -z "$single_topic_thread" ]; then
+  die "TELEGRAM_SINGLE_TOPIC_CHAT_ID đã đặt nhưng thiếu TELEGRAM_SINGLE_TOPIC_THREAD_ID; đặt thread id hoặc xóa chat id."
+fi
+if [ -n "$single_topic_thread" ]; then
+  case "$single_topic_thread" in
+    *[!0-9]*)
+      die "TELEGRAM_SINGLE_TOPIC_THREAD_ID phải là số nguyên > 1 (topic con, không dùng General)."
+      ;;
+  esac
+  if [ "$single_topic_thread" -le 1 ]; then
+    die "TELEGRAM_SINGLE_TOPIC_THREAD_ID phải là số nguyên > 1 (topic con, không dùng General)."
+  fi
+fi
+if [ -n "$single_topic_chat" ]; then
+  chat_digits="${single_topic_chat#-}"
+  case "$chat_digits" in
+    *[!0-9]*|'')
+      die "TELEGRAM_SINGLE_TOPIC_CHAT_ID phải là ID số của group (ví dụ -1001234567890)."
+      ;;
+  esac
+fi
+
 # Tên thực sự được deploy.yml truyền vào: secrets.X là Secret, vars.X là Variable.
 grep -oE '(secrets|vars)\.[A-Z][A-Z0-9_]*' "$DEPLOY_YML" | sort -u |
   while IFS=. read -r kind name; do
@@ -261,8 +303,8 @@ while IFS= read -r key; do
   expect_in_deploy "$key" Variable "infra/settings.env.managed" || true
 done <"$SETTINGS_MANAGED"
 
-# Báo cáo chỉ bắt buộc chat/thread khi có lịch (morning hoặc weekly). Preflight chỉ thấy
-# TÊN, nên coi "có tên lịch" là đã đặt; giá trị rỗng vẫn do Ops tự tắt an toàn.
+# Báo cáo chỉ bắt buộc chat/thread khi có lịch (morning hoặc weekly). Lịch tính theo
+# TÊN; giá trị rỗng vẫn do Ops tự tắt an toàn.
 report_schedule_present=0
 while IFS= read -r name; do
   case "$name" in
@@ -270,14 +312,14 @@ while IFS= read -r name; do
   esac
 done <"$WORK/variables.txt"
 
-# T055: bật một topic thì chat/thread riêng của duyệt và báo cáo không còn bắt buộc.
-# Chỉ bỏ yêu cầu chat khi có cả chat id của topic chung; thread chung luôn thay được thread riêng.
+# T055: chỉ coi là bật một topic khi thread id có GIÁ TRỊ; Variable rỗng không bật.
+# Chỉ bỏ yêu cầu chat khi có giá trị chat id của topic chung.
 single_topic_thread_present=0
 single_topic_chat_present=0
-if grep -Fxq TELEGRAM_SINGLE_TOPIC_THREAD_ID "$WORK/variables.txt"; then
+if [ -n "$single_topic_thread" ]; then
   single_topic_thread_present=1
 fi
-if grep -Fxq TELEGRAM_SINGLE_TOPIC_CHAT_ID "$WORK/variables.txt"; then
+if [ -n "$single_topic_chat" ]; then
   single_topic_chat_present=1
 fi
 

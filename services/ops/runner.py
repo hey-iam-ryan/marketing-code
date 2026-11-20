@@ -371,7 +371,10 @@ def _single_topic_thread_root(
     ):
         return None
     return lambda content_id: telegram_topics.narrator_root_message(
-        narrator.state_db, content_id
+        narrator.state_db,
+        content_id,
+        chat_id=settings.chat_id,
+        thread_id=settings.message_thread_id,
     )
 
 
@@ -744,11 +747,16 @@ def build_x_intent(
             ' APPROVAL_TARGET_QUEUES'
         )
         return None
-    # T055: topic chung thay chat/thread riêng của phần duyệt khi đã bật.
+    # T055: topic chung thay chat/thread riêng của phần duyệt khi đã bật. Cấu hình một
+    # topic sai thì tắt X-intent (fail closed) — không bao giờ gửi vào topic cũ.
     try:
         single = telegram_topics.single_topic_from_env(env)
     except (TypeError, ValueError):
-        single = None
+        warn(
+            'X Web Intent tắt: cấu hình TELEGRAM_SINGLE_TOPIC_THREAD_ID/'
+            'TELEGRAM_SINGLE_TOPIC_CHAT_ID không hợp lệ'
+        )
+        return None
     if single is not None:
         chat = single.chat_id or chat
         thread_raw = str(single.thread_id)

@@ -454,6 +454,7 @@ class SettingsFromEnvTest(unittest.TestCase):
             {"TELEGRAM_SINGLE_TOPIC_CHAT_ID": "-100777"},  # thiếu thread
             {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "abc"},
             {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "0"},
+            {"TELEGRAM_SINGLE_TOPIC_THREAD_ID": "1"},
         ):
             with self.subTest(overrides=overrides):
                 with self.assertRaises(ValueError):

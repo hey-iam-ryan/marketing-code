@@ -226,6 +226,15 @@ class XIntentBindingTest(unittest.TestCase):
         self.assertEqual(body['chat_id'], '-1007777777777')
         self.assertEqual(body['message_thread_id'], 77)
 
+    def test_malformed_single_topic_fails_closed(self):
+        self.config['TELEGRAM_SINGLE_TOPIC_CHAT_ID'] = '-1007777777777'
+
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertIsNone(self.build())
+
+        self.assertIn('TELEGRAM_SINGLE_TOPIC', '\n'.join(logs.output))
+        self.assertEqual(self.transport.calls, [])
+
     def test_shared_x_queue_is_never_attached_to_telegram_channel(self):
         self.config['TELEGRAM_CHANNEL_CHAT_ID'] = '@channel'
         self.config['APPROVAL_TARGET_QUEUES'] += ',telegram-channel=' + str(pathlib.Path(self.tmp.name) / 'x.db')
