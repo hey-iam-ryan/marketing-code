@@ -1552,14 +1552,19 @@ def _feed_director(
     Chỉ đọc tệp nhỏ (trần :data:`DIRECTOR_FILE_MAX_BYTES`, chặn **trước** khi parse) và
     chỉ lấy trường dashboard cần: trạng thái lượt, số cảnh, nhãn lỗi đã gộp trong danh
     mục đóng, model/prompt, lý do đã làm sạch và mốc kiểm. Không có ``scenes``, hash hay
-    đường dẫn. Mọi lỗi đọc/parse đều thành ``None`` (tối đa một dòng WARNING), không
-    bao giờ ném: Đạo diễn không được làm hỏng feed.
+    đường dẫn. Symlink bị bỏ (không đọc tệp đích). Mọi lỗi đọc/parse đều thành ``None``
+    (tối đa một dòng WARNING), không bao giờ ném: Đạo diễn không được làm hỏng feed.
     """
     try:
         path = (
             package.packages_root(packages_root) / content_id / DIRECTOR_FEED_NAME
         )
-        with open(path, "rb") as handle:
+        if path.is_symlink():
+            # Cùng ý với ``_read_json_object``: không đọc tệp đích của symlink.
+            return None
+        # ``O_NOFOLLOW`` chặn thêm trường hợp symlink xuất hiện sau bước kiểm trên.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as handle:
             raw = handle.read(DIRECTOR_FILE_MAX_BYTES + 1)
     except (OSError, TypeError, ValueError):
         return None

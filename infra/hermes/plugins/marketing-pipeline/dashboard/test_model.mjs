@@ -854,7 +854,7 @@ test("director detail rows use the English labels of the closed issue set", () =
   assert.equal(skipped.Reason, "config");
 
   const reverted = Object.fromEntries(model.directorRows(jobById("vn-0345")));
-  assert.equal(reverted.Status, "reverted");
+  assert.equal(reverted.Status, "Reverted to previous render");
   assert.equal(reverted.Reason, "render_failed");
   assert.deepEqual(
     Object.keys(model.DIRECTOR_ISSUE_LABELS).sort(),
@@ -925,4 +925,41 @@ test("director styles exist next to the existing card and step styles", () => {
   const css = readFileSync(join(here, "dist/style.css"), "utf8");
   assert.match(css, /\.mp-card-director\s*\{/);
   assert.match(css, /\.mp-director-row\s*\{[^}]*grid-template-columns/);
+});
+
+test("a reverted round does not show the counts of the undone round", () => {
+  // The feed keeps the previous record and only flips status/reason; the scene
+  // counts, issue labels and model belong to the render that was thrown away.
+  const director = jobById("vn-0345").director;
+  assert.equal(director.status, "reverted");
+  assert.equal(director.scenes_reviewed, 5);
+  assert.equal(director.scenes_changed, 2);
+  assert.equal(director.issues.length, 2);
+
+  const rows = model.directorRows(jobById("vn-0345"));
+  assert.deepEqual(
+    rows.map((row) => row[0]),
+    ["Status", "Reason", "Checked"],
+  );
+  const byKey = Object.fromEntries(rows);
+  assert.equal(byKey.Status, "Reverted to previous render");
+  assert.equal(byKey.Reason, "render_failed");
+  assert.equal(byKey.Checked, model.formatDateTime(1795065540));
+  assert.equal(byKey.Scenes, undefined);
+  assert.equal(byKey.Issues, undefined);
+  assert.equal(byKey.Model, undefined);
+  assert.equal(byKey["Prompt version"], undefined);
+  assert.deepEqual(model.directorBadge(jobById("vn-0345")), {
+    text: "Director: reverted",
+    tone: "bad",
+  });
+
+  const withoutReason = model.directorRows({
+    director: { status: "reverted", reason: null, checked_at: null },
+  });
+  assert.deepEqual(
+    withoutReason.map((row) => row[0]),
+    ["Status", "Checked"],
+  );
+  assert.equal(Object.fromEntries(withoutReason).Checked, "Not recorded yet");
 });

@@ -301,6 +301,21 @@
   function directorRows(job) {
     var director = directorOf(job);
     if (!director) return [];
+    var checkedRow = [
+      "Checked",
+      director.checked_at === null
+        ? "Not recorded yet"
+        : formatDateTime(director.checked_at),
+    ];
+    // A reverted round undid its own changes: the scene counts, issue labels and
+    // model describe the render that was thrown away, so the detail block keeps
+    // only what is still true (status, reason, time) and matches the card badge.
+    if (director.status === "reverted") {
+      var revertedRows = [["Status", "Reverted to previous render"]];
+      if (director.reason) revertedRows.push(["Reason", director.reason]);
+      revertedRows.push(checkedRow);
+      return revertedRows;
+    }
     var rows = [
       [
         "Status",
@@ -325,12 +340,7 @@
       rows.push(["Prompt version", director.prompt_version]);
     }
     if (director.reason) rows.push(["Reason", director.reason]);
-    rows.push([
-      "Checked",
-      director.checked_at === null
-        ? "Not recorded yet"
-        : formatDateTime(director.checked_at),
-    ]);
+    rows.push(checkedRow);
     return rows;
   }
 

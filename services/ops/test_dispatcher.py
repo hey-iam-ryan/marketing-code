@@ -6508,6 +6508,16 @@ class ActivityFeedDirectorTest(BaseDispatcherTest):
         self.assertIsNone(job["director"])
         self.assertIn("quá lớn", "\n".join(logs.output))
 
+    def test_symlinked_director_file_is_ignored(self):
+        self.seed(SCRIPT_REVIEW)
+        outside = self.root / "outside-director.json"
+        outside.write_text(json.dumps(director_record()), encoding="utf-8")
+        directory = self.packages / CONTENT_ID
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "director.json").symlink_to(outside)
+
+        self.assertIsNone(self.feed()["jobs"][0]["director"])
+
     def test_unknown_status_omits_the_whole_block(self):
         self.seed(SCRIPT_REVIEW)
         self.write_director(director_record(status="exploded"))
