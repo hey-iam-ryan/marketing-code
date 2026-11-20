@@ -811,3 +811,155 @@ test("step groups read the sub-step log", () => {
   assert.equal(frame.status, "missing");
   assert.equal(frame.note, "Not recorded yet");
 });
+
+test("director badges summarise the Render Director round", () => {
+  assert.deepEqual(model.directorBadge(jobById("vn-0348")), {
+    text: "Director: changed 2/5",
+    tone: "run",
+  });
+  assert.deepEqual(model.directorBadge(jobById("vn-0345")), {
+    text: "Director: reverted",
+    tone: "bad",
+  });
+  assert.deepEqual(model.directorBadge(jobById("vn-0346")), {
+    text: "Director: skipped",
+    tone: "todo",
+  });
+  assert.deepEqual(model.directorBadge(jobById("vn-0360")), {
+    text: "Director: ok",
+    tone: "ok",
+  });
+});
+
+test("director detail rows use the English labels of the closed issue set", () => {
+  const director = jobById("vn-0348").director;
+  assert.equal(director.status, "changed");
+  assert.equal(director.scenes_reviewed, 5);
+  assert.equal(director.scenes_changed, 2);
+  assert.deepEqual(director.issues, [
+    { label: "hien_som", count: 2 },
+    { label: "khac", count: 1 },
+  ]);
+  const rows = model.directorRows(jobById("vn-0348"));
+  const byKey = Object.fromEntries(rows);
+  assert.equal(byKey.Status, "changed");
+  assert.equal(byKey.Scenes, "5 reviewed · 2 changed");
+  assert.equal(byKey.Issues, "Shown too early ×2, Other");
+  assert.equal(byKey.Model, "deepseek-v4.1-flash");
+  assert.equal(byKey["Prompt version"], "render-director-v2");
+  assert.equal(byKey.Checked, model.formatDateTime(1794993900));
+
+  const skipped = Object.fromEntries(model.directorRows(jobById("vn-0346")));
+  assert.equal(skipped.Issues, "None recorded");
+  assert.equal(skipped.Reason, "config");
+
+  const reverted = Object.fromEntries(model.directorRows(jobById("vn-0345")));
+  assert.equal(reverted.Status, "Reverted to previous render");
+  assert.equal(reverted.Reason, "render_failed");
+  assert.deepEqual(
+    Object.keys(model.DIRECTOR_ISSUE_LABELS).sort(),
+    ["canh_dung_yen", "chu_de_hinh", "chuyen_canh_gay", "hien_som", "khac", "lo_cau_sau"],
+  );
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.hien_som, "Shown too early");
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.lo_cau_sau, "Next line leaked");
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.canh_dung_yen, "Static scene");
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.chuyen_canh_gay, "Abrupt transition");
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.chu_de_hinh, "Text covers image");
+  assert.equal(model.DIRECTOR_ISSUE_LABELS.khac, "Other");
+});
+
+test("jobs without a director block render exactly as before", () => {
+  for (const contentId of ["vn-0343", "vn-0344", "vn-0347", "vn-0341"]) {
+    const job = jobById(contentId);
+    assert.equal(job.director, null, contentId);
+    assert.equal(model.directorBadge(job), null, contentId);
+    assert.deepEqual(model.directorRows(job), [], contentId);
+  }
+  const legacy = model.buildModel({
+    version: 1,
+    status: { jobs: [{ content_id: "vn-legacy", state: "rendering" }] },
+  }).jobs[0];
+  assert.equal(legacy.director, null);
+  assert.equal(model.directorBadge(legacy), null);
+});
+
+test("unknown director status or labels never reach the UI", () => {
+  const built = model.buildModel({
+    version: 1,
+    activity: {
+      generated_at: 1000,
+      jobs: [
+        {
+          content_id: "vn-unknown-status",
+          state: "packaged",
+          director: { status: "exploded", scenes_reviewed: 3 },
+        },
+        {
+          content_id: "vn-bad-issues",
+          state: "packaged",
+          director: {
+            status: "changed",
+            scenes_reviewed: 3,
+            scenes_changed: 1,
+            issues: [
+              { label: "khong_ton_tai", count: 2 },
+              { label: "hien_som", count: 1 },
+              { label: "khac", count: true },
+              { label: "chu_de_hinh", count: 100000 },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const unknown = built.jobs.find((job) => job.content_id === "vn-unknown-status");
+  const bad = built.jobs.find((job) => job.content_id === "vn-bad-issues");
+  assert.equal(unknown.director, null);
+  assert.equal(bad.director.status, "changed");
+  assert.deepEqual(bad.director.issues, [{ label: "hien_som", count: 1 }]);
+  assert.equal(bad.director.scenes_changed, 1);
+  assert.equal(bad.director.requests, null);
+});
+
+test("director styles exist next to the existing card and step styles", () => {
+  const css = readFileSync(join(here, "dist/style.css"), "utf8");
+  assert.match(css, /\.mp-card-director\s*\{/);
+  assert.match(css, /\.mp-director-row\s*\{[^}]*grid-template-columns/);
+});
+
+test("a reverted round does not show the counts of the undone round", () => {
+  // The feed keeps the previous record and only flips status/reason; the scene
+  // counts, issue labels and model belong to the render that was thrown away.
+  const director = jobById("vn-0345").director;
+  assert.equal(director.status, "reverted");
+  assert.equal(director.scenes_reviewed, 5);
+  assert.equal(director.scenes_changed, 2);
+  assert.equal(director.issues.length, 2);
+
+  const rows = model.directorRows(jobById("vn-0345"));
+  assert.deepEqual(
+    rows.map((row) => row[0]),
+    ["Status", "Reason", "Checked"],
+  );
+  const byKey = Object.fromEntries(rows);
+  assert.equal(byKey.Status, "Reverted to previous render");
+  assert.equal(byKey.Reason, "render_failed");
+  assert.equal(byKey.Checked, model.formatDateTime(1795065540));
+  assert.equal(byKey.Scenes, undefined);
+  assert.equal(byKey.Issues, undefined);
+  assert.equal(byKey.Model, undefined);
+  assert.equal(byKey["Prompt version"], undefined);
+  assert.deepEqual(model.directorBadge(jobById("vn-0345")), {
+    text: "Director: reverted",
+    tone: "bad",
+  });
+
+  const withoutReason = model.directorRows({
+    director: { status: "reverted", reason: null, checked_at: null },
+  });
+  assert.deepEqual(
+    withoutReason.map((row) => row[0]),
+    ["Status", "Checked"],
+  );
+  assert.equal(Object.fromEntries(withoutReason).Checked, "Not recorded yet");
+});

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -32,6 +33,8 @@ from approvals import (  # noqa: E402
     dispatcher_job_reader,
 )
 from dispatcher import (  # noqa: E402
+    DIRECTOR_FILE_MAX_BYTES,
+    DIRECTOR_ISSUE_LABELS,
     NEW,
     PACKAGE_REVIEW,
     PACKAGED,
@@ -443,6 +446,38 @@ def write_package(
         },
     )
     return directory
+
+
+def director_record(**overrides):
+    """Bản ghi ``director.json`` mẫu của T070, đủ trường cho feed T084."""
+    record = {
+        "version": 1,
+        "status": "changed",
+        "model": "deepseek-v4.1-flash",
+        "prompt_version": "render-director-v2",
+        "requests": 5,
+        "scenes_reviewed": 5,
+        "scenes_changed": 2,
+        "issues": [
+            {
+                "scene_id": "scene-1",
+                "labels": ["hien_som", "khac"],
+                "sequence_ok": False,
+            },
+            {
+                "scene_id": "scene-2",
+                "labels": ["hien_som"],
+                "sequence_ok": False,
+            },
+        ],
+        "scenes": [{"scene_id": "scene-1", "status": "ok"}],
+        "render_request_sha256": "d" * 64,
+        "script_hash": SCRIPT_DIGEST,
+        "voice_digest": "sha256:" + "e" * 64,
+        "checked_at": "2026-11-20T08:15:30+00:00",
+    }
+    record.update(overrides)
+    return record
 
 
 class BaseDispatcherTest(unittest.TestCase):
@@ -6385,6 +6420,230 @@ class ActivityFeedGatesTest(BaseDispatcherTest):
         self.assertLessEqual(self.feed_bytes(feed), 300)
         self.assertEqual(feed["jobs"], [])
         self.assertTrue(feed["truncated"])
+
+
+class ActivityFeedDirectorTest(BaseDispatcherTest):
+    """Khối ``director`` của feed (T084): trường đã lọc, thiếu/hỏng thì không có khối."""
+
+    def write_director(self, payload, *, content_id=CONTENT_ID):
+        directory = self.packages / content_id
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "director.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def feed(self, **kwargs):
+        return build_activity_feed(
+            self.store, NOW, packages_root=str(self.packages), **kwargs
+        )
+
+    def feed_bytes(self, feed):
+        return len(json.dumps(feed, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+
+    def test_present_director_record_becomes_a_bounded_block(self):
+        self.seed(SCRIPT_REVIEW)
+        self.write_director(director_record())
+
+        feed = self.feed()
+        director = feed["jobs"][0]["director"]
+
+        self.assertEqual(feed["version"], 1)
+        self.assertEqual(director["status"], "changed")
+        self.assertEqual(director["model"], "deepseek-v4.1-flash")
+        self.assertEqual(director["prompt_version"], "render-director-v2")
+        self.assertEqual(director["requests"], 5)
+        self.assertEqual(director["scenes_reviewed"], 5)
+        self.assertEqual(director["scenes_changed"], 2)
+        self.assertEqual(
+            director["issues"],
+            [
+                {"label": "hien_som", "count": 2},
+                {"label": "khac", "count": 1},
+            ],
+        )
+        self.assertIsNone(director["reason"])
+        self.assertEqual(
+            director["checked_at"],
+            datetime(2026, 11, 20, 8, 15, 30, tzinfo=timezone.utc).timestamp(),
+        )
+        rendered = json.dumps(director, ensure_ascii=False)
+        self.assertNotIn("scene-1", rendered)
+        self.assertNotIn("d" * 64, rendered)
+        self.assertNotIn(SCRIPT_DIGEST, rendered)
+        self.assertNotIn("scenes", director)
+        self.assertNotIn("render_request_sha256", director)
+
+    def test_missing_director_file_leaves_the_block_empty(self):
+        self.seed(SCRIPT_REVIEW)
+
+        self.assertIsNone(self.feed()["jobs"][0]["director"])
+        # Không có packages_root cũng không được ném: feed vẫn dựng như trước.
+        without_root = build_activity_feed(self.store, NOW)
+        self.assertIsNone(without_root["jobs"][0]["director"])
+
+    def test_corrupt_director_file_never_breaks_the_feed(self):
+        self.seed(SCRIPT_REVIEW)
+        directory = self.packages / CONTENT_ID
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "director.json"
+
+        for raw in (b"{not json", b'["a", "b"]', b"{}", b'"text"'):
+            with self.subTest(raw=raw):
+                path.write_bytes(raw)
+                job = self.feed()["jobs"][0]
+                self.assertIsNone(job["director"])
+                self.assertEqual(job["content_id"], CONTENT_ID)
+
+    def test_oversize_director_file_is_ignored_with_one_warning(self):
+        self.seed(SCRIPT_REVIEW)
+        directory = self.packages / CONTENT_ID
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "director.json").write_bytes(
+            b"x" * (DIRECTOR_FILE_MAX_BYTES + 1)
+        )
+
+        with self.assertLogs("dispatcher", level="WARNING") as logs:
+            job = self.feed()["jobs"][0]
+
+        self.assertIsNone(job["director"])
+        self.assertIn("quá lớn", "\n".join(logs.output))
+
+    def test_symlinked_director_file_is_ignored(self):
+        self.seed(SCRIPT_REVIEW)
+        outside = self.root / "outside-director.json"
+        outside.write_text(json.dumps(director_record()), encoding="utf-8")
+        directory = self.packages / CONTENT_ID
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "director.json").symlink_to(outside)
+
+        self.assertIsNone(self.feed()["jobs"][0]["director"])
+
+    def test_unknown_status_omits_the_whole_block(self):
+        self.seed(SCRIPT_REVIEW)
+        self.write_director(director_record(status="exploded"))
+
+        self.assertIsNone(self.feed()["jobs"][0]["director"])
+
+    def test_only_closed_issue_labels_are_aggregated(self):
+        self.seed(SCRIPT_REVIEW)
+        self.write_director(
+            director_record(
+                issues=[
+                    {
+                        "scene_id": "scene-1",
+                        "labels": ["hien_som", "khong_ton_tai", "khac"],
+                        "sequence_ok": False,
+                    },
+                    {"scene_id": "scene-2", "labels": "hien_som"},
+                    {"scene_id": "scene-3", "labels": ["canh_dung_yen"]},
+                    "not-a-row",
+                ]
+            )
+        )
+
+        director = self.feed()["jobs"][0]["director"]
+
+        self.assertEqual(
+            director["issues"],
+            [
+                {"label": "canh_dung_yen", "count": 1},
+                {"label": "hien_som", "count": 1},
+                {"label": "khac", "count": 1},
+            ],
+        )
+
+    def test_bad_counts_and_unknown_fields_are_dropped_or_nulled(self):
+        self.seed(SCRIPT_REVIEW)
+        self.write_director(
+            director_record(
+                requests=True,
+                scenes_reviewed=-1,
+                scenes_changed=10**9,
+                model="https://x.test/model tại /srv/ops/secret.db",
+                prompt_version="",
+                reason=(
+                    "bỏ qua https://x.test/a tại /srv/ops/secret.db"
+                    " -1001234567890 " + "dài " * 60
+                ),
+                checked_at="không-phải-thời-điểm",
+            )
+        )
+
+        director = self.feed()["jobs"][0]["director"]
+
+        self.assertIsNone(director["requests"])
+        self.assertIsNone(director["scenes_reviewed"])
+        self.assertIsNone(director["scenes_changed"])
+        self.assertIsNone(director["prompt_version"])
+        self.assertIsNone(director["checked_at"])
+        self.assertIn("[url]", director["model"])
+        self.assertIn("[path]", director["model"])
+        self.assertNotIn("https://", director["reason"])
+        self.assertNotIn("/srv", director["reason"])
+        self.assertNotIn("-1001234567890", director["reason"])
+        self.assertLessEqual(len(director["reason"]), 120)
+
+    def test_reverted_and_skipped_statuses_are_kept(self):
+        self.seed(SCRIPT_REVIEW)
+        self.write_director(
+            director_record(status="reverted", reason="render_failed", scenes_changed=0)
+        )
+
+        reverted = self.feed()["jobs"][0]["director"]
+        self.assertEqual(reverted["status"], "reverted")
+        self.assertEqual(reverted["reason"], "render_failed")
+
+        self.write_director(director_record(status="skipped", reason="budget"))
+        self.assertEqual(self.feed()["jobs"][0]["director"]["status"], "skipped")
+
+    def test_budget_trim_drops_director_blocks_with_the_oldest_steps(self):
+        for content_id, number in ((CONTENT_ID, 7), (OTHER_CONTENT_ID, 8)):
+            self.store.create(
+                content_id=content_id, card_number=number, now=NOW + number
+            )
+            self.write_director(director_record(), content_id=content_id)
+            for index in range(5):
+                self.store.record_step_event(
+                    content_id,
+                    step="motion",
+                    outcome="ok",
+                    detail="x" * 120,
+                    ref=f"{content_id}-{index}",
+                )
+        full = self.feed()
+        budget = self.feed_bytes(full) - 1
+
+        trimmed = self.feed(max_bytes=budget)
+
+        self.assertLessEqual(self.feed_bytes(trimmed), budget)
+        jobs = {job["content_id"]: job for job in trimmed["jobs"]}
+        self.assertEqual(jobs[CONTENT_ID]["steps"], [])
+        self.assertIsNone(jobs[CONTENT_ID]["director"])
+        self.assertGreater(len(jobs[OTHER_CONTENT_ID]["steps"]), 0)
+        self.assertIsNotNone(jobs[OTHER_CONTENT_ID]["director"])
+
+    def test_budget_trim_drops_a_lone_director_block(self):
+        for content_id, number in ((CONTENT_ID, 7), (OTHER_CONTENT_ID, 8)):
+            self.store.create(
+                content_id=content_id, card_number=number, now=NOW + number
+            )
+            self.write_director(director_record(), content_id=content_id)
+        full = self.feed()
+        budget = self.feed_bytes(full) - 1
+
+        trimmed = self.feed(max_bytes=budget)
+
+        self.assertLessEqual(self.feed_bytes(trimmed), budget)
+        jobs = {job["content_id"]: job for job in trimmed["jobs"]}
+        self.assertIsNone(jobs[CONTENT_ID]["director"])
+        self.assertIsNotNone(jobs[OTHER_CONTENT_ID]["director"])
+
+    def test_closed_label_set_matches_the_render_director(self):
+        from content import render_director
+
+        self.assertEqual(
+            set(DIRECTOR_ISSUE_LABELS), set(render_director.ISSUE_LABELS)
+        )
 
 
 class RenderStepObservationTest(unittest.TestCase):
