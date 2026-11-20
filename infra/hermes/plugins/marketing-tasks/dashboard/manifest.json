@@ -1,0 +1,14 @@
+{
+  "name": "marketing-tasks",
+  "label": "Tasks",
+  "description": "Read-only view of the repo's open dev tasks, one lane per owner.",
+  "icon": "ListChecks",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/tasks",
+    "position": "after:marketing-pipeline"
+  },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}

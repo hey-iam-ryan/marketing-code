@@ -80,7 +80,7 @@ Tiến độ: 10/17
 | T076 | [Hậu] Nghiên cứu MCP TikTok và đăng hỗ trợ | xong | — | #378 |
 | T078 | [Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit) | dang-lam | — | #380 |
 | T082 | [Hậu] POC đẩy video vào hộp thư TikTok | dang-lam | — | #431 |
-| T083 | Tab Tasks trên dashboard Hermes: task dev còn lại theo người | inbox | — | — |
+| T083 | Tab Tasks trên dashboard Hermes: task dev còn lại theo người | dang-lam | — | — |
 
 ## S4 — Phase 4: Tự động hóa toàn bộ (hệ thống tự đăng sau khi duyệt) (#10) — dang-lam
 
