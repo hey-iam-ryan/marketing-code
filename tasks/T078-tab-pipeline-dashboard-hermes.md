@@ -3,7 +3,7 @@ id: T078
 title: "[Max] Tab Pipeline trên dashboard Hermes (Flow, Steps, UML, Timeline, Checks, Audit)"
 stream: S3
 issue: 380
-status: dang-lam
+status: xong
 wait: []
 ---
 ## Mục tiêu và đầu ra
@@ -12,7 +12,7 @@ Plugin dashboard chỉ đọc `marketing-pipeline`, giao diện toàn bộ tiế
 Chi tiết: `plans/261118-0946-english-ui-skills-trends-schedule/phase-07-hermes-pipeline-tab.md`.
 
 ## Tiêu chí nghiệm thu
-- [ ] Probe trước (chỉ đọc): dashboard nạp được plugin; kiểm nhãn "Orchestration: Auto" trên board so với `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`
+- [x] Probe trước (chỉ đọc): dashboard nạp được plugin; nhãn "Orchestration: Auto" đã tắt so với `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false`
 - [x] Plugin mount chỉ đọc vào `/opt/hermes/plugins/marketing-pipeline`; `ops-status` mount chỉ đọc; không route ghi; cập nhật `test_compose_mounts.py`
 - [x] Feed mới có version; consumer cũ vẫn đọc được; bước chỉ thấy trong `content/` thêm sau khi PR của T072 merge
 - [x] Tab nằm dưới Kanban trong nhóm Plugins, 6 tab chi tiết, khớp trạng thái thật; thiếu feed thì báo "No pipeline data yet"
@@ -33,3 +33,9 @@ Tiến độ 19/11 (tiếp, nhánh `feat/380-pipeline-feed`): Ops đã ghi bư�
 Tiến độ 20/11: feed bản 2, `kanban-mirror` nhận `>= 1`, `publishAt` từ mapping `runner.py`; test Ops, `kanban-mirror` và plugin đều đạt.
 
 Vòng review 19/11 (Claude Sonnet + OpenCode), đã sửa 9 phát hiện: lỗi QA có tên luật trong `last_error` thay vì JSON cắt cụt; ghi cổng đóng gói/factcheck không làm hỏng bước chính (chỉ WARNING); feed có ngân sách byte 1,5 MB (cắt bước con job cũ trước, rồi sự kiện, cuối cùng bỏ job cũ); tab đọc `gates`/`steps`/`actor`/hash/`videoId`/`publishAt` (Checks, Steps, Audit, thẻ); `attempt` là số lần thử (`step_attempts + 1`); đủ vai cho mọi cặp chuyển trạng thái; README khớp code (Brand Guard không có `at`, job `rejected` không có `actor`); link từ mapping chỉ nhận `http(s)`.
+
+Tiến độ 21/11: AC probe **đã tick** bằng bằng chứng chỉ đọc, không bấm và không đổi cấu hình.
+
+- Server check `hermes-kanban` lúc 10:18 21/11 (run [44860351620](https://github.com/hey-iam-ryan/marketing-code/actions/runs/44860351620), release `1ca1b5c`): `GET /api/dashboard/plugins` tại `127.0.0.1:9119` trong container `hermes` thấy `marketing-pipeline`; file `config.yaml` đang mount có `kanban.dispatch_in_gateway: false`, `review_dispatch: false`, `auto_decompose: false`, `dispatch_profiles: []`; compose đặt `HERMES_KANBAN_DISPATCH_IN_GATEWAY=false` (check đọc là "tắt"). Container `hermes` khởi động lại 20/11 23:05 (sau deploy `1ca1b5c`).
+- Chuỗi render: pill đọc `GET /api/plugins/kanban/orchestration`, trả `auto_decompose: bool(kanban_cfg.get("auto_decompose", True))` từ `load_config()` (cache theo chữ ký file), rồi `plugins/kanban/dashboard/dist/index.js` chọn "Orchestration: Manual" khi `auto_decompose` là false (v0.22.5). Với config đang chạy, giá trị render là **Manual**.
+- Giới hạn: dashboard yêu cầu phiên đăng nhập (`/login`), nên probe đọc đúng nguồn mà endpoint đọc (config đang mount + mã v0.22.5) thay vì mở phiên trình duyệt; không có thay đổi nào trên server.
