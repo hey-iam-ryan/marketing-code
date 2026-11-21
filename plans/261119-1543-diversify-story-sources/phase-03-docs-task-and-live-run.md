@@ -1,7 +1,7 @@
 ---
 phase: 03
 title: "Tài liệu, task và chạy thật"
-status: in-progress
+status: completed
 risk: low
 ---
 
@@ -27,7 +27,20 @@ qua kiểm chứng, số request GDELT/OpenRouter, các cảnh báo. Không ghi 
 ## Tiêu chí nghiệm thu
 - [x] `python3 scripts/roadmap.py check`, `python3 scripts/check_repo.py`, `git diff --check` đạt.
 - [x] Runbook nêu đúng thứ tự đối chiếu và công tắc `STORY_GDELT_ENABLED`.
-- [ ] Issue T081 có số đo trước và sau.
+- [x] Issue T081 có số đo trước và sau.
+
+## Kết quả chạy thật (Issue #418)
+
+- Trước khi đổi (`f63161b`, run 44494973009): thoát 0; top 5 có 2 Wikipedia/5.
+- Sau deploy PR #417 (`a948d41`, run 44498839895): thoát 0; top 5 **0 Wikipedia**, 4 nhóm nguồn.
+- Sau deploy PR #430 (`44587401414`): thoát 0 sau 232 s; bỏ 4/10; top 5 có 1 Wikipedia/5
+  (20%, đúng mục tiêu "khoảng 20%") và các nguồn nasa.gov, livescience.com,
+  theconversation.com, npr.org.
+- Bản đang chạy `1ca1b5c` (run 44873796858, 2026-11-21 06:08 UTC): thoát 0 sau 240 s; 10 ứng viên,
+  bỏ 6, còn 4 qua kiểm chứng; nguồn popsci.com, theguardian.com, thanhnien.vn, aljazeera.com;
+  **0 Wikipedia**, 4 tên miền.
+
+PR đóng T081 chỉ ghi lại bằng chứng; không đổi code và không deploy.
 
 ## Kiểm tra
 ```sh

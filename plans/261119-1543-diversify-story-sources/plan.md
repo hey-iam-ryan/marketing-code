@@ -1,6 +1,6 @@
 ---
 title: "Đa dạng nguồn chuyện uy tín, giảm phụ thuộc Wikipedia"
-status: in-progress
+status: completed
 level: rui-ro
 branch: feat/diversify-story-sources
 created: 2026-11-19
@@ -37,7 +37,7 @@ task: T081
 |---|---|---|---|---|
 | 1 | [Danh mục nguồn và tỉ lệ Wikipedia](phase-01-source-catalog-and-wikipedia-share.md) | `content/sources.py`, `planner/settings.py` | — | completed |
 | 2 | [Đối chiếu bằng GDELT](phase-02-gdelt-corroboration.md) | `content/gdelt.py` (mới), `content/corroborate.py`, `content/http.py`, `content/__main__.py` | — (khác file phase 1) | completed |
-| 3 | [Tài liệu, task và chạy thật](phase-03-docs-task-and-live-run.md) | docs, `infra/settings.env.example`, `tasks/T081-*.md` | 1, 2 | in-progress |
+| 3 | [Tài liệu, task và chạy thật](phase-03-docs-task-and-live-run.md) | docs, `infra/settings.env.example`, `tasks/T081-*.md` | 1, 2 | completed |
 
 Phase 1 và 2 không sửa trùng file nên có thể giao 2 worker cook song song. Phase 2 chỉ import `Candidate`,
 `same_event`, `title_words` có sẵn từ `sources.py`, không phụ thuộc thay đổi của phase 1.
@@ -56,7 +56,7 @@ Phase 1 và 2 không sửa trùng file nên có thể giao 2 worker cook song so
 - [x] Không sửa `content/trends.py`, `planner/trends.py`, `policy.BLOCKED_DOMAINS`.
 - [x] Kiểm tra bắt buộc của `AGENTS.md` đạt: `python3 scripts/check_repo.py`, `git diff --check`,
       `python3 scripts/roadmap.py check`, unittest của `services/ops`.
-- [ ] Master chạy thật `stories --limit 10 --top 5` trước merge và sau deploy (đã được phép), ghi phân bố nguồn trước và sau vào Issue T081.
+- [x] Master chạy thật `stories --limit 10 --top 5` trước merge và sau deploy (đã được phép), ghi phân bố nguồn trước và sau vào Issue T081 — Issue #418: trước `f63161b` (2 Wikipedia/5), sau PR #417 `a948d41` (0 Wikipedia/5, 4 nhóm nguồn), sau PR #430 `44587401414` (1 Wikipedia/5 = 20%), bản đang chạy `1ca1b5c` run `44873796858` (0 Wikipedia, 4 tên miền).
 
 ## Red-team (tóm tắt, đã xử lý trong phase)
 
