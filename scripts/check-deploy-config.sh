@@ -123,6 +123,9 @@ DEPARTMENT_CHAT_TELEGRAM_CHAT_ID|Phòng ban sống|0|topic phòng ban, chỉ khi
 DEPARTMENT_CHAT_TELEGRAM_THREAD_ID|Phòng ban sống|0|topic phòng ban, chỉ khi bật người kể chuyện
 DEPARTMENT_CHAT_STATE_DB|Phòng ban sống|0|SQLite riêng của người kể chuyện
 DEPARTMENT_CHAT_BACKFILL_WINDOW_SECONDS|Phòng ban sống|0|bỏ qua sự kiện cũ hơn số giây này khi bật lại; mặc định 7200
+DEPARTMENT_BOT_TOKEN_COPYWRITER|Phòng ban sống|0|T057, bot riêng của Copywriter, chỉ gửi tin; trống thì bot Ops nói thay
+DEPARTMENT_BOT_TOKEN_BRAND_GUARD|Phòng ban sống|0|T057, bot riêng của Brand Guard, chỉ gửi tin; trống thì bot Ops nói thay
+DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR|Phòng ban sống|0|T057, bot riêng của Video Editor, chỉ gửi tin; trống thì bot Ops nói thay
 TELEGRAM_SINGLE_TOPIC_CHAT_ID|Một topic|0|T055, chat/group của topic chung; trống thì giữ chat id từng phần
 TELEGRAM_SINGLE_TOPIC_THREAD_ID|Một topic|0|T055, topic chung cho duyệt/báo cáo/nháp/phòng ban; trống = hai topic cũ
 OPS_DB_ENCRYPTION_KEY|Ops DB|0|chưa dùng (chưa có code đọc)

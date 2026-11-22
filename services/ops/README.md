@@ -2342,6 +2342,34 @@ Dùng lại **bot Ops** (`TELEGRAM_CHANNEL_BOT_TOKEN`) và `sendMessage`; mô-đ
 không mở `getUpdates` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì phần này tắt
 bằng một dòng log, Ops vẫn chạy.
 
+### Bot riêng cho từng nhân viên (T057, tùy chọn)
+
+Ba Secret tùy chọn trong `ops.env` cho nhân viên tên và ảnh đại diện riêng:
+`DEPARTMENT_BOT_TOKEN_COPYWRITER` (✍️ Copywriter), `DEPARTMENT_BOT_TOKEN_BRAND_GUARD`
+(🛡️ Brand Guard), `DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR` (🎬 Video Editor). Mỗi bot tạo bằng
+BotFather `/newbot` và thêm vào group phòng ban với quyền gửi tin.
+
+- Tin của vai trò có token do bot đó gửi, cùng chat, topic và `reply_to` (chuỗi vẫn nối
+  vào tin gốc; Telegram nhận `reply_to` giữa các bot trong một chat). Tiền tố
+  "emoji Vai trò: " bị bỏ vì tên và ảnh của bot đã cho biết ai nói: `✍️ Copywriter: Script
+  ready…` thành `Script ready…`.
+- Vai trò không có token, và mọi vai trò khác (Head of Department, 📦 Packaging,
+  📌 Publisher): bot Ops gửi nguyên tin kèm tiền tố như trước.
+- Bot nhân viên gửi lỗi (vd chưa vào group, HTTP 400/403) hoặc không trả `message_id`: bot
+  Ops gửi lại đúng tin đó kèm tiền tố; log chỉ ghi vai trò và tên lớp lỗi, không ghi token,
+  chat id hay nội dung. Bot Ops cũng lỗi thì lượt thử lại/backoff của người kể chuyện giữ
+  nguyên như trên.
+- Bot nhân viên **chỉ** gọi `sendMessage`: không `getUpdates`, không nhận callback, không
+  duyệt hay đăng. Chỉ `department_narrator.py` đọc các tên `DEPARTMENT_BOT_TOKEN_*`.
+- Giới hạn: bot nhân viên đã gửi nhưng mất phản hồi (timeout) thì bot Ops gửi thay, nên
+  topic có thể có hai bản của một tin.
+
+`services/ops/test_department_staff_bots.py` phủ: chọn bot theo vai trò, thiếu token thì
+Publisher nói thay kèm tiền tố, bot lỗi 403 thì Publisher gửi thay và log không lộ token/chat
+id/nội dung, bot nhân viên chỉ gọi `sendMessage` và trả lời đúng tin gốc, chỉ mô-đun người kể
+chuyện đọc tên biến, và Secret được nối vào `ops.env.example`, `deploy.yml`,
+`check-deploy-config.sh` dạng tùy chọn.
+
 T055: đặt `TELEGRAM_SINGLE_TOPIC_THREAD_ID` (và tùy chọn `TELEGRAM_SINGLE_TOPIC_CHAT_ID`)
 thì lời nhân viên đi vào topic chung; `DEPARTMENT_CHAT_TELEGRAM_*` được phép để trống.
 Khi topic chung trùng topic duyệt, tin duyệt nối vào tin gốc của chuỗi video do mô-đun
