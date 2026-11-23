@@ -16,7 +16,9 @@
 #       YOUTUBE_REFRESH_TOKEN, YOUTUBE_ANALYST_ACCESS_TOKEN, META_APP_ID, META_APP_SECRET,
 #       FB_PAGE_ID, FB_PAGE_TOKEN, OPS_DB_ENCRYPTION_KEY, PLANNER_GITHUB_TOKEN, OPENCODE_API_KEY
 #       (tùy chọn, chỉ khi TEXT_LLM_PROVIDER=opencode-go, MOTION_LLM_PROVIDER=opencode-go
-#       hoặc FRAME_REVIEW_LLM_PROVIDER/RENDER_DIRECTOR_LLM_PROVIDER=opencode-go).
+#       hoặc FRAME_REVIEW_LLM_PROVIDER/RENDER_DIRECTOR_LLM_PROVIDER=opencode-go),
+#       DEPARTMENT_BOT_TOKEN_COPYWRITER, DEPARTMENT_BOT_TOKEN_BRAND_GUARD,
+#       DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR (tùy chọn, T057: bot nhân viên chỉ gửi tin).
 #     TELEGRAM_OWNER_ID và OPENROUTER_API_KEY dùng chung cho hermes.env và ops.env; deploy.sh từ chối
 #     nếu TELEGRAM_OWNER_ID hai file lệch nhau. Chưa nhập secret nào: giữ nguyên file trên server.
 #     Chạy tay từ máy dev với SSH (DEPLOY_TRANSPORT=ssh) vẫn cần SSH_* như cũ.
@@ -148,6 +150,10 @@ jobs:
           OPS_DB_ENCRYPTION_KEY: ${{ secrets.OPS_DB_ENCRYPTION_KEY }}
           PLANNER_GITHUB_TOKEN: ${{ secrets.PLANNER_GITHUB_TOKEN }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # T057 (tùy chọn): bot riêng của nhân viên, chỉ gửi tin vào topic phòng ban.
+          DEPARTMENT_BOT_TOKEN_COPYWRITER: ${{ secrets.DEPARTMENT_BOT_TOKEN_COPYWRITER }}
+          DEPARTMENT_BOT_TOKEN_BRAND_GUARD: ${{ secrets.DEPARTMENT_BOT_TOKEN_BRAND_GUARD }}
+          DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR: ${{ secrets.DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR }}
           # Ops (ops.env) — tên model, không phải bí mật
           MODEL_CHEAP: ${{ vars.MODEL_CHEAP }}
           STORY_LLM_PROVIDER: ${{ vars.STORY_LLM_PROVIDER }}

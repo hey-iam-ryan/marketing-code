@@ -33,6 +33,7 @@ from department_narrator import (
     DepartmentNarrator,
     NarratorStore,
     department_narrator_settings_from_env,
+    persona_send_from_env,
 )
 from ops_queue import OpsQueue, PermanentError, Platform, TransientError, parse_queue_map
 from approvals import (
@@ -1511,7 +1512,8 @@ def build_department_narrator(
 
     Chỉ đọc **tên** biến, không in giá trị. Dùng lại bot Ops
     (``TELEGRAM_CHANNEL_BOT_TOKEN``) và **chỉ gửi** ``sendMessage``, không mở
-    ``getUpdates`` thứ hai. Thiếu token/chat/topic hoặc cấu hình sai thì ghi một dòng
+    ``getUpdates`` thứ hai; bot nhân viên tùy chọn cũng chỉ gửi
+    (``persona_send_from_env``). Thiếu token/chat/topic hoặc cấu hình sai thì ghi một dòng
     log và tắt phần này; Dispatcher, đăng bài và báo cáo vẫn chạy.
     """
     try:
@@ -1552,8 +1554,16 @@ def build_department_narrator(
     narrator = DepartmentNarrator(
         settings,
         store=store,
-        send=lambda text, reply_to: sender.send(
-            text, reply_to_message_id=reply_to
+        send=persona_send_from_env(
+            env,
+            publisher=sender,
+            make_sender=lambda staff_token: TelegramSender(
+                staff_token,
+                settings.chat_id,
+                message_thread_id=settings.thread_id,
+                timeout_seconds=REPORT_SEND_TIMEOUT_SECONDS,
+                transport=transport,
+            ),
         ),
         clock=clock,
     )

@@ -27,7 +27,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote
 
 from dispatcher import _sanitize_error_detail
@@ -302,6 +302,116 @@ def _seconds_label(seconds: str) -> str:
 def _persona(state: str) -> str:
     emoji, role = _ROLE_BY_STATE.get(state, ("📌", "Publisher"))
     return f"{emoji} {role}".strip()
+
+
+# ------------------------------------------------------------------ bot nhân viên (T057)
+
+# Vai trò có thể có bot riêng → tên **biến** chứa token (Secret tùy chọn trong ops.env).
+# Bot nhân viên chỉ gửi ``sendMessage``; duyệt, đăng và ``getUpdates`` vẫn là bot Ops.
+STAFF_BOT_TOKEN_ENVS: Mapping[str, str] = {
+    "Copywriter": "DEPARTMENT_BOT_TOKEN_COPYWRITER",
+    "Brand Guard": "DEPARTMENT_BOT_TOKEN_BRAND_GUARD",
+    "Video Editor": "DEPARTMENT_BOT_TOKEN_VIDEO_EDITOR",
+}
+# Tiền tố "emoji Vai trò: " mà mẫu câu dùng cho từng vai trò có bot riêng.
+_STAFF_PREFIXES: Mapping[str, str] = {
+    f"{emoji} {role}: ": role
+    for emoji, role in _ROLE_BY_STATE.values()
+    if role in STAFF_BOT_TOKEN_ENVS
+}
+
+
+def _staff_message(text: str) -> tuple[str, str] | None:
+    """Trả ``(vai trò, phần sau tiền tố)`` khi tin thuộc một vai trò có thể có bot riêng."""
+    for prefix, role in _STAFF_PREFIXES.items():
+        if text.startswith(prefix):
+            body = text[len(prefix):]
+            return (role, body) if body.strip() else None
+    return None
+
+
+class MessageSender(Protocol):
+    """Giao diện tối thiểu của ``telegram_channel.TelegramSender`` mà người kể chuyện dùng."""
+
+    def send(
+        self, text: str, *, reply_to_message_id: int | str | None = None
+    ) -> str: ...
+
+
+class PersonaSend:
+    """Hàm ``send(text, reply_to)`` chọn bot theo vai trò của tin.
+
+    Vai trò có bot riêng: bot đó gửi phần sau tiền tố "emoji Vai trò: " (tên và ảnh của
+    bot đã cho biết ai nói), cùng chat/topic và cùng ``reply_to`` để chuỗi vẫn nối vào
+    tin gốc. Vai trò không có bot, hoặc bot nhân viên gửi lỗi: bot Publisher gửi nguyên
+    tin kèm tiền tố. Lỗi của bot Publisher ném ra để ``DepartmentNarrator`` thử lại như
+    cũ. Log chỉ ghi vai trò và tên lớp lỗi, không ghi token, chat id hay nội dung tin.
+    """
+
+    def __init__(
+        self,
+        publisher: MessageSender,
+        staff: Mapping[str, MessageSender] | None = None,
+        *,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self._publisher = publisher
+        self._staff = dict(staff or {})
+        self._log = logger or logging.getLogger(__name__)
+
+    def __repr__(self) -> str:
+        return f"PersonaSend(staff_roles={sorted(self._staff)!r})"
+
+    @property
+    def staff_roles(self) -> tuple[str, ...]:
+        return tuple(sorted(self._staff))
+
+    def __call__(self, text: str, reply_to: str | None) -> str:
+        parsed = _staff_message(text)
+        if parsed is not None and parsed[0] in self._staff:
+            role, body = parsed
+            try:
+                message_id = self._staff[role].send(body, reply_to_message_id=reply_to)
+            except Exception as exc:  # bot chưa vào group (400/403), mạng lỗi, …
+                self._log.warning(
+                    "Bot nhân viên %s gửi lỗi (%s); Publisher gửi thay",
+                    role,
+                    type(exc).__name__,
+                )
+            else:
+                if isinstance(message_id, str) and message_id.strip():
+                    return message_id
+                self._log.warning(
+                    "Bot nhân viên %s không trả message_id; Publisher gửi thay", role
+                )
+        return self._publisher.send(text, reply_to_message_id=reply_to)
+
+
+def persona_send_from_env(
+    env: Mapping[str, str],
+    *,
+    publisher: MessageSender,
+    make_sender: Callable[[str], MessageSender],
+    logger: logging.Logger | None = None,
+) -> PersonaSend:
+    """Dựng ``PersonaSend`` từ token tùy chọn ``DEPARTMENT_BOT_TOKEN_*``.
+
+    Chỉ đọc tên biến trong ``STAFF_BOT_TOKEN_ENVS``; token trống bị bỏ qua (Publisher nói
+    thay). ``make_sender`` nhận token và trả một sender chỉ gọi ``sendMessage``.
+    """
+    log = logger or logging.getLogger(__name__)
+    staff: dict[str, MessageSender] = {}
+    for role, name in STAFF_BOT_TOKEN_ENVS.items():
+        token = env.get(name, "")
+        if not isinstance(token, str) or not token.strip():
+            continue
+        try:
+            staff[role] = make_sender(token.strip())
+        except (TypeError, ValueError) as exc:
+            log.warning(
+                "Bot nhân viên %s tắt (%s); Publisher nói thay", role, type(exc).__name__
+            )
+    return PersonaSend(publisher, staff, logger=log)
 
 
 # ------------------------------------------------------------------ dữ liệu job/gói

@@ -107,7 +107,7 @@ Tiến độ: 20/25
 | T054 | [Ryan] Người kể chuyện phòng ban: sự kiện Dispatcher thành lời nhân viên | xong | — | #285 |
 | T055 | [Max] Gom mọi trao đổi về một topic và Trưởng phòng nói như trưởng phòng | cho-duyet | T054, T056 | #287 |
 | T056 | [Ryan] Hermes gửi lại và ghim tin duyệt | xong | — | #286 |
-| T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | inbox | T054 | #288 |
+| T057 | [Vuong] Bot riêng cho từng nhân viên (tùy chọn) | dang-lam | T054 | #288 |
 | T058 | [Ryan] AI tự duyệt khi Giám đốc ủy quyền bằng tin nhắn | xong | T056 | #289 |
 | T061 | [Hậu] Dọn lỗi nhỏ của mục Việc dev trong báo cáo sáng | xong | — | #292 |
 | T064 | [Ryan] Nâng giới hạn Shorts lên 3 phút | xong | — | #315 |
