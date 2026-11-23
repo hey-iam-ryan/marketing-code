@@ -82,8 +82,9 @@ CRITERIA: tuple[Criterion, ...] = (
     ),
     Criterion(
         "length",
-        "Độ dài tối đa 75 giây",
-        "Is the total duration at most 75 seconds?",
+        "Độ dài 60–90 giây, tối đa 120 giây khi chuyện cần",
+        "Is the total duration 60-90 seconds, or up to 120 seconds only when the story "
+        "needs it?",
     ),
     Criterion(
         "ending",
@@ -119,8 +120,8 @@ Score every criterion from 0 to 2: 0 = absent, 1 = partial, 2 = clear and specif
 5. open_loop — an open question is planted and answered before the video ends.
 6. voice — conversational storytelling, without "theo báo..." attribution or a list of
    separate updates.
-7. length — total duration at most 75 seconds. If `duration_s` is null or any scene
-   duration is missing, the length is unknown: score 0.
+7. length — total duration 60-90 seconds, up to 120 seconds only when the story needs it.
+   If `duration_s` is null or any scene duration is missing, the length is unknown: score 0.
 8. ending — a closing line that belongs to this story, not a generic "bạn nghĩ sao?" or a
    fixed channel sign-off.
 

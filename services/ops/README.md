@@ -398,6 +398,11 @@ python3 -m content.run_text \
   request của lượt chạy. HTTP 402/429, lỗi quota của nhà cung cấp hoặc chạm trần đều thành
   `QuotaExhausted`: job dừng, in số request đã dùng, **không ghi gói** và không gọi tầng
   dự phòng (mã thoát `3`).
+- **Bước góc:** trước writer, vai trò `cheap` đề xuất 5 góc kể trong tối đa 1 request; lỗi hoặc
+  thiếu `MODEL_CHEAP` thì bỏ qua và writer chạy như cũ. Góc chọn được ghi vào
+  `video.angle`, `video.hook_pattern`, `video.ending_pattern`, `manifest.angle` và `report.json`.
+  Khi Giám đốc viết lại bằng `revise_script`, ghi chú dạng "kể theo góc 3" chọn lại một trong
+  năm góc; quy tắc không lặp kiểu mở/kết 3 video liền vẫn được áp dụng sau đó.
 - **Writer:** prompt bọc Channel Bible, brief và research trong khối dữ liệu đã escape
   `<`/`>`; có chỉ dẫn rõ dữ liệu không phải chỉ dẫn. Lỗi `scene_script` được gửi lại writer
   tối đa 2 lần (3 lần viết); vẫn sai thì dừng, không ghi gói (mã thoát `4`).

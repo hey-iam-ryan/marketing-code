@@ -148,6 +148,60 @@ class ValidateTest(unittest.TestCase):
         doc["scenes"][0]["visual"]["text_render"] = "ai"
         self.assertEqual(codes(scene_script.validate(doc)), ["BG-TEXT-TEMPLATE"])
 
+    def test_first_scene_hook_card_is_three_to_six_words(self):
+        doc = load_example()
+        for text in ("Hai đô", "Một cái cầu thang công cộng bị bán thật"):
+            with self.subTest(text=text):
+                doc["scenes"][0]["visual"]["on_screen_text"] = text
+                findings = scene_script.validate(doc)
+                self.assertEqual(codes(findings), ["BG-HOOK-CARD"])
+                self.assertEqual(
+                    findings[0].path, "$.scenes[0].visual.on_screen_text"
+                )
+        for text in ("Hai đô thật", "Hai đô cho một cầu thang"):
+            with self.subTest(text=text):
+                doc["scenes"][0]["visual"]["on_screen_text"] = text
+                self.assertEqual(scene_script.validate(doc), [])
+
+    def test_hook_card_rule_applies_to_short_format_only(self):
+        doc = load_example()
+        doc["video"]["format"] = "long"
+        doc["scenes"][0]["visual"]["on_screen_text"] = (
+            "Một câu mở đầu dài hơn sáu từ cho video dài"
+        )
+        self.assertEqual(scene_script.validate(doc), [])
+
+    def test_optional_hook_and_ending_patterns_are_closed_vocabularies(self):
+        doc = load_example()
+        del doc["video"]["hook_pattern"]
+        del doc["video"]["ending_pattern"]
+        self.assertEqual(scene_script.validate(doc), [])
+
+        for value in sorted(scene_script.HOOK_PATTERNS):
+            with self.subTest(key="hook_pattern", value=value):
+                doc["video"]["hook_pattern"] = value
+                self.assertEqual(scene_script.validate(doc), [])
+        for value in sorted(scene_script.ENDING_PATTERNS):
+            with self.subTest(key="ending_pattern", value=value):
+                doc["video"]["ending_pattern"] = value
+                self.assertEqual(scene_script.validate(doc), [])
+
+        for key, value in (
+            ("hook_pattern", "mo-ho"),
+            ("hook_pattern", ""),
+            ("hook_pattern", 3),
+            ("ending_pattern", "ket-thuc-chung"),
+            ("ending_pattern", "  "),
+            ("ending_pattern", ["cau-noi-vong"]),
+        ):
+            with self.subTest(key=key, value=value):
+                fresh = load_example()
+                fresh["video"][key] = value
+                findings = scene_script.validate(fresh)
+                self.assertEqual(codes(findings), ["SCHEMA"])
+                self.assertEqual(findings[0].path, f"$.video.{key}")
+                self.assertIn("chọn một trong", findings[0].message)
+
     def test_asset_requires_source_and_license(self):
         doc = load_example()
         del doc["scenes"][2]["visual"]["asset"]["license"]
@@ -425,6 +479,44 @@ class HistoryTest(unittest.TestCase):
         doc = load_example()
         history = [{"frame": "so-sanh", "hook": doc["video"]["hook"]}]
         history += [{"frame": "so-sanh", "hook": f"hook khác {i}"} for i in range(scene_script.HISTORY_WINDOW)]
+        self.assertEqual(scene_script.check_history(doc, history), [])
+
+    def test_third_same_hook_or_ending_pattern_is_blocked(self):
+        doc = load_example()
+        entries = [
+            {"frame": "so-sanh", "hook": "a",
+             "hook_pattern": doc["video"]["hook_pattern"],
+             "ending_pattern": doc["video"]["ending_pattern"]},
+            {"frame": "chuyen-la", "hook": "b",
+             "hook_pattern": doc["video"]["hook_pattern"],
+             "ending_pattern": doc["video"]["ending_pattern"]},
+        ]
+
+        found = scene_script.check_history(doc, entries)
+
+        self.assertEqual(
+            codes(found), ["BG-HOOK-PATTERN", "BG-ENDING-PATTERN"]
+        )
+        self.assertEqual(
+            [finding.path for finding in found],
+            ["$.video.hook_pattern", "$.video.ending_pattern"],
+        )
+
+    def test_two_same_patterns_in_a_row_are_allowed(self):
+        doc = load_example()
+        history = [
+            {"frame": "so-sanh", "hook": "a",
+             "hook_pattern": doc["video"]["hook_pattern"],
+             "ending_pattern": doc["video"]["ending_pattern"]},
+            {"frame": "chuyen-la", "hook": "b",
+             "hook_pattern": "hanh-dong",
+             "ending_pattern": "bai-hoc-sac"},
+        ]
+        self.assertEqual(scene_script.check_history(doc, history), [])
+
+    def test_history_without_patterns_keeps_old_videos_valid(self):
+        doc = load_example()
+        history = [{"frame": "so-sanh", "hook": "a"}, {"frame": "chuyen-la", "hook": "b"}]
         self.assertEqual(scene_script.check_history(doc, history), [])
 
     def test_history_must_be_list(self):

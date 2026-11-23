@@ -64,6 +64,15 @@ HISTORY_WINDOW = 10  # design mục 6.3: so với ~10 video gần nhất
 # dùng nhãn khác, nhưng kịch bản phải chọn trong tập để khớp manifest đã duyệt.
 AUDIO_MOODS = frozenset({"calm", "curious", "dramatic", "funny", "mysterious", "tense", "warm"})
 AUDIO_EFFECTS = frozenset({"hit", "none", "pop", "transition", "whoosh"})
+# Kiểu mở/kết Giám đốc chốt 2026-11-20. Trường tùy chọn để kịch bản cũ vẫn chạy; khi có
+# thì phải thuộc tập đóng, và writer mới ghi chúng vào script/manifest.
+HOOK_PATTERNS = frozenset(
+    {"hanh-dong", "con-so", "neu-la-ban", "ket-qua-truoc", "cau-trich", "doi-lap"}
+)
+ENDING_PATTERNS = frozenset({"cau-noi-vong", "cau-hoi-hai-phe", "bai-hoc-sac"})
+# Thẻ chữ cảnh 1 là câu mở phụ đề: 3–6 từ, không lặp lời kể.
+HOOK_CARD_MIN_WORDS = 3
+HOOK_CARD_MAX_WORDS = 6
 
 
 class Finding(NamedTuple):
@@ -79,6 +88,11 @@ def _s(value: Any) -> bool:
 
 def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _word_tokens(text: str) -> list[str]:
+    """Tách từ cho thẻ chữ ngắn; chuẩn NFC, giữ chữ có dấu và số, bỏ dấu câu."""
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text), re.UNICODE)
 
 
 def _timing_number(value: Decimal) -> int | float:
@@ -186,7 +200,9 @@ def _check_audio(scene: dict, path: str, out: list[Finding]) -> None:
     )
 
 
-def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> tuple[float, str | None]:
+def _check_scene(
+    i: int, scene: Any, seen_ids: set[str], out: list[Finding], *, hook_card: bool = False
+) -> tuple[float, str | None]:
     """Trả về (thời lượng hợp lệ hoặc 0, loại hình ảnh)."""
     path = f"$.scenes[{i}]"
     if not isinstance(scene, dict):
@@ -218,6 +234,19 @@ def _check_scene(i: int, scene: Any, seen_ids: set[str], out: list[Finding]) -> 
         elif visual.get("text_render") != "template":
             out.append(Finding("error", "BG-TEXT-TEMPLATE", f"{vpath}.text_render",
                                "chữ trên hình phải chèn bằng template: đặt text_render: template"))
+        elif i == 0 and hook_card:
+            words = _word_tokens(visual["on_screen_text"])
+            if not HOOK_CARD_MIN_WORDS <= len(words) <= HOOK_CARD_MAX_WORDS:
+                out.append(
+                    Finding(
+                        "error",
+                        "BG-HOOK-CARD",
+                        f"{vpath}.on_screen_text",
+                        f"thẻ chữ cảnh 1 phải {HOOK_CARD_MIN_WORDS}–"
+                        f"{HOOK_CARD_MAX_WORDS} từ, đang có {len(words)}; "
+                        "viết câu mở phụ đề ngắn, không lặp nguyên lời kể",
+                    )
+                )
 
     asset = visual.get("asset")
     if (vtype not in AI_VISUALS and isinstance(asset, dict)
@@ -332,6 +361,22 @@ def validate(doc: Any) -> list[Finding]:
     _req_enum(video, "channel", CHANNELS, "$.video", out)
     _req_enum(video, "format", FORMATS, "$.video", out)
     frame = _req_enum(video, "frame", FRAMES, "$.video", out)
+    _optional_enum(
+        video,
+        "hook_pattern",
+        HOOK_PATTERNS,
+        "$.video",
+        out,
+        hint="bỏ trống với kịch bản cũ; kịch bản mới ghi kiểu mở đầu đã chọn",
+    )
+    _optional_enum(
+        video,
+        "ending_pattern",
+        ENDING_PATTERNS,
+        "$.video",
+        out,
+        hint="bỏ trống với kịch bản cũ; kịch bản mới ghi kiểu kết đã chọn",
+    )
     _check_facts(video, frame, out)
 
     disclosure = video.get("ai_disclosure")
@@ -355,7 +400,9 @@ def validate(doc: Any) -> list[Finding]:
     total = third_party = 0.0
     has_ai_visual = False
     for i, scene in enumerate(scenes):
-        duration, vtype = _check_scene(i, scene, seen_ids, out)
+        duration, vtype = _check_scene(
+            i, scene, seen_ids, out, hook_card=video.get("format") == "short"
+        )
         total += duration
         if vtype in THIRD_PARTY_TYPES:
             third_party += duration
@@ -401,6 +448,23 @@ def check_history(doc: Any, history: Any) -> list[Finding]:
     if len(frames) >= 2 and _s(video.get("frame")) and frames[-1] == frames[-2] == video["frame"]:
         out.append(Finding("error", "BG-FRAME", "$.video.frame",
                            f"khung '{video['frame']}' đã dùng 2 video liền trước; không lặp 3 lần liên tiếp"))
+    for key, code, label in (
+        ("hook_pattern", "BG-HOOK-PATTERN", "kiểu mở đầu"),
+        ("ending_pattern", "BG-ENDING-PATTERN", "kiểu kết"),
+    ):
+        if not _s(video.get(key)):
+            continue
+        recent = [h.get(key) for h in entries[-HISTORY_WINDOW:]]
+        if len(recent) >= 2 and recent[-1] == recent[-2] == video[key]:
+            out.append(
+                Finding(
+                    "error",
+                    code,
+                    f"$.video.{key}",
+                    f"{label} '{video[key]}' đã dùng 2 video liền trước; "
+                    "không lặp 3 lần liên tiếp",
+                )
+            )
     if _s(video.get("hook")):
         hook = _normalize(video["hook"])
         for h in entries[-HISTORY_WINDOW:]:

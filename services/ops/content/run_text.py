@@ -33,6 +33,7 @@ from content.llm import (
     QuotaExhausted,
     build_text_clients,
 )
+from content.story_angle import angle_client_from_env
 from content.text_pipeline import (
     DEFAULT_BIBLE,
     PASS_THRESHOLD,
@@ -198,11 +199,19 @@ def run_text(*, card_path: Path, out_root: Path, repo_root: Path,
     if active is None:
         active = build_text_clients(transport or default_transport(), environ=environ,
                                     max_requests=max_requests)
+    active = dict(active)
+    angle = active.get("angle")
+    if angle is None:
+        angle = angle_client_from_env(
+            transport or default_transport(), environ=environ
+        )
+        if angle is not None:
+            active["angle"] = angle
     state["clients"] = active
     return run_text_pipeline(brief=brief, bible_text=bible_text, bible=bible,
                              history=history, tools=tools, writer=active["writer-vn"],
                              reviewer=active["reviewer"], out_root=out_root,
-                             threshold=threshold)
+                             threshold=threshold, angle=angle)
 
 
 def main(

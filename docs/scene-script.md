@@ -24,6 +24,8 @@ video:                      # thông tin cả video
   frame: so-sanh | top-list | giai-thich | su-that-hay-lam-tuong | con-so-cua-tuan
        | chuyen-la | cu-lua | doi-doi | cai-ket-bat-ngo | su-that-dang-sau
   unique_value              # giá trị riêng của video (phân tích, so sánh, dữ liệu tự tổng hợp, góc nhìn)
+  hook_pattern              # tùy chọn: hanh-dong | con-so | neu-la-ban | ket-qua-truoc | cau-trich | doi-lap
+  ending_pattern            # tùy chọn: cau-noi-vong | cau-hoi-hai-phe | bai-hoc-sac
   mood                      # tùy chọn: nhãn cảm xúc cho nhạc nền, xem "Nhãn âm thanh"
   ai_disclosure:
     synthetic_voice: bool
@@ -42,7 +44,7 @@ scenes:                     # danh sách cảnh, ít nhất một
       type: chart_code | text_card | screen_capture | ai_image | stock | ai_video
           | news_image | news_clip | map_code | timeline_code
       description
-      on_screen_text        # tùy chọn; nếu có thì text_render: template
+      on_screen_text        # tùy chọn; nếu có thì text_render: template; cảnh 1 phải 3–6 từ
       text_render: template
       asset: {source, license}   # bắt buộc với screen_capture, ai_image, stock, ai_video,
                                  # news_image, news_clip
@@ -53,6 +55,11 @@ scenes:                     # danh sách cảnh, ít nhất một
 Mười giá trị `frame` gồm năm khung số liệu cũ và năm khung kể chuyện lấy từ
 `templates/channel-bible.vn.md` mục 6 (`chuyen-la`, `cu-lua`, `doi-doi`, `cai-ket-bat-ngo`,
 `su-that-dang-sau`). Khung số liệu được giữ để kịch bản cũ không bị phá.
+
+`hook_pattern` và `ending_pattern` là trường **tùy chọn để kịch bản cũ vẫn hợp lệ**; kịch bản mới
+do writer/angle step tạo phải ghi chúng. Tập giá trị đóng nằm trong `scripts/scene_script.py`
+(`HOOK_PATTERNS`, `ENDING_PATTERNS`), khớp sáu kiểu mở và ba kiểu kết ở Channel Bible mục 4.
+`video.angle` là dữ liệu do bước tìm góc của dây chuyền chữ ghi, không phải trường bắt buộc.
 
 Loại hình ảnh `news_image` và `news_clip` dùng ảnh/clip tin tức thật, bắt buộc có `asset`.
 `map_code` và `timeline_code` dựng bằng code nên không cần `asset`.
@@ -76,9 +83,10 @@ kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đ�
 | Mã | Quy tắc | Căn cứ |
 |---|---|---|
 | `SCHEMA` | Đủ trường bắt buộc, đúng kiểu và giá trị cho phép, id cảnh không trùng | `design:` mục 9 (kịch bản theo cảnh, YAML) |
-| `BG-LENGTH` | Tổng thời lượng `short` tối đa 180 giây; writer nhắm 90–120 giây | Channel Bible VN mục 1 |
+| `BG-LENGTH` | Tổng thời lượng `short` tối đa 180 giây; writer nhắm 60–90 giây, tối đa 120 giây khi chuyện cần | Channel Bible VN mục 3 |
 | `BG-UNIQUE` | Mỗi video có `unique_value` | `design:207` |
 | `BG-TEXT-TEMPLATE` | Chữ trên hình luôn chèn bằng template | `design:187` |
+| `BG-HOOK-CARD` | Video `short`: `scenes[0].visual.on_screen_text` có 3–6 từ | Quyết định Giám đốc 2026-11-20, Channel Bible VN mục 4 |
 | `BG-ASSET` | Tài nguyên ghi nguồn và giấy phép | `design:188` |
 | `BG-LICENSE` | `asset.license` nằm trong danh mục; `ai-generated` chỉ dùng cho cảnh AI | `design:188`, mục 6.1 |
 | `BG-FAIR-USE` (cảnh báo) | `fair-use-claim` cần Giám đốc duyệt từng tài nguyên | `design` mục 6.1 (thứ tự ưu tiên nguồn) |
@@ -90,8 +98,12 @@ kịch bản vẫn qua phần kiểm tra xác định được, nhưng Giám đ�
 | `BG-AI-FLAG` | Có `ai_image` hoặc `ai_video` thì `synthetic_images: true` | nhất quán với `design:212` |
 | `BG-AI-LABEL` | Có giọng hoặc hình AI thì có nhãn AI | `design:212` |
 | `BG-FRAME` | Không dùng cùng một khung 3 video liên tiếp (cần `--history`) | `design:208` |
+| `BG-HOOK-PATTERN` | Không lặp `hook_pattern` 3 video liên tiếp (cần `--history`) | Quyết định Giám đốc 2026-11-20, Channel Bible VN mục 4 |
+| `BG-ENDING-PATTERN` | Không lặp `ending_pattern` 3 video liên tiếp (cần `--history`) | Quyết định Giám đốc 2026-11-20, Channel Bible VN mục 4 |
+| `BG-MILD-SWEAR` | Chửi thề nhẹ chỉ trong thân bài sau 7 giây, tối đa 2 lần/video, không ở tiêu đề/chữ trên hình/thumbnail | Channel Bible VN mục 3 |
+| `BG-FORBIDDEN` | Từ/cụm tục tĩu, miệt thị, quấy rối, tình dục hoặc xúc phạm bị cấm ở mọi vị trí | Channel Bible VN mục 3.2 |
 | `BG-HOOK-DUP` | Hook không trùng (không phân biệt hoa thường, dấu câu) với 10 video gần nhất (cần `--history`) | `design:209` |
-| `BG-HISTORY` (cảnh báo) | Không có `--history` nên chưa kiểm hai quy tắc trên | |
+| `BG-HISTORY` (cảnh báo) | Không có `--history` nên chưa kiểm các quy tắc lặp | |
 
 Ngưỡng nội dung bên thứ ba (50%) và độ dài clip (5 giây) là hằng số một chỗ trong
 `scripts/scene_script.py` (`MAX_THIRD_PARTY_RATIO`, `MAX_CLIP_SECONDS`). Giá trị lấy từ bản nháp
@@ -102,8 +114,8 @@ Số dòng `design:` trỏ tới `docs/design-phong-marketing-ai.md` tại thờ
 File lịch sử là danh sách YAML, video cũ nhất ở đầu:
 
 ```yaml
-- {frame: so-sanh, hook: "..."}
-- {frame: con-so-cua-tuan, hook: "..."}
+- {frame: so-sanh, hook: "...", hook_pattern: con-so, ending_pattern: cau-noi-vong}
+- {frame: con-so-cua-tuan, hook: "...", hook_pattern: hanh-dong, ending_pattern: bai-hoc-sac}
 ```
 
 ## Brand Guard (khung chấm điểm)
@@ -117,6 +129,9 @@ Client gọi model thật **chưa có**, nên chưa chấm được kịch bản
 `reviewer`, xem `infra/models.example.yaml`). Test ở `scripts/test_brand_guard.py` dùng client giả.
 
 Brand Guard phải là subagent dùng **model khác hãng với Copywriter** (`design:94`, `design:165`).
+Cổng xác định còn kiểm chính sách giọng đường phố ở mục 3 Channel Bible: chửi thề nhẹ hợp lệ trong
+thân bài không bị trừ điểm, nhưng sai vị trí, quá 2 lần hoặc nằm trong danh sách không bao giờ thì
+bị chặn trước khi gọi model.
 
 ```sh
 python3 scripts/brand_guard.py prompt <kich-ban.yaml> --bible templates/channel-bible.md [--history lich-su.yaml]

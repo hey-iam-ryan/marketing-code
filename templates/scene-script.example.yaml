@@ -10,6 +10,8 @@ video:
   format: short          # short | long
   frame: chuyen-la       # khung kể chuyện; danh sách đầy đủ trong docs/scene-script.md
   hook: "Hóa ra thành phố này từng bán một cầu thang công cộng cho một người lạ."
+  hook_pattern: ket-qua-truoc
+  ending_pattern: cau-hoi-hai-phe
   unique_value: "Kể lại từ hai nguồn gốc khác tên miền, thêm bản đồ và timeline dựng bằng code"
   ai_disclosure:
     synthetic_voice: true

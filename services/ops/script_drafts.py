@@ -16,6 +16,7 @@ import telegram_topics
 from content.brief import BriefError, load_brief, load_package_brief
 from content.http import default_transport
 from content.llm import LLMError, ModelConfigError, QuotaExhausted, build_text_clients
+from content.story_angle import angle_client_from_env
 from content.run_text import run_text
 from content.text_pipeline import (
     DEFAULT_BIBLE,
@@ -422,6 +423,25 @@ class ScriptDrafts:
             for role, client in active.items()
         )
 
+    def _clients_with_angle(self):
+        """Writer/reviewer kèm client góc để hạn mức đếm cả request của bước góc.
+
+        ``run_text`` tự dựng client góc khi chạy CLI, nhưng ``ScriptDrafts`` cần thấy
+        client đó trong mapping của mình trước và sau lượt chạy để tính request đã dùng
+        và hoàn hạn mức đúng.
+        """
+        active = self.clients or build_text_clients(
+            self.llm_transport or default_transport(), environ=self.settings
+        )
+        if not isinstance(active, Mapping) or active.get("angle") is not None:
+            return active
+        angle = angle_client_from_env(
+            self.llm_transport or default_transport(), environ=self.settings
+        )
+        if angle is None:
+            return active
+        return {**active, "angle": angle}
+
     def create_script_draft(self, brief_id):
         active = None
         before = {}
@@ -437,8 +457,7 @@ class ScriptDrafts:
             try:
                 path = self._brief(brief_id)
                 brief = load_brief(path)
-                active = self.clients or build_text_clients(
-                    self.llm_transport or default_transport(), environ=self.settings)
+                active = self._clients_with_angle()
                 before = {role: int(getattr(client, "requests_used", 0))
                           for role, client in active.items()}
                 remaining, day = self._quota(1)
@@ -518,6 +537,11 @@ class ScriptDrafts:
         if not bible_text.strip():
             raise TextPipelineError("Channel Bible rỗng")
         tools = load_repo_tools(repo_root)
+        angle = clients.get("angle") if hasattr(clients, "get") else None
+        if angle is None:
+            angle = angle_client_from_env(
+                self.llm_transport or default_transport(), environ=self.settings
+            )
         return run_text_pipeline(
             brief=brief,
             bible_text=bible_text,
@@ -531,6 +555,7 @@ class ScriptDrafts:
             allow_approved_revision=False,
             revision_count=revision_count,
             revised_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            angle=angle,
         )
 
     def revise_script(self, content_id, note):
@@ -595,8 +620,7 @@ class ScriptDrafts:
                 except (TypeError, ValueError):
                     revision_count = 1
                 brief = load_package_brief(directory, content_id=content_id)
-                active = self.clients or build_text_clients(
-                    self.llm_transport or default_transport(), environ=self.settings)
+                active = self._clients_with_angle()
                 before = {role: int(getattr(client, "requests_used", 0))
                           for role, client in active.items()}
                 remaining_revisions, day = self._revision_quota(1, content_id)

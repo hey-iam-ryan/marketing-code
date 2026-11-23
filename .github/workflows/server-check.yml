@@ -62,7 +62,8 @@
 #   prompt. Báo cáo in Script A/B xếp ngẫu nhiên (SystemRandom, không lặp lại được) kèm tiêu đề,
 #   hook, toàn bộ lời kể; đáp án và số liệu cổng ở phần <details>; văn bản model được escape và cắt
 #   ngắn. Tốn ~10 lượt dây chuyền (~20–40 request model theo provider dây chuyền chữ đang cấu hình),
-#   mỗi lượt tối đa timeout_seconds/(2 × số brief) (tối thiểu 60 giây).
+#   mỗi lượt tối đa timeout_seconds/(2 × số brief) (tối thiểu 60 giây); riêng prompt-ab nhận
+#   timeout_seconds tới 3600 để 5 brief có đủ thời gian cho các lượt viết lại.
 # - Dùng chung concurrency group với deploy.yml để không chạy chồng lúc đang deploy.
 # - Báo cáo vào job summary; nếu nhập số Issue thì comment báo cáo lên Issue đó.
 name: Server check
@@ -109,6 +110,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -123,8 +125,11 @@ jobs:
           BRIEFS: ${{ inputs.briefs }}
         run: |
           [[ -z "$ISSUE" || "$ISSUE" =~ ^[0-9]+$ ]] || { echo "❌ issue phải là số"; exit 1; }
-          [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le 1500 ] \
-            || { echo "❌ timeout_seconds phải trong 60–1500"; exit 1; }
+          # prompt-ab chạy 2 lượt cho mỗi brief nên cần ngân sách mỗi lượt lớn hơn.
+          MAX_TIMEOUT=1500
+          [ "$CHECK" = "prompt-ab" ] && MAX_TIMEOUT=3600
+          [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 60 ] && [ "$TIMEOUT" -le "$MAX_TIMEOUT" ] \
+            || { echo "❌ timeout_seconds phải trong 60–$MAX_TIMEOUT"; exit 1; }
           if [ "$CHECK" = "prompt-ab" ]; then
             [[ "$BRIEFS" =~ ^[0-9]+(,[0-9]+){0,4}$ ]] \
               || { echo "❌ briefs phải là 1–5 số Issue cách nhau dấu phẩy"; exit 1; }
@@ -238,5 +243,10 @@ jobs:
           printf '\n[Log của lần chạy](%s)\n' "$RUN_URL" >>"$REPORT_FILE"
           cat "$REPORT_FILE" >>"$GITHUB_STEP_SUMMARY"
           if [ -n "$ISSUE" ]; then
-            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            # PR không phải Issue trong GraphQL; dùng đúng lệnh để báo cáo tới PR.
+            if gh pr view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json number >/dev/null 2>&1; then
+              gh pr comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            else
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT_FILE"
+            fi
           fi

@@ -177,6 +177,16 @@ class CriteriaTest(unittest.TestCase):
                 self.assertTrue(criterion.title.strip())
                 self.assertTrue(criterion.question.strip())
 
+    def test_length_criterion_uses_the_director_target(self):
+        length = next(criterion for criterion in CRITERIA if criterion.key == "length")
+        self.assertIn("60–90", length.title)
+        self.assertIn("120", length.title)
+        self.assertIn("60-90 seconds", length.question)
+        self.assertIn("120 seconds", length.question)
+        system, _ = build_judge_prompt(STORY_SCRIPT)
+        self.assertIn("total duration 60-90 seconds", system)
+        self.assertIn("up to 120 seconds only when the story needs it", system)
+
 
 class PureScoreTest(unittest.TestCase):
     def test_sums_zero_to_max_and_labels(self):
