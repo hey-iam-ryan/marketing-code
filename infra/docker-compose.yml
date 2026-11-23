@@ -235,6 +235,10 @@ services:
       ANALYST_QUEUES: ${ANALYST_QUEUES:-}
       ANALYST_PROPOSALS_DIR: ${ANALYST_PROPOSALS_DIR:-}
       ANALYST_MONETARY_REVENUE: ${ANALYST_MONETARY_REVENUE:-}
+      # Ý tưởng thẻ từ bình luận (T074): mặc định tắt; tệp trên volume ops-status cho mirror.
+      ANALYST_COMMENT_IDEAS_ENABLED: ${ANALYST_COMMENT_IDEAS_ENABLED:-}
+      ANALYST_COMMENT_IDEAS_FILE: ${ANALYST_COMMENT_IDEAS_FILE:-/ops-status/kanban-comment-ideas.json}
+      ANALYST_COMMENT_IDEAS_MIN_REQUESTS: ${ANALYST_COMMENT_IDEAS_MIN_REQUESTS:-}
       PLANNER_SLOTS: ${PLANNER_SLOTS:-}
       PLANNER_TIMEZONE: ${PLANNER_TIMEZONE:-}
       PLANNER_SLOT_BUDGET_USD: ${PLANNER_SLOT_BUDGET_USD:-}
@@ -316,6 +320,8 @@ services:
       DISPATCHER_ACTIVITY_FILE: ${DISPATCHER_ACTIVITY_FILE:-/ops-status/dispatcher-activity.json}
       # Số liệu nút thắt Ops ghi trên cùng volume (mirror chỉ đọc).
       KANBAN_BOTTLENECK_FILE: ${KANBAN_BOTTLENECK_FILE:-/ops-status/kanban-bottleneck.json}
+      # Ý tưởng thẻ từ bình luận Analyst ghi (T074); mirror chỉ đọc, tạo thẻ ở Triage.
+      KANBAN_COMMENT_IDEAS_FILE: ${KANBAN_COMMENT_IDEAS_FILE:-/ops-status/kanban-comment-ideas.json}
       # Hợp đồng tệp với Ops (T069): mirror ghi requests/, đọc results/.
       KANBAN_INTAKE_DIR: ${KANBAN_INTAKE_DIR:-/kanban-intake}
       # Board phong-marketing thành board hiện tại trong dashboard; mặc định bật.
