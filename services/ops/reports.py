@@ -868,12 +868,12 @@ class AnalystCollector:
             )
 
 
-def _run_analyst_collect(env: Mapping[str, str]) -> int:
-    """Một lượt ``analyst collect`` dùng đúng code của CLI; ghi tóm tắt vào log."""
+def _run_analyst_command(env: Mapping[str, str], command: str) -> int:
+    """Một lượt CLI Analyst dùng đúng code của CLI; ghi tóm tắt vào log."""
     from analyst.__main__ import main as analyst_main
 
     out, err = io.StringIO(), io.StringIO()
-    code = analyst_main(["collect"], env=dict(env), stdout=out, stderr=err)
+    code = analyst_main([command], env=dict(env), stdout=out, stderr=err)
     logger = logging.getLogger(__name__)
     for line in out.getvalue().splitlines():
         if line.strip():
@@ -882,8 +882,45 @@ def _run_analyst_collect(env: Mapping[str, str]) -> int:
         if line.strip():
             logger.warning("Analyst: %s", line.strip()[:MAX_ANALYST_COLLECT_LOG_CHARS])
     if code != 0:
-        logger.error("Analyst collect kết thúc với mã %s; xem các dòng Analyst ở trên", code)
+        logger.error(
+            "Analyst %s kết thúc với mã %s; xem các dòng Analyst ở trên", command, code
+        )
     return code
+
+
+def _run_analyst_collect(
+    env: Mapping[str, str], *, clock: Callable[[], float] = time.time
+) -> int:
+    """Một lượt ``analyst collect``; sau đó ý tưởng bình luận nếu bật và đến hạn tuần."""
+    code = _run_analyst_command(env, "collect")
+    _run_analyst_comment_ideas(env, clock())
+    return code
+
+
+def _run_analyst_comment_ideas(env: Mapping[str, str], now: float) -> int | None:
+    """Chạy ``analyst comment-ideas`` tối đa một lần mỗi tuần ISO (T074).
+
+    Tắt mặc định (``ANALYST_COMMENT_IDEAS_ENABLED``), nên rollback chỉ là đổi Variable.
+    "Đã chạy tuần này" đọc từ chính tệp kết quả, nên restart không gọi lại API; lỗi tạm thời
+    không ghi tệp và nhịp giờ sau thử lại. Trả ``None`` khi không chạy.
+    """
+    if _env_text(env, "ANALYST_COMMENT_IDEAS_ENABLED").casefold() not in {
+        "1", "true", "yes", "on"
+    }:
+        return None
+    logger = logging.getLogger(__name__)
+    try:
+        from analyst.comments import comment_ideas_due, comment_settings_from_env
+
+        settings = comment_settings_from_env(env)
+        timezone = _env_text(env, "REPORT_TIMEZONE") or "Asia/Saigon"
+        due = comment_ideas_due(settings.path, now, timezone)
+    except Exception as exc:  # noqa: BLE001 - lỗi cấu hình không được làm chết thread
+        logger.error("Analyst comment-ideas không chạy được (%s)", type(exc).__name__)
+        return None
+    if not due:
+        return None
+    return _run_analyst_command(env, "comment-ideas")
 
 
 def _default_analyst_collector(env: Mapping[str, str]) -> AnalystCollector | None:

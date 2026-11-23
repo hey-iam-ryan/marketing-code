@@ -2501,6 +2501,9 @@ Ví dụ một vòng học hoàn chỉnh (số liệu minh hoạ, không phải 
 | `YOUTUBE_ANALYST_ACCESS_TOKEN` | — | **Tên** access token OAuth chỉ đọc, trong `ops.env` ngoài repo |
 | `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | — | Bộ refresh token (tùy chọn) để `collect` tự đổi access token mỗi lượt |
 | `ANALYST_MONETARY_REVENUE` | trống = tắt | `1`/`true` để đọc `estimatedRevenue` (cần scope monetary) |
+| `ANALYST_COMMENT_IDEAS_ENABLED` | trống = tắt | `1`/`true` để Ops chạy `comment-ideas` mỗi tuần ISO (cần `ANALYST_ENABLED`) |
+| `ANALYST_COMMENT_IDEAS_FILE` | `/ops-status/kanban-comment-ideas.json` | Tệp ý tưởng cho kanban-mirror; trùng `KANBAN_COMMENT_IDEAS_FILE` |
+| `ANALYST_COMMENT_IDEAS_MIN_REQUESTS` | `2` | Số bình luận khác nhau tối thiểu cho một chủ đề (số nguyên ≥ 1) |
 | `OPENROUTER_API_KEY`, `MODEL_CHEAP` | — | Đề xuất dùng vai trò `cheap`, chỉ model `:free` |
 
 Scope cần cho token: `https://www.googleapis.com/auth/youtube.readonly` và
@@ -2523,15 +2526,57 @@ python3 -m analyst collect             # thu checkpoint đã đến hạn
 python3 -m analyst collect --dry-run   # xem số video/checkpoint, không mạng, không ghi
 python3 -m analyst weekly              # in báo cáo tuần + ghi đề xuất
 python3 -m analyst weekly --dry-run    # chỉ in số liệu, không gọi model, không ghi
+python3 -m analyst comment-ideas            # ý tưởng thẻ Triage từ bình luận (T074)
+python3 -m analyst comment-ideas --dry-run  # số video sẽ đọc, không mạng, không ghi
 ```
 
 `collect --dry-run` không cần token, **không tạo/không sửa bất kỳ tệp DB nào** (chỉ mở
-DB hiện có ở chế độ chỉ đọc). Mã thoát `0` thành công, `2` thiếu cấu hình/token/DB. Không
-lệnh nào in token, client secret hay giá trị key.
+DB hiện có ở chế độ chỉ đọc). Mã thoát `0` thành công, `2` thiếu cấu hình/token/DB, `3`
+(`comment-ideas`) lỗi tạm thời, chưa ghi tệp. Không lệnh nào in token, client secret hay
+giá trị key.
 
 Scheduling: checkpoint và mốc tuần tính trong code, không có vòng LLM. `collect` chạy được
 từ cron trên máy chủ (ví dụ mỗi giờ); `weekly` không cần chạy tay nếu bật
 `ANALYST_ENABLED` vì báo cáo tuần T022 gọi section này đúng mốc Chủ nhật.
+
+### Ý tưởng thẻ từ bình luận (T074 bước 3)
+
+`analyst/comments.py` đề xuất tối đa **3 thẻ Triage mỗi tuần** từ bình luận trên video của
+chính kênh. Code tất định, không gọi LLM:
+
+- Chọn tối đa 20 video YouTube đã đăng trong 28 ngày (cùng hàng đợi `ANALYST_QUEUES` mà
+  `collect` đọc), gọi `commentThreads.list` một trang cho mỗi video (`part=snippet`,
+  `videoId=…`, `textFormat=plainText`, `maxResults=100`). Không gọi theo kênh, không đọc dữ
+  liệu kênh khác; chỉ đọc `textDisplay`, bỏ tên và kênh của người bình luận.
+- Một danh sách mẫu cố định tìm yêu cầu chủ đề: tiếng Việt ("kể thêm về X", "làm video về
+  X", "còn vụ X thì sao", "hóng video về X") và tiếng Anh ("tell us more about X", "do a
+  video on X", "what about X", "can you cover X"). Chỉ giữ cụm chủ đề tối đa 8 từ / 60 ký tự,
+  không chép nguyên bình luận.
+- Bình luận là **dữ liệu**: đi qua bộ lọc injection/URL của `planner/trends.py`
+  (`_quarantine_reason`, allowlist rỗng nên mọi URL bị cách ly). Bình luận bị cách ly chỉ được
+  đếm, không lưu chữ.
+- Chủ đề được gộp theo NFKC + casefold, đếm số bình luận khác nhau; cần ít nhất
+  `ANALYST_COMMENT_IDEAS_MIN_REQUESTS` (mặc định 2), giữ 3 chủ đề nhiều yêu cầu nhất.
+- Kết quả ghi nguyên tử vào `ANALYST_COMMENT_IDEAS_FILE` (JSON `version: 1`: `week` dạng
+  `2026-W47` theo `REPORT_TIMEZONE`, `generated_at`, `ideas[{key, topic, requests, videos}]`,
+  `counts` và `unavailable`). `key` là hash của chủ đề đã chuẩn hóa + tuần ISO. kanban-mirror
+  đọc tệp này và tạo thẻ ở Triage (`services/kanban-mirror/README.md`); Giám đốc vẫn là người
+  kéo thẻ sang Ready.
+- Lịch: khi `ANALYST_ENABLED` và `ANALYST_COMMENT_IDEAS_ENABLED` cùng bật, thread
+  `AnalystCollector` chạy `comment-ideas` sau `collect` nếu tệp chưa có kết quả của tuần ISO
+  hiện tại, nên mỗi tuần gọi API tối đa một lần kể cả sau restart. Rollback: đặt Variable về
+  `0`, không cần deploy code.
+- Lỗi: 403 thiếu scope (`insufficientPermissions`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`), tài
+  khoản bị khóa (`authenticatedUserAccountSuspended`) và 4xx lâu dài khác ghi tệp với
+  `unavailable` là mã lý do của API và không có ý tưởng, nên tuần đó không gọi lại. Video tắt
+  bình luận (`commentsDisabled`) hoặc không còn (`videoNotFound`, 404) bị bỏ qua. 401, quota,
+  429, 5xx và lỗi mạng không ghi tệp; nhịp giờ sau thử lại. Log chỉ có số đếm và khóa, không
+  có chữ chủ đề.
+- Scope: refresh token hiện có `youtube.readonly` + `yt-analytics.readonly`. Gọi
+  `commentThreads.list` bằng OAuth có thể cần `youtube.force-ssl`; nếu tệp báo
+  `insufficientPermissions` hoặc `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, Giám đốc cấp lại OAuth
+  (một lần đồng ý) kèm `youtube.force-ssl` rồi cập nhật `YOUTUBE_REFRESH_TOKEN`
+  (`docs/credentials.md`).
 
 ### Chạy test
 
@@ -2544,15 +2589,18 @@ Test của `analyst/` không gọi mạng: checkpoint và khởi động lại (
 refresh, CTR/revenue, chọn snapshot mới nhất có từng trường, top/bottom, luật ≥ 3 video,
 một thay đổi/tuần và trial đang thử, tuần theo slot báo cáo, prompt injection trong tiêu
 đề, section tắt khi chưa cấu hình, token không xuất hiện trong `repr`/lỗi/log, và
-`collect --dry-run` không sửa DB.
+`collect --dry-run` không sửa DB. `analyst/test_comments.py` thử mẫu tiếng Việt/Anh, không
+chép nguyên bình luận hay tên người bình luận, cách ly injection/URL, trần 3 và ngưỡng tối
+thiểu, 403 thiếu scope và 403 tài khoản bị khóa thành `unavailable`, lỗi tạm thời không ghi
+tệp, và lịch tối đa một lần mỗi tuần.
 
 ### Điểm mở rộng và giới hạn
 
 - **Meta** (Facebook/Instagram/Threads) và **X** chưa thuộc PR này. Điểm mở rộng ở
   `PLATFORM_CHECKPOINTS`/`platform_of_account` (`collector.py`). **X chỉ đọc một lần sau
   7 ngày** vì mỗi lần đọc đều tính phí (mục 8 thiết kế); khai báo sẵn `("7d",)`.
-- Bình luận/câu hỏi của khán giả **chưa** trích: `commentThreads.list` cần scope khác
-  (`youtube.force-ssl`), nằm ngoài phạm vi và không đáng đổi scope chỉ để làm mục tùy chọn.
+- Bình luận của khán giả chỉ dùng cho ý tưởng thẻ Triage (mục "Ý tưởng thẻ từ bình luận" ở trên); Analyst không trả lời
+  hay kiểm duyệt bình luận.
 - Bảng điểm nền tảng 4 tuần (mục 8) chưa làm; cần số liệu Meta/X trước.
 - Image Ops chép gói `analyst/` (`services/ops/Dockerfile`). Khi `ANALYST_ENABLED` bật, Ops
   chạy `collect` **mỗi giờ** trong một thread nền (`reports.AnalystCollector`, gọi đúng

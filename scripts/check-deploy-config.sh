@@ -157,6 +157,9 @@ ANALYST_DB|Analyst|0|
 ANALYST_QUEUES|Analyst|0|
 ANALYST_PROPOSALS_DIR|Analyst|0|
 ANALYST_MONETARY_REVENUE|Analyst|0|
+ANALYST_COMMENT_IDEAS_ENABLED|Analyst|0|T074, ý tưởng thẻ từ bình luận, mặc định tắt
+ANALYST_COMMENT_IDEAS_FILE|Analyst|0|T074, mặc định /ops-status/kanban-comment-ideas.json
+ANALYST_COMMENT_IDEAS_MIN_REQUESTS|Analyst|0|T074, số bình luận tối thiểu, mặc định 2
 FB_PAGE_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
 FB_PAGE_TOKEN|Facebook (tạm dừng)|0|tạm dừng (T015)
 META_APP_ID|Facebook (tạm dừng)|0|tạm dừng (T015)
