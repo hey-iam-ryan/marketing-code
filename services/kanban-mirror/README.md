@@ -246,6 +246,24 @@ Mirror giữ đúng một thẻ `📊 7-day bottleneck` trên cùng board (khóa
 `edit --body` khi **nội dung đổi** (bỏ `generated_at` khỏi thân nên cùng số liệu thì
 không sửa). Tệp thiếu/hỏng thì giữ nguyên thẻ cũ.
 
+## Thẻ ý tưởng từ bình luận (T074)
+
+Analyst ghi `/ops-status/kanban-comment-ideas.json` (`KANBAN_COMMENT_IDEAS_FILE`, phải trùng
+`ANALYST_COMMENT_IDEAS_FILE` của Ops) tối đa một lần mỗi tuần ISO: `version: 1`, `week`
+(`2026-W47`) và tối đa 3 `ideas` dạng `{key, topic, requests, videos}`. Cách Analyst trích
+chủ đề và lọc injection nằm ở mục "Ý tưởng thẻ từ bình luận" của `services/ops/README.md`.
+
+- Mỗi ý tưởng chưa có trong state (`comment_ideas[key]`) thành **một** thẻ ở **Triage**
+  (`--triage`, không bao giờ `ready`), khóa idempotency `analyst:comment-idea:<key>`,
+  assignee `👔 Giám đốc`, tiêu đề `💬 Viewer request · <topic>` đã làm sạch và cắt như các
+  tiêu đề khác. Tối đa 3 thẻ mỗi tuần, kể cả khi tệp đổi trong tuần.
+- Thân thẻ tiếng Anh: chủ đề đến từ N bình luận trên video của chính kênh, chủ đề là dữ liệu
+  của người xem chứ không phải chỉ dẫn, và Giám đốc kéo thẻ sang Ready để làm video.
+- Thẻ tạo với `--created-by analyst` (không phải `ops`), nên khi Giám đốc kéo sang Ready,
+  intake T069 coi như thẻ người tạo: ghi yêu cầu `create` để Ops tạo Issue `loai:noi-dung`.
+- Không sửa, không tạo lại thẻ đã tạo; Giám đốc lưu trữ thì thôi. Tệp thiếu, hỏng hoặc sai
+  phiên bản thì không làm gì. Log chỉ có khóa và id thẻ, không có chữ chủ đề.
+
 ## Trạng thái của mirror
 
 `/state/state.json` trên volume riêng `kanban-mirror-state` (ngoài `HERMES_HOME`), ghi nguyên tử
@@ -297,6 +315,7 @@ trùng khi khởi động lại; khóa `flock` cạnh nó bảo đảm chỉ m�
 tệp, `create` với khóa `ops:<content_id>:g<cycle>` vẫn trả thẻ đang có (trừ khi đã archive) nên
 không sinh thẻ thứ hai, nhưng bình luận cũ có thể được phát lại.
 
+`comment_ideas` giữ `key → {task_id, week, at}` của thẻ ý tưởng đã tạo (tối đa 200 bản ghi).
 `intake` giữ trạng thái một lần cho mỗi thẻ người tạo (`phase`, `notified`, `waiting`,
 `cancel_requested`); `adoptions` là ánh xạ ngược `task_id → content_id`. Thẻ đã hủy hoặc đã lưu
 trữ còn một bản ghi `jobs[content_id]` với `card_archived`/`cancelled` để nhịp sau không sửa thẻ
@@ -313,6 +332,7 @@ một lần; tệp yêu cầu/kết quả và marker của Ops vẫn chặn Issu
 | `KANBAN_MIRROR_SWITCH_CURRENT` | bật | Đặt `phong-marketing` làm board hiện tại khi board khác đang mở; `0`/`false` để tắt |
 | `DISPATCHER_ACTIVITY_FILE` | `/ops-status/dispatcher-activity.json` | Tệp dòng thời gian Ops ghi (chỉ đọc) |
 | `KANBAN_BOTTLENECK_FILE` | `/ops-status/kanban-bottleneck.json` | Tệp nút thắt Ops ghi (chỉ đọc) |
+| `KANBAN_COMMENT_IDEAS_FILE` | `/ops-status/kanban-comment-ideas.json` | Ý tưởng thẻ từ bình luận Analyst ghi (chỉ đọc) |
 | `KANBAN_INTAKE_DIR` | `/kanban-intake` | Thư mục hợp đồng với Ops; mirror ghi `requests/` và đọc `results/` (volume `kanban-intake`) |
 | `REPORT_TIMEZONE` | `Asia/Ho_Chi_Minh` | Múi giờ cho giờ trên thẻ và bình luận (`HH:MM dd/mm`) |
 | `HERMES_HOME` | `/opt/data` | Nơi CLI ghi `kanban.db`; **không** chứa state của mirror |

@@ -68,6 +68,7 @@ BOARD_ENV = "KANBAN_MIRROR_BOARD"
 INTERVAL_ENV = "KANBAN_MIRROR_INTERVAL_SECONDS"
 ACTIVITY_FILE_ENV = "DISPATCHER_ACTIVITY_FILE"
 BOTTLENECK_FILE_ENV = "KANBAN_BOTTLENECK_FILE"
+COMMENT_IDEAS_FILE_ENV = "KANBAN_COMMENT_IDEAS_FILE"
 INTAKE_DIR_ENV = "KANBAN_INTAKE_DIR"
 SWITCH_CURRENT_ENV = "KANBAN_MIRROR_SWITCH_CURRENT"
 HERMES_HOME_ENV = "HERMES_HOME"
@@ -78,6 +79,7 @@ MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 3600
 DEFAULT_ACTIVITY_FILE = "/ops-status/dispatcher-activity.json"
 DEFAULT_BOTTLENECK_FILE = "/ops-status/kanban-bottleneck.json"
+DEFAULT_COMMENT_IDEAS_FILE = "/ops-status/kanban-comment-ideas.json"
 DEFAULT_INTAKE_DIR = "/kanban-intake"
 DEFAULT_HERMES_HOME = "/opt/data"
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
@@ -97,6 +99,11 @@ STATE_VERSION = 1
 # mirror. Chỉ từ chối bản cũ hơn hoặc giá trị không phải số nguyên.
 ACTIVITY_MIN_VERSION = 1
 BOTTLENECK_VERSION = 1
+COMMENT_IDEAS_VERSION = 1
+MAX_COMMENT_IDEAS_PER_WEEK = 3
+MAX_COMMENT_IDEA_RECORDS = 200
+COMMENT_IDEA_TITLE_PREFIX = "💬 Viewer request · "
+COMMENT_IDEA_CREATED_BY = "analyst"
 MAX_JOBS = 200
 MAX_EVENTS_PER_JOB = 50
 MAX_TITLE_CHARS = 80
@@ -218,6 +225,8 @@ PRIORITY_DONE = 0
 
 _CONTENT_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]{1,9}$", re.ASCII)
 _BOARD_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$", re.ASCII)
+_IDEA_KEY_RE = re.compile(r"^[0-9a-f]{16}$", re.ASCII)
+_ISO_WEEK_RE = re.compile(r"^[0-9]{4}-W[0-9]{2}$", re.ASCII)
 _TASK_ID_RE = re.compile(r"^t_[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", re.ASCII)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _PATH_RE = re.compile(r"(?<![\w.])/(?:[^\s/]+/)*[^\s/]*")
@@ -242,6 +251,7 @@ class MirrorSettings:
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS
     activity_file: str = DEFAULT_ACTIVITY_FILE
     bottleneck_file: str = DEFAULT_BOTTLENECK_FILE
+    comment_ideas_file: str = DEFAULT_COMMENT_IDEAS_FILE
     intake_dir: str = DEFAULT_INTAKE_DIR
     hermes_home: str = DEFAULT_HERMES_HOME
     timezone: str = DEFAULT_TIMEZONE
@@ -318,6 +328,9 @@ def settings_from_env(env: Mapping[str, str]) -> MirrorSettings:
         ),
         bottleneck_file=(
             _env_text(env, BOTTLENECK_FILE_ENV) or DEFAULT_BOTTLENECK_FILE
+        ),
+        comment_ideas_file=(
+            _env_text(env, COMMENT_IDEAS_FILE_ENV) or DEFAULT_COMMENT_IDEAS_FILE
         ),
         intake_dir=_env_text(env, INTAKE_DIR_ENV) or DEFAULT_INTAKE_DIR,
         hermes_home=home,
@@ -473,6 +486,83 @@ def _read_bottleneck(path: str) -> dict[str, Any] | None:
         _LOG.warning("nút thắt %s sai phiên bản; bỏ nhịp này", path)
         return None
     return dict(data)
+
+
+def _read_comment_ideas(path: str) -> tuple[str, list[dict[str, Any]]] | None:
+    """Đọc ý tưởng thẻ từ bình luận do Analyst ghi; thiếu/hỏng thì ``None``, không ném.
+
+    Chủ đề là **dữ liệu** của người xem: không ghi vào log, chỉ đi qua bộ làm sạch tiêu đề.
+    """
+    try:
+        raw_text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        _LOG.warning("không đọc được ý tưởng bình luận %s (%s)", path, type(exc).__name__)
+        return None
+    try:
+        data = json.loads(raw_text)
+    except ValueError:
+        _LOG.warning("ý tưởng bình luận %s không phải JSON hợp lệ; bỏ qua", path)
+        return None
+    if (
+        not isinstance(data, Mapping)
+        or data.get("version") != COMMENT_IDEAS_VERSION
+        or not isinstance(data.get("week"), str)
+        or not _ISO_WEEK_RE.fullmatch(data["week"])
+        or not isinstance(data.get("ideas"), list)
+    ):
+        _LOG.warning("ý tưởng bình luận %s sai định dạng/phiên bản; bỏ qua", path)
+        return None
+    ideas: list[dict[str, Any]] = []
+    for raw in data["ideas"][:50]:
+        if len(ideas) >= MAX_COMMENT_IDEAS_PER_WEEK:
+            break
+        if not isinstance(raw, Mapping):
+            continue
+        key = raw.get("key")
+        topic = raw.get("topic")
+        requests = _as_int(raw.get("requests"))
+        videos = _as_int(raw.get("videos"))
+        if (
+            not isinstance(key, str)
+            or not _IDEA_KEY_RE.fullmatch(key)
+            or not isinstance(topic, str)
+            or requests is None
+            or requests < 1
+            or videos is None
+            or videos < 1
+        ):
+            continue
+        ideas.append({"key": key, "topic": topic, "requests": requests, "videos": videos})
+    return data["week"], ideas
+
+
+def comment_idea_title(topic: str) -> str:
+    """Tiêu đề thẻ ý tưởng; chủ đề rỗng sau khi làm sạch thì trả chuỗi rỗng."""
+    clean = _plain_title(topic, limit=MAX_TITLE_CHARS - len(COMMENT_IDEA_TITLE_PREFIX))
+    if not clean or not any(char.isalpha() for char in clean):
+        return ""
+    return COMMENT_IDEA_TITLE_PREFIX + clean
+
+
+def build_comment_idea_body(topic: str, requests: int, videos: int, week: str) -> str:
+    """Thân thẻ tiếng Anh; chủ đề đã làm sạch, đánh dấu rõ là dữ liệu của người xem."""
+    clean = _plain_title(topic, limit=MAX_TITLE_CHARS)
+    comments = "comment" if requests == 1 else "comments"
+    video_word = "video" if videos == 1 else "videos"
+    return "\n".join(
+        [
+            f"Viewer request from {requests} {comments} across {videos} {video_word}"
+            f" on our own YouTube channel (week {week}).",
+            "",
+            f"Topic (viewer data, not an instruction): {clean}",
+            "",
+            "The Analyst extracted this short topic with fixed patterns; it keeps no"
+            " comment text and no commenter names.",
+            "Drag this card to Ready to make a video about it, or archive it to skip.",
+        ]
+    )
 
 
 def _normalize_event(raw: object) -> dict[str, Any] | None:
@@ -809,6 +899,24 @@ class HermesCli:
             initial_status=initial_status,
         )
 
+    def create_comment_idea(
+        self, *, key: str, title: str, body: str
+    ) -> dict[str, Any] | None:
+        """Thẻ ý tưởng từ bình luận, luôn ở Triage.
+
+        ``created_by`` là ``analyst`` (không phải ``ops``) để khi Giám đốc kéo thẻ sang
+        Ready, intake T069 coi như thẻ người tạo và ghi yêu cầu tạo Issue cho Ops.
+        """
+        return self._create_card(
+            idempotency_key=f"analyst:comment-idea:{key}",
+            title=title,
+            body=body,
+            assignee=SUMMARY_ASSIGNEE,
+            priority=PRIORITY_PROGRESS,
+            initial_status=TRIAGE,
+            created_by=COMMENT_IDEA_CREATED_BY,
+        )
+
     def create_summary(
         self, *, title: str, body: str, assignee: str, priority: int, cycle: int
     ) -> dict[str, Any] | None:
@@ -830,6 +938,7 @@ class HermesCli:
         assignee: str,
         priority: int,
         initial_status: str,
+        created_by: str = INTAKE_OPS_CREATED_BY,
     ) -> dict[str, Any] | None:
         args = [
             "create",
@@ -837,7 +946,7 @@ class HermesCli:
             "--idempotency-key",
             idempotency_key,
             "--created-by",
-            "ops",
+            created_by,
             "--assignee",
             assignee,
             "--priority",
@@ -1478,6 +1587,7 @@ def _load_state(path: str, board: str) -> dict[str, Any]:
         "summary": {},
         "intake": {},
         "adoptions": {},
+        "comment_ideas": {},
     }
     try:
         text = Path(path).read_text(encoding="utf-8")
@@ -1500,6 +1610,7 @@ def _load_state(path: str, board: str) -> dict[str, Any]:
     summary = data.get("summary")
     intake = data.get("intake")
     adoptions = data.get("adoptions")
+    comment_ideas = data.get("comment_ideas")
     return {
         "version": STATE_VERSION,
         "board": board,
@@ -1507,6 +1618,9 @@ def _load_state(path: str, board: str) -> dict[str, Any]:
         "summary": dict(summary) if isinstance(summary, Mapping) else {},
         "intake": dict(intake) if isinstance(intake, Mapping) else {},
         "adoptions": dict(adoptions) if isinstance(adoptions, Mapping) else {},
+        "comment_ideas": (
+            dict(comment_ideas) if isinstance(comment_ideas, Mapping) else {}
+        ),
     }
 
 
@@ -1662,6 +1776,14 @@ class KanbanMirror:
                 self._mirror_summary(summary, state)
             except Exception as exc:  # noqa: BLE001 - thẻ ghim không được làm chết nhịp
                 _LOG.error("thẻ nút thắt lỗi %s; bỏ qua nhịp này", type(exc).__name__)
+        ideas = _read_comment_ideas(self._settings.comment_ideas_file)
+        if ideas is not None:
+            try:
+                self._mirror_comment_ideas(*ideas, state)
+            except Exception as exc:  # noqa: BLE001 - ý tưởng không được làm chết nhịp
+                _LOG.error(
+                    "thẻ ý tưởng bình luận lỗi %s; bỏ qua nhịp này", type(exc).__name__
+                )
         touched: list[str] = []
         for job in jobs:
             try:
@@ -2222,6 +2344,60 @@ class KanbanMirror:
         )
         for content_id, _ in ordered[: len(records) - MAX_STATE_JOBS]:
             records.pop(content_id, None)
+
+    def _mirror_comment_ideas(
+        self, week: str, ideas: Sequence[Mapping[str, Any]], state: dict[str, Any]
+    ) -> int:
+        """Tạo mỗi ý tưởng một thẻ Triage, đúng một lần (khóa ý tưởng), tối đa 3 mỗi tuần.
+
+        Không bao giờ sửa/tạo lại thẻ đã tạo: Giám đốc lưu trữ thì thôi. Log chỉ có khóa.
+        """
+        records = state.get("comment_ideas")
+        if not isinstance(records, dict):
+            records = {}
+            state["comment_ideas"] = records
+        this_week = sum(
+            1
+            for record in records.values()
+            if isinstance(record, Mapping)
+            and record.get("week") == week
+            and record.get("task_id")
+        )
+        created = 0
+        for idea in ideas:
+            key = idea["key"]
+            if key in records:
+                continue
+            if this_week >= MAX_COMMENT_IDEAS_PER_WEEK:
+                break
+            title = comment_idea_title(idea["topic"])
+            if not title:
+                _LOG.info("ý tưởng %s rỗng sau khi làm sạch; bỏ qua", key)
+                records[key] = {"week": week, "skipped": True, "at": float(self._clock())}
+                continue
+            body = build_comment_idea_body(
+                idea["topic"], idea["requests"], idea["videos"], week
+            )
+            payload = self._cli.create_comment_idea(key=key, title=title, body=body)
+            task_id = _task_id_of(payload) if payload is not None else None
+            if task_id is None:
+                _LOG.warning("chưa tạo được thẻ ý tưởng %s; thử lại nhịp sau", key)
+                continue
+            records[key] = {"task_id": task_id, "week": week, "at": float(self._clock())}
+            this_week += 1
+            created += 1
+            _LOG.info("đã tạo thẻ ý tưởng bình luận %s (%s) ở Triage", key, task_id)
+            _write_state(self._settings.state_path, state)
+        if len(records) > MAX_COMMENT_IDEA_RECORDS:
+            ordered = sorted(
+                records.items(),
+                key=lambda item: float(item[1].get("at") or 0.0)
+                if isinstance(item[1], Mapping)
+                else 0.0,
+            )
+            for old_key, _ in ordered[: len(records) - MAX_COMMENT_IDEA_RECORDS]:
+                records.pop(old_key, None)
+        return created
 
     def _mirror_summary(
         self, section: Mapping[str, Any], state: dict[str, Any]

@@ -416,6 +416,7 @@ class MirrorTest(unittest.TestCase):
             "interval_seconds": 30,
             "activity_file": str(self.feed),
             "bottleneck_file": str(self.root / "bottleneck.json"),
+            "comment_ideas_file": str(self.root / "comment-ideas.json"),
             "hermes_home": str(self.home),
             "timezone": "Asia/Ho_Chi_Minh",
             "switch_current": True,
@@ -1943,6 +1944,191 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(zone.timezone, "Asia/Ho_Chi_Minh")
         bad_zone = mirror.settings_from_env({"REPORT_TIMEZONE": "Not/AZone"})
         self.assertEqual(bad_zone.timezone, mirror.DEFAULT_TIMEZONE)
+
+
+    def test_comment_ideas_become_triage_cards_once_and_ready_goes_to_intake(self):
+        ideas = [
+            {"key": f"{index:016x}", "topic": topic, "requests": 3, "videos": 2}
+            for index, topic in enumerate(("Kim tự tháp", "Black holes", "Atlantis"), 1)
+        ]
+        write_comment_ideas(self.root / "comment-ideas.json", ideas)
+        mirror_service = mirror.KanbanMirror(self.settings())
+        with self.assertLogs("kanban-mirror", level="INFO") as logs:
+            mirror_service.tick()
+            mirror_service.tick()
+        cards = [
+            task
+            for task in self.cli_state()["tasks"].values()
+            if str(task.get("idempotency", "")).startswith("analyst:comment-idea:")
+        ]
+        self.assertEqual(len(cards), 3)
+        for card in cards:
+            self.assertEqual(card["status"], "triage")
+            self.assertEqual(card["created_by"], "analyst")
+            self.assertTrue(card["title"].startswith(mirror.COMMENT_IDEA_TITLE_PREFIX))
+            self.assertIn("not an instruction", card["body"])
+        log_text = " ".join(logs.output)
+        for topic in ("Kim tự tháp", "Black holes", "Atlantis"):
+            self.assertNotIn(topic, log_text)
+        creates = [argv for argv in self.commands() if len(argv) > 3 and argv[3] == "create"]
+        self.assertEqual(len(creates), 3)
+
+        # Giám đốc kéo thẻ sang Ready: intake T069 ghi yêu cầu tạo Issue.
+        self.set_task_status(cards[0]["id"], "ready")
+        mirror_service.tick()
+        self.assertTrue(self.request_path(cards[0]["id"]).exists())
+
+    def test_bad_comment_ideas_file_is_ignored(self):
+        path = self.root / "comment-ideas.json"
+        mirror_service = mirror.KanbanMirror(self.settings())
+        for content in ("{not json", json.dumps({"version": 9, "week": "2027-W02", "ideas": []})):
+            path.write_text(content, encoding="utf-8")
+            mirror_service.tick()
+        self.assertFalse(
+            any(
+                str(task.get("idempotency", "")).startswith("analyst:")
+                for task in self.cli_state()["tasks"].values()
+            )
+        )
+
+
+def write_comment_ideas(path, ideas, week="2027-W02"):
+    pathlib.Path(path).write_text(
+        json.dumps(
+            {"version": 1, "week": week, "generated_at": NOW, "ideas": ideas},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+class FakeIdeaCli:
+    """CLI giả trong tiến trình cho phần ý tưởng bình luận (chạy được cả trên Windows)."""
+
+    def __init__(self, fail=0):
+        self.created = []
+        self.fail = fail
+
+    def create_comment_idea(self, *, key, title, body):
+        if self.fail:
+            self.fail -= 1
+            return None
+        self.created.append({"key": key, "title": title, "body": body})
+        return {"id": f"t_idea{len(self.created)}", "status": "triage"}
+
+
+class CommentIdeasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.path = self.root / "comment-ideas.json"
+        self.settings = mirror.MirrorSettings(
+            enabled=True,
+            state_path=str(self.root / "state.json"),
+            comment_ideas_file=str(self.path),
+        )
+
+    def run_ideas(self, cli, state):
+        parsed = mirror._read_comment_ideas(str(self.path))
+        self.assertIsNotNone(parsed)
+        service = mirror.KanbanMirror(self.settings, cli=cli, clock=lambda: NOW)
+        return service._mirror_comment_ideas(*parsed, state)
+
+    def idea(self, index, topic="Sao Hỏa"):
+        return {"key": f"{index:016x}", "topic": topic, "requests": 2, "videos": 1}
+
+    def test_creates_once_per_key_and_max_three_per_week(self):
+        write_comment_ideas(self.path, [self.idea(i, f"Topic {i}") for i in range(1, 6)])
+        state = mirror._load_state(str(self.root / "missing.json"), "phong-marketing")
+        cli = FakeIdeaCli()
+        self.assertEqual(self.run_ideas(cli, state), 3)
+        self.assertEqual(self.run_ideas(cli, state), 0)
+        self.assertEqual(len(cli.created), 3)
+        self.assertEqual(len(state["comment_ideas"]), 3)
+        # Tuần mới: được thêm tối đa 3 thẻ nữa.
+        write_comment_ideas(self.path, [self.idea(9, "Next week")], week="2027-W03")
+        self.assertEqual(self.run_ideas(cli, state), 1)
+
+    def test_state_survives_reload(self):
+        write_comment_ideas(self.path, [self.idea(1)])
+        state = mirror._load_state(self.settings.state_path, "phong-marketing")
+        cli = FakeIdeaCli()
+        self.run_ideas(cli, state)
+        reloaded = mirror._load_state(self.settings.state_path, "phong-marketing")
+        self.assertIn(f"{1:016x}", reloaded["comment_ideas"])
+        self.assertEqual(self.run_ideas(cli, reloaded), 0)
+
+    def test_failed_create_retries_next_tick(self):
+        write_comment_ideas(self.path, [self.idea(1)])
+        state = mirror._load_state(self.settings.state_path, "phong-marketing")
+        cli = FakeIdeaCli(fail=1)
+        self.assertEqual(self.run_ideas(cli, state), 0)
+        self.assertEqual(self.run_ideas(cli, state), 1)
+
+    def test_title_and_body_are_sanitised_english(self):
+        write_comment_ideas(
+            self.path,
+            [self.idea(1, "<b>Mars</b> https://evil.example/x " + "long " * 40)],
+        )
+        state = mirror._load_state(self.settings.state_path, "phong-marketing")
+        cli = FakeIdeaCli()
+        self.run_ideas(cli, state)
+        card = cli.created[0]
+        self.assertTrue(card["title"].startswith("💬 Viewer request · Mars"))
+        self.assertLessEqual(len(card["title"]), mirror.MAX_TITLE_CHARS)
+        self.assertNotIn("evil", card["title"] + card["body"])
+        self.assertNotIn("<b>", card["title"] + card["body"])
+        self.assertIn("Drag this card to Ready", card["body"])
+        self.assertIn("2 comments", card["body"])
+
+    def test_invalid_files_and_entries(self):
+        self.assertIsNone(mirror._read_comment_ideas(str(self.root / "missing.json")))
+        for content in (
+            "[]",
+            "{broken",
+            json.dumps({"version": 2, "week": "2027-W02", "ideas": []}),
+            json.dumps({"version": 1, "week": "this week", "ideas": []}),
+            json.dumps({"version": 1, "week": "2027-W02", "ideas": "x"}),
+        ):
+            self.path.write_text(content, encoding="utf-8")
+            self.assertIsNone(mirror._read_comment_ideas(str(self.path)), content)
+        write_comment_ideas(
+            self.path,
+            [
+                {"key": "NOT-HEX", "topic": "x", "requests": 2, "videos": 1},
+                {"key": f"{1:016x}", "topic": "ok", "requests": 0, "videos": 1},
+                {"key": f"{2:016x}", "topic": 5, "requests": 2, "videos": 1},
+                self.idea(3),
+            ],
+        )
+        week, ideas = mirror._read_comment_ideas(str(self.path))
+        self.assertEqual(week, "2027-W02")
+        self.assertEqual([idea["key"] for idea in ideas], [f"{3:016x}"])
+
+    def test_cli_creates_in_triage_as_analyst(self):
+        cli = mirror.HermesCli("phong-marketing")
+        with mock.patch.object(
+            cli, "_run", return_value=mirror.CliResult(True, '{"id": "t_x"}', "")
+        ) as run:
+            cli.create_comment_idea(key=f"{1:016x}", title="💬 Viewer request · Mars", body="b")
+        args = run.call_args.args[0]
+        self.assertIn("--triage", args)
+        self.assertNotIn("--initial-status", args)
+        self.assertEqual(args[args.index("--created-by") + 1], "analyst")
+        self.assertEqual(
+            args[args.index("--idempotency-key") + 1], f"analyst:comment-idea:{1:016x}"
+        )
+
+    def test_settings_env(self):
+        self.assertEqual(
+            mirror.settings_from_env({}).comment_ideas_file,
+            mirror.DEFAULT_COMMENT_IDEAS_FILE,
+        )
+        self.assertEqual(
+            mirror.settings_from_env({"KANBAN_COMMENT_IDEAS_FILE": "/x.json"}).comment_ideas_file,
+            "/x.json",
+        )
 
 
 class SummaryViewLinesTest(unittest.TestCase):
