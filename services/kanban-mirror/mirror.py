@@ -749,12 +749,17 @@ class HermesCli:
         stdout = completed.stdout or ""
         stderr = completed.stderr or ""
         if completed.returncode != 0:
-            _LOG.warning(
-                "hermes kanban %s lỗi rc=%s: %s",
-                args[0],
-                completed.returncode,
-                _sanitize_text(stderr or stdout, limit=300),
-            )
+            if args[0] == "create":
+                # CLI có thể in lại tiêu đề/thân thẻ (chủ đề của người xem, thẻ người tạo):
+                # chỉ ghi mã lỗi, không ghi chữ.
+                _LOG.warning("hermes kanban create lỗi rc=%s", completed.returncode)
+            else:
+                _LOG.warning(
+                    "hermes kanban %s lỗi rc=%s: %s",
+                    args[0],
+                    completed.returncode,
+                    _sanitize_text(stderr or stdout, limit=300),
+                )
             return CliResult(False, stdout, stderr)
         return CliResult(True, stdout, stderr)
 

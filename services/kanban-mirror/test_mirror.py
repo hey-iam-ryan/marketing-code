@@ -2131,6 +2131,31 @@ class CommentIdeasTest(unittest.TestCase):
         )
 
 
+class CliErrorLogTest(unittest.TestCase):
+    def _failed(self, output):
+        return mock.Mock(returncode=2, stdout="", stderr=output)
+
+    def test_failed_create_logs_only_the_exit_code(self):
+        cli = mirror.HermesCli("phong-marketing")
+        echoed = "error: cannot create '💬 Viewer request · secret viewer topic'"
+        with mock.patch.object(mirror.subprocess, "run", return_value=self._failed(echoed)):
+            with self.assertLogs(mirror._LOG, level="WARNING") as logs:
+                result = cli._run(["create", "--triage", "title"])
+        self.assertFalse(result.ok)
+        joined = "\n".join(logs.output)
+        self.assertIn("rc=2", joined)
+        self.assertNotIn("secret viewer topic", joined)
+
+    def test_other_failed_commands_keep_the_sanitized_detail(self):
+        cli = mirror.HermesCli("phong-marketing")
+        with mock.patch.object(
+            mirror.subprocess, "run", return_value=self._failed("board not found")
+        ):
+            with self.assertLogs(mirror._LOG, level="WARNING") as logs:
+                cli._run(["list", "--json"])
+        self.assertIn("board not found", "\n".join(logs.output))
+
+
 class SummaryViewLinesTest(unittest.TestCase):
     def test_three_english_view_lines_follow_the_bottleneck(self):
         body = mirror.build_summary_body({
